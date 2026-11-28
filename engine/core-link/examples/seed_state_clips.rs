@@ -3,7 +3,7 @@
 #[path = "../tests/fixtures/products/run.rs"]
 mod run;
 fn main() {
-    run::run(exact_core_plan::Links {
+    run::product!(exact_core_plan::Links {
         clips: Some(exact_core_plan::CLIPS),
         ..include!("../tests/fixtures/body.expr")
     });

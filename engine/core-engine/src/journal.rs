@@ -1,7 +1,10 @@
 use super::*;
 use exact_plan::{SlotsId, Value};
 
-pub(super) fn initial_writes(plan: &Plan, session: &Session<'_>) -> Vec<Write> {
+pub(super) fn initial_writes<const DATA: bool>(
+    plan: &Plan,
+    session: &Session<'_, DATA>,
+) -> Vec<Write> {
     plan.slots
         .iter()
         .enumerate()

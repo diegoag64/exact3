@@ -6,7 +6,7 @@ use exact_core::{
     CoreFault::{self, MalformedRecord as Bad},
 };
 
-pub(super) struct Json<I: Iterator<Item = u8>> {
+pub struct Json<I: Iterator<Item = u8>> {
     input: Peekable<I>,
     token_limit: usize,
     #[cfg(debug_assertions)]
@@ -29,7 +29,7 @@ impl<I: Iterator<Item = u8>> Json<I> {
             seed_input_sized_token: false,
         }
     }
-    fn next(&mut self) -> Result<u8, CoreFault> {
+    pub fn next(&mut self) -> Result<u8, CoreFault> {
         let b = self.input.next().ok_or(Bad)?;
         #[cfg(debug_assertions)]
         {
@@ -61,7 +61,7 @@ impl<I: Iterator<Item = u8>> Json<I> {
     pub fn expect(&mut self, b: u8) -> Result<(), CoreFault> {
         self.take(b).then_some(()).ok_or(Bad)
     }
-    fn literal(&mut self, tail: &[u8]) -> Result<(), CoreFault> {
+    pub fn literal(&mut self, tail: &[u8]) -> Result<(), CoreFault> {
         for &b in tail {
             if self.next()? != b {
                 return Err(Bad);
@@ -96,7 +96,8 @@ impl<I: Iterator<Item = u8>> Json<I> {
         };
         char::from_u32(cp).ok_or(Bad)
     }
-    fn string(
+    /// One string token, validated and unescaped, handed to `emit` in pieces.
+    pub fn string(
         &mut self,
         mut emit: impl FnMut(&str) -> Result<(), CoreFault>,
     ) -> Result<(), CoreFault> {
@@ -158,7 +159,7 @@ impl<I: Iterator<Item = u8>> Json<I> {
             None
         })
     }
-    fn string_bounded(&mut self, max: usize) -> Result<String, CoreFault> {
+    pub fn string_bounded(&mut self, max: usize) -> Result<String, CoreFault> {
         let mut out = String::new();
         let result = self.string(|part| {
             if part.len() > max - out.len() {

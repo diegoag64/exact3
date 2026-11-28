@@ -1,0 +1,4 @@
+component App
+  resource answer = read() as shape number
+  view
+    text `${answer} data: Some`

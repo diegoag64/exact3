@@ -2921,3 +2921,19 @@ seeded = "cargo test -p exact-layout-corpus seeded_column_gap_is_refused_by_the_
 interface = "layout/columns/src/lib.rs"
 ceiling = 408
 grow = []
+
+[[piece]]
+path = "engine/core-data"
+check = "cargo test -p exact-core-engine --test comparison replies:: -- --ignored"
+seeded = "cargo test -p exact-core-engine --test comparison replies::strict::each_comparison_seed_differs_at_its_own_property"
+interface = "engine/core-data/src/lib.rs"
+ceiling = 901
+grow = []
+
+[[piece]]
+path = "engine/core-fetch"
+check = "cargo test -p exact-core-fetch"
+seeded = "cargo test -p exact-core-fetch --lib a_reply_is_read_converted_and_projected_once"
+interface = "engine/core-data/src/lib.rs"
+ceiling = 161
+grow = []

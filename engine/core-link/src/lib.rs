@@ -29,6 +29,8 @@ pub const DYNAMIC: Links = Links {
     routes: Some(ROUTES),
     regions: Some(REGIONS),
     clips: Some(CLIPS),
+    data: Some(exact_core_plan::SOURCES),
+    fetches: Some(exact_core_fetch::FETCHES),
 };
 
 /// Inspect table rows and referenced bodies, without issuing work or booting.
@@ -116,9 +118,19 @@ pub fn emit(p: &Plan) -> Result<String, String> {
         "Some(exact_core_plan::REGIONS)"
     };
     let styles = linked_styles(p).unwrap_or_else(|| "None".into());
+    let data = if !exact_core_plan::needs_data(p) {
+        "None"
+    } else {
+        "Some(exact_core_plan::SOURCES)"
+    };
+    let fetches = if p.fetches.is_empty() {
+        "None"
+    } else {
+        "Some(exact_core_fetch::FETCHES)"
+    };
     writeln!(
         out,
-        "    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n}}"
+        "    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n}}"
     )
     .unwrap();
     Ok(out)

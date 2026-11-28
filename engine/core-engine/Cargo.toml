@@ -26,6 +26,8 @@ exact-core-eval = { path = "../core-eval" }
 contract = { path = "../../contract/cli" }
 contract-difftest = { path = "../../semantics/difftest" }
 exact-engine-interim = { path = "../interim" }
+exact-engine-calls = { path = "../calls" }
+exact-runner = { path = "../../runner" }
 serde = "1"
 tempfile = "3"
 

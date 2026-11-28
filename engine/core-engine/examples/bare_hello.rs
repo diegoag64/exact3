@@ -3,14 +3,15 @@ use exact_plan::Plan;
 
 fn main() {
     let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/hello.plan"));
+    const LINKS: exact_core_plan::Links = include!(concat!(env!("OUT_DIR"), "/hello.links.rs"));
     let plan = Plan::decode(std::hint::black_box(bytes)).unwrap();
-    let mut session = exact_core_plan::boot_selected(
+    let mut session = exact_core_plan::boot_product::<{ LINKS.data.is_some() }>(
         &plan,
         1,
         Constraints::new(320 * 64, 640 * 64),
         "/",
         0.,
-        include!(concat!(env!("OUT_DIR"), "/hello.links.rs")),
+        LINKS,
     )
     .unwrap();
     let revision = session.take_revision().unwrap();

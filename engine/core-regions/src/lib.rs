@@ -41,6 +41,17 @@ impl Scope for Item<'_> {
     fn derive(&mut self, id: u32, pc: usize) -> Result<Value, Trap> {
         self.outer.derive(id, pc)
     }
+    fn resource(
+        &mut self,
+        index: u32,
+        part: exact_core_eval::ResourcePart,
+        pc: usize,
+    ) -> Result<Value, Trap> {
+        self.outer.resource(index, part, pc)
+    }
+    fn mutation(&mut self, index: usize, failed: bool, pc: usize) -> Result<Value, Trap> {
+        self.outer.mutation(index, failed, pc)
+    }
     fn executable(&self, id: u32) -> Option<std::rc::Rc<[Step]>> {
         self.outer.executable(id)
     }

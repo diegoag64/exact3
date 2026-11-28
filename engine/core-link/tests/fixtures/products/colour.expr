@@ -33,4 +33,6 @@ exact_core_plan::Links {
         75 if b.written == true && v.as_str() == Some("no-colour") => Some(Invalid("invalid text-color value \"no-colour\"; unset".into())),
         75 if b.written == true && v.as_str() == Some("red") => Some(Set(Color(4278190335))),
         _ => None, } }, bind: Some(exact_core_plan::bind_style) }),
+    data: None,
+    fetches: None,
 }

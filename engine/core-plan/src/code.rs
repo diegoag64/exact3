@@ -3,6 +3,7 @@ use exact_plan::{bytes::Reader, Opcode, Stdlib, StrId};
 pub(crate) struct Instruction {
     pub op: Opcode,
     pub operand: u64,
+    pub third: u64,
     pub string: Option<StrId>,
     pub function: Option<Stdlib>,
 }
@@ -34,6 +35,7 @@ impl Scan {
             let i = Instruction {
                 op,
                 operand: args[0],
+                third: args[2],
                 string: op
                     .operands()
                     .iter()
@@ -69,14 +71,30 @@ impl Scan {
 
 /// Rank settled roots once. A successor only enters the queue after every
 /// referenced derive has had a chance to propagate its changed value.
-pub(super) fn derive_order(p: &exact_plan::Plan) -> Result<Vec<usize>, &'static str> {
-    let mut order = exact_core::demand::bindings::DependencyOrder::new(p.derives.len());
-    for (i, row) in p.derives.iter().enumerate() {
-        Scan::default().walk(p.code(row.body), |s| {
-            if s.op == Opcode::LoadDerive {
-                order.reads(i, s.operand as usize);
+pub(super) fn derive_order<const DATA: bool>(
+    p: &exact_plan::Plan,
+) -> Result<Vec<usize>, &'static str> {
+    let n = p.derives.len();
+    let resources = if DATA { p.resources.len() } else { 0 };
+    let mut order = exact_core::demand::bindings::DependencyOrder::new(n + resources);
+    let mut dependencies = |i, body| {
+        Scan::default().walk(p.code(body), |s| match s.op {
+            Opcode::LoadDerive => order.reads(i, s.operand as usize),
+            Opcode::LoadResource | Opcode::PendingResource | Opcode::FailedResource if DATA => {
+                order.reads(i, n + s.operand as usize)
             }
+            _ => {}
         });
+    };
+    for (i, row) in p.derives.iter().enumerate() {
+        dependencies(i, row.body);
+    }
+    if DATA {
+        for (i, row) in p.resources.iter().enumerate() {
+            for id in row.gate.iter().chain(row.args.iter()) {
+                dependencies(n + i, p.arg(id).expr);
+            }
+        }
     }
     order.finish().ok_or("derives.cycle")
 }

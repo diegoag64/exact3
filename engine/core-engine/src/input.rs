@@ -44,7 +44,10 @@ pub(super) fn mask(event: &mut Event, writes: &mut [Write]) {
     }
 }
 
-impl CoreEngine<'_> {
+impl<const DATA: bool> CoreEngine<'_, DATA>
+where
+    Self: DataPath,
+{
     /// The event types into a password field.
     pub(super) fn secure(&self, event: &Event) -> bool {
         let node = match event {

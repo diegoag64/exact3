@@ -100,6 +100,20 @@ fn schema_entries_have_one_disposition_and_no_stale_positive_rows() {
             })
             .filter(|key| support::SUPPORT.iter().any(|(name, _)| *name == key)),
     );
+    let source = include_str!("../tests/fixtures/declared-source.contract");
+    let plan = contract::compile(source).unwrap();
+    let plan = Plan::decode(&plan.encode()).unwrap();
+    let fixture = Links {
+        fetches: Some(exact_core_fetch::FETCHES),
+        ..DYNAMIC
+    }
+    .admit(&plan)
+    .unwrap();
+    assert!(fixture.missing.is_empty(), "{:?}", fixture.missing);
+    for key in ["fetches.document", "mutations.mode.parallel"] {
+        assert_eq!(fixture.used.get(key), Some(&1), "{key}");
+        keys.insert(key.into());
+    }
     let mut classified = Admission::default();
     for k in &keys {
         classified.count(k.clone(), 1, support::lookup(&k).is_some());

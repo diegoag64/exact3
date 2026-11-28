@@ -1,3 +1,5 @@
+//! The hello product opened through `Engine::open` with its generated links: a plan
+//! without sources selects no source, fetch or reply code.
 use exact_core_engine::{CoreEngine, HostInputs};
 use exact_engine_api::{Acknowledgement, Engine, Metrics, StyledPlatform, Verdict, Viewport};
 use exact_plan::Plan;
@@ -22,13 +24,10 @@ fn main() {
         platform: Box::new(Fixed),
         column: exact_kernel::style::metrics::Column::Web,
     };
-    let mut engine = CoreEngine::selected(
-        &plan,
-        1,
-        host,
-        include!(concat!(env!("OUT_DIR"), "/hello.links.rs")),
-    )
-    .unwrap();
+    // The product's source selection is its links', fixed at compile time.
+    const LINKS: exact_core_plan::Links = include!(concat!(env!("OUT_DIR"), "/hello.links.rs"));
+    let mut engine =
+        CoreEngine::<'_, { LINKS.data.is_some() }>::product(&plan, 1, host, LINKS).unwrap();
     assert_eq!(engine.open("/").unwrap(), "/");
     let revision = engine.take_revision().unwrap().unwrap();
     let h = revision.header;

@@ -403,6 +403,9 @@ fn prepare(family: String, scripted: Scripted, index: usize) -> Result<Pending, 
     if let Some((key, _)) = admission.missing.first_key_value() {
         return Err(key.clone());
     }
+    if !plan.fetches.is_empty() {
+        return Err("oracle.http".into());
+    }
     let lean = diff::prepare(case, index).unwrap().lean;
     Ok(Pending {
         family,

@@ -3,13 +3,28 @@
 //! the field named `a`, and print the published texts.
 use exact_plan::{ActionsId, EventKind, Plan, Value};
 
-pub fn run(links: exact_core_plan::Links) {
+macro_rules! product {
+    ($links:expr $(,)?) => {
+        $crate::run::product!($links, |_| {})
+    };
+    ($links:expr, $settle:expr $(,)?) => {{
+        const LINKS: exact_core_plan::Links = $links;
+        $crate::run::run_with::<{ LINKS.data.is_some() }>(LINKS, $settle);
+    }};
+}
+pub(crate) use product;
+
+pub fn run_with<const DATA: bool>(
+    links: exact_core_plan::Links,
+    settle: impl FnOnce(&mut exact_core_plan::Session<'_, DATA>),
+) {
     let path = std::env::args_os()
         .nth(1)
         .expect("supply the compiled plan");
     let p = Plan::decode(&std::fs::read(path).unwrap()).unwrap();
     let mut session =
-        exact_core_plan::boot_selected(&p, 1, Default::default(), "/", 0., links).unwrap();
+        exact_core_plan::boot_product::<DATA>(&p, 1, Default::default(), "/", 0., links).unwrap();
+    settle(&mut session);
     for (i, action) in p.actions.iter().enumerate() {
         if action.params.len == 0 {
             session.action(ActionsId(i as u32), &[]).unwrap();

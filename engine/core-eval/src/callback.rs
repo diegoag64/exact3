@@ -1,5 +1,5 @@
-//! Inline map callbacks retain the caller's operand stack. The instruction
-//! loop resumes at the innermost callback boundary, including nested maps.
+//! Inline list callbacks retain the caller's operand stack. The instruction
+//! loop resumes at the innermost callback boundary.
 use super::{bounds, Frame, Step, Trap};
 use exact_plan::{Opcode, Value};
 
@@ -13,6 +13,7 @@ pub(crate) struct Callback {
     out: Vec<Value>,
     caller: Vec<Value>,
     size: bounds::Size,
+    index: usize,
 }
 pub fn bind(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     let value = f.pop(s.pc)?;
@@ -39,6 +40,14 @@ pub fn drop_local(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     Ok(())
 }
 pub fn map(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+    enter::<false>(f, s)
+}
+
+pub fn filter(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+    enter::<true>(f, s)
+}
+
+fn enter<const FILTER: bool>(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     let end = s.operand as usize;
     if end < f.next || f.callbacks.last().is_some_and(|c| end > c.end) {
         return Err(Trap::BadJump {
@@ -50,7 +59,7 @@ pub fn map(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     let Value::List(items) = &value else {
         return Err(Trap::TypeMismatch {
             pc: s.pc,
-            op: Opcode::Map,
+            op: if FILTER { Opcode::Filter } else { Opcode::Map },
         });
     };
     if items.is_empty() {
@@ -62,12 +71,17 @@ pub fn map(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
         start: f.next,
         end,
         locals: f.locals.len(),
-        resume,
+        resume: resume::<FILTER>,
         pc: s.pc,
-        out: Vec::with_capacity(items.len().min(65536)),
+        out: if FILTER {
+            Vec::new()
+        } else {
+            Vec::with_capacity(items.len().min(65536))
+        },
         items: value,
         caller: std::mem::take(&mut f.stack),
         size: bounds::Size::container(),
+        index: 0,
     };
     f.callbacks.push(callback);
     begin(f)
@@ -81,25 +95,42 @@ fn begin(f: &mut Frame<'_>) -> Result<(), Trap> {
     let Value::List(items) = &c.items else {
         unreachable!()
     };
-    let i = c.out.len();
+    let i = c.index;
     f.locals.push(items[i].clone());
     f.locals.push(Value::Number(i as f64));
     f.next = c.start;
     Ok(())
 }
-fn resume(f: &mut Frame<'_>, pc: usize) -> Result<(), Trap> {
+fn resume<const FILTER: bool>(f: &mut Frame<'_>, pc: usize) -> Result<(), Trap> {
     let c = f.callbacks.last_mut().unwrap();
     if f.stack.len() != 1 || f.locals.len() != c.locals + 2 {
         return Err(Trap::Malformed { pc });
     }
     let value = f.stack.pop().unwrap();
-    c.size.add(bounds::size(&value, c.pc)?, c.pc)?;
-    c.out.push(value);
-    f.locals.truncate(c.locals);
     let Value::List(items) = &c.items else {
         unreachable!()
     };
-    if c.out.len() < items.len() {
+    let kept = if FILTER {
+        match value {
+            Value::Bool(true) => Some(items[c.index].clone()),
+            Value::Bool(false) => None,
+            _ => {
+                return Err(Trap::TypeMismatch {
+                    pc: c.pc,
+                    op: Opcode::Filter,
+                })
+            }
+        }
+    } else {
+        Some(value)
+    };
+    if let Some(kept) = kept {
+        c.size.add(bounds::size(&kept, c.pc)?, c.pc)?;
+        c.out.push(kept);
+    }
+    f.locals.truncate(c.locals);
+    c.index += 1;
+    if c.index < items.len() {
         return begin(f);
     }
     let c = f.callbacks.pop().unwrap();

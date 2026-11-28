@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 mod json;
+/// The byte tokenizer, for a reader that selects what it keeps.
+pub use json::Json as Tokens;
 mod matching;
 use alloc::{vec, vec::Vec};
 use exact_core::{

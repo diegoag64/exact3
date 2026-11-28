@@ -136,12 +136,22 @@ impl<V> Candidate<V> {
         equal: fn(&V, &V) -> bool,
     ) -> Result<(), CoreFault> {
         let slot = &sources.slots[id];
-        if !equal(&slot.value, &value) {
+        let previous = self.changes.get(&id);
+        if equal(previous.unwrap_or(&slot.value), &value) {
+            return Ok(());
+        }
+        let changed = !equal(&slot.value, &value);
+        if changed != previous.is_some() {
             let cell = slot.cell.ok_or(CoreFault::StaleScope)?;
-            let next = turn.read_cell(cell)? == DemandValue::Bool(false);
+            let before = turn.read_cell(cell)? == DemandValue::Bool(true);
+            let next = if changed { !before } else { before };
             turn.write_cell(cell, DemandValue::Bool(next))?;
-            affected.extend(sources.readers[id].iter());
+        }
+        affected.extend(sources.readers[id].iter());
+        if changed {
             self.changes.insert(id, value);
+        } else {
+            self.changes.remove(&id);
         }
         Ok(())
     }

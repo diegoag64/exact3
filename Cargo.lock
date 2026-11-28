@@ -915,6 +915,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-core-data"
+version = "0.1.0"
+dependencies = [
+ "exact-core",
+ "exact-core-eval",
+ "exact-plan",
+]
+
+[[package]]
 name = "exact-core-difftest"
 version = "0.1.0"
 dependencies = [
@@ -926,6 +935,7 @@ dependencies = [
  "exact-core-plan",
  "exact-core-regions",
  "exact-plan",
+ "exact-runner",
  "tempfile",
 ]
 
@@ -941,6 +951,7 @@ dependencies = [
  "exact-core-plan",
  "exact-core-regions",
  "exact-engine-api",
+ "exact-engine-calls",
  "exact-engine-host",
  "exact-engine-interim",
  "exact-kernel",
@@ -948,6 +959,7 @@ dependencies = [
  "exact-num",
  "exact-plan",
  "exact-route",
+ "exact-runner",
  "exact-scene",
  "exact-textflow",
  "serde",
@@ -965,6 +977,20 @@ dependencies = [
  "exact-num",
  "exact-plan",
  "exact-route",
+]
+
+[[package]]
+name = "exact-core-fetch"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-core",
+ "exact-core-data",
+ "exact-core-http",
+ "exact-js-value",
+ "exact-num",
+ "exact-plan",
+ "serde_json",
 ]
 
 [[package]]
@@ -991,6 +1017,7 @@ dependencies = [
  "contract",
  "exact-core",
  "exact-core-eval",
+ "exact-core-fetch",
  "exact-core-layout",
  "exact-core-plan",
  "exact-kernel",
@@ -1004,7 +1031,9 @@ version = "0.1.0"
 dependencies = [
  "contract",
  "exact-core",
+ "exact-core-data",
  "exact-core-eval",
+ "exact-core-fetch",
  "exact-core-layout",
  "exact-core-link",
  "exact-core-regions",

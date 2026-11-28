@@ -1,0 +1,5 @@
+check = "cargo test -p exact-core-engine --test comparison replies:: -- --ignored"
+gate = false
+package = "exact-core-engine"
+paths = ["engine/core", "engine/core-data", "engine/core-fetch", "engine/core-http", "engine/core-eval", "engine/core-plan", "engine/core-link", "engine/core-engine", "engine/api", "engine/interim", "apps", "plan", "contract"]
+reason = "Compare current engine and incremental core work, cancellations, verdicts, journals and applied scenes on generated reply schedules."

@@ -40,6 +40,41 @@ fn selected_bodies_boot_and_refuse_a_foreign_body() {
     .contains("unlinked Contract body"));
 }
 
+#[test]
+fn unselected_data_refuses_a_plan_with_sources_before_boot() {
+    let plan = contract::compile(include_str!("fixtures/products/source.contract")).unwrap();
+    let result = exact_core_plan::boot_product::<false>(
+        &plan,
+        7,
+        Default::default(),
+        "/",
+        0.,
+        include!("fixtures/body.expr"),
+    );
+    assert_eq!(
+        result.err().as_deref(),
+        Some("select sources in the product's generated links")
+    );
+}
+
+#[test]
+fn a_product_without_sources_reads_an_unissued_mutation() {
+    let plan = contract::compile(
+        "component App\n  mutation saved as shape string\n  view\n    text `${pending(saved)} ${failed(saved)}`\n",
+    )
+    .unwrap();
+    let linked = exact_core_plan::boot_product::<false>(
+        &plan,
+        7,
+        Default::default(),
+        "/",
+        0.,
+        exact_core_link::DYNAMIC,
+    )
+    .unwrap();
+    assert_eq!(linked.reader().node_at(0).unwrap().text, "false false");
+}
+
 /// A direct-slot alias and a literal text take paths that do not run the
 /// evaluator; each still refuses a body the product did not link.
 #[test]

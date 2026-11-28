@@ -370,7 +370,10 @@ fn remove_rows(sides: &mut exact_scene::Sides, node: u32) {
     include!(concat!(env!("OUT_DIR"), "/sides_remove.rs"));
 }
 
-impl CoreEngine<'_> {
+impl<const DATA: bool> CoreEngine<'_, DATA>
+where
+    Self: DataPath,
+{
     pub(super) fn settle(&mut self, shown: Acknowledgement, present: bool) -> Verdict {
         if shown.session != self.scene.session() {
             return Verdict::WrongSession;

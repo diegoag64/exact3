@@ -455,3 +455,11 @@ owner = "runner"
 [[owner]]
 path = "layout/columns"
 owner = "kernel"
+
+[[owner]]
+path = "engine/core-data"
+owner = "engine"
+
+[[owner]]
+path = "engine/core-fetch"
+owner = "engine"

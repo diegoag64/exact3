@@ -27,4 +27,6 @@ exact_core_plan::Links {
     regions: None,
     clips: None,
     styles: None,
+    data: None,
+    fetches: None,
 }

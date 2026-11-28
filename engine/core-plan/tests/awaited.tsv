@@ -48,3 +48,8 @@ layout.field-cross-alignment	A field centred in a 60 px selected row has its bot
 layout.item-alignment-subtree	An item outside a selected flex formatting context requests its own cross alignment	Apply the item alignment when the retained subtree supplies its layout receipt.
 layout.baseline-subtree	Baseline alignment in a flex context that contains an unmeasured subtree needs its first baseline	Supply the subtree baseline in the same receipt as its placement.
 layout.flex-share-range	In a 1,000,001 px line with three unequal shrinking boxes the first main size is 333322.3125 px in the grid job and 333322.34375 px in the current engine	Prove the accumulated binary32 rounding for large definite bases and item sums.
+resources.entry	A resource of route entry type can answer with a negative visit id; the reference refuses the boot, while the core accepts that id's record shape	Validate the route entry's identity at the typed resource boundary.
+fetches.kept-header	A request template names a kept header value through the secret store	Provide the plan-selected kept-header reader at the request boundary.
+oracle.http	The reference source world refuses a declared HTTP source before it sees a response	Extend the reference world with declared HTTP reply observations, or keep the current-engine schedule as the comparison for those plans.
+mutations.assigned	A StoreSlot explicitly assigns a mutation result while a send can still be live	Apply the assignment's failure reset and newest-wins retirement in the mutation's turn.
+send.operand-range	A send names a mutation or source string beyond the selected evaluator's 24-bit index range	Lower the full-width operands into a separate selected record.

@@ -93,6 +93,14 @@ fn failures(lowering: impl Fn(&[u8]) -> Result<Vec<Step>, String>) -> (Vec<Strin
                 }));
                 match (outcome, len) {
                     (Err(_), _) => failures.push(format!("{case}: panicked")),
+                    (Ok(Err(reason)), Some(_))
+                        if op == Opcode::Send
+                            && at < 2
+                            && index >= 1 << 24
+                            && reason == "send.operand-range" =>
+                    {
+                        trapped += 1;
+                    }
                     (Ok(Ok(Err(Trap::Malformed { pc }))), Some(_)) if pc == prelude.len() => {
                         trapped += 1
                     }
@@ -112,8 +120,8 @@ fn failures(lowering: impl Fn(&[u8]) -> Result<Vec<Step>, String>) -> (Vec<Strin
 fn every_table_operand_traps_as_malformed_at_its_position() {
     let (failures, trapped) = failures(lower);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    // Str, LoadSlot, LoadDerive, StoreSlot and Record, three indices each.
-    assert_eq!(trapped, 15);
+    // Thirteen indexed operands, three values each.
+    assert_eq!(trapped, 39);
 }
 
 /// The accessor this check replaced indexed the strings table directly.
@@ -224,4 +232,57 @@ fn conditions_and_options_preserve_operands_and_trap_at_the_failed_instruction()
         ]),
         Ok(Value::Unit)
     );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn filtering_reads_the_predicate_once_per_original_item() {
+    struct Inputs {
+        items: Value,
+        reads: usize,
+    }
+    impl Scope for Inputs {
+        fn slot(&mut self, id: SlotsId, _: usize) -> Result<Value, Trap> {
+            match id.0 {
+                0 => Ok(self.items.clone()),
+                1 => {
+                    self.reads += 1;
+                    Ok(Value::Number(0.))
+                }
+                _ => panic!("unrelated slot"),
+            }
+        }
+        fn executable(&self, _: u32) -> Option<std::rc::Rc<[Step]>> {
+            None
+        }
+        fn cut(&self, region: Option<u32>) -> Option<u16> {
+            region.is_none().then_some(0)
+        }
+    }
+
+    let plan = contract::compile(
+        "component App\n  state items = [0]\n  state skip = 0\n  derive kept = items.filter((item, index) => item != skip and item == index)\n  view\n    text `${kept.length}`\n",
+    ).unwrap();
+    let steps = lower(plan.code(plan.derives[0].body)).unwrap();
+    for n in [8, 64] {
+        let mut inputs = Inputs {
+            items: Value::list((0..n).map(|i| Value::Number(i as f64)).collect()),
+            reads: 0,
+        };
+        let bound = |reads| (reads == n).then_some(()).ok_or((reads, n));
+        let start = std::time::Instant::now();
+        let value = run(&steps, &plan, &mut inputs).unwrap();
+        println!(
+            "{n} items, {} predicate reads in {:?}",
+            inputs.reads,
+            start.elapsed()
+        );
+        assert_eq!(
+            value,
+            Value::list((1..n).map(|i| Value::Number(i as f64)).collect())
+        );
+        assert_eq!(bound(inputs.reads), Ok(()));
+        assert_eq!(run(&steps, &plan, &mut inputs).unwrap(), value);
+        assert_eq!(bound(inputs.reads), Err((2 * n, n)));
+    }
 }

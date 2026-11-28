@@ -420,6 +420,7 @@ fn install_after_commit_allocates_nothing() {
         candidate.changes.insert(0, Value::Bool(false));
         candidate.subscribe(&state.graph, 0, BTreeSet::from([0, 2]));
         let prepared = Prepared {
+            work: None,
             candidate,
             runs: 1,
             region_reads: None,
@@ -429,7 +430,7 @@ fn install_after_commit_allocates_nothing() {
         s.journal.reserve(1);
         let journal = &mut s.journal;
         let n = allocations(|| {
-            install(state, &mut s.mounted, journal, prepared);
+            install::<true>(state, &mut s.mounted, journal, prepared);
             if seed {
                 state.graph.readers[3].insert(7);
             }

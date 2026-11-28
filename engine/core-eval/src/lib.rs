@@ -90,6 +90,9 @@ pub trait Scope {
     fn derive(&mut self, _index: u32, pc: usize) -> Result<Value, Trap> {
         Err(Trap::Malformed { pc })
     }
+    fn resource(&mut self, _index: u32, _part: ResourcePart, pc: usize) -> Result<Value, Trap> {
+        Err(Trap::Malformed { pc })
+    }
     /// A derive's lowered body, which the scope that owns the plan's derives holds.
     fn executable(&self, id: u32) -> Option<std::rc::Rc<[Step]>>;
     /// The frame depth a region's owner sits at; `None` region names the root.
@@ -106,8 +109,30 @@ pub trait Scope {
     fn store(&mut self, slot: SlotsId, _: Value, pc: usize) -> Result<(), Trap> {
         Err(Trap::WriteNotDeclared { pc, slot: slot.0 })
     }
+    fn refresh(&mut self, _resource: usize, pc: usize) -> Result<(), Trap> {
+        Err(Trap::Malformed { pc })
+    }
+    fn mutation(&mut self, _index: usize, _failed: bool, pc: usize) -> Result<Value, Trap> {
+        Err(Trap::Malformed { pc })
+    }
+    fn send(
+        &mut self,
+        _index: usize,
+        _source: exact_plan::StrId,
+        _args: Vec<Value>,
+        pc: usize,
+    ) -> Result<(), Trap> {
+        Err(Trap::Malformed { pc })
+    }
     /// Journal a refused intent; the caller keeps it only when its turn commits.
     fn refuse(&mut self, _intent: &str, _message: &str) {}
+}
+
+#[derive(Clone, Copy)]
+pub enum ResourcePart {
+    Value,
+    Pending,
+    Failed,
 }
 
 #[derive(Clone)]
@@ -202,7 +227,7 @@ fn evaluate(
 
 pub mod op {
     use super::*;
-    pub use crate::callback::{bind, drop_local, local, map};
+    pub use crate::callback::{bind, drop_local, filter, local, map};
     pub use crate::expressions::*;
     pub fn number(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
         f.stack.push(Value::Number(f64::from_bits(s.operand)));
@@ -254,6 +279,57 @@ pub mod op {
         f.stack.push(value);
         Ok(())
     }
+    fn resource(f: &mut Frame<'_>, s: &Step, part: ResourcePart) -> Result<(), Trap> {
+        let index = f.index(s, f.plan.resources.len())?;
+        f.stack.push(f.scope.resource(index, part, s.pc)?);
+        Ok(())
+    }
+    pub fn load_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+        resource(f, s, ResourcePart::Value)
+    }
+    pub fn pending_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+        resource(f, s, ResourcePart::Pending)
+    }
+    pub fn failed_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+        resource(f, s, ResourcePart::Failed)
+    }
+    pub fn refresh(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+        let index = f.index(s, f.plan.resources.len())?;
+        if f.depth != 0 {
+            return Err(Trap::Malformed { pc: s.pc });
+        }
+        f.scope.refresh(index as usize, s.pc)
+    }
+    pub fn pending_mutation(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+        mutation(f, s, false)
+    }
+    pub fn failed_mutation(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+        mutation(f, s, true)
+    }
+    fn mutation(f: &mut Frame<'_>, s: &Step, failed: bool) -> Result<(), Trap> {
+        let index = f.index(s, f.plan.mutations.len())?;
+        f.stack
+            .push(f.scope.mutation(index as usize, failed, s.pc)?);
+        Ok(())
+    }
+    pub fn send(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+        let index = (s.operand >> 40) as usize;
+        let source = exact_plan::StrId(((s.operand >> 16) & 0xff_ffff) as u32);
+        let arity = (s.operand as u16) as usize;
+        if f.depth != 0
+            || index >= f.plan.mutations.len()
+            || source.0 as usize >= f.plan.strings.len()
+        {
+            return Err(Trap::Malformed { pc: s.pc });
+        }
+        let start = f
+            .stack
+            .len()
+            .checked_sub(arity)
+            .ok_or(Trap::StackUnderflow { pc: s.pc })?;
+        let args = f.stack.split_off(start);
+        f.scope.send(index, source, args, s.pc)
+    }
     pub fn store_slot(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
         let slot = f.index(s, f.plan.slots.len())?;
         if f.depth != 0 {
@@ -290,10 +366,13 @@ macro_rules! handlers {
 handlers! {
     Number => number, Str => string, LoadSlot => load_slot,
     LoadDerive => load_derive, StoreSlot => store_slot, Return => finish,
+    LoadResource => load_resource, PendingResource => pending_resource, FailedResource => failed_resource,
+    Refresh => refresh,
+    Send => send, PendingMutation => pending_mutation, FailedMutation => failed_mutation,
     Unit => unit, Bool => boolean, Add => add, Mul => mul, Neg => neg, Field => field, Concat => concat, Eq => equal, Ne => equal,
     Gt => greater, Not => not, JumpIfNone => if_none, Pop => pop, Unwrap => unwrap,
     Jump => jump, JumpIfFalse => conditional, LoadItem => item, LoadIndex => index, LoadParam => param,
-    BindLocal => bind, LoadLocal => local, DropLocal => drop_local, Map => map,
+    BindLocal => bind, LoadLocal => local, DropLocal => drop_local, Map => map, Filter => filter,
     Record => record, List => list, Some => some, None => none,
 }
 
@@ -333,11 +412,18 @@ fn resolve(bytes: &[u8]) -> Result<Vec<(Step, &'static str)>, String> {
         };
         if matches!(
             op,
-            Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone | Opcode::Map
+            Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone | Opcode::Map | Opcode::Filter
         ) {
             jumps.push(steps.len());
         }
-        let operand = if op == Opcode::Ne { 1 } else { operand };
+        let operand = match op {
+            Opcode::Ne => 1,
+            Opcode::Send if args[0] < 1 << 24 && args[1] < 1 << 24 => {
+                (args[0] << 40) | (args[1] << 16) | args[2]
+            }
+            Opcode::Send => return Err("send.operand-range".into()),
+            _ => operand,
+        };
         steps.push((Step { run, pc, operand }, name));
     }
     for index in jumps {

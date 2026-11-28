@@ -1,14 +1,14 @@
 family	equal	unit	differs	unverified	refused
 arithmetic	2	0	0	0	0
 controls	4	0	0	0	0
-corpus/actions	23	0	0	0	22
+corpus/actions	25	0	0	0	20
 corpus/components	7	0	0	0	41
 corpus/counter.contract	1	0	0	0	0
 corpus/derives	2	0	0	0	3
-corpus/edge	4	0	0	0	51
+corpus/edge	8	0	0	0	47
 corpus/fns	1	0	0	0	4
 corpus/format	0	0	0	0	13
-corpus/lists	4	0	0	1	11
+corpus/lists	7	0	0	1	8
 corpus/localized	0	0	0	0	1
 corpus/localized-formats	0	0	0	0	1
 corpus/localized-formats-at	0	0	0	0	1
@@ -18,16 +18,16 @@ corpus/numbers	1	0	0	0	28
 corpus/options	8	0	0	0	3
 corpus/persist	0	0	0	0	4
 corpus/properties	7	0	0	0	14
-corpus/records	9	0	0	0	3
-corpus/resources	0	0	0	0	16
+corpus/records	10	0	0	0	2
+corpus/resources	6	0	0	0	10
 corpus/routes	4	0	0	0	28
-corpus/rows	0	0	0	0	18
-corpus/shell	0	0	0	0	4
+corpus/rows	2	0	0	0	16
+corpus/shell	1	0	0	0	3
 corpus/text	26	0	0	0	9
 corpus/timers	4	0	0	0	32
 corpus/trace	0	0	0	0	4
 corpus/typescript	0	0	0	0	206
-corpus/views	4	0	0	0	12
+corpus/views	5	0	0	0	11
 departures	2	0	2	1	0
 events	2	0	0	0	0
 expression	2	0	0	0	0
@@ -39,7 +39,7 @@ turns	2	0	0	0	0
 case	corpus/actions	"corpus/actions/calls/chain.contract: chain"	equal
 case	corpus/actions	"corpus/actions/calls/child-same.contract: own action"	refused	slots.late
 case	corpus/actions	"corpus/actions/calls/inject.contract: inject"	refused	slots.late
-case	corpus/actions	"corpus/actions/calls/prop-row.contract: prop call in a row"	refused	completion.sources
+case	corpus/actions	"corpus/actions/calls/prop-row.contract: prop call in a row"	equal
 case	corpus/actions	"corpus/actions/calls/sequence.contract: positions"	equal
 case	corpus/actions	"corpus/actions/calls/shadow.contract: shadow"	equal
 case	corpus/actions	"corpus/actions/calls/trap.contract: nothing lands"	refused	opcode.Div
@@ -60,7 +60,7 @@ case	corpus/actions	"corpus/actions/last-write-wins.contract: three writes"	equa
 case	corpus/actions	"corpus/actions/let.contract: local after write sees pre-state"	equal
 case	corpus/actions	"corpus/actions/let.contract: block scoping"	equal
 case	corpus/actions	"corpus/actions/let.contract: let chain"	equal
-case	corpus/actions	"corpus/actions/match-first.contract: scan"	refused	completion.sources
+case	corpus/actions	"corpus/actions/match-first.contract: scan"	equal
 case	corpus/actions	"corpus/actions/params.contract: curried args"	equal
 case	corpus/actions	"corpus/actions/params.contract: args track state"	equal
 case	corpus/actions	"corpus/actions/params.contract: bool arg"	equal
@@ -88,7 +88,7 @@ case	corpus/components	"corpus/components/deep-derive.contract: deep"	equal
 case	corpus/components	"corpus/components/derive-fn.contract: derive values leave function calls intact"	refused	slots.late
 case	corpus/components	"corpus/components/derive-view-shadow.contract: a child derive keeps its defining scope under view binders"	refused	opcode.LoadBound
 case	corpus/components	"corpus/components/device-facts.contract: child device facts share declarations and preserve function calls"	refused	completion.exactPage
-case	corpus/components	"corpus/components/fill-per-row.contract: each row's fill counts alone"	refused	completion.sources
+case	corpus/components	"corpus/components/fill-per-row.contract: each row's fill counts alone"	refused	opcode.Ge
 case	corpus/components	"corpus/components/fill-state-when.contract: hiding the slot's arm resets the fill's child"	refused	slots.late
 case	corpus/components	"corpus/components/fill-twice.contract: each children is its own instance"	refused	slots.late
 case	corpus/components	"corpus/components/fn-binders.contract: binders preserve function calls and handlers still call the action"	equal
@@ -107,7 +107,7 @@ case	corpus/components	"corpus/components/prop-sharing.contract: sharing preserv
 case	corpus/components	"corpus/components/props.contract: props follow"	equal
 case	corpus/components	"corpus/components/provide-inject.contract: provided values"	equal
 case	corpus/components	"corpus/components/provide-view-shadow.contract: a provided value keeps its defining scope under root view binders"	refused	opcode.LoadBound
-case	corpus/components	"corpus/components/slot-in-rows.contract: fills per row"	refused	completion.sources
+case	corpus/components	"corpus/components/slot-in-rows.contract: fills per row"	refused	opcode.Ge
 case	corpus/components	"corpus/components/state-fn.contract: state values leave function calls intact"	refused	slots.late
 case	corpus/components	"corpus/components/tab-eligibility.contract: literal panels defer across components and fills, stopping at a route"	refused	layout.flex-min-content
 case	corpus/components	"corpus/components/tab-eligibility.contract: literal panels defer across components and fills, stopping at a route (prerendered)"	refused	layout.flex-min-content
@@ -132,13 +132,13 @@ case	corpus/components	"corpus/components/view-syntax-names.contract: style name
 case	corpus/counter.contract	"corpus/counter.contract: increments"	equal
 case	corpus/derives	"corpus/derives/chain.contract: chain"	equal
 case	corpus/derives	"corpus/derives/chain.contract: propagates"	equal
-case	corpus/derives	"corpus/derives/reads-mutation.contract: mutation derives"	refused	completion.sources
+case	corpus/derives	"corpus/derives/reads-mutation.contract: mutation derives"	refused	send.sources
 case	corpus/derives	"corpus/derives/root-derive-nonfinite.contract: root derive refuses"	refused	opcode.Div
 case	corpus/derives	"corpus/derives/types.contract: types"	refused	opcode.Rem
 case	corpus/edge	"corpus/edge/action-body-now.contract: body reads the clock"	equal
 case	corpus/edge	"corpus/edge/argument-nonfinite.contract: non-finite arguments are refused"	refused	opcode.Div
-case	corpus/edge	"corpus/edge/body-reads-clock-derive.contract: the body reads the pre-state"	refused	completion.sources
-case	corpus/edge	"corpus/edge/boot-refused-with-source.contract: boot refused"	refused	completion.sources
+case	corpus/edge	"corpus/edge/body-reads-clock-derive.contract: the body reads the pre-state"	equal
+case	corpus/edge	"corpus/edge/boot-refused-with-source.contract: boot refused"	refused	opcode.Div
 case	corpus/edge	"corpus/edge/date-invalid.contract: valid date"	refused	layout.control-metrics
 case	corpus/edge	"corpus/edge/date-invalid.contract: not a date"	refused	layout.control-metrics
 case	corpus/edge	"corpus/edge/date-invalid.contract: after max"	refused	layout.control-metrics
@@ -149,18 +149,18 @@ case	corpus/edge	"corpus/edge/input-attrs.contract: readonly"	refused	prop.disab
 case	corpus/edge	"corpus/edge/input-attrs.contract: disabled"	refused	prop.disabled
 case	corpus/edge	"corpus/edge/input-attrs.contract: number"	refused	prop.disabled
 case	corpus/edge	"corpus/edge/input-handler-not-change.contract: events"	equal
-case	corpus/edge	"corpus/edge/key-infinity.contract: infinite keys"	refused	completion.sources
-case	corpus/edge	"corpus/edge/key-nan.contract: nan keys"	refused	completion.sources
-case	corpus/edge	"corpus/edge/key-signed-zero.contract: signed zero keys"	refused	completion.sources
-case	corpus/edge	"corpus/edge/open-list-slot.contract: list slot"	refused	completion.sources
+case	corpus/edge	"corpus/edge/key-infinity.contract: infinite keys"	refused	opcode.Div
+case	corpus/edge	"corpus/edge/key-nan.contract: nan keys"	refused	opcode.Div
+case	corpus/edge	"corpus/edge/key-signed-zero.contract: signed zero keys"	refused	opcode.Ge
+case	corpus/edge	"corpus/edge/open-list-slot.contract: list slot"	equal
 case	corpus/edge	"corpus/edge/radio-own-value.contract: its own value"	refused	layout.control-metrics
 case	corpus/edge	"corpus/edge/radio-own-value.contract: on without a value"	refused	layout.control-metrics
 case	corpus/edge	"corpus/edge/radio-own-value.contract: another value"	refused	layout.control-metrics
 case	corpus/edge	"corpus/edge/range-input-text.contract: range gets text"	refused	layout.control-metrics
-case	corpus/edge	"corpus/edge/resource-arg-signed-zero.contract: negate the argument"	refused	completion.sources
-case	corpus/edge	"corpus/edge/resource-chain.contract: chain settles"	refused	completion.sources
-case	corpus/edge	"corpus/edge/row-action-root-write.contract: row and root"	refused	completion.sources
-case	corpus/edge	"corpus/edge/row-init-nonfinite.contract: growing"	refused	completion.sources
+case	corpus/edge	"corpus/edge/resource-arg-signed-zero.contract: negate the argument"	equal
+case	corpus/edge	"corpus/edge/resource-chain.contract: chain settles"	equal
+case	corpus/edge	"corpus/edge/row-action-root-write.contract: row and root"	refused	opcode.Ge
+case	corpus/edge	"corpus/edge/row-init-nonfinite.contract: growing"	refused	opcode.Div
 case	corpus/edge	"corpus/edge/row-key-clock.contract: a retained key sees the clock of the current turn"	refused	opcode.Div
 case	corpus/edge	"corpus/edge/row-key-signed-zero.contract: a retained position changing to negative zero rechecks its key"	refused	opcode.Div
 case	corpus/edge	"corpus/edge/row-keys-before-init.contract: the last key can refuse before the first row initializer traps"	refused	opcode.Div
@@ -186,7 +186,7 @@ case	corpus/edge	"corpus/edge/timer-fire-limit.contract: one over the limit"	ref
 case	corpus/edge	"corpus/edge/timer-fractional.contract: fractions"	refused	completion.timers.interval_ms
 case	corpus/edge	"corpus/edge/timer-refused-midway.contract: refused tick"	refused	completion.timers.interval_ms
 case	corpus/edge	"corpus/edge/timer-refused-midway.contract: refusal state"	refused	completion.timers.interval_ms
-case	corpus/edge	"corpus/edge/timer-writes-row-slot.contract: rows across ticks"	refused	completion.sources
+case	corpus/edge	"corpus/edge/timer-writes-row-slot.contract: rows across ticks"	refused	completion.timers.interval_ms
 case	corpus/edge	"corpus/edge/tostring-shortest-tie.contract: tie goes to even digit"	equal
 case	corpus/edge	"corpus/edge/typed-controls.contract: checkbox gets text"	refused	layout.control-metrics
 case	corpus/edge	"corpus/edge/typed-controls.contract: textarea"	refused	layout.control-metrics
@@ -208,22 +208,22 @@ case	corpus/format	"corpus/format/time-date.contract: offsets"	refused	opcode.Di
 case	corpus/format	"corpus/format/time-date.contract: clock"	refused	opcode.Div
 case	corpus/format	"corpus/format/to-fixed.contract: values"	refused	opcode.Div
 case	corpus/format	"corpus/format/to-fixed.contract: changed"	refused	opcode.Div
-case	corpus/lists	"corpus/lists/at-index.contract: indices"	refused	completion.sources
+case	corpus/lists	"corpus/lists/at-index.contract: indices"	refused	opcode.Div
 case	corpus/lists	"corpus/lists/construct.contract: construct"	refused	opcode.Div
-case	corpus/lists	"corpus/lists/equality.contract: list equality"	refused	completion.sources
+case	corpus/lists	"corpus/lists/equality.contract: list equality"	equal
 case	corpus/lists	"corpus/lists/flat.contract: one level, in order"	equal
-case	corpus/lists	"corpus/lists/fn-over-lists.contract: fns over lists"	refused	completion.sources
-case	corpus/lists	"corpus/lists/index-callbacks.contract: index callbacks"	refused	completion.sources
-case	corpus/lists	"corpus/lists/join.contract: joins"	refused	completion.sources
+case	corpus/lists	"corpus/lists/fn-over-lists.contract: fns over lists"	refused	opcode.Ge
+case	corpus/lists	"corpus/lists/index-callbacks.contract: index callbacks"	refused	opcode.Div
+case	corpus/lists	"corpus/lists/join.contract: joins"	equal
 case	corpus/lists	"corpus/lists/literals.contract: literals"	equal
-case	corpus/lists	"corpus/lists/map-filter.contract: list properties"	refused	completion.sources
-case	corpus/lists	"corpus/lists/nested.contract: nested"	refused	completion.sources
+case	corpus/lists	"corpus/lists/map-filter.contract: list properties"	equal
+case	corpus/lists	"corpus/lists/nested.contract: nested"	refused	opcode.Ge
 case	corpus/lists	"corpus/lists/positions.contract: positions"	refused	opcode.Div
 case	corpus/lists	"corpus/lists/range.contract: counts from zero"	equal
 case	corpus/lists	"corpus/lists/range.contract: a count that is not whole refuses the commit"	equal
 case	corpus/lists	"corpus/lists/range.contract: past the bound"	unverified	refusal-reason: core `Trap(IterationLimit { pc: 5 })`, reference `unsupported: `range` past the list bound`
-case	corpus/lists	"corpus/lists/sort-by.contract: stable by one key, both directions"	refused	completion.sources
-case	corpus/lists	"corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write"	refused	completion.sources
+case	corpus/lists	"corpus/lists/sort-by.contract: stable by one key, both directions"	refused	opcode.Div
+case	corpus/lists	"corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write"	refused	opcode.Div
 case	corpus/localized	"corpus/localized/texts.contract: texts"	refused	header.locale
 case	corpus/localized-formats	"corpus/localized-formats/formats.contract: formats"	refused	header.format
 case	corpus/localized-formats-at	"corpus/localized-formats-at/formats.contract: Austrian money"	refused	header.format
@@ -238,23 +238,23 @@ case	corpus/logic	"corpus/logic/compare-strings.contract: equal"	equal
 case	corpus/logic	"corpus/logic/compare-strings.contract: edits"	equal
 case	corpus/logic	"corpus/logic/short-circuit.contract: zero"	refused	opcode.Div
 case	corpus/logic	"corpus/logic/short-circuit.contract: nonzero"	refused	opcode.Div
-case	corpus/mutations	"corpus/mutations/queue-then.contract: one then a reply, before the timer"	refused	completion.sources
-case	corpus/mutations	"corpus/mutations/queue-timer-sends.contract: beats"	refused	completion.sources
-case	corpus/mutations	"corpus/mutations/queue-two-sends.contract: two sends, in order"	refused	completion.sources
-case	corpus/mutations	"corpus/mutations/refresh.contract: poke and reload"	refused	completion.sources
-case	corpus/mutations	"corpus/mutations/refused-send.contract: refused send"	refused	completion.sources
-case	corpus/mutations	"corpus/mutations/send-in-branch.contract: branches"	refused	completion.sources
-case	corpus/mutations	"corpus/mutations/send.contract: idle"	refused	completion.sources
-case	corpus/mutations	"corpus/mutations/send.contract: send answers"	refused	completion.sources
-case	corpus/mutations	"corpus/mutations/then-chain.contract: chain"	refused	completion.sources
-case	corpus/mutations	"corpus/mutations/then-refused.contract: refused then"	refused	completion.sources
-case	corpus/mutations	"corpus/mutations/then-timer-race.contract: race"	refused	completion.sources
-case	corpus/mutations	"corpus/mutations/then.contract: an input lands its then"	refused	completion.sources
-case	corpus/mutations	"corpus/mutations/then.contract: armed again by each answer"	refused	completion.sources
-case	corpus/mutations	"corpus/mutations/timer-send.contract: beats"	refused	completion.sources
-case	corpus/mutations	"corpus/mutations/two-sends.contract: exclusive branches"	refused	completion.sources
-case	corpus/mutations	"corpus/mutations/two-sends.contract: two mutations"	refused	completion.sources
-case	corpus/mutations	"corpus/mutations/two-sends.contract: read sees pre-state"	refused	completion.sources
+case	corpus/mutations	"corpus/mutations/queue-then.contract: one then a reply, before the timer"	refused	completion.timers.interval_ms
+case	corpus/mutations	"corpus/mutations/queue-timer-sends.contract: beats"	refused	completion.timers.interval_ms
+case	corpus/mutations	"corpus/mutations/queue-two-sends.contract: two sends, in order"	refused	completion.timers.interval_ms
+case	corpus/mutations	"corpus/mutations/refresh.contract: poke and reload"	refused	send.sources
+case	corpus/mutations	"corpus/mutations/refused-send.contract: refused send"	refused	opcode.Div
+case	corpus/mutations	"corpus/mutations/send-in-branch.contract: branches"	refused	send.sources
+case	corpus/mutations	"corpus/mutations/send.contract: idle"	refused	send.sources
+case	corpus/mutations	"corpus/mutations/send.contract: send answers"	refused	send.sources
+case	corpus/mutations	"corpus/mutations/then-chain.contract: chain"	refused	mutations.then
+case	corpus/mutations	"corpus/mutations/then-refused.contract: refused then"	refused	completion.timers.interval_ms
+case	corpus/mutations	"corpus/mutations/then-timer-race.contract: race"	refused	completion.timers.interval_ms
+case	corpus/mutations	"corpus/mutations/then.contract: an input lands its then"	refused	mutations.then
+case	corpus/mutations	"corpus/mutations/then.contract: armed again by each answer"	refused	mutations.then
+case	corpus/mutations	"corpus/mutations/timer-send.contract: beats"	refused	completion.timers.interval_ms
+case	corpus/mutations	"corpus/mutations/two-sends.contract: exclusive branches"	refused	opcode.Rem
+case	corpus/mutations	"corpus/mutations/two-sends.contract: two mutations"	refused	opcode.Rem
+case	corpus/mutations	"corpus/mutations/two-sends.contract: read sees pre-state"	refused	opcode.Rem
 case	corpus/numbers	"corpus/numbers/arith.contract: initial values"	refused	opcode.Div
 case	corpus/numbers	"corpus/numbers/arith.contract: change divisor"	refused	opcode.Div
 case	corpus/numbers	"corpus/numbers/ceil-round.contract: values"	refused	opcode.Div
@@ -286,7 +286,7 @@ case	corpus/numbers	"corpus/numbers/sin-cos-sum.contract: zeros, nonfinite argum
 case	corpus/numbers	"corpus/numbers/sin-cos-sum.contract: argument reduction and updates"	refused	opcode.Div
 case	corpus/options	"corpus/options/compare.contract: none none"	equal
 case	corpus/options	"corpus/options/compare.contract: some vs none"	equal
-case	corpus/options	"corpus/options/first-match.contract: first"	refused	completion.sources
+case	corpus/options	"corpus/options/first-match.contract: first"	refused	opcode.LoadBound
 case	corpus/options	"corpus/options/match-expr.contract: none"	equal
 case	corpus/options	"corpus/options/match-expr.contract: some"	equal
 case	corpus/options	"corpus/options/match-stmt.contract: save with nothing"	equal
@@ -299,23 +299,23 @@ case	corpus/persist	"corpus/persist/settings.contract: the store follows the sta
 case	corpus/persist	"corpus/persist/settings.contract: the store follows the state (stored)"	refused	opcode.Div
 case	corpus/persist	"corpus/persist/settings.contract: a refused commit keeps nothing"	refused	opcode.Div
 case	corpus/persist	"corpus/persist/settings.contract: a refused commit keeps nothing (stored)"	refused	opcode.Div
-case	corpus/properties	"corpus/properties/clock-until.contract: a then wrote the slot before the wait"	refused	completion.sources
-case	corpus/properties	"corpus/properties/clock-until.contract: a wait does not fire a pending timer"	refused	completion.sources
-case	corpus/properties	"corpus/properties/clock-until.contract: field waits read the observation without firing a timer"	refused	completion.sources
+case	corpus/properties	"corpus/properties/clock-until.contract: a then wrote the slot before the wait"	refused	completion.timers.interval_ms
+case	corpus/properties	"corpus/properties/clock-until.contract: a wait does not fire a pending timer"	refused	completion.timers.interval_ms
+case	corpus/properties	"corpus/properties/clock-until.contract: field waits read the observation without firing a timer"	refused	completion.timers.interval_ms
 case	corpus/properties	"corpus/properties/false.contract: explored"	equal
 case	corpus/properties	"corpus/properties/holds.contract: add twice"	equal
-case	corpus/properties	"corpus/properties/land.contract: the mutation clock lands the remaining then and timer"	refused	completion.sources
-case	corpus/properties	"corpus/properties/land.contract: data with nothing armed"	refused	completion.sources
-case	corpus/properties	"corpus/properties/land.contract: inputs land their continuations before expectations"	refused	completion.sources
-case	corpus/properties	"corpus/properties/land.contract: settle follows the mutation clock"	refused	completion.sources
-case	corpus/properties	"corpus/properties/never-then.contract: the continuation refuses"	refused	completion.sources
+case	corpus/properties	"corpus/properties/land.contract: the mutation clock lands the remaining then and timer"	refused	completion.timers.interval_ms
+case	corpus/properties	"corpus/properties/land.contract: data with nothing armed"	refused	completion.timers.interval_ms
+case	corpus/properties	"corpus/properties/land.contract: inputs land their continuations before expectations"	refused	completion.timers.interval_ms
+case	corpus/properties	"corpus/properties/land.contract: settle follows the mutation clock"	refused	completion.timers.interval_ms
+case	corpus/properties	"corpus/properties/never-then.contract: the continuation refuses"	refused	mutations.then
 case	corpus/properties	"corpus/properties/settle.contract: settle reads the task armed by the input"	refused	completion.timers.interval_ms
 case	corpus/properties	"corpus/properties/stays-false.contract: explored"	equal
 case	corpus/properties	"corpus/properties/stays.contract: load twice"	equal
 case	corpus/properties	"corpus/properties/suggest-frame.contract: the search has not reached the extra write"	equal
 case	corpus/properties	"corpus/properties/suggest-parameter.contract: the observed button does not bound the input"	equal
 case	corpus/properties	"corpus/properties/suggest-stays.contract: a reset lies beyond the observed prefix"	equal
-case	corpus/properties	"corpus/properties/suggest-then.contract: a later answer has another literal"	refused	completion.sources
+case	corpus/properties	"corpus/properties/suggest-then.contract: a later answer has another literal"	refused	mutations.then
 case	corpus/properties	"corpus/properties/suggest-whole.contract: whole observations do not bound the clock"	refused	opcode.Div
 case	corpus/properties	"corpus/properties/value-refusals.contract: a non-finite write rolls back"	refused	opcode.Div
 case	corpus/properties	"corpus/properties/value-refusals.contract: a non-finite argument refuses before the body"	refused	opcode.Div
@@ -326,35 +326,35 @@ case	corpus/records	"corpus/records/build-copy.contract: nested copy"	equal
 case	corpus/records	"corpus/records/build-copy.contract: record argument"	equal
 case	corpus/records	"corpus/records/equality.contract: equal records"	equal
 case	corpus/records	"corpus/records/equality.contract: after a change"	equal
-case	corpus/records	"corpus/records/length-field.contract: a field named length is read and written"	refused	opcode.Filter
+case	corpus/records	"corpus/records/length-field.contract: a field named length is read and written"	equal
 case	corpus/records	"corpus/records/nested-equality.contract: nested equality"	equal
-case	corpus/records	"corpus/records/observation-paths.contract: field expectations"	refused	completion.sources
-case	corpus/records	"corpus/records/observation-paths.contract: field waits after a continuation"	refused	completion.sources
+case	corpus/records	"corpus/records/observation-paths.contract: field expectations"	refused	mutations.then
+case	corpus/records	"corpus/records/observation-paths.contract: field waits after a continuation"	refused	mutations.then
 case	corpus/records	"corpus/records/option-fields.contract: options in records"	equal
 case	corpus/records	"corpus/records/option-fields.contract: option of record"	equal
-case	corpus/resources	"corpus/resources/current.contract: current after each ask"	refused	completion.sources
-case	corpus/resources	"corpus/resources/each.contract: each element"	refused	completion.sources
-case	corpus/resources	"corpus/resources/gate-status-count-first.contract: status dependency settles at boot"	refused	completion.sources
-case	corpus/resources	"corpus/resources/gate-status-count-first.contract: status dependency settles when the gate opens"	refused	completion.sources
-case	corpus/resources	"corpus/resources/gate-status-more-first.contract: status dependency settles at boot"	refused	completion.sources
-case	corpus/resources	"corpus/resources/gate-status-more-first.contract: status dependency settles when the gate opens"	refused	completion.sources
-case	corpus/resources	"corpus/resources/gate.contract: close, refresh while idle, wake"	refused	completion.sources
-case	corpus/resources	"corpus/resources/gate.contract: wake with new arguments"	refused	completion.sources
+case	corpus/resources	"corpus/resources/current.contract: current after each ask"	refused	opcode.CurrentResource
+case	corpus/resources	"corpus/resources/each.contract: each element"	refused	resources.each
+case	corpus/resources	"corpus/resources/gate-status-count-first.contract: status dependency settles at boot"	equal
+case	corpus/resources	"corpus/resources/gate-status-count-first.contract: status dependency settles when the gate opens"	equal
+case	corpus/resources	"corpus/resources/gate-status-more-first.contract: status dependency settles at boot"	equal
+case	corpus/resources	"corpus/resources/gate-status-more-first.contract: status dependency settles when the gate opens"	equal
+case	corpus/resources	"corpus/resources/gate.contract: close, refresh while idle, wake"	refused	opcode.CurrentResource
+case	corpus/resources	"corpus/resources/gate.contract: wake with new arguments"	refused	opcode.CurrentResource
 case	corpus/resources	"corpus/resources/module-unanswered.contract: an unanswered read is no fact"	refused	completion.modules.live
 case	corpus/resources	"corpus/resources/module.contract: the module's status holds through a re-asked source"	refused	completion.modules.live
-case	corpus/resources	"corpus/resources/nonfinite-args.contract: non-finite arguments refuse and signed zeros cross"	refused	completion.sources
-case	corpus/resources	"corpus/resources/pending-failed.contract: never pending"	refused	completion.sources
-case	corpus/resources	"corpus/resources/primitive.contract: requery on change"	refused	completion.sources
-case	corpus/resources	"corpus/resources/record-args.contract: args"	refused	completion.sources
-case	corpus/resources	"corpus/resources/resource-in-rows.contract: renders"	refused	completion.sources
-case	corpus/resources	"corpus/resources/select-outside.contract: a missing reply after an unsupported select is outside"	refused	completion.sources
+case	corpus/resources	"corpus/resources/nonfinite-args.contract: non-finite arguments refuse and signed zeros cross"	refused	opcode.Div
+case	corpus/resources	"corpus/resources/pending-failed.contract: never pending"	refused	opcode.FailureResource
+case	corpus/resources	"corpus/resources/primitive.contract: requery on change"	equal
+case	corpus/resources	"corpus/resources/record-args.contract: args"	equal
+case	corpus/resources	"corpus/resources/resource-in-rows.contract: renders"	refused	layout.flex-min-content
+case	corpus/resources	"corpus/resources/select-outside.contract: a missing reply after an unsupported select is outside"	refused	completion.timers.interval_ms
 case	corpus/routes	"corpus/routes/binding-trap.contract: a handler can unset a bad href and recover"	refused	completion.timers.interval_ms
 case	corpus/routes	"corpus/routes/binding-trap.contract: a timer can unset a bad href and keep firing"	refused	completion.timers.interval_ms
-case	corpus/routes	"corpus/routes/entry-fragment-negative-id.contract: a forged entry cannot supply a fragment"	refused	completion.sources
-case	corpus/routes	"corpus/routes/entry-negative-id.contract: an entry with a negative id refuses at boot"	refused	completion.sources
-case	corpus/routes	"corpus/routes/entry-shared-files-negative-id.contract: a forged entry cannot supply shared files"	refused	completion.sources
-case	corpus/routes	"corpus/routes/forged.contract: a forged router is refused or traps"	refused	completion.sources
-case	corpus/routes	"corpus/routes/forged.contract: a router saved and restored is valid"	refused	completion.sources
+case	corpus/routes	"corpus/routes/entry-fragment-negative-id.contract: a forged entry cannot supply a fragment"	refused	resources.entry
+case	corpus/routes	"corpus/routes/entry-negative-id.contract: an entry with a negative id refuses at boot"	refused	resources.entry
+case	corpus/routes	"corpus/routes/entry-shared-files-negative-id.contract: a forged entry cannot supply shared files"	refused	resources.entry
+case	corpus/routes	"corpus/routes/forged.contract: a forged router is refused or traps"	refused	resources.entry
+case	corpus/routes	"corpus/routes/forged.contract: a router saved and restored is valid"	refused	resources.entry
 case	corpus/routes	"corpus/routes/fragment.contract: a fragment-only change keeps the visit"	refused	stdlib.fragment
 case	corpus/routes	"corpus/routes/fragment.contract: go pops to the visit and writes its fragment"	refused	stdlib.fragment
 case	corpus/routes	"corpus/routes/fragment.contract: go without a fragment returns to the visit as it was"	refused	stdlib.fragment
@@ -368,7 +368,7 @@ case	corpus/routes	"corpus/routes/params.contract: empty and dot-only parameters
 case	corpus/routes	"corpus/routes/params.contract: a leading BOM is path parameter data"	refused	stdlib.params
 case	corpus/routes	"corpus/routes/params.contract: leading BOMs are query key and value data"	refused	stdlib.params
 case	corpus/routes	"corpus/routes/params.contract: queries and canonical locations"	refused	stdlib.params
-case	corpus/routes	"corpus/routes/refused-continuation.contract: a refused continuation leaves the next queued send due before the press"	refused	completion.sources
+case	corpus/routes	"corpus/routes/refused-continuation.contract: a refused continuation leaves the next queued send due before the press"	refused	completion.timers.change
 case	corpus/routes	"corpus/routes/tabs.contract: select keeps stacks; reselect pops to root"	refused	stdlib.depth
 case	corpus/routes	"corpus/routes/tabs.contract: unknown tabs are refused"	refused	stdlib.depth
 case	corpus/routes	"corpus/routes/tabs.contract: push stays on the selected tab"	refused	stdlib.depth
@@ -380,28 +380,28 @@ case	corpus/routes	"corpus/routes/verbs.contract: replace keeps the id; at the r
 case	corpus/routes	"corpus/routes/verbs.contract: open builds the chain and keeps ids at the same URL"	refused	stdlib.depth
 case	corpus/routes	"corpus/routes/verbs.contract: unknown locations are refused"	refused	stdlib.depth
 case	corpus/routes	"corpus/routes/verbs.contract: go stays, pops to an occurrence, or pushes"	refused	stdlib.depth
-case	corpus/rows	"corpus/rows/bool-keys.contract: bool keys"	refused	completion.sources
-case	corpus/rows	"corpus/rows/duplicate-keys.contract: same key"	refused	completion.sources
-case	corpus/rows	"corpus/rows/each-basic.contract: rows render"	refused	completion.sources
-case	corpus/rows	"corpus/rows/each-basic.contract: a tap on a row that is not there changes nothing"	refused	completion.sources
-case	corpus/rows	"corpus/rows/filter-toggle-keys.contract: toggle filter"	refused	completion.sources
-case	corpus/rows	"corpus/rows/input-in-rows.contract: row inputs"	refused	completion.sources
-case	corpus/rows	"corpus/rows/keyed-reorder.contract: pages"	refused	completion.sources
-case	corpus/rows	"corpus/rows/mutation-rows-reset.contract: reloads"	refused	completion.sources
-case	corpus/rows	"corpus/rows/nested-each.contract: nested taps"	refused	completion.sources
-case	corpus/rows	"corpus/rows/outer-slot-from-inner-row.contract: inner presses write the outer row"	refused	completion.sources
-case	corpus/rows	"corpus/rows/row-in-component-in-row.contract: levels"	refused	completion.sources
-case	corpus/rows	"corpus/rows/row-init-chain.contract: init chain"	refused	completion.sources
-case	corpus/rows	"corpus/rows/row-slot-write-nonfinite.contract: an owned slot keeps its type"	refused	completion.sources
-case	corpus/rows	"corpus/rows/row-state.contract: rows keep their own state"	refused	completion.sources
-case	corpus/rows	"corpus/rows/row-state.contract: hide and show resets"	refused	completion.sources
-case	corpus/rows	"corpus/rows/row-state.contract: shrinking keeps the survivors"	refused	completion.sources
-case	corpus/rows	"corpus/rows/string-keys-dup.contract: duplicate keys across pages"	refused	completion.sources
-case	corpus/rows	"corpus/rows/when-in-row.contract: toggle rows"	refused	completion.sources
-case	corpus/shell	"corpus/shell/assigned-send.contract: an assignment supersedes the same action's send"	refused	completion.sources
-case	corpus/shell	"corpus/shell/boot-answer.contract: a synchronous source supplies the boot observation"	refused	completion.sources
-case	corpus/shell	"corpus/shell/queue.contract: queued sends wait for their own commit"	refused	completion.sources
-case	corpus/shell	"corpus/shell/refused-answer.contract: an answer that creates an invalid row key is refused and the app goes on"	refused	completion.sources
+case	corpus/rows	"corpus/rows/bool-keys.contract: bool keys"	refused	opcode.Ge
+case	corpus/rows	"corpus/rows/duplicate-keys.contract: same key"	refused	opcode.Ge
+case	corpus/rows	"corpus/rows/each-basic.contract: rows render"	refused	opcode.Ge
+case	corpus/rows	"corpus/rows/each-basic.contract: a tap on a row that is not there changes nothing"	refused	opcode.Ge
+case	corpus/rows	"corpus/rows/filter-toggle-keys.contract: toggle filter"	refused	opcode.Ge
+case	corpus/rows	"corpus/rows/input-in-rows.contract: row inputs"	refused	opcode.Ge
+case	corpus/rows	"corpus/rows/keyed-reorder.contract: pages"	refused	opcode.Sub
+case	corpus/rows	"corpus/rows/mutation-rows-reset.contract: reloads"	refused	opcode.Rem
+case	corpus/rows	"corpus/rows/nested-each.contract: nested taps"	equal
+case	corpus/rows	"corpus/rows/outer-slot-from-inner-row.contract: inner presses write the outer row"	refused	opcode.Ge
+case	corpus/rows	"corpus/rows/row-in-component-in-row.contract: levels"	refused	opcode.Ge
+case	corpus/rows	"corpus/rows/row-init-chain.contract: init chain"	refused	opcode.Ge
+case	corpus/rows	"corpus/rows/row-slot-write-nonfinite.contract: an owned slot keeps its type"	refused	opcode.Div
+case	corpus/rows	"corpus/rows/row-state.contract: rows keep their own state"	refused	opcode.Ge
+case	corpus/rows	"corpus/rows/row-state.contract: hide and show resets"	refused	opcode.Ge
+case	corpus/rows	"corpus/rows/row-state.contract: shrinking keeps the survivors"	refused	opcode.Ge
+case	corpus/rows	"corpus/rows/string-keys-dup.contract: duplicate keys across pages"	equal
+case	corpus/rows	"corpus/rows/when-in-row.contract: toggle rows"	refused	opcode.Ge
+case	corpus/shell	"corpus/shell/assigned-send.contract: an assignment supersedes the same action's send"	refused	mutations.assigned
+case	corpus/shell	"corpus/shell/boot-answer.contract: a synchronous source supplies the boot observation"	equal
+case	corpus/shell	"corpus/shell/queue.contract: queued sends wait for their own commit"	refused	send.sources
+case	corpus/shell	"corpus/shell/refused-answer.contract: an answer that creates an invalid row key is refused and the app goes on"	refused	opcode.Div
 case	corpus/text	"corpus/text/calendar-diff.contract: values"	refused	stdlib.calendarDiff
 case	corpus/text	"corpus/text/combining.contract: combining"	equal
 case	corpus/text	"corpus/text/compare.contract: initial"	refused	opcode.Ge
@@ -413,7 +413,7 @@ case	corpus/text	"corpus/text/controls.contract: escapes"	equal
 case	corpus/text	"corpus/text/encode.contract: reserved characters"	equal
 case	corpus/text	"corpus/text/encode.contract: non-ascii"	equal
 case	corpus/text	"corpus/text/encode.contract: controls and quotes"	equal
-case	corpus/text	"corpus/text/join-single.contract: growing joins"	refused	completion.sources
+case	corpus/text	"corpus/text/join-single.contract: growing joins"	refused	opcode.Ge
 case	corpus/text	"corpus/text/length.contract: ascii"	equal
 case	corpus/text	"corpus/text/length.contract: emoji counts two"	equal
 case	corpus/text	"corpus/text/length.contract: bmp non-ascii counts one"	equal
@@ -455,14 +455,14 @@ case	corpus/timers	"corpus/timers/gated-after.contract: on then off fires nothin
 case	corpus/timers	"corpus/timers/gated-after.contract: a new key restarts it"	refused	completion.timers.interval_ms
 case	corpus/timers	"corpus/timers/gated-every.contract: three ticks, then idle"	refused	completion.timers.interval_ms
 case	corpus/timers	"corpus/timers/gated-frame.contract: re-armed where the gate turns true"	refused	completion.timers.frame
-case	corpus/timers	"corpus/timers/input-budget.contract: a press shares one firing budget across a change task and its replies"	refused	completion.sources
+case	corpus/timers	"corpus/timers/input-budget.contract: a press shares one firing budget across a change task and its replies"	refused	completion.timers.change
 case	corpus/timers	"corpus/timers/now.contract: marks"	equal
 case	corpus/timers	"corpus/timers/refused-fire-keeps-time.contract: the clock's readers keep the committed time"	refused	completion.timers.interval_ms
 case	corpus/timers	"corpus/timers/remove-before-press.contract: a held press refuses after its selected button is removed"	refused	completion.timers.change
 case	corpus/timers	"corpus/timers/rename-before-press.contract: a held press follows the live button when its test id changes"	refused	completion.timers.change
 case	corpus/timers	"corpus/timers/timer-and-tap.contract: halving then refused"	refused	completion.timers.interval_ms
 case	corpus/timers	"corpus/timers/timer-reads-derive.contract: doubling"	refused	completion.timers.interval_ms
-case	corpus/timers	"corpus/timers/timer-rows.contract: rows across fires"	refused	completion.sources
+case	corpus/timers	"corpus/timers/timer-rows.contract: rows across fires"	refused	completion.timers.interval_ms
 case	corpus/timers	"corpus/timers/two-timers.contract: interleaving"	refused	completion.timers.interval_ms
 case	corpus/timers	"corpus/timers/view-now.contract: view now"	equal
 case	corpus/timers	"corpus/timers/wait-frame-every.contract: wait-frame-every"	refused	completion.timers.interval_ms
@@ -473,7 +473,7 @@ case	corpus/timers	"corpus/timers/wait-same-time.contract: wait-same-time"	refus
 case	corpus/timers	"corpus/timers/wait-scrollend.contract: wait-scrollend"	refused	completion.timers.interval_ms
 case	corpus/timers	"corpus/timers/wait-split-seeks.contract: wait-split-seeks"	refused	completion.timers.interval_ms
 case	corpus/timers	"corpus/timers/wait-update.contract: wait-update"	refused	completion.timers.interval_ms
-case	corpus/trace	"corpus/trace/queue.contract: queued sends and their continuations"	refused	completion.sources
+case	corpus/trace	"corpus/trace/queue.contract: queued sends and their continuations"	refused	mutations.then
 case	corpus/trace	"corpus/trace/tasks.contract: due task refuses and the handler commits"	refused	completion.timers.interval_ms
 case	corpus/trace	"corpus/trace/tasks.contract: two firings in one clock step"	refused	completion.timers.interval_ms
 case	corpus/trace	"corpus/trace/tasks.contract: no handler and a refused curried argument"	refused	completion.timers.interval_ms
@@ -692,45 +692,45 @@ case	corpus/views	"corpus/views/delete-row-contexts.contract: an authored groupe
 case	corpus/views	"corpus/views/delete-row-contexts.contract: authored and class attributes override a grouped row's layout"	refused	layout.button-table-item
 case	corpus/views	"corpus/views/delete-row-contexts.contract: delete outside an admitted row generates no button"	refused	layout.button-table-item
 case	corpus/views	"corpus/views/delete-rows.contract: a row's delete button runs its action and respects its lock"	refused	layout.button-table-item
-case	corpus/views	"corpus/views/each-empty.contract: empty each"	refused	mutations.mode.newest
+case	corpus/views	"corpus/views/each-empty.contract: empty each"	equal
 case	corpus/views	"corpus/views/nested-regions.contract: regions"	refused	opcode.LoadBound
 case	corpus/views	"corpus/views/press-on-child.contract: direct dispatch to a label has no press handler"	equal
 case	corpus/views	"corpus/views/testid-dynamic.contract: duplicate testId goes to the first"	equal
 case	corpus/views	"corpus/views/testid-dynamic.contract: after flip"	equal
 case	corpus/views	"corpus/views/text-positional.contract: positional texts"	refused	layout.control-metrics
 case	corpus/views	"corpus/views/when-else.contract: branches"	refused	opcode.Rem
-case	generated	"gen-0"	refused	completion.sources
+case	generated	"gen-0"	refused	opcode.Rem
 case	generated	"gen-1"	refused	command.sendMIDI
 case	generated	"gen-2"	refused	command.setSounds
-case	generated	"gen-3"	refused	completion.sources
-case	generated	"gen-4"	refused	completion.sources
+case	generated	"gen-3"	refused	mutations.then
+case	generated	"gen-4"	refused	completion.timers.interval_ms
 case	generated	"gen-5"	refused	command.stopSounds
 case	generated	"gen-6"	refused	command.stopSounds
-case	generated	"gen-7"	refused	completion.sources
+case	generated	"gen-7"	refused	opcode.Div
 case	generated	"gen-8"	refused	command.setSounds
-case	generated	"gen-9"	refused	completion.sources
-case	generated	"gen-10"	refused	completion.sources
+case	generated	"gen-9"	refused	layout.flex-min-content
+case	generated	"gen-10"	refused	opcode.Div
 case	generated	"gen-11"	refused	command.sendMIDI
-case	generated	"gen-12"	refused	completion.sources
+case	generated	"gen-12"	refused	completion.timers.interval_ms
 case	generated	"gen-13"	refused	command.stopSounds
 case	generated	"gen-14"	refused	command.stopSounds
-case	generated	"gen-15"	refused	completion.sources
+case	generated	"gen-15"	refused	completion.timers.interval_ms
 case	generated	"gen-16"	refused	command.sendMIDI
-case	generated	"gen-17"	refused	completion.sources
-case	generated	"gen-18"	refused	completion.sources
+case	generated	"gen-17"	refused	completion.timers.frame
+case	generated	"gen-18"	refused	completion.timers.interval_ms
 case	generated	"gen-19"	refused	command.playSound
 case	generated	"gen-20"	refused	command.stopSounds
-case	generated	"gen-21"	refused	completion.sources
-case	generated	"gen-22"	refused	completion.sources
+case	generated	"gen-21"	refused	completion.timers.interval_ms
+case	generated	"gen-22"	refused	completion.timers.interval_ms
 case	generated	"gen-23"	refused	command.playSound
-case	generated	"gen-24"	refused	completion.sources
-case	generated	"gen-25"	refused	completion.sources
+case	generated	"gen-24"	refused	opcode.Div
+case	generated	"gen-25"	refused	completion.timers.interval_ms
 case	generated	"gen-26"	refused	command.playSound
-case	generated	"gen-27"	refused	completion.sources
+case	generated	"gen-27"	refused	completion.timers.interval_ms
 case	generated	"gen-28"	refused	command.sendMIDI
-case	generated	"gen-29"	refused	completion.sources
+case	generated	"gen-29"	refused	completion.timers.interval_ms
 case	generated	"gen-30"	refused	command.stopSounds
-case	generated	"gen-31"	refused	completion.sources
+case	generated	"gen-31"	refused	layout.flex-min-content
 case	controls	"hello"	equal
 case	controls	"string-slot"	equal
 case	controls	"number-slot"	equal

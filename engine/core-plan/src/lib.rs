@@ -11,13 +11,17 @@ mod code;
 mod computed;
 pub use computed::{bind_style, forms, BoundStyle, Declaration, StyleLink, StyleUnit};
 pub use exact_core::style_ir::{Direction, StyleValue};
+pub use exact_core_data::{
+    Capability as WorkCapability, Events as WorkEvents, Issued as IssuedCall, IssuedHttp,
+    Target as WorkTarget, TicketState, SOURCES,
+};
 pub use exact_core_eval::untyped;
 mod field;
 mod regions;
 mod sites;
 mod state;
 pub use sites::{needs_clips, Site};
-pub use state::{boot_selected, direct, needs_session, ActionError, Session};
+pub use state::{boot_product, boot_selected, direct, needs_session, ActionError, Session};
 #[derive(Clone, Copy)]
 pub struct Links {
     pub body: BodyLink,
@@ -32,6 +36,9 @@ pub struct Links {
     pub regions: Option<RegionLinks>,
     /// Present exactly when the plan has a scroll view or an overflow declaration.
     pub clips: Option<ClipUnit>,
+    /// Lower sources only in a product whose plan has resources or declared HTTP rows.
+    pub data: Option<exact_core_data::DataLink>,
+    pub fetches: Option<exact_core_data::FetchLink>,
 }
 pub fn needs_layout(p: &Plan) -> bool {
     p.nodes.iter().any(|n| n.parent.is_some()) || p.regions.iter().any(|r| r.parent.is_some())
@@ -106,6 +113,11 @@ impl Links {
     pub fn admit(self, p: &Plan) -> Result<Admission, String> {
         inspect(p, support::lookup, &mut code::Scan::default(), self)
     }
+
+    /// Admission as a product with this source selection inspects it.
+    pub fn admit_selected<const DATA: bool>(self, p: &Plan) -> Result<Admission, String> {
+        inspect_selected::<DATA>(p, support::lookup, &mut code::Scan::default(), self)
+    }
 }
 mod support;
 mod translate;
@@ -139,6 +151,15 @@ fn inspect(
     scan: &mut code::Scan,
     links: Links,
 ) -> Result<Admission, String> {
+    inspect_selected::<true>(p, lookup, scan, links)
+}
+
+fn inspect_selected<const DATA: bool>(
+    p: &Plan,
+    lookup: impl Fn(&str) -> Option<Lower>,
+    scan: &mut code::Scan,
+    links: Links,
+) -> Result<Admission, String> {
     let (shape, styles, clips) = (links.regions.map(|r| r.shape), links.styles, links.clips);
     p.validate()
         .map_err(|e| format!("invalid format-6 plan: {e}"))?;
@@ -146,11 +167,48 @@ fn inspect(
         return Err("kernel schema digest differs; recompile the plan".into());
     }
     let mut a = Admission::default();
-    let sources = Sources::new(p);
+    let sources = DATA.then(|| Sources::new(p));
     let mut mapped = |key: String, n| {
         let supported = lookup(&key).is_some();
         a.count(key, n, supported);
     };
+    if DATA {
+        if links.data.is_none() && needs_data(p) {
+            mapped("resources.unlinked".into(), 1);
+        }
+        if links.fetches.is_none() && !p.fetches.is_empty() {
+            mapped("fetches.unlinked".into(), 1);
+        }
+        for row in &p.fetches {
+            if p.fetch_parts(row.headers)
+                .any(|(_, value)| value.contains("{secret:"))
+            {
+                mapped("fetches.kept-header".into(), 1);
+            }
+            let params = p.sources.get(row.source.0 as usize).map(|s| s.params.len);
+            if params != Some(row.params.len) {
+                mapped("fetches.signature".into(), 1);
+            }
+        }
+        // A reply settles its destination's type: a resource declared unlike its
+        // source, or a type too deep or too large for its stand-in, is refused here.
+        for r in &p.resources {
+            let signature = p.sources.iter().find(|s| s.name == r.source);
+            // A per-row resource's arity is the row's; its own key refuses it.
+            let arity = |s: &exact_plan::SourcesRow| r.each.len != 0 || s.params.len == r.args.len;
+            if signature.is_some_and(|s| s.ty != r.ty || !arity(s)) {
+                mapped("resources.signature".into(), 1);
+            }
+            if !exact_core_data::stand_in_fits(p, r.ty) {
+                mapped("resources.stand-in".into(), 1);
+            }
+        }
+        for m in &p.mutations {
+            if !exact_core_data::stand_in_fits(p, m.ty) {
+                mapped("resources.stand-in".into(), 1);
+            }
+        }
+    }
     for (key, n) in catalog::tables(p) {
         mapped(format!("table.{key}"), n);
     }
@@ -163,6 +221,8 @@ fn inspect(
     }
     catalog::header(p, &mut |key| mapped(format!("header.{key}"), 1));
     catalog::features(p, &mut |key| mapped(key, 1));
+    let mutation_slots: std::collections::BTreeSet<_> =
+        p.mutations.iter().map(|m| m.slot).collect();
     p.each_code(&mut |body| {
         scan.walk(p.code(body), |i| {
             mapped(format!("opcode.{:?}", i.op), 1);
@@ -172,7 +232,24 @@ fn inspect(
             if i.op == exact_plan::Opcode::Command {
                 mapped(format!("command.{}", p.str(i.string.unwrap())), 1);
             }
+            if i.op == Opcode::StoreSlot && mutation_slots.contains(&SlotsId(i.operand as u32)) {
+                mapped("mutations.assigned".into(), 1);
+            }
             if i.op == exact_plan::Opcode::Send {
+                let (true, Some(sources)) = (DATA, sources.as_ref()) else {
+                    mapped("resources.unlinked".into(), 1);
+                    return;
+                };
+                if i.operand >= 1 << 24 || i.string.unwrap().0 >= 1 << 24 {
+                    mapped("send.operand-range".into(), 1);
+                }
+                let signature = p.sources.iter().find(|s| Some(s.name) == i.string);
+                let mutation = p.mutations.get(i.operand as usize);
+                if signature.is_some_and(|s| {
+                    u64::from(s.params.len) != i.third || mutation.is_none_or(|m| m.ty != s.ty)
+                }) {
+                    mapped("send.signature".into(), 1);
+                }
                 let kind = sources.kind(p.str(i.string.unwrap()));
                 for prefix in ["send", "completion"] {
                     mapped(format!("{prefix}.{kind}"), 1);
@@ -197,10 +274,15 @@ fn inspect(
         "stack_members.custom".into(),
         p.stack_members.len().saturating_sub(generic),
     );
-    for r in &p.resources {
-        let kind = sources.kind(p.str(r.source));
-        mapped(format!("resource.{kind}"), 1);
-        mapped(format!("completion.{kind}"), 1);
+    if let (true, Some(sources)) = (DATA, sources.as_ref()) {
+        for r in &p.resources {
+            let kind = sources.kind(p.str(r.source));
+            mapped(format!("resource.{kind}"), 1);
+            mapped(format!("completion.{kind}"), 1);
+            if p.str(p.type_(r.ty).name) == "Entry" {
+                mapped("resources.entry".into(), 1);
+            }
+        }
     }
     for timer in &p.timers {
         let kind = if timer.frame {
@@ -261,7 +343,7 @@ fn inspect(
             }
         }
     }
-    if code::derive_order(p).is_err() {
+    if code::derive_order::<DATA>(p).is_err() {
         mapped("derives.cycle".into(), 1);
     }
     if !p.regions.is_empty() {
@@ -579,6 +661,10 @@ fn inspect(
 
 struct Sources<'a>(BTreeMap<&'a str, &'static str>);
 
+pub fn needs_data(plan: &Plan) -> bool {
+    !plan.resources.is_empty() || !plan.fetches.is_empty()
+}
+
 impl<'a> Sources<'a> {
     fn new(p: &'a Plan) -> Self {
         let mut kinds = BTreeMap::new();
@@ -629,6 +715,8 @@ const DYNAMIC: Links = Links {
     routes: Some(ROUTES),
     regions: Some(REGIONS),
     clips: Some(CLIPS),
+    data: Some(SOURCES),
+    fetches: None,
 };
 #[cfg(test)]
 fn admit(plan: &Plan) -> Result<Admission, String> {

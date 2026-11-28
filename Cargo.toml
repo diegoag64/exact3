@@ -33,6 +33,8 @@ members = [
     "engine/api",
     "engine/core",
     "engine/core-http",
+    "engine/core-data",
+    "engine/core-fetch",
     "engine/core-plan",
     "engine/core-engine",
     "engine/core-difftest",

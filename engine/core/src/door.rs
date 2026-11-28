@@ -185,26 +185,40 @@ impl CompletionDoor {
         }
     }
 
-    pub(crate) fn issue_timer(
+    fn preimage(&self, slot: u32) -> TicketPreimage {
+        TicketPreimage {
+            slot,
+            old: self.tickets.get(slot).cloned(),
+            free: self.free,
+            next: self.next,
+            timers: self.live_timers,
+        }
+    }
+    pub(crate) fn issue_ui(
         &mut self,
+        class: CapabilityClass,
         journal: &mut crate::journal::TxnJournal,
     ) -> Result<CapabilityRecord, CoreFault> {
         journal.reserve_one()?;
         let slot = self.free.unwrap_or(self.next);
-        let old = self.tickets.get(slot).cloned();
-        let image = TicketPreimage {
-            slot,
-            old,
-            free: self.free,
-            next: self.next,
-            timers: self.live_timers,
-        };
+        let image = self.preimage(slot);
         let had_page = image.old.is_some();
-        let result = self.issue(self.ui_scope(), CapabilityClass::Timer);
+        let result = self.issue(self.ui_scope(), class);
         if result.is_ok() || (!had_page && self.tickets.get(slot).is_some()) {
             journal.record(crate::journal::Undo::Ticket(image));
         }
         result
+    }
+    pub(crate) fn cancel_in_turn(
+        &mut self,
+        cap: CapabilityRecord,
+        journal: &mut crate::journal::TxnJournal,
+    ) -> Result<(), CoreFault> {
+        let current = self.current(cap).map_err(|_| CoreFault::StaleScope)?;
+        journal.reserve_one()?;
+        journal.record(crate::journal::Undo::Ticket(self.preimage(cap.ticket_slot)));
+        self.close(current);
+        Ok(())
     }
     pub(crate) fn restore(&mut self, image: TicketPreimage) -> Result<(), CoreFault> {
         if let Some(old) = image.old {

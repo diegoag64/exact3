@@ -8,4 +8,6 @@ exact_core_plan::Links {
     regions: None,
     clips: Some(exact_core_plan::CLIPS),
     styles: None,
+    data: None,
+    fetches: None,
 }

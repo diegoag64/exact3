@@ -1,20 +1,26 @@
 script	equal	unit	differs	joint_refusal	key_refusal
 hello	1	0	0	0	0
-oracle	203	0	0	1	585
-plans	11	0	0	0	79
+oracle	223	0	0	1	565
+plans	16	0	0	0	74
 hello	hello	equal	applied scenes agree
 plan	hello/app	equal	applied scenes agree
 plan	web-fixture/back-hint/app	equal	applied scenes agree
 plan	web-fixture/counter/app	equal	applied scenes agree
 plan	web-fixture/draft/app	equal	applied scenes agree
 plan	web-fixture/form/items/app	equal	applied scenes agree
+plan	web-fixture/requests/resource.contract	equal	applied scenes agree
+plan	web-fixture/requests/reuse.contract	equal	applied scenes agree
+plan	web-fixture/routes/gates/app	equal	applied scenes agree
+plan	web-fixture/routes/gates/boolean.contract	equal	applied scenes agree
 plan	web-fixture/routes/navigate/app	equal	applied scenes agree
+plan	web-fixture/src3-constructors/app	equal	applied scenes agree
 plan	web-fixture/turn-shop/push-retained/app	equal	applied scenes agree
 plan	web-fixture/turn-startup/independent/app	equal	applied scenes agree
 plan	web-fixture/turn-startup/owned-visit/app	equal	applied scenes agree
 plan	web-fixture/turn-startup/slots/app	equal	applied scenes agree
 plan	web-fixture/wprops/navigation.contract	equal	applied scenes agree
 corpus/actions	corpus/actions/calls/chain.contract: chain	equal	applied scenes agree
+corpus/actions	corpus/actions/calls/prop-row.contract: prop call in a row	equal	applied scenes agree
 corpus/actions	corpus/actions/calls/sequence.contract: positions	equal	applied scenes agree
 corpus/actions	corpus/actions/calls/shadow.contract: shadow	equal	applied scenes agree
 corpus/actions	corpus/actions/input-change.contract: typing	equal	applied scenes agree
@@ -27,6 +33,7 @@ corpus/actions	corpus/actions/last-write-wins.contract: three writes	equal	appli
 corpus/actions	corpus/actions/let.contract: local after write sees pre-state	equal	applied scenes agree
 corpus/actions	corpus/actions/let.contract: block scoping	equal	applied scenes agree
 corpus/actions	corpus/actions/let.contract: let chain	equal	applied scenes agree
+corpus/actions	corpus/actions/match-first.contract: scan	equal	applied scenes agree
 corpus/actions	corpus/actions/params.contract: curried args	equal	applied scenes agree
 corpus/actions	corpus/actions/params.contract: args track state	equal	applied scenes agree
 corpus/actions	corpus/actions/params.contract: bool arg	equal	applied scenes agree
@@ -48,12 +55,19 @@ corpus/counter.contract	corpus/counter.contract: increments	equal	applied scenes
 corpus/derives	corpus/derives/chain.contract: chain	equal	applied scenes agree
 corpus/derives	corpus/derives/chain.contract: propagates	equal	applied scenes agree
 corpus/edge	corpus/edge/action-body-now.contract: body reads the clock	equal	applied scenes agree
+corpus/edge	corpus/edge/body-reads-clock-derive.contract: the body reads the pre-state	equal	applied scenes agree
 corpus/edge	corpus/edge/handler-arg-now.contract: argument reads the clock	equal	applied scenes agree
 corpus/edge	corpus/edge/input-handler-not-change.contract: events	equal	applied scenes agree
+corpus/edge	corpus/edge/open-list-slot.contract: list slot	equal	applied scenes agree
+corpus/edge	corpus/edge/resource-arg-signed-zero.contract: negate the argument	equal	applied scenes agree
+corpus/edge	corpus/edge/resource-chain.contract: chain settles	equal	applied scenes agree
 corpus/edge	corpus/edge/tostring-shortest-tie.contract: tie goes to even digit	equal	applied scenes agree
 corpus/fns	corpus/fns/records-options.contract: fn records	equal	applied scenes agree
+corpus/lists	corpus/lists/equality.contract: list equality	equal	applied scenes agree
 corpus/lists	corpus/lists/flat.contract: one level, in order	equal	applied scenes agree
+corpus/lists	corpus/lists/join.contract: joins	equal	applied scenes agree
 corpus/lists	corpus/lists/literals.contract: literals	equal	applied scenes agree
+corpus/lists	corpus/lists/map-filter.contract: list properties	equal	applied scenes agree
 corpus/lists	corpus/lists/range.contract: counts from zero	equal	applied scenes agree
 corpus/lists	corpus/lists/range.contract: a count that is not whole refuses the commit	equal	applied scenes agree
 corpus/lists	corpus/lists/range.contract: past the bound	equal	applied scenes agree
@@ -85,13 +99,23 @@ corpus/records	corpus/records/build-copy.contract: nested copy	equal	applied sce
 corpus/records	corpus/records/build-copy.contract: record argument	equal	applied scenes agree
 corpus/records	corpus/records/equality.contract: equal records	equal	applied scenes agree
 corpus/records	corpus/records/equality.contract: after a change	equal	applied scenes agree
+corpus/records	corpus/records/length-field.contract: a field named length is read and written	equal	applied scenes agree
 corpus/records	corpus/records/nested-equality.contract: nested equality	equal	applied scenes agree
 corpus/records	corpus/records/option-fields.contract: options in records	equal	applied scenes agree
 corpus/records	corpus/records/option-fields.contract: option of record	equal	applied scenes agree
+corpus/resources	corpus/resources/gate-status-count-first.contract: status dependency settles at boot	equal	applied scenes agree
+corpus/resources	corpus/resources/gate-status-count-first.contract: status dependency settles when the gate opens	equal	applied scenes agree
+corpus/resources	corpus/resources/gate-status-more-first.contract: status dependency settles at boot	equal	applied scenes agree
+corpus/resources	corpus/resources/gate-status-more-first.contract: status dependency settles when the gate opens	equal	applied scenes agree
+corpus/resources	corpus/resources/primitive.contract: requery on change	equal	applied scenes agree
+corpus/resources	corpus/resources/record-args.contract: args	equal	applied scenes agree
 corpus/routes	corpus/routes/location-values.contract: mixed case capture and text query names	equal	applied scenes agree
 corpus/routes	corpus/routes/location-values.contract: decoded path and query controls are text	equal	applied scenes agree
 corpus/routes	corpus/routes/location-values.contract: unmatched location keeps its path and query	equal	applied scenes agree
 corpus/routes	corpus/routes/location-values.contract: text values exceed the trial byte limit	equal	applied scenes agree
+corpus/rows	corpus/rows/nested-each.contract: nested taps	equal	applied scenes agree
+corpus/rows	corpus/rows/string-keys-dup.contract: duplicate keys across pages	equal	applied scenes agree
+corpus/shell	corpus/shell/boot-answer.contract: a synchronous source supplies the boot observation	equal	applied scenes agree
 corpus/text	corpus/text/combining.contract: combining	equal	applied scenes agree
 corpus/text	corpus/text/concat.contract: initial	equal	applied scenes agree
 corpus/text	corpus/text/concat.contract: after edits	equal	applied scenes agree
@@ -123,6 +147,7 @@ corpus/timers	corpus/timers/derive-now.contract: now in a derive	equal	applied s
 corpus/timers	corpus/timers/now.contract: marks	equal	applied scenes agree
 corpus/timers	corpus/timers/view-now.contract: view now	equal	applied scenes agree
 corpus/views	corpus/views/button-without-press.contract: a button without a press handler refuses and the next press runs	equal	applied scenes agree
+corpus/views	corpus/views/each-empty.contract: empty each	equal	applied scenes agree
 corpus/views	corpus/views/press-on-child.contract: direct dispatch to a label has no press handler	equal	applied scenes agree
 corpus/views	corpus/views/testid-dynamic.contract: duplicate testId goes to the first	equal	applied scenes agree
 corpus/views	corpus/views/testid-dynamic.contract: after flip	equal	applied scenes agree

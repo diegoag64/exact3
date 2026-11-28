@@ -8,7 +8,7 @@ pub(super) struct Entries {
     pub pushed: std::collections::BTreeSet<u64>,
 }
 /// A committed router has a top visit and a representable order for each entry.
-pub(super) fn projection(session: &Session<'_>) -> (String, Entries) {
+pub(super) fn projection<const DATA: bool>(session: &Session<'_, DATA>) -> (String, Entries) {
     let Some((routes, value)) = session.route() else {
         return ("/".into(), Entries::default());
     };
@@ -45,7 +45,10 @@ pub(super) fn projection(session: &Session<'_>) -> (String, Entries) {
     (url, entries)
 }
 
-impl CoreEngine<'_> {
+impl<const DATA: bool> CoreEngine<'_, DATA>
+where
+    Self: DataPath,
+{
     pub(super) fn go(&mut self, location: &str, writes: &mut Vec<Write>) -> Verdict {
         self.navigate(
             |table, router| exact_route::go(table, router, location).0,

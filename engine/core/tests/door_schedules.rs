@@ -315,3 +315,26 @@ fn admission_examines_one_issuing_record_across_owner_counts() {
         }
     }
 }
+
+#[test]
+fn abort_after_replacing_work_restores_the_old_ticket_and_allocator() {
+    use exact_core::door::Completion;
+    let mut core = exact_core::CoreSession::new(7);
+    let old = core.turn(|turn| turn.issue_work()).unwrap();
+    let mut attempted = None;
+    let aborted = core.turn::<()>(|turn| {
+        turn.cancel_work(old)?;
+        attempted = Some(turn.issue_work()?);
+        Err(CoreFault::BudgetExceeded)
+    });
+    assert_eq!(aborted, Err(refused(CoreFault::BudgetExceeded)));
+    let replaced = attempted.expect("replacement made before abort");
+    assert!(core.door().status_cell(replaced).is_err());
+    assert!(core.door().status_cell(old).is_ok());
+    let completion = Completion {
+        class: Resource,
+        seq: None,
+    };
+    assert_eq!(core.deliver(old, completion, |_| Ok(())), Ok(()));
+    assert_eq!(core.turn(|turn| turn.issue_work()).unwrap(), replaced);
+}

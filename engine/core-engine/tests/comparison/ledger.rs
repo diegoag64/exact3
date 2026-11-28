@@ -19,7 +19,7 @@ fn catalogue(
     }
 }
 
-fn compile_entry(apps: &Path, app: &str, entry: &str) -> Plan {
+pub(super) fn compile_entry(apps: &Path, app: &str, entry: &str) -> Plan {
     let dir = apps.join(app);
     if entry == "app" || entry.ends_with(".contract") {
         let path = dir.join(if entry == "app" {
@@ -82,7 +82,7 @@ fn scenes_after_lifting_flex_shrink() {
     println!("probe plans equal/unit/differs/refused {counts:?}");
 }
 
-fn plan_census() -> &'static str {
+pub(super) fn plan_census() -> &'static str {
     catalogue(
         include_str!("../../../core-plan/tests/census.tsv"),
         include_str!("../../../core-plan/tests/census-native.tsv"),
@@ -188,7 +188,7 @@ fn ledger() -> (String, [usize; 4]) {
         let compiled =
             contract_difftest::compile(&case).unwrap_or_else(|e| panic!("{}: {e}", case.name));
         let plan = Plan::decode(&compiled.encode()).unwrap();
-        if !exact_core_link::admit(&plan).unwrap().missing.is_empty() {
+        if !exact_core_link::admit(&plan).unwrap().missing.is_empty() || !plan.fetches.is_empty() {
             oracle_refused += 1;
             continue;
         }

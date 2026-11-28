@@ -598,10 +598,22 @@ impl Turn<'_> {
     pub fn schedule_timer(&mut self) -> Result<(), CoreFault> {
         self.stage(|s| {
             s.scratch.timers.try_reserve(1)?;
-            let timer = s.door.issue_timer(&mut s.scratch.journal)?;
+            let timer = s
+                .door
+                .issue_ui(door::CapabilityClass::Timer, &mut s.scratch.journal)?;
             s.scratch.timers.push(timer);
             Ok(())
         })
+    }
+    /// The carrier receives the issuing record with the turn's committed outbox.
+    pub fn issue_work(&mut self) -> Result<CapabilityRecord, CoreFault> {
+        self.stage(|s| {
+            s.door
+                .issue_ui(door::CapabilityClass::Resource, &mut s.scratch.journal)
+        })
+    }
+    pub fn cancel_work(&mut self, cap: CapabilityRecord) -> Result<(), CoreFault> {
+        self.stage(|s| s.door.cancel_in_turn(cap, &mut s.scratch.journal))
     }
     pub fn propose_effect(&mut self, effect: u64) -> Result<(), CoreFault> {
         self.stage(|s| {

@@ -2,5 +2,5 @@
 #[path = "../tests/fixtures/products/run.rs"]
 mod run;
 fn main() {
-    run::run(include!("../tests/fixtures/products/link.expr"));
+    run::product!(include!("../tests/fixtures/products/link.expr"));
 }

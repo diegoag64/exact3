@@ -54,3 +54,16 @@ fn changing_the_guard_switches_only_the_active_slot_subscription() {
         assert_eq!(view(&s), expected);
     }
 }
+
+#[test]
+fn filtering_preserves_order_and_passes_the_original_index() {
+    let source = r#"component App
+  state items = ["first", "skip", "last"]
+  derive kept = items.filter((item, index) => index != 1 and item != "skip")
+  view
+    text kept.join("|")
+"#;
+    let p = contract::compile(source).unwrap();
+    let session = boot(&p, 1, Default::default()).unwrap();
+    assert_eq!(session.reader().node_at(0).unwrap().text, "first|last");
+}

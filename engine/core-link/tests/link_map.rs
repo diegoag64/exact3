@@ -14,7 +14,7 @@ struct Product {
     links: &'static str,
 }
 
-const PRODUCTS: [Product; 7] = [
+const PRODUCTS: [Product; 9] = [
     Product {
         name: "state",
         contract: include_str!("fixtures/state.contract"),
@@ -50,6 +50,16 @@ const PRODUCTS: [Product; 7] = [
         contract: include_str!("fixtures/products/field.contract"),
         links: include_str!("fixtures/products/field.expr"),
     },
+    Product {
+        name: "source",
+        contract: include_str!("fixtures/products/source.contract"),
+        links: include_str!("fixtures/products/source.expr"),
+    },
+    Product {
+        name: "fetch",
+        contract: include_str!("fixtures/products/fetch.contract"),
+        links: include_str!("fixtures/products/fetch.expr"),
+    },
 ];
 
 /// A family is the sections whose symbol path starts with `path`; a one-segment
@@ -63,12 +73,37 @@ struct Family {
 }
 
 const ALL: &[&str] = &[
-    "state", "style", "colour", "scroll", "link", "field", "flex",
+    "state", "style", "colour", "scroll", "link", "field", "flex", "source", "fetch",
 ];
 /// Plans with state, actions or a property other than text need a session.
-const SESSIONS: &[&str] = &["state", "colour", "link", "field"];
+const SESSIONS: &[&str] = &["state", "colour", "link", "field", "source", "fetch"];
 
 const FAMILIES: &[Family] = &[
+    Family {
+        path: &["exact_core_data"],
+        users: &["source", "fetch"],
+        bound: Some(112_000),
+    },
+    Family {
+        path: &["exact_core_data", "lower"],
+        users: &["source", "fetch"],
+        bound: Some(32_768),
+    },
+    Family {
+        path: &["exact_core_plan", "state", "data"],
+        users: &["source", "fetch"],
+        bound: Some(24_576),
+    },
+    Family {
+        path: &["exact_core_fetch"],
+        users: &["fetch"],
+        bound: Some(60_000),
+    },
+    Family {
+        path: &["exact_core_http"],
+        users: &["fetch"],
+        bound: Some(16_000),
+    },
     Family {
         path: &["exact_core", "layout_seam", "container"],
         users: &["style", "scroll", "link", "flex"],
@@ -77,22 +112,22 @@ const FAMILIES: &[Family] = &[
     Family {
         path: &["exact_core_layout"],
         users: &["style", "scroll", "link", "flex"],
-        bound: Some(16_409),
+        bound: Some(16_473),
     },
     Family {
         path: &["exact_layout"],
         users: &["style", "scroll", "link", "flex"],
-        bound: Some(132_191),
+        bound: Some(134_257),
     },
     Family {
         path: &["exact_layout_block"],
         users: &["style", "scroll", "link", "flex"],
-        bound: Some(112_414),
+        bound: Some(113_461),
     },
     Family {
         path: &["exact_layout_flex"],
         users: &["flex"],
-        bound: Some(69_904),
+        bound: Some(69_977),
     },
     Family {
         path: &["exact_layout_unit"],
@@ -105,7 +140,7 @@ const FAMILIES: &[Family] = &[
     Family {
         path: &["exact_text"],
         users: &["style", "scroll", "link", "flex"],
-        bound: Some(139_881),
+        bound: Some(139_997),
     },
     Family {
         path: &["exact_text_tables"],
@@ -372,6 +407,10 @@ fn workspace() -> PathBuf {
 
 /// Relink one example with a link map, run it on its plan and read the map.
 fn product(example: &str, plan: &[u8]) -> Map {
+    product_in("exact-core-link", example, plan)
+}
+
+fn product_in(package: &str, example: &str, plan: &[u8]) -> Map {
     let target = std::env::current_exe().unwrap();
     let target = target.ancestors().nth(3).unwrap().to_path_buf();
     let dir = target.join("link-map");
@@ -379,7 +418,7 @@ fn product(example: &str, plan: &[u8]) -> Map {
     let map = dir.join(format!("{example}.map"));
     let status = Command::new(env!("CARGO"))
         .current_dir(workspace())
-        .args(["rustc", "--release", "--quiet", "-p", "exact-core-link"])
+        .args(["rustc", "--release", "--quiet", "-p", package])
         .args(["--example", example, "--", "-C"])
         .arg(format!("link-arg=-Wl,-Map={}", map.display()))
         .status()
@@ -451,7 +490,7 @@ fn report(name: &str, map: &Map) {
 }
 
 #[test]
-#[ignore = "builds seven release products; the hourly row runs it"]
+#[ignore = "builds release products; the hourly row runs it"]
 fn each_product_links_only_what_its_plan_uses() {
     let mut failures = Vec::new();
     for p in &PRODUCTS {
@@ -535,24 +574,98 @@ fn the_map_reader_names_crates_and_modules() {
     assert_eq!(map.family(&["exact_color"]), 32);
 }
 
-/// Seed: one byte of the text families over their bound in a product that uses them.
+#[test]
+#[ignore = "links products with unused data roots"]
+fn unused_source_lowering_and_http_are_refused() {
+    for (example, fixture, product_name, family) in [
+        (
+            "seed_state_source",
+            PRODUCTS[0].contract,
+            "state",
+            "exact_core_data::lower",
+        ),
+        (
+            "seed_source_fetch",
+            PRODUCTS[7].contract,
+            "source",
+            "exact_core_http",
+        ),
+    ] {
+        let map = product(example, &plan(fixture).encode());
+        report(product_name, &map);
+        let refused = refusals(product_name, &map);
+        assert!(
+            refused
+                .iter()
+                .any(|reason| reason.contains(&format!("holds {family} "))),
+            "{refused:#?}"
+        );
+    }
+}
+
+/// Seed: one byte over a selected family's bound.
 #[test]
 fn a_family_over_its_bound_is_refused() {
     let section = |path: &str, size| Section {
-        path: vec![path.to_owned()],
+        path: path.split("::").map(str::to_owned).collect(),
         object: path.to_owned(),
         name: String::new(),
         size,
     };
-    for (path, bytes) in [("exact_text", 139_881), ("exact_layout_block", 112_414)] {
+    for (product, path, bytes) in [
+        ("scroll", "exact_text", 139_997),
+        ("scroll", "exact_layout_block", 113_461),
+        ("source", "exact_core_data", 112_000),
+        ("source", "exact_core_data::lower", 32_768),
+        ("source", "exact_core_plan::state::data", 24_576),
+        ("fetch", "exact_core_fetch", 60_000),
+        ("fetch", "exact_core_http", 16_000),
+    ] {
         let map = Map {
             total: bytes + 1,
             sections: vec![section(path, bytes), section(path, 1)],
         };
-        let refused = refusals("scroll", &map);
+        let refused = refusals(product, &map);
         assert!(
-            refused.iter().any(|r| r.contains("over its bound")),
+            refused
+                .iter()
+                .any(|r| r.contains(&format!("B of {path}, over its bound"))),
             "{refused:#?}"
         );
     }
+}
+
+/// The engine's hello product, opened through `Engine::open` with its generated links,
+/// holds no source, fetch, reply or data-adapter code; the same product built with the
+/// data-enabled adapter is refused by family.
+#[test]
+#[ignore = "builds release engine products; the hourly row runs it"]
+fn the_source_free_engine_product_links_no_data_family() {
+    let families: [&[&str]; 5] = [
+        &["exact_core_data"],
+        &["exact_core_fetch"],
+        &["exact_core_http"],
+        &["exact_core_plan", "state", "data"],
+        &["exact_core_engine", "data"],
+    ];
+    let held = |map: &Map| {
+        families
+            .iter()
+            .filter(|f| map.family(f) > 0)
+            .map(|f| format!("{} {} B", f.join("::"), map.family(f)))
+            .collect::<Vec<_>>()
+    };
+    let hello = product_in("exact-core-engine", "adapter_hello", &[]);
+    report("engine hello", &hello);
+    assert!(held(&hello).is_empty(), "{:#?}", held(&hello));
+    let seeded = product_in("exact-core-engine", "seed_adapter_hello_data", &[]);
+    report("seeded engine hello", &seeded);
+    let refused = held(&seeded);
+    println!("seed refused: {refused:?}");
+    assert!(
+        refused
+            .iter()
+            .any(|r| r.starts_with("exact_core_plan::state::data")),
+        "{refused:#?}"
+    );
 }

@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 mod border;
+mod data;
+pub use data::{Capability, DataPath};
 mod input;
 mod journal;
 #[cfg(exact_native)]
@@ -12,12 +14,12 @@ mod routing;
 mod submit;
 
 use exact_core::layout_seam::{Constraints, SessionInputs};
-use exact_core_plan::{boot_selected, Links, Session};
+use exact_core_plan::{boot_product, Links, Session};
 use exact_engine_api::*;
 use exact_location::Reason;
 use exact_plan::Plan;
 use exact_scene::{Kind, Producer, Target};
-use std::{collections::VecDeque, convert::Infallible};
+use std::collections::VecDeque;
 
 const QUEUE_BOUND: usize = 16;
 
@@ -28,14 +30,16 @@ struct QueuedInput {
     captured: bool,
 }
 
-pub struct CoreEngine<'p> {
+/// `DATA` is the product's source selection, fixed at compile time: a product without
+/// sources instantiates no source, fetch or reply code through any entry.
+pub struct CoreEngine<'p, const DATA: bool = true> {
     plan: &'p Plan,
     viewport: Constraints,
     links: Links,
     measure: exact_core::layout_seam::MeasurePoints,
     /// The kernel text-style table column the host selected.
     column: usize,
-    session: Option<Session<'p>>,
+    session: Option<Session<'p, DATA>>,
     url: String,
     queue: VecDeque<QueuedInput>,
     #[cfg(exact_native)]
@@ -43,6 +47,7 @@ pub struct CoreEngine<'p> {
     turns: Vec<Turn>,
     clock: Option<Box<dyn FnMut() -> f64>>,
     scene: Producer,
+    reply_epoch: Option<reply_authority::ReplyEpoch>,
     generation: u32,
     sites: publication::Sites<'p>,
     numbers: exact_core::scene_names::NodeNumbers,
@@ -143,8 +148,23 @@ impl<'p> CoreEngine<'p> {
         host: HostInputs,
         links: Links,
     ) -> Result<Self, String> {
+        Self::product(plan, id, host, links)
+    }
+}
+
+impl<'p, const DATA: bool> CoreEngine<'p, DATA>
+where
+    Self: DataPath,
+{
+    /// A product built with its generated links; `DATA` is whether they select sources.
+    pub fn product(
+        plan: &'p Plan,
+        id: u64,
+        host: HostInputs,
+        links: Links,
+    ) -> Result<Self, String> {
         let column = exact_kernel::style::relative::column_index(host.column);
-        let admission = links.admit(plan)?;
+        let admission = links.admit_selected::<DATA>(plan)?;
         admission.require_supported()?;
         // Each construction has its own document generation, so no receipt, observation or
         // wrapped input another construction issued is admitted here.
@@ -153,7 +173,8 @@ impl<'p> CoreEngine<'p> {
         Ok(Self {
             plan,
             #[cfg(exact_native)]
-            receiver: submit::Receiver::new(epoch),
+            receiver: submit::Receiver::new(epoch.clone()),
+            reply_epoch: exact_core_plan::needs_data(plan).then_some(epoch),
             viewport: constraints(host.viewport)
                 .ok_or("use a representable viewport and 16-point body font")?,
             links,
@@ -198,14 +219,15 @@ impl<'p> CoreEngine<'p> {
     }
 
     fn record(&mut self, cause: Cause, verdict: Verdict, writes: Vec<Write>) {
+        let effects = self.work_events();
         self.turns.push(Turn {
             index: self.turns.len() as u64,
             cause,
             reads: Vec::new(),
             writes,
             verdict,
-            released: Vec::new(),
-            cancelled: Vec::new(),
+            released: effects.released,
+            cancelled: effects.cancelled,
             url: self.url.clone(),
             arrival: None,
         });
@@ -217,11 +239,14 @@ fn constraints(v: Viewport) -> Option<Constraints> {
     Constraints::from_points(v.width, v.height)
 }
 
-impl Engine for CoreEngine<'_> {
-    type Capability = Infallible;
+impl<const DATA: bool> Engine for CoreEngine<'_, DATA>
+where
+    Self: DataPath,
+{
+    type Capability = Capability;
 
-    fn info(capability: &Infallible) -> CapabilityInfo {
-        match *capability {}
+    fn info(capability: &Capability) -> CapabilityInfo {
+        capability.info()
     }
 
     fn post(&mut self, event: Event) -> Verdict {
@@ -306,16 +331,16 @@ impl Engine for CoreEngine<'_> {
         }
     }
 
-    fn deliver(&mut self, capability: &Infallible, _: Reply) -> Verdict {
-        match *capability {}
+    fn deliver(&mut self, capability: &Capability, reply: Reply) -> Verdict {
+        self.deliver_reply(capability, reply)
     }
 
-    fn take_work(&mut self) -> Vec<Work<Infallible>> {
-        Vec::new()
+    fn take_work(&mut self) -> Vec<Work<Capability>> {
+        self.released_http()
     }
 
     fn take_cancelled(&mut self) -> Vec<Ticket> {
-        Vec::new()
+        self.cancelled_work()
     }
 
     /// Queued input runs first; a refused sample then leaves the viewport and publication.
@@ -431,7 +456,8 @@ impl Engine for CoreEngine<'_> {
         let mut inputs = SessionInputs::with_column(self.scene.session(), self.column)
             .expect("kernel font column");
         inputs.measure = Some(self.measure.clone());
-        let opened = boot_selected(self.plan, inputs, self.viewport, &canonical, 0., self.links);
+        let opened =
+            boot_product::<DATA>(self.plan, inputs, self.viewport, &canonical, 0., self.links);
         let session = opened.map_err(|detail| {
             let cause = Cause::Open(canonical.clone());
             self.record(cause, Verdict::CommitRefused, Vec::new());
@@ -463,7 +489,10 @@ impl Engine for CoreEngine<'_> {
     }
 }
 
-impl Deadlines for CoreEngine<'_> {
+impl<const DATA: bool> Deadlines for CoreEngine<'_, DATA>
+where
+    Self: DataPath,
+{
     fn live_clock(&mut self, clock: Box<dyn FnMut() -> f64>) -> Verdict {
         if self.session.is_none() {
             return Verdict::Ended;

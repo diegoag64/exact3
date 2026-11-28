@@ -4,6 +4,7 @@
 use super::mirror::Mirror;
 use contract_difftest::{observe::quote, observe::value, script::Case, script::Event};
 use exact_plan::{DerivesId, Plan, SlotsId};
+use exact_runner::DataSource;
 
 /// A corruption of what the core hands the subject, for the seeds.
 #[derive(Clone, Copy, Default)]
@@ -120,18 +121,23 @@ pub fn observe(plan: &Plan, case: &Case, seed: Seed) -> Observation {
     };
     out.lines.push("outcome ok".into());
     let mut mirror = Mirror::default();
+    let mut oracle = (!plan.resources.is_empty())
+        .then(|| contract_difftest::oracle::Oracle::for_case(plan, case));
     let mut effects = 0;
     let mut extra = seed.effect.then_some(u64::MAX);
-    if let Err(e) = publish(&mut session, &mut mirror, seed).and_then(|()| {
-        step(
-            plan,
-            &session,
-            &mirror,
-            &mut effects,
-            extra.take(),
-            &mut out.lines,
-        )
-    }) {
+    if let Err(e) = settle(&mut session, &mut oracle)
+        .and_then(|()| publish(&mut session, &mut mirror, seed))
+        .and_then(|()| {
+            step(
+                plan,
+                &session,
+                &mirror,
+                &mut effects,
+                extra.take(),
+                &mut out.lines,
+            )
+        })
+    {
         out.gap = Some((1, Gap::Publication(e)));
         return out;
     }
@@ -213,7 +219,8 @@ pub fn observe(plan: &Plan, case: &Case, seed: Seed) -> Observation {
                 ));
             }
         }
-        if let Err(e) = publish(&mut session, &mut mirror, seed)
+        if let Err(e) = settle(&mut session, &mut oracle)
+            .and_then(|()| publish(&mut session, &mut mirror, seed))
             .and_then(|()| step(plan, &session, &mirror, &mut effects, None, &mut out.lines))
         {
             out.gap = Some((i + 2, Gap::Publication(e)));
@@ -228,6 +235,41 @@ pub fn observe(plan: &Plan, case: &Case, seed: Seed) -> Observation {
         }
     }
     out
+}
+
+fn settle(
+    session: &mut exact_core_plan::Session<'_>,
+    oracle: &mut Option<contract_difftest::oracle::Oracle>,
+) -> Result<(), String> {
+    let Some(oracle) = oracle else {
+        return Ok(());
+    };
+    for _ in 0..64 {
+        let calls = session.take_calls();
+        if calls.is_empty() {
+            return Ok(());
+        }
+        for issue in calls {
+            if !matches!(
+                session.work_state(issue.capability),
+                exact_core_plan::TicketState::Live
+            ) {
+                continue;
+            }
+            let exact_plan::Value::List(args) =
+                exact_plan::Value::from_bytes(&issue.call.args).map_err(|e| e.to_string())?
+            else {
+                return Err("encoded call arguments are not a list".into());
+            };
+            let answer = oracle
+                .query(&issue.call.source, &args)
+                .map_err(|e| format!("{e:?}"))?;
+            session
+                .settle_work(issue.capability, Some(answer))
+                .map_err(|e| format!("{e:?}"))?;
+        }
+    }
+    Err("synchronous answers did not settle in 64 rounds".into())
 }
 
 fn publish(
@@ -297,6 +339,10 @@ pub fn state(
             .derive(DerivesId(i as u32))
             .ok_or("unsettled derive")?;
         out.push(format!("derive {} {}", plan.str(derive.name), value(v)));
+    }
+    for (i, resource) in plan.resources.iter().enumerate() {
+        let v = session.resource_value(i).ok_or("unsettled resource")?;
+        out.push(format!("resource {} {}", plan.str(resource.name), value(v)));
     }
     let issued = session.core().effects();
     for effect in issued[(*effects).min(issued.len())..].iter().chain(&extra) {
