@@ -10,6 +10,9 @@ pub(crate) type MapRow = (
 #[derive(Default)]
 pub(crate) struct SolverScratch {
     pub bodies: Vec<Body>,
+    /// Where a step is watched for pushes, the contact keys whose normal
+    /// impulse was positive in any substep.
+    pub(crate) pushes: Option<Vec<ManifoldKey>>,
     #[cfg(physics_profile)]
     pub profile: Profile,
     pub gather_work: WorkCell,
@@ -478,6 +481,10 @@ impl SolverScratch {
                 });
                 profile_end!(bounce, self.profile, "bounce", sub, 0, bounced);
             }
+            // A watched step reports each substep's positive normal impulses.
+            if let Some(pushes) = &mut self.pushes {
+                record_pushes(pushes, &self.rows);
+            }
         }
         profile_start!(sleep);
         let minimum = &mut self.minimum;
@@ -486,6 +493,7 @@ impl SolverScratch {
         let below = |v: f32, limit| v == 0. || v < limit;
         for (i, body) in b.iter_mut().enumerate().filter(|(_, b)| b.dynamic()) {
             let quiet = !body.wake
+                && body.rigid.ccd_mode & NO_SLEEP == 0
                 && below(body.v.length(), c.linear_sleep_speed)
                 && below(body.spin.abs(), c.angular_sleep_speed);
             body.saved.quiet_ticks = u16::from(quiet) * body.saved.quiet_ticks.saturating_add(1);
@@ -518,3 +526,14 @@ impl SolverScratch {
 #[cfg(test)]
 #[path = "../tests/unit/relax.rs"]
 mod relaxation_tests;
+
+/// The contact keys whose normal impulse is positive after a substep, for a
+/// watched step; kept out of line, off the unwatched path.
+#[cold]
+#[inline(never)]
+fn record_pushes(pushes: &mut Vec<ManifoldKey>, rows: &[Row]) {
+    let pushed = rows
+        .iter()
+        .filter(|r| r.joint.is_none() && [r.j.x, r.j.y][..r.count].iter().any(|&j| j > 0.));
+    pushes.extend(pushed.map(|r| r.key));
+}

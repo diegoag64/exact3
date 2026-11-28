@@ -14,16 +14,16 @@
 | `1188/idle-pages` | The settled fixtures hold the saved boundary for 600 steps with zero copied component and physics map pages in development (D1, D3). | `cargo test --manifest-path game/physics/3d/Cargo.toml --test cost_laws idle_steps_preserve_the_saved_boundary` | holds |
 | `1188/private-cost` | The continuation fixtures check zero private checkpoint bytes, an empty private save blob and matching saved continuation across checkpoint, fork and reload, with aggregate retained allocation accounting pending (D1, D6). | `cargo test --manifest-path game/physics/3d/Cargo.toml --test continuation checkpoint_fork_and_reload_match_active_seeds` | unmeasured |
 | `1188/warm-resume` | In the active spatial stack fixture, checkpoint restore, fork and same-build reload agree over 40 continuation ticks (D7). | `cargo test --manifest-path game/physics/3d/Cargo.toml --test continuation checkpoint_fork_and_reload_match_active_seeds` | holds |
-| `1188/edited-continuation` | Each edit of the edit table, made asleep or awake between steps, takes the same next step on the live, forked and loaded paths, by full digest and by the wake set of each named body; every edit kind of the tier's registered columns, and each field of every settable row, continues alike for 120 ticks from a save before the edit, before the step and after it; every ordered pair of the edits, removals, re-additions and refused edits (43 in each dimension), with a step and the refusals' repair, continues alike on the loaded, forked and restored worlds captured at each of five positions, for 120 steps, by digest, wake set, owed record and each step's outcome, and a load followed by a save reproduces the saved bytes; a world with a tier resource unset and every value of the owed record's fields load without a panic; a save without the owed record diverges on each row that needs it (D1). | `cargo test --manifest-path game/physics/3d/Cargo.toml --test continuation` | holds |
+| `1188/edited-continuation` | Each edit of the edit table, made asleep or awake between steps, takes the same next step on the live, forked and loaded paths, by full digest and by the wake set of each named body; every edit kind of the tier's registered columns, and each field of every settable row, continues alike for 120 ticks from a save before the edit, before the step and after it; every ordered pair of the edits, removals, re-additions and refused edits (57 in each dimension), with a step and the refusals' repair, continues alike on the loaded, forked and restored worlds captured at each of five positions, for 120 steps, by digest, wake set, owed record and each step's outcome, and a load followed by a save reproduces the saved bytes; a world with a tier resource unset and every value of the owed record's fields load without a panic; a save without the owed record diverges on each row that needs it (D1). | `cargo test --manifest-path game/physics/3d/Cargo.toml --test continuation` | holds |
 | `1188/typed-migration` | A preserving migration translates compatible warm state. An admitted cold migration advances a saved cursor to completion and reconciles touching exactly once (D7). | `cargo test --manifest-path game/physics/3d/Cargo.toml --test topology migration` | holds |
 | `1188/atomic-limits` | The manifold-capacity fixture preserves save bytes and tick number after a staged target and solve, with zero development page copies and a separate repaired-capacity retry check (D2). | `cargo test --manifest-path game/physics/3d/Cargo.toml --test continuation refus` | unmeasured |
 | `1188/refusal-liveness` | The spatial fixtures cover atomic refusal, retry, accepted CCD clamping and quota-one rebuild progress (D2, D4, D7). | `cargo test --manifest-path game/physics/3d/Cargo.toml --lib --test continuation --test sweep --test topology` | holds |
 | `1188/soft-solve` | The default four-substep solve passes the penetration, support, sleep, rebound, dry-friction and joint-displacement fixtures (D2, D8). | `cargo test --manifest-path game/physics/3d/Cargo.toml --test constraints --test stacks --test continuation` | holds |
 | `1188/sleep-wake-soundness` | The settled-stack fixtures cover gravity and moving-support edits and wake the sleeping stack on the projectile impact tick (D3, D8). | `cargo test --manifest-path game/physics/3d/Cargo.toml --test topology` | unmeasured |
-| `1188/bit-parity` | The fixed and swept traces of both tiers match their 300-tick pinned digests on arm64, x86-64 and wasm32 (D3, D8). | `game/physics/scripts/three-architectures` | holds |
+| `1188/bit-parity` | Both tiers pin their fixed and swept physics traces, the query answers sampled from those traces, and a game that continues after fork, restore and load (D3, D8). | `game/physics/scripts/three-architectures` | holds |
 | `1188/lane-equality` | On generated worlds at the edges of binary32 and of admission, the spatial step's save digest, report or refusal, events and ordered store writes equal those of the build before batches tick by tick, and that build's saves of the worlds that once differed continue as it continued them; lane groups write the scalar rows' bits but a zero's sign and a NaN's payload on every spatial instrument; the measured pile saves the row walk's bytes each tick; the fixed and swept traces keep their pins on wasm32 with and without `simd128` and in the profiled native build (D3). | `cargo test --manifest-path game/physics/3d/Cargo.toml --test observe && RUSTFLAGS='--cfg physics_lanes_check' cargo test --release --manifest-path game/physics/3d/Cargo.toml --lib -- --include-ignored && game/physics/scripts/three-architectures --variants` | holds |
 | `1188/island-order` | Reversing the creation order of two spatial stacks preserves the sampled pose, velocity and manifold impulse for each stack (D2, D3). | `cargo test --manifest-path game/physics/3d/Cargo.toml --test topology reversed_disjoint_islands_have_identical_continuations` | holds |
-| `1188/index-rebuild` | Incremental and rebuilt indices produce identical canonical candidate sets and spatial query results (D4). | `cargo test --manifest-path game/physics/3d/Cargo.toml --test continuation broadphase_insert_move_fork_restore_despawn` | holds |
+| `1188/index-rebuild` | The retained index answers queries like a full scan of rebuilt shapes after edits, restore, generation reuse and a pending cold cursor (D4). | `cargo test --manifest-path game/physics/3d/Cargo.toml --lib rebuilt_and_retained_indices_match_every_query -- --ignored` | holds |
 | `1188/bounded-geometry` | The planar and spatial corpora judge swept response and geometry in both delivery orders. Horizontal capsules have two support points on the admitted flat supports and hold after sleep (D4, D8). | `cargo test --release --manifest-path game/physics/3d/Cargo.toml --lib geometry_corpus -- --include-ignored` | holds |
 | `1188/swept-ccd` | Bilateral swept motion passes the translating and rotating thin-body fixtures and publishes replay-stable ordered impacts (D4, D7). | `cargo test --manifest-path game/physics/3d/Cargo.toml --test sweep` | holds |
 | `1188/contact-owner` | The spatial fixtures check ordered pair publication, sensor reconciliation after a cold rebuild, child collider ownership and ordered swept impacts (D2, D7). | `cargo test --manifest-path game/physics/3d/Cargo.toml --test topology --test sweep` | unmeasured |
@@ -50,6 +50,46 @@ interface and an interim implementation are pending under LLP 1177.010 W3.
 
 ## D1. Saved representation and cost
 
+### Body authoring
+
+A game calls `spawn_body` with a `BodyDef` and one or more `BodyShape` values.
+The definition gives the motion kind, root pose, linear and angular velocity,
+sleep permission, gravity scale, damping, material, and continuous collision
+mode. Each shape gives its primitive or sealed reference, its pose in the
+root frame, its collision filter and whether it is a sensor. The body's
+ordered collider parts are its direct children. A game changes one part with
+`replace_shape`, changes motion with `set_motion`, and removes the root and
+its parts with `remove_body`.
+
+`BodyMass::Density` derives mass, centre and central inertia from solid parts
+at uniform positive density, its lengths taken at the power-of-two scale that
+brings the assembly to unit size and scaled back in binary64, so a moment
+that is representable is not lost to an intermediate underflow or overflow,
+and every other result keeps its bits. Sensors and terrain surfaces have zero
+mass.
+`BodyMass::Explicit` supplies the tier's mass properties and permits locked
+axes. A dynamic body must have positive mass. Sealed concave terrain is static.
+Shape replacement takes the resulting mass policy and validates the whole
+edited assembly before writing. Motion changes preserve mass properties, and
+validate the mass and every collider the root owns, however deep, as the step
+reads them: a planar dynamic root without a mass row takes its solids'
+automatic mass, for a motion change and for a typed load alike.
+Body authoring validates shape, pose and coefficient inputs before publishing
+rows. The step applies the existing world capacity limits.
+
+`apply_force`, `apply_impulse` and `apply_torque` act on a dynamic root.
+An optional world-space point supplies the moment arm from the current world
+centre. Force and torque accumulate for the next accepted step. Impulse
+changes velocity at once. A zero write does not reset quiet ticks or wake a
+body. A nonzero write wakes the body and resets its quiet counter. An actual
+shape or motion edit invalidates the body's support and wakes affected
+bodies through the next-step marks. Disabling sleep keeps the contact
+island active. The high bit (`0x80`) of the rigid-body CCD byte records this
+permission, zero meaning sleep is allowed; the low bit remains the CCD mode.
+An earlier reader refused every CCD byte above one, so no row it admitted
+carries the bit, and an earlier planar row whose reserved bytes are not zero
+keeps sleeping as it did. The reserved bytes are not read.
+
 ### Rows and ownership
 
 `Transform(Pose)` is the accepted root pose. Only propagation writes derived `WorldPose(Pose)`. Physics owns its `engine_saved` columns through its `EngineKey`. Game and movement systems submit typed operations to the tick boundary. Nothing in the inner solve borrows a mutable store row.
@@ -69,7 +109,7 @@ New records below are `#[repr(C)]`, `Copy + Data`, with inline fields in declara
 | `ShapeRef` | sealed table kind `u`, record ordinal `u` | 8 |
 | `Gravity2D` / `Gravity3D` | acceleration `f[2]` / `f[3]` | 8 / 12 |
 | `PhysicsConfig` | `dt`, `contact_hertz`, `contact_damping_ratio`, `slop`, `max_push_out_speed`, `restitution_threshold`, `linear_sleep_speed`, `angular_sleep_speed`, all `f`, then `substeps`, `velocity_iterations`, `relaxation_iterations`, `quiet_ticks`, all `u` | 48 |
-| `KinematicTarget` | rigid root `EntityKey`, target `Pose` in `Transform` layout, motion code `u` | 52 |
+| `KinematicTarget` | target `Pose`, active `u` | 44 |
 | `ManifoldKey` | `Pair`, low subshape `u`, high subshape `u` | 24 |
 | `ManifoldMeta2D` | old normal `f[2]`, count `u`, ordered low/high feature pairs `u[2][2]` | 28 |
 | `ManifoldMeta3D` | old normal `f[3]`, count `u`, ordered low/high feature pairs `u[4][2]` | 48 |
@@ -81,9 +121,9 @@ New records below are `#[repr(C)]`, `Copy + Data`, with inline fields in declara
 | `SolverDiagnostics` | degraded narrowphase and clamped CCD counts, then optional accepted configuration and gravity and an optional shape-table digest | 96 |
 | `Impact` | `ManifoldKey`, substep `u`, absolute fraction within substep `f`, low feature `u`, high feature `u`, low-to-high normal `f[3]`, applied normal impact impulse `f` | 56 |
 
-The Phase 2 Step 1 core uses an entity-attached 44-byte `KinematicTarget { pose, active }`. Manifold metadata stores the count in one byte followed by three zero bytes. Impulse arrays are per coordinate. The 36-byte rebuild row stores the pending byte, three zero bytes, upper key and cursor in that order. The solver diagnostics resource holds two `u64` counts for degraded narrowphase and clamped CCD and optional receipts of the last accepted configuration, gravity and canonical shape-table digest. A save without receipts establishes them on the first accepted step. Both live and rebuilt paths compare pending settings or table replacements with these receipts. A changed table wakes bodies that reference the table and the sleepers they contact. Changing a joint through the tier’s setter removes its saved impulse in the same edit. The 48-byte impact row stores substep, fraction bits, collider endpoints, subshape ordinals, normal and impulse. Its event builder groups by time and manifold in solver delivery order. D7 feature-level responses require extending this schema before the swept tier ships.
+Manifold metadata stores the count in one byte followed by three zero bytes. Impulse arrays are per coordinate. The 36-byte rebuild row stores the pending byte, three zero bytes, upper key and cursor in that order. The solver diagnostics resource holds two `u64` counts for degraded narrowphase and clamped CCD and optional receipts of the last accepted configuration, gravity and canonical shape-table digest. A save without receipts establishes them on the first accepted step. Both live and rebuilt paths compare pending settings or table replacements with these receipts. A changed table wakes bodies that reference the table and the sleepers they contact. Changing a joint through the tier’s setter removes its saved impulse in the same edit. The 48-byte impact row stores substep, fraction bits, collider endpoints, subshape ordinals, normal and impulse. Its event builder groups by time and manifold in solver delivery order. D7 feature-level responses require extending this schema before the swept tier ships.
 
-Bit zero of velocity flags means asleep. Other bits are zero. Motion codes are static `0`, kinematic `1`, dynamic `2`. CCD modes are speculative `0` and swept `1`. `KinematicTarget` motion codes are continuous `0` and teleport `1`. The target is a replayable input record, keyed by root, with at most one target per tick. An absent continuous target holds the accepted pose. `Impact` uses zero Z in 2D. An inactive `RebuildState` is all zero. Diagnostics count accepted fallback occurrences and stay unchanged on ordinary ticks.
+Bit zero of velocity flags means asleep. Other bits are zero. Motion codes are static `0`, kinematic `1`, dynamic `2`. CCD modes are speculative `0` and swept `1`, in the CCD byte's low bit; its high bit keeps the body awake (D1). A target with active code `1` supplies one continuous prescription for the next tick. Code `0` or an absent row holds the accepted pose. `Impact` uses zero Z in 2D. An inactive `RebuildState` is all zero. Diagnostics count accepted fallback occurrences and stay unchanged on ordinary ticks.
 
 The quiet counter and flags share the velocity row and its first-write page copy. `Forces` represents an outstanding load that can already exist at a saved boundary, including a load queued for the next physics tick. Sum current commands in input order in scratch. Apply the accepted load over the full tick and clear the consumed saved value at commit. An absent or zero load needs no clearing write.
 
@@ -292,6 +332,46 @@ Use the incremental spatial grid of LLP 1183.000 C5 in 2D and for bounded 3D. Mu
 
 Install **both** movers' expanded bounds before querying. Filter hits by overlap of the two canonical motion bounds. Fat leaf shape and tree history cannot affect membership. Insert tree leaves by least surface-area growth, tie by minimum descendant key. Resolve equal rotations the same way. Fresh builds insert in key order. `rebuilt_equals` compares sorted candidate keys and public query answers, including after restore `floor`, generation reuse, terrain changes and first kinematic prescription. Large static mesh colliders bypass grid-cell insertion and are queried through their top-level bounds and sealed BVHs.
 
+### Game queries
+
+A game calls `query` with the world borrowed for reading, a request, a layer
+and sensor filter, and a result budget. `ray_first` is the one-result ray. Rays carry a direction and a
+maximum distance. Sweeps translate a sphere, capsule, box or sealed convex
+shape with its orientation fixed. Point, convex shape and axis-aligned region
+queries report overlaps. Nearest returns the closest point on or in each
+accepted collider within a maximum distance. Planar requests project onto XY.
+
+Each collider answers once, with its owning root and its own saved key.
+Answers sort by distance then collider key and stop at the requested budget.
+A sweep reports distance, fraction of the segment, point on the collider and
+outward normal. Touching and the segment endpoints are included. An initial
+intersection has distance and fraction zero. Its normal can be zero where
+the position alone supplies no direction. Terrain is a closed surface for
+queries, visible from either side.
+
+A query writes nothing: the next step, save, report, event, refusal and
+derived index of a world that asked are those of a world that did not. It
+reads the index the last accepted step left and, beside it, the rows edited
+since that step (read as a refresh reads them, a removed row yielding none)
+and each awake mover whose accepted placement an impulse carried outside its
+leaf; where no index is current (before the first accepted step, after a
+refused step, a load, a fork, or a restore before its boundary) it reads
+every row. A query after one edit among any number of bodies reads that
+body's rows; the first query on a world with no current index reads them
+all. Geometry is placed in binary64 from the accepted pose, turning the local
+shape before adding the translation, so a coordinate far from the origin
+loses nothing; a request reaches eight binary32 units beyond its exact bound,
+and a mesh node's bound is taken in binary64, so no leaf or triangle that
+meets the request is passed over. A planar segment has two sides and a path
+crossing it meets one, with the normal toward the incident path; a ray or
+point that starts inside a shape answers its own origin at distance zero.
+Invalid settings, and an invalid row the step would refuse, refuse the query
+on every path alike. Prescribed future poses first take effect on an
+accepted step. Each candidate part is tested at most once. Narrow work is bounded by the vertex,
+edge and face products of the two convex parts, including the perimeter
+of each tested face. Result storage is bounded by the caller's budget. A cold contact
+cursor neither limits the candidates nor changes a query's result.
+
 ### Contact generation
 
 Seal finite, consistently wound geometry, stable feature ordinals and all adjacency in `Content`. Reject degenerate primitives, invalid topology, unbounded local coordinates or invalid content identity before use. Assign deterministic feature ordinals to vertices, edges, faces and clipped feature intersections. For duplicate low/high feature tuples select the deepest witness and then the lexicographically smallest pair of root-local anchors. Collapse the duplicate before reduction. This gives each saved feature tuple one warm slot without a saved position tie-break.
@@ -380,7 +460,28 @@ Phase 2 test entry points include `cargo test --manifest-path game/Cargo.toml -p
 
 ## D7. Boundary events and migration
 
-LLP 1183.008.010 movers supply `KinematicTarget` to Stage 1, including on their first prescribed tick. The previous accepted `Transform` supplies the other endpoint. Compose child placements in scratch. A teleport stages a discontinuity and invalidates incident support. An ordinary target supplies a moving zero-inverse-mass boundary. Stage 7 commits the prescribed root and dynamic roots together, then propagates. A refused tick leaves the previous accepted `Transform`, derived `WorldPose`, target command and input cursor intact.
+A game calls `move_kinematic` on a kinematic root with its next pose or with
+linear and angular velocity for one tick. Velocity is converted to a pose
+using the tick duration and the accepted `Transform`. A velocity that turns
+half a turn or more in one tick is refused because the pose encodes the
+shorter turn; the turn is measured in binary64, so a large rate over a short
+tick is not refused for overflow. The last accepted
+prescription before a step is the one consumed. A hold at the accepted pose
+cancels any pending move and wakes nobody. One route prescribes: the typed
+call validates the root and the pose and writes the entity-attached
+`KinematicTarget { pose, active: 1 }` that a raw write of the same pose
+writes, a hold included, and the step validates that row whichever wrote it,
+with the same result. The row remains the saved input record so saves and
+raw solver fixtures use the same encoding.
+
+The solver derives the motion from the accepted pose and the prescription,
+composes child placements in scratch, carries support through contact and
+performs swept collision when selected. Stage 7 commits the prescribed root
+and dynamic roots together, then propagates. A refused tick keeps the accepted
+pose, the pending prescription and the input cursor. The optional
+`step_with_pushes` returns sorted unique root pairs for watched movers that
+gave dynamic bodies a positive normal impulse in any substep of this accepted
+tick, by direct contact, including swept impacts. Replayed ticks produce the same report.
 
 Route a pair with a rigid-tier participant to that tier exactly once. Pairs wholly owned by kinematic movement retain their existing owner. Reject ambiguous 2D/3D registrations. Sensors participate in exact touching without submitting a mechanical constraint.
 

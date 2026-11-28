@@ -67,7 +67,10 @@ impl Body {
         )?;
         let kind = rigid.motion_kind;
         let mobile = kind != 2 || mass.inv_mass > 0.;
-        valid(kind <= 2 && rigid.ccd_mode <= 1 && mobile, "body")?;
+        valid(
+            kind <= 2 && rigid.ccd_mode & !NO_SLEEP <= 1 && mobile,
+            "body",
+        )?;
         let target = read::<KinematicTarget>(w, e);
         let prescribed = target.active == 1 && kind == 1;
         valid(target.active == 0 || prescribed, "kinematic target")?;
@@ -150,7 +153,7 @@ impl Body {
         Ok(())
     }
 }
-fn validate_inertia(i: Mat3Sym) -> Result<(), StepError> {
+pub(super) fn validate_inertia(i: Mat3Sym) -> Result<(), StepError> {
     for x in i {
         check_finite(x)?;
     }

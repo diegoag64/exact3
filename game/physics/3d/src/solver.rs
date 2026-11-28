@@ -13,6 +13,9 @@ pub(crate) type MapRow = (
 #[derive(Default)]
 pub(crate) struct SolverScratch {
     pub bodies: Vec<Body>,
+    /// Where a step is watched for pushes, the contact keys whose normal
+    /// impulse was positive in any substep.
+    pub(crate) pushes: Option<Vec<ManifoldKey>>,
     #[cfg(physics_profile)]
     pub profile: Profile,
     pub gather_work: WorkCell,
@@ -404,6 +407,10 @@ impl SolverScratch {
                 }
                 profile_end!(bounce, self.profile, "bounce", sub, 0, bounced);
             }
+            // A watched step reports each substep's positive normal impulses.
+            if let Some(pushes) = &mut self.pushes {
+                record_pushes(pushes, rows);
+            }
         }
         profile_start!(sleep);
         let minimum = &mut self.minimum;
@@ -412,6 +419,7 @@ impl SolverScratch {
         let below = |v: f32, limit| v == 0. || v < limit;
         for (i, body) in b.iter_mut().enumerate().filter(|(_, b)| b.dynamic()) {
             let quiet = !body.wake
+                && body.rigid.ccd_mode & NO_SLEEP == 0
                 && below(body.v.length(), c.linear_sleep_speed)
                 && below(body.spin.length(), c.angular_sleep_speed);
             body.saved.quiet_ticks = u16::from(quiet)
@@ -568,4 +576,15 @@ fn seeded_duplicate_gather_counts_both_gathers_after_one_body_is_dropped() {
         2,
         "each gather counts even when the body is dropped"
     );
+}
+
+/// The contact keys whose normal impulse is positive after a substep, for a
+/// watched step; kept out of line, off the unwatched path.
+#[cold]
+#[inline(never)]
+fn record_pushes(pushes: &mut Vec<ManifoldKey>, rows: &[Row]) {
+    let pushed = rows
+        .iter()
+        .filter(|r| r.joint.is_none() && r.j[..r.count].iter().any(|&j| j > 0.));
+    pushes.extend(pushed.map(|r| r.key));
 }

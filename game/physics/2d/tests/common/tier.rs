@@ -75,3 +75,36 @@ pub fn table(w: &mut World, half: f32) {
 pub fn indices(sim: &mut Sim) -> Indices {
     sim.edit(|w| w.capability::<Physics2D>().last_report().indices)
 }
+
+pub fn authored_force(w: &mut World, entity: Entity, at_point: bool) -> Result<(), StepError> {
+    apply_force(
+        w,
+        entity,
+        exact_game_math::Vec2::X,
+        at_point.then_some(exact_game_math::Vec2::Y),
+    )
+}
+
+pub fn authored_impulse(w: &mut World, entity: Entity, at_point: bool) -> Result<(), StepError> {
+    apply_impulse(
+        w,
+        entity,
+        exact_game_math::Vec2::X,
+        at_point.then_some(exact_game_math::Vec2::Y),
+    )
+}
+
+pub fn authored_torque(w: &mut World, entity: Entity) -> Result<(), StepError> {
+    apply_torque(w, entity, 1.)
+}
+
+pub fn prescribed_velocity(w: &mut World, entity: Entity) -> Result<(), StepError> {
+    move_kinematic(
+        w,
+        entity,
+        KinematicMotion::Velocity {
+            linear: exact_game_math::Vec2::Y * 0.25,
+            angular: 0.,
+        },
+    )
+}

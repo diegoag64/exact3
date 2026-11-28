@@ -4,8 +4,10 @@ use exact_game_core::Data;
 use exact_game_data::Shared;
 use exact_game_spatial::Aabb;
 mod clip;
+mod mass;
 mod mesh;
 mod poly;
+pub(crate) mod query_shapes;
 mod rounded;
 pub use mesh::TriMesh3D;
 pub use poly::ConvexHull3D;
@@ -86,11 +88,27 @@ impl Geometry {
                 axes,
             });
         };
-        let kind = if let Some(r) = w.get::<ShapeRef>(e) {
-            let table = w.resource::<Shapes3D>();
+        let reference = w.get::<ShapeRef>(e).map(|row| *row);
+        let table = reference.map(|_| w.resource::<Shapes3D>());
+        let motion = if reference.is_some_and(|r| r.table_kind == 2) {
+            w.require::<RigidBody3D>(owner).motion_kind
+        } else {
+            MotionKind::STATIC
+        };
+        Self::from_shape(c, reference, table.as_deref(), motion)
+    }
+
+    pub(super) fn from_shape(
+        c: Collider,
+        reference: Option<ShapeRef>,
+        table: Option<&Shapes3D>,
+        motion: u8,
+    ) -> Result<Self, StepError> {
+        let kind = if let Some(r) = reference {
+            let table = table.ok_or(StepError::Invalid("shape reference"))?;
             match r.table_kind {
                 1 => table.hulls.get(r.ordinal as usize).cloned().map(Kind::Hull),
-                2 if w.require::<RigidBody3D>(owner).motion_kind == MotionKind::STATIC => table
+                2 if motion == MotionKind::STATIC => table
                     .meshes
                     .get(r.ordinal as usize)
                     .cloned()
@@ -125,7 +143,7 @@ impl Geometry {
         Ok(Self {
             kind,
             centre: check_vec3(c.offset)?,
-            axes,
+            axes: [V::X, V::Y, V::Z],
         })
     }
     pub fn attach(&mut self, local: Pose) {

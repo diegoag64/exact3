@@ -1,6 +1,6 @@
 #!/bin/sh
-# The two fixed 300-tick traces and the two swept traces have one digest each on all three architectures.
-# With --variants: the same four pins on wasm32 with simd128 off and on, and from the natively
+# The fixed traces, swept traces, query answers and games agree across architectures.
+# With --variants: the same pins on wasm32 with simd128 off and on, and from the natively
 # profiled build (--cfg physics_profile).
 set -eu
 cd "$(dirname "$0")/../../.."

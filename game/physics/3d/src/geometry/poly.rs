@@ -125,7 +125,11 @@ impl Geometry {
         }
     }
     pub(super) fn point(&self, i: u32) -> V {
-        self.vertex(match &self.kind {
+        self.vertex(self.local_point(i))
+    }
+    /// A vertex in the shape's own frame, before its centre and axes.
+    pub(super) fn local_point(&self, i: u32) -> V {
+        match &self.kind {
             Kind::Box(h) => V::new(
                 if i & 1 == 0 { -h.x } else { h.x },
                 if i & 2 == 0 { -h.y } else { h.y },
@@ -133,7 +137,7 @@ impl Geometry {
             ),
             Kind::Hull(h) => h.vertices[i as usize],
             _ => unreachable!(),
-        })
+        }
     }
     pub(super) fn support(&self, n: V) -> u32 {
         let dir = self.inverse_rotate(n);

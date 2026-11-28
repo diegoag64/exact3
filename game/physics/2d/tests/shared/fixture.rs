@@ -15,6 +15,8 @@ pub(super) struct Fixture {
     pub hull: Entity,
     /// A sleeper joined to nothing.
     pub drifter: Entity,
+    /// An authored two-part body resting on the support.
+    pub assembly: Entity,
 }
 
 impl Fixture {
@@ -42,6 +44,28 @@ impl Fixture {
             },
         );
         let drifter = body(w, 9.1, 5., MotionKind::DYNAMIC, circle(0.25));
+        let assembly = {
+            let at = |x: f32| Pose {
+                translation: Vec3::new(x, 0., 0.),
+                ..Pose::IDENTITY
+            };
+            let parts = [
+                BodyShape {
+                    pose: at(-0.2),
+                    ..BodyShape::new(circle(0.2))
+                },
+                BodyShape {
+                    pose: at(0.2),
+                    ..BodyShape::new(block(0.2, 0.2))
+                },
+            ];
+            let def = BodyDef::new(Motion::Dynamic, {
+                let mut pose = at(-1.4);
+                pose.translation.y = 0.2;
+                pose
+            });
+            spawn_body(w, def, &parts).expect("the fixture's assembly")
+        };
         if CHILDREN {
             // The support composes a child collider, as a compound root does.
             let at = Pose {
@@ -69,7 +93,88 @@ impl Fixture {
             bob,
             hull,
             drifter,
+            assembly,
         }
+    }
+}
+
+/// A body's engine rows, to show a refused call left them.
+fn rows_of(w: &World, e: Entity) -> String {
+    format!(
+        "{:?} {:?} {:?} {:?} {:?} {:?}",
+        w.get::<Transform>(e).map(|r| r.0),
+        w.get::<Rigid>(e).map(|r| *r),
+        w.get::<Velocity>(e).map(|r| *r),
+        w.get::<Mass>(e).map(|r| *r),
+        w.get::<Forces>(e).map(|r| *r),
+        w.get::<KinematicTarget>(e).map(|r| *r),
+    )
+}
+
+/// What a typed call on `e` returns, read from its rows before the call:
+/// a missing root and a root of another motion are refused by name.
+fn expected(
+    w: &World,
+    e: Entity,
+    motion: u8,
+    missing: &'static str,
+    other: &'static str,
+) -> Result<(), StepError> {
+    match w.get::<Rigid>(e).map(|r| r.motion_kind) {
+        None => Err(StepError::Invalid(missing)),
+        Some(kind) if kind != motion || w.parent(e).is_some() => Err(StepError::Invalid(other)),
+        Some(_) => Ok(()),
+    }
+}
+
+/// Makes a typed call, asserts its result, and on a refusal asserts the
+/// target's rows are as they were.
+fn checked(
+    w: &mut World,
+    e: Entity,
+    expect: Result<(), StepError>,
+    call: impl FnOnce(&mut World) -> Result<(), StepError>,
+) {
+    // The reasons a row an earlier refused edit planted is refused for, as
+    // the step's reader names them.
+    const INVALID_ROW: [&str; 6] = [
+        "dt",
+        "body mass properties",
+        "body coefficients",
+        "parented root",
+        "rigid pose",
+        "kinematic target",
+    ];
+    let before = rows_of(w, e);
+    let got = call(w);
+    let planted = matches!(got, Err(StepError::Invalid(why)) if INVALID_ROW.contains(&why));
+    assert!(
+        got == expect || planted,
+        "the typed call's result: {got:?}, expected {expect:?}"
+    );
+    if got.is_err() {
+        assert_eq!(rows_of(w, e), before, "a refused call leaves its rows");
+    }
+}
+
+fn load(w: &World, e: Entity) -> Result<(), StepError> {
+    expected(w, e, MotionKind::DYNAMIC, "body root", "dynamic body")
+}
+
+fn prescription(w: &World, e: Entity) -> Result<(), StepError> {
+    expected(
+        w,
+        e,
+        MotionKind::KINEMATIC,
+        "kinematic root",
+        "kinematic root",
+    )
+}
+
+fn alive_root(w: &World, e: Entity) -> Result<(), StepError> {
+    match w.get::<Rigid>(e) {
+        Some(_) => Ok(()),
+        None => Err(StepError::Invalid("body root")),
     }
 }
 
@@ -314,8 +419,110 @@ pub(super) fn motion_edits() -> Vec<Edit> {
             w.remove::<ShapeRef>(f.hull);
         }),
     ];
+    // Each typed case acts on a body that exists before the edit, in the state
+    // the phase leaves it (asleep or awake): in contact (the passenger, the
+    // assembly), jointed (the bob), a compound and its child part (the
+    // assembly), kinematic (the support where the sequence prescribes), static
+    // (the hull); and asserts its result, accepted or refused by name.
+    let authoring: [Edit; 14] = [
+        ("authored_body", |w, _| {
+            assert!(authored_body(w).is_ok(), "a valid assembly is accepted");
+        }),
+        ("authored_shape", |w, f| {
+            let expect = alive_root(w, f.assembly);
+            checked(w, f.assembly, expect, |w| {
+                replace_shape(
+                    w,
+                    f.assembly,
+                    0,
+                    BodyShape::new(circle(0.25)),
+                    BodyMass::Density(0.75),
+                )
+            });
+        }),
+        ("authored_motion", |w, f| {
+            let expect = alive_root(w, f.passenger);
+            checked(w, f.passenger, expect, |w| {
+                set_motion(w, f.passenger, Motion::Static)
+            });
+        }),
+        ("authored_removal", |w, f| {
+            let expect = alive_root(w, f.bob);
+            checked(w, f.bob, expect, |w| remove_body(w, f.bob));
+        }),
+        ("force_at_centre", |w, f| {
+            let expect = load(w, f.passenger);
+            checked(w, f.passenger, expect, |w| {
+                authored_force(w, f.passenger, false)
+            });
+        }),
+        ("force_at_point", |w, f| {
+            let expect = load(w, f.assembly);
+            checked(w, f.assembly, expect, |w| {
+                authored_force(w, f.assembly, true)
+            });
+        }),
+        ("impulse_at_centre", |w, f| {
+            let expect = load(w, f.bob);
+            checked(w, f.bob, expect, |w| authored_impulse(w, f.bob, false));
+        }),
+        ("impulse_at_point", |w, f| {
+            // A compound's child part is not a body root.
+            let part = body_parts(w, f.assembly).last().unwrap_or(f.assembly);
+            let expect = load(w, part);
+            checked(w, part, expect, |w| authored_impulse(w, part, true));
+        }),
+        ("authored_torque", |w, f| {
+            // A static body takes no load.
+            let expect = load(w, f.hull);
+            checked(w, f.hull, expect, |w| authored_torque(w, f.hull));
+        }),
+        ("prescribed_pose_target", |w, f| {
+            let expect = prescription(w, f.support);
+            let mut pose = w
+                .get::<Transform>(f.support)
+                .map_or(Pose::IDENTITY, |row| row.0);
+            pose.translation.y += 0.125;
+            checked(w, f.support, expect, |w| {
+                move_kinematic(w, f.support, KinematicMotion::Pose(pose))
+            });
+        }),
+        ("prescribed_velocity_target", |w, f| {
+            let expect = prescription(w, f.support);
+            checked(w, f.support, expect, |w| prescribed_velocity(w, f.support));
+        }),
+        ("prescribed_hold_target", |w, f| {
+            let expect = prescription(w, f.support);
+            let pose = w
+                .get::<Transform>(f.support)
+                .map_or(Pose::IDENTITY, |row| row.0);
+            checked(w, f.support, expect, |w| {
+                move_kinematic(w, f.support, KinematicMotion::Pose(pose))
+            });
+        }),
+        ("refused_pose_target", |w, f| {
+            let bad = Pose {
+                scale: Vec3::splat(2.),
+                ..Pose::IDENTITY
+            };
+            let expect = prescription(w, f.support).and(Err(StepError::Invalid("rigid pose")));
+            checked(w, f.support, expect, |w| {
+                move_kinematic(w, f.support, KinematicMotion::Pose(bad))
+            });
+        }),
+        ("refused_authored_body", |w, _| {
+            assert_eq!(
+                spawn_body(
+                    w,
+                    BodyDef::new(Motion::Dynamic, Pose::IDENTITY),
+                    &[BodyShape::new(circle(-1.))]
+                ),
+                Err(StepError::Invalid("body shape"))
+            );
+        }),
+    ];
     let children = CHILDREN.then_some(("child_collider", child as fn(&mut World, &Fixture)));
-    edits.into_iter().chain(children).collect()
+    edits.into_iter().chain(children).chain(authoring).collect()
 }
 
 /// A box collider joins the passenger as its child.
@@ -326,4 +533,14 @@ fn child(w: &mut World, f: &Fixture) {
     };
     let child = w.spawn((Transform(at), Collider::new(block(0.25, 0.25))));
     w.set_parent(child, Some(f.passenger)).unwrap();
+}
+
+fn authored_body(w: &mut World) -> Result<Entity, StepError> {
+    let pose = Pose {
+        translation: Vec3::new(0., 5., 0.),
+        ..Pose::IDENTITY
+    };
+    let mut def = BodyDef::new(Motion::Dynamic, pose);
+    def.sleep_allowed = false;
+    spawn_body(w, def, &[BodyShape::new(circle(0.5))])
 }

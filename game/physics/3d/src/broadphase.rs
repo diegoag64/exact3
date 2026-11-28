@@ -603,6 +603,56 @@ impl Derived {
         self.settings = Some((c, g));
         Ok(())
     }
+    /// What a query reads beside the retained index, writing nothing: where
+    /// the index is current, the rows edited since its accepted step; where it
+    /// is not, every row. Returns those indices, sorted, and the proxies they
+    /// hold now, read as a refresh reads them; a removed row holds none.
+    pub(crate) fn query_read(
+        &self,
+        w: &World,
+        key: &EngineKey,
+        current: bool,
+    ) -> Result<(Vec<u32>, Vec<Proxy>), StepError> {
+        let c = *w.resource::<PhysicsConfig>();
+        let marks = engine::marks(w, key);
+        let mut old = Vec::new();
+        match self.since.filter(|_| current) {
+            Some(since) => {
+                let (mut targets, mut walk) = (Vec::new(), Vec::new());
+                self.edited(w, key, since, &mut old, &mut targets, &mut walk)
+                    .1?;
+                // A target row is validated as the step validates it.
+                old.append(&mut targets);
+                if engine::resource_digest::<Shapes3D>(w, key) != self.shape_digest {
+                    w.query::<&ShapeRef>()
+                        .for_each_entity(|e, _| old.push(e.index));
+                }
+                sort_unique(&mut old);
+                self.expand(w, key, &mut old)?;
+            }
+            None => {
+                w.query::<&RigidBody3D>()
+                    .for_each_entity(|e, _| old.push(e.index));
+                w.query::<&Collider>()
+                    .for_each_entity(|e, _| old.push(e.index));
+                sort_unique(&mut old);
+                Self::default().expand(w, key, &mut old)?;
+            }
+        }
+        let mut read = Vec::new();
+        for &id in &old {
+            let Some(e) = marks
+                .entity(id)
+                .filter(|&e| w.has::<RigidBody3D>(e) || w.has::<Collider>(e))
+            else {
+                continue;
+            };
+            if let Some((root, local)) = Self::owner(w, e)? {
+                read.push(Proxy::read(w, e, root, local, c)?);
+            }
+        }
+        Ok((old, read))
+    }
     pub fn accepted(&mut self, revision: Revision) {
         self.since = Some(revision);
         self.retry.clear();

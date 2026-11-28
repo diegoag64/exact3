@@ -1,3 +1,5 @@
+#[path = "../play.rs"]
+mod game_play;
 mod scene;
 
 #[no_mangle]
@@ -8,4 +10,14 @@ pub extern "C" fn physics_digest() -> u64 {
 #[no_mangle]
 pub extern "C" fn physics_swept_digest() -> u64 {
     scene::swept::digest()
+}
+
+#[no_mangle]
+pub extern "C" fn physics_query_digest() -> u64 {
+    scene::query_digest()
+}
+
+#[no_mangle]
+pub extern "C" fn physics_game_digest() -> u64 {
+    game_play::digest()
 }

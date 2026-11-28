@@ -595,6 +595,62 @@ impl Derived {
         self.settings = Some((c, g));
         Ok(())
     }
+    /// What a query reads beside the retained index, writing nothing: where
+    /// the index is current, the rows edited since its accepted step; where it
+    /// is not, every row. Returns those indices, sorted, and the proxies they
+    /// hold now, read as a refresh reads them; a removed row holds none.
+    pub(crate) fn query_read(
+        &self,
+        w: &World,
+        key: &EngineKey,
+        current: bool,
+    ) -> Result<(Vec<u32>, Vec<Proxy>), StepError> {
+        let c = *w.resource::<PhysicsConfig>();
+        let marks = engine::marks(w, key);
+        let (mut old, mut targets, mut walk) = (Vec::new(), Vec::new(), Vec::new());
+        let since = self.since.filter(|_| current);
+        let empty = Self::default();
+        let from = if since.is_some() { self } else { &empty };
+        from.edited(w, key, since, &mut old, &mut targets, &mut walk)
+            .1?;
+        // A target row is validated as the step validates it.
+        old.append(&mut targets);
+        if since.is_some() && engine::resource_digest::<Shapes2D>(w, key) != self.shape_digest {
+            w.query::<&ShapeRef>()
+                .for_each_entity(|e, _| old.push(e.index));
+        }
+        sort_unique(&mut old);
+        from.expand(w, marks, &mut old)?;
+        let (mut tables, mut mass_walk, mut solids) = (None, Vec::new(), Vec::new());
+        let mut read = Vec::new();
+        for &id in &old {
+            let Some(e) = marks
+                .entity(id)
+                .filter(|&e| w.has::<RigidBody2D>(e) || w.has::<Collider>(e))
+            else {
+                continue;
+            };
+            let Some((root, local)) = assembly::owner(w, e)? else {
+                continue;
+            };
+            let automatic = match !w.has::<MassProps2D>(root)
+                && w.get::<RigidBody2D>(root)
+                    .is_some_and(|body| body.motion_kind == MotionKind::DYNAMIC)
+            {
+                true => assembly::mass(
+                    w,
+                    root,
+                    &mut tables,
+                    (&mut mass_walk, &mut solids),
+                    #[cfg(test)]
+                    false,
+                )?,
+                false => None,
+            };
+            read.push(Proxy::read(w, e, (root, local), c, automatic, &mut tables)?);
+        }
+        Ok((old, read))
+    }
     /// A target-only write that prescribes no motion, active or not, wakes
     /// nothing: a sleeping dynamic body stays asleep, an awake one moves on.
     pub fn held(&self, b: &Body) -> bool {

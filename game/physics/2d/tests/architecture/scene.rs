@@ -2,13 +2,15 @@
 mod common;
 #[path = "swept.rs"]
 pub mod swept;
+#[path = "../../../core/tests/shared/trace_query.rs"]
+mod trace_query;
 use common::*;
 use exact_game_data::Hasher;
 use exact_game_math::Vec2;
 
 pub fn digest() -> u64 {
-    let normal = trace(None);
-    let mutated = trace(Some(8.));
+    let normal = trace(None, None);
+    let mutated = trace(Some(8.), None);
     assert_ne!(
         normal, mutated,
         "contact hertz must change the sampled trace"
@@ -16,7 +18,7 @@ pub fn digest() -> u64 {
     normal
 }
 
-fn trace(hertz_mutation: Option<f32>) -> u64 {
+fn trace(hertz_mutation: Option<f32>, mut answers: Option<&mut Hasher>) -> u64 {
     let mut sim = scene();
     let sleeper = sim.edit(|w| {
         floor(w);
@@ -96,10 +98,22 @@ fn trace(hertz_mutation: Option<f32>) -> u64 {
             assert_eq!(sim.world().get::<Velocity2D>(sleeper).unwrap().flags, 0);
         }
         if tick % 10 == 0 {
+            if let Some(answers) = answers.as_deref_mut() {
+                trace_query::sample(&mut sim, answers);
+            }
             digest.bytes(&sim.hash().to_le_bytes());
         }
     }
     digest.finish()
+}
+
+#[allow(dead_code)]
+pub fn query_digest() -> u64 {
+    let mut answers = Hasher::new();
+    let fixed = trace(None, Some(&mut answers));
+    assert_eq!(fixed, trace(None, None), "queries change the fixed trace");
+    swept::query_trace(&mut answers, trace_query::sample);
+    answers.finish()
 }
 
 // Keep the solver's settings receipt in sync so only the contact coefficients

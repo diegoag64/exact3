@@ -40,6 +40,12 @@ for (const [i, name] of examples.entries()) {
   build('rustc', '-p', dims[i], '--example', name, '--', '--cfg', 'physics_collision_fixture');
   artifacts.push([dims[i] + '+collision', example(name)]);
 }
+for (const [i, name] of examples.entries()) {
+  build('rustc', '-p', dims[i], '--example', name, '--', '--cfg', 'physics_surface_fixture');
+  artifacts.push([dims[i] + '+authoring', example(name)]);
+  build('rustc', '-p', dims[i], '--example', name, '--', '--cfg', 'physics_surface_fixture', '--cfg', 'physics_query_fixture');
+  artifacts.push([dims[i] + '+queries', example(name)]);
+}
 assert.deepEqual(stripNames(artifacts[0][1]), stripNames(artifacts[1][1]));
 assert.throws(() => assertNoOrderedMap([{ name: 'alloc::collections::btree::map' }]));
 const budgets = new Map([[dims[0], 35 * 1024], [dims[1], 60 * 1024]]);
@@ -68,9 +74,18 @@ const checked = await Promise.allSettled(artifacts.map(async ([name, named]) => 
   assert(names.some(n => n.includes('exact_game_core::')), 'expected demangled core symbols');
   const { functions, rows } = ledger(named, accounting, names);
   assertNoOrderedMap(functions);
+  // Every query path by its module or its function name, wherever it is linked.
+  const queryPath = /exact_game_physics_(?:2d|3d)::.*(?:query_api::|query_shapes::|>?::query_(?:read|parts|core|triangles|leaves)\b)|exact_game_physics_core::query::/;
+  const querySymbols = functions.filter(f => queryPath.test(f.name)).length;
+  if (name.endsWith('+queries')) {
+    assert(querySymbols > 0, name + ' exercises the rigid query code');
+  } else {
+    assert.equal(querySymbols, 0, name + ' links query code without selecting it');
+  }
   const stripped = stripNames(named);
   const hash = name === 'collision' ? undefined : await run(stripped);
   const collisionHash = name.includes('collision') ? await run(stripped, 'collision_query') : undefined;
+  const surfaceHash = /\+(authoring|queries)$/.test(name) ? await run(stripped, 'run_surface') : undefined;
   const code = accounting.sections['10'];
   const data = accounting.sections['11'];
   const definitionBytes = Object.fromEntries(Object.entries(rows)
@@ -81,7 +96,7 @@ const checked = await Promise.allSettled(artifacts.map(async ([name, named]) => 
       sections: { code, data, other: stripped.length - code - data },
       definitionBytes, largest,
     } : {}),
-    orderedMapSymbols: 0, hash, collisionHash };
+    orderedMapSymbols: 0, querySymbols, hash, collisionHash, surfaceHash };
 }));
 const failures = checked.flatMap((result, i) => result.status === 'rejected'
   ? [new Error(artifacts[i][0], { cause: result.reason })] : []);

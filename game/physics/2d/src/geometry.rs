@@ -1,5 +1,7 @@
 use super::*;
-use exact_game_collide::{Collider, Shape};
+use exact_game_collide::Collider;
+#[path = "query_shapes.rs"]
+pub(super) mod query_shapes;
 use exact_game_core::Data;
 use exact_game_data::{About, DecodeError, Named, Reader, SavedField, Shared, Writer};
 
@@ -119,16 +121,25 @@ impl Geometry {
         e: Entity,
         tables: &mut Option<Shapes2D>,
     ) -> Result<Self, StepError> {
-        use Shape::*;
+        let Some(c) = c else {
+            return Ok(Self::default());
+        };
+        let reference = w.get::<ShapeRef>(e).map(|row| *row);
+        if reference.is_some() && tables.is_none() {
+            *tables = w.try_resource::<Shapes2D>().map(|table| table.clone());
+        }
+        Self::from_shape(c, reference, tables.as_ref())
+    }
+
+    pub(super) fn from_shape(
+        c: Collider,
+        reference: Option<ShapeRef>,
+        table: Option<&Shapes2D>,
+    ) -> Result<Self, StepError> {
+        use exact_game_collide::Shape::*;
         let mut shape = Self::default();
-        let Some(c) = c else { return Ok(shape) };
-        if let Some(r) = w.get::<ShapeRef>(e) {
-            if tables.is_none() {
-                *tables = w.try_resource::<Shapes2D>().map(|table| table.clone());
-            }
-            let table = tables
-                .as_ref()
-                .ok_or(StepError::Invalid("shape reference"))?;
+        if let Some(r) = reference {
+            let table = table.ok_or(StepError::Invalid("shape reference"))?;
             shape.chain = r.table_kind == 2;
             let tables = [&table.0.polygons, &table.0.chains];
             let points = r

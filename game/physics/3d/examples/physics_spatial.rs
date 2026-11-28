@@ -52,3 +52,7 @@ pub extern "C" fn run(ticks: u32) -> u64 {
 #[cfg(physics_collision_fixture)]
 #[path = "../../core/tests/shared/collision_fixture.rs"]
 mod collision_fixture;
+
+#[cfg(physics_surface_fixture)]
+#[path = "../../core/tests/shared/surface_bytes.rs"]
+mod surface_fixture;

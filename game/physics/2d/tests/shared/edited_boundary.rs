@@ -144,7 +144,7 @@ fn field_writers() -> Vec<(&'static str, &'static str)> {
     all.extend(fields!(Rigid {
         motion_kind => "body_type",
         ccd_mode => "body_ccd",
-        reserved => "none",
+        reserved => "authored_body",
         gravity_scale => "body_gravity_scale",
         linear_damping => "body_damping",
         angular_damping => "body_damping",
@@ -410,13 +410,9 @@ fn every_edit_continues_alike_from_every_save_point() {
         differ.len()
     );
     assert_eq!(cases, edits.len() * 6);
-    assert_eq!(edits.len(), if CHILDREN { 34 } else { 33 });
+    assert_eq!(edits.len(), if CHILDREN { 48 } else { 47 });
     for (field, edit) in field_writers() {
-        let reserved = edit == "none" && field.ends_with(".reserved");
-        assert!(
-            reserved || names.contains(&edit),
-            "{field}: no edit `{edit}`"
-        );
+        assert!(names.contains(&edit), "{field}: no edit `{edit}`");
     }
     assert!(differ.is_empty(), "continuations differ: {differ:?}");
 }

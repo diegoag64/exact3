@@ -87,6 +87,7 @@ row!(MassProps3D, "exact.physics.mass_props_3d", [Default], {
 });
 row!(Material, "exact.physics.material", [Default], { friction: f32, restitution: f32 });
 row!(ShapeRef, "exact.physics.shape_ref", [Default, Eq], { table_kind: u32, ordinal: u32 });
+#[doc(hidden)]
 row!(KinematicTarget, "exact.physics.kinematic_target", [Default], { pose: Pose, active: u32 });
 row!(Gravity2D, "exact.physics.gravity_2d", [Default], { acceleration: [f32; 2] });
 row!(Gravity3D, "exact.physics.gravity_3d", [Default], { acceleration: [f32; 3] });

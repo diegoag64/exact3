@@ -94,12 +94,25 @@ pub struct StepReport {
     pub indices: Indices,
 }
 mod assembly;
+mod authored;
+#[path = "../../core/src/tier_authoring.rs"]
+mod authoring;
 mod body;
+pub use authoring::{
+    apply_force, apply_impulse, apply_torque, body_parts, remove_body, replace_shape, set_motion,
+    spawn_body, BodyDef,
+};
 use exact_game_physics_core::boundary::*;
 mod broadphase;
 mod ccd;
 mod commit;
 mod geometry;
+
+#[path = "../../core/src/tier_kinematic.rs"]
+mod kinematic;
+pub use kinematic::{move_kinematic, step_with_pushes, KinematicMotion};
+#[path = "../../core/src/tier_query.rs"]
+mod query_api;
 mod solver;
 mod step;
 use body::*;
@@ -107,6 +120,9 @@ use broadphase::*;
 use exact_game_math::{Pose, Vec2 as V, Vec3};
 pub use geometry::Shapes2D;
 use geometry::*;
+#[cfg(all(debug_assertions, not(doctest), not(doc)))]
+pub use query_api::query_counted;
+pub use query_api::{query, ray_first};
 use solver::*;
 pub use step::{begin_cold_rebuild, rebuilt_equals, step};
 exact_game_core::components! {resources:[Shapes2D],}
@@ -147,3 +163,7 @@ mod restore_contract;
 #[cfg(test)]
 #[path = "../tests/unit/work.rs"]
 mod work_laws;
+
+#[cfg(test)]
+#[path = "../tests/common/query_shapes.rs"]
+mod query_test_shapes;

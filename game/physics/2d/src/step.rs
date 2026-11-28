@@ -70,7 +70,7 @@ pub(crate) struct Buffers {
     slot: Vec<usize>,
     joints: Vec<usize>,
     epoch: u32,
-    retry_since: Option<Revision>,
+    pub(super) retry_since: Option<Revision>,
     /// How the last reopen obtained the index: repaired from the store's marks
     /// after a same-store restore, or read whole; the next step reports it.
     reopened: Option<Indices>,
@@ -183,7 +183,7 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
     result
 }
 /// The settings the step admits before it reads a row.
-fn admit(w: &World) -> Result<(), StepError> {
+pub(super) fn admit(w: &World) -> Result<(), StepError> {
     w.resource::<PhysicsConfig>()
         .validate(&w.resource::<Limits>())?;
     check_vec2(vec2(w.resource::<Gravity2D>().acceleration))?;
@@ -526,7 +526,7 @@ fn attempt(
                 *part_visits += 1;
             }
             let k = boundary::key(pair, i as u32, j as u32);
-            let swept = a.body.rigid.ccd_mode == 1 || b.body.rigid.ccd_mode == 1;
+            let swept = (a.body.rigid.ccd_mode | b.body.rigid.ccd_mode) & !NO_SLEEP == 1;
             let restitution =
                 || combine_restitution(a.material.restitution, b.material.restitution);
             let ids = || [a.body.id, b.body.id].map(|k| slot(k.index));

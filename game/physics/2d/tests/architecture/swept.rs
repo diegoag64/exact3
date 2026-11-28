@@ -180,7 +180,9 @@ fn fill(w: &mut World, e: Entity, s: &Spec) {
     }
 }
 
-fn trace(reverse: bool) -> (u64, Vec<usize>) {
+type Sample = fn(&mut Sim, &mut Hasher);
+
+fn trace(reverse: bool, mut answers: Option<(&mut Hasher, Sample)>) -> (u64, Vec<usize>) {
     let mut sim = scene();
     let specs = specs();
     let entities = sim.edit(|w| {
@@ -235,21 +237,31 @@ fn trace(reverse: bool) -> (u64, Vec<usize>) {
                 }
             }
         }
+        if let Some((answers, sample)) = answers.as_mut() {
+            sample(&mut sim, answers);
+        }
         digest.bytes(&sim.hash().to_le_bytes());
     }
     (digest.finish(), seen)
 }
 
 pub fn digest() -> u64 {
-    let (forward, seen) = trace(false);
+    let (forward, seen) = trace(false, None);
     for (k, &(event, ..)) in EVENTS.iter().enumerate() {
         assert!(seen[k] > 0, "the swept trace lacks its {event}");
     }
     assert_eq!(seen[6], seen[7], "one simultaneous impact was lost");
-    let (backward, _) = trace(true);
+    let (backward, _) = trace(true, None);
     assert_eq!(
         forward, backward,
         "the delivery order changes the swept trace"
     );
     forward
+}
+
+#[allow(dead_code)]
+pub fn query_trace(answers: &mut Hasher, sample: Sample) {
+    let with = trace(false, Some((answers, sample))).0;
+    let without = trace(false, None).0;
+    assert_eq!(with, without, "queries change the swept trace");
 }

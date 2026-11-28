@@ -1,4 +1,5 @@
 use super::*;
+use exact_game_physics_core::query::geometry::Point;
 
 const END: u32 = u32::MAX;
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -503,4 +504,41 @@ pub(super) fn contact(
         }
     }
     clip::reduce(selected, &mut s.cluster)
+}
+
+impl TriMesh3D {
+    /// Visits each triangle whose node meets the request, placed in binary64.
+    /// A node's bound is taken in binary64 and widened by more than its
+    /// rounding, so no node excludes a vertex it holds.
+    pub(super) fn query_triangles(
+        &self,
+        geometry: &Geometry,
+        at: Pose,
+        request: Aabb,
+        mut visit: impl FnMut([Point; 3]),
+    ) {
+        let frame = super::query_shapes::Frame::new(geometry, at);
+        let (lo, hi) = (Point::from(request.min), Point::from(request.max));
+        let mut at = 0;
+        while at < self.nodes.len() {
+            let node = &self.nodes[at];
+            let (a, b) = (Point::from(node.lo), Point::from(node.hi));
+            let centre = frame.place((a + b) * 0.5);
+            let radius = frame.reach((b - a) * 0.5);
+            let outside = (0..3).any(|i| {
+                let slack = (centre.0[i].abs() + radius.0[i]) * 1e-12;
+                centre.0[i] - radius.0[i] - slack > hi.0[i]
+                    || centre.0[i] + radius.0[i] + slack < lo.0[i]
+            });
+            if outside {
+                at = node.end as usize;
+                continue;
+            }
+            at += 1;
+            if node.triangle != END {
+                let triangle = self.triangles[node.triangle as usize];
+                visit(triangle.map(|i| frame.place(Point::from(self.vertices[i as usize]))));
+            }
+        }
+    }
 }

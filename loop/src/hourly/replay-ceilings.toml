@@ -91,6 +91,7 @@ grow = [
   [94, "The hourly spatial lane comparison, every instrument with each lane group checked against the scalar rows, extends the cold replay."],
   [32, "The hourly spatial lane comparison adds the generated sweep, the measured pile's per-tick saves and the continuations saved before batches, and the physics build variants row runs the pinned traces in three builds."],
   [102, "The core layout rows' changed commands are apportioned on the shared build directory and extend the cold replay."],
+  [21, "The rigid tiers' query, game-surface and answer-reference rows extend the cold replay."],
 ]
 
 [shared_writers]
@@ -171,6 +172,7 @@ grow = [
   [1, "The hourly spatial lane comparison builds with its own configuration flag, a shared writer of the game build directory."],
   [1, "The physics build variants row builds the pinned traces with their own flags, a shared writer of the game build directory."],
   [1, "The particle kind's, the effects crate's and the renderer core's rows add writers that each build in their own workspace's build directory."],
+  [2, "The rigid game surface and index checks build and test both tiers in the shared game build directory."],
   [1, "The Bun census's, the page checks' and Plant Life's rows add writers that each build in their own workspace's build directory."],
 ]
 
@@ -206,5 +208,8 @@ grow = [
   [33, "The measured resident app-call command includes the pooled HTTP and app-call relaunch check."],
   [136, "The measured UIKit native callback walks extend the measured cold replay on the shared simulator."],
   [55, "The game shader census rows measured on Linux and the three measured on a Mac extend the measured cold replay."],
+  [21, "The measured rigid game surface and retained index checks extend the cold replay by 21 seconds."],
+  [4, "The rigid query row also runs the asking-twin sequences and the independent answer reference, extending the cold replay by four seconds."],
   [5, "The core layout rows' changed commands are apportioned on the shared build directory and extend the measured cold replay."],
+  [1, "The rigid tiers' query and game-surface rows extend the measured cold replay."],
 ]
