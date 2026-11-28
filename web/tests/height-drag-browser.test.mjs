@@ -5,10 +5,10 @@ import { resolve } from 'node:path';
 import { cdpBrowser } from '../../tools/browser/launch.mjs';
 import { traceStart } from './bar-driver.mjs';
 import { firstPaintAfter, frameCategories, paintCategory, rendererAt, rendererFrames } from './bar-frames.mjs';
+import { webPublisher } from './support/browser.mjs';
 
 const root = resolve(import.meta.dir, '../..');
-const exact = process.env.EXACT_HEIGHT_DRAG_PUBLISHER ||
-  resolve(root, process.env.CARGO_TARGET_DIR ?? 'target', 'debug/exact');
+const exact = webPublisher(process.env.EXACT_HEIGHT_DRAG_PUBLISHER || undefined);
 const byId = id => `document.querySelector('[data-testid="${id}"]')`;
 const overdamped = JSON.parse(readFileSync(resolve(import.meta.dir, 'fixtures/height-drag-overdamped.json')));
 const afterFrame = 'new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))';
@@ -199,6 +199,17 @@ async function drag(page, { moves, touch, bounds, cancelled = '', refused = fals
     .toContain('pointerdown');
   const start = await work?.();
   const refusedBefore = refused ? await evaluate('document.body.turnWork?.turns ?? null') : null;
+  await evaluate(`{
+    const handle = ${byId(handle)};
+    const timestamps = window.heightDragTimestamps = [];
+    for (const type of ['pointermove', 'pointerup']) {
+      window.addEventListener(type, event => {
+        if (event.isTrusted && event.isPrimary && event.target === handle) {
+          timestamps.push([event.type, event.timeStamp]);
+        }
+      }, {capture: true, passive: true});
+    }
+  }`);
   await send('down', 0, 0);
   expect(await listeners(page, 'document'), 'height drag needs no document listeners').toEqual(atRest);
   const started = performance.now();
@@ -219,7 +230,7 @@ async function drag(page, { moves, touch, bounds, cancelled = '', refused = fals
     expect(await opacity(), 'a drag move leaves the other target styles unchanged').toBe(ordinaryOpacity);
     expect(await receipt(), 'a move leaves action state unchanged').toBe('0|0|0|false');
     if (scroller) expect(await evaluate(`${byId('scroll')}.scrollTop`), 'the scroller keeps its offset').toBe(0);
-    samples.push([time, wanted]);
+    samples.push(wanted);
   }
   const [last, time] = moves.at(-1), end = time + 10;
   if (removed) {
@@ -254,8 +265,12 @@ async function drag(page, { moves, touch, bounds, cancelled = '', refused = fals
     return null;
   }
   const fields = (await receipt()).split('|');
-  const reached = samples.at(-1)[1];
-  const velocity = releaseVelocity([...samples, [end, reached]], end);
+  const timestamps = await evaluate('window.heightDragTimestamps');
+  expect(timestamps.map(([type]) => type), 'one trusted pointer sample for each move and release')
+    .toEqual([...moves.map(() => 'pointermove'), 'pointerup']);
+  const reached = samples.at(-1);
+  const heights = [...samples, reached];
+  const velocity = releaseVelocity(timestamps.map(([, time], i) => [time, heights[i]]), timestamps.at(-1)[1]);
   expect(Number(fields[0]), 'release delivers once').toBe(1);
   expect(Math.abs(Number(fields[1]) - reached), 'release carries displayed height').toBeLessThanOrEqual(0.05);
   expect(Math.abs(Number(fields[2]) - velocity), 'release carries weighted CSS pixels per second').toBeLessThanOrEqual(8);
@@ -271,7 +286,18 @@ async function drag(page, { moves, touch, bounds, cancelled = '', refused = fals
   return { height, reached, velocity: Number(fields[2]), settled: fields[3] === 'true' };
 }
 
-async function measureMove(page) {
+const missingPresentation = 'Chromium presentation feedback for the new height';
+
+function presentedHeightFrame(trace, renderer, id, writtenAt) {
+  const frame = firstPaintAfter(rendererFrames(trace, renderer, [id]), writtenAt);
+  expect(frame, 'Chromium paints after the height write').toBeDefined();
+  expect(Number.isFinite(frame.shown), missingPresentation).toBe(true);
+  expect(frame.shown).toBeGreaterThanOrEqual(frame.paint);
+  expect(frame.paintNodes, 'the presented frame paints the resized target').toContain(id);
+  return frame.shown;
+}
+
+async function measureMove(page, checkMissingFeedback) {
   const { evaluate } = page;
   const [x, y] = await evaluate(`(()=>{const b=${byId('handle')}.getBoundingClientRect();return [b.x+20,b.y+15]})()`);
   const send = input(page, false, x, y, 'real');
@@ -295,6 +321,8 @@ async function measureMove(page) {
     await send('move', -45);
     await evaluate(afterFrame);
     expect(await evaluate(`${byId('sheet')}.getBoundingClientRect().height`)).toBe(reading.before + 35);
+    // The renderer's animation frame can finish before compositor feedback reaches the trace.
+    await Bun.sleep(500);
     trace = await stop();
     const { renderer } = rendererAt(trace, 'height-drag-clock');
     const delivery = renderer.find(event => event.name === 'height-drag-input');
@@ -303,10 +331,14 @@ async function measureMove(page) {
     expect(native.length, 'one traced Chromium mouse move').toBe(1);
     expect(delivery?.ts, 'trusted pointer delivery in the renderer').toBeGreaterThanOrEqual(native[0].ts);
     expect(writeMark?.ts, 'height write in the renderer').toBeGreaterThanOrEqual(delivery.ts);
-    const frame = firstPaintAfter(rendererFrames(trace, renderer, [reading.id]), writeMark.ts);
-    expect(frame?.shown, 'Chromium presentation feedback for the new height').toBeGreaterThanOrEqual(frame.paint);
-    expect(frame.paintNodes, 'the presented frame paints the resized target').toContain(reading.id);
-    return (frame.shown - native[0].ts) / 1000;
+    const shown = presentedHeightFrame(trace, renderer, reading.id, writeMark.ts);
+    if (checkMissingFeedback) {
+      const withoutFeedback = renderer.filter(event => event.name !== 'AnimationFrame::Presentation');
+      expect(() => presentedHeightFrame(trace, withoutFeedback, reading.id, writeMark.ts))
+        .toThrow(missingPresentation);
+      console.info(`height drag trace seed refused: ${missingPresentation}`);
+    }
+    return (shown - native[0].ts) / 1000;
   } finally {
     if (!trace) await stop();
     await send('up', -45);
@@ -434,7 +466,7 @@ test('published height drags follow trusted pointer samples and release once', a
     for (const bad of ['absent', 'anchor anchor']) expect(() => seedOnce(bad, 'anchor', 'changed')).toThrow('needs one');
     for (const mode of ['release', 'dev']) for (const name of ['plain', 'bound']) {
       const page = await browserPage(browser, address(`${mode}-${name}`));
-      try { console.info(`height drag ${mode}/${name} input-to-presented-frame: ${await measureMove(page)} ms`); }
+      try { console.info(`height drag ${mode}/${name} input-to-presented-frame: ${await measureMove(page, name === 'plain')} ms`); }
       finally { await page.close(); }
     }
   } finally {

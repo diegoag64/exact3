@@ -1,3 +1,12 @@
+import {fileURLToPath} from 'node:url';
+import {tool} from '../../../tools/browser/paths.mjs';
+
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+
+export function webPublisher(configured) {
+  return configured ?? tool(root, 'exact', ['--locked', '-p', 'exact-cli', '--bin', 'exact']);
+}
+
 export const fixtureDeadlineMs = 20000;
 
 // Observe the fixture's own signal under one host deadline. Navigation may

@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {brotliCompressSync, constants} from 'node:zlib';
 import {join, resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
-import {fixtureReady} from './support/browser.mjs';
+import {fixtureReady, webPublisher} from './support/browser.mjs';
 import attributes from './fixtures/idref-attributes.json';
 
 const root = resolve(import.meta.dir, '../..');
@@ -34,13 +34,7 @@ function accepted(product) {
 
 beforeAll(async () => {
   temp = mkdtempSync(join(tmpdir(), 'exact-idref-'));
-  publisher = process.env.EXACT_IDREF_PUBLISHER ?? join(root, 'target/debug/exact');
-  if (!process.env.EXACT_IDREF_PUBLISHER) {
-    const run = Bun.spawn(['cargo','build','-p','exact-cli'], {
-      cwd:root, stdout:'inherit', stderr:'inherit',
-    });
-    expect(await run.exited).toBe(0);
-  }
+  publisher = webPublisher(process.env.EXACT_IDREF_PUBLISHER);
   server = Bun.serve({
     port:0,
     fetch(request) {

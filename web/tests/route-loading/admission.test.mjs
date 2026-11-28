@@ -4,9 +4,9 @@ import {mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'no
 import {join, resolve} from 'node:path';
 import {suiteBrowser} from '../../../tools/browser/launch.mjs';
 import {documentFor} from '../routes-publication.mjs';
+import {webPublisher} from '../support/browser.mjs';
 import {flattenedSource, literalSource} from './admission-fixtures.mjs';
 import {byteReport, compareCorpusBuild} from './publication-bytes.mjs';
-import {publicationCLI} from './literal-browser.mjs';
 
 const root = resolve(import.meta.dir, '../../..');
 let executable;
@@ -15,7 +15,8 @@ const requestSource = readFileSync(join(import.meta.dir, 'app.contract'), 'utf8'
 let work, browser;
 
 beforeAll(async () => {
-  executable = await publicationCLI();
+  const configured = process.env.EXACT_ROUTE_LOADING_CLI;
+  executable = webPublisher(configured ? resolve(configured) : undefined);
   work = realpathSync(mkdtempSync(join(root, 'target/literal-admission-')));
   browser = await suiteBrowser('chromium');
 }, 120000);
@@ -286,9 +287,9 @@ test.skipIf(!main)('D the byte comparison refuses missing and unexpected admissi
   const app = fixture(literalSource({nested: true}));
   const scroller = fixture(literalSource({scroller: true, nested: true}));
   const missing = byteReport(), unexpected = byteReport();
-  compareCorpusBuild(missing, 'release/cohort-literal', app, false, join(work, 'missing'),
+  compareCorpusBuild(missing, 'missing/cohort-literal', app, false, join(work, 'missing'),
     {root, baseline: main, executable: main}, true);
-  compareCorpusBuild(unexpected, 'release/full-scroller', scroller, false, join(work, 'unexpected'),
+  compareCorpusBuild(unexpected, 'unexpected/full-scroller', scroller, false, join(work, 'unexpected'),
     {root, baseline: main, executable}, false, app);
   assert.deepEqual([missing.failures[0]?.[1], unexpected.failures[0]?.[1]],
     ['required deferred regions', 'unexpected deferred regions']);

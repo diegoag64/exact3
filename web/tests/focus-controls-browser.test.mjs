@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {basename, resolve} from 'node:path';
 import {brotliCompressSync, constants as compression} from 'node:zlib';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
-import {fixtureReady} from './support/browser.mjs';
+import {fixtureReady, webPublisher} from './support/browser.mjs';
 import {byTestId, dialogCopySource, frameOfDialogs, openDialogs, registerDialogRegressions} from './support/dialog-regressions.mjs';
 
 const modes = ['release', 'development'];
@@ -68,18 +68,12 @@ function editorSource(kind, hold, {text = 'abcdef', events = '', siblings = 8} =
     '      text draft testId="draft"\n      for item in rows key=item\n        text "Row" testId="retained"\n';
 }
 
-const publisher = process.env.EXACT_FOCUS_BIN ?? resolve(process.env.CARGO_TARGET_DIR ?? 'target', 'debug', 'exact');
-let temp, browser;
+let publisher, temp, browser;
 const built = new Map();
 
 beforeAll(async () => {
   temp = mkdtempSync(resolve(tmpdir(), 'exact-focus-controls-'));
-  if (!process.env.EXACT_FOCUS_BIN) {
-    const status = await Bun.spawn([
-      'cargo', 'build', '--locked', '-q', '-j', '24', '-p', 'exact-cli', '--bin', 'exact',
-    ], {stdout: 'inherit', stderr: 'inherit'}).exited;
-    expect(status).toBe(0);
-  }
+  publisher = webPublisher(process.env.EXACT_FOCUS_BIN);
   browser = await cdpBrowser();
 }, 120000);
 
