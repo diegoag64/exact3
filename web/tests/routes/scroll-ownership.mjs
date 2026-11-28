@@ -541,14 +541,23 @@ function unchangedBeforeReset(abort) {
       const before = snapshot();
       const writes = scrollProbe.countPositionWrites();
       const refusals = scrollProbe.countRootRefusals();
-      let cancelled = false;
-      if (abort) {
-        navigation.addEventListener('navigate', event => {
+      const cancellation = abort && new Promise((resolve, reject) => {
+        const other = new URL('/other', location.href).href;
+        const timeout = setTimeout(() => {
+          navigation.removeEventListener('navigate', cancel);
+          reject(Error('The Other link did not offer cancellation within 2 seconds'));
+        }, 2000);
+        function cancel(event) {
+          if (event.destination.url !== other) return;
           event.preventDefault();
-          cancelled = event.defaultPrevented;
-        }, {once:true});
-      }
+          clearTimeout(timeout);
+          navigation.removeEventListener('navigate', cancel);
+          resolve(event.defaultPrevented);
+        }
+        navigation.addEventListener('navigate', cancel);
+      });
       click(abort ? 'other' : 'replace');
+      const cancelled = abort ? await cancellation : false;
       if (seed) node('shared-scroll').scrollTop = node('shared-scroll').scrollTop;
       const after = snapshot(), placementWrites = writes();
       release();
