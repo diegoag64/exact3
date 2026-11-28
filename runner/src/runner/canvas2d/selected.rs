@@ -104,7 +104,6 @@ impl<D: DataSource> Runner<D> {
             });
         };
         draws.cancel = true;
-        let asked = self.asked().clone();
         let scrolls = self.into_view.len();
         let result = self.dispatch(view, super::super::Event::Cancel);
         self.selected_draws
@@ -112,7 +111,6 @@ impl<D: DataSource> Runner<D> {
             .expect("selected drawers")
             .cancel = false;
         if result.is_err() {
-            self.restore_canvas_asked(asked);
             self.into_view.truncate(scrolls);
         }
         result

@@ -2,9 +2,9 @@
   "recorded": "Unsigned release device executables. The content digest excludes the LC_UUID payload and is printed for comparison.",
   "hello": {
     "executable_bytes": 3873064,
-    "sha256": "4e19d282786715c9674d4507b84762197e15f14e9cce3ff22de7f52b13b9a3df",
-    "content_sha256": "3de229c7e6d91b9a1de7273467ec5e4fb3f3cd81b4fc80ffd7935889dc469e3e",
-    "why": "Appending a request is reached only through a typed entry that the requests selection carries, so a product with no requests links no request settlement and Hello is one page smaller. A product that selects requests holds the typed entry, 48 bytes of constant data and a few bytes of calls.",
+    "sha256": "3986313db0c228f746a3dd7e2d2d4ddb2e6cb9ed54e74fa3b881b90e5b8d01e6",
+    "content_sha256": "9305bd761a66ef5da9e59cda481e94a1123c56590148e6f569b4776a6f85b1c1",
+    "why": "A refused action leaves the asked scheme, the root size, the modes and a call's skipped commands as they were. A product that dispatches actions holds the restore, about half a kilobyte of code, and every product gains a few unwind entries.",
     "sections": {
       "__DATA,__bss": 168,
       "__DATA,__data": 9320,
@@ -37,15 +37,15 @@
       "__TEXT,__swift5_protos": 4,
       "__TEXT,__swift5_typeref": 270,
       "__TEXT,__swift5_types": 32,
-      "__TEXT,__text": 3320200,
-      "__TEXT,__unwind_info": 22072
+      "__TEXT,__text": 3320028,
+      "__TEXT,__unwind_info": 22112
     }
   },
   "notes": {
     "executable_bytes": 4380656,
-    "sha256": "12e90826370e3c67485bd3ade0b12006b53354bd4a120f8002424018d0781032",
-    "content_sha256": "21854ac0c010269a01ac60a1fe0cb5393f46735f830a473c9f992d6d0ec56c42",
-    "why": "Appending a request is reached only through a typed entry that the requests selection carries, so a product with no requests links no request settlement and Hello is one page smaller. A product that selects requests holds the typed entry, 48 bytes of constant data and a few bytes of calls.",
+    "sha256": "7373d84db4030fa5090663ccc179513e99e469888d82a0e15a789cb40b8c3568",
+    "content_sha256": "6ef0be85e8e5421f7b8d0e618c9e0b4926f9f22d19b328916a57c602db914ab0",
+    "why": "A refused action leaves the asked scheme, the root size, the modes and a call's skipped commands as they were. A product that dispatches actions holds the restore, about half a kilobyte of code, and every product gains a few unwind entries.",
     "sections": {
       "__DATA,__bss": 984,
       "__DATA,__data": 10712,
@@ -81,15 +81,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1700,
       "__TEXT,__swift5_types": 96,
-      "__TEXT,__text": 3754216,
-      "__TEXT,__unwind_info": 26808
+      "__TEXT,__text": 3754696,
+      "__TEXT,__unwind_info": 26824
     }
   },
   "images": {
     "executable_bytes": 4301976,
-    "sha256": "098b90175dd05535700a6f7f5d4ff501a191156e78d5ccf0eb2d63ab8feb970f",
-    "content_sha256": "3cecc4a0b9c7fc94fee6152f25439a86343ab174d5a8e094d08fad2194570dfb",
-    "why": "Appending a request is reached only through a typed entry that the requests selection carries, so a product with no requests links no request settlement and Hello is one page smaller. A product that selects requests holds the typed entry, 48 bytes of constant data and a few bytes of calls.",
+    "sha256": "fbf1c49ebd93859eff5fd91f6cabb78b24c8e22df163a8281856ef2bb2c4af06",
+    "content_sha256": "372b2e0efdc85ac949445eb66c8589e2e2d4710f4529a6b0a84213fa1371f689",
+    "why": "A refused action leaves the asked scheme, the root size, the modes and a call's skipped commands as they were. A product that dispatches actions holds the restore, about half a kilobyte of code, and every product gains a few unwind entries.",
     "sections": {
       "__DATA,__bss": 696,
       "__DATA,__data": 11240,
@@ -125,15 +125,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1412,
       "__TEXT,__swift5_types": 104,
-      "__TEXT,__text": 3683584,
-      "__TEXT,__unwind_info": 25896
+      "__TEXT,__text": 3683448,
+      "__TEXT,__unwind_info": 25928
     }
   },
   "list": {
     "executable_bytes": 4459152,
-    "sha256": "47e50bee8c07887a3d88cc3b70ddf370577bc9f67fbfa0c77385c122e3920472",
-    "content_sha256": "576d54194f8215ff6f72fc4825abf3cf695743d769e5d50cce5bb8fe991b00f4",
-    "why": "Appending a request is reached only through a typed entry that the requests selection carries, so a product with no requests links no request settlement and Hello is one page smaller. A product that selects requests holds the typed entry, 48 bytes of constant data and a few bytes of calls.",
+    "sha256": "546befeb50ec5539bce24ffd75cf61db4b6927f3403253baa4759be1e520ff0b",
+    "content_sha256": "82a5d3a5463d85c364d960127d49fc98af316f3967d8229a01de9645f7752088",
+    "why": "A refused action leaves the asked scheme, the root size, the modes and a call's skipped commands as they were. A product that dispatches actions holds the restore, about half a kilobyte of code, and every product gains a few unwind entries.",
     "sections": {
       "__DATA,__bss": 216,
       "__DATA,__data": 10776,
@@ -169,15 +169,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1054,
       "__TEXT,__swift5_types": 84,
-      "__TEXT,__text": 3844652,
-      "__TEXT,__unwind_info": 26016
+      "__TEXT,__text": 3845156,
+      "__TEXT,__unwind_info": 26032
     }
   },
   "navigation": {
     "executable_bytes": 4601328,
-    "sha256": "996ece24668074f496465f22128031e5db67e1bb874416d301c3eda4b65520b9",
-    "content_sha256": "19d3861202cac652c075add58ca56e167d87e280426ce6dd967b2fef93580f6d",
-    "why": "Appending a request is reached only through a typed entry that the requests selection carries, so a product with no requests links no request settlement and Hello is one page smaller. A product that selects requests holds the typed entry, 48 bytes of constant data and a few bytes of calls.",
+    "sha256": "b5231ed018936040b8ae92a438cc93f15aed6444e65f5fb05ffe4c29dba8ddc3",
+    "content_sha256": "ae6d34463f2d1fcaa4e08cb19c8fd1b0097cea86ef6d7e04280e5faeb8d55dcf",
+    "why": "A refused action leaves the asked scheme, the root size, the modes and a call's skipped commands as they were. A product that dispatches actions holds the restore, about half a kilobyte of code, and every product gains a few unwind entries.",
     "sections": {
       "__DATA,__bss": 4920,
       "__DATA,__data": 12024,
@@ -210,8 +210,8 @@
       "__TEXT,__swift5_protos": 4,
       "__TEXT,__swift5_typeref": 2227,
       "__TEXT,__swift5_types": 144,
-      "__TEXT,__text": 3946744,
-      "__TEXT,__unwind_info": 28904
+      "__TEXT,__text": 3946512,
+      "__TEXT,__unwind_info": 28936
     },
     "control_linked_text_bytes": 4265572,
     "linked_text_bytes": 4265980,
@@ -222,8 +222,8 @@
   },
   "text-line-height": {
     "executable_bytes": 4162336,
-    "sha256": "e69e4756b4cdbdb9cf756b2206356df97dd01cf1241ee78e8550ac25cd3fa755",
-    "content_sha256": "f4514adfc8b1676d306963116212ccebada0174cdb93eb2d97b9e2480ef0752a",
-    "why": "Appending a request is reached only through a typed entry that the requests selection carries, so a product with no requests links no request settlement and Hello is one page smaller. A product that selects requests holds the typed entry, 48 bytes of constant data and a few bytes of calls."
+    "sha256": "363bba523ba2fb8e763ee3d1a3fec06d3b14794129dde67fedc15a2d0297a087",
+    "content_sha256": "987d500bd346309c68aa01291a6e166685c01f6da753b35bdae2b20e751bfa17",
+    "why": "A refused action leaves the asked scheme, the root size, the modes and a call's skipped commands as they were. A product that dispatches actions holds the restore, about half a kilobyte of code, and every product gains a few unwind entries."
   }
 }

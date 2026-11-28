@@ -106,61 +106,44 @@ impl<D: DataSource> Runner<D> {
 
     /// The commit's `setMode`s from `from` on, each applied and taken out:
     /// the runner's alone, set in this commit's update; no host is told.
-    pub(super) fn take_set_modes(&mut self, from: usize) {
+    #[inline(never)]
+    pub(super) fn take_set_modes(&mut self, from: usize) -> Vec<(String, String)> {
+        let mut modes = Vec::new();
         let mut i = from;
         while i < self.commands.len() {
             match self.commands[i].name == "setMode" {
                 true => {
                     let args = self.commands.remove(i).args;
-                    self.app_set_mode(&args);
+                    self.app_set_mode(&args, &mut modes);
                 }
                 false => i += 1,
             }
         }
+        modes
     }
 
-    /// The app's `setMode(axis, value)`, in the commit of the action that
-    /// called it. `false`, and a journal line, for an axis or value the plan
-    /// does not have, which changes nothing.
-    pub(super) fn app_set_mode(&mut self, args: &[Value]) -> bool {
-        // (On an axis a development host holds over the app's own: kept as asked, not applied.)
+    fn app_set_mode(&mut self, args: &[Value], modes: &mut Vec<(String, String)>) {
         if let [axis, value] = args {
-            if let Some(pin) = axis
-                .as_str()
-                .zip(value.as_str())
-                .filter(|pin| self.window_with(&[*pin]).is_some())
-            {
-                if self.held_mode(pin.0, pin.1) {
-                    return true;
-                }
-            }
-        }
-        let tuple = match args {
-            [axis, value] => axis
-                .as_str()
-                .zip(value.as_str())
-                .and_then(|pin| self.window_with(&[pin])),
-            _ => None,
-        };
-        match tuple {
-            Some(tuple) => {
-                self.set_window(tuple);
-                true
-            }
-            None => {
-                let mut said = String::new();
-                for (i, a) in args.iter().enumerate() {
-                    if i > 0 {
-                        said.push_str(", ");
+            if let Some(pin) = axis.as_str().zip(value.as_str()) {
+                if let Some(tuple) = self.window_with(&[pin]) {
+                    modes.push((pin.0.to_owned(), pin.1.to_owned()));
+                    if !self.mode_is_held(pin.0) {
+                        self.set_window(tuple);
                     }
-                    crate::agent::untyped_json(a, &mut said);
+                    return;
                 }
-                self.log(format!(
-                    "setMode({said}) refused: an axis of the app's design and one of its values"
-                ));
-                false
             }
         }
+        let mut said = String::new();
+        for (i, a) in args.iter().enumerate() {
+            if i > 0 {
+                said.push_str(", ");
+            }
+            crate::agent::untyped_json(a, &mut said);
+        }
+        self.log(format!(
+            "setMode({said}) refused: an axis of the app's design and one of its values"
+        ));
     }
 
     /// Set the app modes `pins` names, each axis to its value, and commit

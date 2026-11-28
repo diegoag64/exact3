@@ -4,6 +4,8 @@
 //! Each event settles derives and changed resource arguments, evaluates all
 //! sites, and applies one atomic kernel batch; hosts then lay out and paint.
 //! Kernel validation precedes every write; a refusal leaves the kernel untouched.
+#[cfg(test)]
+mod action_refusal_tests;
 mod admission;
 pub use admission::reconciliation_failure;
 mod advance;

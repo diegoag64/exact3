@@ -30,6 +30,20 @@ pub struct Asked {
     pub root: Option<Value>,
 }
 
+/// Appearance values written by this action. The outer option tracks writes,
+/// including a scheme command that clears its argument.
+#[derive(Default)]
+pub(super) struct AskedAppearance {
+    scheme: Option<Option<Value>>,
+    root: Option<Option<Value>>,
+}
+
+impl AskedAppearance {
+    pub(super) fn changed(&self) -> bool {
+        self.scheme.is_some() || self.root.is_some()
+    }
+}
+
 /// A hold: the scheme, the pinned axes at their values, the root size.
 pub type Hold<'a> = (bool, &'a [(&'a str, &'a str)], bool);
 
@@ -131,24 +145,26 @@ impl<D: super::DataSource> Runner<D> {
         &self.held.asked
     }
 
-    #[cfg(exact_canvas_draw)]
-    pub(super) fn restore_draw_appearance(&mut self, appearance: (Option<Value>, Option<Value>)) {
-        (self.held.asked.scheme, self.held.asked.root) = appearance;
+    /// Applying and undoing a change swap the same two values.
+    #[inline(never)]
+    pub(super) fn swap_appearance(&mut self, appearance: &mut AskedAppearance) {
+        if let Some(scheme) = &mut appearance.scheme {
+            std::mem::swap(&mut self.held.asked.scheme, scheme);
+        }
+        if let Some(root) = &mut appearance.root {
+            std::mem::swap(&mut self.held.asked.root, root);
+        }
     }
 
-    #[cfg(all(exact_canvas_draw, exact_native))]
-    pub(super) fn restore_canvas_asked(&mut self, asked: Asked) {
-        self.held.asked = asked;
-    }
-
-    /// The app's `setMode(axis, value)` on an axis the host holds: kept as
-    /// asked, and not applied. Whether it was held.
-    pub(super) fn held_mode(&mut self, axis: &str, value: &str) -> bool {
-        self.held
-            .asked
-            .modes
-            .insert(axis.to_owned(), value.to_owned());
+    pub(super) fn mode_is_held(&self, axis: &str) -> bool {
         self.held.modes.contains_key(axis)
+    }
+
+    #[inline(never)]
+    pub(super) fn keep_asked_modes(&mut self, modes: Vec<(String, String)>) {
+        for (axis, value) in modes {
+            self.held.asked.modes.insert(axis, value);
+        }
     }
 
     /// Whether the page draws dark where no subtree says otherwise: the
@@ -163,22 +179,24 @@ impl<D: super::DataSource> Runner<D> {
 
     /// The commit's `setScheme`s and `setRootFontSize`s from `from` on,
     /// each kept as asked; one the host holds taken out, not applied.
-    pub(super) fn take_held(&mut self, from: usize) {
+    #[inline(never)]
+    pub(super) fn take_held(&mut self, from: usize, appearance: &mut AskedAppearance) {
         let mut i = from;
         while i < self.commands.len() {
-            let (name, arg) = (
-                self.commands[i].name.as_str(),
-                self.commands[i].args.first().cloned(),
-            );
-            let held = match name {
+            let command = &self.commands[i];
+            let held = match command.name.as_str() {
                 "setScheme" => {
-                    self.held.asked.scheme = arg;
+                    appearance.scheme = Some(command.args.first().cloned());
                     self.held.scheme
                 }
-                // (A size the app may not set is no choice: the last one stands.)
+                // An invalid size leaves the last choice in force.
                 "setRootFontSize" => {
-                    if arg.as_ref().is_some_and(|v| self.root_font_size_valid(v)) {
-                        self.held.asked.root = arg;
+                    if let Some(size) = command
+                        .args
+                        .first()
+                        .filter(|v| self.root_font_size_valid(v))
+                    {
+                        appearance.root = Some(Some(size.clone()));
                     }
                     self.held.root
                 }
@@ -189,6 +207,98 @@ impl<D: super::DataSource> Runner<D> {
             } else {
                 i += 1;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn appearance_rollback_records_scale_with_writes() {
+        // Three commands overwrite three facts. The size of the retained
+        // modes map does not change the number of values saved or restored.
+        fn count(retained: usize, copy_retained: bool) -> Result<(), usize> {
+            let plan =
+                contract::compile("component App\n  view\n    text \"Appearance\"\n").unwrap();
+            let mut plan = exact_plan::builder::PlanBuilder::from_plan(plan);
+            plan.axis("dark-style", &["black", "dim"]);
+            let mut runner = Runner::boot(
+                plan.finish().unwrap(),
+                (),
+                exact_kernel::Kernel::with_monospace(),
+                Default::default(),
+                "/",
+            )
+            .unwrap();
+            runner.held.asked.modes = (1..retained)
+                .map(|axis| (format!("axis{axis}"), "before".into()))
+                .collect();
+            runner
+                .held
+                .asked
+                .modes
+                .insert("dark-style".into(), "black".into());
+            let before = runner.held.asked.clone();
+            runner.commands.extend([
+                Command {
+                    name: "setMode".into(),
+                    args: vec![Value::str("dark-style"), Value::str("dim")],
+                    source: None,
+                },
+                Command {
+                    name: "setScheme".into(),
+                    args: vec![Value::str("dark")],
+                    source: None,
+                },
+                Command {
+                    name: "setRootFontSize".into(),
+                    args: vec![Value::Number(24.)],
+                    source: None,
+                },
+            ]);
+
+            let start = Instant::now();
+            let mut modes = runner.take_set_modes(0);
+            let mut appearance = AskedAppearance::default();
+            runner.take_held(0, &mut appearance);
+            if copy_retained {
+                modes.extend(
+                    before
+                        .modes
+                        .iter()
+                        .map(|(axis, value)| (axis.clone(), value.clone())),
+                );
+            }
+            let records = usize::from(appearance.scheme.is_some())
+                + usize::from(appearance.root.is_some())
+                + modes.len();
+            if records != 3 {
+                eprintln!(
+                    "retained={retained} rejected={records} elapsed={:?}",
+                    start.elapsed()
+                );
+                return Err(records);
+            }
+            runner.swap_appearance(&mut appearance);
+            assert_eq!(runner.asked().scheme, Some(Value::str("dark")));
+            assert_eq!(runner.asked().root, Some(Value::Number(24.)));
+            runner.swap_appearance(&mut appearance);
+            assert_eq!(runner.asked(), &before);
+            runner.keep_asked_modes(modes);
+            assert_eq!(runner.asked().modes["dark-style"], "dim");
+            eprintln!(
+                "retained={retained} records={records} elapsed={:?}",
+                start.elapsed()
+            );
+            Ok(())
+        }
+
+        for retained in [8, 64] {
+            assert_eq!(count(retained, false), Ok(()));
+            assert_eq!(count(retained, true), Err(3 + retained));
         }
     }
 }

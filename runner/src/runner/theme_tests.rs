@@ -363,3 +363,52 @@ fn boot_shared(program: &crate::Program) -> Runner<NoData> {
     )
     .unwrap()
 }
+
+#[test]
+fn take_set_modes_preserves_held_and_unheld_modes() {
+    let source = r#"component App
+  state n = 1
+  action choose
+    setMode("dark-style", "black")
+  action zero
+    n = 0
+    setMode("dark-style", "black")
+    setMode("dark-style", "dim")
+  view
+    column
+      for guard in [0] key=range(2 / n).length
+        text "Mounted"
+      button "zero" press=zero testId="zero"
+"#;
+    let mut outcomes = Vec::new();
+    for (held, prior) in [(false, false), (true, false), (false, true), (true, true)] {
+        let plan = plan(&format!("mode-{held}-{prior}"), source);
+        assert!(plan.derives.is_empty());
+        let mut r = boot(plan);
+        if prior {
+            r.act("choose", vec![]).unwrap();
+        }
+        if held {
+            r.hold_facts(Some((false, &[("dark-style", "black")], false)))
+                .unwrap();
+        }
+        let before = r.asked().clone();
+        let modes = r.modes();
+        let moved = r.ids.theme.moved;
+        let node = view(&r, "zero").unwrap();
+        let error = r.dispatch(node, Event::Press).unwrap_err();
+        super::super::action_refusal_tests::mounted(error);
+        assert_eq!(r.slot("n"), Some(&Value::Number(1.)));
+        assert_eq!(r.modes(), modes);
+        assert_eq!(r.ids.theme.moved, moved);
+        r.hold_facts(None).unwrap();
+        let commands = r.take_commands();
+        eprintln!("take_set_modes: held={held} prior={prior} before={before:?} after={:?} window={:?} commands={commands:?}", r.asked(), r.modes());
+        assert!(commands.is_empty());
+        outcomes.push((r.modes(), modes, r.asked().clone(), before));
+    }
+    for (actual_modes, modes, actual_asked, asked) in outcomes {
+        assert_eq!(actual_modes, modes);
+        assert_eq!(actual_asked, asked);
+    }
+}

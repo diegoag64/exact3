@@ -392,26 +392,55 @@ impl<D: DataSource> Runner<D> {
 
     /// Take off this commit's commands from `first` that a call does not
     /// run, when the commit is the running call's (LLP 1111 D4a).
-    pub(in crate::runner) fn skip_in_call(&mut self, first: usize) {
+    #[inline(never)]
+    pub(in crate::runner) fn skip_in_call(
+        &mut self,
+        first: usize,
+    ) -> Option<std::num::NonZeroUsize> {
         let id = self.invocation_id();
-        if id == 0 || !(self.extensions.calls.current.as_ref()).is_some_and(|c| c.id == id) {
-            return;
+        let call = self.extensions.calls.current.as_ref()?;
+        if id == 0 || call.id != id {
+            return None;
         }
+        let before = call.skipped.len();
+        let mut saved = None;
         let mut i = first;
         while i < self.commands.len() {
-            let name = self.commands[i].name.clone();
-            if RUN.contains(&name.as_str()) {
+            if RUN.contains(&self.commands[i].name.as_str()) {
                 i += 1;
                 continue;
             }
-            self.commands.remove(i);
+            let name = self.commands.remove(i).name;
             if SKIPPED.contains(&name.as_str()) {
-                let call = self.extensions.calls.current.as_mut().expect("a call");
-                call.skipped.push(name.clone());
                 self.log(format!("{name}: skipped in a tool call"));
+                saved = std::num::NonZeroUsize::new(before + 1);
+                self.extensions
+                    .calls
+                    .current
+                    .as_mut()
+                    .unwrap()
+                    .skipped
+                    .push(name);
             } else {
                 self.log(format!("{name}: refused: in a tool call"));
             }
+        }
+        saved
+    }
+
+    /// Discard the refused action's skipped names if this is still its call.
+    #[cold]
+    #[inline(never)]
+    pub(in crate::runner) fn restore_skipped(&mut self, before: std::num::NonZeroUsize) {
+        let id = self.invocation_id();
+        if let Some(call) = self
+            .extensions
+            .calls
+            .current
+            .as_mut()
+            .filter(|call| call.id == id)
+        {
+            call.skipped.truncate(before.get() - 1);
         }
     }
 

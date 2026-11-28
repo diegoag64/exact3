@@ -35,7 +35,7 @@ pub(super) struct Checkpoint {
     /// Socket batches of earlier commits, not yet taken (LLP 1016.000 D7):
     /// a refusal takes back the batches staged after them.
     sockets: usize,
-    /// The root font size, and the window's app tuple (`setMode`).
+    /// The root font size and the window's app tuple.
     root_font: (super::root_font::RootFont, f32, u32),
     /// Kept-answer lines made before this commit (`Keeping::refused`).
     refused: usize,
@@ -43,6 +43,12 @@ pub(super) struct Checkpoint {
     origins: super::modules::OriginsSaved,
     /// The arguments refused a child's resource (LLP 1133.007 D13).
     refused_args: super::modules::Refused,
+}
+
+/// The extra rollback state belongs to action dispatch.
+pub(super) struct ActionCheckpoint {
+    commit: Checkpoint,
+    theme_moved: bool,
 }
 
 /// What a settlement publishes that a refusal after it (the gate step,
@@ -322,18 +328,15 @@ impl<D: DataSource> Runner<D> {
         args: Vec<Value>,
         frames: &[Frame],
     ) -> Result<CommitReceipt, RunnerError> {
-        #[cfg(exact_canvas_draw)]
-        let appearance = self.selected_draws.as_ref().map(|_| {
-            let asked = self.asked();
-            (asked.scheme.clone(), asked.root.clone())
-        });
-        let checkpoint = self.checkpoint();
+        let checkpoint = ActionCheckpoint {
+            commit: self.checkpoint(),
+            theme_moved: self.ids.theme.moved,
+        };
         let result = self.run_action_inner(action, args, frames);
-        self.conclude(checkpoint, &result);
-        #[cfg(exact_canvas_draw)]
-        if let (Err(_), Some(appearance)) = (&result, appearance) {
-            self.restore_draw_appearance(appearance);
+        if result.is_err() {
+            self.ids.theme.moved = checkpoint.theme_moved;
         }
+        self.conclude(checkpoint.commit, &result);
         self.arm_then(result.is_ok());
         self.arm_next(result.is_ok());
         result
@@ -366,7 +369,7 @@ impl<D: DataSource> Runner<D> {
         }
     }
 
-    pub(super) fn run_action_inner(
+    fn run_action_inner(
         &mut self,
         action: ActionsId,
         args: Vec<Value>,
@@ -742,14 +745,18 @@ impl<D: DataSource> Runner<D> {
                 self.plan.str(self.plan.mutations[m].name),
             ));
         }
-        self.take_set_modes(first_command);
+        let modes = self.take_set_modes(first_command);
         // A module's sends that answer nothing (LLP 1133.004 D5): the
         // runner's, run once the commit stands.
         let effects = self.take_module_effects(first_command);
         self.refuse_in_wake(first_command);
-        self.skip_in_call(first_command);
+        let skipped = self.skip_in_call(first_command);
         // The scheme and root size a development host holds: kept as asked, not applied (LLP 1122 T7).
-        self.take_held(first_command);
+        let mut appearance = super::held::AskedAppearance::default();
+        self.take_held(first_command, &mut appearance);
+        if appearance.changed() {
+            self.swap_appearance(&mut appearance);
+        }
         // `setRootFontSize` is the runner's too: the size lands in this
         // commit's layout, and the command stays for a host that mirrors it;
         // a refused one is journaled as refused, never as a command.
@@ -852,9 +859,18 @@ impl<D: DataSource> Runner<D> {
             for line in commands {
                 self.log(line);
             }
+            if !modes.is_empty() {
+                self.keep_asked_modes(modes);
+            }
             self.apply_sounds(first_command);
             self.run_module_effects(effects);
         } else {
+            if appearance.changed() {
+                self.swap_appearance(&mut appearance);
+            }
+            if let Some(before) = skipped {
+                self.restore_skipped(before);
+            }
             self.into_view.truncate(queued_requests);
         }
         result
