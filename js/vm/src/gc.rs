@@ -147,6 +147,11 @@ impl Realm {
         old: Option<V>,
         limit: usize,
     ) -> Run<()> {
+        #[cfg(debug_assertions)]
+        {
+            self.note_peak();
+            counts::bump(&self.state.counts.collections, 1);
+        }
         self.invalidate_prototypes();
         for e in self.state.heap.entries.iter_mut().flatten() {
             e.marked = false;

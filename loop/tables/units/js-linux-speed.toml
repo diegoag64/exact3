@@ -1,0 +1,11 @@
+prepare = "cargo build --locked --release -p exact-js-bench --bins && cargo build --locked --release -p exact-js-bench --bin exact-js-bench --target-dir target/js-counts --config profile.release.debug-assertions=true && HERMES_LEAN_SYS_OFFLINE=1 cargo test --offline --locked --manifest-path vendor/ibex/crates/hermes-lean-sys/Cargo.toml --target-dir target/g1-hermes-bundle --no-fail-fast && (cd js/conformance && bun install --frozen-lockfile --ignore-scripts --cache-dir ../../target/js-sdk-cache)"
+check = "bash js/bench/reading/run.sh"
+
+gate = false
+platform = "linux"
+
+package = "exact-js-bench"
+paths = ["js"]
+requires = ["test \"$(uname -m)\" = x86_64", "test -f \"$EXACT_JS_FIRST_ARCHIVE\"", "command -v brotli", "command -v cmake", "command -v ninja"]
+
+reason = "Time Exact and both JavaScript baselines on one workload body each, on one x86-64 Linux CPU, with each answer checked; read peak memory by compile location and heap limit, and the VM's counts of one warm call."

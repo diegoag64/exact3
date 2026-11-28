@@ -46,10 +46,18 @@ fn roundtrip(registers: u32, duplicate: bool) -> [usize; 2] {
     ));
     println!(
         "suspension registers={registers} seed={duplicate} words={:?} elapsed={:?}",
-        realm.suspension_words,
+        words(&realm),
         start.elapsed()
     );
-    realm.suspension_words
+    words(&realm)
+}
+
+fn words(realm: &Realm) -> [usize; 2] {
+    realm
+        .counts()
+        .suspended_words
+        .each_ref()
+        .map(|n| n.get() as usize)
 }
 
 #[test]

@@ -18,6 +18,13 @@ impl Realm {
         Ok(Control::Next)
     }
 
+    /// Counts a call by the kind of callee it reaches; development only.
+    #[inline(always)]
+    pub(super) fn count_call(&self, _kind: usize) {
+        #[cfg(debug_assertions)]
+        counts::bump(&self.state.counts.calls[_kind], 1);
+    }
+
     pub(super) fn dispatch_call(
         &mut self,
         mut target: V,
@@ -29,6 +36,7 @@ impl Realm {
     ) -> Run<Option<V>> {
         loop {
             if self.kind_matches(target, K::BoundFn) {
+                self.count_call(counts::BOUND);
                 self.spend(1)?;
                 args = self.bound_arguments(target, &args)?;
                 if !construct {
@@ -46,6 +54,7 @@ impl Realm {
             }
             let identity = self.builtin_identity(target)?.unwrap_or(target);
             if let Some(method) = identity.core_operation() {
+                self.count_call(counts::NATIVE);
                 #[cfg(debug_assertions)]
                 self.executed
                     .insert(((method.0 as u32) << 16) | method.1 as u32);
@@ -78,6 +87,7 @@ impl Realm {
                 }
             }
             if self.kind_matches(target, K::Closure) {
+                self.count_call(counts::ORDINARY);
                 args.insert(0, receiver);
                 self.frame(self.function(target)?, target, &args, dest)?;
                 return Ok(None);
@@ -90,6 +100,7 @@ impl Realm {
                     target = inner;
                     continue;
                 }
+                self.count_call(counts::TRAP);
                 self.spend(args.len() as u64)?;
                 self.root_all(&[inner, handler, trap, receiver])?;
                 self.root_all(&args)?;
@@ -99,6 +110,9 @@ impl Realm {
                 receiver = handler;
                 target = trap;
                 continue;
+            }
+            if !self.kind_matches(target, K::Proxy) {
+                self.count_call(counts::NATIVE);
             }
             if target.handle_id(K::Proxy).is_some() && construct {
                 // A construct reaching a proxy is its [[Construct]], with the

@@ -270,6 +270,8 @@ impl JsRealm for Realm {
                 normalizer: None,
                 intl: None,
                 attributes: Default::default(),
+                #[cfg(debug_assertions)]
+                counts: Default::default(),
                 attr_bytes: 0,
                 views: BTreeMap::new(),
                 view_bytes: 0,

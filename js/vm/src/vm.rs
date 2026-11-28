@@ -78,6 +78,8 @@ impl Realm {
     }
     pub(super) fn frame(&mut self, func: u32, closure: V, args: &[V], dest: u32) -> Run<()> {
         self.check_frame_limit()?;
+        #[cfg(debug_assertions)]
+        counts::bump(&self.state.counts.frames, 1);
         let count = self.program()?.functions[func as usize].registers as usize;
         let keep = self.program()?.functions[func as usize].preserve_args;
         let saved = if keep { args.len() } else { 0 };
@@ -167,6 +169,8 @@ impl Realm {
                 let first = body.code[start];
                 if let Some(index) = first.reduction_index() {
                     if self.reduce_bytes(&body.reductions[index], base).is_some() {
+                        #[cfg(debug_assertions)]
+                        counts::bump(&self.state.counts.reductions, 1);
                         continue;
                     }
                 }
@@ -183,10 +187,14 @@ impl Realm {
                         break;
                     }
                     pc += 1;
+                    #[cfg(debug_assertions)]
+                    counts::bump(&self.state.counts.ops[word.opcode() as usize], 1);
                     if word.step(regs, &self.state.globals, &p.constants, &mut pc) {
                         continue;
                     }
                     if let Some((dest, value, fuel)) = inline.execute(word, regs) {
+                        #[cfg(debug_assertions)]
+                        counts::bump(&self.state.counts.inline_reads, 1);
                         if fuel > self.remaining - (offset as u64 + 1) - extra {
                             self.frames.last_mut().unwrap().pc = pc;
                             self.spend(self.remaining)?;
@@ -644,6 +652,7 @@ impl Realm {
                 args.extend_from_slice(
                     &self.regs[base + start as usize..base + (start + len) as usize],
                 );
+                self.count_call(counts::ORDINARY);
                 self.frame(func, target, &args, a)?;
                 return Ok(Control::Next);
             }
@@ -693,6 +702,7 @@ impl Realm {
                 self.reserve((n + 1) * 8)?;
                 let mut args = vec![V::UNDEFINED];
                 args.extend_from_slice(&self.regs[saved..saved + n]);
+                self.count_call(counts::ORDINARY);
                 self.frame(func, target, &args, a)?;
                 return Ok(Control::Next);
             }

@@ -242,7 +242,7 @@ fn initialize(
         tree,
         flags,
         properties,
-        &mut RealmBudget(r, budget, V::UNDEFINED),
+        &mut RealmBudget::new(r, budget, V::UNDEFINED, None),
     )?;
     drop((source_units, flag_units));
     r.regexp_memory(base.checked_add(code.len()).ok_or_else(heap)?)?;
@@ -363,8 +363,10 @@ fn builtin_exec(r: &mut Realm, base: usize, object: V, input: V, host: &mut dyn 
     } else {
         0
     };
-    let len = r.regexp_len(input)?;
-    let found = matcher::find(&code, flags, len, from, &mut RealmBudget(r, base, input))?;
+    let found = r.with_regexp_ascii(input, |r, len, ascii| {
+        let mut budget = RealmBudget::new(r, base, input, ascii);
+        matcher::find(&code, flags, len, from, &mut budget)
+    })?;
     let Some(found) = found else {
         if stateful {
             r.regexp_set(object, b"lastIndex", V::int(0), host)?;
@@ -452,19 +454,40 @@ fn named_groups(
     Ok(groups)
 }
 
-struct RealmBudget<'a>(&'a mut Realm, usize, V);
+struct RealmBudget<'a> {
+    realm: &'a mut Realm,
+    base: usize,
+    input: V,
+    ascii: Option<&'a [u8]>,
+}
+
+impl<'a> RealmBudget<'a> {
+    fn new(realm: &'a mut Realm, base: usize, input: V, ascii: Option<&'a [u8]>) -> Self {
+        Self {
+            realm,
+            base,
+            input,
+            ascii,
+        }
+    }
+}
+
 impl matcher::Budget for RealmBudget<'_> {
     fn unit(&self, index: usize) -> Option<u16> {
-        self.0.regexp_unit_at(self.2, index)
+        if let Some(ascii) = self.ascii {
+            ascii.get(index).copied().map(u16::from)
+        } else {
+            self.realm.regexp_unit_at(self.input, index)
+        }
     }
 
     fn spend(&mut self, n: usize) -> Result<()> {
-        self.0.builtin_spend(n)
+        self.realm.builtin_spend(n)
     }
 
     fn memory(&mut self, bytes: usize) -> Result<()> {
-        self.0
-            .regexp_memory(self.1.checked_add(bytes).ok_or_else(heap)?)
+        self.realm
+            .regexp_memory(self.base.checked_add(bytes).ok_or_else(heap)?)
     }
 }
 

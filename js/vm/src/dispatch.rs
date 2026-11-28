@@ -41,6 +41,10 @@ const MAX_SPAN: u64 = 1024;
 #[derive(Clone, Copy)]
 pub(super) struct Word(u64);
 impl Word {
+    #[cfg(debug_assertions)]
+    pub(super) fn opcode(self) -> u8 {
+        self.0 as u8
+    }
     pub(super) fn reduction(index: usize) -> Self {
         Self((index as u64) << 8 | u64::from(REDUCTION))
     }

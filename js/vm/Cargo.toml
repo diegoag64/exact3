@@ -14,3 +14,5 @@ exact-js-builtins-core = { path = "../builtins/core" }
 
 [dev-dependencies]
 exact-js-vm-fixtures = { path = "../vm-fixtures" }
+exact-js-compile = { path = "../compile" }
+exact-js-syntax = { path = "../syntax" }

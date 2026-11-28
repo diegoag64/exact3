@@ -2,13 +2,19 @@ use super::*;
 use seam::Key;
 
 impl State {
+    fn object_attributes(&self, obj: V) -> Option<&properties::Attributes> {
+        let (_, id) = obj.reference()?;
+        self.attributes.get(&id)
+    }
+
     pub(super) fn object_proto_for(&self, obj: V) -> V {
-        if let Some(proto) = obj
-            .reference()
-            .and_then(|(_, id)| self.attributes.get(&id)?.prototype)
-        {
-            proto
-        } else if obj == self.object_proto {
+        self.object_attributes(obj)
+            .and_then(|row| row.prototype)
+            .unwrap_or_else(|| self.default_object_proto(obj))
+    }
+
+    fn default_object_proto(&self, obj: V) -> V {
+        if obj == self.object_proto {
             V::NULL
         } else {
             self.object_proto
@@ -30,19 +36,26 @@ impl Realm {
     pub(super) fn proto_of(&self, obj: V) -> Run<V> {
         if self.kind_matches(obj, K::Instance) {
             self.word(obj, K::Instance, 1)
-        } else if let Some(p) = obj
-            .reference()
-            .and_then(|(_, id)| self.state.attributes.get(&id)?.prototype)
+        } else if let Some(p) = self
+            .state
+            .object_attributes(obj)
+            .and_then(|row| row.prototype)
         {
             Ok(p)
         } else if self.is_callable(obj) {
             Ok(self.state.function_proto)
-        } else {
+        } else if self.slow_paths() {
             Ok(self.state.object_proto_for(obj))
+        } else {
+            Ok(self.state.default_object_proto(obj))
         }
     }
     pub(super) fn own_object(&self, obj: V) -> Run<V> {
-        if self.kind_matches(obj, K::Instance) {
+        // An ordinary object's own storage is the record itself. Checkpoint
+        // decoding also refuses an auxiliary storage reference for this kind.
+        if obj.handle_id(K::Object).is_some() && !self.slow_paths() {
+            Ok(obj)
+        } else if self.kind_matches(obj, K::Instance) {
             self.word(obj, K::Instance, 0)
         } else if self.kind_matches(obj, K::Closure) {
             Ok(self.function_fields(obj)?.map_or(obj, |fields| {
@@ -58,9 +71,10 @@ impl Realm {
         } else if self.kind_matches(obj, K::BoundFn) {
             self.word(obj, K::BoundFn, 2)
         } else {
-            Ok(obj
-                .reference()
-                .and_then(|(_, id)| self.state.attributes.get(&id)?.own)
+            Ok(self
+                .state
+                .object_attributes(obj)
+                .and_then(|row| row.own)
                 .unwrap_or(obj))
         }
     }

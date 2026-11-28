@@ -1,6 +1,6 @@
 use super::*;
 use exact_js_bridge::Bridge;
-fn data(n: usize) -> (Shape, Value, Value) {
+pub(super) fn data(n: usize) -> (Shape, Value, Value) {
     let sh = Shape::Record(
         ["id", "platform", "minute", "line", "station", "notice"]
             .into_iter()
@@ -32,17 +32,20 @@ fn data(n: usize) -> (Shape, Value, Value) {
     };
     (Shape::List(Box::new(sh)), rows(0.), rows(1.))
 }
-pub(super) fn j2() {
-    let (_, p) = program(
-        r#"
+pub(super) const BODY: &str = r#"
         let saved;
-        export function incoming(rows){saved=rows}
-        export function outgoing(){return saved}
+        function incoming(rows){saved=rows}
+        function outgoing(){return saved}
         function change(rows){return rows.map(r=>({id:r.id,platform:r.platform,minute:r.minute+1,line:r.line,station:r.station,notice:r.notice}))}
-        export function transform(rows){return change(rows)}
-        export function wire(text){return JSON.stringify(change(JSON.parse(text)))}"#,
+        function transform(rows){return change(rows)}
+        function wire(text){return JSON.stringify(change(JSON.parse(text)))}
+"#;
+pub(super) const NAMES: [&str; 4] = ["incoming", "outgoing", "transform", "wire"];
+pub(super) fn j2() {
+    let (_, p) = program(&module(BODY, &NAMES));
+    println!(
+        "\n| J2 rows | JSON bytes | Bridge in ms | Bridge out ms | JSON encode ms | JSON decode ms | Cold bridge ms | Cold JSON ms | Warm bridge ms | Warm JSON ms | JSON/bridge | Seam visits | VM fuel |\n|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
     );
-    println!("\n| J2 rows | JSON bytes | Bridge in ms | Bridge out ms | JSON encode ms | JSON decode ms | Cold bridge ms | Cold JSON ms | Warm bridge ms | Warm JSON ms | JSON/bridge | Seam visits | VM fuel |\n|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
     let mut cost = Vec::new();
     for n in [512, 4096] {
         let (shape, input, expected) = data(n);
@@ -96,7 +99,11 @@ pub(super) fn j2() {
                 expected
             )
         });
-        println!("| {n} | {} | {incoming:.3} | {outgoing:.3} | {json_in:.3} | {json_out:.3} | {cold_bridge:.3} | {cold_json:.3} | {bridged:.3} | {json:.3} | {:.2}× | {visits} | {fuel} |",text.len(),json/bridged);
+        println!(
+            "| {n} | {} | {incoming:.3} | {outgoing:.3} | {json_in:.3} | {json_out:.3} | {cold_bridge:.3} | {cold_json:.3} | {bridged:.3} | {json:.3} | {:.2}× | {visits} | {fuel} |",
+            text.len(),
+            json / bridged
+        );
     }
     assert_eq!(
         cost[1] - 2,

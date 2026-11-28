@@ -5,6 +5,58 @@ use exact_js_builtins_core::Operation as Op;
 use heap::type_error;
 use seam::Key;
 use wire::{require, Checked, Reader, WriteWire};
+/// Every object's attribute row, by handle id. Each keyed lookup goes through
+/// this table, which counts it in development builds.
+#[derive(Clone, Default)]
+pub(super) struct AttributeTable {
+    rows: BTreeMap<u32, Attributes>,
+    #[cfg(debug_assertions)]
+    pub(super) probes: Cell<u64>,
+}
+impl AttributeTable {
+    fn probe(&self) {
+        #[cfg(debug_assertions)]
+        self.probes.set(self.probes.get() + 1);
+    }
+    pub(super) fn get(&self, id: &u32) -> Option<&Attributes> {
+        self.probe();
+        self.rows.get(id)
+    }
+    pub(super) fn get_mut(&mut self, id: &u32) -> Option<&mut Attributes> {
+        self.probe();
+        self.rows.get_mut(id)
+    }
+    pub(super) fn contains_key(&self, id: &u32) -> bool {
+        self.probe();
+        self.rows.contains_key(id)
+    }
+    pub(super) fn entry(
+        &mut self,
+        id: u32,
+    ) -> std::collections::btree_map::Entry<'_, u32, Attributes> {
+        self.probe();
+        self.rows.entry(id)
+    }
+    pub(super) fn insert(&mut self, id: u32, row: Attributes) -> Option<Attributes> {
+        self.probe();
+        self.rows.insert(id, row)
+    }
+    pub(super) fn remove(&mut self, id: &u32) -> Option<Attributes> {
+        self.probe();
+        self.rows.remove(id)
+    }
+}
+impl core::ops::Deref for AttributeTable {
+    type Target = BTreeMap<u32, Attributes>;
+    fn deref(&self) -> &Self::Target {
+        &self.rows
+    }
+}
+impl core::ops::DerefMut for AttributeTable {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.rows
+    }
+}
 #[derive(Clone, Default)]
 pub(super) struct Attributes {
     frozen: bool,

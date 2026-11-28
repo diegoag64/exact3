@@ -5,6 +5,7 @@ use exact_js_typed_arrays::TypedArrays;
 use exact_js_vm::{Realm, VerifiedBytecode};
 use exact_js_vm_api::*;
 use std::time::Instant;
+mod reading;
 mod seam;
 struct Local;
 impl Host for Local {
@@ -16,12 +17,24 @@ impl Host for Local {
         panic!("unexpected synchronous host operation {op}")
     }
 }
+/// The design's 64 MiB heap unless `EXACT_JS_HEAP_MIB` names another; call
+/// fuel well above what any workload spends, so fuel never stops a reading.
 fn limits() -> Limits {
+    let mib = std::env::var("EXACT_JS_HEAP_MIB").map_or(64, |s| s.parse().unwrap());
     Limits {
-        heap_bytes: 256 << 20,
+        heap_bytes: mib << 20,
         call_fuel: 2_000_000_000,
         ..Default::default()
     }
+}
+/// Exact's form of a workload: its body and an export list.
+fn module(body: &str, names: &[&str]) -> String {
+    format!(
+        "{body}
+export {{ {} }};
+",
+        names.join(", ")
+    )
 }
 fn program(src: &str) -> (bytecode::BytecodeArtifact, VerifiedBytecode) {
     compile_and_verify::<Realm>(src, Mode::Module, &Default::default()).unwrap()
@@ -51,18 +64,23 @@ fn median(mut f: impl FnMut()) -> f64 {
     samples.sort_by(f64::total_cmp);
     samples[5]
 }
-fn j1() {
-    println!("\n| J1 shapes | Cold ms | Warm ms | Dot products/s | Dictionary lookups | Shape walks | Mono hits | Poly hits |\n|---:|---:|---:|---:|---:|---:|---:|---:|");
-    for shapes in [1, 2, 4] {
-        let src = format!(
-            r#"
+fn ray_body(shapes: usize) -> String {
+    format!(
+        r#"
             class Vec3 {{constructor(i){{this.x=i+1;this.y=2;this.z=3;
             if(i>=1)this.color=1;if(i>=2)this.opacity=1;if(i>=3)this.tag=1;}}}}
             const rays=[];for(let i=0;i<{shapes};i++)rays.push(new Vec3(i));
-            export function main(){{let sum=0;for(let i=0;i<8192;i++){{const v=rays[i%{shapes}];
-            sum+=v.x*2+v.y*3+v.z*4}}return sum}}"#
-        );
-        let (_, p) = program(&src);
+            function main(){{let sum=0;for(let i=0;i<8192;i++){{const v=rays[i%{shapes}];
+            sum+=v.x*2+v.y*3+v.z*4}}return sum}}
+"#
+    )
+}
+fn j1() {
+    println!(
+        "\n| J1 shapes | Cold ms | Warm ms | Dot products/s | Dictionary lookups | Shape walks | Mono hits | Poly hits |\n|---:|---:|---:|---:|---:|---:|---:|---:|"
+    );
+    for shapes in [1, 2, 4] {
+        let (_, p) = program(&module(&ray_body(shapes), &["main"]));
         let expected = Value::Number((8192 * (19 + shapes)) as f64);
         let run = |r: &mut Realm| assert_eq!(call(r, "main", &[], &[], &Shape::Number), expected);
         let cold = median(|| run(&mut load(&p, false)));
@@ -82,13 +100,13 @@ fn j1() {
         );
     }
 }
-fn j3() {
+fn j3_input(mib: usize) -> String {
     let stops = (0..512)
         .map(|i| serde_json::json!({"id":i,"station":"Central","notice":""}))
         .collect::<Vec<_>>();
     let mut document = serde_json::json!({"route":"local","stops":stops});
-    let remaining = (1 << 20) - document.to_string().len();
-    let notice = "Board at the north platform. ".repeat(80);
+    let remaining = (mib << 20) - document.to_string().len();
+    let notice = "Board at the north platform. ".repeat(80 * mib);
     let stops = document["stops"].as_array_mut().unwrap();
     let count = stops.len();
     for (i, stop) in stops.iter_mut().enumerate() {
@@ -96,9 +114,14 @@ fn j3() {
         stop["notice"] = notice[..length].into();
     }
     let reply = document.to_string();
-    assert_eq!(reply.len(), 1 << 20);
+    assert_eq!(reply.len(), mib << 20);
+    reply
+}
+fn j3() {
+    let reply = j3_input(1);
     let input = [Value::str(&reply)];
-    let (_, p) = program("export function main(text){return JSON.stringify(JSON.parse(text))}");
+    let (_, p) = program(&module(JSON_BODY, &["main"]));
+
     let run = |r: &mut Realm| {
         assert_eq!(
             call(r, "main", &input, &[Shape::String], &Shape::String),
@@ -109,10 +132,16 @@ fn j3() {
     run(&mut r);
     let cold = median(|| run(&mut load(&p, false)));
     let warm = median(|| run(&mut r));
-    println!("\nJ3 JSON round trip, {} bytes. Cold {cold:.3} ms, warm {warm:.3} ms, {:.1} MB/s of input.",reply.len(),reply.len() as f64/(warm*1000.));
+    println!(
+        "\nJ3 JSON round trip, {} bytes. Cold {cold:.3} ms, warm {warm:.3} ms, {:.1} MB/s of input.",
+        reply.len(),
+        reply.len() as f64 / (warm * 1000.)
+    );
 }
+const JSON_BODY: &str = "function main(text){return JSON.stringify(JSON.parse(text))}\n";
+const CHECKSUM_BODY: &str = "function main(){const n=16777216;const a=new Uint8Array(n);a.fill(3);a[n-1]=7;let sum=0;for(let i=0;i<n;i++)sum+=a[i];return sum}\n";
 fn j7() {
-    let (_,p)=program("export function main(){const n=16777216;const a=new Uint8Array(n);a.fill(3);a[n-1]=7;let sum=0;for(let i=0;i<n;i++)sum+=a[i];return sum}");
+    let (_, p) = program(&module(CHECKSUM_BODY, &["main"]));
     let run = |r: &mut Realm| {
         assert_eq!(
             call(r, "main", &[], &[], &Shape::Number),
@@ -128,15 +157,17 @@ fn j7() {
         16777216. / (warm * 1000.)
     );
 }
-fn launch_module() -> String {
+fn launch_body(strings: usize) -> String {
     let mut src = String::from("const names=[");
-    for i in 0..512 {
+    for i in 0..strings {
         src.push_str(&format!(
             "'platform-{i:03}-{}',",
             "local-express-".repeat(8)
         ));
     }
-    src.push_str("];let total=0;for(const name of names)total+=name.length;export function main(){return total}");
+    src.push_str(
+        "];let total=0;for(const name of names)total+=name.length;function main(){return total}\n",
+    );
     src
 }
 fn launch_refusal() {
@@ -162,9 +193,8 @@ fn launch_refusal() {
     );
 }
 fn j8() {
-    let (a, p) = program(&launch_module());
+    let (a, p) = program(&module(&launch_body(512), &["main"]));
     let bytes = a.encode();
-    assert_eq!(bytes.len(), 72_665, "pinned launch workload");
     let snapshot = Realm::build_launch_snapshot(p, limits()).unwrap();
     let run = |r: &mut Realm| {
         assert_eq!(
@@ -179,10 +209,22 @@ fn j8() {
     let empty = Realm::new(limits(), Default::default()).charged_bytes();
     assert!(empty <= 128 << 10);
     launch_refusal();
-    println!("\nJ8 first answer, {} byte module. Cold evaluation {cold:.3} ms, launch snapshot {restore:.3} ms, {} raw snapshot bytes, {empty} empty-realm charged bytes. Guarded host call and session read both discarded.",bytes.len(),snapshot.bytes.len());
+    println!(
+        "\nJ8 first answer, {} byte module. Cold evaluation {cold:.3} ms, launch snapshot {restore:.3} ms, {} raw snapshot bytes, {empty} empty-realm charged bytes. Guarded host call and session read both discarded.",
+        bytes.len(),
+        snapshot.bytes.len()
+    );
 }
 fn main() {
-    println!("# Exact JS benchmarks\n\nMedian of 11 checked runs on {} {}. Cold starts use a fresh realm. Warm runs reuse an initialized realm.",std::env::consts::ARCH,std::env::consts::OS);
+    if let Some(job) = std::env::args().nth(1) {
+        reading::run(&job);
+        return;
+    }
+    println!(
+        "# Exact JS benchmarks\n\nMedian of 11 checked runs on {} {}. Cold starts use a fresh realm. Warm runs reuse an initialized realm.",
+        std::env::consts::ARCH,
+        std::env::consts::OS
+    );
     j1();
     seam::j2();
     j3();

@@ -92,6 +92,9 @@ pub(crate) struct Heap {
     pub committed: usize,
     #[cfg(test)]
     pub words_published: usize,
+    /// Records put and their payload bytes, by handle kind; development only.
+    #[cfg(debug_assertions)]
+    pub allocations: Vec<(u64, u64)>,
 }
 pub(crate) enum Payload<'a> {
     Bytes(&'a [u8]),
@@ -163,6 +166,8 @@ impl Heap {
             committed: 0,
             #[cfg(test)]
             words_published: 0,
+            #[cfg(debug_assertions)]
+            allocations: vec![(0, 0); 64],
         }
     }
     /// Reserves one copy of each page and large block and the tables a
@@ -420,6 +425,11 @@ impl Heap {
         #[cfg(test)]
         if let Payload::Words(words) | Payload::SpareWords(words, _) = &payload {
             self.words_published += words.len();
+        }
+        #[cfg(debug_assertions)]
+        {
+            let row = &mut self.allocations[kind as usize];
+            *row = (row.0 + 1, row.1 + payload.len() as u64);
         }
         let loc = self.location(payload, old)?;
         let c = self.pool(&loc)?;

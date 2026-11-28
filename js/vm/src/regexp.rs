@@ -292,6 +292,33 @@ impl Realm {
         Ok(self.str_parts(text)?.1.len as usize)
     }
 
+    /// Shares immutable ASCII backing through one matcher invocation.
+    pub fn with_regexp_ascii<T>(
+        &mut self,
+        text: V,
+        run: impl FnOnce(&mut Self, usize, Option<&[u8]>) -> Run<T>,
+    ) -> Run<T> {
+        let (_, utf16) = self.str_parts(text)?;
+        let len = utf16.len as usize;
+        let backing = if len > heap::CLASSES[heap::CLASSES.len() - 1]
+            && utf16.offsets.is_empty()
+            && !self.slow_paths()
+        {
+            match &self.state.heap.get(text)?.loc {
+                loc @ (Location::Large(_) | Location::PlanText(_)) => Some(loc.clone()),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let ascii = match &backing {
+            Some(Location::Large(bytes)) => Some(bytes.as_ref()),
+            Some(Location::PlanText(text)) => Some(text.as_bytes()),
+            _ => None,
+        };
+        run(self, len, ascii)
+    }
+
     pub fn regexp_unit_at(&self, text: V, index: usize) -> Option<u16> {
         let (bytes, utf16) = self.str_parts(text).ok()?;
         if utf16.offsets.is_empty() {

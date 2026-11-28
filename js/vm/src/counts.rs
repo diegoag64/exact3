@@ -1,0 +1,207 @@
+//! Counts of the interpreter's own work, kept in development builds only so a
+//! reading can divide release time over them. Each count is incremented where
+//! the work happens, so a path that bypasses a fast route is counted too.
+#[cfg(debug_assertions)]
+use super::{HandleKind as K, Realm};
+#[cfg(debug_assertions)]
+use core::cell::Cell;
+
+/// The call kinds `calls` counts: the first five by the kind of callee
+/// reached, the last two by the route a call took (also counted by callee).
+pub const CALLS: [&str; 7] = [
+    "ordinary",
+    "native",
+    "bound",
+    "generator resume",
+    "proxy trap",
+    "through a getter",
+    "from native code",
+];
+pub(crate) const ORDINARY: usize = 0;
+pub(crate) const NATIVE: usize = 1;
+pub(crate) const BOUND: usize = 2;
+pub(crate) const RESUME: usize = 3;
+pub(crate) const TRAP: usize = 4;
+pub(crate) const GETTER: usize = 5;
+pub(crate) const CALLBACK: usize = 6;
+#[cfg(debug_assertions)]
+const KINDS: usize = 64;
+
+#[cfg(debug_assertions)]
+#[derive(Clone)]
+pub struct Counts {
+    /// Instructions executed, by opcode byte; a fused reduction is one entry
+    /// of `reductions`.
+    pub ops: Vec<Cell<u64>>,
+    pub reductions: Cell<u64>,
+    /// Named reads answered by the dispatcher's inline path.
+    pub inline_reads: Cell<u64>,
+    pub calls: [Cell<u64>; 7],
+    pub frames: Cell<u64>,
+    /// Records allocated and their payload bytes, by handle kind.
+    pub allocations: Vec<Cell<u64>>,
+    pub allocated_bytes: Vec<Cell<u64>>,
+    /// Steps from an object to its prototype during a named lookup miss.
+    pub prototype_steps: Cell<u64>,
+    /// Probes of the per-object attribute table (own storage, prototype,
+    /// cells), read from the table when the counts are taken.
+    pub attribute_probes: Cell<u64>,
+    /// Probes of the string table, one for each string whose bytes and
+    /// UTF-16 index are looked up.
+    pub string_probes: Cell<u64>,
+    /// Probes of the per-function feedback table and the shared miss cache.
+    pub feedback_probes: Cell<u64>,
+    /// Fuel debits made (each is one check against the remaining fuel).
+    pub fuel_checks: Cell<u64>,
+    /// Register words copied into and out of suspended frames.
+    pub suspended_words: [Cell<u64>; 2],
+    pub collections: Cell<u64>,
+}
+
+#[cfg(debug_assertions)]
+impl Default for Counts {
+    fn default() -> Self {
+        Self {
+            ops: vec![Cell::new(0); 256],
+            reductions: Cell::new(0),
+            inline_reads: Cell::new(0),
+            calls: Default::default(),
+            frames: Cell::new(0),
+            allocations: vec![Cell::new(0); KINDS],
+            allocated_bytes: vec![Cell::new(0); KINDS],
+            prototype_steps: Cell::new(0),
+            attribute_probes: Cell::new(0),
+            string_probes: Cell::new(0),
+            feedback_probes: Cell::new(0),
+            fuel_checks: Cell::new(0),
+            suspended_words: Default::default(),
+            collections: Cell::new(0),
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn bump(cell: &Cell<u64>, n: u64) {
+    cell.set(cell.get() + n)
+}
+
+#[cfg(debug_assertions)]
+/// What the realm holds at the largest charge it reached, read just before
+/// the collection that charge started, or at the end if that was larger.
+#[derive(Clone, Debug, Default)]
+pub struct Breakdown {
+    pub charge: usize,
+    /// Live records and their payload bytes, by handle kind name.
+    pub live: Vec<(String, usize, usize)>,
+    /// Addressable handle slots and how many of them are vacant.
+    pub handles: (usize, usize),
+    /// Committed 16 KiB pages and large or shared blocks.
+    pub pages: usize,
+    pub large_bytes: usize,
+    /// Bytes of the source strings closures hold.
+    pub closure_source_bytes: usize,
+    /// Register words held by suspended frames.
+    pub suspended_words: usize,
+    pub threshold: u64,
+    pub collections: u64,
+}
+
+#[cfg(debug_assertions)]
+impl Realm {
+    /// The development counts since the realm opened or the last reset.
+    pub fn counts(&self) -> Counts {
+        let counts = self.state.counts.clone();
+        counts
+            .attribute_probes
+            .set(self.state.attributes.probes.get());
+        for (kind, &(n, bytes)) in self.state.heap.allocations.iter().enumerate() {
+            counts.allocations[kind].set(n);
+            counts.allocated_bytes[kind].set(bytes);
+        }
+        counts
+    }
+
+    pub fn reset_counts(&mut self) {
+        self.state.counts = Counts::default();
+        self.state.attributes.probes.set(0);
+        self.state.heap.allocations.fill((0, 0));
+    }
+
+    /// The breakdown at the largest charge reached since the realm opened.
+    pub fn peak_breakdown(&mut self) -> Breakdown {
+        self.note_peak();
+        self.peak.clone().unwrap_or_default()
+    }
+
+    /// Reads the breakdown if the charge is above the largest seen.
+    pub(crate) fn note_peak(&mut self) {
+        let charge = self.charged();
+        if self.peak.as_ref().is_some_and(|p| p.charge >= charge) {
+            return;
+        }
+        let heap = &self.state.heap;
+        let mut live = vec![(0usize, 0usize); KINDS];
+        let mut large_bytes = 0;
+        let mut source = 0;
+        let mut suspended = 0;
+        for (id, entry) in heap.entries.iter().enumerate() {
+            let Some(entry) = entry else { continue };
+            let bytes = match &entry.loc {
+                super::heap::Location::Small { len, .. } => *len as usize,
+                super::heap::Location::Large(b) | super::heap::Location::Spare(b) => {
+                    large_bytes += b.len();
+                    b.len()
+                }
+                super::heap::Location::PlanText(s) => s.len(),
+            };
+            live[entry.kind as usize].0 += 1;
+            live[entry.kind as usize].1 += bytes;
+            if entry.kind == K::Suspended {
+                suspended += bytes / 8 - 4;
+            }
+            if entry.kind == K::Closure {
+                let closure = super::JsValue::handle(K::Closure, id as u32);
+                if let Ok(Some(fields)) = self.function_fields(closure) {
+                    source += self.state.heap.bytes(fields[3]).map_or(0, |b| b.len());
+                }
+            }
+        }
+        let names =
+            (0..KINDS as u8).filter_map(|n| K::decode(n).map(|k| (n as usize, format!("{k:?}"))));
+        self.peak = Some(Breakdown {
+            charge,
+            live: names
+                .filter(|(n, _)| live[*n].0 > 0)
+                .map(|(n, name)| (name, live[n].0, live[n].1))
+                .collect(),
+            handles: (
+                heap.entries.len(),
+                heap.entries.iter().filter(|e| e.is_none()).count(),
+            ),
+            pages: heap.pages.iter().flatten().count(),
+            large_bytes,
+            closure_source_bytes: source,
+            suspended_words: suspended,
+            threshold: self.state.threshold,
+            collections: self.state.counts.collections.get(),
+        });
+    }
+}
+
+impl super::Realm {
+    /// Development only: sends ordinary objects' storage and prototype
+    /// lookups and the matcher's string reads down their general paths, so a
+    /// count law can be seen to refuse the work the direct paths skip.
+    #[cfg(debug_assertions)]
+    pub fn seed_slow_paths(&mut self) {
+        self.seeded_slow_paths = true
+    }
+
+    #[inline(always)]
+    pub(crate) fn slow_paths(&self) -> bool {
+        #[cfg(debug_assertions)]
+        return self.seeded_slow_paths;
+        #[cfg(not(debug_assertions))]
+        false
+    }
+}

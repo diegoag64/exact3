@@ -208,6 +208,8 @@ impl Realm {
         let func = self.frames.last().ok_or_else(heap::type_error)?.func;
         let program = self.program()?;
         let body = &program.functions[func as usize];
+        #[cfg(debug_assertions)]
+        counts::bump(&self.state.counts.feedback_probes, 1);
         let slots = self
             .feedback
             .functions
@@ -215,6 +217,8 @@ impl Realm {
             .or_insert_with(|| (0..body.sites).map(|_| Site::default()).collect());
         let cache = &slots[site as usize];
         let cached = if cache.mega {
+            #[cfg(debug_assertions)]
+            counts::bump(&self.state.counts.feedback_probes, 1);
             self.feedback.mega.get(&(shape, key))
         } else {
             cache.entries.iter().find(|s| {
@@ -269,6 +273,8 @@ impl Realm {
                     return Ok(None);
                 }
                 self.spend(1)?;
+                #[cfg(debug_assertions)]
+                counts::bump(&self.state.counts.prototype_steps, 1);
                 current = self.proto_of(current)?;
                 if current == V::NULL {
                     return Ok(None);
@@ -344,6 +350,7 @@ mod tests {
             .unwrap();
         let mut host = NoHost;
         let first = r.empty_object().unwrap();
+        r.root(first).unwrap();
         r.named(first, b"x", V::int(17)).unwrap();
         r.named(first, b"y", V::int(19)).unwrap();
         assert_eq!(r.run(0, V::UNDEFINED, &[first], &mut host), Ok(V::int(17)));
@@ -373,6 +380,7 @@ mod tests {
             );
         }
         let second = r.empty_object().unwrap();
+        r.root(second).unwrap();
         r.named(second, b"y", V::int(23)).unwrap();
         r.named(second, b"x", V::int(29)).unwrap();
         for _ in 0..2 {

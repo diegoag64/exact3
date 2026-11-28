@@ -1413,10 +1413,13 @@ dependencies = [
 name = "exact-js-bench"
 version = "0.1.0"
 dependencies = [
+ "exact-js-bigint",
  "exact-js-bridge",
  "exact-js-builtins-core",
  "exact-js-compile",
  "exact-js-intl",
+ "exact-js-normalize",
+ "exact-js-regexp",
  "exact-js-syntax",
  "exact-js-typed-arrays",
  "exact-js-value",
@@ -1594,6 +1597,8 @@ name = "exact-js-vm"
 version = "0.1.0"
 dependencies = [
  "exact-js-builtins-core",
+ "exact-js-compile",
+ "exact-js-syntax",
  "exact-js-value",
  "exact-js-vm-api",
  "exact-js-vm-fixtures",

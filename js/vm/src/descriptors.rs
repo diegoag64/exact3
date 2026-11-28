@@ -131,6 +131,7 @@ impl Realm {
         if get == V::UNDEFINED {
             Ok(V::UNDEFINED)
         } else {
+            self.count_call(counts::GETTER);
             self.callback(get, receiver, &[], host)
         }
     }

@@ -7,6 +7,8 @@ use vm::Control;
 impl Realm {
     pub(crate) fn str_parts(&self, v: V) -> Run<(&[u8], &string::Index)> {
         self.kind(v, K::String)?;
+        #[cfg(debug_assertions)]
+        counts::bump(&self.state.counts.string_probes, 1);
         Ok((
             self.state.heap.bytes(v)?,
             v.reference()

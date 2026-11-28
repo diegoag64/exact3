@@ -31,6 +31,7 @@ impl Realm {
         }
         let base = self.roots.len();
         let boundary = self.frames.len();
+        self.count_call(counts::CALLBACK);
         self.callback_depth += 1;
         let result = (|| {
             let mut incoming = Vec::with_capacity(args.len() + 1);

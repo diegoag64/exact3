@@ -185,7 +185,7 @@ pub(crate) fn encode(s: &Snapshot) -> EncodedSnapshot {
     s.heap.encode(&mut w);
     w.long(s.object_proto.bits());
     w.word(s.attributes.len() as u32);
-    for (&id, row) in &s.attributes {
+    for (&id, row) in s.attributes.iter() {
         w.word(id);
         row.encode(&mut w)
     }
@@ -838,6 +838,8 @@ pub(crate) fn restore(
         layouts: shapes.layouts(program.as_ref())?,
         shapes,
         attributes: Default::default(),
+        #[cfg(debug_assertions)]
+        counts: Default::default(),
         attr_bytes: 0,
         views: BTreeMap::new(),
         view_bytes: 0,

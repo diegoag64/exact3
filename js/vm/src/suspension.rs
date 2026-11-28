@@ -84,10 +84,8 @@ impl Realm {
             frame.closure
         };
         let terms = self.regs.len() - base;
-        #[cfg(test)]
-        {
-            self.suspension_words[0] += terms;
-        }
+        #[cfg(debug_assertions)]
+        counts::bump(&self.state.counts.suspended_words[0], terms as u64);
         let mut words = vec![
             closure,
             V::number(pc.into()),
@@ -131,6 +129,9 @@ impl Realm {
         caller_dest: u32,
     ) -> Run<()> {
         self.check_frame_limit()?;
+        self.count_call(counts::RESUME);
+        #[cfg(debug_assertions)]
+        counts::bump(&self.state.counts.frames, 1);
         self.kind(capsule, K::Suspended)?;
         let closure = self.word(capsule, K::Suspended, 0)?;
         let func = self.function(closure)?;
@@ -138,10 +139,8 @@ impl Realm {
         let argc = Self::index(self.word(capsule, K::Suspended, 2)?).ok_or_else(type_error)?;
         let dest = Self::index(self.word(capsule, K::Suspended, 3)?);
         let terms = self.state.heap.bytes(capsule)?.len() / 8 - 4;
-        #[cfg(test)]
-        {
-            self.suspension_words[1] += terms;
-        }
+        #[cfg(debug_assertions)]
+        counts::bump(&self.state.counts.suspended_words[1], terms as u64);
         self.spend(terms as u64)?;
         self.ensure_roots(&[capsule, value], None, |_| terms * 8 + 64)?;
         let base = self.regs.len();

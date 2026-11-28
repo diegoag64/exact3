@@ -265,6 +265,7 @@ impl Realm {
         } else if property.value.handle_id(K::Getter).is_some() {
             let setter = self.setter(property.value)?;
             self.push_with_delivery(Delivery::Keep(value), [setter, object], |r| {
+                r.count_call(counts::ORDINARY);
                 r.frame(r.function(setter)?, setter, &[object, value], dest)
             })?;
             Ok(None)
@@ -317,6 +318,7 @@ impl Realm {
         delivery: Delivery,
     ) -> Run<()> {
         self.push_with_delivery(delivery, [init, instance], |r| {
+            r.count_call(counts::ORDINARY);
             r.frame(r.function(init)?, init, &[instance], dest)
         })
     }
@@ -639,6 +641,7 @@ impl Realm {
             target: new_target,
             receiver,
         });
+        self.count_call(counts::ORDINARY);
         let result = self.frame(func, ctor, &argv, dest);
         if result.is_err() {
             self.constructors.pop();

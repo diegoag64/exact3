@@ -38,6 +38,10 @@ mod views;
 pub use arrays::ElementKind;
 pub use views::SeamStats;
 mod collections;
+mod counts;
+pub use counts::CALLS;
+#[cfg(debug_assertions)]
+pub use counts::{Breakdown, Counts};
 mod intl;
 mod intrinsics;
 mod iter;
@@ -127,7 +131,9 @@ struct State {
     function_ctor: V,
     intrinsics: BTreeMap<u32, V>,
     private: BTreeMap<u32, V>,
-    attributes: BTreeMap<u32, properties::Attributes>,
+    attributes: properties::AttributeTable,
+    #[cfg(debug_assertions)]
+    counts: counts::Counts,
     attr_bytes: usize,
     views: BTreeMap<u32, views::View>,
     view_bytes: usize,
@@ -194,8 +200,10 @@ pub struct Realm {
     without_annex_b: bool,
     #[cfg(test)]
     enumeration_work: [usize; 3],
-    #[cfg(test)]
-    suspension_words: [usize; 2],
+    #[cfg(debug_assertions)]
+    peak: Option<counts::Breakdown>,
+    #[cfg(debug_assertions)]
+    seeded_slow_paths: bool,
     #[cfg(test)]
     spread_words: [usize; 3],
     frames: Vec<Frame>,
@@ -296,8 +304,10 @@ impl Realm {
             without_annex_b: false,
             #[cfg(test)]
             enumeration_work: [0; 3],
-            #[cfg(test)]
-            suspension_words: [0; 2],
+            #[cfg(debug_assertions)]
+            peak: None,
+            #[cfg(debug_assertions)]
+            seeded_slow_paths: false,
             #[cfg(test)]
             spread_words: [0; 3],
             state,
@@ -348,6 +358,8 @@ impl Realm {
         )
     }
     fn spend(&mut self, amount: u64) -> Run<()> {
+        #[cfg(debug_assertions)]
+        counts::bump(&self.state.counts.fuel_checks, 1);
         #[cfg(test)]
         let amount = amount * self.debit_scale;
         debit(&mut self.remaining, &mut self.state.fuel, amount)
@@ -595,7 +607,7 @@ mod literal_tests;
 mod relocation_tests;
 #[cfg(test)]
 mod scratch_tests;
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 mod suspension_tests;
 #[cfg(test)]
 mod thrown_tests;
