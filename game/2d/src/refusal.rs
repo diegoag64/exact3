@@ -32,6 +32,7 @@ macro_rules! refusals {
 
 // The web build reads this declaration to emit the same templates and argument names.
 refusals! {
+    picture_wait() = "E0217": "E0217: a sprite picture is not ready: use pictures_with::<true> or kept_with::<true>, or write its shelf before the first look";
     particle_rate(effect: &'static str, declared: u32, installation: u32) = "E0851": "FX00: effect {effect} declares {declared} ticks per second; installation uses {installation}: declare effects at the installation tick rate";
     particle(code: &'static str, effect: &'static str, field: &'static str, fix: &'static str) = "E0850": "{code}: effect {effect}, field {field}: {fix}";
     atlas_size(w: u32, h: u32, expected: usize, actual: usize) = "E0200": "an atlas of {w} by {h} pixels is {expected} bytes, and {actual} were given: pass four bytes a pixel";

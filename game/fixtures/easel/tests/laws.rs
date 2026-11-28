@@ -488,14 +488,14 @@ fn seeded_a_border_around_the_file_alone_lets_the_neighbour_bleed_in() {
 /// magenta; a delivery, nothing.
 fn past(add: Add, tag: &str) -> Vec<[u8; 4]> {
     let out = baked(tag, Seeds::default());
-    let within = seen(&out, Scene::Frame { frame: 1 }, add, true);
+    let within = seen(&out, Scene::Frame { frame: 1 }, add, false);
     assert_eq!(within.len(), 1, "a frame within its sheet is drawn");
     assert_ne!(
         within[0][..3],
         [255, 0, 255],
         "a frame within is no placeholder"
     );
-    seen(&out, Scene::Frame { frame: 2 }, add, true)
+    seen(&out, Scene::Frame { frame: 2 }, add, false)
 }
 
 #[test]

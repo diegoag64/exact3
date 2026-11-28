@@ -39,3 +39,7 @@ crate-type = ["cdylib"]
 [[example]]
 name = "lantern_sparks_wasm"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "picture_wait_wasm"
+crate-type = ["cdylib"]

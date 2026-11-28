@@ -26,10 +26,16 @@ impl Tiles {
     /// # Panics
     /// When the catalogue `shelf` holds has no such picture baked `tiles`.
     pub fn of(shelf: &Shelf, texture: Texture) -> PictureTiles {
+        Self::of_with::<true>(shelf, texture)
+    }
+
+    /// Selects waiting at build time. With `WAIT = false`, the picture must
+    /// precede its first tile look; an earlier look refuses and names this fix.
+    pub fn of_with<const WAIT: bool>(shelf: &Shelf, texture: Texture) -> PictureTiles {
         // Built apart from `new`, so a game that calls only `new` keeps its
         // one caller of each part, and links what it did.
         let tiles = Tiles {
-            sprites: Sprites::kept(shelf, texture),
+            sprites: Sprites::kept_with::<WAIT>(shelf, texture),
             reports: ReportIndex(std::rc::Rc::new(std::cell::RefCell::new(OrderedMap::new()))),
             layers: OrderedMap::new(),
             #[cfg(debug_assertions)]
@@ -80,6 +86,20 @@ impl<L: TileLook> PictureTiles<L> {
         }
     }
 
+    /// Seeds a retained-record traversal into picture resolution.
+    #[doc(hidden)]
+    #[cfg(debug_assertions)]
+    pub fn seed_picture_scan(&self) {
+        self.tiles.sprites.seed_picture_scan();
+    }
+
+    /// Counts pending tile payload visits, independently of chunk rebuilds.
+    #[doc(hidden)]
+    #[cfg(debug_assertions)]
+    pub fn picture_work(&self) -> std::rc::Rc<std::cell::Cell<u64>> {
+        self.tiles.sprites.picture_work()
+    }
+
     /// The tiles, for their counters and seeds.
     pub fn tiles(&mut self) -> &mut Tiles {
         &mut self.tiles
@@ -108,6 +128,10 @@ impl<L: TileLook> Producer for PictureTiles<L> {
         let picture = self.picture;
         let frame = |tile: u16| Sprite::of(picture).frame(u32::from(tile)).size(size);
         sync_layers!(self.tiles, changes, out, L, tile => frame(tile), L::tiles);
+        self.tiles.sprites.sync_pictures(out);
+    }
+    fn forget_view(&mut self, view: exact_game_core::ViewId) {
+        self.tiles.sprites.forget_view(view);
     }
     fn draw(&self, role: Role, pass: &mut Pass<'_>) {
         self.tiles.draw(role, pass);

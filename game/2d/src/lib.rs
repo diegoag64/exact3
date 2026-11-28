@@ -48,6 +48,7 @@ macro_rules! setters {
 }
 
 mod font;
+mod late;
 mod layers;
 mod numbers;
 mod particles;
@@ -1074,6 +1075,11 @@ impl SyncState<'_> {
         extra: u32,
         extras: Option<&dyn Extras>,
     ) -> Option<PayloadId> {
+        let held = out.record(owner, part).and_then(|r| r.payload);
+        let pending = self.layers.and_then(|l| l.pending());
+        if let (Some(pending), Some(id)) = (pending, held) {
+            pending.replace(out, id, None, sprite.is_none());
+        }
         let Some(s) = sprite else {
             Self::remove_part(out, owner, part);
             return None;
@@ -1088,16 +1094,20 @@ impl SyncState<'_> {
         };
         // A layer's sprite adds its kind and its layer to the record's word; a
         // picture's is placed where it arrived, and draws nothing until it has.
-        let (uv, sample, picture) = match self.resolve_region(region, flip, &mut pivot) {
-            Some(placed) => placed,
-            #[cfg(debug_assertions)]
-            None => return self.unarrived(out, owner, part, s, offset, y, extra, extras),
-            #[cfg(not(debug_assertions))]
-            None => {
-                Self::remove_part(out, owner, part);
-                return None;
-            }
-        };
+        let placed = self.resolve_region(region, flip, &mut pivot);
+        let (uv, sample, picture) = placed.unwrap_or_else(|| {
+            let picture = self.layers.map_or(13, |l| l.picture_word(region));
+            (
+                [
+                    0.0,
+                    0.0,
+                    0.0,
+                    if cfg!(debug_assertions) { 1.0 } else { 0.0 },
+                ],
+                [0; 4],
+                picture,
+            )
+        });
         let extra_word = if extra != 0 {
             extra
         } else if let Some(extras) = extras {
@@ -1112,8 +1122,19 @@ impl SyncState<'_> {
             u32::from_le_bytes(sample),
             extra_word,
         );
-        let held = out.record(owner, part).and_then(|r| r.payload);
         let payload = Self::upsert(out, held, &bytes);
+        if let Some(pending) = pending.filter(|_| placed.is_none()) {
+            pending.replace(
+                out,
+                payload,
+                Some(late::PicturePayload {
+                    region,
+                    flip,
+                    bytes,
+                }),
+                false,
+            );
+        }
         let mut sort = self.sort_key(s.blend, s.layer, s.order, y);
         if self.fault(Fault2d::BatchPerBinding) {
             sort |= u64::from((picture & 0xF).saturating_sub(10)) << 46;
@@ -1125,30 +1146,6 @@ impl SyncState<'_> {
         self.set_part(out, owner, part, sort, payload, words);
         self.note_y(s.order, owner);
         Some(payload)
-    }
-
-    /// A sprite of a picture that has not arrived, in a development build: a
-    /// rectangle of magenta, whatever texture the producer samples.
-    #[allow(clippy::too_many_arguments)]
-    #[cfg(debug_assertions)]
-    #[cold]
-    fn unarrived(
-        &mut self,
-        out: &mut Records<'_>,
-        owner: &Owner,
-        part: u32,
-        s: &Sprite,
-        offset: Vec2,
-        y: f32,
-        extra: u32,
-        extras: Option<&dyn Extras>,
-    ) -> Option<PayloadId> {
-        let marked = Sprite {
-            region: layers::PLACEHOLDER,
-            tint: [255, 0, 255, s.tint[3]],
-            ..s.clone()
-        };
-        self.sprite_part(out, owner, part, Some(&marked), offset, y, extra, extras)
     }
 
     fn upsert(out: &mut Records<'_>, held: Option<PayloadId>, bytes: &[u8; PAYLOAD]) -> PayloadId {
@@ -1390,6 +1387,9 @@ impl Producer for Sprites {
         self.extras.as_ref().and_then(|e| e.until(view))
     }
     fn forget_view(&mut self, view: exact_game_core::ViewId) {
+        if let Some(pending) = self.layers.as_ref().and_then(|l| l.pending()) {
+            pending.clear(Some(view));
+        }
         if let Some(e) = &mut self.extras {
             e.forget(view);
         }
@@ -1419,6 +1419,7 @@ impl Producer for Sprites {
                 out,
             );
             self.extras = extras;
+            self.sync_pictures(out);
             return;
         }
         sync_parts(
@@ -1431,6 +1432,7 @@ impl Producer for Sprites {
             changes,
             out,
         );
+        self.sync_pictures(out);
     }
 
     fn draw(&self, _: Role, pass: &mut Pass<'_>) {

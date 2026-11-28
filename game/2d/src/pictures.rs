@@ -56,7 +56,14 @@ impl Sprites {
     /// that has not arrived, of a frame past its picture's last, or of a picture
     /// a producer keeps as its own texture draws nothing (a development build,
     /// a rectangle of magenta).
-    pub fn pictures(mut self, shelf: &Shelf) -> Self {
+    pub fn pictures(self, shelf: &Shelf) -> Self {
+        self.pictures_with::<true>(shelf)
+    }
+
+    /// Selects sprite waiting at build time. With `WAIT = false`, sprite pictures
+    /// must be ready before their first look; an earlier look is refused with
+    /// the remedy to enable waiting. Particle frame waiting is independent.
+    pub fn pictures_with<const WAIT: bool>(mut self, shelf: &Shelf) -> Self {
         let (side, pools) = shelf.arrays().unwrap_or((0, [0, 0]));
         for (filter, count) in [(Filter::Nearest, pools[0]), (Filter::Linear, pools[1])] {
             if count > 0 {
@@ -64,6 +71,10 @@ impl Sprites {
             }
         }
         self.arrays().shelve(shelf.clone());
+        if WAIT {
+            self.arrays()
+                .waiting(Box::new(crate::late::Pending::new(shelf)));
+        }
         self
     }
 
@@ -79,6 +90,12 @@ impl Sprites {
     /// producer's own (bake it with `tiles` beside it).
     #[doc(hidden)]
     pub fn kept(shelf: &Shelf, texture: Texture) -> Sprites {
+        Self::kept_with::<true>(shelf, texture)
+    }
+
+    /// Selects kept-picture waiting at build time, as [`Sprites::pictures_with`].
+    #[doc(hidden)]
+    pub fn kept_with<const WAIT: bool>(shelf: &Shelf, texture: Texture) -> Sprites {
         let (size, _) = own(shelf, texture);
         // Clear, so an opaque look's transparent texels are cut out as an
         // atlas's are.
@@ -86,6 +103,9 @@ impl Sprites {
         let arrays = sprites.arrays();
         arrays.shelve(shelf.clone());
         arrays.keep_atlas(texture.0, size);
+        if WAIT {
+            arrays.waiting(Box::new(crate::late::Pending::new(shelf)));
+        }
         sprites
     }
 

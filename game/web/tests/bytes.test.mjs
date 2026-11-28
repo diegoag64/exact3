@@ -214,9 +214,9 @@ test('all refusal tables parse every declaration and refuse missing or duplicate
   assert.match(combined.E0400.template, /precedes/);
   assert.match(combined.E0421.template, /use 1 for the normal field/);
   assert.equal(combined.E0740.template, 'blob name is not allowed; fix: use 1 to 64 ASCII letters, digits, `-`, `_` or `.`, without a leading `.`');
-  const [, d2Source] = parsed[2], [, renderSource] = parsed[3], [, steerSource] = parsed[6];
-  assert.throws(() => refusalTable(d2Source.replace('E0213', 'E99999'), 37), /expected 37 refusals/);
-  assert.throws(() => refusalTable(d2Source.replace('E0213', 'E0212'), 37), /unique/);
+  const [, d2Source, d2Count] = parsed[2], [, renderSource] = parsed[3], [, steerSource] = parsed[6];
+  assert.throws(() => refusalTable(d2Source.replace('E0213', 'E99999'), d2Count), new RegExp(`expected ${d2Count} refusals`));
+  assert.throws(() => refusalTable(d2Source.replace('E0213', 'E0212'), d2Count), /unique/);
   assert.throws(() => refusalTable(renderSource.replace('E0221', 'E0220'), 69), /unique/);
   assert.throws(() => refusalTable(steerSource.replace('E0341', 'E0340'), 18), /unique/);
 });

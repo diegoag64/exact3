@@ -108,7 +108,7 @@ fn a_rectangles_handle_saves_and_loads_as_its_picture_and_its_key() {
 }
 
 /// What a saved board draws once loaded with the sign baked with `names`:
-/// the tints the look report sees, and the picture this machine's adapter
+/// the colours the look report sees, and the picture this machine's adapter
 /// draws, where it has one.
 fn drawn_after_rename(names: [&str; 2]) -> (Vec<[u8; 4]>, Option<Vec<u8>>) {
     let before = baked("before", ["board", "post"], true).expect("baked");
@@ -134,16 +134,14 @@ fn drawn_after_rename(names: [&str; 2]) -> (Vec<[u8; 4]>, Option<Vec<u8>>) {
     });
     let report = s.report(VIEW, 1.0).expect("a report");
     let seen = report.seen.iter().filter(|s| s.producer == "sprites");
-    (
-        seen.map(|s| s.record.words[0].to_le_bytes()).collect(),
-        picture,
-    )
+    (seen.map(|s| s.placed.tint).collect(), picture)
 }
 
 #[test]
 fn a_saved_rectangle_renamed_since_draws_its_placeholder() {
     let (kept, _) = drawn_after_rename(["board", "post"]);
-    assert_eq!(kept, [[255; 4]], "the board is drawn");
+    let sample: [u8; 4] = pixels(4, 4)[..4].try_into().unwrap();
+    assert_eq!(kept, [sample], "the board is drawn");
     let (renamed, picture) = drawn_after_rename(["panel", "post"]);
     match cfg!(debug_assertions) {
         true => assert_eq!(renamed, [[255, 0, 255, 255]], "the placeholder"),

@@ -669,3 +669,45 @@ fn view_only_and_shared_views_keep_the_arrival_order_law() {
     eprintln!("view lifecycle law: {words} words, {events} paired events, {words} complete frame/report comparisons; {checks} state invariant checks");
     eprintln!("words: view-only or world+view; optional second view; move/order/tint/extent/free; arrivals before retirement, between views, or after reopening; retire first view and open another on the same renderer");
 }
+
+#[test]
+fn mixed_sprite_and_particle_waits_dispatch_once_per_scope() {
+    let mut late = Real::new(2, 2, false);
+    let mut early = Real::new(2, 2, true);
+    for run in [&mut late, &mut early] {
+        run.rig.sim.edit(|w| {
+            w.query::<&mut Actor>().for_each(|mut actor| {
+                if actor.0 == 0 {
+                    actor.1 |= 4;
+                }
+            });
+        });
+        run.present();
+        run.sync();
+    }
+    for event in [Event::Write(0), Event::Sync, Event::Write(1), Event::Sync] {
+        late.apply(event);
+        early.apply(event);
+    }
+    assert_eq!(&*late.rig.visits.borrow(), &[(0, true), (0, true)]);
+    assert!(early.rig.visits.borrow().is_empty());
+    assert!(late.rig.renderer.pending_scopes(0).is_empty());
+    assert_eq!(late.snapshot(), early.snapshot());
+    let frame = |run: &mut Real| {
+        exact_gpu_device::encode(&run.rig.renderer.frame(
+            &run.rig.sim,
+            &run.rig.view,
+            1.0,
+            exact_gpu_device::PresentTarget::Surface {
+                surface: exact_gpu_device::SurfaceId(0),
+                texture: exact_gpu_device::Handle::new(0, 1),
+            },
+        ))
+    };
+    assert_eq!(frame(&mut late), frame(&mut early));
+    for run in [&mut late, &mut early] {
+        run.apply(Event::Sync);
+        assert!(run.rig.visits.borrow().is_empty());
+    }
+    eprintln!("mixed sprite/particle arrival: 1 word, 6 events; final dispatches 1 world + 1 view, ready 0; idle 0");
+}

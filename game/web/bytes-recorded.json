@@ -65,13 +65,15 @@
   "easel-nightly": {
     "total": 182204,
     "grow": [
-      {"bytes": 273, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"}
+      {"bytes": 273, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
+      {"bytes": 3061, "for": "late pictures for sprites and tiles: the pictures example has file pictures that arrive after its first frame, and carries the pending record, the shelf wait and the resolution for them"}
     ]
   },
   "easel-stable": {
     "total": 206689,
     "grow": [
-      {"bytes": 457, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"}
+      {"bytes": 457, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
+      {"bytes": 3196, "for": "late pictures for sprites and tiles: the pictures example has file pictures that arrive after its first frame, and carries the pending record, the shelf wait and the resolution for them"}
     ]
   },
   "drift-kept-nightly": {

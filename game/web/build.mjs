@@ -130,7 +130,7 @@ export function assertKindCeilings(kinds, allow = {}) {
   assert(floats <= floatLimit, `float formatting function bodies are ${floats} bytes; the ceiling is ${floatLimit}`);
 }
 export const refusalSources = game => [
-  ['game/data/src/refusal.rs', 3], ['game/session/src/refusal.rs', 77], ['game/2d/src/refusal.rs', 37],
+  ['game/data/src/refusal.rs', 3], ['game/session/src/refusal.rs', 77], ['game/2d/src/refusal.rs', 38],
   ['game/render-core/src/refusal.rs', 69], ['game/collide/src/refusal.rs', 18], ['game/kinematic/src/refusal.rs', 8],
   ['game/steer/src/refusal.rs', 18], ['game/camera/src/refusal.rs', 21], ['game/clips/src/refusal.rs', 45], ['game/replay/src/refusal.rs', 119],
   ['game/store/src/lending.rs', 1], ['game/core/src/scratch.rs', 1], ['game/core/src/present/scopes.rs', 5], ['game/core/src/content.rs', 10], ['game/scene/src/refusal.rs', 18], ['game/input/src/refusal.rs', 3], ['game/input/src/errors.rs', 8], ['game/mesh/src/refusal.rs', 1],

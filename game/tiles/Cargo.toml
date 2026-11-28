@@ -20,3 +20,7 @@ exact-game-scenario.workspace = true
 exact-gpu-device.workspace = true
 exact-gpu-wgpu.workspace = true
 pollster.workspace = true
+
+[[example]]
+name = "picture_wait_wasm"
+crate-type = ["cdylib"]

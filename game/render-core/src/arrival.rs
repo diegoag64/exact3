@@ -159,6 +159,15 @@ impl Shelves {
     }
 }
 impl crate::Records<'_> {
+    /// Walks this scope's retained records for a seeded picture resolver.
+    #[doc(hidden)]
+    #[cfg(debug_assertions)]
+    pub fn inspect_picture_records(&self, mut inspect: impl FnMut(&crate::Record)) {
+        for (_, record) in self.store.drawn(self.scope) {
+            inspect(record);
+        }
+    }
+
     /// Cancels this scope's wait after its last pending picture is removed.
     pub fn cancel_wait<T: 'static>(&mut self, shelf: &Rc<T>) {
         let shelf: Rc<dyn Any> = shelf.clone();
@@ -257,7 +266,8 @@ impl Waits for Shelves {
         self.scopes.values().flatten().any(|w| (w.ready)())
     }
     fn sync(mut self: Box<Self>, renderer: &mut Renderer) {
-        self.scopes.retain(|_, waits| {
+        self.scopes.retain(|key, waits| {
+            let mut ready = exact_game_core::data::KeySet::new();
             waits.retain(|wait| {
                 #[cfg(debug_assertions)]
                 {
@@ -266,13 +276,18 @@ impl Waits for Shelves {
                 if !(wait.ready)() {
                     return true;
                 }
-                let (owner, scope) = (wait.owner, wait.scope);
+                let owner = wait.owner;
                 #[cfg(debug_assertions)]
                 if renderer.fault(crate::RenderFault::ArrivalOwnProducerOnly)
                     && renderer.last_picture_writer != Some(owner)
                 {
                     return false;
                 }
+                ready.insert(owner);
+                renderer.fault(crate::RenderFault::ArrivalWaitRetained)
+            });
+            while let Some(owner) = ready.pop_first() {
+                let scope = key.0;
                 #[cfg(debug_assertions)]
                 {
                     renderer.arrival_work[2] += 1;
@@ -305,8 +320,7 @@ impl Waits for Shelves {
                     &mut renderer.counters,
                 );
                 renderer.epoch += 1;
-                renderer.fault(crate::RenderFault::ArrivalWaitRetained)
-            });
+            }
             !waits.is_empty()
         });
         if let Some(waits) = &mut renderer.waiting {

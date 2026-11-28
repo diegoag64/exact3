@@ -444,7 +444,7 @@ fn seeded_a_picture_written_into_its_first_producer_alone_is_refused() {
 
 /// What the look report says the tiles draw, after a save of four tiles
 /// over an atlas of four cells is loaded with the atlas baked again with
-/// `cells`: each tile's tint, in the report's order; and the picture this
+/// `cells`: each tile's reported colour, in the report's order; and the picture this
 /// machine's adapter draws, where it has one.
 fn tiles_after_load(tag: &str, cells: usize, add: Add) -> (Vec<[u8; 4]>, Option<Vec<u8>>) {
     let four = baked(&format!("{tag}-four"), 4);
@@ -471,10 +471,7 @@ fn tiles_after_load(tag: &str, cells: usize, add: Add) -> (Vec<[u8; 4]>, Option<
     });
     let report = s.report(VIEW, 1.0).expect("a report");
     let tiles = report.seen.iter().filter(|s| s.producer == "tiles");
-    (
-        tiles.map(|s| s.record.words[0].to_le_bytes()).collect(),
-        picture,
-    )
+    (tiles.map(|s| s.placed.tint).collect(), picture)
 }
 
 /// The pixels of tile `x` of the row at the origin.
@@ -564,7 +561,7 @@ fn sprites_seen(baked: &Path, add: Add) -> Vec<[u8; 4]> {
     s.frame(VIEW, 1.0).expect("a frame");
     let report = s.report(VIEW, 1.0).expect("a report");
     let seen = report.seen.iter().filter(|s| s.producer == "sprites");
-    seen.map(|s| s.record.words[0].to_le_bytes()).collect()
+    seen.map(|s| s.placed.tint).collect()
 }
 
 #[test]

@@ -51,6 +51,9 @@ pub(crate) const GLYPH_STRIDE: u32 = 8_192;
 pub(crate) trait Pictures: crate::report::Sample + 'static {
     fn ask(&mut self, filter: Filter, layers: Layers);
     fn shelve(&mut self, shelf: Shelf);
+    fn waiting(&mut self, pending: Box<dyn crate::late::PendingPictures>);
+    fn pending(&self) -> Option<&dyn crate::late::PendingPictures>;
+    fn picture_word(&self, region: Region) -> u32;
     fn shelf(&self) -> Option<(&Shelf, &Rc<RefCell<GlyphPictures>>)>;
     /// States that the producer's computed atlas is the picture `handle`.
     fn keep_atlas(&mut self, handle: u64, size: [u32; 2]);
@@ -110,6 +113,7 @@ pub(crate) struct GlyphPictures {
 pub(crate) struct Arrays {
     layers: [Option<Layers>; 2],
     shelf: Option<Shelf>,
+    pending: Option<Box<dyn crate::late::PendingPictures>>,
     atlas: Option<Kept>,
     glyphs: Vec<Kept>,
     glyph_sets: Rc<RefCell<GlyphPictures>>,
@@ -119,6 +123,30 @@ pub(crate) struct Arrays {
 }
 
 impl Pictures for Arrays {
+    fn waiting(&mut self, pending: Box<dyn crate::late::PendingPictures>) {
+        self.pending = Some(pending);
+    }
+    fn pending(&self) -> Option<&dyn crate::late::PendingPictures> {
+        self.pending.as_deref()
+    }
+    fn picture_word(&self, region: Region) -> u32 {
+        let Region::Picture { picture, .. } = region else {
+            return 0;
+        };
+        if self.pending.is_none() && self.shelf.as_ref().is_some_and(|s| !s.ready()) {
+            refusal::picture_wait();
+        }
+        let Some(entry) = self.shelf.as_ref().and_then(|s| s.entry(picture.0)) else {
+            return 13;
+        };
+        match entry.place {
+            Place::Own if self.atlas.as_ref().is_some_and(|k| k.handle == picture.0) => 0,
+            Place::Nearest => KIND_NEAREST | entry.layer << 8,
+            Place::Linear => KIND_LINEAR | entry.layer << 8,
+            _ => 13,
+        }
+    }
+
     fn shelf(&self) -> Option<(&Shelf, &Rc<RefCell<GlyphPictures>>)> {
         self.shelf.as_ref().map(|shelf| (shelf, &self.glyph_sets))
     }
@@ -152,6 +180,9 @@ impl Pictures for Arrays {
     /// explicit level so the choice may be made per fragment; and the arrays of
     /// the pictures this producer keeps, each named on the shelf as it is.
     fn register(&self, r: &mut Registrar<'_>, source: String, hook: Option<LayerKinds>) -> String {
+        if let Some(pending) = &self.pending {
+            pending.register(r);
+        }
         let layers = &self.layers;
         for (i, l) in layers.iter().enumerate() {
             if let Some(l) = l {
@@ -189,7 +220,10 @@ impl Pictures for Arrays {
         };
         sampled += placeholder;
         sampled += "    if (kind == 0u) {";
-        let source = layer_kinds(source, hook);
+        let source = layer_kinds(source, hook).replace(
+            "    out.meta_word = record.word1;",
+            "    out.meta_word = record.word1;\n    if ((kind == 0u || kind == 11u || kind == 12u || kind == 13u) && p.b.x == p.b.z) {\n        out.colour = vec4f(1.0, 0.0, 1.0, out.colour.a);\n        out.meta_word = (record.word1 & ~15u) | 13u;\n        if (p.b.w == 0.0) { out.position = vec4f(2.0, 2.0, 2.0, 1.0); }\n    }",
+        );
         let mut source = source
             .replace(
                 "@group(1) @binding(2) var sprite_sampler: sampler;",
@@ -392,6 +426,22 @@ impl Arrays {
 /// A layered sprite's colour is the pixel kept now at the place its payload holds
 /// (`x | y << 16`); any other record's is the sample its payload holds.
 impl crate::report::Sample for Arrays {
+    fn bounds(
+        &self,
+        posed: &exact_game_render_core::Posed<'_>,
+    ) -> Option<([f32; 4], i32, [u8; 4], f32)> {
+        let p: &[u8; 48] = posed.payload.try_into().ok()?;
+        let pending =
+            matches!(posed.record.words[1] & 15, 0 | 11 | 12 | 13) && p[16..20] == p[24..28];
+        if pending && !cfg!(debug_assertions) {
+            return None;
+        }
+        let mut bounds = crate::report::local_bounds(posed, self)?;
+        if pending {
+            bounds.2 = [255, 0, 255, posed.record.words[0].to_le_bytes()[3]];
+        }
+        Some(bounds)
+    }
     fn sample(&self, word1: u32, held: [u8; 4]) -> [u8; 4] {
         let kind = word1 & 0xF;
         let l = self.layers[usize::from(kind == KIND_LINEAR)].as_ref();

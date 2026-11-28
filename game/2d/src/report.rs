@@ -156,6 +156,13 @@ fn f32_at(p: &[u8; PAYLOAD], at: usize) -> f32 {
 /// so a write after its sync is reported.
 pub(crate) trait Sample {
     fn sample(&self, word1: u32, held: [u8; 4]) -> [u8; 4];
+    #[inline(always)]
+    fn bounds(
+        &self,
+        posed: &exact_game_render_core::Posed<'_>,
+    ) -> Option<([f32; 4], i32, [u8; 4], f32)> {
+        local_bounds(posed, self)
+    }
 }
 
 /// The payload's sample, for sprites that asked for no layers.
@@ -168,6 +175,7 @@ impl Sample for () {
 
 /// A record's rectangle about its pose, its draw layer, its colour as tinted and its
 /// parallax factor.
+#[inline(never)]
 pub(crate) fn local_bounds<S: Sample + ?Sized>(
     posed: &exact_game_render_core::Posed<'_>,
     source: &S,
@@ -226,7 +234,7 @@ pub(super) fn place_one<S: crate::report::Sample + ?Sized>(
     posed: &exact_game_render_core::Posed<'_>,
     source: &S,
 ) -> Option<Placed> {
-    let ([x0, y0, x1, y1], layer, tint, _) = local_bounds(posed, source)?;
+    let ([x0, y0, x1, y1], layer, tint, _) = source.bounds(posed)?;
     let mut rect = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
     for [lx, ly] in [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] {
         let [x, y, _] = view.project(posed.pose.transform(Vec3::new(lx, ly, 0.0)))?;

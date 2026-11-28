@@ -47,6 +47,9 @@ impl Game for Stage {
             0 | 3 if !w.resource::<Config>().2 => {
                 let replaced = a.0 == 3;
                 out.look(emitter(replaced, a.1));
+                if a.1 & 4 != 0 {
+                    out.look(Sprite::of(Picture(10)).size(Vec2::ONE));
+                }
             }
             1 => {
                 out.look(Lamp);
@@ -327,3 +330,5 @@ impl Rig {
 }
 #[path = "shelf_model/mod.rs"]
 mod model;
+#[path = "shelf_model/pictures.rs"]
+mod pictures;

@@ -1,6 +1,5 @@
 //! Optional per-view pixel-art rules, projection and shader hooks.
 
-use crate::report::local_bounds;
 use crate::{refusal, shader, Fault2d, Kind2d, SyncState};
 use exact_game_core::math::Vec3;
 use exact_game_render_core::{Changes, Placed, Records, Registrar, Reported, ViewMath};
@@ -160,7 +159,7 @@ pub(crate) fn place_one<S: crate::report::Sample + ?Sized>(
     posed: &exact_game_render_core::Posed<'_>,
     source: &S,
 ) -> Option<Placed> {
-    let ([x0, y0, x1, y1], layer, tint, factor) = local_bounds(posed, source)?;
+    let ([x0, y0, x1, y1], layer, tint, factor) = source.bounds(posed)?;
     let anchor = posed.pose.transform(Vec3::ZERO);
     let mut rect = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
     for [lx, ly] in [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] {
