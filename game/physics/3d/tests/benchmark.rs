@@ -1,5 +1,7 @@
 mod common;
 use common::*;
+#[cfg(physics_profile)]
+use exact_game_physics_3d::Profile;
 use std::time::Instant;
 #[cfg(not(debug_assertions))]
 fn pages(_: &Sim) -> u64 {
@@ -74,10 +76,13 @@ fn benchmark() {
         "checkpoint and idle p95 budgets"
     );
     let (_, original) = pile("active 20x10x10 four-layer offsets", false);
-    check_density(original[0], original[1]);
 
     let (active, diagonal) = pile("active 20x10x10 diagonal offsets", true);
     check_density(diagonal[0], diagonal[1]);
+    check_density(original[0], original[1]);
+    if cfg!(physics_profile) {
+        return;
+    }
     println!("active p95={active} ns, target=12000000 ns");
     // The hourly row is awaited on this line; its record keeps the readings above.
     assert!(
@@ -86,37 +91,44 @@ fn benchmark() {
     );
 }
 
+#[test]
+#[ignore = "native timing comparison"]
+fn diagonal_pile() {
+    let (_, minimum) = pile("active 20x10x10 diagonal offsets", true);
+    check_density(minimum[0], minimum[1]);
+}
+
 fn pile(label: &str, diagonal: bool) -> (u128, [u64; 4]) {
     let mut sim = scene();
     let (floor, boxes) = sim.edit(|w| {
-        w.resource_mut::<PhysicsConfig>().quiet_ticks = u16::MAX.into();
-        let (floor, boxes) = stack(w, 20, 10, true);
         if diagonal {
-            for (layer, rows) in boxes.chunks_exact(200).enumerate() {
-                for (index, &e) in rows.iter().enumerate() {
-                    let mut t = *w.require::<Transform>(e);
-                    t.0.translation.z = (index % 10) as f32 * 1.04 + (layer % 2) as f32 * 0.52;
-                    w.insert(e, t);
-                }
-            }
+            return measured_pile(w);
         }
-        (floor, boxes)
+        w.resource_mut::<PhysicsConfig>().quiet_ticks = u16::MAX.into();
+        stack(w, 20, 10, true)
     });
     assert_eq!(boxes.len(), 2000);
     let mut tick = 0;
     let mut minimum = [u64::MAX; 4];
+    #[cfg(physics_profile)]
+    let mut profiles = Vec::new();
     let mut sample = || {
         let before = pages(&sim);
         let held = sim.checkpoint();
         let start = Instant::now();
-        sim.edit(|w| {
-            let mut pose = w.require::<Transform>(floor).0;
-            let phase = (tick + 1) % 60;
-            pose.translation.x = (1. - (phase as f32 - 30.).abs() / 15.) / 1024.;
-            w.insert(floor, KinematicTarget { active: 1, pose });
-        });
+        sim.edit(|w| pile_floor(w, floor, tick));
         sim.step(1);
         let elapsed = start.elapsed().as_nanos();
+        #[cfg(physics_profile)]
+        {
+            let (phase, report) = sim.edit(|w| {
+                let tier = w.capability_mut::<Physics3D>();
+                (tier.take_profile(), tier.last_report())
+            });
+            if tick >= 120 {
+                profiles.push((elapsed, phase, report));
+            }
+        }
         if tick >= 120 {
             let r = sim.edit(|w| w.capability::<Physics3D>().last_report());
             assert_eq!(r.active_bodies, 2000);
@@ -138,6 +150,8 @@ fn pile(label: &str, diagonal: bool) -> (u128, [u64; 4]) {
         sample();
     }
     let active = timings(label, sample);
+    #[cfg(physics_profile)]
+    print_profile(profiles, ["box", "sphere", "capsule", "hull", "mesh"]);
     println!(
         "{label} minimum support manifolds={} support points={} scalar visits={} changed body and manifold rows={}",
         minimum[0], minimum[1], minimum[2], minimum[3]
@@ -186,4 +200,39 @@ fn benchmark_density_counts_only_supporting_points() {
         (1, 4),
         "a resting box is supported at four points"
     );
+}
+
+#[cfg(physics_profile)]
+fn print_profile(mut profiles: Vec<(u128, Profile, StepReport)>, shapes: [&str; 5]) {
+    assert_eq!(profiles.len(), 600);
+    profiles.sort_unstable_by_key(|p| p.0);
+    let (elapsed, profile, report) = &profiles[569];
+    profile.check_pile(report.manifolds, report.points, report.work.constraint_rows);
+    profile.print(&shapes, *elapsed);
+}
+
+#[cfg(physics_profile)]
+#[test]
+#[ignore = "runs with the pile profile"]
+#[should_panic(expected = "velocity pass 0 must account for every coordinate")]
+fn benchmark_seeded_skipped_solver_group_is_refused() {
+    // The solver skips one group of its first velocity pass and keeps the timer.
+    let mut sim = scene();
+    sim.edit(|w| {
+        stack(w, 2, 2, true);
+    });
+    sim.step(1);
+    let (profile, report) = sim.edit(|w| {
+        let tier = w.capability_mut::<Physics3D>();
+        (tier.take_profile(), tier.last_report())
+    });
+    profile.check_pile(report.manifolds, report.points, report.work.constraint_rows);
+    let (profile, report) = sim.edit(|w| {
+        let tier = w.capability_mut::<Physics3D>();
+        tier.seed_skip_solver_group();
+        step(w).unwrap();
+        let tier = w.capability_mut::<Physics3D>();
+        (tier.take_profile(), tier.last_report())
+    });
+    profile.check_pile(report.manifolds, report.points, report.work.constraint_rows);
 }

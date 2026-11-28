@@ -24,6 +24,17 @@ pub struct Physics2D {
     initialised: bool,
 }
 impl Physics2D {
+    #[cfg(physics_profile)]
+    pub fn take_profile(&mut self) -> Profile {
+        std::mem::take(&mut self.state.2.profile)
+    }
+    /// Seed: the next steps skip the first row of their first velocity pass and
+    /// keep its timer, which the phase check must refuse.
+    #[cfg(physics_profile)]
+    #[doc(hidden)]
+    pub fn seed_skip_solver_row(&mut self) {
+        self.state.2.seed_skip_row = true;
+    }
     /// The report for the most recent accepted step on this branch.
     pub fn last_report(&self) -> StepReport {
         self.last

@@ -1,10 +1,15 @@
 [runtime]
-spatial_active_p95 = "The 2,000-body alternating diagonal pile measures 23.955 ms at p95 on x86-64 Linux, with 6,807 support manifolds and 26,615 support points in the sparsest measured tick. Close when the same release workload with at least 4,500 support manifolds and 16,000 support points per measured tick meets 12.0 ms p95."
+# Of nine layer interfaces, the four-layer control staggers four along Z;
+# the diagonal workload staggers all nine. A p95 profile tick tested 5,087
+# and 6,861 box pairs respectively, with 5,066 and 6,852 four-point patches.
+# The four-layer control's minimum was 4,934 supporting manifolds and 19,098
+# supporting points over 600 ticks. It meets the same density floor.
+spatial_active_p95 = "The 2,000-body alternating diagonal pile measures a median p95 of 19.448 ms across five runs on x86-64 Linux (range 19.226 to 19.521 ms), interleaved with the build before batches at 23.169 ms (range 23.123 to 23.810 ms), with the velocity and relaxation passes in four lanes; the four-layer control measures 14.807 ms against 17.679 ms. The sparsest measured tick cohort has at least 6,807 supporting manifolds and 26,615 supporting points. Close when the same release workload with at least 4,500 support manifolds and 16,000 support points per measured tick meets 12.0 ms p95."
 cold_rebuild_first_listing = "At quota one, the tick that enters a low collider lists every candidate its bounds admit: a floor under 512 sleepers lists all 512 in that tick, and a block under one sleeper lists at most three (the cold-visit law in each tier's tests/unit/corpus/scenes.rs counts both). Close when a collider's candidates are listed across ticks within the quota and the law bounds the floor row by the quota."
 
 [web_bytes]
-planar_brotli_delta = "The exercised planar module adds 97,840 B Brotli over the core fixture. The unused module matches the core bytes. Close when the exercised module adds at most 35,840 B and passes all shipment checks."
-spatial_brotli_delta = "The exercised spatial module adds 110,793 B Brotli over the core fixture. The unused module matches the core bytes. Close when the exercised module adds at most 61,440 B and passes all shipment checks."
+planar_brotli_delta = "The exercised planar module adds 97,750 B Brotli over the core fixture (96,535 B with simd128) and 83,544 B over the exercised collision control (82,477 B). The unused module matches the core bytes. Close when the exercised module adds at most 35,840 B and passes all shipment checks."
+spatial_brotli_delta = "The exercised spatial module adds 119,513 B Brotli over the core fixture (117,896 B with simd128) and 113,472 B over the exercised collision control (111,542 B); the build before batches adds 110,261 B (109,438 B). The unused module matches the core bytes. Close when the exercised module adds at most 61,440 B and passes all shipment checks."
 
 [support]
 planar_heavy_top_default_cap = "At the default max_push_out_speed of 3, the top-heavy planar 100:1 stack under gravity 9 settles 0.670 units deep at its deepest contact against the 8% bar of 0.08; it sleeps and holds for 600 ticks. Close when the default configuration keeps per-contact penetration at rest at most 8% of width, with zero loss of support and the full 600-tick sleep witness after at most 1,200 settling ticks."

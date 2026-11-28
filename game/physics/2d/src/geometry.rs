@@ -89,6 +89,22 @@ pub(crate) struct Geometry {
     axis: Option<V>,
 }
 impl Geometry {
+    #[cfg(physics_profile)]
+    pub(crate) fn profile_shape(&self) -> usize {
+        match (
+            self.chain,
+            self.axis.is_some(),
+            self.radius > 0.,
+            self.count,
+        ) {
+            (true, _, _, _) => 4,
+            (_, true, _, _) => 0,
+            (_, _, true, 1) => 1,
+            (_, _, true, _) => 2,
+            _ => 3,
+        }
+    }
+
     fn vertices(&self) -> &[V] {
         self.sealed.as_deref().unwrap_or(&self.inline[..self.count])
     }

@@ -31,14 +31,14 @@ pub(crate) struct Point {
     /// The arms, and each body's inverse inertia applied to its arm crossed with the
     /// normal and with each tangent (tangent-major): the Jacobian and the angular
     /// responses, held with the masses.
-    arms: [V; 2],
-    wn: [V; 2],
-    wt: [[V; 2]; 2],
-    kn: f32,
-    kt: [f32; 3],
-    gap: f32,
-    approach: f32,
-    responded: bool,
+    pub(super) arms: [V; 2],
+    pub(super) wn: [V; 2],
+    pub(super) wt: [[V; 2]; 2],
+    pub(super) kn: f32,
+    pub(super) kt: [f32; 3],
+    pub(super) gap: f32,
+    pub(super) approach: f32,
+    pub(super) responded: bool,
 }
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Row {

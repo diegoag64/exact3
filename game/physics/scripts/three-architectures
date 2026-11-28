@@ -1,5 +1,7 @@
 #!/bin/sh
 # The two fixed 300-tick traces and the two swept traces have one digest each on all three architectures.
+# With --variants: the same four pins on wasm32 with simd128 off and on, and from the natively
+# profiled build (--cfg physics_profile).
 set -eu
 cd "$(dirname "$0")/../../.."
 manifest=game/Cargo.toml
@@ -41,6 +43,19 @@ leg() {
     fi
 }
 
+variant() {
+    RUSTFLAGS=$1
+    export RUSTFLAGS
+    shift
+    leg "$@"
+    unset RUSTFLAGS
+}
+if [ "${1:-}" = --variants ]; then
+    variant '-C target-feature=-simd128' 'wasm32 -simd128' wasm
+    variant '-C target-feature=+simd128' 'wasm32 +simd128' wasm
+    variant '--cfg physics_profile' "$(uname -m) profiled" native "$target/release/examples"
+    exit "$status"
+fi
 case "$(uname -sm)" in
     'Darwin arm64')
         leg arm64 native "$target/release/examples"

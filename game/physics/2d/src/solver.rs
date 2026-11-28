@@ -10,6 +10,8 @@ pub(crate) type MapRow = (
 #[derive(Default)]
 pub(crate) struct SolverScratch {
     pub bodies: Vec<Body>,
+    #[cfg(physics_profile)]
+    pub profile: Profile,
     pub gather_work: WorkCell,
     #[cfg(test)]
     pub(crate) solver_visits: u64,
@@ -23,6 +25,8 @@ pub(crate) struct SolverScratch {
     pub deleted: Vec<(Entity, ManifoldKey)>,
     pub inserted: u64,
     pub rows: Vec<Row>,
+    #[cfg(physics_profile)]
+    pub seed_skip_row: bool,
     pub ccd: ccd::Drift,
 }
 pub(crate) type Sweep = (ManifoldKey, [usize; 2], f32);
@@ -303,6 +307,7 @@ impl SolverScratch {
         self.ccd.clamped = 0;
     }
     pub fn solve(&mut self, w: &World, d: &Derived) -> Result<(), StepError> {
+        profile_start!(islands);
         let (c, gravity) = d.settings.unwrap();
         let l = *w.resource::<Limits>();
         let b = &mut self.bodies;
@@ -325,6 +330,16 @@ impl SolverScratch {
             let order = (r.bucket, r.key, r.joint);
             (island, r.joint.is_some(), order)
         });
+        profile_end!(islands, self.profile, "islands/order", self.rows.len());
+        // Coordinates each profiled pass visits, counted where rows are visited.
+        macro_rules! tally {
+            ($count:ident, $row:expr) => {
+                #[cfg(physics_profile)]
+                {
+                    $count += $row.width();
+                }
+            };
+        }
         macro_rules! visit {
             ($row:expr) => {
                 #[cfg(test)]
@@ -333,10 +348,14 @@ impl SolverScratch {
                 }
             };
         }
+        profile_start!(prepare);
+        #[cfg(physics_profile)]
+        let mut prepared = 0;
         let h = c.dt / c.substeps as f32;
         self.rows.iter_mut().for_each(|r| {
             visit!(r);
             r.refresh(b);
+            tally!(prepared, r);
         });
         #[cfg(test)]
         if self.repeat_solver {
@@ -347,8 +366,10 @@ impl SolverScratch {
                 }
             }
         }
+        profile_end!(prepare, self.profile, "prepare", prepared);
         let mut episodes = false;
         for sub in 0..c.substeps {
+            profile_start!(accelerate);
             for body in b.iter_mut() {
                 #[cfg(test)]
                 {
@@ -359,44 +380,106 @@ impl SolverScratch {
                 let speed = body.v.x.abs() + body.v.y.abs() + body.spin.abs() * body.radius;
                 episodes |= 4. * speed >= c.restitution_threshold;
             }
+            profile_end!(accelerate, self.profile, "accelerate", sub, 0, b.len());
             if episodes {
+                profile_start!(capture);
+                #[cfg(physics_profile)]
+                let mut captured = 0;
                 self.rows.iter_mut().for_each(|r| {
                     visit!(r);
                     r.capture(b, h);
+                    tally!(captured, r);
                 });
+                profile_end!(capture, self.profile, "capture", sub, 0, captured);
             }
+            profile_start!(warm);
+            #[cfg(physics_profile)]
+            let mut warmed = 0;
             self.rows.iter_mut().for_each(|r| {
                 visit!(r);
                 r.warm(b);
+                tally!(warmed, r);
             });
-            for _ in 0..c.velocity_iterations {
-                self.rows.iter_mut().for_each(|r| {
+            profile_end!(warm, self.profile, "warm", sub, 0, warmed);
+            for _iteration in 0..c.velocity_iterations {
+                profile_start!(velocity);
+                #[cfg(physics_profile)]
+                let mut solved = 0;
+                #[cfg(physics_profile)]
+                let skip = usize::from(self.seed_skip_row && sub == 0);
+                #[cfg(not(physics_profile))]
+                let skip = 0;
+                self.rows[skip..].iter_mut().for_each(|r| {
                     visit!(r);
                     r.solve::<false>(b, c, h);
+                    tally!(solved, r);
                 });
+                profile_end!(velocity, self.profile, "velocity", sub, _iteration, solved);
             }
+            profile_start!(drift);
             self.ccd.drift(b, (w, d), sub, c, l)?;
+            #[cfg(physics_profile)]
+            if self.ccd.sweeps.is_empty() {
+                self.profile.record(drift, "drift", sub, 0, b.len() as u64);
+            } else {
+                self.profile.record(
+                    drift,
+                    "sweeps and drift",
+                    sub,
+                    0,
+                    self.ccd.sweeps.len() as u64,
+                );
+            }
+            profile_start!(relax);
+            #[cfg(physics_profile)]
+            let (mut refresh_ns, mut refreshed, mut relaxed) = (0, 0, 0);
             for row in &mut self.rows {
                 visit!(row);
+                profile_start!(row_refresh);
                 row.refresh(b);
+                tally!(refreshed, row);
+                #[cfg(physics_profile)]
+                {
+                    refresh_ns += row_refresh.elapsed().as_nanos();
+                }
                 if c.relaxation_iterations != 0 {
                     visit!(row);
                     row.solve::<true>(b, c, h);
+                    tally!(relaxed, row);
                 }
             }
-            for _ in 1..c.relaxation_iterations {
+            #[cfg(physics_profile)]
+            self.profile.relax(
+                relax,
+                refresh_ns,
+                sub,
+                [refreshed, relaxed],
+                c.relaxation_iterations != 0,
+            );
+            for _iteration in 1..c.relaxation_iterations {
+                profile_start!(relax);
+                #[cfg(physics_profile)]
+                let mut relaxed = 0;
                 self.rows.iter_mut().for_each(|r| {
                     visit!(r);
                     r.solve::<true>(b, c, h);
+                    tally!(relaxed, r);
                 });
+                profile_end!(relax, self.profile, "relax", sub, _iteration, relaxed);
             }
             if episodes {
+                profile_start!(bounce);
+                #[cfg(physics_profile)]
+                let mut bounced = 0;
                 self.rows.iter_mut().for_each(|r| {
                     visit!(r);
                     r.bounce(b, c);
+                    tally!(bounced, r);
                 });
+                profile_end!(bounce, self.profile, "bounce", sub, 0, bounced);
             }
         }
+        profile_start!(sleep);
         let minimum = &mut self.minimum;
         minimum.clear();
         minimum.resize(b.len(), u16::MAX);
@@ -427,6 +510,7 @@ impl SolverScratch {
             }
             b.pose = planar(b.target.unwrap_or(b.pose))?;
         }
+        profile_end!(sleep, self.profile, "sleep", b.len());
         Ok(())
     }
 }

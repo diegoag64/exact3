@@ -1,5 +1,7 @@
 mod common;
 use common::*;
+#[cfg(physics_profile)]
+use exact_game_physics_2d::Profile;
 use std::time::Instant;
 #[cfg(not(debug_assertions))]
 fn pages(_: &Sim) -> u64 {
@@ -78,6 +80,8 @@ fn benchmark() {
         });
         let mut tick = 0;
         let mut min = (u64::MAX, u64::MAX);
+        #[cfg(physics_profile)]
+        let mut profiles = Vec::new();
         let mut sample = || {
             let before = pages(&sim);
             let held = sim.checkpoint();
@@ -92,6 +96,16 @@ fn benchmark() {
             }
             sim.step(1);
             let elapsed = now.elapsed().as_nanos();
+            #[cfg(physics_profile)]
+            {
+                let (phase, report) = sim.edit(|w| {
+                    let tier = w.capability_mut::<Physics2D>();
+                    (tier.take_profile(), tier.last_report())
+                });
+                if pile && tick >= 120 {
+                    profiles.push((elapsed, phase, report));
+                }
+            }
             if tick >= 120 || !pile {
                 let report = sim.edit(|w| w.capability::<Physics2D>().last_report());
                 assert_eq!(report.active_bodies, boxes.len() as u64);
@@ -110,6 +124,8 @@ fn benchmark() {
         let p95 = timings(&format!("active {width}x{height}"), sample);
         println!("minimum manifolds={} points={}", min.0, min.1);
         if pile {
+            #[cfg(physics_profile)]
+            print_profile(profiles, ["box", "sphere", "capsule", "polygon", "chain"]);
             assert!(meets_density(min.0, min.1), "active contact density");
             active = p95;
         }
@@ -122,7 +138,9 @@ fn benchmark() {
         "active p95={active} ns, target=4000000 ns, met={}",
         active <= 4_000_000
     );
-    check_active_p95(active);
+    if !cfg!(physics_profile) {
+        check_active_p95(active);
+    }
 }
 
 fn check_active_p95(p95: u128) {
@@ -171,4 +189,39 @@ fn seeded_full_saved_map_cannot_qualify_an_idle_step() {
 #[should_panic(expected = "active p95 exceeds 4000000 ns")]
 fn seeded_over_budget_active_samples_are_refused() {
     check_active_p95(timings("seeded active pile", || (13_529_371, 0)));
+}
+
+#[cfg(physics_profile)]
+fn print_profile(mut profiles: Vec<(u128, Profile, StepReport)>, shapes: [&str; 5]) {
+    assert_eq!(profiles.len(), 600);
+    profiles.sort_unstable_by_key(|p| p.0);
+    let (elapsed, profile, report) = &profiles[569];
+    profile.check_pile(report.manifolds, report.points, report.work.constraint_rows);
+    profile.print(&shapes, *elapsed);
+}
+
+#[cfg(physics_profile)]
+#[test]
+#[ignore = "runs with the pile profile"]
+#[should_panic(expected = "velocity pass 0 must account for every coordinate")]
+fn benchmark_seeded_skipped_solver_row_is_refused() {
+    // The solver skips one row of its first velocity pass and keeps the timer.
+    let mut sim = scene();
+    sim.edit(|w| {
+        floor(w);
+        body(w, 0., 0.5, 2, block(0.5, 0.5));
+    });
+    let (profile, report) = sim.edit(|w| {
+        step(w).unwrap();
+        let tier = w.capability_mut::<Physics2D>();
+        (tier.take_profile(), tier.last_report())
+    });
+    profile.check_pile(report.manifolds, report.points, report.work.constraint_rows);
+    let (profile, report) = sim.edit(|w| {
+        w.capability_mut::<Physics2D>().seed_skip_solver_row();
+        step(w).unwrap();
+        let tier = w.capability_mut::<Physics2D>();
+        (tier.take_profile(), tier.last_report())
+    });
+    profile.check_pile(report.manifolds, report.points, report.work.constraint_rows);
 }

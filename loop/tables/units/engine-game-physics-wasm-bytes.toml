@@ -1,6 +1,6 @@
-check = "bun game/physics/3d/tests/wasm-bytes.mjs"
+check = "bun game/physics/3d/tests/wasm-bytes.mjs --ledger"
 
-builds = "The fixture builds stripped release Wasm with and without physics."
+builds = "The fixture builds stripped release Wasm with and without physics, with a second control that runs a collider query."
 exclusive = ["build-directory"]
 
 gate = false
@@ -10,4 +10,4 @@ requires = ["command -v bun", "command -v c++filt"]
 
 paths = ["game/physics", "game/core", "game/web/build-ledger.mjs", "gpu/ring/tests/wasm-bytes.mjs"]
 
-reason = "The shipment fixture checks byte identity for unused physics and measures both exercised modules against their Brotli budgets."
+reason = "The shipment fixture checks byte identity for unused physics and measures both exercised modules against their Brotli budgets and reports the incremental cost over a shared collider query."

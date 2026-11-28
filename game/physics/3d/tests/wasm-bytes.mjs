@@ -9,6 +9,7 @@ import { brotliCompressSync } from 'node:zlib';
 import { assertNoOrderedMap, ledger, stripNames } from '../../../web/build-ledger.mjs';
 import { inspectWasm } from '../../../../gpu/ring/tests/wasm-bytes.mjs';
 
+const explain = process.argv.includes('--ledger');
 const target = resolve(process.env.CARGO_TARGET_DIR ?? 'game/target', 'wasm32-unknown-unknown/release');
 const env = { ...process.env, CARGO_PROFILE_RELEASE_LTO: 'fat', CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z',
   CARGO_PROFILE_RELEASE_STRIP: 'debuginfo' };
@@ -28,17 +29,24 @@ const libraries = dims.flatMap(pkg => {
 });
 build('rustc', '-p', 'exact-game-core', '--example', 'physics_baseline', '--', ...libraries);
 artifacts.push(['unused', example('physics_baseline')]);
-for (const [i, name] of ['physics_planar', 'physics_spatial'].entries()) {
+const examples = ['physics_planar', 'physics_spatial'];
+for (const [i, name] of examples.entries()) {
   build('build', '-p', dims[i], '--example', name);
   artifacts.push([dims[i], example(name)]);
+}
+build('build', '-p', 'exact-game-physics-core', '--example', 'physics_collision_baseline');
+artifacts.push(['collision', example('physics_collision_baseline')]);
+for (const [i, name] of examples.entries()) {
+  build('rustc', '-p', dims[i], '--example', name, '--', '--cfg', 'physics_collision_fixture');
+  artifacts.push([dims[i] + '+collision', example(name)]);
 }
 assert.deepEqual(stripNames(artifacts[0][1]), stripNames(artifacts[1][1]));
 assert.throws(() => assertNoOrderedMap([{ name: 'alloc::collections::btree::map' }]));
 const budgets = new Map([[dims[0], 35 * 1024], [dims[1], 60 * 1024]]);
 
-async function run(stripped) {
+async function run(stripped, entry = 'run') {
   const { instance } = await WebAssembly.instantiate(stripped);
-  const hash = instance.exports.run(3);
+  const hash = instance.exports[entry](3);
   assert.equal(typeof hash, 'bigint', 'run must return an i64 state digest');
   return hash.toString();
 }
@@ -58,22 +66,40 @@ const checked = await Promise.allSettled(artifacts.map(async ([name, named]) => 
   const input = accounting.functions.map(f => f.name).join('\n') + '\n';
   const names = execFileSync('c++filt', ['-i'], { input, encoding: 'utf8', maxBuffer: 32 << 20 }).trim().split('\n');
   assert(names.some(n => n.includes('exact_game_core::')), 'expected demangled core symbols');
-  const { functions } = ledger(named, accounting, names);
+  const { functions, rows } = ledger(named, accounting, names);
   assertNoOrderedMap(functions);
   const stripped = stripNames(named);
-  const hash = await run(stripped);
+  const hash = name === 'collision' ? undefined : await run(stripped);
+  const collisionHash = name.includes('collision') ? await run(stripped, 'collision_query') : undefined;
+  const code = accounting.sections['10'];
+  const data = accounting.sections['11'];
+  const definitionBytes = Object.fromEntries(Object.entries(rows)
+    .sort((a, b) => b[1] - a[1]).slice(0, 10));
+  const largest = functions.sort((a, b) => b.bytes - a.bytes).slice(0, 6);
   return { name, stripped: stripped.length, brotli: brotliCompressSync(stripped).length,
-    orderedMapSymbols: 0, hash };
+    ...(explain ? {
+      sections: { code, data, other: stripped.length - code - data },
+      definitionBytes, largest,
+    } : {}),
+    orderedMapSymbols: 0, hash, collisionHash };
 }));
 const failures = checked.flatMap((result, i) => result.status === 'rejected'
   ? [new Error(artifacts[i][0], { cause: result.reason })] : []);
 if (failures.length) throw new AggregateError(failures, 'Wasm shipment checks failed');
 
 const baseline = checked[0].value.brotli;
+const collision = checked.find(({ value }) => value.name === 'collision').value;
 for (const { value } of checked) {
   const delta = value.brotli - baseline;
   const budget = budgets.get(value.name);
-  console.log(JSON.stringify({ ...value, delta, budget,
+  const collisionDelta = value.name.endsWith('+collision') ? value.brotli - collision.brotli : undefined;
+  if (collisionDelta !== undefined) {
+    assert.equal(value.collisionHash, collision.collisionHash, 'the linked collider query must agree');
+    const physicsName = value.name.slice(0, -'+collision'.length);
+    const original = checked.find(({ value }) => value.name === physicsName).value;
+    assert.equal(value.hash, original.hash, 'the collision control must preserve the exercised tick');
+  }
+  console.log(JSON.stringify({ ...value, delta, collisionDelta, budget,
     withinBudget: budget === undefined ? undefined : delta <= budget }));
 }
 // The hourly row is awaited on this line; its record keeps the readings above.

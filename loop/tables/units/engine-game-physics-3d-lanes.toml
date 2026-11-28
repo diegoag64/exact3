@@ -1,0 +1,7 @@
+check = "RUSTFLAGS='--cfg physics_lanes_check' cargo test --release --manifest-path game/physics/3d/Cargo.toml --lib -- --include-ignored && RUSTFLAGS='--cfg physics_lanes_check' cargo test --release --manifest-path game/physics/3d/Cargo.toml --test continuation --test stacks --test constraints --test sweep --test topology --test geometry --test cost_laws --test observe && RUSTFLAGS='--cfg physics_lanes_check' cargo test --release --manifest-path game/physics/3d/Cargo.toml --test benchmark diagonal_pile -- --ignored"
+
+gate = false
+
+paths = ["game/physics/core", "game/physics/3d"]
+
+reason = "Every lane group of every spatial instrument, the corpus, scenes, sequence matrix and diagonal pile among them, is compared with the scalar rows it stands for, a zero's sign and a NaN's payload aside; 1,500 generated groups match the scalar rows; the measured pile saves the row walk's bytes every tick; and saves made before batches continue as they continued then."

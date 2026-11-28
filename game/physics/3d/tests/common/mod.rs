@@ -154,3 +154,24 @@ pub fn resting(w: &mut World, n: usize) -> Vec<Entity> {
         })
         .collect()
 }
+/// The measured diagonal pile: 2,000 boxes over a kinematic floor, never asleep,
+/// alternate layers offset in depth.
+pub fn measured_pile(w: &mut World) -> (Entity, Vec<Entity>) {
+    w.resource_mut::<PhysicsConfig>().quiet_ticks = u16::MAX.into();
+    let (floor, boxes) = stack(w, 20, 10, true);
+    for (layer, rows) in boxes.chunks_exact(200).enumerate() {
+        for (index, &e) in rows.iter().enumerate() {
+            let mut t = *w.require::<Transform>(e);
+            t.0.translation.z = (index % 10) as f32 * 1.04 + (layer % 2) as f32 * 0.52;
+            w.insert(e, t);
+        }
+    }
+    (floor, boxes)
+}
+/// The pile's floor target before tick `tick`: a sixty-tick sway along x.
+pub fn pile_floor(w: &mut World, floor: Entity, tick: usize) {
+    let mut pose = w.require::<Transform>(floor).0;
+    let phase = (tick + 1) % 60;
+    pose.translation.x = (1. - (phase as f32 - 30.).abs() / 15.) / 1024.;
+    w.insert(floor, KinematicTarget { active: 1, pose });
+}

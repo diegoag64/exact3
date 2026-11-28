@@ -48,3 +48,7 @@ pub extern "C" fn run(ticks: u32) -> u64 {
     sim.step(u64::from(ticks));
     sim.hash()
 }
+
+#[cfg(physics_collision_fixture)]
+#[path = "../../core/tests/shared/collision_fixture.rs"]
+mod collision_fixture;

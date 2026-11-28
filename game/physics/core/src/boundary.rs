@@ -135,7 +135,8 @@ impl<M: exact_game_core::Data + Copy + 'static> SavedPairs<M> {
     }
 }
 
-#[inline]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
 pub fn sort_unique<T: Ord>(items: &mut Vec<T>) {
     if !items.is_sorted() {
         items.sort_unstable();

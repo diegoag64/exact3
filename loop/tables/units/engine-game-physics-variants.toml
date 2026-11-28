@@ -1,0 +1,13 @@
+check = "game/physics/scripts/three-architectures --variants"
+
+builds = "The fixed and swept traces are built as Wasm modules with simd128 off and on, and natively with the phase profile."
+
+exclusive = ["build-directory"]
+
+gate = false
+
+requires = ["command -v bun"]
+
+paths = ["game/physics", "game/collide", "game/spatial", "game/core", "game/math", "game/data"]
+
+reason = "The four pinned planar and spatial traces hold in the build variants the solver's lanes and profile select."

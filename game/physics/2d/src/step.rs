@@ -225,7 +225,8 @@ impl Tier for Physics2D {
         b.reserve(d.slots.len().max(d.adjacent.len()));
     }
     fn owe(&mut self, w: &World, owed: &mut Owed) {
-        let (d, b, _) = &mut self.state;
+        let (d, b, _scratch) = &mut self.state;
+        profile_start!(owed_clock);
         let since = d.since.or(b.retry_since);
         let accepted = || w.resource::<SolverDiagnostics>().accepted_settings;
         owed.fresh = since.is_none() && accepted().is_some();
@@ -237,6 +238,7 @@ impl Tier for Physics2D {
         let slots = w.resource::<Limits>().max_entity_slots as usize;
         let idle = d.retry.is_empty() && d.retry_targets.is_empty() && d.adjacent.len() <= slots;
         if idle && since == Some(engine::marks(w, &self.key).revision()) {
+            profile_end!(owed_clock, _scratch.profile, "owed", 0);
             return;
         }
         if since.is_some() {
@@ -245,6 +247,12 @@ impl Tier for Physics2D {
             d.retry.clone_from(edited);
             d.retry_targets.clone_from(targeted);
         }
+        profile_end!(
+            owed_clock,
+            _scratch.profile,
+            "owed",
+            owed.edited.len() + owed.targeted.len()
+        );
     }
 }
 fn attempt(
@@ -266,6 +274,7 @@ fn attempt(
     let wake = previous.is_some_and(|p| p != settings);
     let clear_seeds =
         previous.is_some_and(|p| p.config.dt != c.dt || p.config.substeps != c.substeps);
+    profile_start!(update);
     if let Some(since) = b.retry_since.take() {
         // Rebuild the index, then replay edits since the last accepted revision.
         d.refresh(w, &engine_key, &mut b.frontier, false)?;
@@ -276,6 +285,12 @@ fn attempt(
     }
     let fresh = d.since.is_none();
     d.refresh(w, &engine_key, &mut b.frontier, false)?;
+    profile_end!(
+        update,
+        scratch.profile,
+        "refresh proxies and read marks",
+        b.frontier.len()
+    );
     if wake {
         for p in d.slots.iter_mut().flatten() {
             p.body.wake = true;
@@ -337,11 +352,19 @@ fn attempt(
     let epoch = b.epoch;
     let marked = |stamps: &[u32], id: u32| stamps.get(id as usize) == Some(&epoch);
     while !b.frontier.is_empty() {
+        profile_start!(bounds);
         sort_unique(&mut b.frontier);
         for &id in b.frontier.iter() {
             b.visiting[id as usize] = b.epoch;
             d.update_bound(w, id, marked(&b.awake, id))?;
         }
+        profile_end!(
+            bounds,
+            scratch.profile,
+            "broadphase update",
+            b.frontier.len()
+        );
+        profile_start!(pairs);
         let first = b.tested.len();
         b.newly.clear();
         for &id in b.frontier.iter() {
@@ -396,7 +419,14 @@ fn attempt(
                 }
             }
         }
+        profile_end!(
+            pairs,
+            scratch.profile,
+            "pair finding",
+            b.tested.len() - first
+        );
     }
+    profile_start!(gather);
     sort_unique(&mut b.tested);
     capacity("active pairs", b.tested.len() as u64, l.max_active_pairs)?;
 
@@ -439,6 +469,12 @@ fn attempt(
             scratch.gather(&p.body);
         }
     }
+    profile_end!(
+        gather,
+        scratch.profile,
+        "sort pairs and gather",
+        b.tested.len()
+    );
     let slot = |i: u32| b.slot[i as usize];
     // Every scheduled sweep is charged against the scratch limit before it is
     // appended, on top of the pairs and bodies already admitted.
@@ -498,7 +534,14 @@ fn attempt(
                 l.scratch_bytes(admitted, scratch.ccd.sweeps.len() as u64 + 1, SWEEP_STRIDE)?;
                 scratch.ccd.sweeps.push((k, ids(), restitution()));
             }
+            profile_start!(read_prior);
             let old = meta_at(&k);
+            profile_end!(
+                read_prior,
+                scratch.profile,
+                "prior lookup and sweep admission",
+                1
+            );
             let test = || {
                 patch(
                     &a.placed.part(i),
@@ -515,7 +558,16 @@ fn attempt(
                     }
                 }
             }
+            profile_start!(narrow);
             let p = test();
+            #[cfg(physics_profile)]
+            scratch.profile.narrow(
+                narrow,
+                a.placed.profile_shape(),
+                b.placed.profile_shape(),
+                p.count,
+            );
+            profile_start!(match_points);
             #[cfg(test)]
             let p = if single_capsule_seed
                 && [a, b].iter().any(|p| {
@@ -536,11 +588,13 @@ fn attempt(
                 || !mechanical
                 || (!active && (cold.pending == 0 || gap > 0. || old.is_some()))
             {
+                profile_end!(match_points, scratch.profile, "manifold matching", 0);
                 continue;
             }
             let ids = ids();
             let mu = check_finite(combine_friction(a.material.friction, b.material.friction))?;
             if swept && gap > 0. {
+                profile_end!(match_points, scratch.profile, "manifold matching", 0);
                 continue;
             }
             let mid = (a.body.p + b.body.p) * 0.5;
@@ -593,6 +647,7 @@ fn attempt(
             scratch
                 .maps
                 .push((k, changed, ManifoldImpulse2D::default(), prior, hint));
+            profile_end!(match_points, scratch.profile, "manifold matching", p.count);
         }
         if !cold_only || touch {
             scratch.observations.push((pair, touch));

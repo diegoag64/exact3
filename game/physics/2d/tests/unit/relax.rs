@@ -6,6 +6,7 @@ fn seeded_hard_relaxation_changes_soft_joint_velocity() {
     let h = config.dt / config.substeps as f32;
     let mut bodies = [Body::default(); 2];
     bodies[1].mass.inv_mass = 1.;
+    bodies[1].rigid.motion_kind = 2;
     bodies[1].v = V::X;
     let mut joint = Row {
         joint: Some(EntityKey::default().to_entity()),

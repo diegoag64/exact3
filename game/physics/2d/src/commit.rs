@@ -5,6 +5,7 @@ pub(crate) fn finalize(
     s: &mut SolverScratch,
     next: Option<ManifoldKey>,
 ) -> Result<StepReport, StepError> {
+    profile_start!(verify);
     let l = *w.resource::<Limits>();
     let mut report = StepReport::default();
     for r in &s.rows {
@@ -14,6 +15,9 @@ pub(crate) fn finalize(
         if r.joint.is_none() {
             s.maps[r.locator].2 = ManifoldImpulse2D { jn, jt };
             report.points += r.count as u64;
+            #[cfg(physics_profile)]
+            s.profile
+                .contact(r.count, jn[..r.count].iter().filter(|&&j| j > 0.).count());
             report.manifolds += 1;
         }
     }
@@ -62,6 +66,13 @@ pub(crate) fn finalize(
     diagnostics.accepted_shape_table = Some(d.shape_digest);
     // Release the validation roots before publishing into the saved maps.
     d.saved_pairs = None;
+    profile_end!(
+        verify,
+        s.profile,
+        "commit validation",
+        report.work.constraint_rows
+    );
+    profile_start!(bodies);
     d.movers.clear();
     for mut b in s.bodies.drain(..) {
         let e = b.id.to_entity();
@@ -110,6 +121,13 @@ pub(crate) fn finalize(
             report.active_bodies += u64::from(b.dynamic());
         }
     }
+    profile_end!(
+        bodies,
+        s.profile,
+        "body writes and marks",
+        report.work.written_rows
+    );
+    profile_start!(maps_commit);
     for &(e, edge) in &s.deleted {
         d.incidence(edge, false);
         d.joints.retain(|(id, _)| *id != e);
@@ -148,6 +166,8 @@ pub(crate) fn finalize(
     if hot.peek().is_some() {
         w.resource_mut::<ManifoldImpulses2D>().0.insert_hinted(hot);
     }
+    profile_end!(maps_commit, s.profile, "manifold writes", s.maps.len());
+    profile_start!(publication);
     let mut changes = Vec::with_capacity(s.observations.len());
     for (p, present) in s.observations.drain(..) {
         let phase = if present { Phase::Began } else { Phase::Ended };
@@ -164,6 +184,14 @@ pub(crate) fn finalize(
     publish(w, PublishedContacts(events));
     publish(w, impacts);
     publish(w, diagnostics);
+    profile_end!(
+        publication,
+        s.profile,
+        "events and receipts",
+        report.work.published_events
+    );
+    profile_start!(propagate);
     w.propagate();
+    profile_end!(propagate, s.profile, "propagate", report.active_bodies);
     Ok(report)
 }

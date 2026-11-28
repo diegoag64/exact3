@@ -60,6 +60,18 @@ pub(crate) struct Geometry {
     axes: [V; 3],
 }
 impl Geometry {
+    #[cfg(physics_profile)]
+    pub(crate) fn profile_shape(&self) -> usize {
+        match self.kind {
+            Kind::Box(_) => 0,
+            Kind::Round { half: 0., .. } => 1,
+            Kind::Round { .. } => 2,
+            Kind::Hull(_) => 3,
+            Kind::Mesh(_) => 4,
+            Kind::Empty => unreachable!("an empty shape has no parts"),
+        }
+    }
+
     pub fn read(
         c: Option<Collider>,
         w: &World,

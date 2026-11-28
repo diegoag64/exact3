@@ -83,6 +83,8 @@ grow = [
   [47, "The rigid-body geometry corpus, swept scenes, swept traces and edit-sequence rows extend the cold replay."],
   [3, "The art unit and the web script rows extend the cold replay."],
   [48, "The generated planar and spatial turning rows and the cursor continuations extend the cold replay."],
+  [94, "The hourly spatial lane comparison, every instrument with each lane group checked against the scalar rows, extends the cold replay."],
+  [32, "The hourly spatial lane comparison adds the generated sweep, the measured pile's per-tick saves and the continuations saved before batches, and the physics build variants row runs the pinned traces in three builds."],
 ]
 
 [shared_writers]
@@ -156,6 +158,8 @@ grow = [
   [2, "The scene-text and development-session rows add writers that each build in their own workspace's build directory."],
   [3, "The generated planar and spatial turning rows and the planar seeded row each build what they run."],
   [1, "The development panel's rows add writers that each build in their own workspace's build directory."],
+  [1, "The hourly spatial lane comparison builds with its own configuration flag, a shared writer of the game build directory."],
+  [1, "The physics build variants row builds the pinned traces with their own flags, a shared writer of the game build directory."],
   [1, "The particle kind's, the effects crate's and the renderer core's rows add writers that each build in their own workspace's build directory."],
 ]
 

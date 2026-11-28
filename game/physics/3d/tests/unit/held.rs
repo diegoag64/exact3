@@ -6,6 +6,7 @@ fn bodies() -> [Body; 2] {
     for (i, body) in b.iter_mut().enumerate() {
         let k = i as f32;
         body.mass.inv_mass = 0.5 + k;
+        body.rigid.motion_kind = 2;
         body.rot = Quat::from_axis_angle(V::new(1., 2., 3.).normalize_or_zero(), 0.3 + k);
         body.inertia = world_inv_inertia(body.rot, [2., 3., 4., 0.5, 0.25, -0.5]);
         body.v = V::new(0.3 - 0.6 * k, -k, 0.1);
