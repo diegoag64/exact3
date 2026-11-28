@@ -91,6 +91,111 @@ fn the_terminal_form_of_governs_is_one_screen() {
     }
 }
 
+#[test]
+fn a_tenfold_governs_record_fits_and_counts_each_cut() {
+    use exact_governs::answer::{answer, Scope};
+    use exact_governs::record::Record;
+    use std::fmt::Write;
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let today = answer(&root, &Record::read(&root).unwrap(), "");
+    let documents = 10 * today.documents.len();
+    let properties = 10
+        * today
+            .documents
+            .iter()
+            .map(|d| d.properties.len())
+            .sum::<usize>();
+    let checks = 10 * today.checks.len();
+    let mut cites = String::new();
+    let mut record_files = Vec::new();
+    for i in 0..documents {
+        let number = format!("{:04}.{:03}", 5000 + i / 1000, i % 1000);
+        let governs = if i % 2 == 0 { "area/" } else { "area/part/" };
+        let mut document = format!(
+            "# LLP {number}: Fixture\n\n**Type:** RFC\n**Status:** Draft\n**Governs:** `{governs}`\n\n\
+             ## Properties\n\n| Id | Statement | Check | Status |\n|---|---|---|---|\n"
+        );
+        for p in (i..properties).step_by(documents) {
+            let check = if p < checks {
+                format!("`cargo test --package=fixture-{p}`")
+            } else {
+                "—".into()
+            };
+            writeln!(
+                document,
+                "| `{number}/property-{p}` | Measure it | {check} | unmeasured |"
+            )
+            .unwrap();
+        }
+        record_files.push((format!("llp/{number}-fixture.rfc.md"), document));
+        writeln!(cites, "LLP {number}").unwrap();
+    }
+    let mut copies = String::new();
+    for c in properties..checks {
+        let check = if c >= checks - 3 {
+            format!("cargo test -p fixture-last test_{c}")
+        } else {
+            format!("cargo test --package=fixture-{c}")
+        };
+        writeln!(copies, "[[copy]]\npath = 'area/part/{c}'\nfrom = 'fixture'\noracle = 'fixture'\ncheck = '{check}'\ngate = true").unwrap();
+    }
+    let fixture = Scratch::new(&[
+        ("area/part/citations.txt", cites.as_bytes()),
+        ("copied/fixture.toml", copies.as_bytes()),
+    ]);
+    let record = Record::parse(&record_files);
+    assert!(record.problems.is_empty(), "{:?}", record.problems);
+    let a = answer(&fixture.0, &record, "area");
+    assert!(a.unknown.is_empty() && a.malformed.is_empty());
+    assert_eq!(a.documents.len(), documents);
+    assert_eq!(
+        a.documents
+            .iter()
+            .map(|d| d.properties.len())
+            .sum::<usize>(),
+        properties
+    );
+    assert_eq!(a.checks.len(), checks);
+    assert_eq!(a.decisions.len(), documents);
+
+    let text = exact_governs::cli::render(&a, "area");
+    let lines = text.lines().count();
+    assert!(lines <= SCREEN, "tenfold answer prints {lines} lines");
+    let direct = a
+        .documents
+        .iter()
+        .filter(|d| d.scope == Scope::Path)
+        .count();
+    for (heading, total, row_prefix) in [
+        ("Governed by", direct, "  LLP "),
+        ("Governing part of it", documents - direct, "  LLP "),
+        ("Open properties", properties, "  "),
+        ("Decisions cited:", a.decisions.len(), "  LLP "),
+        ("Checks", checks, "  "),
+    ] {
+        let section = text
+            .split("\n\n")
+            .find(|s| s.starts_with(heading))
+            .unwrap_or_else(|| panic!("missing {heading}:\n{text}"));
+        let footer = section.lines().last().unwrap();
+        let shown = section
+            .lines()
+            .skip(1)
+            .take_while(|line| *line != footer)
+            .filter(|line| line.starts_with(row_prefix))
+            .count();
+        assert!(shown > 0 && shown < total, "{section}");
+        assert_eq!(
+            footer,
+            format!(
+                "  and {} more; `exact governs area --json` lists every one",
+                total - shown
+            )
+        );
+    }
+}
+
 /// The lines of one terminal screen.
 const SCREEN: usize = 40;
 
@@ -112,7 +217,15 @@ fn sixty_governing_documents_fit_one_screen() {
     let a = sixty_documents();
     let text = exact_governs::cli::render(&a, ".");
     assert!(text.lines().count() <= SCREEN, "{text}");
-    assert!(text.contains("and 48 more; `exact governs . --json` lists every one"));
+    let shown = text
+        .lines()
+        .filter(|line| line.starts_with("  LLP invented-"))
+        .count();
+    assert!(shown > 0 && shown < a.documents.len(), "{text}");
+    assert!(text.contains(&format!(
+        "and {} more; `exact governs . --json` lists every one",
+        a.documents.len() - shown
+    )));
 }
 
 #[test]

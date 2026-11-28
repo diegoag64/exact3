@@ -120,7 +120,7 @@ fn clip(text: &str, width: usize) -> String {
 
 /// The checks for a terminal: three or more that differ only in a final
 /// test name, with one gate, are one line.
-fn grouped_checks(checks: &[answer::Check]) -> Vec<(Option<bool>, String, String)> {
+fn grouped_checks(checks: &[answer::Check]) -> Vec<(Option<bool>, String, String, usize)> {
     let stem = |c: &answer::Check| -> Option<String> {
         let (head, last) = c.command.rsplit_once(' ')?;
         let named = c.command.starts_with("cargo test ")
@@ -129,7 +129,7 @@ fn grouped_checks(checks: &[answer::Check]) -> Vec<(Option<bool>, String, String
                 .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_');
         named.then(|| head.to_string())
     };
-    let mut out: Vec<(Option<bool>, String, String)> = Vec::new();
+    let mut out = Vec::new();
     let mut done = vec![false; checks.len()];
     for (i, c) in checks.iter().enumerate() {
         if done[i] {
@@ -150,6 +150,7 @@ fn grouped_checks(checks: &[answer::Check]) -> Vec<(Option<bool>, String, String
                 c.gate,
                 format!("{head} <test>, {} tests", group.len()),
                 format!("judge {judged} properties; --json names each test"),
+                group.len(),
             ));
             group.iter().for_each(|&j| done[j] = true);
         } else {
@@ -157,6 +158,7 @@ fn grouped_checks(checks: &[answer::Check]) -> Vec<(Option<bool>, String, String
                 c.gate,
                 c.command.clone(),
                 format!("judges {}", c.judges.join(", ")),
+                1,
             ));
             done[i] = true;
         }
@@ -164,11 +166,7 @@ fn grouped_checks(checks: &[answer::Check]) -> Vec<(Option<bool>, String, String
     out
 }
 
-/// How many cited documents the terminal lists; `--json` has every one.
-const DECISIONS_SHOWN: usize = 6;
-
-/// How many checks the terminal lists; `--json` has every one.
-const CHECKS_SHOWN: usize = 5;
+const SCREEN_LINES: usize = 40;
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
@@ -204,132 +202,203 @@ fn owner_line(owner: &serde_json::Value) -> String {
     }
 }
 
-/// The answer for a person, in one screen: each governing document with its
-/// properties counted by status and those that do not hold listed, the
-/// most-cited decisions and the first checks. What it leaves out, the
-/// `--json` command it prints lists; `asked` is the path as given.
+fn document_row(d: &answer::Governing) -> String {
+    let mut note = format!("via {}", clip(&d.patterns.join(", "), 40));
+    if !d.superseded_by.is_empty() {
+        note.push_str(&format!(
+            "; superseded by LLP {}",
+            d.superseded_by.join(", LLP ")
+        ));
+    }
+    if !d.properties.is_empty() {
+        note.push_str(&format!(" · {}", counts(d)));
+    }
+    let mut row = format!("  LLP {}  {}  {}  {note}", d.number, d.status, d.file);
+    if d.scope == Scope::Path {
+        row.push_str(&format!("\n    {}", clip(&d.title, 92)));
+    }
+    row
+}
+
+struct Row {
+    text: String,
+    entries: usize,
+}
+
+impl Row {
+    fn lines(&self) -> usize {
+        self.text.split('\n').count()
+    }
+}
+
+impl From<String> for Row {
+    fn from(text: String) -> Self {
+        Self { text, entries: 1 }
+    }
+}
+
+fn write_section(out: &mut String, heading: &str, rows: &[Row], share: usize, json: &str) {
+    out.push_str(&format!("\n{heading}\n"));
+    let total_lines = rows.iter().map(Row::lines).sum::<usize>();
+    let total_entries = rows.iter().map(|row| row.entries).sum::<usize>();
+    let mut remaining = share - usize::from(total_lines > share);
+    let mut shown = 0;
+    for row in rows {
+        let lines = row.lines();
+        if lines > remaining {
+            break;
+        }
+        out.push_str(&row.text);
+        out.push('\n');
+        remaining -= lines;
+        shown += row.entries;
+    }
+    if shown < total_entries {
+        out.push_str(&format!(
+            "  and {} more; `{json}` lists every one\n",
+            total_entries - shown
+        ));
+    }
+}
+
+fn json_command(asked: &str) -> String {
+    let target = if asked.contains(['\r', '\n']) {
+        let escaped = asked
+            .replace('\\', "\\\\")
+            .replace('\'', "\\'")
+            .replace('\r', "\\r")
+            .replace('\n', "\\n");
+        format!("$'{escaped}'")
+    } else {
+        exact_diag::render_argv(&[asked.to_string()])
+    };
+    format!("exact governs {target} --json")
+}
+
+/// The answer for a person, in one screen. `asked` is the path as given.
 pub fn render(a: &Answer, asked: &str) -> String {
-    let mut out = String::new();
     let shown = if a.path.is_empty() { "." } else { &a.path };
-    let json = format!("exact governs {asked} --json");
-    out.push_str(&format!(
-        "{shown} · {} · {} read, listed by {} · owner: {}\n",
+    let json = json_command(asked);
+    let mut out = format!(
+        "{shown} · {} · {} read, listed by {} · owner: {}",
         a.kind,
         plural(a.files_read, "file", "files"),
         a.files_from.word(),
         owner_line(&a.owner)
-    ));
+    )
+    .replace(['\r', '\n'], " ");
+    out.push('\n');
+
+    let mut sections: Vec<(&str, Vec<Row>)> = Vec::new();
+    let mut properties = Vec::new();
     for (scope, heading) in [
         (Scope::Path, "Governed by"),
         (Scope::Within, "Governing part of it"),
     ] {
         let mut docs: Vec<_> = a.documents.iter().filter(|d| d.scope == scope).collect();
-        let mut limit = docs.len();
         if scope == Scope::Within {
-            limit = 12;
             docs.sort_by_key(|d| {
                 let open = d.properties.iter().any(|p| p.status != "holds");
                 (!open, d.status == "stub")
             });
         }
-        if docs.is_empty() {
-            continue;
-        }
-        out.push_str(&format!("\n{heading}\n"));
-        for d in docs.iter().take(limit) {
-            let mut note = format!("via {}", clip(&d.patterns.join(", "), 40));
-            if !d.superseded_by.is_empty() {
-                note.push_str(&format!(
-                    "; superseded by LLP {}",
-                    d.superseded_by.join(", LLP ")
-                ));
-            }
-            if !d.properties.is_empty() {
-                note.push_str(&format!(" · {}", counts(d)));
-            }
-            out.push_str(&format!(
-                "  LLP {}  {}  {}  {note}\n",
-                d.number, d.status, d.file
-            ));
-            if scope == Scope::Path {
-                out.push_str(&format!("    {}\n", clip(&d.title, 92)));
-            }
-            let open: Vec<_> = d
-                .properties
-                .iter()
-                .filter(|p| p.status != "holds")
-                .collect();
-            let width = open.iter().map(|p| p.id.len()).max().unwrap_or(0);
-            for p in open {
-                out.push_str(&format!(
-                    "    {:<width$}  {:<10}  {}\n",
-                    p.id,
-                    p.status,
-                    clip(&p.statement, 96usize.saturating_sub(width))
-                ));
-            }
-        }
-        if docs.len() > limit {
-            out.push_str(&format!(
-                "  and {} more; `{json}` lists every one\n",
-                docs.len() - limit
+        if !docs.is_empty() {
+            sections.push((
+                heading,
+                docs.iter().map(|d| document_row(d).into()).collect(),
             ));
         }
-        if docs
-            .iter()
-            .any(|d| d.properties.iter().any(|p| p.status == "holds"))
-        {
-            out.push_str(&format!(
-                "  `{json}` lists every property, with its statement and check\n"
-            ));
-        }
+        properties.extend(docs.into_iter().flat_map(|d| &d.properties));
+    }
+    if !properties.is_empty() {
+        out.push_str(&format!(
+            "  `{json}` lists every property, with its statement and check\n"
+        ));
+    }
+    let open: Vec<_> = properties
+        .into_iter()
+        .filter(|p| p.status != "holds")
+        .collect();
+    if !open.is_empty() {
+        let width = open.iter().map(|p| p.id.len()).max().unwrap_or(0);
+        sections.push((
+            "Open properties",
+            open.into_iter()
+                .map(|p| {
+                    format!(
+                        "  {:<width$}  {:<10}  {}",
+                        p.id,
+                        p.status,
+                        clip(&p.statement, 96usize.saturating_sub(width))
+                    )
+                    .into()
+                })
+                .collect(),
+        ));
     }
     let sites: usize = a.decisions.iter().map(|d| d.sites).sum();
-    out.push_str(&format!(
-        "\nDecisions cited: {}, {}\n",
+    let decisions = format!(
+        "Decisions cited: {}, {}",
         plural(a.decisions.len(), "document", "documents"),
         plural(sites, "site", "sites")
-    ));
+    );
     let mut by_sites: Vec<_> = a.decisions.iter().collect();
     by_sites.sort_by(|x, y| y.sites.cmp(&x.sites).then(x.number.cmp(&y.number)));
-    for d in by_sites.iter().take(DECISIONS_SHOWN) {
-        let sections = clip(&d.sections.join(", "), 24);
-        out.push_str(&format!(
-            "  LLP {:<12} {:<4}  {:>10}  {:<24}  {}\n",
-            d.number,
-            d.status,
-            plural(d.sites, "site", "sites"),
-            sections,
-            clip(&d.title, 54)
-        ));
-    }
-    if a.decisions.len() > DECISIONS_SHOWN {
-        out.push_str(&format!(
-            "  and {} more; `{json}` lists every one\n",
-            a.decisions.len() - DECISIONS_SHOWN
-        ));
-    }
+    sections.push((
+        &decisions,
+        by_sites
+            .into_iter()
+            .map(|d| {
+                let cited = clip(&d.sections.join(", "), 24);
+                format!(
+                    "  LLP {:<12} {:<4}  {:>10}  {:<24}  {}",
+                    d.number,
+                    d.status,
+                    plural(d.sites, "site", "sites"),
+                    cited,
+                    clip(&d.title, 54)
+                )
+                .into()
+            })
+            .collect(),
+    ));
     if !a.checks.is_empty() {
-        out.push_str("\nChecks\n");
-        let grouped = grouped_checks(&a.checks);
-        for (gate, command, judges) in grouped.iter().take(CHECKS_SHOWN) {
-            let gate = match gate {
-                Some(true) => "gate",
-                Some(false) => "hourly",
-                None => "-",
-            };
-            out.push_str(&format!(
-                "  {gate:<6}  {}  · {}\n",
-                clip(command, 70),
-                clip(judges, 60)
-            ));
-        }
-        if grouped.len() > CHECKS_SHOWN {
-            out.push_str(&format!(
-                "  and {} more; `{json}` lists every one\n",
-                grouped.len() - CHECKS_SHOWN
-            ));
-        }
+        sections.push((
+            "Checks",
+            grouped_checks(&a.checks)
+                .into_iter()
+                .map(|(gate, command, judges, entries)| {
+                    let gate = match gate {
+                        Some(true) => "gate",
+                        Some(false) => "hourly",
+                        None => "-",
+                    };
+                    Row {
+                        text: format!(
+                            "  {gate:<6}  {}  · {}",
+                            clip(&command, 70),
+                            clip(&judges, 60)
+                        ),
+                        entries,
+                    }
+                })
+                .collect(),
+        ));
+    }
+
+    // A blank line and heading for each section are charged before its rows.
+    let count = sections.len();
+    let headings = sections
+        .iter()
+        .map(|(heading, _)| 1 + heading.split('\n').count())
+        .sum::<usize>();
+    let available = SCREEN_LINES
+        .checked_sub(out.lines().count() + headings)
+        .filter(|lines| *lines / count >= 3)
+        .expect("each governs section needs room for a titled row and an omission count");
+    for (i, (heading, rows)) in sections.iter().enumerate() {
+        let share = available / count + usize::from(i < available % count);
+        write_section(&mut out, heading, rows, share, &json);
     }
     out
 }
