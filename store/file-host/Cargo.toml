@@ -36,6 +36,7 @@ exact-store-reader = { path = "../reader" }
 exact-store-sqlite = { path = "../sqlite" }
 exact-store-web = { path = "../web", features = ["observe"] }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
+rustix = { version = "1", features = ["fs", "process"] }
 tempfile = "3"
 
 [[test]]
@@ -85,3 +86,8 @@ path = "tests/native_conformance.rs"
 [[test]]
 name = "native_collection"
 path = "tests/native_collection.rs"
+
+[[test]]
+name = "descriptors"
+path = "tests/descriptors.rs"
+required-features = ["observe"]

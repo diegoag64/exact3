@@ -142,8 +142,8 @@ impl Volume {
             let partition = self.dir.parent().ok_or(io::ErrorKind::InvalidInput)?;
             let bytes = selector_bytes(self.selector);
             match self.seeded("SelectorSyncOnly") {
-                true => self.names.directory(&partition.to_owned())?,
-                false => self.names.bytes(&partition.join("selector"), &bytes)?,
+                true => self.sync_directory(partition.to_owned())?,
+                false => self.publish_selector(&partition.to_owned(), &bytes)?,
             }
         }
         let mut certified = false;
@@ -187,7 +187,7 @@ impl Volume {
         self.names.read(&self.dir)?;
         super::names::tally(&self.dir, super::names::Op::Listing);
         let mut removed = 0;
-        for e in fs::read_dir(&self.dir)? {
+        for e in self.listing(self.dir.clone())? {
             let e = e?;
             let name = e.file_name();
             let Some(name) = name.to_str() else { continue };
@@ -198,7 +198,7 @@ impl Volume {
             removed += 1;
         }
         if removed != 0 {
-            self.names.directory(&self.dir)?;
+            self.sync_directory(self.dir.clone())?;
         }
         Ok(removed)
     }
@@ -262,7 +262,7 @@ impl Volume {
         let manifest = manifest_with(&manifest, logs, 1, self.epoch.max(root.epoch), next)
             .ok_or(io::ErrorKind::InvalidData)?;
         let manifest_id = self.write_manifest(&manifest)?;
-        self.names.directory(&self.dir)?;
+        self.sync_directory(self.dir.clone())?;
         if let Some(e) = self.files.get_mut(&k) {
             (e.named, e.synced, e.length) = (true, true, Some(bytes.len() as u64));
             e.contents = Contents::Log(log);
@@ -296,7 +296,7 @@ impl Volume {
             self.names.unlink(&self.dir.join(format!("l{k}")))?;
             let replaced = self.dir.join(format!("m{}", root.manifest));
             self.names.unlink(&replaced)?;
-            return self.names.directory(&self.dir);
+            return self.sync_directory(self.dir.clone());
         }
         self.write_root(new, &layout)?;
         if !self.seeded("RetireEarly") {
@@ -304,7 +304,7 @@ impl Volume {
         }
         let replaced = self.dir.join(format!("m{}", root.manifest));
         self.names.unlink(&replaced)?;
-        self.names.directory(&self.dir)
+        self.sync_directory(self.dir.clone())
     }
     /// A close (§3): an open group covered, a floor after any group since the last one,
     /// then a head naming the synced ends, synced; where nothing changed and the newer head

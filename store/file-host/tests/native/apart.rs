@@ -51,6 +51,7 @@ fn filled(
     let dir = tempfile::tempdir().unwrap();
     let mut h = NativeDirectory::new(1, Default::default())
         .with_seed(seed)
+        .with_descriptors(8)
         .create(dir.path(), 1, 1)
         .unwrap();
     let mut map = BTreeMap::new();
@@ -200,6 +201,7 @@ fn deletes_owe(seed: Seed) -> Result<(), String> {
     };
     let mut h = NativeDirectory::new(1, options)
         .with_seed(seed)
+        .with_descriptors(8)
         .create(dir.path(), 1, 1)
         .unwrap();
     let key = |n: u32| n.to_be_bytes().to_vec();
@@ -304,6 +306,7 @@ fn sliced(rows: u32, samples: u32, seed: Seed) -> Result<String, String> {
     };
     let mut h = NativeDirectory::new(7, options)
         .with_seed(seed)
+        .with_descriptors(8)
         .with_seal(4 << 20)
         .with_parts(limits, 16 << 10)
         .create(root.path(), 11, 1)

@@ -1,7 +1,7 @@
 use super::*;
 #[cfg(test)]
 use exact_store_faults::NativeOp;
-use exact_store_files::{retire_name, NativeNames};
+use exact_store_files::NativeNames;
 #[cfg(test)]
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::OpenOptionsExt;
@@ -116,6 +116,9 @@ pub(super) struct Names {
     failed: Option<(io::ErrorKind, String)>,
     /// Files the call under way made, by their current names.
     pub made: Vec<PathBuf>,
+    /// Whether an open the process's descriptor limit refuses is left to the caller, which
+    /// closes run-file descriptors and tries once more, instead of failing the call.
+    pub(super) at_limit: bool,
     /// The file operations of every `Names` a directory builds, in order.
     #[cfg(test)]
     pub events: std::rc::Rc<std::cell::RefCell<Vec<NativeOp>>>,
@@ -185,8 +188,10 @@ impl Names {
     fn latch<T>(&mut self, op: impl FnOnce(&mut Self) -> io::Result<T>) -> io::Result<T> {
         self.check()?;
         let result = op(self);
-        if let Err(e) = &result {
-            self.fail(e);
+        match &result {
+            Err(e) if self.at_limit && super::handles::exhausted(e) => {}
+            Err(e) => self.fail(e),
+            Ok(_) => {}
         }
         result
     }
@@ -360,9 +365,6 @@ impl Names {
         let file = self.fresh(&tmp)?;
         self.put(&file, 0, b)?;
         self.publish(&file, &tmp, to)
-    }
-    pub fn retire(&mut self, name: &Path) -> io::Result<()> {
-        retire_name(self, &name.to_owned())
     }
     /// Random bits from the kernel's generator, never zero (LLP 1172.026.004.002.001 §5).
     /// A failed read refuses before any write.

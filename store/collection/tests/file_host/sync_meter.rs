@@ -104,6 +104,13 @@ impl<'a, S> Metered<'a, S> {
             renames,
             directory_syncs,
             maintenance_slices,
+            // Descriptor counts, not I/O: no total carries them.
+            run_opens: _,
+            reopens: _,
+            closes: _,
+            call_closes: _,
+            most_call_files: _,
+            most_descriptors: _,
         } = io;
         calls.total.read_calls += read_calls;
         calls.total.read_bytes += read_bytes;

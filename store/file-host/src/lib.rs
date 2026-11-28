@@ -49,6 +49,16 @@ pub struct Io {
     pub renames: u64,
     pub directory_syncs: u64,
     pub maintenance_slices: u64,
+    /// Native run-file descriptors opened, at a first use or again after the cap closed one.
+    pub run_opens: u64,
+    /// Of those, opened again after the cap closed them.
+    pub reopens: u64,
+    /// Run-file descriptors the cap closed, and of them those a call closed after using.
+    pub closes: u64,
+    pub call_closes: u64,
+    /// The most run files one call used, and the most descriptors the handle held at once.
+    pub most_call_files: u64,
+    pub most_descriptors: u64,
 }
 
 struct Locked(Disk);
@@ -546,4 +556,6 @@ impl Handle {
 }
 
 mod native;
+#[cfg(any(test, feature = "observe"))]
+pub use native::DescriptorSeed;
 pub use native::NativeDirectory;

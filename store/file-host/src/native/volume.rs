@@ -1,3 +1,4 @@
+pub(super) use super::handles::{opened, Descriptor};
 use super::log::Log;
 use super::*;
 
@@ -10,8 +11,9 @@ pub(super) enum Contents {
 }
 pub(super) struct Entry {
     /// The descriptor, opened at the file's first use in this session: an open opens no
-    /// run file (LLP 1172.026.004.002.001 §1, item 5). See `opened`.
-    pub(super) file: std::cell::OnceCell<File>,
+    /// run file (LLP 1172.026.004.002.001 §1, item 5). A run file's is closed where the
+    /// handle's cap needs its place, and opened again by name (`handles`).
+    pub(super) file: Descriptor,
     pub(super) path: PathBuf,
     /// The file's identity, drawn when it was made.
     pub(super) id: u64,
@@ -23,15 +25,6 @@ pub(super) struct Entry {
     pub(super) length: Option<u64>,
     pub(super) synced: bool,
     pub(super) contents: Contents,
-}
-/// A file's descriptor, opened for reading and writing at its first use.
-pub(super) fn opened<'a>(file: &'a std::cell::OnceCell<File>, path: &Path) -> io::Result<&'a File> {
-    if let Some(f) = file.get() {
-        return Ok(f);
-    }
-    let f = OpenOptions::new().read(true).write(true).open(path)?;
-    names::tally(path, names::Op::Open);
-    Ok(file.get_or_init(|| f))
 }
 impl Entry {
     fn len(&self) -> u64 {
@@ -84,6 +77,8 @@ pub(crate) struct Volume {
     replaced: [Option<Vec<u8>>; 2],
     /// The witness an uncopied strict group owes, and the work served since its reply.
     pub(super) witness: super::witness::Witness,
+    /// The run files whose descriptors are open, at most a cap of them.
+    pub(super) handles: super::handles::Handles,
 }
 /// The host's names inside an incarnation besides `0`, matched exactly: `l`, `r` or `m`
 /// followed by a decimal number without leading zeros.
@@ -146,6 +141,7 @@ impl Volume {
             creating: false,
             replaced: Default::default(),
             witness: Default::default(),
+            handles: super::handles::Handles::new(),
         })
     }
     /// Reads the store the selector names, refusing an epoch below the root's before
@@ -256,7 +252,7 @@ impl Volume {
             };
             // A run file is read first where it is used, not at open (§5).
             let named = v.layout.files.iter().find(|f| f.number == n);
-            let file = std::cell::OnceCell::new();
+            let file = Descriptor::default();
             let (contents, length) = match (id, named) {
                 // A run file's length and descriptor wait for its first use.
                 (None, Some(_)) => (Contents::Run(None), None),
@@ -281,9 +277,6 @@ impl Volume {
                 }
                 _ => return Err(damage("manifest names a file of the wrong kind")),
             };
-            if v.seeded("OpensEveryRunFile") {
-                opened(&file, &path).map_err(missing)?;
-            }
             let id = id.or(named.map(|f| f.id));
             v.files.insert(
                 n,
@@ -297,6 +290,10 @@ impl Volume {
                     contents,
                 },
             );
+            // Seeded: the open opens every run file, as many as the cap holds at once.
+            if v.seeded("OpensEveryRunFile") {
+                v.hold(n).map_err(missing)?;
+            }
         }
         Ok(v)
     }
@@ -373,6 +370,7 @@ impl Volume {
         if self.serves_stopped(reading) {
             return Ok(());
         }
+        self.handles.begin();
         self.names.begin()
     }
     #[inline(always)]
@@ -415,21 +413,22 @@ impl Volume {
         let mut disk = 64u64;
         self.names.read(&self.dir).map_err(host_error)?;
         names::tally(&self.dir, names::Op::Listing);
-        for entry in fs::read_dir(&self.dir).map_err(host_error)? {
+        for entry in self.listing(self.dir.clone()).map_err(host_error)? {
             let entry = entry.map_err(host_error)?;
             names::tally(&entry.path(), names::Op::Length);
             let length = entry.metadata().map_err(host_error)?.len();
             disk = disk.checked_add(length).ok_or(Refusal::Full)?;
         }
-        let reclaimable =
-            retired
-                .iter()
-                .filter_map(|n| self.files.get(n))
-                .try_fold(0u64, |total, e| {
-                    let len = opened(&e.file, &e.path).map_err(host_error)?.metadata();
-                    let len = len.map_err(host_error)?.len();
-                    total.checked_add(len).ok_or(Refusal::Full)
-                })?;
+        let mut reclaimable = 0u64;
+        for &n in retired {
+            self.hold(n).map_err(host_error)?;
+            let Some(e) = self.files.get(&n) else {
+                continue;
+            };
+            let len = opened(&e.file, &e.path).map_err(host_error)?.metadata();
+            let len = len.map_err(host_error)?.len();
+            reclaimable = reclaimable.checked_add(len).ok_or(Refusal::Full)?;
+        }
         Ok(Space {
             disk,
             reclaimable,
@@ -446,7 +445,9 @@ impl Volume {
     }
     #[cfg(any(test, feature = "observe"))]
     pub fn take_io(&mut self) -> Io {
-        std::mem::take(&mut self.names.io)
+        let io = std::mem::take(&mut self.names.io);
+        self.names.io.most_descriptors = self.descriptors();
+        io
     }
     /// Records file `n`, which its first write makes at its final name.
     pub fn create(&mut self, n: u32) -> Result<(), Refusal> {
@@ -462,8 +463,12 @@ impl Volume {
         if self.names.exists(&path)? {
             exact_store_files::NativeNames::unlink(&mut self.names, &path)?;
         }
-        let id = self.names.draw64()?;
-        let file = self.names.fresh(&path)?;
+        let id = self.opening("the kernel's generator", Names::draw64)?;
+        let run = name.starts_with('r');
+        if run {
+            self.room_for_one();
+        }
+        let file = self.opening(&format!("making {name}"), |n| n.fresh(&path))?;
         self.pending.remove(&n);
         self.files.insert(
             n,
@@ -477,12 +482,17 @@ impl Volume {
                 contents: Contents::Empty,
             },
         );
+        match run {
+            true => self.made_run(n),
+            false => self.counted(),
+        }
         Ok(())
     }
     pub fn remove(&mut self, n: u32) -> Result<(), Refusal> {
         self.pending.remove(&n);
         if let Some(e) = self.files.get(&n) {
-            self.names.retire(&e.path).map_err(host_error)?;
+            self.retire(&e.path.clone()).map_err(host_error)?;
+            self.forget(n);
             self.files.remove(&n);
         }
         Ok(())
@@ -603,25 +613,25 @@ impl Volume {
         self.write_head(0)?;
         self.names.barrier(&self.slots)?;
         (self.anchor, self.first_head) = (Some(0), Some(0));
-        self.names.directory(&self.dir)?;
+        self.sync_directory(self.dir.clone())?;
         let partition = active
             .parent()
             .ok_or(io::ErrorKind::InvalidInput)?
             .to_owned();
         let selector = selector_bytes(self.selector);
         if self.seeded("SelectorFirst") {
-            self.names.bytes(&partition.join("selector"), &selector)?;
+            self.publish_selector(&partition, &selector)?;
         }
         if self.dir != active {
             exact_store_files::NativeNames::rename(&mut self.names, &self.dir, &active)?;
-            self.names.directory(&partition)?;
+            self.sync_directory(partition.clone())?;
         }
         for e in self.files.values_mut() {
             e.path = active.join(e.path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
         }
         self.dir = active;
         if !self.seeded("SelectorFirst") {
-            self.names.bytes(&partition.join("selector"), &selector)?;
+            self.publish_selector(&partition, &selector)?;
         }
         self.certify_then(false)
     }
@@ -641,7 +651,7 @@ impl Volume {
         }
         self.name_files()?;
         let id = self.write_manifest(&manifest)?;
-        self.names.directory(&self.dir)?;
+        self.sync_directory(self.dir.clone())?;
         let commit = if runs_named {
             first.saturating_sub(1)
         } else {
@@ -667,13 +677,14 @@ impl Volume {
     /// the caller syncs the directory. Answers its identity.
     pub(super) fn write_manifest(&mut self, manifest: &[u8]) -> io::Result<u64> {
         let number = self.manifest_number()?;
-        let id = self.names.draw64()?;
+        let id = self.opening("the kernel's generator", Names::draw64)?;
         let file = manifest_file(manifest, self.selector.store, id);
         let path = self.dir.join(format!("m{number}"));
         if self.names.exists(&path)? {
             exact_store_files::NativeNames::unlink(&mut self.names, &path)?;
         }
-        let handle = self.names.fresh(&path)?;
+        let what = format!("making m{number}");
+        let handle = self.opening(&what, |n| n.fresh(&path))?;
         self.names.put(&handle, 0, &file)?;
         self.names.barrier(&handle)?;
         Ok(id)
@@ -681,7 +692,7 @@ impl Volume {
     /// Syncs the directory once where a file this session made is not yet named.
     fn name_files(&mut self) -> io::Result<()> {
         if self.files.values().any(|e| !e.named) {
-            self.names.directory(&self.dir)?;
+            self.sync_directory(self.dir.clone())?;
             self.files.values_mut().for_each(|e| e.named = true);
         }
         Ok(())
@@ -721,7 +732,7 @@ impl Volume {
         let file = opened(&e.file, &e.path)?;
         self.names.put(file, 0, &two)?;
         self.names.barrier(file)?;
-        self.names.directory(&self.dir)?;
+        self.sync_directory(self.dir.clone())?;
         let e = self.files.get_mut(&n).ok_or(io::ErrorKind::NotFound)?;
         (e.named, e.synced) = (true, true);
         (e.contents, e.length) = (Contents::Run(None), Some(two.len() as u64));
@@ -732,7 +743,7 @@ impl Volume {
     fn cleanup(&mut self) -> io::Result<()> {
         while let Some(p) = self.retired.last().cloned() {
             if self.names.exists(&p)? {
-                self.names.retire(&p)?;
+                self.retire(&p)?;
             }
             self.retired.pop();
         }
@@ -830,7 +841,7 @@ impl Volume {
             removed = true;
         }
         if removed {
-            self.names.directory(&partition)?;
+            self.sync_directory(partition.clone())?;
         }
         Ok(())
     }
@@ -850,6 +861,7 @@ impl Volume {
         if self.pending.contains(&n) {
             return Ok(());
         }
+        self.hold(n)?;
         let e = self.files.get_mut(&n).ok_or(io::ErrorKind::NotFound)?;
         if let Contents::Log(l) = &mut e.contents {
             // The engine's open certifies its live log; the open decides what that writes.
@@ -871,7 +883,7 @@ impl Volume {
         }
         // A file this session made is named, its directory synced, before a root names it.
         if !e.named && !self.creating {
-            self.names.directory(&self.dir)?;
+            self.sync_directory(self.dir.clone())?;
             if let Some(e) = self.files.get_mut(&n) {
                 e.named = true;
             }
@@ -905,6 +917,7 @@ impl FileLayer for Volume {
         let bytes = if n < 2 {
             &self.manifests[n as usize][..]
         } else {
+            self.hold(n).map_err(file_error)?;
             let e = self.files.get(&n).ok_or(FileError::NotFound)?;
             match &e.contents {
                 Contents::Log(l) => l.view(),
@@ -950,6 +963,7 @@ impl FileLayer for Volume {
             };
             self.make(n, &name).map_err(file_error)?;
         }
+        self.hold(n).map_err(file_error)?;
         let e = self.files.get_mut(&n).ok_or(FileError::NotFound)?;
         e.synced = false;
         let file = opened(&e.file, &e.path).map_err(file_error)?;
@@ -992,6 +1006,7 @@ impl FileLayer for Volume {
         self.frozen(fresh).map_err(file_error)
     }
     fn truncate(&mut self, n: u32, len: u64) -> Result<(), FileError> {
+        self.hold(n).map_err(file_error)?;
         let e = self.files.get_mut(&n).ok_or(FileError::NotFound)?;
         if let Contents::Log(l) = &mut e.contents {
             let Some(r) = &mut l.repair else {

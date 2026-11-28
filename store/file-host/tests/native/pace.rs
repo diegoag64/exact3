@@ -454,6 +454,7 @@ pub(crate) fn serve_seeded(
     let dir = tempfile::tempdir().unwrap();
     let mut h = NativeDirectory::new(1, Options::default())
         .with_seed(seed)
+        .with_descriptors(8)
         .create(dir.path(), 1, 1)
         .unwrap();
     h.seed_service(service);

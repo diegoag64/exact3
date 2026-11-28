@@ -16,6 +16,9 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
 };
+mod handles;
+#[cfg(any(test, feature = "observe"))]
+pub use handles::Seed as DescriptorSeed;
 mod log;
 mod names;
 mod open;
@@ -180,6 +183,10 @@ pub struct NativeDirectory {
     medium: std::rc::Rc<std::cell::RefCell<explore_tests::Medium>>,
     #[cfg(any(test, feature = "observe"))]
     draws: std::rc::Rc<std::cell::Cell<u64>>,
+    /// The run-file descriptors a handle holds at most.
+    descriptors: usize,
+    #[cfg(any(test, feature = "observe"))]
+    descriptor_seed: DescriptorSeed,
 }
 
 impl NativeDirectory {
@@ -203,7 +210,27 @@ impl NativeDirectory {
             } else {
                 0
             })),
+            // The unit tests hold eight, so every explorer runs with run files closed and
+            // opened again, and eighteen tests at once stay under a soft limit of 256.
+            descriptors: if cfg!(test) { 8 } else { handles::CAP },
+            #[cfg(any(test, feature = "observe"))]
+            descriptor_seed: DescriptorSeed::None,
         }
+    }
+
+    /// Runs the descriptor cap with a seeded mutation its checks refuse.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn with_descriptor_seed(mut self, seed: DescriptorSeed) -> Self {
+        self.descriptor_seed = seed;
+        self
+    }
+
+    /// Holds at most `cap` run-file descriptors a handle, for a check; `usize::MAX` closes
+    /// none, the seed the descriptor checks refuse.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn with_descriptors(mut self, cap: usize) -> Self {
+        self.descriptors = cap;
+        self
     }
 
     /// Draws identities from a sequence that starts at `seed` instead of the kernel's
@@ -419,7 +446,17 @@ impl NativeDirectory {
         Ok(handle)
     }
     /// The engine reads the store, then the open settles what it writes (§3).
-    fn attach(&self, v: Volume, epoch: Epoch, rested: bool) -> Result<(Handle, Opened), Refusal> {
+    fn attach(
+        &self,
+        mut v: Volume,
+        epoch: Epoch,
+        rested: bool,
+    ) -> Result<(Handle, Opened), Refusal> {
+        v.handles.cap = self.descriptors;
+        #[cfg(any(test, feature = "observe"))]
+        {
+            v.handles.seed = self.descriptor_seed;
+        }
         let active = v.dir.clone();
         let disk = Disk::Two(Rc::new(RefCell::new(v)));
         let mut directory = Directory::with_options(self.options);
@@ -489,6 +526,8 @@ mod cuts_tests;
 mod explore_tests;
 #[cfg(test)]
 mod fence_tests;
+#[cfg(test)]
+mod handles_tests;
 #[cfg(test)]
 mod held_tests;
 #[cfg(test)]

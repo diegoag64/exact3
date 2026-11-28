@@ -20,7 +20,7 @@ fn options() -> exact_store_web::Options {
 #[test]
 fn a_reopened_store_takes_commits() {
     let root = tempfile::tempdir().unwrap();
-    let host = NativeDirectory::new(7, options());
+    let host = NativeDirectory::new(7, options()).with_descriptors(8);
     let mut h = host.create(root.path(), 11, 1).unwrap();
     for n in 0..4 {
         h.commit(&row(&format!("k{n}"), 40), Durability::Strict)
@@ -117,6 +117,7 @@ fn agrees_paced(
         },
     )
     .with_seed(seed)
+    .with_descriptors(8)
     .with_seal(256 << 10)
     // Parts a hundredth of their size, so merges stop within and narrow parts.
     .with_parts(
@@ -438,7 +439,9 @@ fn fill(
             root.path(),
         );
     } else {
-        let host = NativeDirectory::new(7, Default::default()).with_seed(seed);
+        let host = NativeDirectory::new(7, Default::default())
+            .with_seed(seed)
+            .with_descriptors(8);
         let h = std::cell::RefCell::new(host.create(root.path(), 11, 1).unwrap());
         run(
             &mut |b| {

@@ -113,6 +113,7 @@ fn hard(keys: u32, seed: Seed) -> Result<Hard, String> {
     };
     let mut h = exact_store_file_host::NativeDirectory::new(1, Default::default())
         .with_seed(seed)
+        .with_descriptors(8)
         .with_parts(limits, 0)
         .create(dir.path(), 1, 1)
         .unwrap();
@@ -310,6 +311,7 @@ fn relocations(keys: u32, samples: u32, seed: Seed) -> Result<Relocations, Strin
     };
     let host = exact_store_file_host::NativeDirectory::new(7, Default::default())
         .with_seed(seed)
+        .with_descriptors(8)
         .with_seal(1 << 20)
         .with_parts(limits, 0);
     let mut h = host.create(root.path(), 11, 1).unwrap();
