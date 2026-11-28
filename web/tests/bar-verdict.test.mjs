@@ -1,12 +1,14 @@
 import { expect, test } from 'bun:test';
-import { inputVerdict, outcomeActions } from './bar-driver.mjs';
+import { inputVerdict, outcomeActions, readOutcome, timingFailures } from './bar-driver.mjs';
 import { frameTiming, observedRefreshes, refreshBoundaries } from './bar-frames.mjs';
-import { recordLab } from './bar-readings.mjs';
+import { readBar, readingsPath, recordLab } from './bar-readings.mjs';
 import { associateMoves, moveFailures } from './bar-moves.mjs';
 
 const step = { op: 'tap', measure: 'inp', outcome: 'value', outcomes: ['value'] };
 const counter = { name: 'counter', stateful_regions: ['region'], interaction: [step] };
-const measures = { mac_target_ms: 16 };
+const products = { name: 'products', interaction: [
+  { ...step, outcome: 'product-list', outcomes: undefined, timing: 'browser-navigation' },
+] };
 const click = { type: 'click', hardware: 1000, at: 3000 };
 const task = { start: 2800, end: 3500 };
 const frame = { begin: 8000, start: 8100, paint: 8300, end: 8600, shown: 9000, period: 8000 };
@@ -15,12 +17,114 @@ const action = { event: click, task, frame, region: 'value', boundaries: 1, next
 const judge = (actions, input = {}, route = counter) =>
   inputVerdict(route, 'mac', [{ interactions: [{ kind: 'pointer-cold', duration: 16, event_count: 1,
     outcome: true, actions, presses: [{ event: { type: 'pointerdown', hardware: 800 }, changed: false }],
-    ...input }] }], measures).failures.join('\n');
+    ...input }] }]).failures.join('\n');
 
-test('t2 browser-owned navigation has a Mac verdict', () => {
-  const route = { name: 'products', stateful_regions: [], interaction: [{ ...step, outcomes: undefined, timing: 'browser-navigation' }] };
-  expect(judge(undefined, { duration: 16 }, route)).toBe('');
-  expect(judge(undefined, { duration: 17 }, route)).toContain('17 > 16');
+const navigationAction = { ...action, region: 'product-list' };
+
+test('same-document navigation judges the tap frame and records a 24 ms duration', () => {
+  expect(judge([navigationAction], { duration: 24, document_replaced: false }, products)).toBe('');
+  expect(judge([], { document_replaced: false }, products)).toContain('product-list: traced 0 of 1 writes');
+  expect(judge([navigationAction], { event_count: 0, document_replaced: false }, products))
+    .toContain('missing Event Timing');
+});
+
+function replacementReading({ activation = 'click', keyboard = false, taskEnd = 3600,
+  timingEnd = 3500, extraClick = false, deadline = 16000 } = {}) {
+  const url = 'http://127.0.0.1/products', destination = url + '?category=storage';
+  const event = (name, ts, ph = 'I', args = {}, dur = 0) => ({ name, ts, ph, args, dur, pid: 1, tid: 1 });
+  const timing = (type, ts, start, end, duration) => event('EventTiming', ts, 'b', { data: {
+    frame: 'root', interactionId: 1, type, timeStamp: ts / 1000,
+    processingStart: start / 1000, processingEnd: end / 1000, duration,
+  } });
+  const slot = (ts, deadline_us) => event('Scheduler::BeginFrame', ts, 'X',
+    { args: { source_id: 1, frame_time_us: ts, deadline_us } });
+  const trace = [
+    slot(100, 8000), event('bar-outcome-clock', 200),
+    event('RunTask', 750, 'X', {}, 200), timing('pointerdown', 800, 850, 900, 0.1),
+    event('RunTask', 2800, 'X', {}, taskEnd - 2800),
+    ...(activation ? [timing(activation, 1000, 2900, timingEnd, (timingEnd - 1000) / 1000)] : []),
+    event('navigationStart', 3400, 'R', { data: { documentLoaderURL: destination, isOutermostMainFrame: true } }),
+    ...(extraClick ? [timing('click', 4300, 4400, 4500, 0.2)] : []),
+    slot(8000, deadline),
+  ];
+  const reading = readOutcome(trace, 'root', { url, events: [], writes: [] }, undefined, { destination, keyboard });
+  return { kind: keyboard ? 'keyboard-cold' : 'pointer-cold', duration: 2.5, event_count: activation ? 2 : 1,
+    outcome: true, document_replaced: true, ...reading,
+    presses: keyboard ? [] : [{ event: { type: 'pointerdown', hardware: 800 }, changed: false }] };
+}
+
+test('replacement navigation refuses a late activation task even beside a quick pointerdown', () => {
+  const late = replacementReading({ taskEnd: 53000 });
+  expect(judge(late.actions, late, products)).toContain('activation: LATE WORK');
+});
+
+test('replacement navigation needs activation Event Timing and its task deadline', () => {
+  const missing = replacementReading({ activation: null });
+  expect(judge(missing.actions, missing, products)).toContain('missing activation Event Timing');
+  const missingDeadline = replacementReading({ deadline: NaN });
+  expect(judge(missingDeadline.actions, missingDeadline, products)).toContain('missing activation frame deadline');
+  const missingTask = replacementReading({ taskEnd: 3300 });
+  expect(judge(missingTask.actions, missingTask, products)).toContain('missing activation RunTask');
+});
+
+test('replacement navigation keeps the release activation and independently judges pressed feedback', () => {
+  const input = replacementReading();
+  expect(judge(input.actions, input, products)).toBe('');
+  expect(input.actions).toMatchObject([{ event: { type: 'click', duration: 2.5 },
+    task: { start: 2800, end: 3600 }, deadline: 16000, boundaries: null }]);
+  expect(input.actions[0].frame).toBeUndefined();
+  expect(judge(input.actions, { ...input, presses: [{
+    event: { ...click, type: 'pointerdown' }, changed: true, boundaries: 2, next: false,
+  }] }, products)).toContain('pointerdown: missed the first presentation opportunity');
+});
+
+test('replacement keyboard navigation uses the keydown that started navigation', () => {
+  const input = replacementReading({ keyboard: true, activation: 'keydown', extraClick: true });
+  expect(judge(input.actions, input, products)).toBe('');
+  expect(input.actions.map(action => action.event.type)).toEqual(['keydown']);
+  const pointer = replacementReading({ activation: 'keydown', extraClick: true });
+  expect(judge(pointer.actions, pointer, products)).toContain('missing activation Event Timing');
+});
+
+test('mixed navigation kinds fail within one leg and replacements never satisfy a presentation repetition', () => {
+  const same = { kind: 'keyboard-cold', duration: 20, event_count: 1, outcome: true, document_replaced: false,
+    actions: [{ ...navigationAction, next: false, classification: 'LATE PRESENTATION', evidence: { event: 'Draw skipped.' } }] };
+  const replacement = replacementReading({ keyboard: true });
+  const verdict = inputVerdict(products, 'mac', [same, replacement].map(input => ({ interactions: [input] })));
+  expect(verdict.failures.join('\n')).toContain('mixed navigation kinds in one leg');
+  expect(verdict.allowance.repeated).toEqual(['keyboard-cold/product-list']);
+  expect(verdict.checked).toBe(1);
+  const distinct = inputVerdict(products, 'mac', [{ interactions: [
+    { ...same, actions: [navigationAction] }, { ...replacement, kind: 'keyboard-warm' },
+  ] }]);
+  expect(distinct.failures).toEqual([]);
+  expect(distinct.checked).toBe(1);
+});
+
+function navigationTimingFailures(document_replaced) {
+  const { measures } = readBar();
+  const { record, reading } = Object.values(readBar(readingsPath).lab)
+    .find(host => host.reading.some(row => row.route === 'products' && row.profile === 'mac'));
+  const previous = reading.find(row => row.route === 'products' && row.profile === 'mac');
+  const input = { kind: 'pointer-cold', duration: 20, document_replaced };
+  const row = { route: 'products', profile: 'mac', 'pointer-cold': { median: 20 },
+    samples: [{ interactions: [input] }] };
+  return timingFailures(row, previous, measures, record);
+}
+
+test('same-document navigation keeps a 20 ms reading without applying the retained duration ceiling', () => {
+  expect(judge([navigationAction], { duration: 20, document_replaced: false }, products)).toBe('');
+  expect(navigationTimingFailures(false)).toEqual([]);
+});
+
+test('replacement navigation still applies the retained duration ceiling', () => {
+  expect(navigationTimingFailures(true)).toEqual(['products/mac/pointer-cold: 20 > 17.083']);
+});
+
+test('the INP method describes the verdict for each navigation kind', () => {
+  const method = readBar().measures.inp.method;
+  expect(method).toMatch(/presents it.*same-document products list update/);
+  expect(method).toMatch(/replaces the document.*activation Event Timing.*first frame deadline.*retained duration ceiling/);
 });
 
 test('t3/t8 a two-boundary tap and a write outside the task fail acceptance', () => {
@@ -167,6 +271,8 @@ test('the route verdict refuses late task and commit work even inside the presen
     expect(verdict.failures.join('\n')).toContain('LATE WORK');
     expect(verdict.late_work).toBe(1);
     expect(verdict.allowance.accepted).toBe(0);
+    expect(presentationSeed([metrics, ...Array(99).fill(null)], 0, products).failures.join('\n'))
+      .toContain('product-list: LATE WORK');
   }
   const earlyDeadline = { ...cadence, deadlines: new Map([[8000, 8500]]) };
   const apparentOneFrame = frameTiming(click.hardware, 3500, { ...frame, commit: 8600 }, earlyDeadline, 2000);
@@ -186,10 +292,16 @@ test('the route verdict budgets late presentation per input and refuses a patter
   expect(single.late_presentation).toBe(1);
   expect(single.allowance.accepted).toBe(1);
   expect(single.misses[0].evidence.event).toBe('DisplayScheduler::BeginFrame');
+  const navSingle = presentationSeed([late, ...Array(99).fill(null)], 0, products);
+  expect(navSingle.failures).toEqual([]);
+  expect(navSingle.late_presentation).toBe(1);
+  expect(navSingle.allowance).toEqual(single.allowance);
 
   const excessive = presentationSeed([late, ...Array(98).fill(null)]);
   expect(excessive.failures.join('\n')).toContain('LATE PRESENTATION');
   expect(excessive.allowance.accepted).toBe(0);
+  expect(presentationSeed([late, ...Array(98).fill(null)], 0, products).failures.join('\n'))
+    .toContain('product-list: LATE PRESENTATION');
 
   // Only one of the 100 inputs in each repetition is late. The cold leg still always misses.
   const repeated = presentationSeed([late, late], 99);
@@ -230,15 +342,16 @@ test('presentation evidence follows the renderer source and the display draw sco
     args: { resumed_at: 16500, begin_frame: { source_id: 7, sequence_number: 11 } } });
 });
 
-function presentationSeed(readings, timelySiblings = 0) {
-  return inputVerdict(counter, 'mac', readings.map((metrics, i) => {
+function presentationSeed(readings, timelySiblings = 0, route = counter) {
+  return inputVerdict(route, 'mac', readings.map((metrics, i) => {
     const sample = (kind, actions) => ({ kind, duration: 16, event_count: 1, outcome: true,
-      expected_writes: actions.length, actions });
-    const writing = { ...action, event: { ...click, hardware: click.hardware + i } };
+      expected_writes: actions.length, actions, document_replaced: false });
+    const writing = { ...(route === products ? navigationAction : action),
+      event: { ...click, hardware: click.hardware + i } };
     return { interactions: [
       sample('keyboard-cold', [{ ...writing, ...metrics }]),
       ...(timelySiblings ? [sample('keyboard-warm', Array.from({ length: timelySiblings },
         (_, n) => ({ ...writing, event: { ...click, hardware: click.hardware + i + n + 1 } })))] : []),
     ] };
-  }), measures);
+  }));
 }

@@ -86,8 +86,13 @@ export function summarize(values) {
   if(!values.length||values.some(n=>!Number.isFinite(n)))throw Error('missing finite reading');
   const v=[...values].sort((a,b)=>a-b);return {median:v[Math.floor(v.length/2)],min:v[0],max:v.at(-1),spread:v.at(-1)-v[0]};
 }
-function frameFailure(action) {
+function frameFailure(action, presentation) {
   if (action.classification === 'LATE WORK') return 'event task or paint commit exceeded the first deadline';
+  if (!presentation) {
+    if (!action.task) return 'missing activation RunTask';
+    if (!Number.isFinite(action.deadline)) return 'missing activation frame deadline';
+    return;
+  }
   if (action.released_before_presentation) return 'pressed feedback was not presented before release';
   if (!action.event || !Number.isFinite(action.boundaries) || action.next == null) {
     return 'missing trace from the writing event to presentation';
@@ -132,25 +137,39 @@ export function presentationVerdict(misses, checked, repetitions) {
   return { checked, late_work, late_presentation, allowance, misses, failures };
 }
 
-export function inputVerdict(route, profile, samples, limits = readBar().measures.inp) {
+export function inputVerdict(route, profile, samples) {
   const failures = [], misses = [];
+  const navigationKinds = new Map(), repetitions = new Map();
   let checked = 0;
   const step = route.interaction?.find(step => step.measure === 'inp');
   const regions = step?.outcomes ?? (step?.outcome ? [step.outcome] : []);
+  const navigation = step?.timing === 'browser-navigation';
   for (const [index, sample] of samples.entries()) for (const input of sample.interactions) {
     const label = `${route.name}/${profile}/${input.kind}/${index + 1}`;
     if (!input.outcome) failures.push(`${label}: missing presented outcome`);
     if (!input.event_count || !Number.isFinite(input.duration)) failures.push(`${label}: missing Event Timing`);
     if (!step) continue;
+    if (navigation && typeof input.document_replaced === 'boolean') {
+      const first = navigationKinds.get(input.kind);
+      if (first === undefined) navigationKinds.set(input.kind, input.document_replaced);
+      else if (first !== input.document_replaced) {
+        failures.push(`${label}: mixed navigation kinds in one leg`);
+      }
+    }
     const events = new Set();
-    const judge = (action, description) => {
-      const failure = frameFailure(action);
+    const repeat = description => {
+      const leg = `${input.kind}/${description}`;
+      repetitions.set(leg, (repetitions.get(leg) ?? 0) + 1);
+    };
+    const judge = (action, description, presentation = true) => {
+      const failure = frameFailure(action, presentation);
       if (!failure) return;
       misses.push({ label, sample: index, kind: input.kind, description, failure,
         hardware: action.event?.hardware, classification: action.classification, evidence: action.evidence,
         allowable: !!action.evidence && !action.released_before_presentation,
         task_end: action.task?.end, commit: action.commit, deadline: action.deadline, shown: action.frame?.shown });
     };
+    if (input.kind.startsWith('pointer-')) repeat('pointerdown');
     for (const press of input.presses ?? []) {
       if (press.event) events.add(press.event.hardware);
       if (profile === 'mac' && (press.changed !== false || !press.event)) judge(press, 'pointerdown');
@@ -158,17 +177,19 @@ export function inputVerdict(route, profile, samples, limits = readBar().measure
     if (profile === 'mac' && input.kind.startsWith('pointer-') && input.presses?.length !== 1) {
       failures.push(`${label}: missing pointerdown feedback reading`);
     }
-    if (step.timing === 'browser-navigation') {
-      if (profile === 'mac' && input.duration > limits.mac_target_ms) {
-        failures.push(`${label}: browser navigation Event Timing ${input.duration} > ${limits.mac_target_ms} ms`);
-      }
-      checked += events.size + 1;
+    const actions = input.actions ?? [];
+    if (navigation && input.document_replaced === true) {
+      checked += events.size;
+      const activation = actions.find(({ event }) => event?.type === 'click' ||
+        (event?.type === 'keydown' && input.kind.startsWith('keyboard-')));
+      if (activation) judge(activation, 'activation', false);
+      else failures.push(`${label}: missing activation Event Timing`);
       continue;
     }
-    const actions = input.actions ?? [];
     for (const action of actions) if (action.event) events.add(action.event.hardware);
     checked += events.size;
     for (const region of regions) {
+      repeat(region);
       const writes = actions.filter(action => action.region === region);
       const expected = input.expected_writes ?? 1;
       if (writes.length !== expected) failures.push(`${label}: ${region}: traced ${writes.length} of ${expected} writes`);
@@ -192,7 +213,7 @@ export function inputVerdict(route, profile, samples, limits = readBar().measure
       }
     }
   }
-  const verdict = presentationVerdict(misses, checked, samples.length);
+  const verdict = presentationVerdict(misses, checked, repetitions);
   return { ...verdict, failures: [...failures, ...verdict.failures] };
 }
 export function validateCoverage(bar, profiles, readings, inputPresentation = []) {
@@ -205,7 +226,7 @@ export function validateCoverage(bar, profiles, readings, inputPresentation = []
       const samples = row.samples.map(sample => ({
         interactions: inputKinds.map(kind => sample.interactions?.find(i => i.kind === kind) ?? { kind }),
       }));
-      const verdict = inputVerdict(route, profile, samples, bar.measures.inp);
+      const verdict = inputVerdict(route, profile, samples);
       failures.push(...verdict.failures);
       if (profile === 'mac') inputPresentation.push({ route: route.name, ...verdict });
     }
@@ -422,13 +443,32 @@ export function outcomeActions(events, writes, tasks, frames, refreshes) {
       (action.frame.shown !== undefined && next.frame?.shown === action.frame.shown))) }));
 }
 
-function readOutcome(trace, frameId, reading, pressed) {
-  const { renderer } = rendererAt(trace, 'bar-outcome-clock');
+function replacementActions(renderer, clock, timings, tasks, refreshes, { destination, keyboard }) {
+  const navigation = renderer.find(event => event.ts >= clock.ts && event.name === 'navigationStart' &&
+    event.args?.data?.isOutermostMainFrame && event.args.data.documentLoaderURL === destination);
+  if (!navigation) return [];
+  const activations = timings.filter(event => event.hardware >= clock.ts && event.interactionId > 0 &&
+    Number.isFinite(event.duration) &&
+    event.dispatch_start - 3 <= navigation.ts && navigation.ts <= event.dispatch_end + 3);
+  const event = activations.find(event => event.type === 'click') ??
+    (keyboard ? activations.find(event => event.type === 'keydown') : undefined);
+  if (!event) return [];
+  const task = tasks.find(task => task.start <= event.dispatch_start && event.dispatch_end <= task.end &&
+    task.start <= navigation.ts && navigation.ts < task.end);
+  // Without a painted frame, use the renderer's refresh stream spanning input.
+  const cadences = [...refreshes.values()].filter(cadence =>
+    cadence.ticks[0] <= event.hardware && event.hardware < cadence.ticks.at(-1));
+  const cadence = cadences.length === 1 ? cadences[0] : undefined;
+  return [{ event, task, ...frameTiming(event.hardware, task?.end, undefined, cadence) }];
+}
+
+export function readOutcome(trace, frameId, reading, pressed, replacement) {
+  const { clock, renderer } = rendererAt(trace, 'bar-outcome-clock');
   const marks = new Map(renderer.filter(e => e.name.startsWith('bar-outcome-'))
     .map(e => [e.name, e.args?.data?.callTime ?? e.ts]));
   const timings = renderer.filter(e => e.name === 'EventTiming' && e.ph === 'b' && e.args?.data?.frame === frameId)
     .map(({ ts, args: { data } }) => ({
-      type: data.type, hardware: ts,
+      type: data.type, hardware: ts, duration: data.duration, interactionId: data.interactionId,
       dispatch_start: ts + Math.round((data.processingStart - data.timeStamp) * 1000),
       dispatch_end: ts + Math.round((data.processingEnd - data.timeStamp) * 1000),
     }));
@@ -444,8 +484,10 @@ function readOutcome(trace, frameId, reading, pressed) {
   if (writes.some(write => !Number.isFinite(write.at))) throw Error('Missing outcome write mark');
   const paint = rendererFrames(trace, renderer, pressed?.key ? [pressed.key] : []);
   const refreshes = observedRefreshes(trace, renderer);
-  const actions = outcomeActions(events, writes, tasks, paint, refreshes).map((action, i) => ({
-    ...action, value: reading.writes[i].value,
+  const readings = replacement ? replacementActions(renderer, clock, timings, tasks, refreshes, replacement) :
+    outcomeActions(events, writes, tasks, paint, refreshes);
+  const actions = readings.map((action, i) => ({
+    ...action, value: reading.writes[i]?.value,
     script: action.task && scriptWork(renderer, action.task.start, action.task.end, reading.url),
   }));
   if (!pressed) return { actions, presses: [] };
@@ -473,11 +515,11 @@ async function interaction(p, route, keyboard, warm, saveTrace) {
   const finish = await traceStart(p, [...frameCategories, ...(key ? [paintCategory] : [])]);
   let trace;
   try {
-    const frameId = (await p.call('Page.getFrameTree')).frameTree.frame.id;
+    const { id: frameId, loaderId } = (await p.call('Page.getFrameTree')).frameTree.frame;
     const before = await p.evaluate('performance.now()');
     const url = await p.evaluate('location.href');
     const typing = step.op === 'type';
-    const outcomes = navigation ? [] : step.outcomes ?? [step.outcome];
+    const outcomes = step.outcomes ?? [step.outcome];
     await p.evaluate(`(${armOutcome})(${source},${JSON.stringify(outcomes)},${typing})`);
     const text = typing ? (warm ? 'parcel@example.invalid' : 'unfinished') : undefined;
     const appearance = {};
@@ -494,6 +536,8 @@ async function interaction(p, route, keyboard, warm, saveTrace) {
     const expected = outcomeFor(route, warm ? 1 : 0);
     const visible = outcomes.map(region => `${selector(region)}?.checkVisibility({opacityProperty:true,visibilityProperty:true})`);
     const outcome = await presented(p, step, [expected, ...visible].join(' && '));
+    const reached = navigation && (await p.call('Page.getFrameTree')).frameTree.frame;
+    const document_replaced = navigation && reached.loaderId !== loaderId;
     await pause(160);
     trace = await finish();
     saveTrace?.(kind, trace);
@@ -501,13 +545,14 @@ async function interaction(p, route, keyboard, warm, saveTrace) {
     const duration = events.length ? Math.max(...events.map(event => event.duration)) : null;
     const pressed = key && { key, changed: [appearance.after, appearance.held].filter(Boolean).some(state =>
       (state.active && state.native) || JSON.stringify(appearance.before.styles) !== JSON.stringify(state.styles)) };
-    const reading = navigation ? { events: [], writes: [], url } : await p.evaluate('barOutcome()');
-    const { actions, presses } = readOutcome(trace, frameId, reading, pressed);
+    const reading = document_replaced ? { events: [], writes: [], url } : await p.evaluate('barOutcome()');
+    const replacement = document_replaced ? { destination: reached.url, keyboard } : undefined;
+    const { actions, presses } = readOutcome(trace, frameId, reading, pressed, replacement);
     if (key && !navigation) await p.evaluate(`document.querySelector(${source}).removeAttribute('id')`);
     const latency = actions.map(action => action.ms);
-    const presented_ms = navigation ? outcome.time - before :
-      (latency.length && latency.every(Number.isFinite) ? Math.max(...latency) : null);
+    const presented_ms = latency.length && latency.every(Number.isFinite) ? Math.max(...latency) : null;
     return { kind, duration, event_count: events.length, outcome: !!outcome, presented_ms, events, actions, presses,
+      ...(navigation ? { document_replaced } : {}),
       expected_writes: text === undefined ? 1 : Array.from(text).length };
   } finally {
     if (!trace) {

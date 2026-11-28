@@ -70,12 +70,13 @@ async function readInputs(site, output, only, sampleCount) {
           samples[index].interactions.push(...interactions);
           for (const input of interactions) {
             byKind.get(input.kind).push({ duration_ms: input.duration, ...interactionPhases(input),
+              document_replaced: input.document_replaced,
               actions: input.actions, presses: input.presses, ...after });
           }
         } catch (error) { failures.push(`${route.name}/${keyboard ? 'keyboard' : 'pointer'}/${index + 1}: ${error.message}`); }
       }
       const load_end = load();
-      const { failures: routeFailures, ...presentation } = inputVerdict(route, 'mac', samples, bar.measures.inp);
+      const { failures: routeFailures, ...presentation } = inputVerdict(route, 'mac', samples);
       failures.push(...routeFailures);
       input_presentation.push({ route: route.name, ...presentation });
       const { late_work, late_presentation, allowance } = presentation;
@@ -90,8 +91,11 @@ async function readInputs(site, output, only, sampleCount) {
         const intervals = samples.flatMap(sample => sample.frame_intervals_ms);
         const { median, min, max } = summarize(intervals);
         const frames_to_presentation = {};
-        for (const { actions } of samples) for (const { boundaries } of actions ?? []) {
-          frames_to_presentation[boundaries] = (frames_to_presentation[boundaries] ?? 0) + 1;
+        for (const { actions, document_replaced } of samples) {
+          if (document_replaced) continue;
+          for (const { boundaries } of actions ?? []) {
+            frames_to_presentation[boundaries] = (frames_to_presentation[boundaries] ?? 0) + 1;
+          }
         }
         readings.push({ route: route.name, kind, ...stats, frame_interval_ms: { median, min, max, count: intervals.length },
           frames_to_presentation,

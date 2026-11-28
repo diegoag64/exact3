@@ -79,14 +79,13 @@ margin_floor = { lcp = 32, inp = 16.667, cls = 0, parse_ms = 2, evaluation_ms = 
 mobile_lab_median_ms = { form = 19.4, live = 26.6, product = 11.9 }
 
 [measures.inp]
-mac_target_ms = 16
 phone_max_ms = 200
 pointer_move = "present in next frame"
 pointer_move_check = "bun web/tests/bar-moves.mjs <caltrain-home-site> <receipt> <publication>"
 pointer_move_workload = "120 trusted moves at the observed display rate between two station rows in the Caltrain Home publication"
 pointer_move_method = "Join each original mouse timestamp to its trusted event or coalesced sample. Use the computed row background and the same frame’s paint record for the changed row. Same-frame supersession before a write and unchanged backgrounds need no new frame. The final row under the pointer must be painted."
 presentation_allowance = { name = "isolated browser presentation delay", maximum_per_100 = 1 }
-method = "The Mac lab counts refreshes from the input that writes a change until the compositor presents it, including feedback during a held press, and uses whole-leg Event Timing for the browser-owned products filter. It refuses measurement if the browser's content area cannot cover the emulated viewport or if an input's control is clipped by the displayed surface. Work past the first deadline always fails, and late presentation has a per-route allowance of one in 100 inputs with trace evidence of browser delay and a successful repetition of the same leg. A quiet Mac still needs physical presses, keys and pointer moves at its display cadence, and a named mid-range Android phone still needs the 200 ms input reading."
+method = "The Mac lab counts refreshes from the input that writes a change until the compositor presents it, including feedback during a held press and the same-document products list update, and judges a filter tap that replaces the document by its activation Event Timing, its activation task's first frame deadline and the retained duration ceiling. It refuses measurement if the browser's content area cannot cover the emulated viewport or if an input's control is clipped by the displayed surface. Work past the first deadline always fails, and late presentation has a per-route allowance of one in 100 inputs with trace evidence of browser delay and a successful repetition of the same leg. A quiet Mac still needs physical presses, keys and pointer moves at its display cadence, and a named mid-range Android phone still needs the 200 ms input reading."
 mac_decomposition = "Eleven unthrottled samples per route and kind. Record the original input time, application script wall and thread CPU time, style, layout and paint durations, presentation time and compositor refresh boundaries. Keep the longest Event Timing duration separately. Confirm the cadence from consecutive presentation feedback."
 linux_evidence = "Requires Event Timing and the visible outcome for each input. Raw durations are compared with the retained Linux ceilings."
 

@@ -91,6 +91,8 @@ export function timingFailures(row, previous, measures, host) {
   for (const metric of [...loadMetrics, ...inputKinds]) {
     const median = row[metric]?.median;
     if (median === undefined) continue;
+    if (inputKinds.includes(metric) && row.samples?.length && row.samples.every(sample =>
+      sample.interactions?.find(input => input.kind === metric)?.document_replaced === false)) continue;
     const paired = metric === 'evaluation_ms' && row.profile === 'mobile_lab'
       ? measures.evaluation[labHostKey(host)]?.mobile_lab_median_ms[row.route] : undefined;
     const ceiling = paired ?? previous[metric]?.ceiling;

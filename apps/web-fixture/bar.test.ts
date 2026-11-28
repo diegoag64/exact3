@@ -117,10 +117,8 @@ test("each route selecting INP produces a named input and presented outcome ther
       expect(["tap", "type"]).toContain(input.op);
       expect(exists(input.target, entrySource(row)), input.target).toBe(true);
       expect(exists(input.outcome, entrySource(row)), input.outcome).toBe(true);
-      if (input.timing === "browser-navigation") {
-        expect(row.name).toBe("products");
-        expect(bar.measures.inp.mac_target_ms).toBe(16);
-      }
+      expect(input.timing === "browser-navigation").toBe(row.name === "products");
+      if (row.name === "products") expect(input.outcome).toBe("product-list");
       for (const outcome of input.outcomes ?? [input.outcome]) {
         expect(row.interaction.some((step: any) => step.op === "wait-for" && step.target === outcome)
           || input.op === "type" && outcome === input.target).toBe(true);
