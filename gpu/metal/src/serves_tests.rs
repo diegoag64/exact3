@@ -113,12 +113,7 @@ fn record(wgsl: &str, layouts: &[VertexLayout], stages: Vec<MetalStageSlots>) ->
 }
 
 fn verify(v: &BakedMetalVariant) -> Result<(), String> {
-    v.verify(
-        MetalTarget::MacOs,
-        BUFFER_LIMIT,
-        TEXTURE_LIMIT,
-        SAMPLER_LIMIT,
-    )
+    v.verify(crate::target(), BUFFER_LIMIT, TEXTURE_LIMIT, SAMPLER_LIMIT)
 }
 
 #[test]
@@ -207,7 +202,7 @@ fn bake_verifier_and_preflight_agree_on_served_entries() {
 fn abi() -> MetalAbi {
     MetalAbi {
         manifest_version: MANIFEST_VERSION,
-        target: MetalTarget::MacOs,
+        target: crate::target(),
         min_os: "14.0".into(),
         msl_version: (2, 4),
         math_mode: MetalMathMode::DefaultFast,

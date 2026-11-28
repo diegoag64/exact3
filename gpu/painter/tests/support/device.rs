@@ -1,6 +1,6 @@
 use exact_gpu_bake::bake_metal;
 use exact_gpu_device::*;
-use exact_gpu_manifest::{BakedMetalVariant, MetalMathMode, MetalTarget};
+use exact_gpu_manifest::{BakedMetalVariant, MetalMathMode};
 use exact_gpu_metal::MetalDevice;
 use exact_gpu_painter::{DESTINATION_WGSL, PAINTER_WGSL, vertex_layout};
 use exact_gpu_wgpu::{WgpuDevice, WgpuShaderSource};
@@ -11,7 +11,7 @@ pub fn shader() -> &'static BakedMetalVariant {
         bake_metal(
             PAINTER_WGSL,
             &[vertex_layout()],
-            MetalTarget::MacOs,
+            exact_gpu_metal::target(),
             MetalMathMode::Safe,
         )
         .unwrap()
@@ -24,7 +24,7 @@ pub fn destination_shader() -> &'static BakedMetalVariant {
         bake_metal(
             DESTINATION_WGSL,
             &[vertex_layout()],
-            MetalTarget::MacOs,
+            exact_gpu_metal::target(),
             MetalMathMode::Safe,
         )
         .unwrap()

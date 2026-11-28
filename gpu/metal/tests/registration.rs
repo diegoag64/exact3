@@ -1,8 +1,8 @@
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_env = "sim"))]
 
 use exact_gpu_bake::bake_metal;
 use exact_gpu_device::*;
-use exact_gpu_manifest::{BakedMetalVariant, MetalMathMode, MetalTarget};
+use exact_gpu_manifest::{BakedMetalVariant, MetalMathMode};
 use exact_gpu_metal::MetalDevice;
 
 const WGSL: &str = "
@@ -28,7 +28,7 @@ fn bake(source: &str, stride: u64) -> BakedMetalVariant {
     bake_metal(
         source,
         &[layout(stride)],
-        MetalTarget::MacOs,
+        exact_gpu_metal::target(),
         MetalMathMode::DefaultFast,
     )
     .unwrap()
@@ -115,7 +115,9 @@ fn archive_does_not_publish_a_pipeline_from_an_aborted_batch() {
         stages,
         libraries,
     );
-    broken.verify(MetalTarget::MacOs, 31, 31, 16).unwrap();
+    broken
+        .verify(exact_gpu_metal::target(), 31, 31, 16)
+        .unwrap();
     let mut device = MetalDevice::new(Default::default()).unwrap();
     device.install_binary_archive(None).unwrap();
     device
@@ -231,7 +233,9 @@ fn seeded_conflicting_reflections_refuse_the_whole_registration_batch() {
         conflicting.stages,
         conflicting.libraries,
     );
-    conflicting.verify(MetalTarget::MacOs, 31, 31, 16).unwrap();
+    conflicting
+        .verify(exact_gpu_metal::target(), 31, 31, 16)
+        .unwrap();
 
     let unrelated = bake(&WGSL.replace("vec4f(1.0)", "vec4f(0.5)"), 4);
     assert_ne!(old.key, unrelated.key);
@@ -263,9 +267,12 @@ fn seeded_conflicting_reflections_refuse_the_whole_registration_batch() {
 #[test]
 fn seeded_baked_layout_mismatch_is_refused_then_repair_commits() {
     let original = exact_gpu_web_fixture::scene(1);
-    let recording =
-        exact_gpu_bake::rewrite_frames(&[original], MetalTarget::MacOs, MetalMathMode::DefaultFast)
-            .unwrap();
+    let recording = exact_gpu_bake::rewrite_frames(
+        &[original],
+        exact_gpu_metal::target(),
+        MetalMathMode::DefaultFast,
+    )
+    .unwrap();
     let [mut frame] = recording.frames.try_into().unwrap();
     frame
         .commands
@@ -356,7 +363,9 @@ fn refused_native_library_installs_none_of_its_batch() {
             .map(|l| l[..l.len() / 2].to_vec())
             .collect(),
     );
-    invalid.verify(MetalTarget::MacOs, 31, 31, 16).unwrap();
+    invalid
+        .verify(exact_gpu_metal::target(), 31, 31, 16)
+        .unwrap();
     let mut d = MetalDevice::new(Default::default()).unwrap();
     assert!(
         !d.register_shaders(vec![good.clone(), invalid])

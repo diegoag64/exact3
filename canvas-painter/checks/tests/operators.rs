@@ -4,7 +4,7 @@
 //! backdrop colours that reach each of its branches, at full and fractional
 //! coverage. Each operator is held to a bound in steps: rounding, not
 //! another colour.
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_env = "sim"))]
 #[path = "support/blending.rs"]
 mod blending;
 #[allow(dead_code)]

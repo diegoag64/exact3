@@ -122,7 +122,7 @@ impl MetalDevice {
                 *n -= 1;
                 if *n == 0 {
                     self.fail_allocation = None;
-                    #[cfg(all(test, target_os = "macos"))]
+                    #[cfg(all(test, any(target_os = "macos", target_env = "sim")))]
                     if self.seed == tests::Seed::KeepStagedBuffer {
                         self.resources.extend(staged.objects);
                     }
@@ -149,12 +149,20 @@ impl MetalDevice {
                     if self.fail_allocation.is_some() {
                         self.staged_probe = Some(objc2::rc::Weak::from_retained(&buffer));
                     }
-                    #[cfg(all(test, target_os = "macos", debug_assertions))]
+                    #[cfg(all(
+                        test,
+                        any(target_os = "macos", target_env = "sim"),
+                        debug_assertions
+                    ))]
                     let skip_zero = {
                         tests::poison_new_buffer(&buffer);
                         self.seed == tests::Seed::SkipBufferZero
                     };
-                    #[cfg(not(all(test, target_os = "macos", debug_assertions)))]
+                    #[cfg(not(all(
+                        test,
+                        any(target_os = "macos", target_env = "sim"),
+                        debug_assertions
+                    )))]
                     let skip_zero = false;
                     if !skip_zero {
                         ffi::zero(&buffer).map_err(|e| fail(e.into()))?;

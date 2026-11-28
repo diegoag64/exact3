@@ -7,6 +7,8 @@ use std::{
 };
 
 pub(crate) const MSL_VERSION: (u8, u8) = (2, 4);
+/// Reads one environment variable.
+pub(crate) type Env<'a> = &'a dyn Fn(&str) -> Option<std::ffi::OsString>;
 
 struct TempDir(PathBuf);
 impl TempDir {
@@ -29,10 +31,41 @@ impl Drop for TempDir {
     }
 }
 
-fn xcrun(dir: &Path, sdk: &str, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("xcrun")
-        .args(["--sdk", sdk])
-        .args(args)
+/// What the bake reads from the environment. Only a bake running inside the iOS
+/// Simulator, which is the Simulator runner's test processes, reads the toolchain from
+/// the environment; every other build runs `xcrun` and reads nothing there, so the
+/// toolchain and SDK a manifest a product could ship was compiled with are `xcrun`'s,
+/// which the ABI record's compiler version names.
+#[cfg(target_env = "sim")]
+pub(crate) const ROUTE: Env = &|key| std::env::var_os(key);
+#[cfg(not(target_env = "sim"))]
+pub(crate) const ROUTE: Env = &|_| None;
+
+/// Runs a Metal tool through `xcrun`, or from `EXACT_METAL_TOOLCHAIN`'s directory
+/// with `SDKROOT` from `EXACT_METAL_SDK_<SDK>`, as `xcrun` would set it: a process
+/// inside the iOS Simulator cannot reach the service `xcrun` finds the toolchain by.
+fn xcrun(dir: &Path, sdk: &str, args: &[&str], env: Env) -> Result<String, String> {
+    let mut command = match env("EXACT_METAL_TOOLCHAIN") {
+        Some(tools) => {
+            let key = format!("EXACT_METAL_SDK_{}", sdk.to_uppercase());
+            let root = env(&key).ok_or_else(|| {
+                format!(
+                    "EXACT_METAL_TOOLCHAIN is set and {key} is not; \
+                     fix: set it to `xcrun --sdk {sdk} --show-sdk-path`"
+                )
+            })?;
+            let (tool, rest) = args.split_first().ok_or("a Metal tool to run")?;
+            let mut command = Command::new(Path::new(&tools).join(tool));
+            command.args(rest).env("SDKROOT", root);
+            command
+        }
+        None => {
+            let mut command = Command::new("xcrun");
+            command.args(["--sdk", sdk]).args(args);
+            command
+        }
+    };
+    let output = command
         .current_dir(dir)
         .output()
         .map_err(|e| format!("xcrun {sdk} {args:?}: {e}"))?;
@@ -53,6 +86,14 @@ pub(crate) fn compile(
     target: MetalTarget,
     math_mode: MetalMathMode,
 ) -> Result<(MetalAbi, Vec<Vec<u8>>), String> {
+    compile_in(sources, target, math_mode, ROUTE)
+}
+pub(crate) fn compile_in(
+    sources: &[String],
+    target: MetalTarget,
+    math_mode: MetalMathMode,
+    env: Env,
+) -> Result<(MetalAbi, Vec<Vec<u8>>), String> {
     let (sdk, deployment, min_os) = match target {
         MetalTarget::MacOs => ("macosx", "macosx", "14.0"),
         MetalTarget::Ios => ("iphoneos", "ios", "17.0"),
@@ -64,7 +105,7 @@ pub(crate) fn compile(
     };
     let dir = TempDir::new().map_err(|e| e.to_string())?;
     let dir = &dir.0;
-    let compiler = xcrun(dir, sdk, &["metal", "--version"])?;
+    let compiler = xcrun(dir, sdk, &["metal", "--version"], env)?;
     let compiler_version = compiler
         .lines()
         .next()
@@ -98,11 +139,11 @@ pub(crate) fn compile(
     let air = names.iter().map(|n| format!("{n}.air")).collect::<Vec<_>>();
     args.push("-c");
     args.extend(metal.iter().map(String::as_str));
-    xcrun(dir, sdk, &args)?;
+    xcrun(dir, sdk, &args, env)?;
     let mut libraries = Vec::with_capacity(sources.len());
     for (name, air) in names.iter().zip(&air) {
         let library = format!("{name}.metallib");
-        xcrun(dir, sdk, &["metallib", air, "-o", &library])?;
+        xcrun(dir, sdk, &["metallib", air, "-o", &library], env)?;
         libraries.push(fs::read(dir.join(library)).map_err(|e| e.to_string())?);
     }
     let abi = MetalAbi {
@@ -118,3 +159,7 @@ pub(crate) fn compile(
     };
     Ok((abi, libraries))
 }
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "compiler_tests.rs"]
+mod tests;

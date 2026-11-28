@@ -8,6 +8,6 @@ gate = false
 
 platform = "macos"
 
-paths = ["gpu/device", "gpu/wgpu", "gpu/web"]
+paths = ["gpu/device", "gpu/wgpu", "gpu/web", "gpu/painter"]
 
 reason = "The WebGPU page, worker, device-loss and surface checks require real browser adapters and run hourly."

@@ -1,7 +1,7 @@
-check = "cargo test -j 4 --manifest-path gpu/Cargo.toml -p exact-gpu-manifest -p exact-gpu-bake -p exact-gpu-painter --lib --test coverage_oracle"
-measured_ms = 140
-budget_ms = 300
-readings_ms = [130, 135, 134, 140, 138]
+check = "cargo test -j 4 --manifest-path gpu/Cargo.toml -p exact-gpu-manifest -p exact-gpu-bake -p exact-gpu-painter --lib --test coverage_oracle --test steps"
+measured_ms = 236
+budget_ms = 500
+readings_ms = [236, 203, 199, 201, 208]
 
 gate = true
 

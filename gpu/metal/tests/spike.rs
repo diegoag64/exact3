@@ -1,8 +1,8 @@
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_env = "sim"))]
 mod support;
 use exact_gpu_bake::rewrite_frames;
 use exact_gpu_device::*;
-use exact_gpu_manifest::{MetalMathMode, MetalTarget};
+use exact_gpu_manifest::MetalMathMode;
 use exact_gpu_metal::MetalDevice;
 use exact_gpu_web_fixture::scene;
 use support::{assert_byte_equal_with_wgpu, replay};
@@ -114,8 +114,14 @@ fn held_completion_blocks_retirement_and_belt_reuse() {
 #[test]
 fn simulated_device_loss_and_recovery_reproduces_bytes() {
     let mut d = device();
-    let recording =
-        |g| rewrite_frames(&[scene(g)], MetalTarget::MacOs, MetalMathMode::DefaultFast).unwrap();
+    let recording = |g| {
+        rewrite_frames(
+            &[scene(g)],
+            exact_gpu_metal::target(),
+            MetalMathMode::DefaultFast,
+        )
+        .unwrap()
+    };
     let first = recording(1);
     d.register_shaders(first.metal_variants).unwrap();
     let image = |r: Vec<Reply>| {

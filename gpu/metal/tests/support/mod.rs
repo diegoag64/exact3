@@ -1,12 +1,17 @@
 use exact_gpu_bake::rewrite_frames;
 use exact_gpu_device::*;
-use exact_gpu_manifest::{MetalMathMode, MetalTarget};
+use exact_gpu_manifest::MetalMathMode;
 use exact_gpu_metal::MetalDevice;
 use exact_gpu_wgpu::{WgpuDevice, WgpuShaderSource};
 use std::time::{Duration, Instant};
 
 pub fn bake(frames: &[Frame]) -> exact_gpu_bake::RewrittenRecording {
-    rewrite_frames(frames, MetalTarget::MacOs, MetalMathMode::DefaultFast).unwrap()
+    rewrite_frames(
+        frames,
+        exact_gpu_metal::target(),
+        MetalMathMode::DefaultFast,
+    )
+    .unwrap()
 }
 pub fn replay(device: &mut impl Device, frames: &[Frame]) -> Vec<Reply> {
     let mut out = vec![];

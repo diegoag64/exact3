@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_env = "sim"))]
 #[path = "../../wgpu/tests/fixtures/arrays.rs"]
 mod arrays;
 #[allow(dead_code)]

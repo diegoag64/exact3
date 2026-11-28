@@ -28,8 +28,10 @@ impl Device for Delayed {
     }
 }
 
-#[test]
-fn trim_finishes_when_pending_creation_is_refused() {
+/// Start a trim while the painter's creation is pending, refuse that
+/// creation, finish the trim, and step a fresh list. `leave_trimming` is the
+/// seed: the trim flag the refused path once left set.
+fn step_after_refused_creation(leave_trimming: bool) -> Result<Progress, String> {
     let mut d = Delayed(Recorder::new(1, Capabilities::default()), true, 0);
     let mut p = Painter::new(ShaderKey([0; 32]), 16, SubmissionId(10));
     let mut draws = PaintList::default();
@@ -53,10 +55,16 @@ fn trim_finishes_when_pending_creation_is_refused() {
     assert_eq!(d.2, 1);
     assert!(d.0.frames().is_empty());
     assert_eq!(p.charged_bytes(), 0);
-    assert_eq!(
-        p.step(&mut d, &mut replay(&PaintList::default())),
-        Ok(Progress::Complete)
-    );
+    p.trimming |= leave_trimming;
+    p.step(&mut d, &mut replay(&PaintList::default()))
+}
+#[test]
+fn trim_finishes_when_pending_creation_is_refused() {
+    assert_eq!(step_after_refused_creation(false), Ok(Progress::Complete));
+}
+#[test]
+fn seeded_a_trim_flag_left_by_a_refused_creation_is_refused() {
+    assert_eq!(step_after_refused_creation(true), Ok(Progress::Pending));
 }
 
 /// Counts colour lookups where they are made.

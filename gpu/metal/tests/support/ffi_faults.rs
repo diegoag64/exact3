@@ -120,3 +120,63 @@ fn seeded_two_close_failures_end_the_session_without_repeated_retains() {
     .unwrap();
     assert!(cleanup.into_inner().is_none());
 }
+
+define_class!(
+    // SAFETY: This double is only sent status, with its SDK ABI.
+    #[unsafe(super = NSObject)]
+    #[ivars = bool]
+    struct StatusDouble;
+    impl StatusDouble {
+        #[unsafe(method(status))]
+        fn status(&self) -> MTLCommandBufferStatus {
+            if *self.ivars() {
+                MTLCommandBufferStatus::Completed
+            } else {
+                MTLCommandBufferStatus::Error
+            }
+        }
+    }
+);
+
+/// Where a drawable has no presented handler, a presenting command buffer that
+/// failed does not set the first-picture flag and one that completed does; and
+/// on a real buffer the handler sets it once the buffer completes. The seed, a
+/// handler that ignores the status, sets it for the failed buffer.
+#[test]
+fn a_failed_presenting_buffer_sets_no_first_picture() {
+    type Flag = std::sync::Arc<std::sync::atomic::AtomicBool>;
+    let called = |completed: bool, handler: &dyn Fn(Flag) -> CompletedHandler| {
+        let flag = Flag::default();
+        let double = StatusDouble::alloc().set_ivars(completed);
+        let double: Retained<StatusDouble> = unsafe { msg_send![super(double), init] };
+        let cmd = NonNull::from(&*double).cast::<ProtocolObject<dyn MTLCommandBuffer>>();
+        handler(flag.clone()).call((cmd,));
+        flag.load(std::sync::atomic::Ordering::Acquire)
+    };
+    assert!(!called(false, &presenting_completion));
+    assert!(called(true, &presenting_completion));
+    let seed = |flag: Flag| -> CompletedHandler {
+        block2::RcBlock::new(move |_: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        })
+    };
+    assert!(
+        called(false, &seed),
+        "the seed sets the flag for a failed buffer"
+    );
+    let device = MTLCreateSystemDefaultDevice().unwrap();
+    let cmd = device.newCommandQueue().unwrap().commandBuffer().unwrap();
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let block = presenting_completion(flag.clone());
+    unsafe { cmd.addCompletedHandler(block2::RcBlock::as_ptr(&block)) };
+    cmd.commit();
+    cmd.waitUntilCompleted();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !flag.load(std::sync::atomic::Ordering::Acquire) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a completed buffer sets the flag"
+        );
+        std::thread::yield_now();
+    }
+}

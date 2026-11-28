@@ -363,7 +363,7 @@ mod gpu {
                 return false;
             }
         }
-        fixed + slots * (1 << 20) <= PAINTER_MEMORY_CAP_BYTES
+        fixed + slots * SUBMISSION_STAGING_BYTES <= PAINTER_MEMORY_CAP_BYTES
     }
     #[test]
     fn seeded_atlas_growth_on_overflow_fails_memory_cap() {

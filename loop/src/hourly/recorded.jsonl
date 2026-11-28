@@ -838,6 +838,13 @@
 {"command":"cargo test -p exact-core-link --test link_map -- --ignored --nocapture --test-threads=1","seconds":2.449489,"build_seconds":1.010478,"evidence":"measured"}
 {"command":"cargo test -p exact-core-data","seconds":0.204354,"build_seconds":13.345107,"evidence":"measured"}
 {"command":"cargo test -p exact-core-fetch","seconds":0.213336,"build_seconds":13.054573,"evidence":"measured"}
+{"command":"cargo test --manifest-path canvas-painter/checks/Cargo.toml --test memory -- --nocapture --test-threads=1","seconds":3.021,"build_seconds":23.505,"evidence":"measured"}
+{"command":"cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-bake --lib compiler -- --include-ignored && gpu/scripts/simulator --self-test && gpu/scripts/simulator","seconds":276.5,"build_seconds":0.0,"evidence":"measured"}
+{"command":"bun gpu/web/check.mjs","seconds":18.528,"build_seconds":0.0,"evidence":"measured"}
+{"command":"cargo test -j 4 --manifest-path gpu/Cargo.toml --workspace --exclude exact-gpu-bake --exclude exact-gpu-manifest --exclude exact-gpu-metal --exclude exact-gpu-painter --exclude exact-gpu-painter-web --exclude exact-gpu-census","seconds":10.971,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path gpu/Cargo.toml -p exact-gpu-manifest -p exact-gpu-bake -p exact-gpu-painter --lib --test coverage_oracle --test steps","seconds":0.236,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path gpu/Cargo.toml -p exact-gpu-wgpu","seconds":5.714,"build_seconds":0.139,"evidence":"measured"}
+{"command":"cargo test -j 4 --manifest-path gpu/Cargo.toml --workspace --exclude exact-gpu-bake --exclude exact-gpu-manifest --exclude exact-gpu-metal --exclude exact-gpu-painter --exclude exact-gpu-painter-web --exclude exact-gpu-census --exclude exact-gpu-wgpu","seconds":0.656,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test --release -p exact-core-cost -- --test-threads=1","seconds":1.6468098163604736,"build_seconds":154.52767395973206,"evidence":"measured"}
 {"command":"cargo test -p exact-core-cost --test counted -- --ignored --nocapture","seconds":30.0,"build_seconds":0.0,"evidence":"measured"}
 {"command":"cargo test --release -p exact-core-cost --test peak --test product -- --ignored --nocapture --test-threads=1","seconds":79.00278878211975,"build_seconds":0.2130732536315918,"evidence":"measured"}

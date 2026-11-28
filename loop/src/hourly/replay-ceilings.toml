@@ -95,6 +95,8 @@ grow = [
   [1, "The Canvas adapter's hostile-list and blend-sweep row extends the cold replay."],
   [3, "The internationalisation work instrument and the frozen reference matrix extend the cold replay to 14122.569 s."],
   [665, "The store's descriptor row, six fills to 500 run files by strict commits under process limits, extends the cold replay."],
+  [154, "The iOS Simulator row and the painter device-memory row extend the cold replay on the shared build directory."],
+  [121, "The iOS Simulator row reserves the simulator, so it runs in the chain the other Simulator rows share, and the browser check's measured reading replaces its apportioned one."],
   [28, "The core cost rows add the two engines' Rows and Notes readings, their peak footprints and release products to the macOS path."],
   [25, "The deciding row reads every Rows operation at 1,000 rows as well and the current engine split by phase at two fonts, so it reads 322 s."],
   [86, "The hourly row of the interior-edge sliding matrix, the mesh sweep corpus and the earlier mesh save extends the cold replay."],
@@ -186,6 +188,8 @@ grow = [
   [1, "The model record's, the bake's and the clips' rows add writers that each build in their own workspace's build directory."],
   [4, "The prism, point hull, durable save and hull source checks build in the shared game build directory."],
   [1, "The store's descriptor row builds the file host's tests in the shared build directory."],
+  [2, "The iOS Simulator row and the painter device-memory row each build what they run in the shared build directory."],
+  [1, "The reference executor's suite runs hourly as its own row on the shared GPU build directory."],
   [1, "The core product row relinks Hello and two container products in the shared build directory."],
   [1, "The hourly interior-edge, mesh sweep and mesh save row adds a shared writer of the game build directory."],
 ]
@@ -228,6 +232,7 @@ grow = [
   [5, "The core layout rows' changed commands are apportioned on the shared build directory and extend the measured cold replay."],
   [1, "The rigid tiers' query and game-surface rows extend the measured cold replay."],
   [28, "The measured prism, point hull, durable save and hull source checks extend the cold game replay."],
+  [249, "The iOS Simulator row reserves the simulator, so it runs in the chain the other Simulator rows share, and the browser check's reading is measured."],
   [14, "The core cost rows add the two engines' Rows and Notes readings, their peak footprints and release products to the macOS path."],
   [60, "The measured interior-edge, mesh sweep and mesh save row extends the measured cold replay."],
 ]

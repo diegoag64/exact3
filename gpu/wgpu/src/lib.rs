@@ -130,6 +130,14 @@ impl WgpuDevice {
         let (raw, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 required_features: features,
+                // WebGPU's defaults, lowered only where the adapter grants
+                // less: the iOS Simulator's Metal has 15 inter-stage variables.
+                required_limits: wgpu::Limits {
+                    max_inter_stage_shader_variables: wgpu::Limits::default()
+                        .max_inter_stage_shader_variables
+                        .min(adapter.limits().max_inter_stage_shader_variables),
+                    ..Default::default()
+                },
                 ..Default::default()
             })
             .await

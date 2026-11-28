@@ -186,7 +186,7 @@ fn changed_draw_state_refuses_before_publication() {
         let (good, bad, index, reason) = scene(case);
         let recording = exact_gpu_bake::rewrite_frames(
             &[good, bad],
-            exact_gpu_manifest::MetalTarget::MacOs,
+            crate::target(),
             exact_gpu_manifest::MetalMathMode::DefaultFast,
         )
         .unwrap();
@@ -236,7 +236,7 @@ fn seeded_stale_draw_cache_accepts_each_invalid_draw() {
         let (_, frame, at, _) = scene(case);
         let recording = exact_gpu_bake::rewrite_frames(
             &[frame],
-            exact_gpu_manifest::MetalTarget::MacOs,
+            crate::target(),
             exact_gpu_manifest::MetalMathMode::DefaultFast,
         )
         .unwrap();

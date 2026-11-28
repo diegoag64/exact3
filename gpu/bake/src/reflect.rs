@@ -106,7 +106,11 @@ impl Shader {
     }
 }
 
-fn binding_kind(space: AddressSpace, ty: &TypeInner, size: u32) -> Option<(BindingKind, u64)> {
+pub(crate) fn binding_kind(
+    space: AddressSpace,
+    ty: &TypeInner,
+    size: u32,
+) -> Option<(BindingKind, u64)> {
     use BindingKind::*;
     Some(match (space, ty) {
         (AddressSpace::Uniform, _) => (Uniform, size.into()),
@@ -187,9 +191,14 @@ pub(crate) fn vertex_types(module: &Module, layouts: &[&[VertexLayout]]) -> Resu
         .flat_map(|l| l.iter())
         .flat_map(|v| &v.attributes)
     {
+        // Exhaustive, so an appended format is classified before it is accepted.
         let format = match attribute.format {
             VertexFormat::Uint32 => ScalarKind::Uint,
-            _ => ScalarKind::Float,
+            VertexFormat::Float32
+            | VertexFormat::Float32x2
+            | VertexFormat::Float32x3
+            | VertexFormat::Float32x4
+            | VertexFormat::Unorm8x4 => ScalarKind::Float,
         };
         for ((entry, location), input) in &inputs {
             if *location == attribute.location && *input != Some(format) {

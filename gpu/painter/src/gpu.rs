@@ -13,7 +13,12 @@ use exact_gpu_device::{
     TextureView,
 };
 use std::collections::VecDeque;
-pub const PAINTER_MEMORY_CAP_BYTES: u64 = 8 * 1024 * 1024;
+pub const PAINTER_MEMORY_CAP_BYTES: u64 = 12 * 1024 * 1024;
+/// What one submission's uploads, at most 1 MiB, can make an executor hold
+/// until that submission completes: on the reference executor a belt run of
+/// 2 MiB for its buffer writes and wgpu's own staging for its coverage write,
+/// at most 1 MiB; on Metal one belt chunk of the 1 MiB it requests.
+pub const SUBMISSION_STAGING_BYTES: u64 = 3 * 1024 * 1024;
 const ATLAS_DIM: u32 = 2048;
 const SOLID: u32 = u32::MAX;
 /// Per-pixel premultiplied colour for a shaded draw, sampled at the pixel's
@@ -406,10 +411,10 @@ impl Painter {
         if self.resources.is_none() {
             return 0;
         }
-        // Reserve a MiB for uniform and completion storage, the 256 KiB destination scratch,
-        // alignment and backing-page rounding.
-        u64::from(ATLAS_DIM).pow(2)
-            + u64::from(MIB) * (2 + self.slots.iter().flatten().count() as u64)
+        // The atlas, the instance buffer, a MiB for uniform and completion storage, the 256 KiB
+        // destination scratch, alignment and backing-page rounding, and the staging of its two
+        // submissions whole: an executor's belt keeps it idle between the painter's frames.
+        u64::from(ATLAS_DIM).pow(2) + u64::from(MIB) * 2 + 2 * SUBMISSION_STAGING_BYTES
     }
     pub fn peak_charged_bytes(&self) -> u64 {
         self.peak
@@ -584,6 +589,10 @@ impl Painter {
         replay.last = Some(id);
         Ok(Progress::Submitted)
     }
+    /// Replay `list` whole, waiting on this thread for its completion. A
+    /// browser's device completes work only after the caller returns to its
+    /// event loop, so on the web a caller drives [`Painter::step`] once a turn.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn replay(
         &mut self,
         d: &mut impl Device,
@@ -619,6 +628,8 @@ impl Painter {
         d.submit(id, &r.destroy(self.pipelines, self.scratch));
         Ok(Progress::Submitted)
     }
+    /// Trim, waiting on this thread; on the web drive [`Painter::trim_step`].
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn trim(&mut self, d: &mut impl Device) -> Result<(), String> {
         while self.trim_step(d)? != Progress::Complete {
             std::thread::yield_now()

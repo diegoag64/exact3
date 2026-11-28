@@ -385,7 +385,7 @@ fn variant(reflection: &ShaderReflection, layouts: Vec<VertexLayout>) -> BakedMe
     let libraries = vec![vec![]; stages.len()];
     let abi = MetalAbi {
         manifest_version: MANIFEST_VERSION,
-        target: MetalTarget::MacOs,
+        target: crate::target(),
         min_os: String::new(),
         msl_version: (2, 4),
         math_mode: MetalMathMode::Safe,

@@ -30,5 +30,5 @@ exact-gpu-web-fixture = { path = "../web/fixture" }
 pollster = "0.4"
 exact-gpu-ring-fixture = { path = "../ring/fixture" }
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+[target.'cfg(any(target_os = "macos", target_env = "sim"))'.dev-dependencies]
 objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLCaptureManager"] }

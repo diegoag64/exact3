@@ -7,7 +7,7 @@ pub const MANIFEST: &str = "shaders.exm";
 pub fn prepare(frame: &Frame, dir: &Path) {
     let rec = exact_gpu_bake::rewrite_frames(
         std::slice::from_ref(frame),
-        MetalTarget::MacOs,
+        exact_gpu_metal::target(),
         MetalMathMode::DefaultFast,
     )
     .unwrap();

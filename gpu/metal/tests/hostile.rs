@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_env = "sim"))]
 //! Mutations of a verified Metal record, each resealed so that only the rule under test
 //! can refuse it. Every one is refused at registration, by name, before Metal loads a
 //! library or creates a buffer, function or pipeline, and a frame naming its key afterwards
@@ -6,9 +6,8 @@
 
 use exact_gpu_bake::bake_metal;
 use exact_gpu_device::*;
-use exact_gpu_manifest::{BakedMetalVariant, MetalMathMode, MetalTarget};
+use exact_gpu_manifest::{BakedMetalVariant, MetalMathMode};
 use exact_gpu_metal::MetalDevice;
-use std::{path::PathBuf, process::Command as Process};
 
 /// `vs_in` and `vs_none` are served by a layout supplying location 0; `vs_far` is not.
 const WGSL: &str = "
@@ -41,7 +40,7 @@ fn baked() -> BakedMetalVariant {
     bake_metal(
         WGSL,
         &[layout()],
-        MetalTarget::MacOs,
+        exact_gpu_metal::target(),
         MetalMathMode::DefaultFast,
     )
     .unwrap()
@@ -52,36 +51,15 @@ fn reseal(v: BakedMetalVariant) -> BakedMetalVariant {
 }
 
 /// A library compiled from hand-written source, for the counts of functions a bake never
-/// writes.
+/// writes, for this process's target through the bake's own compiler and toolchain.
 fn library(source: &str) -> Vec<u8> {
-    let dir: PathBuf = std::env::temp_dir().join(format!(
-        "exact-hostile-{}-{}",
-        std::process::id(),
-        source.len()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("l.metal"), source).unwrap();
-    for args in [
-        &[
-            "metal",
-            "-std=macos-metal2.4",
-            "-mmacosx-version-min=14.0",
-            "-c",
-            "l.metal",
-        ][..],
-        &["metallib", "l.air", "-o", "l.metallib"],
-    ] {
-        let status = Process::new("xcrun")
-            .args(["--sdk", "macosx"])
-            .args(args)
-            .current_dir(&dir)
-            .status()
-            .unwrap();
-        assert!(status.success(), "{args:?}");
-    }
-    let bytes = std::fs::read(dir.join("l.metallib")).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
-    bytes
+    exact_gpu_bake::compile_metal_source(
+        &[source.into()],
+        exact_gpu_metal::target(),
+        MetalMathMode::DefaultFast,
+    )
+    .unwrap()
+    .remove(0)
 }
 
 fn position(v: &BakedMetalVariant, name: &str) -> usize {

@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_env = "sim"))]
 #[path = "support/atlas_overflow.rs"]
 mod atlas_overflow;
 #[allow(dead_code)]

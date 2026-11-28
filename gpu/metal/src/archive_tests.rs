@@ -6,7 +6,7 @@ fn archive_retention_and_save_follow_unique_committed_descriptors() {
     use Command::*;
     let setup = exact_gpu_ring_fixture::case(1, 15, 0);
     let mut baked =
-        exact_gpu_bake::rewrite_frames(&[setup], MetalTarget::MacOs, MetalMathMode::DefaultFast)
+        exact_gpu_bake::rewrite_frames(&[setup], crate::target(), MetalMathMode::DefaultFast)
             .unwrap();
     let mut frame = baked.frames.pop().unwrap();
     let at = frame
@@ -109,7 +109,7 @@ fn stale_library_archive_is_ignored_and_rebuilt() {
                 .unwrap();
             frame.bytes[at..at + needle.len()].copy_from_slice(b"return -input.color;");
         }
-        exact_gpu_bake::rewrite_frames(&[frame], MetalTarget::MacOs, MetalMathMode::DefaultFast)
+        exact_gpu_bake::rewrite_frames(&[frame], crate::target(), MetalMathMode::DefaultFast)
             .unwrap()
     };
     let a = bake(false);
@@ -191,7 +191,7 @@ fn seeded_cached_archive_open_exception_is_a_miss() {
     let path = scratch.0.join("archive");
     let recording = exact_gpu_bake::rewrite_frames(
         &[exact_gpu_ring_fixture::case(1, 15, 0)],
-        MetalTarget::MacOs,
+        crate::target(),
         MetalMathMode::DefaultFast,
     )
     .unwrap();
@@ -242,7 +242,7 @@ fn replaced_variant_drops_its_collecting_descriptors_and_cached_export() {
     assert!(replacements.next().is_none());
     other.bytes[offset..offset + authored.len()].copy_from_slice(b"return -input.color;");
     let bake = |frame| {
-        exact_gpu_bake::rewrite_frames(&[frame], MetalTarget::MacOs, MetalMathMode::DefaultFast)
+        exact_gpu_bake::rewrite_frames(&[frame], crate::target(), MetalMathMode::DefaultFast)
             .unwrap()
     };
     let mut first = bake(setup);

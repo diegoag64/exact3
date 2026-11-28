@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_env = "sim"))]
 
 use exact_gpu_device::*;
 use exact_gpu_metal::{MetalDevice, MetalSurfaceConfig};
@@ -342,5 +342,16 @@ fn nil_required_drawable_objects_refuse_then_real_drawable_commits_on_same_handl
                 ..
             }]
         ));
+        // The Simulator's drawable has no presented handler: the presenting
+        // frame's completion sets the first-picture flag.
+        #[cfg(target_env = "sim")]
+        {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !d.metal_surface(SURFACE).unwrap().first_picture_presented() {
+                assert!(std::time::Instant::now() < deadline, "no first picture");
+                let _ = d.poll();
+                std::thread::yield_now();
+            }
+        }
     }
 }

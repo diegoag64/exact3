@@ -4,18 +4,22 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 mod archive;
 mod ffi;
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(debug_assertions)]
+mod memory;
+#[cfg(all(test, any(target_os = "macos", target_env = "sim")))]
 #[path = "../tests/support/poll_fault.rs"]
 mod poll_fault;
 mod render;
 mod resources;
 mod surface;
-#[cfg(all(test, target_os = "macos", debug_assertions))]
+#[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
 mod tests;
 mod transfer;
 mod validate;
 use exact_gpu_device::*;
 use exact_gpu_manifest::*;
+#[cfg(debug_assertions)]
+pub use memory::MetalMemory;
 use objc2::{
     rc::{Retained, autoreleasepool},
     runtime::ProtocolObject,
@@ -93,6 +97,9 @@ pub struct MetalDevice {
     queue: Obj<dyn MTLCommandQueue>,
     event: Obj<dyn MTLSharedEvent>,
     zeros: Obj<dyn MTLBuffer>,
+    /// What a pipeline without depth sets: compare always, no writes. An
+    /// encoder takes no nil state (Metal's API validation refuses it).
+    no_depth: Obj<dyn MTLDepthStencilState>,
     table: ResourceTable,
     resources: Map,
     shaders: Libraries,
@@ -120,7 +127,7 @@ pub struct MetalDevice {
     fail_allocation: Option<usize>,
     #[cfg(debug_assertions)]
     staged_probe: Option<objc2::rc::Weak<ProtocolObject<dyn MTLBuffer>>>,
-    #[cfg(all(test, target_os = "macos", debug_assertions))]
+    #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
     seed: tests::Seed,
     // Encoding and release belong to the session's GPU thread.
     _thread: std::marker::PhantomData<std::rc::Rc<()>>,
@@ -175,6 +182,9 @@ impl MetalDevice {
                 .ok_or("Metal shared event unavailable")?;
             let zeros = transfer::shared(&raw, 256 << 10)?;
             ffi::zero(&zeros)?;
+            let no_depth = raw
+                .newDepthStencilStateWithDescriptor(&*ffi::depth_descriptor()?)
+                .ok_or("Metal depth state allocation failed")?;
             let max_buffer = raw.maxBufferLength() as u64;
             let max_dimension = if base { 16384 } else { 8192 };
             let adapter = identity(&raw);
@@ -185,6 +195,7 @@ impl MetalDevice {
                 queue,
                 event,
                 zeros,
+                no_depth,
                 table,
                 max_buffer,
                 max_dimension,
@@ -209,7 +220,7 @@ impl MetalDevice {
                 fail_allocation: None,
                 #[cfg(debug_assertions)]
                 staged_probe: None,
-                #[cfg(all(test, target_os = "macos", debug_assertions))]
+                #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
                 seed: tests::Seed::None,
                 _thread: Default::default(),
             })
@@ -614,7 +625,7 @@ impl MetalDevice {
                 transfers,
             });
         }
-        #[cfg(all(test, target_os = "macos", debug_assertions))]
+        #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
         if self.seed == tests::Seed::ExtraBuffer {
             tests::extra_buffer(self);
         }
@@ -681,13 +692,13 @@ impl MetalDevice {
         let completed = self.event.signaledValue();
         #[cfg(debug_assertions)]
         let completed = {
-            #[cfg(all(test, target_os = "macos"))]
+            #[cfg(all(test, any(target_os = "macos", target_env = "sim")))]
             let hold = if self.seed == tests::Seed::ReuseBeforeCompletion {
                 None
             } else {
                 self.hold
             };
-            #[cfg(not(all(test, target_os = "macos")))]
+            #[cfg(not(all(test, any(target_os = "macos", target_env = "sim"))))]
             let hold = self.hold;
             completed.min(hold.unwrap_or(u64::MAX))
         };
@@ -785,7 +796,8 @@ fn identity(device: &ProtocolObject<dyn MTLDevice>) -> AdapterIdentity {
         device: id as u32,
     }
 }
-fn target() -> MetalTarget {
+/// The library target this build of the executor loads.
+pub fn target() -> MetalTarget {
     if cfg!(target_env = "macabi") {
         return MetalTarget::MacOs;
     }

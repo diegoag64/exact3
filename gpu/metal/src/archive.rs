@@ -370,6 +370,6 @@ pub(super) fn pipeline(
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_env = "sim")))]
 #[path = "archive_tests.rs"]
 mod tests;

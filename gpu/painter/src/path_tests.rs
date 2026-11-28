@@ -26,8 +26,21 @@ fn antipodal_arc_has_a_finite_half_circle() {
         &mut Allowance::unlimited(),
     )
     .unwrap();
-    assert!(points.contains(&[0., 8.]), "{points:?}");
-    assert!(points.iter().flatten().all(|n| n.is_finite()));
+    assert!(half_circle(&points), "{points:?}");
+}
+/// The upper half circle of radius 8 from (8, 0): through (0, 8), finite.
+fn half_circle(points: &[Point]) -> bool {
+    points.contains(&[0., 8.]) && points.iter().flatten().all(|n| n.is_finite())
+}
+#[test]
+fn seeded_an_antipodal_arc_that_divides_by_its_zero_chord_midpoint_is_refused() {
+    let (a, b) = ([8f32, 0.], [-8f32, 0.]);
+    let chord_mid = times(add(a, b), 0.5);
+    let scale = chord_mid[0].abs().max(chord_mid[1].abs());
+    // The bisector found by normalising the chord's midpoint, which is zero.
+    let dir = chord_mid.map(|v| v / scale);
+    let bisector = times(dir, (dot(a, a) / dot(dir, dir)).sqrt());
+    assert!(!half_circle(&[a, bisector, b]));
 }
 
 #[test]

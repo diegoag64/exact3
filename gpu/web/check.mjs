@@ -15,6 +15,19 @@ const fix = process.argv.includes('--fix') ? process.argv[process.argv.indexOf('
 const seed = process.argv.includes('--seed') ? process.argv[process.argv.indexOf('--seed') + 1] : '';
 const seeds = ['wrong-clear', 'worker-clear', 'out-of-order', 'replay', 'reply-truncated', 'stale-handle', 'lost-write', 'no-webgpu', 'whole-buffer', 'early-drop', 'idle-poll', 'recovery-consumed', 'live-recovery', 'detach-ignored', 'resize-ignored', 'lost-attachments'];
 assert(!seed || seeds.includes(seed), `unknown seed ${seed}`);
+// The painter's step case (gpu/painter/tests/support/steps.rs) as a WebAssembly
+// module with no imports, built for the browser's target; Cargo names the file.
+// The server answers its two paths from memory, outside the checked dist.
+async function painterSteps() {
+  const p = Bun.spawn(['cargo', 'build', '--release', '--manifest-path', 'gpu/Cargo.toml', '-p', 'exact-gpu-painter-web', '--target', 'wasm32-unknown-unknown', '--message-format=json'], { stdout: 'pipe', stderr: 'inherit' });
+  const out = await new Response(p.stdout).text();
+  assert.equal(await p.exited, 0, 'build the painter step module');
+  const files = out.split('\n').filter(Boolean).map(line => JSON.parse(line))
+    .flatMap(m => m.reason === 'compiler-artifact' && m.target?.name === 'exact_gpu_painter_web' ? m.filenames : []);
+  const file = files.find(f => f.endsWith('.wasm'));
+  assert(file, 'Cargo named no painter step module');
+  return new Map([['/painter-steps.wasm', [await readFile(file), 'application/wasm']], ['/painter-steps.html', ['<!doctype html>', 'text/html']]]);
+}
 export async function launchBrowser(executable, args, { owner = new Owner(), ...options } = {}) {
   return connectedBrowser(owner, executable, { ...options, args, name: options.name ?? 'browser' });
 }
@@ -25,9 +38,11 @@ export async function check() {
   const outcome = await owner.run(async () => {
     await run([process.execPath, 'gpu/web/build.mjs']);
     await run([process.execPath, 'gpu/web/build.mjs', '--check']);
+    const steps = await painterSteps();
     await run(['cargo', 'test', '--manifest-path', 'gpu/Cargo.toml', '-p', 'exact-gpu-web-fixture', '--test', 'record', '--', '--nocapture'], { GPU_WEB_RECORD: resolve('gpu/web/dist') });
     server = await ownedServer(owner, () => createServer(async (req, res) => {
       const path = new URL(req.url, 'http://localhost').pathname;
+      if (steps.has(path)) { const [body, type] = steps.get(path); res.setHeader('Content-Type', type); res.end(body); return; }
       const root = resolve('gpu/web/dist'), file = resolve(root, '.' + path), within = relative(root, file);
       if (!within || within === '..' || within.startsWith(`..${sep}`) || isAbsolute(within)) { res.writeHead(403).end(); return; }
       try {
@@ -48,6 +63,17 @@ export async function check() {
     const page = await browser.newPage({ viewport: { width: 800, height: 600 }, deviceScaleFactor: 1 });
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
+    // The painter driven one call a turn, in a page of its own: a failed assertion traps.
+    const stepsPage = await browser.newPage();
+    try {
+      await stepsPage.goto(origin + '/painter-steps.html');
+      report.painterSteps = await stepsPage.evaluate(async () => {
+        const { instance } = await WebAssembly.instantiate(await (await fetch('./painter-steps.wasm')).arrayBuffer(), {});
+        return [64, 1024].map(rows => ({ rows, submissions: instance.exports.painter_steps(rows) }));
+      });
+    } finally { await stepsPage.close(); }
+    assert(report.painterSteps[0].submissions >= 1 && report.painterSteps[1].submissions > report.painterSteps[0].submissions, `painter steps ${JSON.stringify(report.painterSteps)}`);
+    console.error(JSON.stringify({ step: 'painter.steps', result: report.painterSteps }));
     await page.exposeFunction('snapshotSurfaces', async (phase, sides) => {
       for (const [index, side] of sides.entries()) {
         const png = await page.locator(`#surface${index + 1}`).screenshot();

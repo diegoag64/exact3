@@ -4,6 +4,7 @@ pub(super) fn render(
     pass: &PassDesc,
     commands: &[Command],
     r: &Resources,
+    no_depth: Option<&ProtocolObject<dyn MTLDepthStencilState>>,
     count: &mut MetalCounters,
 ) -> Result<(), String> {
     let d = ffi::pass_descriptor()?;
@@ -99,7 +100,7 @@ pub(super) fn render(
                     Cull::Front => MTLCullMode::Front,
                     Cull::Back => MTLCullMode::Back,
                 });
-                enc.setDepthStencilState(p.depth.as_deref());
+                enc.setDepthStencilState(p.depth.as_deref().or(no_depth));
                 let (bias, slope) = p
                     .desc
                     .depth

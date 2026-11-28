@@ -13,7 +13,7 @@ struct Bucket {
 }
 
 impl Belt {
-    #[cfg(all(test, target_os = "macos", debug_assertions))]
+    #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
     pub fn largest_request(&self) -> Option<usize> {
         self.0.keys().next_back().copied()
     }
@@ -38,6 +38,11 @@ impl Belt {
             bucket.free.truncate(bucket.quota);
             bucket.quota != 0
         });
+    }
+    #[cfg(debug_assertions)]
+    pub fn idle_bytes(&self) -> u64 {
+        let chunks = self.0.values().flat_map(|b| &b.free);
+        chunks.map(|c| crate::memory::size(&*c.buffer)).sum()
     }
     pub fn recycle(&mut self, chunks: Vec<Chunk>) {
         for chunk in chunks {
@@ -120,6 +125,13 @@ impl<'a> Blit<'a> {
 }
 
 impl Transfers {
+    /// The upload chunks and readback buffers this submission holds.
+    #[cfg(debug_assertions)]
+    pub fn held_bytes(&self) -> u64 {
+        let chunks = self.chunks.iter().map(|c| &c.buffer);
+        let buffers = chunks.chain(self.reads.iter().map(|r| &r.buffer));
+        buffers.map(|b| crate::memory::size(&**b)).sum()
+    }
     fn reserve(
         &mut self,
         device: &mut MetalDevice,
@@ -213,7 +225,21 @@ impl Transfers {
                         .iter()
                         .position(|c| matches!(c, Command::EndRenderPass))
                         .expect("validated pass");
-                    render::render(scope, pass, &commands[..end], &r, &mut device.count)?;
+                    #[cfg(all(
+                        test,
+                        any(target_os = "macos", target_env = "sim"),
+                        debug_assertions
+                    ))]
+                    let no_depth =
+                        (device.seed != tests::Seed::NilDepthState).then_some(&*device.no_depth);
+                    #[cfg(not(all(
+                        test,
+                        any(target_os = "macos", target_env = "sim"),
+                        debug_assertions
+                    )))]
+                    let no_depth = Some(&*device.no_depth);
+                    let commands = &commands[..end];
+                    render::render(scope, pass, commands, &r, no_depth, &mut device.count)?;
                     iter.nth(end);
                     let stores = pass.colors.iter().map(|a| (a.view, a.store, a.resolve));
                     let depth = pass.depth.iter().map(|a| (a.view, a.store, None));
@@ -222,7 +248,11 @@ impl Transfers {
                         let key = Retained::as_ptr(raw) as usize;
                         let ordinary = by_object(&r, raw)
                             .is_some_and(|t| !t.desc.usage.contains(TextureUsage::TRANSIENT));
-                        #[cfg(all(test, target_os = "macos", debug_assertions))]
+                        #[cfg(all(
+                            test,
+                            any(target_os = "macos", target_env = "sim"),
+                            debug_assertions
+                        ))]
                         let ordinary = ordinary && device.seed != tests::Seed::KeepDiscarded;
                         if store == Store::Discard && resolve.is_none() && ordinary {
                             discarded.insert(key);

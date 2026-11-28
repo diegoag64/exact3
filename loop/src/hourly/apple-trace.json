@@ -18886,5 +18886,21 @@
       "uninstall"
     ],
     "slots": 1
+  },
+  {
+    "id": "gpu-ios-simulator",
+    "command": "cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-bake --lib compiler -- --include-ignored && gpu/scripts/simulator --self-test && gpu/scripts/simulator",
+    "recording": "1336ae47479297bc11a76f311733c553ce1b60c48737d76ce11b925f62e2aa4c",
+    "writes": [],
+    "simctl": [
+      "boot",
+      "bootstatus",
+      "create",
+      "delete",
+      "list",
+      "shutdown",
+      "spawn"
+    ],
+    "slots": 1
   }
 ]

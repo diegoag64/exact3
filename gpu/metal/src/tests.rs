@@ -8,6 +8,7 @@ pub(super) enum Seed {
     SkipBufferZero,
     KeepStagedBuffer,
     KeepDiscarded,
+    NilDepthState,
 }
 
 pub(super) fn extra_buffer(d: &mut MetalDevice) {
@@ -382,4 +383,56 @@ fn a_refused_frame_leaves_the_discarded_record() {
     let reads: Vec<_> = reads.into_iter().flatten().collect();
     assert_eq!(reads, copy_fixture::discarded_expected());
     assert!(d.discarded.is_empty(), "each read texture is defined");
+}
+
+#[allow(dead_code)]
+#[path = "../../wgpu/tests/fixtures/render_modes.rs"]
+mod modes;
+
+const VALIDATED: &str = "EXACT_METAL_VALIDATED_CHILD";
+
+/// In a child under Metal's API validation, draw with a pipeline without
+/// depth; elsewhere, do nothing.
+#[test]
+fn validated_draw_without_depth() {
+    let Some(seed) = std::env::var_os(VALIDATED) else {
+        return;
+    };
+    let rec = exact_gpu_bake::rewrite_frames(
+        &[modes::frame(SampleCount::One, false, false)],
+        crate::target(),
+        exact_gpu_manifest::MetalMathMode::DefaultFast,
+    )
+    .unwrap();
+    let mut d = device();
+    if seed == "nil" {
+        d.seed = Seed::NilDepthState;
+    }
+    d.register_shaders(rec.metal_variants).unwrap();
+    d.submit(SubmissionId(1), &rec.frames[0]);
+    assert!(d.event.waitUntilSignaledValue_timeoutMS(d.serial, 5000));
+    let replies = d.poll();
+    assert!(
+        replies.iter().any(|r| r.body == ReplyBody::Committed),
+        "{replies:?}"
+    );
+}
+
+fn under_validation(seed: &str) -> bool {
+    std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::validated_draw_without_depth"])
+        .env("MTL_DEBUG_LAYER", "1")
+        .env(VALIDATED, seed)
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+/// A pipeline without depth sets the device's default depth state, which
+/// Metal's API validation accepts; the seed sets nil, which it refuses.
+#[test]
+fn seeded_a_nil_depth_state_is_refused_by_metal_validation() {
+    assert!(under_validation("default"));
+    assert!(!under_validation("nil"));
 }

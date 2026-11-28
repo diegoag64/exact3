@@ -195,6 +195,7 @@ dependencies = [
  "exact-gpu-metal",
  "exact-gpu-painter",
  "exact-gpu-wgpu",
+ "objc2-metal",
  "pollster",
  "serde",
  "serde_json",

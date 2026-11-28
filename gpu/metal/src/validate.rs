@@ -368,14 +368,14 @@ fn index_bytes(format: IndexFormat) -> u64 {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_env = "sim")))]
 #[path = "validation_tests.rs"]
 mod tests;
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_env = "sim")))]
 #[path = "invalidation_tests.rs"]
 mod invalidation_tests;
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_env = "sim")))]
 #[path = "serves_tests.rs"]
 mod serves_tests;

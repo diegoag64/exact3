@@ -242,6 +242,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-gpu-painter-web"
+version = "0.1.0"
+dependencies = [
+ "exact-gpu-device",
+ "exact-gpu-painter",
+]
+
+[[package]]
 name = "exact-gpu-ring-fixture"
 version = "0.1.0"
 dependencies = [

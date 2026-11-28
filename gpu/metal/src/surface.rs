@@ -75,7 +75,7 @@ impl MetalSurface {
     ) {
         let drawable = ProtocolObject::from_ref(drawable);
         if !self.first_picture_presented() {
-            ffi::on_presented(drawable, self.first_picture_presented.clone());
+            ffi::on_presented(cmd, drawable, self.first_picture_presented.clone());
         }
         cmd.presentDrawable(drawable);
     }

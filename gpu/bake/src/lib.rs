@@ -9,6 +9,16 @@ mod compiler;
 mod metal;
 pub use metal::{MetalTranslation, bake_metal, translate_metal};
 
+/// Compiles Metal source to one library a source, for `target`, with the flags and
+/// the toolchain a bake uses: for tests that need a library no bake writes.
+pub fn compile_metal_source(
+    sources: &[String],
+    target: exact_gpu_manifest::MetalTarget,
+    math_mode: exact_gpu_manifest::MetalMathMode,
+) -> Result<Vec<Vec<u8>>, String> {
+    compiler::compile(sources, target, math_mode).map(|(_, libraries)| libraries)
+}
+
 #[cfg(test)]
 mod tests;
 

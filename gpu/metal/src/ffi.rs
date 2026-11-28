@@ -261,7 +261,7 @@ fn compile_pipeline(
     };
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_env = "sim")))]
 #[test]
 fn pipeline_callback_releases_unclaimed_result() {
     autoreleasepool(|_| {
@@ -575,16 +575,46 @@ pub(super) fn srgb_space()
         objc2_core_graphics::kCGColorSpaceSRGB
     }))
 }
+/// Set `flag` when the drawable is shown. The iOS Simulator's drawable has no
+/// presented handler; there [`presenting_completion`] stands for it.
 pub(super) fn on_presented(
+    cmd: &ProtocolObject<dyn MTLCommandBuffer>,
     drawable: &ProtocolObject<dyn MTLDrawable>,
     flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
+    if !objc2::runtime::NSObjectProtocol::respondsToSelector(
+        drawable,
+        objc2::sel!(addPresentedHandler:),
+    ) {
+        let block = presenting_completion(flag);
+        // SAFETY: D2 keeps executor tables on the GPU thread. Metal copies the live block
+        // before the buffer commits; its only capture is the owned, thread-safe flag.
+        unsafe { cmd.addCompletedHandler(block2::RcBlock::as_ptr(&block)) };
+        return;
+    }
     let block = block2::RcBlock::new(move |_: NonNull<ProtocolObject<dyn MTLDrawable>>| {
         flag.store(true, std::sync::atomic::Ordering::Release);
     });
     // SAFETY: D2 keeps executor tables on the GPU thread. Metal copies the live block,
     // whose only capture is an owned, thread-safe first-picture flag.
     unsafe { drawable.addPresentedHandler(block2::RcBlock::as_ptr(&block)) }
+}
+/// A command buffer's completed handler.
+pub(super) type CompletedHandler =
+    block2::RcBlock<dyn Fn(NonNull<ProtocolObject<dyn MTLCommandBuffer>>)>;
+/// The completed handler of the command buffer that presents a drawable without a
+/// presented handler. It sets `flag` only when that buffer's status is completed, so
+/// there the flag means the presenting command buffer completed without error;
+/// whether the picture was shown cannot be observed on such a drawable.
+pub(super) fn presenting_completion(
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> CompletedHandler {
+    block2::RcBlock::new(move |cmd: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+        // SAFETY: Metal calls the handler with the live command buffer it was added to.
+        if unsafe { cmd.as_ref() }.status() == MTLCommandBufferStatus::Completed {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
+    })
 }
 pub(super) fn copy_image(
     blit: &ProtocolObject<dyn MTLBlitCommandEncoder>,
@@ -638,6 +668,6 @@ pub(super) fn copy_region(
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_env = "sim")))]
 #[path = "../tests/support/ffi_faults.rs"]
 mod tests;
