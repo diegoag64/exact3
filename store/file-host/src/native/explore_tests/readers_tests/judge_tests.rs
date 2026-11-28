@@ -1,5 +1,6 @@
 //! The three readers of one image, and the unit an image holds that nothing needs.
 use super::super::*;
+use super::cells_tests;
 use exact_store_reader::read_native_synced;
 use exact_store_web::native::Slots;
 use std::os::unix::fs::FileExt;
@@ -45,6 +46,8 @@ pub struct Leg {
     /// The open's operations, then the first slice's.
     pub ops: Vec<NativeOp>,
     pub opened: usize,
+    /// Each maintenance call's end in `ops` and its kind (`cells_tests::kind`).
+    pub slices: Vec<(usize, String)>,
     /// Laws the leg broke after its open returned.
     pub broken: Vec<(&'static str, String)>,
     /// What the leg removed of the files no root named before its open, by kind.
@@ -67,6 +70,11 @@ pub enum Seed {
     UnlinkBeforeHead,
     /// The writer's open recovers with the replaced log unlinked before its root.
     RetireEarly,
+    /// The writer's open certifies a root that names its frozen log to the newest head's
+    /// end, not its chain's.
+    FrozenAtHeadEnd,
+    /// A second cut's first job after a restart syncs its run files after its root.
+    RootBeforeSync,
     /// The writer's first slice sweeps logs and spares and leaves written run files no root
     /// names.
     SweepKeepsRuns,
@@ -205,21 +213,30 @@ fn written_end(b: &[u8]) -> usize {
 }
 
 /// The writer opens `image` placed in `scratch`, scans, runs its first maintenance slice
-/// (the sweep among it), scans again, and is killed; the independent reader then reads what
-/// the slice left, and a second open must return every row the first returned.
-pub fn writer_leg(image: &Image, host: &NativeDirectory, seed: Seed, scratch: &mut Scratch) -> Leg {
+/// (the sweep among it), and where `through`, further slices until its first job has
+/// published or ended; it scans again and is killed. The independent reader then reads what
+/// the slices left, and a second open must return every row the first returned.
+pub fn writer_leg(
+    image: &Image,
+    host: &NativeDirectory,
+    seed: Seed,
+    scratch: &mut Scratch,
+    through: bool,
+) -> Leg {
     let before = scratch.place(image);
-    let (leg, after) = leg(before, host, seed);
+    let (leg, after) = leg(before, host, seed, through);
     scratch.left = after.unwrap_or_else(|| Tree::take(scratch.dir.path()).image());
     leg
 }
 
 /// The leg, and the directory it leaves when nothing after the slice's reading changed it.
-fn leg(before: Tree, host: &NativeDirectory, seed: Seed) -> (Leg, Option<Image>) {
+fn leg(before: Tree, host: &NativeDirectory, seed: Seed, through: bool) -> (Leg, Option<Image>) {
     let root = before.root.clone();
     host.events.take();
-    if seed == Seed::RetireEarly {
-        host.medium.borrow_mut().defect = Defect::RetireEarly;
+    match seed {
+        Seed::RetireEarly => host.medium.borrow_mut().defect = Defect::RetireEarly,
+        Seed::FrozenAtHeadEnd => host.medium.borrow_mut().defect = Defect::FrozenAtHeadEnd,
+        _ => {}
     }
     let open = || match host.open(&root, 1) {
         Err(Refusal::Superseded { recorded, .. }) => host.open(&root, recorded),
@@ -232,6 +249,7 @@ fn leg(before: Tree, host: &NativeDirectory, seed: Seed) -> (Leg, Option<Image>)
         before: Some(before),
         ops: Vec::new(),
         opened: 0,
+        slices: Vec::new(),
         broken: Vec::new(),
         swept: Vec::new(),
     };
@@ -258,50 +276,50 @@ fn leg(before: Tree, host: &NativeDirectory, seed: Seed) -> (Leg, Option<Image>)
     leg.ops = host.events.take();
     leg.opened = leg.ops.len();
     leg.reading = Ok(rows.clone());
-    if seed == Seed::SweepKeepsRuns {
-        host.medium.borrow_mut().defect = Defect::SweepKeepsRuns;
-    }
-    let sliced = h.maintain();
-    host.medium.borrow_mut().defect = Defect::None;
-    match sliced {
-        Err(e) => leg.broken.push(("slice-refused", format!("{e:?}"))),
-        Ok(_) => match all_rows(&h) {
+    // The first slice; where `through`, more until a job has published or ended.
+    loop {
+        let was = cells_tests::service(&h);
+        if seed == Seed::SweepKeepsRuns && leg.slices.is_empty() {
+            host.medium.borrow_mut().defect = Defect::SweepKeepsRuns;
+        }
+        let answer = h.maintain();
+        host.medium.borrow_mut().defect = Defect::None;
+        leg.ops.extend(host.events.take());
+        let kind = cells_tests::kind(&was, &cells_tests::service(&h));
+        let ended = cells_tests::ends_job(&kind);
+        leg.slices.push((leg.ops.len(), kind));
+        if leg.slices.len() == 1 {
+            swept(&mut leg, &Tree::take(&root).image());
+        }
+        let more = match answer {
+            Err(e) => {
+                leg.broken.push(("slice-refused", format!("{e:?}")));
+                break;
+            }
+            Ok(more) => more,
+        };
+        match all_rows(&h) {
             Ok(after) if after == rows => {}
             other => leg.broken.push((
                 "slice-changed-rows",
                 format!(
-                    "the scan after the slice found {:?}",
+                    "the scan after slice {} found {:?}",
+                    leg.slices.len(),
                     other.map(|r| r.len())
                 ),
             )),
-        },
+        }
+        leg.ops.extend(host.events.take());
+        if !through || ended || !more || leg.slices.len() == THROUGH_SLICES {
+            break;
+        }
     }
-    leg.ops.extend(host.events.take());
     drop(h);
     if seed == Seed::SweepNamed {
         remove_named(&root);
     }
     // Every file the selected root names still exists: the independent reader reads it.
     let after = Tree::take(&root).image();
-    // Once the sweep has run, every file of the store is one its root names or one the leg
-    // made: a name a cut returned, of a retired log or run file, a staged or handed-back
-    // spare, is gone (LLP 1172.026.004.002.003 §10).
-    let made: Vec<String> = (leg.ops.iter())
-        .filter_map(|op| match op {
-            NativeOp::Create(_, p) => Some(p.file_name()?.to_string_lossy().into_owned()),
-            _ => None,
-        })
-        .collect();
-    for (name, _) in unnamed(&after).iter().filter(|(n, _)| !made.contains(n)) {
-        let detail = format!("after the sweep the directory holds {name}, which no root names");
-        leg.broken.push(("unnamed-file-swept", detail));
-    }
-    if let Some(before) = &leg.before {
-        let gone = unnamed(&before.image());
-        let left = unnamed(&after);
-        let removed = gone.iter().filter(|(n, _)| !left.iter().any(|l| &l.0 == n));
-        leg.swept = removed.map(|(n, b)| kind(n, b)).collect();
-    }
     match independent(&after) {
         Ok((r, _)) if r == rows => {}
         other => leg.broken.push((
@@ -324,6 +342,32 @@ fn leg(before: Tree, host: &NativeDirectory, seed: Seed) -> (Leg, Option<Image>)
     }
     let quiet = !host.events.take().iter().any(NativeOp::changes);
     (leg, quiet.then_some(after))
+}
+
+/// The most slices a leg run through its first job takes.
+const THROUGH_SLICES: usize = 16;
+
+/// Once the sweep, in the first slice, has run, every file of the store is one its root
+/// names or one the leg made: a name a cut returned, of a retired log or run file, a staged
+/// or handed-back spare, is gone (LLP 1172.026.004.002.003 §10). Judged on `after`, the
+/// directory the first slice left, before a leg run through its first job writes more.
+fn swept(leg: &mut Leg, after: &Image) {
+    let made: Vec<String> = (leg.ops.iter())
+        .filter_map(|op| match op {
+            NativeOp::Create(_, p) => Some(p.file_name()?.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    for (name, _) in unnamed(after).iter().filter(|(n, _)| !made.contains(n)) {
+        let detail = format!("after the sweep the directory holds {name}, which no root names");
+        leg.broken.push(("unnamed-file-swept", detail));
+    }
+    if let Some(before) = &leg.before {
+        let gone = unnamed(&before.image());
+        let left = unnamed(after);
+        let removed = gone.iter().filter(|(n, _)| !left.iter().any(|l| &l.0 == n));
+        leg.swept = removed.map(|(n, b)| kind(n, b)).collect();
+    }
 }
 
 /// The files of the selected incarnation its selected root does not name, by leaf name.
@@ -600,7 +644,7 @@ fn placement_differs(stale: bool) -> Vec<String> {
     h.commit(&put(&[1], 50), Durability::Strict).unwrap();
     drop(h);
     let store = Tree::take(root.path()).image();
-    let leg = writer_leg(&store, &host, Seed::None, &mut scratch);
+    let leg = writer_leg(&store, &host, Seed::None, &mut scratch, true);
     if leg.reading.as_ref().map(Vec::len) != Ok(1) || !leg.broken.is_empty() {
         out.push(format!(
             "the leg read {:?}, broke {:?}",

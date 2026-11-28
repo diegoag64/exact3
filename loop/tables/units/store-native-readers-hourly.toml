@@ -1,15 +1,16 @@
 check = "cargo test --release -p exact-store-file-host --features observe --lib native::explore_tests::readers_tests -- --ignored --nocapture --skip readers_reading"
 
 gate = false
-# 767,403 writer legs at the row's 4.433 ms of processor a leg: 536,075 on unique images of
-# first and second cuts and 221,794 on mutants over the six histories, and 9,534 in the
-# five seeds and the first-commit test, counted from one invocation of the check on a
-# 96-core Linux machine, which read 1,923.4 s user and 1,111.5 s system.
-hourly_seconds = 3401.9
+# 741,900 writer legs at the row's 4.433 ms of processor a leg: 694,760 on every image of
+# every first cut and its mutant, 7,677 on second cuts spent by cell (16 images a cell at
+# most, 1,443 of them inside the first job after a restart, on 333 legs run through it) over
+# the six histories, and 39,463 in the nine seeds, counted from one invocation of the check
+# on a 96-core Linux machine, which read 2,110.6 s user and 1,236.4 s system.
+hourly_seconds = 3288.8
 requires = ["test \"$(uname -s)\" = Darwin || test \"$(uname -s)\" = Linux"]
 
 paths = ["store/file-host/src/native", "store/faults/src/native.rs", "store/web/src/native", "store/reader/src/native.rs"]
 
 package = "exact-store-file-host"
 
-reason = "Six histories, one of jobs appended over calls with a holder discarded after Full, cut at every operation, each image judged by the reader in another process, the independent reader and a writer's open and first slice, with one unit nothing needs damaged; second cuts through a writing open on the first image of each call, one in 256 by digest and before every kind of operation at least once a history; no finding, and each of five seeds refused on an image it names."
+reason = "Six histories, one of jobs appended over calls with a holder discarded after Full, cut at every operation, each image judged by the reader in another process, the independent reader and a writer's open and first slice, with one unit nothing needs damaged; second cuts by cell, each cell a history meets listed in cells.txt and judged at least its floor, a quota of legs run through their first job; no finding, and each of nine seeds refused on an image it names."

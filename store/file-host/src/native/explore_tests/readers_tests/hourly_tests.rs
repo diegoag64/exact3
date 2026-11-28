@@ -1,31 +1,28 @@
 //! The readers instrument's runs: a short history in the gate, every history and each seed
-//! hourly. A seed is refused by the law it breaks, on an image the refusal names.
+//! hourly. A history holds when every cell of coverage it meets is listed in `cells.txt`
+//! and judged at least its floor's times; a seed is refused by the law it breaks, on an
+//! image the refusal names.
 use super::*;
+
+const CELLS: &str = include_str!("cells.txt");
+
+/// A second cut judges at most this many images of each cell.
+const QUOTA: usize = 16;
+/// Of each first cut's cell, this many legs that hold a job run through their first job.
+const THROUGH: usize = 4;
 
 fn history(name: &str) -> History {
     let found = histories().into_iter().find(|h| h.name == name);
     found.unwrap_or_else(|| panic!("no history {name}"))
 }
 
-/// Runs `name` under `bounds` and answers its counts; fails on any violation not pinned
-/// in `findings.txt`, where second cuts are made on any kind of operation of a writing
-/// open that none was made before, and on fewer unique images than `floor` gives, of first
-/// cuts and of second cuts.
-fn holds(name: &str, bounds: Bounds, floor: [usize; 2]) -> Counts {
+/// Runs `name` under `bounds`, prints its counts and cell table, and fails on any violation
+/// not pinned in `findings.txt`.
+fn holds(name: &str, bounds: Bounds) -> Counts {
     let (found, counts, line) = reading(&history(name), bounds);
-    println!("{line}");
+    println!("{line}\n{}", counts.cells.table());
     let failures = compare("readers", &found, &|_| true);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    let uncut = counts.uncut();
-    assert!(
-        uncut.is_empty() || bounds.second == 0,
-        "{name}: no second cut before {uncut:?}"
-    );
-    let unique = [counts.unique, counts.second_unique];
-    assert!(
-        unique[0] >= floor[0] && unique[1] >= floor[1],
-        "{name}: {unique:?} unique images of first and second cuts, under the floor {floor:?}"
-    );
     counts
 }
 
@@ -35,10 +32,13 @@ fn holds(name: &str, bounds: Bounds, floor: [usize; 2]) -> Counts {
 fn a_first_commit_meets_every_law_of_the_three_readers() {
     let bounds = Bounds {
         calls: 1,
-        second: 0,
+        quota: 0,
+        through: 0,
         seed: Seed::None,
+        drop: None,
     };
-    holds("recovery", bounds, [17, 0]);
+    let counts = holds("recovery", bounds);
+    assert!(counts.unique >= 17, "{} unique images", counts.unique);
 }
 
 /// The findings file pins nothing: every instrument's law holds on the tree.
@@ -52,65 +52,97 @@ fn the_findings_file_pins_nothing() {
     }
 }
 
-/// Every history to its end: first cuts of every image, and second cuts by the sample
-/// `Bounds::second` states, one in 256 by digest. A history's floors are its unique images
-/// on this tree less a margin for the sample, which random identities move from run to run.
-fn whole(name: &str, floor: [usize; 2]) {
-    let bounds = Bounds {
+/// The bounds of a whole history: every call, every first cut, second cuts by cell.
+fn every(seed: Seed) -> Bounds {
+    Bounds {
         calls: usize::MAX,
-        second: 256,
-        seed: Seed::None,
-    };
-    holds(name, bounds, floor);
+        quota: QUOTA,
+        through: THROUGH,
+        seed,
+        drop: None,
+    }
+}
+
+/// Every history to its end: each image of each first cut, and second cuts by cell; each
+/// cell the history meets is listed, and judged at least its floor's times.
+fn whole(name: &str) {
+    let counts = holds(name, every(Seed::None));
+    let short = cells_tests::short(name, &counts.cells, &cells_tests::list(CELLS));
+    assert!(short.is_empty(), "{}", short.join("\n"));
 }
 
 #[test]
 #[ignore = "hourly: store-native-readers-hourly"]
 fn hourly_readers_recovery() {
-    whole("recovery", [540, 1_650]);
+    whole("recovery");
 }
 
 #[test]
 #[ignore = "hourly: store-native-readers-hourly"]
 fn hourly_readers_close_then_a_torn_head() {
-    whole("close then a torn head", [90, 1_700]);
+    whole("close then a torn head");
 }
 
 #[test]
 #[ignore = "hourly: store-native-readers-hourly"]
 fn hourly_readers_layout() {
-    whole("layout", [16_500, 17_500]);
+    whole("layout");
 }
 
 #[test]
 #[ignore = "hourly: store-native-readers-hourly"]
 fn hourly_readers_relocation() {
-    // A restarted leg's first slice now stages spares, so its second cuts no longer fall
-    // inside the first job's own operations (a run file's write and sync, the root and
-    // its head): 60,494 unique second-cut images where a leg that began with the job
-    // made 78,720. First cuts still cut every operation of every job.
-    whole("relocation", [30_000, 60_000]);
+    whole("relocation");
 }
 
 #[test]
 #[ignore = "hourly: store-native-readers-hourly"]
 fn hourly_readers_sliced_merges() {
-    whole("sliced merges", [26_000, 21_000]);
+    whole("sliced merges");
 }
 
 #[test]
 #[ignore = "hourly: store-native-readers-hourly"]
 fn hourly_readers_held_appends() {
-    whole("held appends", [86_000, 10_500]);
+    whole("held appends");
+}
+
+/// The cell floors refuse a history missing a cell and a cell missing from the list: the
+/// recovery history with its last listed cell's images left unjudged fails naming it, and
+/// the same run against the list without its first line fails naming that cell.
+#[test]
+#[ignore = "hourly: store-native-readers-hourly"]
+fn seeded_cells_missing_from_the_run_or_the_list_are_refused() {
+    let name = "recovery";
+    let list = cells_tests::list(CELLS);
+    let mine: Vec<&cells_tests::Listed> = list.iter().filter(|l| l.history == name).collect();
+    let (first, last) = (mine[0].cell.clone(), mine[mine.len() - 1].cell.clone());
+    let drop = Some(&*String::leak(last.clone()));
+    let counts = holds(
+        name,
+        Bounds {
+            drop,
+            ..every(Seed::None)
+        },
+    );
+    let short = cells_tests::short(name, &counts.cells, &list);
+    let named = format!("{name}: cell \"{last}\" judged 0 times");
+    assert!(short.iter().any(|s| s.starts_with(&named)), "{short:#?}");
+    println!("a dropped cell refused: {}", short.join("; "));
+    let unlisted: Vec<_> = list.into_iter().filter(|l| l.cell != first).collect();
+    let short = cells_tests::short(name, &counts.cells, &unlisted);
+    let named = format!("{name}: cell \"{first}\" is not listed");
+    assert!(short.iter().any(|s| s.starts_with(&named)), "{short:#?}");
+    println!("an unlisted cell refused: {}", short.join("; "));
 }
 
 /// `seed` over `name`'s first `calls` calls breaks `law` in a group beginning `group`, on
 /// an image its reproduction names.
-fn refused(name: &str, calls: usize, second: u64, seed: Seed, law: &str, group: &str) {
+fn refused(name: &str, calls: usize, quota: usize, seed: Seed, law: &str, group: &str) {
     let bounds = Bounds {
         calls,
-        second,
-        seed,
+        quota,
+        ..every(seed)
     };
     let (found, _, line) = reading(&history(name), bounds);
     let hit = (found.iter()).find(|v| v.law == law && v.group.starts_with(group));
@@ -151,7 +183,7 @@ fn seeded_damage_to_a_live_unit_is_refused() {
 #[ignore = "hourly: store-native-readers-hourly"]
 fn seeded_recovery_that_retires_early_is_refused() {
     let law = "writer-refused";
-    refused("recovery", 1, 256, Seed::RetireEarly, law, "second cut");
+    refused("recovery", 1, QUOTA, Seed::RetireEarly, law, "second cut");
 }
 
 #[test]
@@ -160,6 +192,32 @@ fn seeded_unlink_before_its_head_is_refused() {
     // The head the cut keeps names a run file the seeded unlink removed.
     let law = "synced-refused";
     refused("layout", 6, 0, Seed::UnlinkBeforeHead, law, "maintain");
+}
+
+#[test]
+#[ignore = "hourly: store-native-readers-hourly"]
+fn seeded_certification_to_the_heads_end_is_refused() {
+    // The recovering open names its frozen log to the newest head's end; a second cut
+    // after that root's head is synced leaves a head under which the reader in another
+    // process finds the frozen log ending before the live log begins.
+    let law = "synced-refused";
+    refused("layout", 2, QUOTA, Seed::FrozenAtHeadEnd, law, "second cut");
+}
+
+#[test]
+#[ignore = "hourly: store-native-readers-hourly"]
+fn seeded_first_job_root_before_its_sync_is_refused() {
+    // The first job after a restart writes its root before its run file's sync: a second
+    // cut inside that job keeps the root and loses the run file's header.
+    let law = "reader-refused";
+    refused(
+        "relocation",
+        1,
+        QUOTA,
+        Seed::RootBeforeSync,
+        law,
+        "second cut, first job",
+    );
 }
 
 #[test]

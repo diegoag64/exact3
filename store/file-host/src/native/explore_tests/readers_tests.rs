@@ -3,13 +3,16 @@
 //! a cut leaves and after its last, under every image the cut model gives. On each image
 //! the reader in another process, the independent reader and a writer's open with its
 //! first maintenance slice and a scan run; one unit that nothing needs is damaged and the
-//! three run again and must answer alike; and an image whose open writes is cut again at
-//! every operation of that open and slice, by a seeded sample, with the three readers on
-//! each image of that second cut. Exactly the findings pinned in `findings.txt` under
-//! `readers` occur.
+//! three run again and must answer alike. Coverage is spent by cell (`cells_tests`): an
+//! image whose leg holds a cell judged fewer times than the quota is cut again at each
+//! operation of its open and slices whose cell is under it, with the three readers on the
+//! images of that second cut; on a quota of each first cut's cell the leg runs through its
+//! first job, so second cuts fall inside it. Exactly the findings pinned in `findings.txt`
+//! under `readers` occur.
 use super::*;
 use judge_tests::{damaged, dead_units, laws, live_unit, Leg, Prefixes, Promise, Reading, Seed};
 
+mod cells_tests;
 mod hourly_tests;
 mod judge_tests;
 pub(super) mod window_tests;
@@ -223,11 +226,16 @@ impl Track {
 struct Bounds {
     /// Histories' calls past this one are not run.
     calls: usize,
-    /// A second cut explores one image in this many of those whose open writes, chosen by
-    /// the image's digest, the first of each call, and any whose open or first slice holds
-    /// a kind of operation no second cut of the history has cut before; none at 0.
-    second: u64,
+    /// A second cut judges at most this many images of each cell, chosen by digest among
+    /// those of one operation; an image whose leg holds a cell judged fewer times is cut
+    /// again; none at 0.
+    quota: usize,
+    /// Of each first cut's cell, this many images whose leg holds a job have that leg run
+    /// through its first job, and their second cuts cut inside it.
+    through: usize,
     seed: Seed,
+    /// The seed of the cell floors: no image of this cell is judged.
+    drop: Option<&'static str>,
 }
 
 /// Counts of one run.
@@ -242,42 +250,43 @@ struct Counts {
     second_unique: usize,
     /// Images explored by the kind of call cut.
     by_call: BTreeMap<String, usize>,
-    /// Writing legs whose open or first slice holds each kind of operation.
-    kinds: BTreeMap<String, usize>,
-    /// Second cuts made before each kind of operation.
-    cut: BTreeMap<String, usize>,
+    /// Legs run through their first job, by first cut's cell.
+    through: BTreeMap<String, usize>,
     /// Files the writer's legs had written in their directory, and bytes written to them.
     files: usize,
     bytes: u64,
+    cells: cells_tests::Cells,
     /// Images cut after an unlink and before the directory sync that carries it, by the
     /// kind of file unlinked; and files no root named that a writer's leg removed, by kind.
     uncarried: BTreeMap<String, usize>,
     swept: BTreeMap<&'static str, usize>,
 }
 
-impl Counts {
-    /// The kinds of operation writing opens hold that no second cut was made before.
-    fn uncut(&self) -> Vec<&String> {
-        self.kinds
-            .keys()
-            .filter(|k| !self.cut.contains_key(*k))
-            .collect()
-    }
-}
-
-/// The kinds of each changing operation of a leg: `open` or `slice`, then its class.
-fn kinds(leg: &Leg) -> Vec<String> {
+/// Each changing operation of a leg before `end`: its index in the leg and its class.
+fn classes(leg: &Leg, end: usize) -> Vec<(usize, String)> {
     let Some(before) = &leg.before else {
         return Vec::new();
     };
     let mut roles = Roles::of(before);
     (leg.ops.iter().enumerate())
         .filter(|(_, op)| op.changes())
-        .map(|(i, op)| {
-            let call = if i < leg.opened { "open" } else { "slice" };
-            format!("{call}: {}", roles.class(&before.root, op))
-        })
+        .map(|(i, op)| (i, roles.class(&before.root, op)))
+        .filter(|(i, _)| *i < end)
         .collect()
+}
+
+/// Where a first cut was made: the call's index and kind, the operation's index among
+/// those that change and its class.
+struct At {
+    s: usize,
+    k: usize,
+    call: String,
+    class: String,
+}
+impl At {
+    fn cell(&self) -> String {
+        cells_tests::first(&self.call, &self.class)
+    }
 }
 
 /// One run's state: the history's prefixes, the readings cached by image, the violations.
@@ -304,13 +313,17 @@ impl Run<'_> {
         });
     }
 
-    /// The three readings of `image`, and the writer's leg when it ran now.
-    fn read(&mut self, image: &Image, d: u64) -> (Reading, Option<Leg>) {
+    /// The writer's host, with the seed it carries.
+    /// The three readings of `image`, and the writer's leg when it ran now, charged to
+    /// `cell`.
+    fn read(&mut self, image: &Image, d: u64, cell: &str, through: bool) -> (Reading, Option<Leg>) {
         if let Some(r) = self.cache.get(&d) {
             return (r.clone(), None);
         }
         let host = (self.history.host)();
-        let leg = judge_tests::writer_leg(image, &host, self.bounds.seed, &mut self.scratch);
+        let seed = self.bounds.seed;
+        let leg = judge_tests::writer_leg(image, &host, seed, &mut self.scratch, through);
+        self.counts.cells.get(cell).legs += 1;
         let reading = Reading {
             synced: judge_tests::synced(image, self.bounds.seed),
             independent: judge_tests::independent(image),
@@ -322,11 +335,20 @@ impl Run<'_> {
     }
 
     /// Judges one image under `p`: the three readers, the dead-unit mutation, and, where
-    /// `second` and the open wrote, a second cut at every operation of the open and slice.
-    fn judge(&mut self, image: &Image, p: &Promise, place: &str, group: &str, second: bool) {
+    /// the leg wrote and holds a cell under the quota, a second cut.
+    fn judge(&mut self, image: &Image, p: &Promise, place: &str, group: &str, at: &At) {
         let d = digest(image);
         let reproduction = format!("{} {place} image {d:016x}", self.history.name);
-        let (reading, leg) = self.read(image, d);
+        let cell = at.cell();
+        if self.bounds.drop == Some(cell.as_str()) {
+            return;
+        }
+        let c = self.counts.cells.get(&cell);
+        c.judged += 1;
+        c.places.insert((at.s, at.k, 0));
+        let ran = self.counts.through.get(&cell).copied().unwrap_or(0);
+        let through = self.bounds.quota > 0 && ran < self.bounds.through;
+        let (reading, leg) = self.read(image, d, &cell, through);
         let fresh = leg.is_some();
         for (law, detail) in laws(&reading, p, &self.prefix) {
             self.violation(law, group.into(), &reproduction, detail);
@@ -346,20 +368,37 @@ impl Run<'_> {
             *self.counts.swept.entry(kind).or_default() += 1;
         }
         self.counts.unique += usize::from(fresh);
-        self.mutate(image, d, &reading, group, &reproduction);
-        let writes = leg.ops.iter().any(NativeOp::changes);
-        let chosen = self.bounds.second > 0 && d % self.bounds.second == 0;
-        let mut kinds = kinds(&leg);
-        kinds.sort();
-        kinds.dedup();
-        let uncut = kinds.iter().any(|k| !self.counts.cut.contains_key(k));
-        for k in kinds {
-            *self.counts.kinds.entry(k).or_default() += 1;
+        self.mutate(image, d, &reading, group, &reproduction, &cell);
+        let held = self.hold(&leg, at);
+        if through && held.iter().any(|c| c.contains(cells_tests::FIRST_JOB)) {
+            *self.counts.through.entry(cell).or_default() += 1;
         }
-        let second = (second || uncut) && self.bounds.second > 0;
-        if writes && (second || chosen) && reading.written.is_ok() {
-            self.second_cut(image, p, leg, &reading, &reproduction);
+        let quota = self.bounds.quota;
+        let wanted = held.iter().any(|c| self.counts.cells.judged(c) < quota);
+        if wanted && reading.written.is_ok() {
+            self.second_cut(image, p, leg, &reading, &reproduction, at);
         }
+    }
+
+    /// Each second-cut cell `leg`, a first cut's at `at`, holds, cut or not.
+    fn hold(&mut self, leg: &Leg, at: &At) -> BTreeSet<String> {
+        let mut held = BTreeSet::new();
+        for (i, class) in classes(leg, leg.ops.len()) {
+            let phase = cells_tests::phase(&leg.slices, leg.opened, i);
+            held.insert(cells_tests::second(&at.call, &at.class, phase, &class));
+        }
+        if !held.is_empty() {
+            held.insert(cells_tests::second(
+                &at.call,
+                &at.class,
+                "the end",
+                "after the leg",
+            ));
+        }
+        for cell in &held {
+            self.counts.cells.get(cell).held += 1;
+        }
+        held
     }
 
     /// One dead unit of `image` damaged: nothing any of the three readers returns changes.
@@ -370,6 +409,7 @@ impl Run<'_> {
         reading: &Reading,
         group: &str,
         reproduction: &str,
+        cell: &str,
     ) {
         let units = match self.bounds.seed {
             Seed::LiveUnit => live_unit(image).into_iter().collect(),
@@ -382,7 +422,8 @@ impl Run<'_> {
         *self.counts.mutated.entry(class).or_default() += 1;
         let mutant = damaged(image, &file, at);
         let host = (self.history.host)();
-        let leg = judge_tests::writer_leg(&mutant, &host, Seed::None, &mut self.scratch);
+        let leg = judge_tests::writer_leg(&mutant, &host, Seed::None, &mut self.scratch, false);
+        self.counts.cells.get(cell).legs += 1;
         let after = Reading {
             synced: judge_tests::synced(&mutant, self.bounds.seed),
             independent: judge_tests::independent(&mutant),
@@ -409,11 +450,24 @@ impl Run<'_> {
         }
     }
 
-    /// Cuts the open and first slice of `image` at each operation; each image the cut model
-    /// gives is judged by the three readers, holding every row the open returned once it
+    /// Cuts the leg of `image` at each operation whose cell is judged fewer times than the
+    /// quota; each image the cut model gives there, by digest until the cell meets the
+    /// quota, is judged by the three readers, holding every row the open returned once it
     /// returned.
-    fn second_cut(&mut self, image: &Image, p: &Promise, leg: Leg, reading: &Reading, at: &str) {
+    fn second_cut(
+        &mut self,
+        image: &Image,
+        p: &Promise,
+        leg: Leg,
+        reading: &Reading,
+        reproduction: &str,
+        at: &At,
+    ) {
         self.counts.reopened += 1;
+        let mut leg = leg;
+        if self.bounds.seed == Seed::RootBeforeSync {
+            sync_after_root(&mut leg);
+        }
         let before = leg.before.unwrap();
         let chain = reading
             .independent
@@ -441,24 +495,33 @@ impl Run<'_> {
             let class = changing.get(k).map_or("the end".to_string(), |(_, op)| {
                 roles.class(&before.root, op)
             });
-            if let Some((i, _)) = changing.get(k) {
-                let call = if *i < leg.opened { "open" } else { "slice" };
-                *self
-                    .counts
-                    .cut
-                    .entry(format!("{call}: {class}"))
-                    .or_default() += 1;
-            }
+            let (phase, op) = match changing.get(k) {
+                Some((i, _)) => (
+                    cells_tests::phase(&leg.slices, leg.opened, *i),
+                    class.as_str(),
+                ),
+                None => ("the end", "after the leg"),
+            };
+            let cell = cells_tests::second(&at.call, &at.class, phase, op);
             let mut images = Vec::new();
-            m.images(&before.root, |j| images.push(j));
-            for j in images {
+            let dropped = self.bounds.drop == Some(cell.as_str());
+            if self.counts.cells.judged(&cell) < self.bounds.quota && !dropped {
+                m.images(&before.root, |j| images.push((digest(&j), j)));
+                images.sort_by_key(|(d, _)| *d);
+            }
+            for (dj, j) in images {
+                if self.counts.cells.judged(&cell) >= self.bounds.quota {
+                    break;
+                }
                 self.counts.second += 1;
-                let dj = digest(&j);
                 let unique = !self.cache.contains_key(&dj);
                 self.counts.second_unique += usize::from(unique);
-                let place = format!("{at}, then its open cut before {class} ({k})");
-                let group = format!("second cut, before {class}");
-                let (r, leg) = self.read(&j, dj);
+                let place = format!("{reproduction}, then its open cut before {class} ({k})");
+                let group = format!("second cut, {phase}, before {class}");
+                let c = self.counts.cells.get(&cell);
+                c.judged += 1;
+                c.places.insert((at.s, at.k, k + 1));
+                let (r, leg) = self.read(&j, dj, &cell, false);
                 for (law, detail) in laws(&r, &q, &self.prefix) {
                     self.violation(law, group.clone(), &place, detail);
                 }
@@ -475,15 +538,16 @@ impl Run<'_> {
 }
 
 /// Moves each run file's unlink to before the sync of the first head written ahead of it.
-fn unlink_before_head(ops: &mut Vec<NativeOp>, slots: u64) {
+fn unlink_before_head(ops: &mut Vec<(NativeOp, String)>, slots: u64) {
     let mut at = 0;
     while at < ops.len() {
-        if matches!(&ops[at], NativeOp::Unlink(path) if super::super::cuts_tests::run_file(path)) {
+        if matches!(&ops[at].0, NativeOp::Unlink(path) if super::super::cuts_tests::run_file(path))
+        {
             let head = ops[..at].iter().rposition(
-                |op| matches!(op, NativeOp::Write(id, to, _) if *id == slots && *to >= 3 * UNIT),
+                |op| matches!(op.0, NativeOp::Write(id, to, _) if id == slots && to >= 3 * UNIT),
             );
             let synced = head.and_then(|h| {
-                (h..at).find(|&i| matches!(&ops[i], NativeOp::Sync(id) if *id == slots))
+                (h..at).find(|&i| matches!(&ops[i].0, NativeOp::Sync(id) if *id == slots))
             });
             if let Some(to) = synced {
                 let op = ops.remove(at);
@@ -491,6 +555,23 @@ fn unlink_before_head(ops: &mut Vec<NativeOp>, slots: u64) {
             }
         }
         at += 1;
+    }
+}
+
+/// Moves each run file's sync in the leg's first job to the job's end, after its root.
+fn sync_after_root(leg: &mut Leg) {
+    let in_job = |i: usize| cells_tests::phase(&leg.slices, leg.opened, i) == "first job";
+    let syncs: Vec<usize> = (classes(leg, leg.ops.len()).into_iter())
+        .filter(|(i, class)| class == "sync run" && in_job(*i))
+        .map(|(i, _)| i)
+        .collect();
+    let jobs = leg.slices.iter().filter(|s| cells_tests::in_job(&s.1));
+    let Some(end) = jobs.map(|s| s.0).max() else {
+        return;
+    };
+    for &i in syncs.iter().rev() {
+        let op = leg.ops.remove(i);
+        leg.ops.insert(end - 1, op);
     }
 }
 
@@ -524,10 +605,19 @@ fn explore(history: &History, bounds: Bounds) -> (Vec<Violation>, Counts) {
         uncarried: Vec::new(),
     };
     let (mut track, mut offered, mut promised, mut returned) = (Track::default(), 0, 0, None);
+    let tag = |ops: &mut Vec<(NativeOp, String)>, kind: &str| {
+        ops.extend(
+            host.events
+                .take()
+                .into_iter()
+                .map(|op| (op, kind.to_owned())),
+        );
+    };
     for (s, &call) in history.calls.iter().enumerate().take(bounds.calls) {
         let base = Tree::take(root.path());
         host.events.take();
         let (was, kept) = (promised, returned.clone());
+        let mut ops = Vec::new();
         match call {
             Call::Strict | Call::Relaxed => {
                 offered += 1;
@@ -541,32 +631,49 @@ fn explore(history: &History, bounds: Bounds) -> (Vec<Violation>, Counts) {
                 if call == Call::Strict {
                     promised = offered;
                 }
+                tag(&mut ops, &format!("{call:?} reply").to_lowercase());
             }
-            Call::Maintain => while h.as_mut().unwrap().maintain().unwrap() {},
+            Call::Maintain => loop {
+                let h = h.as_mut().unwrap();
+                let was = cells_tests::service(h);
+                let more = h.maintain().unwrap();
+                tag(&mut ops, &cells_tests::kind(&was, &cells_tests::service(h)));
+                if !more {
+                    break;
+                }
+            },
             Call::Full => {
                 let h = h.as_mut().unwrap();
-                super::super::held_tests::refuse(h, &host, |_, _| {}).unwrap();
+                let mut was = cells_tests::service(h);
+                super::super::held_tests::refuse(h, &host, |h, _| {
+                    let now = cells_tests::service(h);
+                    tag(&mut ops, &cells_tests::kind(&was, &now));
+                    was = now;
+                })
+                .unwrap();
             }
             Call::Close => {
                 host.close(h.take().unwrap()).unwrap();
                 promised = offered;
+                tag(&mut ops, "close");
             }
             Call::Kill => drop(h.take()),
             Call::Open => {
                 let opened = host.open(root.path(), 1).unwrap();
                 returned = Some(all_rows(&opened).unwrap());
                 h = Some(opened);
+                tag(&mut ops, "open");
             }
         }
-        let mut ops = host.events.take();
         if bounds.seed == Seed::UnlinkBeforeHead {
             unlink_before_head(&mut ops, slots);
         }
         let label = format!("{call:?}").to_lowercase();
         let mut m = base.model();
         let mut roles = Roles::of(&base);
-        let changing: Vec<&NativeOp> = ops.iter().filter(|op| op.changes()).collect();
-        let (mut images, reopened) = (0, run.counts.reopened);
+        let changing: Vec<&(NativeOp, String)> = ops.iter().filter(|op| op.0.changes()).collect();
+        let end_kind = ops.last().map_or(label.clone(), |op| op.1.clone());
+        let mut images = 0;
         // Unlinks no directory sync has carried yet, by their directory and kind.
         let mut uncarried: Vec<(PathBuf, String, String)> = Vec::new();
         for k in 0..=changing.len() {
@@ -580,7 +687,13 @@ fn explore(history: &History, bounds: Bounds) -> (Vec<Violation>, Counts) {
             };
             let class = changing
                 .get(k)
-                .map_or("the end".to_string(), |op| roles.class(root.path(), op));
+                .map_or("the end".to_string(), |op| roles.class(root.path(), &op.0));
+            let at = At {
+                s,
+                k,
+                call: changing.get(k).map_or(end_kind.clone(), |op| op.1.clone()),
+                class: class.clone(),
+            };
             let mut cut = Vec::new();
             m.images(root.path(), |image| cut.push(image));
             for (_, kind, _) in &uncarried {
@@ -591,14 +704,12 @@ fn explore(history: &History, bounds: Bounds) -> (Vec<Violation>, Counts) {
                 images += 1;
                 let place = format!("call {s} ({label}) cut before {class} ({k})");
                 let group = format!("{label}, before {class}");
-                // Each call's first image whose open writes is cut again.
-                let second = run.counts.reopened == reopened;
-                run.judge(&image, &p, &place, &group, second);
+                run.judge(&image, &p, &place, &group, &at);
             }
             if let Some(op) = changing.get(k) {
-                track.step(&class, op, offered);
-                m.step(op);
-                match op {
+                track.step(&class, &op.0, offered);
+                m.step(&op.0);
+                match &op.0 {
                     NativeOp::Unlink(p) if p.parent().is_some() => {
                         let name = p.file_name().unwrap_or_default().to_string_lossy();
                         let dir = p.parent().unwrap().to_owned();
@@ -625,19 +736,29 @@ fn reading(history: &History, bounds: Bounds) -> (Vec<Violation>, Counts, String
         "{}: {} images ({} unique, {} writer legs); by call {:?}; mutated {:?}; {} second cuts of {} images ({} unique); {} files written, {} bytes; {:?}",
         history.name, c.images, c.unique, c.writers, c.by_call, c.mutated, c.reopened, c.second, c.second_unique, c.files, c.bytes, t.elapsed()
     );
+    let legs = |f: &dyn Fn(&str) -> bool| -> usize {
+        (c.cells.0.iter())
+            .filter(|(n, _)| f(n))
+            .map(|(_, c)| c.legs)
+            .sum()
+    };
+    let through: usize = c.through.values().sum();
+    line += &format!(
+        "\n  legs: {} on first cuts and their mutants, {} on second cuts, {} of them inside a \
+         first job after a restart; {through} legs run through their first job",
+        legs(&|n| n.starts_with("first |")),
+        legs(&|n| n.starts_with("second |")),
+        legs(&|n| n.contains(cells_tests::FIRST_JOB)),
+    );
     line += &format!(
         "\n  images cut between an unlink and the sync carrying it {:?}; swept by a writer's leg {:?}",
         c.uncarried, c.swept
     );
-    for (kind, legs) in &c.kinds {
-        let cut = c.cut.get(kind).copied().unwrap_or(0);
-        line += &format!("\n  {kind}: in {legs} writing legs, {cut} second cuts before it");
-    }
     (grouped(found), c, line)
 }
 
-/// A reading of one history named by `READERS_HISTORY`, its calls, its second-cut rate and
-/// a seed from the environment, printing every violation; nothing without the name.
+/// A reading of one history named by `READERS_HISTORY`, its calls, its quota and through
+/// count (`READERS_QUOTA`, `READERS_THROUGH`) and a seed from the environment, printing every violation; nothing without the name.
 #[test]
 #[ignore = "a reading, by hand"]
 fn readers_reading() {
@@ -656,18 +777,22 @@ fn readers_reading() {
         "LiveUnit" => Seed::LiveUnit,
         "UnlinkBeforeHead" => Seed::UnlinkBeforeHead,
         "RetireEarly" => Seed::RetireEarly,
+        "FrozenAtHeadEnd" => Seed::FrozenAtHeadEnd,
+        "RootBeforeSync" => Seed::RootBeforeSync,
         "SweepKeepsRuns" => Seed::SweepKeepsRuns,
         "NewestRoot" => Seed::NewestRoot,
         _ => Seed::None,
     };
     let bounds = Bounds {
         calls: var("READERS_CALLS", 1000) as usize,
-        second: var("READERS_SECOND", 1),
+        quota: var("READERS_QUOTA", 8) as usize,
+        through: var("READERS_THROUGH", 4) as usize,
         seed,
+        drop: None,
     };
     for history in histories().iter().filter(|h| h.name == name) {
-        let (found, _, line) = reading(history, bounds);
-        println!("{line}");
+        let (found, counts, line) = reading(history, bounds);
+        println!("{line}\n{}", counts.cells.table());
         for v in &found {
             println!(
                 "{} | {} | {} | {} | {}",
