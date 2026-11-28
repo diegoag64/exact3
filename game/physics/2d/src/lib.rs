@@ -165,5 +165,9 @@ mod restore_contract;
 mod work_laws;
 
 #[cfg(test)]
+#[path = "../../core/tests/shared/candidate_shape.rs"]
+mod candidate_shape;
+
+#[cfg(test)]
 #[path = "../tests/common/query_shapes.rs"]
 mod query_test_shapes;

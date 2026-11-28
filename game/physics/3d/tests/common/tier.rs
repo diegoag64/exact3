@@ -1,9 +1,16 @@
 //! The tier's names and edits that the shared tables use.
+#[path = "../../../hulls/src/hulls.rs"]
+#[allow(dead_code)]
+mod added_hulls;
+use added_hulls::AddedHulls;
+
 use super::common::*;
 
 pub const TIER: &str = "spatial";
 /// The spatial tier composes child colliders into their root.
 pub const CHILDREN: bool = true;
+pub const PRISM: bool = true;
+pub const POINT_HULL: bool = true;
 /// The sequence of the matrix that blocks: an edit beside a refused child pose.
 pub const BLOCKING: (&str, &str) = ("body_mass", "invalid_child");
 pub const CAPABILITY: &str = "physics-3d";
@@ -88,7 +95,23 @@ pub fn table(w: &mut World, half: f32) {
         ],
     )
     .unwrap();
-    w.insert_resource(Shapes3D::seal(vec![hull], vec![]).unwrap());
+    w.insert_resource(
+        Shapes3D::seal(
+            vec![
+                hull,
+                ConvexHull3D::prism(0.2, 0.25).unwrap(),
+                ConvexHull3D::from_points(vec![
+                    Vec3::ZERO,
+                    Vec3::X * 0.3,
+                    Vec3::Y * 0.3,
+                    Vec3::Z * 0.3,
+                ])
+                .unwrap(),
+            ],
+            vec![],
+        )
+        .unwrap(),
+    );
 }
 /// How the last accepted step obtained its derived indices.
 pub fn indices(sim: &mut Sim) -> Indices {

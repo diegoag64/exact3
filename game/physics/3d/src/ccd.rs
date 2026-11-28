@@ -233,7 +233,20 @@ fn search(
             &mut certify,
         );
         if !mesh {
-            match p.lower_bound.or_else(|| nearest.map(|p| p.0)) {
+            let mut sigma = p.lower_bound.or_else(|| nearest.map(|p| p.0));
+            #[cfg(test)]
+            let cap = !scratch.clipped_gap_seed;
+            #[cfg(not(test))]
+            let cap = true;
+            if cap && (pa.is_hull() || pz.is_hull()) {
+                // A clipped hull witness can miss a sharp corner nearer along
+                // `n`. The planes through both supports bound the gap along `n`
+                // to within binary32 rounding, which the sweep's `eps` covers as
+                // it does every certified advance.
+                let plane = pa.lowest(-p.n, a.p) + pz.lowest(p.n, a.p);
+                sigma = sigma.map(|gap| gap.min(plane + eps));
+            }
+            match sigma {
                 Some(sigma) => certify(p.n, sigma, None),
                 None => return Ok(None),
             }

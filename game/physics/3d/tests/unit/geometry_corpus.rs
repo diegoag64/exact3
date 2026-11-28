@@ -25,12 +25,13 @@ mod turning;
 #[allow(dead_code)]
 #[path = "corpus/witness.rs"]
 mod witness;
+use crate::added_hulls::AddedHulls;
 use harness::Hit;
 use matrix::{configure, Launch};
 pub(crate) use scenes::assert_clamp_iterations;
 use witness::{Free, Part, Solid};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Kind {
     Sphere,
     Capsule,
@@ -38,15 +39,19 @@ enum Kind {
     Hull,
     Thin,
     Mesh,
+    Prism,
+    PointHull,
     Compound,
 }
-const KINDS: [Kind; 7] = [
+const KINDS: [Kind; 9] = [
     Kind::Sphere,
     Kind::Capsule,
     Kind::Box,
     Kind::Hull,
     Kind::Thin,
     Kind::Mesh,
+    Kind::Prism,
+    Kind::PointHull,
     Kind::Compound,
 ];
 const BALL: Kind = Kind::Sphere;
@@ -82,6 +87,8 @@ impl Kind {
             Self::Box | Self::Hull | Self::Thin => Part::cuboid(self.half(size), Pose::IDENTITY),
             Self::Compound => Part::cuboid(self.half(size), child_pose(size)),
             Self::Mesh => Part::triangle(TRIANGLE),
+            Self::Prism => prism(size),
+            Self::PointHull => tetrahedron(size),
         };
         Solid {
             parts: vec![part],
@@ -104,6 +111,11 @@ impl Kind {
                     - pose.rotation.rotate(child.translation).y
             }
             Self::Mesh => 0.,
+            Self::Prism | Self::PointHull => self.solid(size).parts[0]
+                .points
+                .iter()
+                .map(|&point| -pose.rotation.rotate(point).y)
+                .fold(0., f32::max),
         }
     }
     /// Half the extent along X, unrotated.
@@ -114,7 +126,51 @@ impl Kind {
             Self::Box | Self::Hull | Self::Thin => self.half(size).x,
             Self::Compound => 0.21 * size + 0.36 * size,
             Self::Mesh => 1.5,
+            Self::Prism => 0.23 * size,
+            Self::PointHull => 0.24 * size,
         }
+    }
+}
+
+fn tetrahedron(size: f32) -> Part {
+    let points = [[1., 1., 1.], [-1., -1., 1.], [1., -1., -1.], [-1., 1., -1.]]
+        .map(|[x, y, z]| V::new(0.24 * x, 0.22 * y, 0.21 * z) * size);
+    let faces = [[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]].map(|[a, b, c]| {
+        (points[b] - points[a])
+            .cross(points[c] - points[a])
+            .normalize_or_zero()
+    });
+    Part {
+        points: points.to_vec(),
+        faces: faces.to_vec(),
+        edges: vec![[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]],
+        radius: 0.,
+    }
+}
+
+fn prism(size: f32) -> Part {
+    const N: usize = 24;
+    let t = std::f64::consts::TAU / N as f64;
+    let ring = |height| {
+        (0..N).map(move |i| {
+            let (sin, cos) = (i as f64 * t).sin_cos();
+            V::new(0.23 * size * cos as f32, height, 0.23 * size * sin as f32)
+        })
+    };
+    let points = ring(-0.2 * size).chain(ring(0.2 * size)).collect();
+    let mut edges = Vec::new();
+    let mut faces = vec![V::Y, -V::Y];
+    for i in 0..N {
+        let j = (i + 1) % N;
+        edges.extend([[i, j], [i + N, j + N], [i, i + N]]);
+        let (sin, cos) = ((i as f64 + 0.5) * t).sin_cos();
+        faces.push(V::new(cos as f32, 0., sin as f32));
+    }
+    Part {
+        points,
+        edges,
+        faces,
+        radius: 0.,
     }
 }
 
@@ -151,10 +207,23 @@ fn box_hull(half: Vec3, centre: Vec3) -> ConvexHull3D {
     .unwrap()
 }
 
-fn install_shapes(w: &mut World, size: f32) {
-    let hull = box_hull(Kind::Hull.half(size), Vec3::ZERO);
+/// The shape tables a case reads. The prism and the point hull are sealed
+/// only for a case that selects one, so a case of earlier kinds builds what
+/// it built before they were offered.
+fn install_shapes(w: &mut World, size: f32, kinds: [Kind; 2]) {
+    let mut hulls = vec![box_hull(Kind::Hull.half(size), Vec3::ZERO)];
+    if kinds
+        .iter()
+        .any(|k| matches!(k, Kind::Prism | Kind::PointHull))
+    {
+        hulls.push(ConvexHull3D::prism(0.23 * size, 0.2 * size).unwrap());
+        let cloud = tetrahedron(size).points;
+        hulls.push(
+            ConvexHull3D::from_points(cloud.into_iter().rev().chain([V::ZERO]).collect()).unwrap(),
+        );
+    }
     let mesh = TriMesh3D::seal(TRIANGLE.to_vec(), vec![[0, 1, 2]]).unwrap();
-    w.insert_resource(Shapes3D::seal(vec![hull], vec![mesh]).unwrap());
+    w.insert_resource(Shapes3D::seal(hulls, vec![mesh]).unwrap());
 }
 
 fn populate(w: &mut World, e: Entity, spec: Launch) {
@@ -199,16 +268,18 @@ fn populate(w: &mut World, e: Entity, spec: Launch) {
     } else {
         w.insert(e, Collider::new(shape));
     }
-    if let Some(table_kind) = match kind {
-        Kind::Hull => Some(1),
-        Kind::Mesh => Some(2),
+    if let Some((table_kind, ordinal)) = match kind {
+        Kind::Hull => Some((1, 0)),
+        Kind::Mesh => Some((2, 0)),
+        Kind::Prism => Some((1, 1)),
+        Kind::PointHull => Some((1, 2)),
         _ => None,
     } {
         w.insert(
             e,
             ShapeRef {
                 table_kind,
-                ordinal: 0,
+                ordinal,
             },
         );
     }
@@ -447,7 +518,7 @@ fn mesh_retains_front_contact_past_plane() {
         let mut sim = scene();
         let ball = sim.edit(|w| {
             no_gravity(w);
-            install_shapes(w, 1.);
+            install_shapes(w, 1., [Kind::Mesh, BALL]);
             let mesh = body(w, 0., 0., MotionKind::STATIC, circle(0.1));
             w.insert(
                 mesh,

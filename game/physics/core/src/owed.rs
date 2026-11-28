@@ -23,6 +23,49 @@ pub struct Owed {
     pub targeted: Vec<u32>,
 }
 
+/// The layout of the tier's saved records, as `saved-layouts.txt` states
+/// it. A save of this layout carries no mark: its tier blob is empty or one
+/// owed record, whose first field is a `bool` (byte 0 or 1). A save of a
+/// later layout opens the blob with [`LAYOUT_MARK`] and its version as a `u32`.
+pub const LAYOUT_VERSION: u32 = 1;
+/// The first byte of a marked blob: never the first byte of an owed record.
+pub const LAYOUT_MARK: u8 = 0xff;
+
+/// How a save of an older marked layout is read: `read` takes the bytes
+/// after the version and returns this layout's owed record.
+pub struct LayoutMigration {
+    pub from: u32,
+    pub read:
+        fn(&mut exact_game_core::data::Reader) -> Result<Owed, exact_game_core::data::DecodeError>,
+}
+
+/// Every layout this reader migrates from. A version it neither is nor
+/// migrates from is refused by name, never read as this layout.
+pub const MIGRATIONS: &[LayoutMigration] = &[];
+
+/// Reads the tier's saved blob: empty, an unmarked owed record of this
+/// layout, or a marked one read through its migration.
+pub fn read_saved(
+    r: &mut exact_game_core::data::Reader,
+) -> Result<Owed, exact_game_core::data::DecodeError> {
+    use exact_game_core::data::DecodeError;
+    match r.rest().first() {
+        None => Ok(Owed::default()),
+        Some(&LAYOUT_MARK) => {
+            let at = r.position();
+            r.u8()?;
+            let version = r.u32()?;
+            let migration = MIGRATIONS.iter().find(|m| m.from == version);
+            let unknown = DecodeError::Invalid {
+                at,
+                what: "a physics layout version this reader knows",
+            };
+            (migration.ok_or(unknown)?.read)(r)
+        }
+        Some(_) => Owed::decode(r),
+    }
+}
+
 impl Owed {
     /// The bytes a checkpoint of this record retains.
     pub fn retained(&self) -> u64 {
@@ -164,10 +207,7 @@ macro_rules! tier_capability {
                 r: &mut exact_game_core::data::Reader,
             ) -> Result<(), exact_game_core::data::DecodeError> {
                 self.invalidate();
-                self.owed = match r.is_empty() {
-                    true => $crate::Owed::default(),
-                    false => <$crate::Owed as exact_game_core::Data>::decode(r)?,
-                };
+                self.owed = $crate::read_saved(r)?;
                 self.reopened = true;
                 self.initialised = false;
                 Ok(())

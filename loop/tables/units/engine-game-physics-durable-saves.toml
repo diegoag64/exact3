@@ -1,0 +1,7 @@
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-physics-2d -p exact-game-physics-3d --test save_layout --test durable_save && cargo test --release --manifest-path game/Cargo.toml -p exact-game-physics-2d -p exact-game-physics-3d --test save_layout --test durable_save"
+
+gate = false
+
+paths = ["game/physics"]
+
+reason = "Both tiers pin every saved layout, its field defaults and the codes saved bytes carry at the reader's layout version, refuse a changed layout, default or code, a replaced released row and an unknown version through Sim::load, and continue saves a build of main wrote, one with the prism and point hull, for 120 ticks of saves and placements; a reader exchanging two dampings diverges."

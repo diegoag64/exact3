@@ -352,10 +352,10 @@ pub(crate) fn violations(case: Case, seed: Seed, alone: &[Vec<u8>]) -> [bool; 6]
     ]
 }
 
-pub(crate) fn kinds_of(seed_count: u32) -> Vec<Case> {
+pub(crate) fn kinds_of(left: &[Kind], right: &[Kind], seed_count: u32) -> Vec<Case> {
     let mut cases = vec![];
-    for a in KINDS {
-        for b in KINDS {
+    for &a in left {
+        for &b in right {
             for motion in MOTIONS {
                 for seed in 0..seed_count {
                     cases.push(Case {
@@ -386,7 +386,7 @@ fn generated_pairs() {
     let alone = isolated();
     let mut failures = BTreeMap::new();
     let mut by_check = BTreeMap::new();
-    let cases = kinds_of(8);
+    let cases = kinds_of(&KINDS, &KINDS, 8);
     let mut known = 0;
     for &case in &cases {
         let got = sample(case, false, Seed::None);

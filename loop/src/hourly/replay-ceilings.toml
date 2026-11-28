@@ -179,6 +179,7 @@ grow = [
   [2, "The rigid game surface and index checks build and test both tiers in the shared game build directory."],
   [1, "The Bun census's, the page checks' and Plant Life's rows add writers that each build in their own workspace's build directory."],
   [1, "The model record's, the bake's and the clips' rows add writers that each build in their own workspace's build directory."],
+  [4, "The prism, point hull, durable save and hull source checks build in the shared game build directory."],
   [1, "The store's descriptor row builds the file host's tests in the shared build directory."],
 ]
 
@@ -219,4 +220,5 @@ grow = [
   [4, "The rigid query row also runs the asking-twin sequences and the independent answer reference, extending the cold replay by four seconds."],
   [5, "The core layout rows' changed commands are apportioned on the shared build directory and extend the measured cold replay."],
   [1, "The rigid tiers' query and game-surface rows extend the measured cold replay."],
+  [28, "The measured prism, point hull, durable save and hull source checks extend the cold game replay."],
 ]

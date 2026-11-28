@@ -47,6 +47,8 @@ pub(crate) enum Seed {
     QuietCounter,
     /// The reversed delivery takes a different step.
     DeliveryOrder,
+    /// Treat the nearest clipped point as a certified support gap.
+    ClippedGap,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -242,7 +244,7 @@ pub(crate) fn sample(case: Case, reverse: bool, seed: Seed) -> Sample {
     let moving = usize::from(!case.kinds[1].surface());
     let (ends, bystanders) = sim.edit(|w| {
         configure(w);
-        install_shapes(w, size);
+        install_shapes(w, size, case.kinds);
         let ends = [w.spawn(()), w.spawn(())];
         let bystanders = [w.spawn(()), w.spawn(())];
         let children = case.kinds.map(|kind| kind.child().then(|| w.spawn(())));
@@ -267,6 +269,14 @@ pub(crate) fn sample(case: Case, reverse: bool, seed: Seed) -> Sample {
         }
         populate(w, bystanders[0], Launch::other());
         populate(w, bystanders[1], Launch::sleeper());
+        if seed == Seed::ClippedGap {
+            w.capability_mut::<Physics3D>()
+                .state
+                .2
+                .ccd
+                .geometry
+                .clipped_gap_seed = true;
+        }
         if seed == Seed::DeliveryOrder && reverse {
             order_dependent_step(w);
         }
@@ -350,10 +360,10 @@ pub(crate) fn violations(case: Case, seed: Seed, alone: &[Vec<u8>]) -> [bool; 6]
     ]
 }
 
-pub(crate) fn kinds_of(seed_count: u32) -> Vec<Case> {
+pub(crate) fn kinds_of(left: &[Kind], right: &[Kind], seed_count: u32) -> Vec<Case> {
     let mut cases = vec![];
-    for a in KINDS {
-        for b in KINDS {
+    for &a in left {
+        for &b in right {
             for motion in MOTIONS {
                 for seed in 0..seed_count {
                     cases.push(Case {
@@ -384,7 +394,7 @@ fn generated_pairs() {
     let alone = isolated();
     let mut failures = BTreeMap::new();
     let mut by_check = BTreeMap::new();
-    let cases = kinds_of(8);
+    let cases = kinds_of(&KINDS, &KINDS, 8);
     let mut known = 0;
     for &case in &cases {
         let got = sample(case, false, Seed::None);
@@ -447,4 +457,90 @@ fn seeded_properties() {
     refused(tilted, Seed::Tilted, Check::Penetration);
     refused(solid, Seed::QuietCounter, Check::Island);
     refused(head_on, Seed::DeliveryOrder, Check::Delivery);
+}
+
+fn candidate_pairs(candidate: crate::candidate_shape::Candidate) -> Result<Vec<Case>, StepError> {
+    let kind = match candidate {
+        crate::candidate_shape::Candidate::Prism => Kind::Prism,
+        crate::candidate_shape::Candidate::PointHull => Kind::PointHull,
+    };
+    let mut sim = scene();
+    sim.edit(|w| install_shapes(w, 1., [kind; 2]));
+    let with_table = sim.save();
+    let result = sim.edit(|w| {
+        spawn_body(
+            w,
+            BodyDef::new(crate::Motion::Static, Pose::IDENTITY),
+            &[BodyShape::new(candidate.source())],
+        )
+    });
+    if let Err(reason) = result {
+        assert_eq!(sim.save(), with_table);
+        return Err(reason);
+    }
+    let mut cases = kinds_of(&[kind], &KINDS, 8);
+    cases.extend(
+        KINDS
+            .into_iter()
+            .filter(|other| *other != kind)
+            .flat_map(|other| kinds_of(&[other], &[kind], 8)),
+    );
+    Ok(cases)
+}
+
+#[test]
+#[ignore = "the shape corpus runs hourly"]
+fn shape_candidates_report_admission_or_a_named_refusal() {
+    for shape in crate::candidate_shape::Candidate::ALL {
+        match candidate_pairs(shape) {
+            Err(reason) => panic!("{shape:?}: {reason:?}"),
+            Ok(cases) => {
+                assert_eq!(cases.len(), (2 * KINDS.len() - 1) * MOTIONS.len() * 8);
+                println!(
+                    "{shape:?}: {} cases (included in generated_pairs)",
+                    cases.len()
+                );
+            }
+        }
+    }
+}
+
+/// Every kind swept against the prism and the point hull, in every motion
+/// (grazing, tunnelling, diagonal and corner shots at high speed among them),
+/// judged against its binary64 free trajectory; the seed advances hull sweeps
+/// on the clipped gap alone, as before every hull's gap was capped by its
+/// support planes.
+#[test]
+#[ignore = "the added hull sweep corpus runs hourly"]
+fn added_hulls_are_never_crossed_on_generated_sweeps() {
+    let fixtures = isolated();
+    let cases: Vec<Case> = kinds_of(&KINDS, &KINDS, 8)
+        .into_iter()
+        .filter(|case| {
+            case.kinds
+                .iter()
+                .any(|k| matches!(k, Kind::Prism | Kind::PointHull))
+        })
+        .collect();
+    let (mut failures, mut seeded, mut known) = (Vec::new(), 0, 0);
+    for &case in &cases {
+        known += sample(case, false, Seed::None).verdict.known;
+        let found = violations(case, Seed::None, &fixtures);
+        if found.into_iter().any(|failed| failed) {
+            failures.push(format!(
+                "{:?} {:?} seed {}: {found:?}",
+                case.kinds, case.motion, case.seed
+            ));
+        }
+        seeded += usize::from(violations(case, Seed::ClippedGap, &fixtures)[1]);
+    }
+    println!(
+        "{} cases with an added hull, {known} launches known to meet; \
+         {} failing; the clipped-gap seed crosses {seeded} times",
+        cases.len(),
+        failures.len()
+    );
+    assert!(known * 4 >= cases.len(), "only {known} launches meet");
+    assert!(failures.is_empty(), "{failures:#?}");
+    assert!(seeded > 0, "the seed crosses nothing");
 }

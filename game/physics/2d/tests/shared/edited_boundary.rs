@@ -410,7 +410,10 @@ fn every_edit_continues_alike_from_every_save_point() {
         differ.len()
     );
     assert_eq!(cases, edits.len() * 6);
-    assert_eq!(edits.len(), if CHILDREN { 48 } else { 47 });
+    assert_eq!(
+        edits.len(),
+        47 + usize::from(CHILDREN) + usize::from(PRISM) + usize::from(POINT_HULL)
+    );
     for (field, edit) in field_writers() {
         assert!(names.contains(&edit), "{field}: no edit `{edit}`");
     }

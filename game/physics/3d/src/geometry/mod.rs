@@ -263,6 +263,10 @@ impl Geometry {
 #[derive(Clone, Copy)]
 pub(crate) struct Part<'a>(&'a Geometry, usize);
 impl Part<'_> {
+    pub(crate) fn is_hull(&self) -> bool {
+        matches!(self.0.kind, Kind::Hull(_))
+    }
+
     pub(crate) fn lowest(&self, n: V, origin: V) -> f32 {
         match &self.0.kind {
             Kind::Mesh(_) | Kind::Empty => f32::NEG_INFINITY,
@@ -347,6 +351,9 @@ pub(crate) struct GeoScratch {
     /// Seed: a mesh sweep visits every region of the cluster, reachable or not.
     #[cfg(test)]
     pub(crate) unbounded_regions_seed: bool,
+    /// Seed: a hull sweep advances on the clipped gap alone.
+    #[cfg(test)]
+    pub(crate) clipped_gap_seed: bool,
     #[cfg(test)]
     pub(crate) hold_turning_seed: bool,
     /// Seed: a mesh capsule span keeps its ends without admission.

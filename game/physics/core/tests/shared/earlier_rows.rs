@@ -61,9 +61,11 @@ fn floor(w: &mut World) {
     body(w, 0., -0.5, 0, Shape::Box { half }, true);
 }
 
+type Case = (String, Box<dyn Fn(&mut World)>);
+
 /// The cases, each built in one edit.
-fn cases() -> Vec<(String, Box<dyn Fn(&mut World)>)> {
-    let mut out: Vec<(String, Box<dyn Fn(&mut World)>)> = Vec::new();
+fn cases() -> Vec<Case> {
+    let mut out: Vec<Case> = Vec::new();
     for r0 in [0u8, 1, 2, 0x80, 0xff] {
         for r1 in [0u8, 1] {
             out.push((

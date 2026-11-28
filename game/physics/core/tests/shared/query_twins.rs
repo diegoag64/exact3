@@ -64,6 +64,10 @@ pub(crate) enum Op {
         x: i8,
         y: i8,
     },
+    Candidate {
+        source: ShapeSource,
+        x: i8,
+    },
     Replace {
         slot: u8,
         shape: u8,
@@ -242,6 +246,16 @@ fn apply(bodies: &mut Vec<Entity>, joint: &mut Option<Entity>, w: &mut World, op
                     _ => motion,
                 };
                 let def = BodyDef::new(motion, pose(f32::from(x), f32::from(y) * 0.5));
+                match spawn_body(w, def, &[BodyShape::new(source)]) {
+                    Ok(e) => {
+                        bodies.push(e);
+                        "spawned".into()
+                    }
+                    Err(e) => format!("{e:?}"),
+                }
+            }
+            Op::Candidate { source, x } => {
+                let def = BodyDef::new(Motion::Static, pose(f32::from(x), 0.));
                 match spawn_body(w, def, &[BodyShape::new(source)]) {
                     Ok(e) => {
                         bodies.push(e);
@@ -873,4 +887,62 @@ fn a_sphere_carried_to_two_to_the_127_is_found_live_and_loaded() {
     let mut loaded = Sim::load::<Twin>(&run.sim.save()).unwrap();
     assert_eq!(loaded.edit(|w| ask(w, 6, 0)), live);
     assert!(live.starts_with("Ok([Q"), "{live}");
+}
+
+fn compare_shape(source: ShapeSource) -> Result<Asked, StepError> {
+    let mut probe = Run::new(7);
+    let saved = probe.sim.save();
+    let derived_before = probe.sim.edit(|w| derived(w));
+    let placed = probe.sim.edit(|w| {
+        spawn_body(
+            w,
+            BodyDef::new(Motion::Static, pose(0., 0.)),
+            &[BodyShape::new(source)],
+        )
+    });
+    if let Err(why) = placed {
+        assert_eq!(probe.sim.save(), saved);
+        assert_eq!(probe.sim.edit(|w| derived(w)), derived_before);
+        return Err(why);
+    }
+
+    let mut asked = [0; 3];
+    let stages = [
+        scope([Op::Candidate { source, x: 0 }]),
+        scope(ask_all(0)),
+        Stage::Step(1),
+        scope(ask_all(0)),
+        Stage::Load,
+        scope(ask_all(0)),
+        Stage::Fork,
+        scope(ask_all(0)),
+        Stage::Rewind,
+        scope(ask_all(0)),
+    ];
+    let differences = compare_counted("shape twin", &stages, &mut asked);
+    assert!(differences.is_empty(), "{differences:?}");
+    assert_eq!(asked.iter().sum::<u64>(), 30);
+    assert_eq!(asked[2], 0);
+    Ok(asked)
+}
+
+#[test]
+#[ignore = "each shape's twin exercises load, fork and restore"]
+fn twins_take_a_shape() {
+    if PLANAR_QUERY {
+        let asked = compare_shape(ShapeSource::terrain(0)).unwrap();
+        println!("Chain: {asked:?}");
+        return;
+    }
+    for kind in crate::candidate_shape::Candidate::ALL {
+        match compare_shape(kind.source()) {
+            Ok(asked) => {
+                assert!(asked[0] > 0);
+                println!("{kind:?}: {asked:?}");
+            }
+            Err(reason) => {
+                panic!("{kind:?}: {reason:?}");
+            }
+        }
+    }
 }

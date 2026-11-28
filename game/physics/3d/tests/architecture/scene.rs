@@ -1,3 +1,5 @@
+#[path = "added_shapes.rs"]
+pub mod added_shapes;
 #[path = "../common/mod.rs"]
 mod common;
 #[path = "swept.rs"]

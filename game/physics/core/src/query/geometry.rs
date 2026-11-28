@@ -502,10 +502,17 @@ impl Sweep {
                         let d = (a - p).dot(axis);
                         if 0. <= d && d <= (q - p).length() {
                             let b = p + axis * d;
+                            // A caster with no radius meets the edge at a point:
+                            // the difference of two equal points has no direction,
+                            // so the normal faces back along the motion.
+                            let normal = match self.radius > 0. {
+                                true => Point::ZERO,
+                                false => -perpendicular(delta).unit(),
+                            };
                             if reverse {
-                                self.hit(t, b - delta * t, v, Point::ZERO);
+                                self.hit(t, b - delta * t, v, -normal);
                             } else {
-                                self.hit(t, a, b, Point::ZERO);
+                                self.hit(t, a, b, normal);
                             }
                         }
                     }

@@ -388,8 +388,10 @@ fn a_compound_root_without_a_mass_row_takes_loads() {
             exact_game_collide::Collider::new(Shape::Sphere { radius: 0.5 }),
         ));
         w.set_parent(child, Some(root)).unwrap();
-        let mut impulse = Vector::default();
-        impulse.x = 1.;
+        let impulse = Vector {
+            x: 1.,
+            ..Vector::default()
+        };
         // Whether the step gives the root a mass decides the typed call.
         let massive = step(w).is_ok();
         assert_eq!(apply_impulse(w, root, impulse, None).is_ok(), massive);
@@ -403,7 +405,7 @@ fn a_compound_root_without_a_mass_row_takes_loads() {
 #[test]
 fn a_motion_change_validates_every_collider_the_root_owns() {
     let mut sim = Sim::new::<Scene>((), 0, Identity::default()).unwrap();
-    let (root, before) = sim.edit(|w| {
+    let root = sim.edit(|w| {
         let root = spawn_body(
             w,
             BodyDef::new(Motion::Static, Pose::IDENTITY),
@@ -422,9 +424,8 @@ fn a_motion_change_validates_every_collider_the_root_owns() {
             },
         ));
         w.set_parent(terrain, Some(middle)).unwrap();
-        (root, ())
+        root
     });
-    let _ = before;
     let saved = sim.save();
     let refused = sim.edit(|w| set_motion(w, root, Motion::Kinematic));
     assert!(

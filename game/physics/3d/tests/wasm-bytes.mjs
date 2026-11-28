@@ -46,6 +46,10 @@ for (const [i, name] of examples.entries()) {
   build('rustc', '-p', dims[i], '--example', name, '--', '--cfg', 'physics_surface_fixture', '--cfg', 'physics_query_fixture');
   artifacts.push([dims[i] + '+queries', example(name)]);
 }
+build('rustc', '-p', dims[1], '--example', 'physics_spatial', '--', '--cfg', 'physics_prism_fixture');
+artifacts.push([dims[1] + '+prism', example('physics_spatial')]);
+build('rustc', '-p', dims[1], '--example', 'physics_spatial', '--', '--cfg', 'physics_point_hull_fixture');
+artifacts.push([dims[1] + '+point-hull', example('physics_spatial')]);
 assert.deepEqual(stripNames(artifacts[0][1]), stripNames(artifacts[1][1]));
 assert.throws(() => assertNoOrderedMap([{ name: 'alloc::collections::btree::map' }]));
 const budgets = new Map([[dims[0], 35 * 1024], [dims[1], 60 * 1024]]);

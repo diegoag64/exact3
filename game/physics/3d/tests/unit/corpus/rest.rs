@@ -32,6 +32,16 @@ fn resting_cases(seed: bool) -> Vec<String> {
                 if matches!(support, Kind::Capsule) {
                     fixed.rotation = horizontal;
                 }
+                if support == Kind::PointHull {
+                    // Present the interior of one outward facet to the capsule.
+                    let hull = tetrahedron(1.);
+                    let normal = hull.faces[0];
+                    let axis = normal.cross(V::Y);
+                    let angle = exact_game_math::atan2(axis.length(), normal.dot(V::Y));
+                    fixed.rotation = Quat::from_axis_angle(axis.normalize_or_zero(), angle);
+                    let face_centre = (hull.points[0] + hull.points[1] + hull.points[2]) / 3.;
+                    fixed.translation = -fixed.rotation.rotate(face_centre);
+                }
                 if support.child() {
                     let local = child_pose(1.);
                     fixed.rotation = local.rotation.inverse();
@@ -62,7 +72,7 @@ fn resting_cases(seed: bool) -> Vec<String> {
                 let parts: [Kind; 2] =
                     std::array::from_fn(|i| if i == moving { Kind::Capsule } else { support });
                 let e = sim.edit(|w| {
-                    install_shapes(w, 1.);
+                    install_shapes(w, 1., parts);
                     if support.surface() {
                         let floor = TriMesh3D::seal(
                             mesh.into(),

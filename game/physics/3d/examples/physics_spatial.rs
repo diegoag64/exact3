@@ -56,3 +56,35 @@ mod collision_fixture;
 #[cfg(physics_surface_fixture)]
 #[path = "../../core/tests/shared/surface_bytes.rs"]
 mod surface_fixture;
+
+// A build selecting an added hull seals it in place of the tetrahedron above.
+// It sits below the shared text, so the step-only build's lines are main's.
+#[cfg(any(physics_prism_fixture, physics_point_hull_fixture))]
+use added_hull::ConvexHull3D;
+
+#[cfg(any(physics_prism_fixture, physics_point_hull_fixture))]
+#[path = "../../hulls/src/hulls.rs"]
+mod added_hulls;
+
+#[cfg(any(physics_prism_fixture, physics_point_hull_fixture))]
+mod added_hull {
+    use super::added_hulls::AddedHulls;
+    use super::common::{StepError, Vec3};
+    type Hull = exact_game_physics_3d::ConvexHull3D;
+
+    pub struct ConvexHull3D;
+    impl ConvexHull3D {
+        pub fn seal(_: Vec<Vec3>, _: Vec<Vec<u32>>) -> Result<Hull, StepError> {
+            #[cfg(physics_prism_fixture)]
+            return Hull::prism(0.35, 0.5);
+            #[cfg(physics_point_hull_fixture)]
+            return Hull::from_points(vec![
+                Vec3::ZERO,
+                Vec3::X,
+                Vec3::Y,
+                Vec3::Z,
+                Vec3::splat(0.125),
+            ]);
+        }
+    }
+}

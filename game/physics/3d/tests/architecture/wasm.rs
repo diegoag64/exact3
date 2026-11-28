@@ -21,3 +21,13 @@ pub extern "C" fn physics_query_digest() -> u64 {
 pub extern "C" fn physics_game_digest() -> u64 {
     game_play::digest()
 }
+
+#[no_mangle]
+pub extern "C" fn physics_prism_digest() -> u64 {
+    scene::added_shapes::prism()
+}
+
+#[no_mangle]
+pub extern "C" fn physics_point_hull_digest() -> u64 {
+    scene::added_shapes::point_hull()
+}

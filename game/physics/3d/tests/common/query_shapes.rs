@@ -1,3 +1,8 @@
+#[path = "../../../hulls/src/hulls.rs"]
+#[allow(dead_code)]
+mod added_hulls;
+use added_hulls::AddedHulls;
+
 use exact_game_core::World;
 use exact_game_math::Vec3;
 use exact_game_physics_3d as physics;
@@ -33,7 +38,17 @@ pub fn install_shapes(w: &mut World) {
         vec![[0, 1, 2]],
     )
     .unwrap();
-    w.insert_resource(physics::Shapes3D::seal(vec![hull], vec![triangle]).unwrap());
+    w.insert_resource(
+        physics::Shapes3D::seal(
+            vec![
+                hull,
+                physics::ConvexHull3D::prism(0.5, 0.5).unwrap(),
+                cloud_hull(),
+            ],
+            vec![triangle],
+        )
+        .unwrap(),
+    );
 }
 
 /// A second table with the same kinds and other sizes.
@@ -69,7 +84,17 @@ pub fn install_other_shapes(w: &mut World) {
         vec![[0, 1, 2]],
     )
     .unwrap();
-    w.insert_resource(physics::Shapes3D::seal(vec![hull], vec![triangle]).unwrap());
+    w.insert_resource(
+        physics::Shapes3D::seal(
+            vec![
+                hull,
+                physics::ConvexHull3D::prism(0.5, 0.5).unwrap(),
+                cloud_hull(),
+            ],
+            vec![triangle],
+        )
+        .unwrap(),
+    );
 }
 
 /// A spatial vector in the plane z = 0.
@@ -142,7 +167,17 @@ pub fn install_sliver_mesh(w: &mut World) -> bool {
     )
     .unwrap();
     let hull = cube(0.5);
-    w.insert_resource(physics::Shapes3D::seal(vec![hull], vec![triangle]).unwrap());
+    w.insert_resource(
+        physics::Shapes3D::seal(
+            vec![
+                hull,
+                physics::ConvexHull3D::prism(0.5, 0.5).unwrap(),
+                cloud_hull(),
+            ],
+            vec![triangle],
+        )
+        .unwrap(),
+    );
     true
 }
 
@@ -186,4 +221,15 @@ pub fn table_geometry(w: &World) -> (Vec<[f32; 3]>, Vec<Vec<[f32; 3]>>) {
         .collect();
     let mesh = vec![vec![[0., -1., -1.], [0., 1., -1.], [0., 0., 1.]]];
     (hull, mesh)
+}
+
+fn cloud_hull() -> physics::ConvexHull3D {
+    physics::ConvexHull3D::from_points(vec![
+        Vec3::new(-0.5, 0.5, -0.5),
+        Vec3::ZERO,
+        Vec3::new(0.5, -0.5, -0.5),
+        Vec3::new(0.5, 0.5, 0.5),
+        Vec3::new(-0.5, -0.5, 0.5),
+    ])
+    .unwrap()
 }

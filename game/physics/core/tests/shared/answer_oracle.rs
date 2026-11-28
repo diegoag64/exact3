@@ -10,6 +10,9 @@ use exact_game_core::{Game, Identity, Input, Sim};
 use exact_game_math::Quat;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+#[path = "candidate_answers.rs"]
+mod candidate_answers;
+
 type P = [f64; 3];
 
 /// The part of a coordinate's magnitude a binary32 answer may differ by,
@@ -37,6 +40,46 @@ fn norm(a: P) -> f64 {
 struct Piece {
     points: Vec<P>,
     radius: f64,
+    cylinder: Option<Cylinder>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Cylinder {
+    axis: P,
+    half_height: f64,
+    radius: f64,
+}
+
+impl Piece {
+    fn hull(points: Vec<P>, radius: f64) -> Self {
+        Self {
+            points,
+            radius,
+            cylinder: None,
+        }
+    }
+
+    fn support(&self, d: P) -> P {
+        if let Some(c) = self.cylinder {
+            let along = dot(c.axis, d);
+            let radial = sub(d, scale(c.axis, along));
+            let radial_length = norm(radial);
+            let cap = scale(c.axis, c.half_height.copysign(along));
+            let rim = if radial_length > 0. {
+                scale(radial, c.radius / radial_length)
+            } else {
+                [0.; 3]
+            };
+            add(self.points[0], add(cap, rim))
+        } else {
+            support(&self.points, d)
+        }
+    }
+
+    fn scale_bound(&self) -> f64 {
+        let points = self.points.iter().map(|p| norm(*p)).fold(1., f64::max);
+        points + self.cylinder.map_or(0., |c| c.radius + c.half_height)
+    }
 }
 
 fn support(points: &[P], d: P) -> P {
@@ -74,11 +117,12 @@ fn nearest_on_simplex(s: &[P]) -> (P, Vec<usize>) {
                 ok = false;
                 break;
             }
-            for r in 0..k {
+            let pivot = m[c].clone();
+            for (r, row) in m.iter_mut().enumerate() {
                 if r != c {
-                    let f = m[r][c] / m[c][c];
-                    for j in c..=k {
-                        m[r][j] -= f * m[c][j];
+                    let f = row[c] / pivot[c];
+                    for (value, pivot) in row[c..].iter_mut().zip(&pivot[c..]) {
+                        *value -= f * pivot;
                     }
                 }
             }
@@ -105,15 +149,16 @@ fn nearest_on_simplex(s: &[P]) -> (P, Vec<usize>) {
 }
 
 /// Distance between two hulls, and a nearest point of each.
-fn distance(a: &[P], b: &[P]) -> (f64, P, P) {
-    let mut simplex: Vec<(P, P, P)> = vec![(a[0], b[0], sub(a[0], b[0]))];
+fn distance(a: &Piece, b: &Piece) -> (f64, P, P) {
+    let (pa, pb) = (a.points[0], b.points[0]);
+    let mut simplex = vec![(pa, pb, sub(pa, pb))];
+    let size = a.scale_bound().max(b.scale_bound());
     let mut last = f64::INFINITY;
     for _ in 0..96 {
         let points: Vec<P> = simplex.iter().map(|s| s.2).collect();
         let (v, ids) = nearest_on_simplex(&points);
         simplex = ids.iter().map(|&i| simplex[i]).collect();
         let vv = dot(v, v);
-        let size = a.iter().chain(b).map(|p| norm(*p)).fold(1., f64::max);
         if vv.sqrt() <= 1e-13 * size {
             return (0., [0.; 3], [0.; 3]);
         }
@@ -121,7 +166,7 @@ fn distance(a: &[P], b: &[P]) -> (f64, P, P) {
         if simplex.len() == 4 {
             break;
         }
-        let (sa, sb) = (support(a, scale(v, -1.)), support(b, v));
+        let (sa, sb) = (a.support(scale(v, -1.)), b.support(v));
         let w = sub(sa, sb);
         if vv - dot(v, w) <= 1e-13 * vv.max(1e-300) || vv >= last {
             break;
@@ -160,11 +205,12 @@ fn weights(s: &[P], v: P) -> Vec<f64> {
         m[r][k] = dot(e[r], sub(v, o));
     }
     for c in 0..k {
-        for r in 0..k {
-            if r != c && m[c][c] != 0. {
-                let f = m[r][c] / m[c][c];
-                for j in c..=k {
-                    m[r][j] -= f * m[c][j];
+        let pivot = m[c].clone();
+        for (r, row) in m.iter_mut().enumerate() {
+            if r != c && pivot[c] != 0. {
+                let f = row[c] / pivot[c];
+                for (value, pivot) in row[c..].iter_mut().zip(&pivot[c..]) {
+                    *value -= f * pivot;
                 }
             }
         }
@@ -179,7 +225,7 @@ fn weights(s: &[P], v: P) -> Vec<f64> {
 
 /// Gap between two pieces, never below zero.
 fn gap(a: &Piece, b: &Piece) -> (f64, P) {
-    let (d, pa, pb) = distance(&a.points, &b.points);
+    let (d, pa, pb) = distance(a, b);
     let g = d - a.radius - b.radius;
     let toward = if d > 0. {
         scale(sub(pa, pb), 1. / d)
@@ -193,6 +239,7 @@ fn moved(a: &Piece, delta: P, t: f64) -> Piece {
     Piece {
         points: a.points.iter().map(|&p| add(p, scale(delta, t))).collect(),
         radius: a.radius,
+        cylinder: a.cylinder,
     }
 }
 
@@ -241,8 +288,12 @@ fn turn(q: Quat, v: P) -> P {
 }
 
 fn place(pose: Pose, local: [f32; 3]) -> P {
+    place_wide(pose, local.map(f64::from))
+}
+
+fn place_wide(pose: Pose, local: P) -> P {
     let t = [pose.translation.x, pose.translation.y, pose.translation.z].map(f64::from);
-    let mut p = add(t, turn(pose.rotation, local.map(f64::from)));
+    let mut p = add(t, turn(pose.rotation, local));
     if PLANAR_QUERY {
         p[2] = 0.;
     }
@@ -252,9 +303,11 @@ fn place(pose: Pose, local: [f32; 3]) -> P {
 /// The pieces of one shape at a pose, from the shape's own definition.
 fn pieces(w: &World, source: ShapeSource, pose: Pose) -> Vec<Piece> {
     let (hull, extra) = shim::table_geometry(w);
-    let swell = |points: Vec<[f32; 3]>, radius: f32| Piece {
-        points: points.into_iter().map(|p| place(pose, p)).collect(),
-        radius: radius.into(),
+    let swell = |points: Vec<[f32; 3]>, radius: f32| {
+        Piece::hull(
+            points.into_iter().map(|p| place(pose, p)).collect(),
+            radius.into(),
+        )
     };
     match source {
         ShapeSource::Primitive(Shape::Sphere { radius }) => vec![swell(vec![[0.; 3]], radius)],
@@ -278,13 +331,19 @@ fn pieces(w: &World, source: ShapeSource, pose: Pose) -> Vec<Piece> {
                 .collect();
             vec![swell(corners, 0.)]
         }
+        ShapeSource::Sealed(r) if !PLANAR_QUERY && r.table_kind == 1 && r.ordinal == 1 => {
+            candidate_answers::prism_at(pose)
+        }
+        ShapeSource::Sealed(r) if !PLANAR_QUERY && r.table_kind == 1 && r.ordinal == 2 => {
+            candidate_answers::point_hull_at(pose)
+        }
         ShapeSource::Sealed(r) if r.table_kind == 1 => vec![swell(hull, 0.)],
         ShapeSource::Sealed(_) => extra.into_iter().map(|p| swell(p, 0.)).collect(),
         ShapeSource::Primitive(_) => Vec::new(),
     }
 }
 
-const KINDS: [&str; 7] = [
+const KINDS: [&str; 9] = [
     "sphere",
     "capsule",
     "box",
@@ -292,6 +351,8 @@ const KINDS: [&str; 7] = [
     "chain or mesh",
     "compound",
     "tiny",
+    "prism",
+    "point hull",
 ];
 const QUERIES: [&str; 6] = ["ray", "sweep", "point", "shape", "region", "nearest"];
 
@@ -313,6 +374,8 @@ fn source(kind: usize) -> ShapeSource {
             table_kind: 2,
             ordinal: 0,
         }),
+        7 => ShapeSource::convex(1),
+        8 => ShapeSource::convex(2),
         _ => ShapeSource::Primitive(Shape::Sphere { radius: 1e-3 }),
     }
 }
@@ -353,6 +416,9 @@ fn pose_at(x: f32, y: f32, z: f32, angle: f32, axis: Vec3) -> Pose {
 
 #[derive(Default, Clone, Copy)]
 struct Cell {
+    /// The largest `1 - cos` between a hit normal and the reference's
+    /// direction between nearest points just before contact.
+    turn: f64,
     requests: u64,
     compared: u64,
     unsure: u64,
@@ -362,12 +428,25 @@ struct Cell {
 
 /// Generated requests against one body each; returns the coverage table and
 /// every wrong answer.
-fn survey(worlds: u64) -> ([[Cell; 6]; 7], Vec<String>) {
-    let mut table = [[Cell::default(); 6]; 7];
+/// A wrong answer the survey must refuse, planted in every first hit.
+#[derive(Clone, Copy, PartialEq)]
+enum Plant {
+    None,
+    ReversedNormal,
+    OtherCollider,
+    NanDistance,
+}
+
+fn survey(
+    worlds: u64,
+    shape: Option<usize>,
+    plant: Plant,
+) -> ([[Cell; 6]; KINDS.len()], Vec<String>) {
+    let mut table = [[Cell::default(); 6]; KINDS.len()];
     let mut wrong = Vec::new();
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
     for n in 0..worlds {
-        let kind = (n % 7) as usize;
+        let kind = shape.unwrap_or((n % 7) as usize);
         let far = match n % 5 {
             0 => 0.,
             1 => 1e3,
@@ -396,7 +475,15 @@ fn survey(worlds: u64) -> ([[Cell; 6]; 7], Vec<String>) {
             vec![BodyShape::new(source(kind))]
         };
         let built = sim.edit(|w| spawn_body(w, BodyDef::new(Motion::Static, pose), &shapes));
-        let Ok(_) = built else { continue };
+        let entity = match built {
+            Ok(entity) => entity,
+            Err(reason) => {
+                wrong.push(format!("{} body refused: {reason:?}", KINDS[kind]));
+                continue;
+            }
+        };
+        let colliders: Vec<EntityKey> =
+            sim.edit(|w| body_parts(w, entity).map(EntityKey::from_entity).collect());
         if n % 2 == 0 {
             let _ = sim.edit(step);
         }
@@ -414,7 +501,11 @@ fn survey(worlds: u64) -> ([[Cell; 6]; 7], Vec<String>) {
                     let mut out = pieces(w, s.source, local);
                     for piece in &mut out {
                         for p in &mut piece.points {
-                            *p = place(pose, p.map(|x| x as f32));
+                            *p = if kind < 7 {
+                                place(pose, p.map(|x| x as f32))
+                            } else {
+                                place_wide(pose, *p)
+                            };
                             let _ = at;
                         }
                     }
@@ -441,7 +532,10 @@ fn survey(worlds: u64) -> ([[Cell; 6]; 7], Vec<String>) {
                 let start = around(&mut rng, reach);
                 let toward = around(&mut rng, 0.6);
                 let direction = toward - start;
-                let cast = source([0, 2][(rng.next() * 2.) as usize]);
+                // Spheres and boxes move, and in the spatial tier the prism and
+                // the point hull too.
+                let casts: &[usize] = if PLANAR_QUERY { &[0, 2] } else { &[0, 2, 7, 8] };
+                let cast = source(casts[(rng.next() * casts.len() as f64) as usize]);
                 let cast_pose = pose_at(start.x, start.y, start.z, rng.range(-1., 1.), Vec3::Z);
                 let request = match q {
                     0 => Query::Ray {
@@ -478,7 +572,7 @@ fn survey(worlds: u64) -> ([[Cell; 6]; 7], Vec<String>) {
                 let cell = &mut table[kind][q];
                 cell.requests += 1;
                 let answer = sim.edit(|w| query(w, request, QueryFilter::ALL, 4));
-                let Ok(answer) = answer else {
+                let Ok(mut answer) = answer else {
                     wrong.push(format!(
                         "{} {} refused {answer:?} {request:?}",
                         KINDS[kind], QUERIES[q]
@@ -486,8 +580,37 @@ fn survey(worlds: u64) -> ([[Cell; 6]; 7], Vec<String>) {
                     cell.wrong += 1;
                     continue;
                 };
+                if let Some(hit) = answer.first_mut() {
+                    match plant {
+                        Plant::None => {}
+                        Plant::ReversedNormal => hit.normal = -hit.normal,
+                        Plant::OtherCollider => hit.collider = EntityKey::default(),
+                        Plant::NanDistance => hit.distance = f32::NAN,
+                    }
+                }
+                // Every hit names this body and one of its colliders, and
+                // every number in it is finite, whatever the reference says.
+                let named = answer.iter().all(|h| {
+                    let v = |p: Vec3| p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
+                    h.body == EntityKey::from_entity(entity)
+                        && colliders.contains(&h.collider)
+                        && h.distance.is_finite()
+                        && h.fraction.is_finite()
+                        && v(h.point)
+                        && v(h.normal)
+                });
+                if !named {
+                    cell.wrong += 1;
+                    wrong.push(format!(
+                        "{} {} answered another collider or a non-finite value {answer:?} {request:?}",
+                        KINDS[kind], QUERIES[q]
+                    ));
+                    continue;
+                }
                 let mut early = 0.;
-                let expected = sim.edit(|w| expect(w, request, &reference, size, &mut early));
+                let mut normal = None;
+                let expected =
+                    sim.edit(|w| expect(w, request, &reference, size, &mut early, &mut normal));
                 let Some(expected) = expected else {
                     cell.unsure += 1;
                     continue;
@@ -495,17 +618,66 @@ fn survey(worlds: u64) -> ([[Cell; 6]; 7], Vec<String>) {
                 cell.compared += 1;
                 let got = answer.first().map(|h| f64::from(h.distance));
                 let tolerance = 1e-5 * (1. + expected.unwrap_or(0.)) + size * TOLERANCE + early;
-                let error = match (got, expected) {
+                let mut error = match (got, expected) {
                     (Some(a), Some(b)) => (a - b).abs() / tolerance,
                     (None, None) => 0.,
                     _ => f64::INFINITY,
                 };
+                let witnessed = matches!(q, 0 | 1 | 5);
+                if let (Some(hit), Some(d), true) = (answer.first(), expected, witnessed) {
+                    // A ray's, sweep's or nearest answer's point is on the
+                    // body, and a ray's or sweep's normal is the reference's
+                    // contact normal where the reference has one.
+                    let _ = d;
+                    let at = Piece::hull(
+                        vec![[hit.point.x, hit.point.y, hit.point.z].map(f64::from)],
+                        0.,
+                    );
+                    let off = reference
+                        .iter()
+                        .map(|b| gap(&at, b).0)
+                        .fold(f64::INFINITY, f64::min);
+                    // A binary32 point is within half a unit in the last place
+                    // of each coordinate.
+                    let largest = hit
+                        .point
+                        .x
+                        .abs()
+                        .max(hit.point.y.abs())
+                        .max(hit.point.z.abs());
+                    let spacing = f64::from(largest) * 2f64.powi(-24) * 3f64.sqrt();
+                    error = error.max(off / (tolerance + spacing));
+                    if let Some(n) = normal {
+                        // The normal faces the mover and supports a piece the
+                        // point is on: at an edge or a corner any normal of a
+                        // supporting plane there is right, not only the
+                        // reference's.
+                        let got = [hit.normal.x, hit.normal.y, hit.normal.z].map(f64::from);
+                        let got = scale(got, 1. / norm(got).max(1e-300));
+                        let p = at.points[0];
+                        let ptol = tolerance + spacing;
+                        let supports = reference.iter().any(|b| {
+                            let reach = b.points.iter().map(|q| norm(sub(*q, b.points[0])));
+                            let width = reach.fold(0., f64::max) + b.radius;
+                            gap(&at, b).0 <= ptol
+                                && dot(got, sub(b.support(got), p)) + b.radius
+                                    <= ptol + 1e-5 * (1. + width)
+                        });
+                        cell.turn = cell.turn.max(1. - dot(got, n));
+                        if !(dot(got, n) > 0. && supports) {
+                            error = f64::INFINITY;
+                        }
+                    }
+                }
+                if !error.is_finite() {
+                    error = f64::INFINITY;
+                }
                 cell.worst = cell.worst.max(error.min(1e9));
-                if error > 1. {
+                if !(error <= 1.) {
                     cell.wrong += 1;
                     wrong.push(format!(
-                        "{} {} got {got:?} expected {expected:?} {request:?} body {pose:?}",
-                        KINDS[kind], QUERIES[q]
+                        "{} {} got {got:?} expected {expected:?} hit {:?} reference normal {normal:?} {request:?} body {pose:?}",
+                        KINDS[kind], QUERIES[q], answer.first()
                     ));
                 }
             }
@@ -522,6 +694,7 @@ fn expect(
     body: &[Piece],
     size: f64,
     early: &mut f64,
+    normal: &mut Option<P>,
 ) -> Option<Option<f64>> {
     let eps = 1e-13 * size + 1e-12;
     let v = |p: Vec3| {
@@ -531,10 +704,7 @@ fn expect(
         }
         out
     };
-    let point = |p: P| Piece {
-        points: vec![p],
-        radius: 0.,
-    };
+    let point = |p: P| Piece::hull(vec![p], 0.);
     let cast = |source, pose| {
         let mut out = pieces(w, source, pose);
         out.pop().unwrap()
@@ -557,7 +727,7 @@ fn expect(
             let points = (0..8)
                 .map(|i| [0, 1, 2].map(|k| if i & (1 << k) == 0 { lo[k] } else { hi[k] }))
                 .collect();
-            (Piece { points, radius: 0. }, [0.; 3])
+            (Piece::hull(points, 0.), [0.; 3])
         }
         Query::Nearest {
             point: p,
@@ -583,6 +753,18 @@ fn expect(
                 if best.is_none_or(|x| t * length < x) {
                     best = Some(t * length);
                     *early = u;
+                    // The direction from the body to the mover a little before
+                    // they meet; none for a start already touching.
+                    *normal = (t > 0. && length > 0.)
+                        .then(|| {
+                            // A thousandth of a unit of travel back: far above
+                            // the binary64 spacing at 2^25, near enough that the
+                            // nearest features are those that meet.
+                            let back = (t - 1e-3 / length).max(0.);
+                            let (d, pa, pb) = distance(&moved(&a, delta, back), b);
+                            (d > 0.).then(|| scale(sub(pa, pb), 1. / d))
+                        })
+                        .flatten();
                 }
             }
             Contact::Miss => {
@@ -603,15 +785,15 @@ fn expect(
 #[test]
 #[ignore = "the generated oracle runs hourly"]
 fn every_query_kind_meets_the_independent_reference() {
-    let (table, wrong) = survey(700);
+    let (table, wrong) = survey(700, None, Plant::None);
     println!("kind | {}", QUERIES.join(" | "));
-    for (k, row) in table.iter().enumerate() {
+    for (k, row) in table.iter().take(7).enumerate() {
         let cells: Vec<String> = row
             .iter()
             .map(|c| {
                 format!(
-                    "{}/{} unsure {} wrong {} worst {:.3}",
-                    c.compared, c.requests, c.unsure, c.wrong, c.worst
+                    "{}/{} unsure {} wrong {} worst {:.3} turn {:.1e}",
+                    c.compared, c.requests, c.unsure, c.wrong, c.worst, c.turn
                 )
             })
             .collect();
@@ -629,6 +811,69 @@ fn every_query_kind_meets_the_independent_reference() {
     assert!(wrong.is_empty(), "{} wrong answers", wrong.len());
 }
 
+#[test]
+#[ignore = "the generated prism answers run hourly"]
+fn prism_queries_meet_the_independent_reference() {
+    check_added_shape(7);
+}
+
+#[test]
+#[ignore = "the generated point hull answers run hourly"]
+fn point_hull_queries_meet_the_independent_reference() {
+    check_added_shape(8);
+}
+
+fn check_added_shape(kind: usize) {
+    if PLANAR_QUERY {
+        return;
+    }
+    let (table, wrong) = survey(100, Some(kind), Plant::None);
+    println!("{}:", KINDS[kind]);
+    for (name, cell) in QUERIES.into_iter().zip(table[kind]) {
+        println!(
+            "{name}: {}/{} compared, {} unsure, {} wrong, worst {:.4} of tolerance, normal turn {:.1e}",
+            cell.compared, cell.requests, cell.unsure, cell.wrong, cell.worst, cell.turn
+        );
+        assert_eq!(cell.requests, 400);
+        assert!(cell.compared >= 320);
+    }
+    for line in wrong.iter().take(30) {
+        println!("{line}");
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong {} answers",
+        wrong.len(),
+        KINDS[kind]
+    );
+}
+
+/// A reversed normal, another collider and a non-finite distance, each
+/// planted in every first hit, are refused, on the earlier kinds and the
+/// added hulls.
+#[test]
+#[ignore = "negative controls for the hourly reference"]
+fn planted_wrong_answers_are_refused() {
+    let kinds: &[usize] = if PLANAR_QUERY { &[3] } else { &[3, 7, 8] };
+    for &kind in kinds {
+        for plant in [
+            Plant::ReversedNormal,
+            Plant::OtherCollider,
+            Plant::NanDistance,
+        ] {
+            let (table, wrong) = survey(10, Some(kind), plant);
+            let compared: u64 = table[kind].iter().map(|c| c.compared).sum();
+            let hits = wrong.len();
+            println!("{} planted answer refused {hits} times", KINDS[kind]);
+            assert!(
+                hits > 0 && compared > 0,
+                "{} passes a planted answer",
+                KINDS[kind]
+            );
+        }
+    }
+}
+
 /// Four answers once wrong (a ray across a diagonal segment, a vertex at its
 /// node bound, a box far from the origin, a start inside), and enormous or
 /// non-finite requests, which are refused by name and never panic.
@@ -637,7 +882,7 @@ fn the_named_answers_are_right_and_enormous_requests_are_refused() {
     let mut sim = Sim::new::<Oracle>((), 5, Identity::default()).unwrap();
     let close = |a: f32, b: f32| assert!((a - b).abs() < 1e-5, "{a} differs from {b}");
     // A ray across the middle of a diagonal chain segment.
-    if sim.edit(|w| shim::install_diagonal_chain(w)) {
+    if sim.edit(shim::install_diagonal_chain) {
         sim.edit(|w| {
             spawn_body(
                 w,
@@ -658,7 +903,7 @@ fn the_named_answers_are_right_and_enormous_requests_are_refused() {
     }
     // A triangle vertex just above its node's rounded midpoint.
     let mut sim = Sim::new::<Oracle>((), 5, Identity::default()).unwrap();
-    if sim.edit(|w| shim::install_sliver_mesh(w)) {
+    if sim.edit(shim::install_sliver_mesh) {
         sim.edit(|w| {
             spawn_body(
                 w,

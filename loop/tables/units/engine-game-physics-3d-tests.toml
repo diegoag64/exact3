@@ -5,6 +5,6 @@ readings_ms = [193, 192, 191, 192, 191]
 
 gate = true
 
-paths = ["game/physics/3d", "game/physics/core"]
+paths = ["game/physics/3d", "game/physics/core", "game/physics/hulls"]
 
 reason = "The solver unit tests and one generated geometry case block changes to the tier."

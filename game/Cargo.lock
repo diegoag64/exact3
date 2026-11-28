@@ -890,6 +890,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-physics-hulls"
+version = "0.1.0"
+dependencies = [
+ "exact-game-collide",
+ "exact-game-core",
+ "exact-game-math",
+ "exact-game-physics-2d",
+ "exact-game-physics-3d",
+ "exact-game-tiles",
+]
+
+[[package]]
 name = "exact-game-physics-kinematic"
 version = "0.1.0"
 dependencies = [

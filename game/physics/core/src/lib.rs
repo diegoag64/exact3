@@ -25,7 +25,9 @@ pub use batches::Batches;
 pub use exact_game_collide::{Contact, Contacts, Phase};
 pub use exact_game_core::Registration;
 pub use math::*;
-pub use owed::{initialised, Owed, Tier};
+pub use owed::{
+    initialised, read_saved, LayoutMigration, Owed, Tier, LAYOUT_MARK, LAYOUT_VERSION, MIGRATIONS,
+};
 #[cfg(physics_profile)]
 pub use profile::Profile;
 #[cfg(debug_assertions)]

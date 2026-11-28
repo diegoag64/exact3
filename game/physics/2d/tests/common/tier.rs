@@ -4,6 +4,8 @@ use exact_game_math::Vec2;
 
 pub const TIER: &str = "planar";
 pub const CHILDREN: bool = true;
+pub const PRISM: bool = false;
+pub const POINT_HULL: bool = false;
 /// The sequence of the matrix that blocks: a removed joint beside a refused setting, which a load once panicked on.
 pub const BLOCKING: (&str, &str) = ("remove_joint", "invalid_setting");
 pub const CAPABILITY: &str = "physics-2d";

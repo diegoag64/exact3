@@ -522,7 +522,35 @@ pub(super) fn motion_edits() -> Vec<Edit> {
         }),
     ];
     let children = CHILDREN.then_some(("child_collider", child as fn(&mut World, &Fixture)));
-    edits.into_iter().chain(children).chain(authoring).collect()
+    let prism: Edit = ("prism_replace_part", |w, f| replace_convex_part(w, f, 1));
+    let hull: Edit = ("point_hull_replace_part", |w, f| {
+        replace_convex_part(w, f, 2)
+    });
+    edits
+        .into_iter()
+        .chain(children)
+        .chain(authoring)
+        .chain(PRISM.then_some(prism))
+        .chain(POINT_HULL.then_some(hull))
+        .collect()
+}
+
+fn replace_convex_part(w: &mut World, f: &Fixture, ordinal: u32) {
+    let expect = alive_root(w, f.assembly);
+    checked(w, f.assembly, expect, |w| {
+        let result = replace_shape(
+            w,
+            f.assembly,
+            0,
+            BodyShape::new(ShapeSource::convex(ordinal)),
+            BodyMass::Density(1.),
+        );
+        if result.is_ok() {
+            let part = body_parts(w, f.assembly).next().unwrap();
+            assert_eq!(w.require::<ShapeRef>(part).ordinal, ordinal);
+        }
+        result
+    });
 }
 
 /// A box collider joins the passenger as its child.
