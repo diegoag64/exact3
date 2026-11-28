@@ -3,6 +3,10 @@
 
 mod common;
 
+#[cfg(debug_assertions)]
+#[path = "common/indexed.rs"]
+mod indexed_fixture;
+
 use exact_game_clips::{advance, advance_into, Crossed, Mode};
 use exact_game_core::World;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -70,6 +74,40 @@ fn allocations(advance: &mut dyn FnMut(&World, &mut Vec<Crossed>)) -> Result<u64
 #[test]
 fn a_steady_tick_of_advance_allocates_nothing() {
     allocations(&mut |w, out| advance_into(w, out)).unwrap();
+    #[cfg(debug_assertions)]
+    {
+        use exact_game_asset::animation::AnimatedModel;
+        use exact_game_asset::skeleton::{compose, Matrix};
+        use exact_game_clips_indexed::{sample_nodes, InPlay};
+        use exact_game_core::math::Pose;
+        let bytes = indexed_fixture::small_record();
+        let measure = |seed: bool| {
+            let before = ALLOCATIONS.load(Ordering::Relaxed);
+            let model = AnimatedModel::read(&bytes).unwrap();
+            let entries = [InPlay {
+                clip: model.clip(0).unwrap(),
+                position: 32768,
+                weight: 1.0,
+            }];
+            let mut poses = [Pose::IDENTITY; 64];
+            let mut worlds = [Matrix::IDENTITY; 64];
+            let mut palette = worlds;
+            for _ in 0..8 {
+                if seed {
+                    std::hint::black_box(poses.to_vec());
+                }
+                sample_nodes(model, &entries, 0, &mut poses).unwrap();
+                compose(model, &poses, &mut worlds, &mut palette).unwrap();
+            }
+            ALLOCATIONS.load(Ordering::Relaxed) - before
+        };
+        assert_eq!(measure(false), 0);
+        assert!(
+            measure(true) > 0,
+            "the allocating pose seed must be refused"
+        );
+    }
+
     // The convenience that returns a vector of its own allocates it: refused.
     let refused = allocations(&mut |w, out| out.extend(advance(w))).unwrap_err();
     println!("refused: {refused}");

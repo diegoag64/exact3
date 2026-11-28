@@ -42,10 +42,11 @@ pub struct Named {
 }
 
 /// A record a bake made, and its file's size.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Made {
     pub digest: u64,
     pub source: [u32; 2],
+    pub clips: Vec<exact_game_clips::Clip>,
     pub record: Rc<[u8]>,
 }
 
@@ -63,6 +64,8 @@ pub struct Work {
 
 /// What a bake writes.
 pub struct Baked {
+    /// Simulation clips, paired by name with curves in model records.
+    pub clips: Vec<exact_game_clips::Clip>,
     /// Every record the catalogue names, by digest, in digest order.
     pub records: Vec<(u64, Rc<[u8]>)>,
     /// The digests of the records this bake made.
@@ -413,6 +416,9 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
             h.bytes(shape.as_bytes());
             if kind == Kind::Model {
                 h.bytes(p.as_bytes());
+                if inputs.hz != 60 {
+                    h.u64(u64::from(inputs.hz));
+                }
             }
             h.bytes(bytes);
             h.finish()
@@ -423,7 +429,14 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
         let sound = |r: &[u8]| record::sound(r).is_ok();
         let whole = |m: &&Made| {
             let reads = match kind {
-                Kind::Model => exact_game_asset::model::ModelRecord::read(&m.record).is_ok(),
+                Kind::Model => exact_game_asset::animation::AnimatedModel::read(&m.record)
+                    .is_ok_and(|r| {
+                        r.clip_count() as usize == m.clips.len()
+                            && m.clips.iter().enumerate().all(|(i, c)| {
+                                r.clip(i as u32)
+                                    .is_some_and(|a| a.id == c.id().0 && a.length == c.length())
+                            })
+                    }),
                 Kind::Sound => sound(&m.record),
                 _ => record::picture(&m.record).is_ok(),
             };
@@ -434,8 +447,10 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
             Some(m) => m.clone(),
             None => {
                 work.decoded += 1;
+                let mut model_clips = Vec::new();
                 let made = if kind == Kind::Model {
-                    crate::gltf::bake(bytes, p).map(|m| {
+                    crate::gltf::bake_at(bytes, p, inputs.hz).map(|m| {
+                        model_clips = m.clips;
                         if m.ignored_slots { notes.push(format!("{}: only base colour pictures are drawn; the other material slots are retained", at(p))); }
                         (m.record, [0, 0])
                     })
@@ -456,6 +471,7 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
                 }
                 let made = Made {
                     digest: hash(&record),
+                    clips: model_clips,
                     source,
                     record: record.into(),
                 };
@@ -490,6 +506,7 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
                         made_now.push(digest);
                         Made {
                             digest,
+                            clips: Vec::new(),
                             record: record.into(),
                             source: [0, 0],
                         }
@@ -621,8 +638,9 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
                 }
             }
             (Kind::Model, _, _) => {
-                let r =
-                    exact_game_asset::model::ModelRecord::read(&m.record).expect("checked model");
+                let r = exact_game_asset::animation::AnimatedModel::read(&m.record)
+                    .expect("checked model")
+                    .geometry;
                 let n = r.counts();
                 Entry {
                     handle,
@@ -752,7 +770,25 @@ pub fn bake(inputs: &Inputs, memo: &Memo, seeds: Seeds) -> Result<Baked, Vec<Ref
     records.sort_unstable_by_key(|r| r.0);
     records.dedup_by_key(|r| r.0);
     notes.sort_unstable();
+    let mut clips = Vec::<exact_game_clips::Clip>::new();
+    for (path, _, _, made) in &held {
+        for clip in &made.clips {
+            if let Some(prior) = clips.iter().find(|c| c.id() == clip.id()) {
+                if encode(prior) != encode(clip) {
+                    return Err(vec![crate::gltf_motion::no(
+                        "A-model-clip-name",
+                        path,
+                        "models give one clip name different simulation content",
+                    )
+                    .at(at(path), 0)]);
+                }
+            } else {
+                clips.push(clip.clone());
+            }
+        }
+    }
     Ok(Baked {
+        clips,
         records,
         made: made_now,
         catalogue,
@@ -960,8 +996,11 @@ fn ledger(
             continue;
         }
         let group = s.group.clone().unwrap_or("start".into());
-        let model = (*kind == Kind::Model)
-            .then(|| exact_game_asset::model::ModelRecord::read(&m.record).expect("checked model"));
+        let model = (*kind == Kind::Model).then(|| {
+            exact_game_asset::animation::AnimatedModel::read(&m.record)
+                .expect("checked model")
+                .geometry
+        });
         if let Some(model) = model {
             dependencies
                 .entry(group.clone())

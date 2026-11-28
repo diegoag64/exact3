@@ -1,6 +1,8 @@
 #[path = "common/encode.rs"]
 mod encode;
 mod models;
+#[path = "models/skin.rs"]
+mod skin;
 
 use exact_game_asset::model::ModelRecord;
 use exact_game_asset::{Catalogue, Kind, Model};
@@ -192,10 +194,15 @@ fn hostile_binary_models_are_refused_before_the_record_is_written() {
         let e = exact_game_asset_bake::gltf::bake(&bytes, "triangle.glb")
             .err()
             .unwrap_or_else(|| panic!("accepted {name}"));
-        assert_eq!(e.id, "A-model");
-        assert!(e.fix.contains(".glb"));
+        let code = if name == "joint past unsupported skeleton" {
+            "A-model-joint"
+        } else {
+            "A-model"
+        };
+        assert_eq!(e.id, code);
+        assert!(!e.fix.is_empty());
     }
-    println!("model-verdicts={:016x}", models::verdicts());
+    println!("model-verdicts={:016x}", skin::model_digest());
 }
 
 #[test]

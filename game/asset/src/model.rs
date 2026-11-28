@@ -15,7 +15,8 @@
 //!
 //! Static geometry is flattened into model space. Nodes retain socket names
 //! and local transforms without taking per-instance draw records. This rigid
-//! version carries no animation or skin; a moving hierarchy needs a new bake.
+//! version carries no animation or skin. Version 2 is opened by
+//! [`crate::animation::AnimatedModel`], keeping this rigid link path unchanged.
 
 use crate::record::{u32_at, u64_at};
 use crate::Refused;

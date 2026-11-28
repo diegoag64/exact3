@@ -10,6 +10,8 @@ mod encode;
 mod game;
 #[path = "../tests/models/mod.rs"]
 mod models;
+#[path = "../tests/models/skin.rs"]
+mod skin;
 
 use exact_game_asset_bake::{bake, Memo, Seeds};
 
@@ -21,5 +23,5 @@ pub extern "C" fn outputs() -> u64 {
 
 #[no_mangle]
 pub extern "C" fn model_outputs() -> u64 {
-    models::verdicts()
+    skin::model_digest()
 }

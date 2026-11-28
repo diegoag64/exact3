@@ -3,6 +3,10 @@
 //! spring in its three regimes and far from its start, and a retargeted tween, and its
 //! digest: the same on every architecture.
 
+#[allow(dead_code)]
+#[path = "../../examples/indexed_run.rs"]
+mod indexed_run;
+
 use exact_game_clips::{
     sample, Blending, Clip, ClipId, Fading, Interp, Key, Kind, Library, Mode, Playing, Space,
     SpaceId, Spring, ONE,
@@ -294,5 +298,6 @@ pub fn digest() -> u64 {
             put([curve.ease((i as f32 - 8.0) / 47.0), 0.0, 0.0, 0.0]);
         }
     }
+    hash.u64(indexed_run::run(12, 1, 1));
     hash.finish()
 }

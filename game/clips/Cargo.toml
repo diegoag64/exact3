@@ -10,6 +10,10 @@ exact-game-core.workspace = true
 exact-game-data.workspace = true
 exact-game-math.workspace = true
 
+[dev-dependencies]
+exact-game-asset.workspace = true
+exact-game-clips-indexed.workspace = true
+
 # The digest of the table of samples (tests/common/table.rs), printed on this machine
 # and built for wasm32 as a module Bun loads (`scripts/three-architectures`).
 [[example]]
@@ -17,4 +21,8 @@ name = "clips_digest"
 
 [[example]]
 name = "clips_digest_wasm"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "indexed_wasm"
 crate-type = ["cdylib"]

@@ -65,6 +65,7 @@ fn read_memo(out: &Path) -> Memo {
                 key,
                 Made {
                     digest,
+                    clips: Vec::new(),
                     source,
                     record: record.into(),
                 },
@@ -218,6 +219,14 @@ pub fn write_dir_between(
         [*key, m.digest, size]
             .iter()
             .for_each(|w| memo.extend(w.to_le_bytes()));
+    }
+    if !baked.clips.is_empty() {
+        let bytes = exact_game_core::data::encode(&baked.clips);
+        publish
+            .write(&out.join("model-clips"), &bytes)
+            .map_err(|e| vec![e])?;
+    } else if out.join("model-clips").exists() {
+        std::fs::remove_file(out.join("model-clips")).map_err(|e| vec![e.to_string()])?;
     }
     let files = [
         ("catalogue", &baked.catalogue[..]),

@@ -579,7 +579,7 @@ fn named_cases_cross_as_stated() {
 /// with the same table built for wasm32 and run under Bun. It moved because the
 /// table now pins 64 public `Curve::ease` values a curve, exact phased retargets,
 /// and every start-phase bit at each short and large track boundary.
-const PINNED_DIGEST: u64 = 0x44da_2605_ef73_9ee9;
+const PINNED_DIGEST: u64 = 0xee26_d997_78b8_f5b2;
 
 #[test]
 fn the_table_of_samples_has_its_pinned_digest() {

@@ -506,6 +506,8 @@ name = "exact-game-asset-bake"
 version = "0.1.0"
 dependencies = [
  "exact-game-asset",
+ "exact-game-clips",
+ "exact-game-clips-indexed",
  "exact-game-core",
  "exact-game-replay",
 ]
@@ -594,8 +596,19 @@ dependencies = [
 name = "exact-game-clips"
 version = "0.1.0"
 dependencies = [
+ "exact-game-asset",
+ "exact-game-clips-indexed",
  "exact-game-core",
  "exact-game-data",
+ "exact-game-math",
+]
+
+[[package]]
+name = "exact-game-clips-indexed"
+version = "0.1.0"
+dependencies = [
+ "exact-game-asset",
+ "exact-game-clips",
  "exact-game-math",
 ]
 

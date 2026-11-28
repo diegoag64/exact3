@@ -18,12 +18,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod animation;
 mod arrival;
 pub mod catalogue;
 mod facts;
 pub mod model;
 pub mod model_picture;
 pub mod record;
+pub mod skeleton;
 
 pub use arrival::{Arrival, Found, Missed, Owned, Placed, Shelf, Target, KEPT, START};
 pub use catalogue::{Catalogue, Cells, Entry, Place};

@@ -1,6 +1,6 @@
-//! Rigid glTF baking (LLP 1183.007 L6).
+//! glTF model baking (LLP 1183.007 L6).
 
-use crate::gltf_accessor::{chunks, Accessor};
+use crate::gltf_accessor::Accessor;
 use crate::gltf_json::{Json, Result};
 use crate::Fault;
 use exact_game_asset::model::{self, Material, Node, Part, NONE};
@@ -11,6 +11,7 @@ pub struct BakedModel {
     pub record: Vec<u8>,
     pub pictures: Vec<PictureSource>,
     pub ignored_slots: bool,
+    pub clips: Vec<exact_game_clips::Clip>,
 }
 
 /// A picture is shared by path and colour space across every model naming it.
@@ -31,44 +32,71 @@ impl PictureSource {
 }
 
 pub(crate) fn references(bytes: &[u8], path: &str) -> Result<Vec<PictureSource>> {
-    let (json, _) = chunks(bytes)?;
+    let (json, _) = crate::gltf_document::read(bytes)?;
     Ok(materials(&json, path)?.1)
 }
 
 /// Reads binary glTF, refusing unsupported or malformed input before output
 /// allocation. Picture paths are relative to the assets directory.
 pub fn bake(bytes: &[u8], path: &str) -> std::result::Result<BakedModel, Fault> {
-    build(bytes, path).map_err(|why| {
-        Fault::new(
-            "A-model",
-            why.into(),
-            "export binary glTF (.glb), indexed triangles, embedded geometry and PNG pictures",
-        )
-    })
+    bake_at(bytes, path, 60)
 }
 
-/// POSITION and NORMAL are float VEC3; colours are float or normalized unsigned
-/// byte/short VEC3/VEC4; UVs are float or normalized unsigned byte/short VEC2.
-/// Indices are unsigned byte, short or int. Interleaving and sparse accessors
-/// use the same bounds checks. Animation, skins and required extensions refuse.
-fn build(bytes: &[u8], path: &str) -> Result<BakedModel> {
-    if !path.to_ascii_lowercase().ends_with(".glb") {
-        return Err(
-            "loose glTF buffers are unsupported; choose the binary glTF (.glb) export option",
-        );
+/// Bakes a model at the game's tick rate. Animation keys round to the nearest
+/// tick (ties upward); collisions refuse. Length rounds up, to at least one tick.
+pub fn bake_at(bytes: &[u8], path: &str, hz: u32) -> std::result::Result<BakedModel, Fault> {
+    let (json, bin) = crate::gltf_document::read(bytes).map_err(model_fault)?;
+    if json
+        .get("asset")
+        .get("version")
+        .text()
+        .map_err(model_fault)?
+        != "2.0"
+    {
+        return Err(model_fault("expected glTF 2.0"));
     }
-    let (json, bin) = chunks(bytes)?;
-    if json.get("asset").get("version").text()? != "2.0" {
-        return Err("expected glTF 2.0");
+    if !json
+        .get("extensionsRequired")
+        .optional_list()
+        .map_err(model_fault)?
+        .is_empty()
+    {
+        return Err(model_fault("required extensions are unsupported"));
     }
-    for name in ["extensionsRequired", "skins", "animations"] {
-        if !json.get(name).optional_list()?.is_empty() {
-            return Err(
-                "required extensions, skins and animations are unsupported in a rigid model",
-            );
-        }
+    let animated = !json
+        .get("skins")
+        .optional_list()
+        .map_err(model_fault)?
+        .is_empty()
+        || !json
+            .get("animations")
+            .optional_list()
+            .map_err(model_fault)?
+            .is_empty();
+    if animated {
+        crate::gltf_motion::build(&json, &bin, path, hz)
+    } else {
+        geometry(&json, &bin, path, false)
+            .map(|v| v.0)
+            .map_err(model_fault)
     }
-    let (materials, pictures, ignored_slots) = materials(&json, path)?;
+}
+
+pub(crate) fn model_fault(why: &'static str) -> Fault {
+    Fault::new(
+        "A-model",
+        why.into(),
+        "export glTF (.gltf or .glb), indexed triangles, embedded geometry and PNG pictures",
+    )
+}
+
+pub(crate) fn geometry(
+    json: &Json,
+    bin: &[u8],
+    path: &str,
+    animated: bool,
+) -> Result<(BakedModel, Vec<u32>)> {
+    let (materials, pictures, ignored_slots) = materials(json, path)?;
     let mut meshes = Vec::new();
     for mesh in json.get("meshes").list()? {
         let mut primitives = Vec::new();
@@ -77,10 +105,12 @@ fn build(bytes: &[u8], path: &str) -> Result<BakedModel> {
                 return Err("export triangles without morph targets");
             }
             let attributes = p.get("attributes");
-            if !attributes.get("JOINTS_0").absent() || !attributes.get("WEIGHTS_0").absent() {
+            if !animated
+                && (!attributes.get("JOINTS_0").absent() || !attributes.get("WEIGHTS_0").absent())
+            {
                 return Err("export rigid geometry without joint or weight attributes");
             }
-            let attribute = |name: &str| Accessor::read(&json, bin, attributes.get(name).index()?);
+            let attribute = |name: &str| Accessor::read(json, bin, attributes.get(name).index()?);
             let position = attribute("POSITION")?;
             let normal = attribute("NORMAL")?;
             if [position.kind, normal.kind] != [5126; 2]
@@ -120,7 +150,7 @@ fn build(bytes: &[u8], path: &str) -> Result<BakedModel> {
             if m.pictures.iter().any(|p| p[0] != NONE) && uv.is_none() {
                 return Err("material names TEXCOORD_0 but its mesh lacks it");
             }
-            let indices = Accessor::read(&json, bin, p.get("indices").index()?)?;
+            let indices = Accessor::read(json, bin, p.get("indices").index()?)?;
             if ![5121, 5123, 5125].contains(&indices.kind)
                 || indices.components != 1
                 || indices.normalized
@@ -144,7 +174,7 @@ fn build(bytes: &[u8], path: &str) -> Result<BakedModel> {
         }
         meshes.push(primitives);
     }
-    let (nodes, worlds) = nodes(&json)?;
+    let (nodes, worlds, _) = nodes(json, animated)?;
     let (mut vertex_count, mut index_count) = (0u64, 0u64);
     for n in &nodes {
         if n.mesh == NONE {
@@ -170,13 +200,24 @@ fn build(bytes: &[u8], path: &str) -> Result<BakedModel> {
     let mut geometry: Vec<(Vec<u8>, Vec<u32>)> = (0..materials.len())
         .map(|_| (Vec::new(), Vec::new()))
         .collect();
-    for (node, world) in nodes.iter().zip(worlds) {
+    let mut group_material: Vec<usize> = (0..materials.len()).collect();
+    let mut group_node = vec![NONE; materials.len()];
+    for (node_index, (node, world)) in nodes.iter().zip(worlds).enumerate() {
         if node.mesh == NONE {
             continue;
         }
+        let world = if animated { IDENTITY } else { world };
         let (inverse, determinant) = inverse(world)?;
         for p in &meshes[node.mesh as usize] {
-            let (vertices, indices) = &mut geometry[p.material];
+            let group = if animated {
+                geometry.push((Vec::new(), Vec::new()));
+                group_material.push(p.material);
+                group_node.push(node_index as u32);
+                geometry.len() - 1
+            } else {
+                p.material
+            };
+            let (vertices, indices) = &mut geometry[group];
             let base = (vertices.len() / 36) as u32;
             for i in 0..p.position.count {
                 let at = transform(world, p.position.vector(i)?, 1.0);
@@ -217,7 +258,8 @@ fn build(bytes: &[u8], path: &str) -> Result<BakedModel> {
         }
     }
     let (mut vertices, mut indices, mut parts) = (Vec::new(), Vec::new(), Vec::new());
-    for (material, (v, ix)) in geometry.into_iter().enumerate() {
+    let mut binding_nodes = Vec::new();
+    for (group, (v, ix)) in geometry.into_iter().enumerate() {
         if v.is_empty() {
             continue;
         }
@@ -232,9 +274,10 @@ fn build(bytes: &[u8], path: &str) -> Result<BakedModel> {
         parts.push(Part {
             vertices: [(vertices.len() / 36) as u32, (v.len() / 36) as u32],
             indices: [indices.len() as u32, ix.len() as u32],
-            material: material as u32,
+            material: group_material[group] as u32,
             bounds,
         });
+        binding_nodes.push(group_node[group]);
         vertices.extend(v);
         indices.extend(ix);
     }
@@ -244,11 +287,15 @@ fn build(bytes: &[u8], path: &str) -> Result<BakedModel> {
         .collect();
     let record = model::write(&vertices, &indices, &parts, &materials, &nodes, &handles)
         .map_err(|_| "flattened record violates its limits")?;
-    Ok(BakedModel {
-        record,
-        pictures,
-        ignored_slots,
-    })
+    Ok((
+        BakedModel {
+            record,
+            pictures,
+            ignored_slots,
+            clips: Vec::new(),
+        },
+        binding_nodes,
+    ))
 }
 
 struct Primitive<'a> {
@@ -395,7 +442,9 @@ const IDENTITY: [f32; 16] = [
     1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
 ];
 
-fn nodes(json: &Json) -> Result<(Vec<Node>, Vec<[f32; 16]>)> {
+pub(crate) type Hierarchy = (Vec<Node>, Vec<[f32; 16]>, Vec<usize>);
+
+pub(crate) fn nodes(json: &Json, animated: bool) -> Result<Hierarchy> {
     let source = json.get("nodes").list()?;
     if source.len() > 65535 {
         return Err("too many nodes");
@@ -406,13 +455,14 @@ fn nodes(json: &Json) -> Result<(Vec<Node>, Vec<[f32; 16]>)> {
         stack.push((n.index()?, NONE, IDENTITY));
     }
     let (mut out, mut worlds, mut seen) = (Vec::new(), Vec::new(), vec![false; source.len()]);
+    let mut sources = Vec::new();
     while let Some((i, parent, world)) = stack.pop() {
         let n = source.get(i).ok_or("node index past nodes")?;
         if seen[i] {
             return Err("node has a cycle or more than one parent");
         }
         seen[i] = true;
-        if !n.get("skin").absent() || !n.get("weights").absent() {
+        if (!animated && !n.get("skin").absent()) || !n.get("weights").absent() {
             return Err("rigid nodes cannot name a skin or morph weights");
         }
         let matrix = matrix(n)?;
@@ -431,6 +481,7 @@ fn nodes(json: &Json) -> Result<(Vec<Node>, Vec<[f32; 16]>)> {
             matrix,
         });
         worlds.push(world);
+        sources.push(i);
         for child in n.get("children").optional_list()?.iter().rev() {
             stack.push((child.index()?, index, world));
         }
@@ -438,7 +489,7 @@ fn nodes(json: &Json) -> Result<(Vec<Node>, Vec<[f32; 16]>)> {
             return Err("node edges exceed a tree");
         }
     }
-    Ok((out, worlds))
+    Ok((out, worlds, sources))
 }
 
 fn matrix(n: &Json) -> Result<[f32; 16]> {

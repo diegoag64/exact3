@@ -41,6 +41,12 @@ impl<'c> Sampled<'c> {
         self.entries[..self.len].iter().map(time)
     }
 
+    /// Exact resolved positions, without converting 16.16 ticks through a float.
+    /// Pair each clip's name and length with its model curve at registration.
+    pub fn entries_fixed(&self) -> impl Iterator<Item = (&'c Clip, u64, f32)> + '_ {
+        self.entries[..self.len].iter().copied()
+    }
+
     /// A channel's value, blended: `None` when no clip has the channel. Where every
     /// clip's segment steps, the heaviest clip's value (the first of the heaviest); a
     /// rotation by the mean that ignores each one's sign; any other value by weight.

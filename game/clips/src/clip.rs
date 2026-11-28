@@ -501,23 +501,38 @@ pub(crate) fn value_at(c: &Channel, pos: u64, seeded: Seeded) -> ([f32; 4], bool
     let Some(b) = keys.get(after).filter(|_| pos != start && !steps) else {
         return (a.value, steps);
     };
-    let span = f64::from(b.tick - a.tick);
-    let s = (pos - start) as f64 / (span * 65536.0);
-    let value = match a.interp {
-        Interp::Cubic { .. } if seeded!(seeded, CubicIgnoresTangents) => {
-            mix(c.kind, a.value, b.value, s * s * (3.0 - 2.0 * s))
+    interpolated!(c.kind, a, b, pos, start, seeded)
+}
+
+/// Both record curves and named channels take this exact sampling path.
+pub(crate) fn value_from(
+    kind: Kind,
+    len: usize,
+    mut key: impl FnMut(usize) -> Key,
+    pos: u64,
+    seeded: Seeded,
+) -> ([f32; 4], bool) {
+    let (mut lo, mut hi) = (0, len);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if (u64::from(key(mid).tick) << 16) <= pos {
+            lo = mid + 1;
+        } else {
+            hi = mid;
         }
-        Interp::Cubic { out, into } => {
-            let v = eval(&power(c.kind, a.value, b.value, (out, into), span), s);
-            let v = [v[0] as f32, v[1] as f32, v[2] as f32, v[3] as f32];
-            match c.kind {
-                Kind::Rotation => Quat::unpack(v).normalize().pack(),
-                _ => v,
-            }
-        }
-        _ => mix(c.kind, a.value, b.value, s),
+    }
+    let after = lo;
+    let Some(a) = after.checked_sub(1).map(&mut key) else {
+        let first = key(0);
+        return (first.value, first.interp == Interp::Step);
     };
-    (value, false)
+    let steps = a.interp == Interp::Step;
+    let start = (a.tick as u64) << 16;
+    if after == len || pos == start || steps {
+        return (a.value, steps);
+    }
+    let b = key(after);
+    interpolated!(kind, a, b, pos, start, seeded)
 }
 
 fn dot(a: [f32; 4], b: [f32; 4]) -> f32 {

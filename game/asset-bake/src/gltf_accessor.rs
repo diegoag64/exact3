@@ -128,6 +128,7 @@ impl<'a> Accessor<'a> {
             "VEC2" => 2,
             "VEC3" => 3,
             "VEC4" => 4,
+            "MAT4" if kind == 5126 => 16,
             _ => return Err("attribute is not a scalar or vector"),
         };
         let normalized = a.get("normalized").flag()?;
@@ -195,26 +196,47 @@ impl<'a> Accessor<'a> {
         self.row(i).map_or(0, |b| unsigned(b, self.width))
     }
     pub fn vector(&self, i: usize) -> Result<[f32; 4]> {
+        if self.components > 4 {
+            return Err("expected a vector accessor");
+        }
         let mut out = [0.0, 0.0, 0.0, 1.0];
         for (j, v) in out.iter_mut().enumerate().take(self.components) {
-            *v = self.row(i).map_or(0.0, |b| {
-                let b = &b[j * self.width..];
-                if self.kind == 5126 {
-                    f32::from_bits(word(b))
-                } else {
-                    unsigned(b, self.width) as f32
-                        / if self.normalized {
-                            ((1u64 << (self.width * 8)) - 1) as f32
-                        } else {
-                            1.0
-                        }
-                }
-            });
-            if !v.is_finite() {
-                return Err("non-finite attribute");
-            }
+            *v = self.component(i, j)?;
         }
         Ok(out)
+    }
+    pub fn component(&self, i: usize, j: usize) -> Result<f32> {
+        if i >= self.count || j >= self.components {
+            return Err("accessor index out of range");
+        }
+        let v = self.row(i).map_or(0.0, |b| {
+            let b = &b[j * self.width..];
+            if self.kind == 5126 {
+                f32::from_bits(word(b))
+            } else if self.kind == 5120 || self.kind == 5122 {
+                let signed = if self.kind == 5120 {
+                    i32::from(b[0] as i8)
+                } else {
+                    i32::from(i16::from_le_bytes([b[0], b[1]]))
+                };
+                if self.normalized {
+                    (signed as f32 / ((1u32 << (self.width * 8 - 1)) - 1) as f32).max(-1.0)
+                } else {
+                    signed as f32
+                }
+            } else {
+                unsigned(b, self.width) as f32
+                    / if self.normalized {
+                        ((1u64 << (self.width * 8)) - 1) as f32
+                    } else {
+                        1.0
+                    }
+            }
+        });
+        if !v.is_finite() {
+            return Err("non-finite attribute");
+        }
+        Ok(v)
     }
 }
 

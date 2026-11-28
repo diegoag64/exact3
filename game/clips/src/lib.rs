@@ -70,7 +70,10 @@
 #![forbid(unsafe_code)]
 
 mod blend;
+#[macro_use]
+mod interpolation;
 mod clip;
+pub mod curves;
 mod library;
 mod motion;
 mod play;

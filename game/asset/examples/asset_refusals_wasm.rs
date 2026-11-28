@@ -6,6 +6,14 @@
 
 #[path = "../tests/common/hostile.rs"]
 mod hostile;
+
+#[path = "../tests/common/motion_counts.rs"]
+mod motion_counts;
+
+#[no_mangle]
+pub extern "C" fn motion_counts() -> u32 {
+    motion_counts::refusals()
+}
 #[path = "../tests/models/mod.rs"]
 mod models;
 
