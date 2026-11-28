@@ -9,6 +9,8 @@ mod journal;
 #[cfg(exact_native)]
 mod native;
 mod publication;
+#[cfg(not(exact_native))]
+mod publisher;
 mod routing;
 #[cfg(exact_native)]
 mod submit;
@@ -18,10 +20,20 @@ use exact_core_plan::{boot_product, Links, Session};
 use exact_engine_api::*;
 use exact_location::Reason;
 use exact_plan::Plan;
-use exact_scene::{Kind, Producer, Target};
+#[cfg(exact_native)]
+use exact_scene::Producer;
+use exact_scene::{Kind, Target};
 use std::collections::VecDeque;
 
 const QUEUE_BOUND: usize = 16;
+
+/// The revision builder. A native product holds platform composition text in the tables it
+/// publishes, so it compares whole projections; every other builds each revision from the
+/// rows its turn changed.
+#[cfg(exact_native)]
+type Scene = Producer;
+#[cfg(not(exact_native))]
+type Scene = publisher::Publisher;
 
 /// The core's scene, layout and demand work counters.
 pub type Counters = (
@@ -53,7 +65,7 @@ pub struct CoreEngine<'p, const DATA: bool = true> {
     receiver: submit::Receiver,
     turns: Vec<Turn>,
     clock: Option<Box<dyn FnMut() -> f64>>,
-    scene: Producer,
+    scene: Scene,
     reply_epoch: Option<reply_authority::ReplyEpoch>,
     generation: u32,
     sites: publication::Sites<'p>,
@@ -61,8 +73,16 @@ pub struct CoreEngine<'p, const DATA: bool = true> {
     last: Option<publication::Projection>,
     entries: routing::Entries,
     publication: exact_core::HostPublication,
+    /// The entries of the scene the producer holds as acknowledged and of the one in
+    /// flight, for the development counters.
+    #[cfg(exact_native)]
+    held: (u64, u64),
     #[cfg(test)]
     seed: Seed,
+    /// Where set, each revision built from a delta's rows is compared with the revision the
+    /// whole projection's comparison builds for the same turn, and each difference kept.
+    #[cfg(test)]
+    check: Option<(usize, Vec<String>)>,
 }
 
 /// Excess work a work check must refuse, done inside the path it checks.
@@ -79,6 +99,12 @@ pub(crate) enum Seed {
     ChildWalk,
     #[cfg(all(exact_native, debug_assertions))]
     RevisitComposition,
+    /// A revision built from a delta's rows carries its rows out of the comparison's order.
+    #[cfg(not(exact_native))]
+    Unordered,
+    /// A revision built from a delta's rows leaves out its last side row.
+    #[cfg(not(exact_native))]
+    DropRow,
 }
 
 /// What a host supplies at construction: its viewport, the styled text measurement the
@@ -192,7 +218,7 @@ where
             queue: VecDeque::new(),
             turns: Vec::new(),
             clock: None,
-            scene: Producer::new(id, generation)?,
+            scene: Scene::new(id, generation)?,
             generation,
             sites: publication::Sites::new(
                 plan,
@@ -205,9 +231,19 @@ where
             last: None,
             entries: Default::default(),
             publication: Default::default(),
+            #[cfg(exact_native)]
+            held: (0, 0),
             #[cfg(test)]
             seed: Seed::None,
+            #[cfg(test)]
+            check: None,
         })
+    }
+
+    /// The work counted at the loops that can grow with a table: zero in a release build
+    /// and before boot.
+    pub fn table_work(&self) -> Option<exact_core::table_work::TableCounters> {
+        Some(self.session.as_ref()?.core().table_work().read())
     }
 
     /// The session's development work counters: zero in a release build and before boot.
@@ -402,44 +438,18 @@ where
             }
             return Ok(None);
         }
-        // Number a staged copy: a refused publication leaves the host numbers.
-        let mut numbers = self.numbers.clone();
-        let core = session.core();
-        let delta = !self.publication.routed()
-            && !self.publication.recovering()
-            && self.sites.delta_only(&self.entries);
-        #[cfg(test)]
-        let delta = delta && self.seed != Seed::FullProjection;
-        let updates = delta.then(|| core.pending_updates()).flatten();
-        let projection = match (updates, &self.last) {
-            (Some(updates), Some(last)) => {
-                let frame = |row: &_| core.host_frame(row);
-                self.sites
-                    .update(core, &mut numbers, last, updates, frame)?
-            }
-            _ => self.sites.project(core, &self.entries, &mut numbers)?,
-        };
-        let tables = projection.tables.clone();
         #[cfg(exact_native)]
-        let (tables, retired) = {
-            let mut tables = tables;
-            #[cfg(all(test, debug_assertions))]
-            if self.seed == Seed::RevisitComposition {
-                self.receiver.hold_text(&mut tables, &numbers, session);
-            }
-            let retired = self.receiver.hold_text(&mut tables, &numbers, session);
-            (tables, retired)
-        };
-        let next = self.scene.walked(tables)?;
-        self.numbers = numbers;
-        self.last = Some(projection);
-        let revision = next.as_ref().map(|r| r.header.revision);
-        session
-            .taken(&mut self.publication, revision)
-            .map_err(|e| format!("freeze published core epoch: {e:?}"))?;
-        #[cfg(exact_native)]
-        self.receiver.retire(retired);
-        Ok(next)
+        return self.walk(true);
+        #[cfg(not(exact_native))]
+        {
+            let next = self.delta(true)?;
+            let revision = next.as_ref().map(|r| r.header.revision);
+            let session = self.session.as_mut().expect("a booted session");
+            session
+                .taken(&mut self.publication, revision)
+                .map_err(|e| format!("freeze published core epoch: {e:?}"))?;
+            Ok(next)
+        }
     }
 
     fn open(&mut self, url: &str) -> Result<String, Refusal> {
@@ -532,7 +542,176 @@ where
     }
 }
 
+impl<const DATA: bool> CoreEngine<'_, DATA>
+where
+    Self: DataPath,
+{
+    /// Whether the pending delta alone can build the revision.
+    fn delta_allowed(&self, allowed: bool) -> bool {
+        #[cfg(test)]
+        let allowed = allowed && self.seed != Seed::FullProjection;
+        allowed && !self.publication.routed() && !self.publication.recovering()
+    }
+
+    /// A revision from the whole projection, compared against the producer's tables.
+    #[cfg(exact_native)]
+    fn walk(&mut self, allowed: bool) -> Result<Option<Revision>, String> {
+        let allowed = self.delta_allowed(allowed);
+        let session = self.session.as_ref().expect("a booted session");
+        // Number a staged copy: a refused publication leaves the host numbers.
+        let mut numbers = self.numbers.clone();
+        let core = session.core();
+        let delta = allowed && self.sites.delta_only(&self.entries);
+        let updates = delta.then(|| core.pending_updates()).flatten();
+        let projection = match (updates, &self.last) {
+            (Some(updates), Some(last)) => {
+                let frame = |row: &_| core.host_frame(row);
+                self.sites
+                    .update(core, &mut numbers, last, updates, frame)?
+            }
+            _ => self.sites.project(core, &self.entries, &mut numbers)?,
+        };
+        let tables = projection.tables.clone();
+        let (entries, bytes) = publication::extent(&tables);
+        core.table_work().count(|c| {
+            c.bytes_copied += 2 * bytes;
+            c.entries_compared += entries + self.held.0;
+        });
+        self.held.1 = entries;
+        #[cfg(exact_native)]
+        let (tables, retired) = {
+            let mut tables = tables;
+            #[cfg(all(test, debug_assertions))]
+            if self.seed == Seed::RevisitComposition {
+                self.receiver.hold_text(&mut tables, &numbers, session);
+            }
+            let retired = self.receiver.hold_text(&mut tables, &numbers, session);
+            (tables, retired)
+        };
+        let next = self.scene.walked(tables)?;
+        self.numbers = numbers;
+        self.last = Some(projection);
+        let revision = next.as_ref().map(|r| r.header.revision);
+        let session = self.session.as_mut().expect("a booted session");
+        session
+            .taken(&mut self.publication, revision)
+            .map_err(|e| format!("freeze published core epoch: {e:?}"))?;
+        self.receiver.retire(retired);
+        Ok(next)
+    }
+
+    /// A revision built from the rows the pending delta updates when it only updates rows in
+    /// place, and from a diff of the whole projection otherwise.
+    #[cfg(not(exact_native))]
+    fn delta(&mut self, allowed: bool) -> Result<Option<Revision>, String> {
+        let allowed = self.delta_allowed(allowed);
+        let session = self.session.as_ref().expect("a booted session");
+        let core = session.core();
+        let updates = allowed
+            .then(|| core.pending_updates())
+            .flatten()
+            .filter(|_| self.scene.based() && self.last.is_some());
+        if let (Some(updates), Some(last)) = (updates, &self.last) {
+            let frame = |row: &_| core.host_frame(row);
+            let staged =
+                self.sites
+                    .update_in_place(core, &mut self.numbers, last, updates, frame)?;
+            if let Some(mut staged) = staged {
+                #[cfg(test)]
+                match self.seed {
+                    Seed::Unordered => staged.removals.reverse(),
+                    Seed::DropRow => staged.drop_last_row(),
+                    _ => {}
+                }
+                let change = publisher::Change {
+                    items: staged.items.iter().map(|(_, item)| item).collect(),
+                    rows: std::mem::take(&mut staged.rows),
+                    removals: std::mem::take(&mut staged.removals),
+                };
+                let next = self.scene.change(&last.tables.roots, change)?;
+                #[cfg(test)]
+                let held = self.check.is_some().then(|| last.tables.clone());
+                let last = self.last.as_mut().expect("the last projection");
+                staged.install(last);
+                #[cfg(test)]
+                if let Some(held) = held {
+                    let updated = self.last.as_ref().unwrap().tables.clone();
+                    self.compare_publication(&held, next.as_ref(), &updated);
+                }
+                return Ok(next);
+            }
+        }
+        // Number a staged copy: a refused publication leaves the host numbers.
+        let mut numbers = self.numbers.clone();
+        let projection = self.sites.project(core, &self.entries, &mut numbers)?;
+        let (entries, _) = publication::extent(&projection.tables);
+        let held = self.last.as_ref().map(|l| &l.tables);
+        core.table_work().count(|c| {
+            c.entries_compared += entries + held.map_or(0, |t| publication::extent(t).0);
+        });
+        let next = self.scene.make(held, &projection.tables)?;
+        self.numbers = numbers;
+        self.last = Some(projection);
+        Ok(next)
+    }
+}
+
+#[cfg(test)]
+impl<const DATA: bool> CoreEngine<'_, DATA>
+where
+    Self: DataPath,
+{
+    /// Compare a revision built from a delta's rows with the one the comparison of a whole
+    /// projection with the acknowledged tables builds for the same turn, byte for byte, and
+    /// the tables updated in place with the projection.
+    #[cfg(not(exact_native))]
+    fn compare_publication(
+        &mut self,
+        held: &exact_scene::Tables,
+        built: Option<&Revision>,
+        updated: &exact_scene::Tables,
+    ) {
+        let session = self.session.as_ref().expect("a booted session");
+        let mut numbers = self.numbers.clone();
+        let projection = match self
+            .sites
+            .project(session.core(), &self.entries, &mut numbers)
+        {
+            Ok(p) => p,
+            Err(e) => {
+                return self
+                    .check
+                    .as_mut()
+                    .unwrap()
+                    .1
+                    .push(format!("projection: {e}"))
+            }
+        };
+        let header = built.map_or_else(Default::default, |r| r.header);
+        let compared = publisher::Publisher::compared(header, held, &projection.tables);
+        let bytes = |r: Option<&Revision>| r.map(|r| serde_json::to_vec(r).unwrap());
+        let (checked, found) = self.check.as_mut().unwrap();
+        *checked += 1;
+        match compared {
+            Err(e) => found.push(format!("comparison: {e}")),
+            Ok(compared) if bytes(compared.as_ref()) != bytes(built) => found.push(format!(
+                "revision {}: built from rows {built:?}, compared {compared:?}",
+                header.revision
+            )),
+            Ok(_) => {}
+        }
+        if *updated != projection.tables {
+            found.push(format!(
+                "revision {}: in place differs from rebuild",
+                header.revision
+            ));
+        }
+    }
+}
+
 #[cfg(test)]
 mod failure_tests;
+#[cfg(test)]
+mod kept_tests;
 #[cfg(all(test, debug_assertions))]
 mod work_tests;

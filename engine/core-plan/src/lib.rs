@@ -108,6 +108,48 @@ pub struct RegionLinks {
     /// none of its drop or render code.
     pub lower: fn(&Plan, BodyLink) -> Result<Box<dyn std::any::Any>, String>,
     pub render: RegionRender,
+    /// Kept rows, selected for a plan with a keyed region only: a product whose regions
+    /// are all conditional links and runs none of their code.
+    pub kept: Option<KeptLinks>,
+}
+/// The entries that keep a keyed region's rows one occurrence at a time.
+#[derive(Clone, Copy)]
+pub struct KeptLinks {
+    pub(crate) fns: state::rows::Fns,
+    /// The root's keyed region, when it is the root's only content.
+    pub rows: fn(&dyn std::any::Any) -> Option<u32>,
+    pub occurrences: RegionOccurrences,
+    pub occurrence: RegionOccurrence,
+}
+pub type RegionOccurrences =
+    fn(
+        &dyn std::any::Any,
+        &Plan,
+        u32,
+        &mut dyn exact_core_eval::Scope,
+        &dyn Fn(usize, &exact_plan::Value) -> Option<String>,
+    ) -> Result<Vec<exact_core_regions::template::Keyed>, exact_core_eval::Trap>;
+pub type RegionOccurrence =
+    fn(
+        &dyn std::any::Any,
+        &Plan,
+        u32,
+        &str,
+        &exact_core::keyed::instances::Context<exact_plan::Value>,
+        &mut dyn exact_core_eval::Scope,
+        &exact_core::keyed::instances::Instances<exact_plan::Value>,
+        &exact_core::keyed::instances::LocalWrites<exact_plan::Value>,
+        &mut exact_core::keyed::instances::Instances<exact_plan::Value>,
+        &exact_core_regions::template::Keyed,
+        usize,
+        &mut exact_core_regions::template::Hook<'_>,
+    ) -> Result<exact_core_regions::template::Rendered, exact_core_eval::Trap>;
+fn forest(
+    program: &dyn std::any::Any,
+) -> Result<&exact_core_regions::template::Forest, exact_core_eval::Trap> {
+    program
+        .downcast_ref()
+        .ok_or(exact_core_eval::Trap::Malformed { pc: 0 })
 }
 pub type RegionRender = fn(
     &dyn std::any::Any,
@@ -132,6 +174,34 @@ pub const REGIONS: RegionLinks = RegionLinks {
             .ok_or(exact_core_eval::Trap::Malformed { pc: 0 })?;
         forest.render(p, scope, live, locals)
     },
+    kept: None,
+};
+/// The region link with kept rows, for a plan with a keyed region.
+pub const KEYED_REGIONS: RegionLinks = RegionLinks {
+    kept: Some(KeptLinks {
+        fns: state::rows::FNS,
+        rows: |program| forest(program).ok()?.rows_region(),
+        occurrences: |program, p, region, scope, kept| {
+            forest(program)?.occurrences(region, p, scope, kept)
+        },
+        occurrence: |program,
+                     p,
+                     region,
+                     path,
+                     context,
+                     scope,
+                     previous,
+                     writes,
+                     live,
+                     keyed,
+                     index,
+                     hook| {
+            forest(program)?.occurrence(
+                region, path, context, p, scope, previous, writes, live, keyed, index, hook,
+            )
+        },
+    }),
+    ..REGIONS
 };
 
 impl Links {
@@ -764,7 +834,7 @@ const DYNAMIC: Links = Links {
         bind: Some(bind_style),
     }),
     routes: Some(ROUTES),
-    regions: Some(REGIONS),
+    regions: Some(KEYED_REGIONS),
     clips: Some(CLIPS),
     data: Some(SOURCES),
     fetches: None,

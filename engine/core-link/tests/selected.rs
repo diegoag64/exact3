@@ -179,3 +179,53 @@ fn a_text_free_selection_refuses_a_plan_that_can_hold_text() {
     let free = keys(include_str!("fixtures/products/flex.contract"));
     assert!(!free.contains_key("layout.inline-unlinked"), "{free:?}");
 }
+
+/// Kept rows are selected by a keyed region alone: a plan whose only region is conditional
+/// links the region link without them, so its product neither links nor runs any kept-row
+/// code; a keyed plan selects them. Each product boots on its emitted links.
+#[test]
+fn only_a_keyed_plan_selects_kept_rows() {
+    let cases = [
+        (
+            "branch",
+            include_str!("fixtures/products/branch.contract"),
+            include_str!("fixtures/products/branch.expr"),
+            false,
+        ),
+        (
+            "keyed",
+            include_str!("fixtures/products/keyed.contract"),
+            include_str!("fixtures/products/keyed.expr"),
+            true,
+        ),
+    ];
+    for (name, source, fixture, keyed) in cases {
+        let p = contract::compile(source).unwrap();
+        let links = exact_core_link::emit(&p).unwrap();
+        if let Some(dir) = std::env::var_os("EXACT_CORE_LINK_OUTPUT") {
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("{name}.expr")),
+                &links,
+            )
+            .unwrap();
+        }
+        assert_eq!(links, fixture, "{name}: regenerate the fixture");
+        assert_eq!(links.contains("KEYED_REGIONS"), keyed, "{name}: {links}");
+    }
+    let branch = contract::compile(cases[0].1).unwrap();
+    let links = include!("fixtures/products/branch.expr");
+    assert!(links.regions.is_some_and(|r| r.kept.is_none()));
+    let mut s =
+        exact_core_plan::boot_selected(&branch, 7, Default::default(), "/", 0., links).unwrap();
+    assert_eq!(s.reader().node_at(1).unwrap().text, "shown");
+    s.action(ActionsId(0), &[]).unwrap();
+    assert!(s.reader().node_at(1).is_none());
+    let keyed = contract::compile(cases[1].1).unwrap();
+    let links = include!("fixtures/products/keyed.expr");
+    assert!(links.regions.is_some_and(|r| r.kept.is_some()));
+    let mut s =
+        exact_core_plan::boot_selected(&keyed, 7, Default::default(), "/", 0., links).unwrap();
+    s.action(ActionsId(0), &[]).unwrap();
+    let reader = s.reader();
+    assert!((0..4).any(|i| reader.node_at(i).is_some_and(|n| n.text == "c")));
+}

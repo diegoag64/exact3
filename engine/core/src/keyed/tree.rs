@@ -110,6 +110,110 @@ pub fn attach(turn: &mut Turn<'_>, parent: SlotId) -> Result<(), CoreFault> {
         },
     )
 }
+/// One row's change at a keyed parent, for [`place`]: positions are those of the
+/// collection as the edits before it leave it.
+pub enum Placed<V> {
+    Delete(SlotId),
+    Move { id: SlotId, to: u32 },
+    Insert { at: u32, node: Node<V> },
+    Update { id: SlotId, node: Node<V> },
+}
+fn scalars<V>(node: Node<V>, text: fn(&V) -> &str) -> (Vec<Scalar>, Fields<V>, Vec<Node<V>>) {
+    let mut row = node.row.fields(text);
+    row.extend([Scalar::U32(node.declaration), Scalar::U32(node.kind as u32)]);
+    (row, node.fields, node.children)
+}
+type Fields<V> = Vec<(Field, Option<V>)>;
+
+/// Reconcile only the rows `edits` name at a mounted keyed parent: their order edits in one
+/// receipt, then each inserted or updated row's fields and children. Every other row of
+/// the parent is left unvisited. Returns the inserted rows' slots, in edit order.
+pub fn place<V: Clone + PartialEq>(
+    turn: &mut Turn<'_>,
+    parent: SlotId,
+    edits: Vec<Placed<V>>,
+    previous: &Instances<V>,
+    next: &mut Instances<V>,
+    text: fn(&V) -> &str,
+    publish: fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault>,
+) -> Result<Vec<SlotId>, CoreFault> {
+    turn.table_work()
+        .count(|c| c.rows_reconciled += edits.len() as u64);
+    let mut keyed = Vec::with_capacity(edits.len());
+    let mut rendered = Vec::new();
+    let mut inserted = Vec::new();
+    for edit in edits {
+        match edit {
+            Placed::Delete(id) => keyed.push(KeyedEdit::Delete(id)),
+            Placed::Move { id, to } => keyed.push(KeyedEdit::Move {
+                id,
+                dest_after_removal: to,
+            }),
+            Placed::Insert { at, node } => {
+                let (fields, bindings, children) = scalars(node, text);
+                keyed.push(KeyedEdit::Insert { at, fields });
+                inserted.push(at);
+                rendered.push((None, Some(at), bindings, children));
+            }
+            Placed::Update { id, node } => {
+                let (fields, bindings, children) = scalars(node, text);
+                keyed.push(KeyedEdit::Update { id, fields });
+                rendered.push((Some(id), None, bindings, children));
+            }
+        }
+    }
+    if !keyed.is_empty() {
+        let base = turn
+            .collection(parent)
+            .ok_or(CoreFault::InvalidPlan)?
+            .base();
+        turn.apply_keyed(KeyedReceipt { base, edits: keyed })?;
+    }
+    let order = turn
+        .collection(parent)
+        .ok_or(CoreFault::InvalidPlan)?
+        .order();
+    let mut slots = Vec::with_capacity(inserted.len());
+    for at in inserted {
+        slots.push(order.select_logical(at)?);
+    }
+    let mut fresh = slots.iter();
+    let mut pending = Vec::new();
+    for (id, _, fields, children) in rendered {
+        let id = match id {
+            Some(id) => id,
+            None => *fresh.next().ok_or(CoreFault::InvalidPlan)?,
+        };
+        publish_fields(turn, id, fields, previous, next, publish)?;
+        pending.push((id, children));
+    }
+    descend(turn, pending, None, previous, next, text, publish)?;
+    Ok(slots)
+}
+
+fn publish_fields<V: Clone + PartialEq>(
+    turn: &mut Turn<'_>,
+    id: SlotId,
+    fields: Fields<V>,
+    previous: &Instances<V>,
+    next: &mut Instances<V>,
+    publish: fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault>,
+) -> Result<(), CoreFault> {
+    let old = previous.fields.get(&id);
+    for (i, (field, value)) in fields.iter().enumerate() {
+        if !old
+            .and_then(|old| old.get(i))
+            .is_some_and(|(f, v)| f == field && v == value)
+        {
+            publish(*field, turn, id, value.as_ref())?;
+        }
+    }
+    if !fields.is_empty() {
+        next.fields.insert(id, fields);
+    }
+    Ok(())
+}
+
 pub fn reconcile<V: Clone + PartialEq>(
     turn: &mut Turn<'_>,
     parent: SlotId,
@@ -119,8 +223,33 @@ pub fn reconcile<V: Clone + PartialEq>(
     text: fn(&V) -> &str,
     publish: fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault>,
 ) -> Result<(), CoreFault> {
-    let mut pending = vec![(parent, nodes)];
+    descend(
+        turn,
+        vec![(parent, nodes)],
+        Some(parent),
+        previous,
+        next,
+        text,
+        publish,
+    )
+}
+
+/// Reconcile each parent's complete children, then theirs. Rows at `region` are counted
+/// as the region's rows.
+fn descend<V: Clone + PartialEq>(
+    turn: &mut Turn<'_>,
+    mut pending: Vec<(SlotId, Vec<Node<V>>)>,
+    region: Option<SlotId>,
+    previous: &Instances<V>,
+    next: &mut Instances<V>,
+    text: fn(&V) -> &str,
+    publish: fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault>,
+) -> Result<(), CoreFault> {
     while let Some((parent, nodes)) = pending.pop() {
+        if Some(parent) == region {
+            turn.table_work()
+                .count(|c| c.rows_reconciled += nodes.len() as u64);
+        }
         if turn.collection(parent).is_none() {
             if nodes.is_empty() {
                 continue;
@@ -142,18 +271,7 @@ pub fn reconcile<V: Clone + PartialEq>(
             .iter()
             .collect();
         for (id, (fields, children)) in ids.into_iter().zip(bindings) {
-            let old = previous.fields.get(&id);
-            for (i, (field, value)) in fields.iter().enumerate() {
-                if !old
-                    .and_then(|old| old.get(i))
-                    .is_some_and(|(f, v)| f == field && v == value)
-                {
-                    publish(*field, turn, id, value.as_ref())?;
-                }
-            }
-            if !fields.is_empty() {
-                next.fields.insert(id, fields);
-            }
+            publish_fields(turn, id, fields, previous, next, publish)?;
             pending.push((id, children));
         }
     }

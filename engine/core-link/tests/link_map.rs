@@ -14,7 +14,7 @@ struct Product {
     links: &'static str,
 }
 
-const PRODUCTS: [Product; 9] = [
+const PRODUCTS: [Product; 11] = [
     Product {
         name: "state",
         contract: include_str!("fixtures/state.contract"),
@@ -60,6 +60,16 @@ const PRODUCTS: [Product; 9] = [
         contract: include_str!("fixtures/products/fetch.contract"),
         links: include_str!("fixtures/products/fetch.expr"),
     },
+    Product {
+        name: "branch",
+        contract: include_str!("fixtures/products/branch.contract"),
+        links: include_str!("fixtures/products/branch.expr"),
+    },
+    Product {
+        name: "keyed",
+        contract: include_str!("fixtures/products/keyed.contract"),
+        links: include_str!("fixtures/products/keyed.expr"),
+    },
 ];
 
 /// A family is the sections whose symbol path starts with `path`; a one-segment
@@ -73,10 +83,13 @@ struct Family {
 }
 
 const ALL: &[&str] = &[
-    "state", "style", "colour", "scroll", "link", "field", "flex", "source", "fetch",
+    "state", "style", "colour", "scroll", "link", "field", "flex", "source", "fetch", "branch",
+    "keyed",
 ];
 /// Plans with state, actions or a property other than text need a session.
-const SESSIONS: &[&str] = &["state", "colour", "link", "field", "source", "fetch"];
+const SESSIONS: &[&str] = &[
+    "state", "colour", "link", "field", "source", "fetch", "branch", "keyed",
+];
 
 const FAMILIES: &[Family] = &[
     Family {
@@ -106,23 +119,24 @@ const FAMILIES: &[Family] = &[
     },
     Family {
         path: &["exact_core", "layout_seam", "container"],
-        users: &["style", "scroll", "link", "flex"],
+        users: &["style", "scroll", "link", "flex", "branch", "keyed"],
         bound: Some(10_823),
     },
     Family {
         path: &["exact_core_layout"],
-        users: &["style", "scroll", "link", "flex"],
+        users: &["style", "scroll", "link", "flex", "branch", "keyed"],
         bound: Some(16_473),
     },
     Family {
         path: &["exact_layout"],
-        users: &["style", "scroll", "link", "flex"],
+        users: &["style", "scroll", "link", "flex", "branch", "keyed"],
         bound: Some(134_257),
     },
     Family {
         path: &["exact_layout_block"],
-        users: &["style", "scroll", "link", "flex"],
-        bound: Some(113_461),
+        users: &["style", "scroll", "link", "flex", "branch", "keyed"],
+        // The measured maximum includes line clamping, button content boxes and alignment from style.
+        bound: Some(114_418),
     },
     Family {
         path: &["exact_layout_flex"],
@@ -131,7 +145,7 @@ const FAMILIES: &[Family] = &[
     },
     Family {
         path: &["exact_layout_unit"],
-        users: &["style", "link"],
+        users: &["style", "link", "branch", "keyed"],
         bound: Some(434),
     },
     // An exception, bounded: the block solver's inline phase holds the text engine in
@@ -140,12 +154,12 @@ const FAMILIES: &[Family] = &[
     // that phase.
     Family {
         path: &["exact_text"],
-        users: &["style", "link"],
+        users: &["style", "link", "branch", "keyed"],
         bound: Some(139_997),
     },
     Family {
         path: &["exact_text_tables"],
-        users: &["style", "link"],
+        users: &["style", "link", "branch", "keyed"],
         bound: Some(48_842),
     },
     Family {
@@ -188,14 +202,20 @@ const FAMILIES: &[Family] = &[
         users: &["colour"],
         bound: None,
     },
+    // Kept rows serve a keyed region; a plan whose only region is conditional links none.
+    Family {
+        path: &["exact_core_plan", "state", "rows"],
+        users: &["keyed"],
+        bound: None,
+    },
     Family {
         path: &["exact_core_plan", "regions"],
-        users: &[],
+        users: &["branch", "keyed"],
         bound: None,
     },
     Family {
         path: &["exact_core_regions", "template", "interval"],
-        users: &[],
+        users: &["branch", "keyed"],
         bound: None,
     },
     Family {
@@ -520,6 +540,24 @@ fn each_product_links_only_what_its_plan_uses() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// The conditional product with the keyed region link: the check refuses its kept rows by
+/// the family's name.
+#[test]
+#[ignore = "builds a release product; the hourly row runs it"]
+fn the_conditional_product_with_kept_rows_is_refused() {
+    let branch = PRODUCTS.iter().find(|p| p.name == "branch").unwrap();
+    let map = product("seed_branch_keyed", &plan(branch.contract).encode());
+    report("seeded branch", &map);
+    let refused = refusals("branch", &map);
+    println!("seed refused: {refused:#?}");
+    assert!(
+        refused
+            .iter()
+            .any(|r| r.contains("holds exact_core_plan::state::rows")),
+        "{refused:#?}"
+    );
+}
+
 /// The state product with the scroll view's clip lowering linked in: the same
 /// check must refuse it by the family's name.
 #[test]
@@ -615,7 +653,7 @@ fn a_family_over_its_bound_is_refused() {
     };
     for (product, path, bytes) in [
         ("style", "exact_text", 139_997),
-        ("scroll", "exact_layout_block", 113_461),
+        ("style", "exact_layout_block", 114_418),
         ("source", "exact_core_data", 112_000),
         ("source", "exact_core_data::lower", 32_768),
         ("source", "exact_core_plan::state::data", 24_576),

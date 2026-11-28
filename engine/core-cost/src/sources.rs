@@ -31,3 +31,24 @@ pub fn scroll(rows: &str) -> String {
     let scrolled = "      scroll height=96 testId=\"window\"\n        for item in list key=item.id\n          Counter(item=item)\n";
     rows.replace(loop_, scrolled)
 }
+
+/// The E18 Rows plan whose rows' parent carries a label bound to state, and a button that
+/// changes it: a property edit on a parent with every row as its child. Each anchor must
+/// occur exactly once.
+#[allow(dead_code)] // The build script shares this file and compiles no such plan.
+pub fn parent(rows: &str) -> String {
+    let edits = [
+        ("  action refresh\n", "  state title = \"rows\"\n  action relabel\n    title = `${title}!`\n  action refresh\n"),
+        ("    column\n", "    column aria-label=title\n"),
+        (
+            "      button press=refresh testId=\"refresh\"\n",
+            "      button press=relabel testId=\"relabel\"\n        text \"Relabel\"\n      button press=refresh testId=\"refresh\"\n",
+        ),
+    ];
+    let mut src = rows.to_string();
+    for (from, to) in edits {
+        assert_eq!(src.matches(from).count(), 1, "{from:?} is the anchor");
+        src = src.replace(from, to);
+    }
+    src
+}

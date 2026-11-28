@@ -134,4 +134,34 @@ impl<V: Clone> Instances<V> {
     pub fn site(&self, key: &str) -> Option<&(u32, Context<V>)> {
         self.sites.get(key)
     }
+    /// Install a render of some occurrences: every frame and site at or under each of
+    /// `replaced`'s prefixes and every field of `dropped` go, then `render`'s come in.
+    pub fn patch(&mut self, replaced: &[String], dropped: &[crate::SlotId], render: Self) {
+        for prefix in replaced {
+            drop_under(&mut self.frames, prefix);
+            drop_under(&mut self.sites, prefix);
+        }
+        for id in dropped {
+            self.fields.remove(id);
+        }
+        self.fields.extend(render.fields);
+        self.frames.extend(render.frames);
+        self.sites.extend(render.sites);
+    }
+}
+
+/// Remove `prefix` and every key that continues it with a path separator.
+fn drop_under<T>(map: &mut BTreeMap<String, T>, prefix: &str) {
+    let under: alloc::vec::Vec<String> = map
+        .range::<str, _>((
+            core::ops::Bound::Included(prefix),
+            core::ops::Bound::Unbounded,
+        ))
+        .take_while(|(k, _)| k.starts_with(prefix))
+        .filter(|(k, _)| k.len() == prefix.len() || k.as_bytes()[prefix.len()] == b'/')
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in under {
+        map.remove(&k);
+    }
 }

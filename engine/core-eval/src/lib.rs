@@ -174,6 +174,11 @@ pub trait Scope {
     }
     /// Journal a refused intent; the caller keeps it only when its turn commits.
     fn refuse(&mut self, _intent: &str, _message: &str) {}
+    /// The cells this scope's reads are recorded in, for a scope that records them; a
+    /// nested scope answers with its outer scope's.
+    fn reads(&mut self) -> Option<&mut std::collections::BTreeSet<usize>> {
+        None
+    }
 }
 
 #[derive(Clone, Copy)]

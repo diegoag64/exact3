@@ -5,7 +5,7 @@
 #![forbid(unsafe_code)]
 use exact_core::layout_seam::Constraints;
 use exact_core_plan::{
-    Admission, Declaration, Direction, Links, Session, StyleUnit, StyleValue, CLIPS, REGIONS,
+    Admission, Declaration, Direction, Links, Session, StyleUnit, StyleValue, CLIPS, KEYED_REGIONS,
     ROUTES,
 };
 use exact_plan::{Opcode, Plan, Value};
@@ -28,7 +28,7 @@ pub const DYNAMIC: Links = Links {
         bind: Some(exact_core_plan::bind_style),
     }),
     routes: Some(ROUTES),
-    regions: Some(REGIONS),
+    regions: Some(KEYED_REGIONS),
     clips: Some(CLIPS),
     data: Some(exact_core_plan::SOURCES),
     fetches: Some(exact_core_fetch::FETCHES),
@@ -116,8 +116,15 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     } else {
         "None"
     };
+    // Kept rows serve a keyed region; a plan whose regions are all conditional links none.
     let regions = if p.regions.is_empty() {
         "None"
+    } else if p
+        .regions
+        .iter()
+        .any(|r| r.kind == exact_plan::RegionKind::Each)
+    {
+        "Some(exact_core_plan::KEYED_REGIONS)"
     } else {
         "Some(exact_core_plan::REGIONS)"
     };

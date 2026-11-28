@@ -18,6 +18,9 @@ pub(super) struct Sites<'p> {
     pub submit: bool,
     #[cfg(exact_native)]
     pub field_policy: bool,
+    /// Seed: an update in place fails after its first rebuilt row.
+    #[cfg(all(test, not(exact_native)))]
+    pub refuse_after_row: bool,
 }
 
 pub(super) fn side<R: exact_scene::Side>(sides: &mut exact_scene::Sides, row: R) {
@@ -87,6 +90,8 @@ impl<'p> Sites<'p> {
             ]
             .iter()
             .any(|key| _uses.contains_key(*key)),
+            #[cfg(all(test, not(exact_native)))]
+            refuse_after_row: false,
         })
     }
     fn kind(
@@ -157,6 +162,7 @@ impl<'p> Sites<'p> {
                 tree.node(&host, site, site.control.unwrap_or("text"))?;
             }
             tables.items.push(self.row(core, host, &mut tables.sides)?);
+            core.table_work().count(|c| c.sites_projected += 1);
         }
         #[cfg(exact_native)]
         if let Some(tree) = navigation {
@@ -170,6 +176,7 @@ impl<'p> Sites<'p> {
 
     /// Whether a revision can be built from the pending delta alone: no route, entry or
     /// native navigation fact depends on rows the delta leaves out.
+    #[cfg(exact_native)]
     pub(super) fn delta_only(&self, entries: &routing::Entries) -> bool {
         #[cfg(exact_native)]
         if self.navigation {
@@ -179,6 +186,7 @@ impl<'p> Sites<'p> {
     }
 
     /// The last projection with only the rows the pending delta updates in place rebuilt.
+    #[cfg(any(exact_native, test))]
     pub(super) fn update(
         &self,
         core: &exact_core::CoreSession,
@@ -188,6 +196,8 @@ impl<'p> Sites<'p> {
         frame: impl Fn(&exact_core::scene_delta::TextNode) -> [f32; 4],
     ) -> Result<Projection, String> {
         let mut next = last.clone();
+        core.table_work()
+            .count(|c| c.bytes_copied += extent(&last.tables).1);
         let changes = next.rows.changes(&core.reader(), updates, frame);
         for (at, row) in changes.map_err(fault)? {
             let node = numbers.number(row.id).map_err(fault)?;
@@ -195,8 +205,102 @@ impl<'p> Sites<'p> {
             remove_rows(&mut next.tables.sides, node);
             let host = HostRow::update(node, row, children).map_err(fault)?;
             next.tables.items[at] = self.row(core, host, &mut next.tables.sides)?;
+            core.table_work().count(|c| c.sites_projected += 1);
         }
         Ok(next)
+    }
+
+    /// The rows the pending delta updates, rebuilt beside the last projection without
+    /// changing it: each node's record and side rows that differ, ordered as the comparison
+    /// of whole projections orders them. `None` where a changed row decides a visit's
+    /// node or outlet, whose entry only the whole projection recomputes.
+    #[cfg(not(exact_native))]
+    pub(super) fn update_in_place(
+        &self,
+        core: &exact_core::CoreSession,
+        numbers: &mut NodeNumbers,
+        last: &Projection,
+        updates: Vec<exact_core::scene_delta::TextNode>,
+        frame: impl Fn(&exact_core::scene_delta::TextNode) -> [f32; 4],
+    ) -> Result<Option<Staged>, String> {
+        let (changes, origins) = last
+            .rows
+            .staged(&core.reader(), updates, frame)
+            .map_err(fault)?;
+        let entries = &last.tables.sides.entries;
+        let mut staged = Staged {
+            origins,
+            rebuilt: Vec::new(),
+            items: Vec::new(),
+            rows: exact_scene::Sides::default(),
+            removals: Vec::new(),
+        };
+        for (at, row) in changes {
+            let node = numbers.number(row.id).map_err(fault)?;
+            if !entries.is_empty() {
+                let navigation = row
+                    .properties
+                    .owned(StringProperty::NavigationKey)
+                    .map_err(fault)?
+                    .is_some()
+                    || row
+                        .properties
+                        .string(StringProperty::NavigationBack)
+                        .is_some()
+                    || entries
+                        .values()
+                        .any(|(e, _)| e.node == node || e.outlet == node);
+                if navigation {
+                    return Ok(None);
+                }
+            }
+            let held = &last.tables.items[at];
+            // The record reads only whether the node has children; its children stay.
+            let stand_in = held.children.first().map_or(Vec::new(), |&c| vec![c]);
+            let mut fresh = exact_scene::Sides::default();
+            let host = HostRow::update(node, row, stand_in).map_err(fault)?;
+            let record = self.row(core, host, &mut fresh)?.node;
+            core.table_work().count(|c| {
+                c.sites_projected += 1;
+                c.entries_compared += 1;
+            });
+            if record != held.node {
+                // A changed record is published with its children, as the wire carries it.
+                let children = held.children.clone();
+                core.table_work()
+                    .count(|c| c.bytes_copied += 4 * children.len() as u64);
+                staged.items.push((
+                    at,
+                    Item {
+                        node: record,
+                        children,
+                    },
+                ));
+            }
+            let mut diff = Changed {
+                key: u64::from(node),
+                held: &last.tables.sides,
+                now: &fresh,
+                rows: &mut staged.rows,
+                removals: &mut staged.removals,
+                compared: 0,
+            };
+            exact_scene::each_side(&mut diff);
+            let compared = diff.compared;
+            core.table_work().count(|c| c.entries_compared += compared);
+            staged.rebuilt.push((at, node, record, fresh));
+            #[cfg(test)]
+            if self.refuse_after_row {
+                return Err("seeded: refused after the first rebuilt row".into());
+            }
+        }
+        // The comparison's order: items in preorder, removals by table, then key.
+        staged.items.sort_by_key(|(at, _)| *at);
+        let mut order = Order(Vec::new());
+        exact_scene::each_side(&mut order);
+        let rank = |table: u32| order.0.iter().position(|&t| t == table);
+        staged.removals.sort_by_key(|r| (rank(r.table), r.key));
+        Ok(Some(staged))
     }
 
     /// One node's item and side rows.
@@ -353,11 +457,129 @@ impl<'p> Sites<'p> {
     }
 }
 
+/// The rows the pending delta rebuilds, held beside the last projection until the revision
+/// they make is published.
+#[cfg(not(exact_native))]
+pub(super) struct Staged {
+    origins: exact_core::scene_names::StagedOrigins,
+    /// Each rebuilt node: its place, number, record and side rows.
+    rebuilt: Vec<(usize, u32, Node, exact_scene::Sides)>,
+    /// The records that changed, in preorder, with their children.
+    pub items: Vec<(usize, Item)>,
+    pub rows: exact_scene::Sides,
+    pub removals: Vec<exact_scene::Removal>,
+}
+#[cfg(not(exact_native))]
+impl Staged {
+    /// Seed: leave out the last changed side row, from the revision and the projection.
+    #[cfg(test)]
+    pub(super) fn drop_last_row(&mut self) {
+        struct Last<'a>(&'a mut exact_scene::Sides, bool);
+        impl exact_scene::Visit for Last<'_> {
+            fn side<R: exact_scene::Side>(&mut self) {
+                if !self.1 {
+                    self.1 = R::of_mut(self.0).pop_last().is_some();
+                }
+            }
+        }
+        exact_scene::each_side(&mut Last(&mut self.rows, false));
+        for (.., fresh) in &mut self.rebuilt {
+            exact_scene::each_side(&mut Last(fresh, false));
+        }
+    }
+    /// Install the rebuilt rows in the last projection once their revision is published.
+    pub(super) fn install(self, last: &mut Projection) {
+        last.rows.install(self.origins);
+        for (at, node, record, fresh) in self.rebuilt {
+            last.tables.items[at].node = record;
+            remove_rows(&mut last.tables.sides, node);
+            exact_scene::each_side(&mut Merge(&mut last.tables.sides, fresh));
+        }
+    }
+}
+/// Move every row of the second tables into the first.
+#[cfg(not(exact_native))]
+struct Merge<'a>(&'a mut exact_scene::Sides, exact_scene::Sides);
+#[cfg(not(exact_native))]
+impl exact_scene::Visit for Merge<'_> {
+    fn side<R: exact_scene::Side>(&mut self) {
+        let rows = std::mem::take(R::of_mut(&mut self.1));
+        R::of_mut(self.0).extend(rows);
+    }
+}
+/// The side tables in the order every revision builder visits them.
+#[cfg(not(exact_native))]
+struct Order(Vec<u32>);
+#[cfg(not(exact_native))]
+impl exact_scene::Visit for Order {
+    fn side<R: exact_scene::Side>(&mut self) {
+        self.0.push(R::TABLE as u32);
+    }
+}
+/// A rebuilt node's side rows against the ones it held: each changed row, and a removal
+/// for each it no longer has.
+#[cfg(not(exact_native))]
+struct Changed<'a> {
+    key: u64,
+    held: &'a exact_scene::Sides,
+    now: &'a exact_scene::Sides,
+    rows: &'a mut exact_scene::Sides,
+    removals: &'a mut Vec<exact_scene::Removal>,
+    compared: u64,
+}
+#[cfg(not(exact_native))]
+impl exact_scene::Visit for Changed<'_> {
+    fn side<R: exact_scene::Side>(&mut self) {
+        if !R::BY_NODE {
+            return;
+        }
+        self.compared += 1;
+        let (held, now) = (
+            R::of(self.held).get(&self.key),
+            R::of(self.now).get(&self.key),
+        );
+        match (held, now) {
+            (_, Some(row)) if held != Some(row) => {
+                R::of_mut(self.rows).insert(self.key, row.clone());
+            }
+            (Some(_), None) => self
+                .removals
+                .push(exact_scene::Removal::new(self.key, R::TABLE as u32)),
+            _ => {}
+        }
+    }
+}
+
 /// The last projection: its tables and each host node's place among their items.
 #[derive(Clone)]
 pub(super) struct Projection {
     pub(super) rows: exact_core::scene_names::PublishedRows,
     pub tables: Tables,
+}
+
+/// A scene's node items and side rows, and the bytes they hold: what comparing or copying
+/// it visits. Development builds read it for the table-work counters.
+#[cfg(debug_assertions)]
+pub(super) fn extent(t: &Tables) -> (u64, u64) {
+    struct Rows<'a>(&'a exact_scene::Sides, u64, u64);
+    impl exact_scene::Visit for Rows<'_> {
+        fn side<R: exact_scene::Side>(&mut self) {
+            for (_, text) in R::of(self.0).values() {
+                self.1 += 1;
+                self.2 += (core::mem::size_of::<(u64, R, String)>() + text.len()) as u64;
+            }
+        }
+    }
+    let mut rows = Rows(&t.sides, 0, 0);
+    exact_scene::each_side(&mut rows);
+    let items = t.items.len() as u64;
+    let children: usize = t.items.iter().map(|i| i.children.len()).sum();
+    let bytes = items * core::mem::size_of::<Item>() as u64 + 4 * children as u64;
+    (items + rows.1, bytes + rows.2)
+}
+#[cfg(not(debug_assertions))]
+pub(super) fn extent(_: &Tables) -> (u64, u64) {
+    (0, 0)
 }
 
 fn fault(e: exact_core::CoreFault) -> String {
@@ -396,6 +618,25 @@ where
             }
         } else if self.scene.acknowledge(&shown).is_err() {
             return Verdict::OutOfOrder;
+        }
+        // The revision builder retires the revision in flight.
+        #[cfg(not(exact_native))]
+        if let Some(session) = &self.session {
+            session
+                .core()
+                .table_work()
+                .count(|c| c.acknowledgement_visits += 1);
+        }
+        // A whole-table producer releases the tables it held as acknowledged.
+        #[cfg(exact_native)]
+        {
+            let released = std::mem::replace(&mut self.held.0, self.held.1);
+            if let Some(session) = &self.session {
+                session
+                    .core()
+                    .table_work()
+                    .count(|c| c.acknowledgement_visits += released);
+            }
         }
         Verdict::Accepted
     }

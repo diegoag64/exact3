@@ -20,6 +20,7 @@ mod shared;
 pub mod slot;
 pub mod splices;
 pub mod style_ir;
+pub mod table_work;
 pub mod vm;
 pub mod window;
 
@@ -95,6 +96,7 @@ pub struct CoreSession {
     effects: Vec<u64>,
     timers: Vec<CapabilityRecord>,
     limits: Limits,
+    table: table_work::TableWork,
     #[cfg(debug_assertions)]
     counters: CoreCounters,
 }
@@ -120,9 +122,14 @@ impl CoreSession {
             effects: Vec::new(),
             timers: Vec::new(),
             limits: Limits::default(),
+            table: Default::default(),
             #[cfg(debug_assertions)]
             counters: CoreCounters::default(),
         }
+    }
+    /// The session's table-work counters (development builds count; release keeps none).
+    pub fn table_work(&self) -> &table_work::TableWork {
+        &self.table
     }
     pub fn door(&mut self) -> &mut CompletionDoor {
         &mut self.door
@@ -470,6 +477,9 @@ pub struct Turn<'a> {
     fault: Option<CoreFault>,
 }
 impl Turn<'_> {
+    pub fn table_work(&self) -> &table_work::TableWork {
+        &self.session.table
+    }
     pub fn read(&self, id: SlotId) -> Option<TextNode> {
         self.session.scene.reader.get(id)
     }

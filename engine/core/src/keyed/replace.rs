@@ -24,6 +24,11 @@ impl Turn<'_> {
                 .push_back((index, id, fields));
         }
         let mut wanted = BTreeMap::<_, usize>::new();
+        // Each current row's key is read once and each wanted row's twice.
+        self.table_work().count(|c| {
+            let current = old.values().map(VecDeque::len).sum::<usize>();
+            c.keys_compared += (current + 2 * rows.len()) as u64
+        });
         for row in &rows {
             *wanted.entry(string_key(row)?).or_default() += 1;
         }

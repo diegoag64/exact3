@@ -332,16 +332,30 @@ impl PublishedRows {
     pub fn changes(
         &mut self,
         reader: &crate::scene_delta::ReaderProjection,
-        mut updates: Vec<crate::scene_delta::TextNode>,
+        updates: Vec<crate::scene_delta::TextNode>,
         frame: impl Fn(&crate::scene_delta::TextNode) -> [f32; 4],
     ) -> Result<Vec<(usize, crate::scene_delta::TextNode)>, crate::CoreFault> {
+        let (rows, staged) = self.staged(reader, updates, frame)?;
+        self.install(staged);
+        Ok(rows)
+    }
+    /// The rows [`Self::changes`] returns, with the origins it would record held apart
+    /// until [`Self::install`]: a publication refused after this leaves the rows as they
+    /// were.
+    pub fn staged(
+        &self,
+        reader: &crate::scene_delta::ReaderProjection,
+        mut updates: Vec<crate::scene_delta::TextNode>,
+        frame: impl Fn(&crate::scene_delta::TextNode) -> [f32; 4],
+    ) -> Result<(Vec<(usize, crate::scene_delta::TextNode)>, StagedOrigins), crate::CoreFault> {
+        let mut puts = Vec::new();
         let mut moved = Vec::new();
         for row in &updates {
             let key = row.id.bits();
             let &(index, before) = self.0.get(key).ok_or(crate::CoreFault::StaleSlot)?;
             let after = Self::origins(row, frame(row));
             if before != after {
-                self.0.put(key, (index, after));
+                puts.push((key, (index, after)));
             }
             // A row whose own origin moved changes every descendant's ancestor sum.
             if before[0] != after[0] {
@@ -367,15 +381,15 @@ impl PublishedRows {
                     let &(index, before) = self.0.get(key).ok_or(crate::CoreFault::StaleSlot)?;
                     let after = Self::origins(&row, frame(&row));
                     if before[1] != after[1] {
-                        self.0.put(key, (index, after));
+                        puts.push((key, (index, after)));
                         seen.insert(child);
                         updates.push(row);
                     }
                 }
             }
         }
-        self.1 = updates.len();
-        updates
+        let count = updates.len();
+        let rows = updates
             .into_iter()
             .map(|row| {
                 let index = self
@@ -385,6 +399,17 @@ impl PublishedRows {
                     .0;
                 Ok((index, row))
             })
-            .collect()
+            .collect::<Result<_, crate::CoreFault>>()?;
+        Ok((rows, StagedOrigins(puts, count)))
+    }
+    /// Record origins a [`Self::staged`] change held apart.
+    pub fn install(&mut self, staged: StagedOrigins) {
+        for (key, value) in staged.0 {
+            self.0.put(key, value);
+        }
+        self.1 = staged.1;
     }
 }
+
+/// Origins a staged change records once its publication succeeds.
+pub struct StagedOrigins(Vec<(u64, (usize, [[u32; 2]; 2]))>, usize);

@@ -53,10 +53,24 @@ enum Destination {
 }
 struct MountedRegion {
     render: crate::RegionRender,
+    links: crate::RegionLinks,
     live: Instances<Value>,
     position: RegionPosition,
     program: Box<dyn std::any::Any>,
     reads: BTreeSet<usize>,
+    /// The kept occurrences, when the region is the root's only content, behind the link
+    /// that keeps them.
+    rows: Option<(crate::KeptLinks, Box<dyn std::any::Any>)>,
+    positions: bool,
+}
+/// A turn's change to the mounted region, installed when the turn commits.
+enum RegionChange {
+    Whole {
+        reads: BTreeSet<usize>,
+        live: Instances<Value>,
+        rows: Option<(crate::KeptLinks, Box<dyn std::any::Any>)>,
+    },
+    Rows(Box<dyn std::any::Any>),
 }
 #[derive(Default)]
 struct State {
@@ -91,8 +105,34 @@ pub struct Session<'p, const DATA: bool = true> {
 pub type ActionError = exact_core::vm::action::ActionFault<ActionsId, EventError, Trap>;
 
 mod data;
+pub(crate) mod rows;
 
 impl<const DATA: bool> Session<'_, DATA> {
+    /// What the session retains beyond its slots, as text two sessions of the same state
+    /// agree on: each binding's reads and its readers, the mounted region's reads and its
+    /// kept occurrences with their items, reads and bytes. Development builds only.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn retained(&self) -> String {
+        use std::fmt::Write;
+        let mut out = String::new();
+        let Some(state) = &self.state else {
+            return out;
+        };
+        for (i, b) in state.graph.bindings.iter().enumerate() {
+            writeln!(out, "binding {i} reads {:?}", b.reads).unwrap();
+        }
+        for (i, r) in state.graph.readers.iter().enumerate() {
+            writeln!(out, "source {i} readers {:?}", r.iter().collect::<Vec<_>>()).unwrap();
+        }
+        if let Some(region) = &state.region {
+            match &region.rows {
+                Some((k, rows)) => (k.fns.describe)(rows.as_ref(), &mut out),
+                None => writeln!(out, "region reads {:?}", region.reads).unwrap(),
+            }
+        }
+        out
+    }
     pub fn core(&self) -> &CoreSession {
         &self.core
     }
@@ -591,39 +631,104 @@ impl<const DATA: bool> Session<'_, DATA> {
                     }
                 }
             }
+            turn.table_work().count(|c| c.bindings_run += runs as u64);
             let mut region_reads = None;
             if let Some(region) = &state.region {
-                if !locals.is_empty()
-                    || candidate.changes.keys().any(|id| region.reads.contains(id))
-                    || clock_changed && region.reads.contains(&clock)
-                {
+                let mut changed: BTreeSet<usize> = candidate.changes.keys().copied().collect();
+                if clock_changed {
+                    changed.insert(clock);
+                }
+                let touched = match &region.rows {
+                    Some((k, rows)) => {
+                        !locals.is_empty() || (k.fns.reads_any)(rows.as_ref(), &changed)
+                    }
+                    None => {
+                        !locals.is_empty() || changed.iter().any(|id| region.reads.contains(id))
+                    }
+                };
+                if touched {
                     let mut image = Image::<DATA>::new(state, &candidate.changes);
-                    let (mut rows, mut live) = (region.render)(
-                        region.program.as_ref(),
-                        self.plan,
-                        &mut image,
-                        &region.live,
-                        &locals,
-                    )
-                    .map_err(|e| refuse(ActionError::Trap(e), CoreFault::InvalidPlan))?;
-                    if let Some(theme) = state.theme {
-                        (theme.rows)(self.plan, &mut rows);
-                    }
+                    let program = region.links.kept.map(|links| rows::Program {
+                        links,
+                        program: region.program.as_ref(),
+                        theme: state.theme,
+                        positions: region.positions,
+                    });
+                    let kept = match (&region.rows, &program) {
+                        (Some((k, rows)), Some(program)) => (k.fns.turn)(
+                            rows.as_ref(),
+                            program,
+                            self.plan,
+                            turn,
+                            region.position.parent,
+                            &mut image,
+                            &changed,
+                            &region.live,
+                            &locals,
+                        )
+                        .map_err(|e| match e {
+                            rows::Failure::Trap(e) => {
+                                refuse(ActionError::Trap(e), CoreFault::InvalidPlan)
+                            }
+                            rows::Failure::Fault(f) => f,
+                        })?
+                        .map(|patch| (*k, patch)),
+                        _ => None,
+                    };
+                    let mut change = match kept {
+                        Some((_k, patch)) => {
+                            #[cfg(test)]
+                            {
+                                runs += (_k.fns.rendered)(patch.as_ref());
+                            }
+                            RegionChange::Rows(patch)
+                        }
+                        None => {
+                            let (rows, live, kept) = region
+                                .whole(
+                                    self.plan,
+                                    program.as_ref(),
+                                    state.theme,
+                                    &mut image,
+                                    &locals,
+                                )
+                                .map_err(|e| {
+                                    refuse(ActionError::Trap(e), CoreFault::InvalidPlan)
+                                })?;
+                            let mut live = live;
+                            turn.table_work().count(|c| {
+                                c.rows_rendered += rows.len() as u64;
+                                c.bindings_run += rendered_fields(&rows);
+                            });
+                            #[cfg(test)]
+                            {
+                                runs += work_tests::subtree_size(&rows);
+                            }
+                            exact_core::keyed::tree::reconcile(
+                                turn,
+                                region.position.parent,
+                                rows,
+                                &region.live,
+                                &mut live,
+                                Value::text,
+                                crate::field::repeated,
+                            )?;
+                            let kept = kept.map(|(links, mut k)| {
+                                (links.fns.placed)(k.as_mut(), turn, region.position.parent);
+                                (links, k)
+                            });
+                            RegionChange::Whole {
+                                reads: std::mem::take(&mut image.reads),
+                                live,
+                                rows: kept,
+                            }
+                        }
+                    };
                     journal.append(&mut image.journal);
-                    #[cfg(test)]
-                    {
-                        runs += work_tests::subtree_size(&rows);
+                    if let RegionChange::Whole { reads, .. } = &mut change {
+                        reads.extend(image.reads.iter().copied());
                     }
-                    exact_core::keyed::tree::reconcile(
-                        turn,
-                        region.position.parent,
-                        rows,
-                        &region.live,
-                        &mut live,
-                        Value::text,
-                        crate::field::repeated,
-                    )?;
-                    region_reads = Some((image.reads, live));
+                    region_reads = Some(change);
                 }
             }
             let lines = once(journal);
@@ -687,9 +792,48 @@ impl<const DATA: bool> Session<'_, DATA> {
     }
 }
 
+impl MountedRegion {
+    /// Render every occurrence: one at a time when the region is the root's only keyed
+    /// content, so that each is kept, and through the whole render otherwise.
+    fn whole<const DATA: bool>(
+        &self,
+        p: &Plan,
+        program: Option<&rows::Program<'_>>,
+        theme: Option<crate::ThemeLink>,
+        image: &mut Image<'_, DATA>,
+        locals: &LocalWrites<Value>,
+    ) -> Result<
+        (
+            Vec<exact_core::keyed::tree::Node<Value>>,
+            Instances<Value>,
+            Option<(crate::KeptLinks, Box<dyn std::any::Any>)>,
+        ),
+        Trap,
+    > {
+        let keyed = program.and_then(|k| Some((k, (k.links.rows)(self.program.as_ref())?)));
+        match keyed {
+            Some((program, region)) => {
+                let mut live = Instances::default();
+                let (nodes, rows) = (program.links.fns.whole)(
+                    program, p, region, image, &self.live, locals, &mut live,
+                )?;
+                Ok((nodes, live, Some((program.links, rows))))
+            }
+            None => {
+                let (mut nodes, live) =
+                    (self.render)(self.program.as_ref(), p, image, &self.live, locals)?;
+                if let Some(theme) = theme {
+                    (theme.rows)(p, &mut nodes);
+                }
+                Ok((nodes, live, None))
+            }
+        }
+    }
+}
+
 struct Prepared {
     candidate: Candidate<Value>,
-    region_reads: Option<(BTreeSet<usize>, Instances<Value>)>,
+    region_reads: Option<RegionChange>,
     names: exact_core::scene_names::Names,
     #[cfg_attr(not(test), allow(dead_code))]
     runs: usize,
@@ -728,9 +872,18 @@ fn install<const DATA: bool>(
     if let (true, Some(data)) = (DATA, &mut state.data) {
         data.settled_failures();
     }
-    if let (Some(r), Some((reads, live))) = (&mut state.region, prepared.region_reads) {
-        r.reads = reads;
-        r.live = live;
+    match (&mut state.region, prepared.region_reads) {
+        (Some(r), Some(RegionChange::Whole { reads, live, rows })) => {
+            r.reads = reads;
+            r.live = live;
+            r.rows = rows;
+        }
+        (Some(r), Some(RegionChange::Rows(patch))) => {
+            if let Some((k, rows)) = &mut r.rows {
+                (k.fns.install)(rows.as_mut(), patch, &mut r.live);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -763,6 +916,9 @@ impl<'a, const DATA: bool> Image<'a, DATA> {
     }
 }
 impl<const DATA: bool> Scope for Image<'_, DATA> {
+    fn reads(&mut self) -> Option<&mut BTreeSet<usize>> {
+        Some(&mut self.reads)
+    }
     fn mutation(&mut self, index: usize, failed: bool, pc: usize) -> Result<Value, Trap> {
         if !DATA {
             return Ok(Value::Bool(false));
@@ -1102,16 +1258,58 @@ pub fn boot_product<'p, const DATA: bool>(
         let link = links.regions.ok_or("link the declared region")?;
         let program = (link.lower)(p, lower)?;
         let mut image = Image::<DATA>::new(&state, &changes);
-        let (rows, live) = (link.render)(
-            program.as_ref(),
-            p,
-            &mut image,
-            &Instances::default(),
-            &LocalWrites::new(),
-        )
-        .map_err(|e| format!("region: {e:?}"))?;
+        // The index scan runs only for a region that is kept.
+        let keyed = link
+            .kept
+            .and_then(|k| Some((k, (k.rows)(program.as_ref())?)));
+        let positions = keyed.is_some_and(|(k, _)| (k.fns.reads_index)(p));
+        let (rows, live, kept) = match keyed {
+            Some((kept_links, index)) => {
+                let mut live = Instances::default();
+                let program = rows::Program {
+                    links: kept_links,
+                    program: program.as_ref(),
+                    theme: links.theme,
+                    positions,
+                };
+                let (rows, kept) = (kept_links.fns.whole)(
+                    &program,
+                    p,
+                    index,
+                    &mut image,
+                    &Instances::default(),
+                    &LocalWrites::new(),
+                    &mut live,
+                )
+                .map_err(|e| format!("region: {e:?}"))?;
+                (rows, live, Some((kept_links, kept)))
+            }
+            None => {
+                let (mut rows, live) = (link.render)(
+                    program.as_ref(),
+                    p,
+                    &mut image,
+                    &Instances::default(),
+                    &LocalWrites::new(),
+                )
+                .map_err(|e| format!("region: {e:?}"))?;
+                if let Some(theme) = links.theme {
+                    (theme.rows)(p, &mut rows);
+                }
+                (rows, live, None)
+            }
+        };
         journal.append(&mut image.journal);
-        Some((parent, cut, rows, program, image.reads, live))
+        Some((
+            parent,
+            cut,
+            rows,
+            program,
+            image.reads,
+            live,
+            kept,
+            positions,
+        ))
     } else {
         None
     };
@@ -1211,11 +1409,8 @@ pub fn boot_product<'p, const DATA: bool>(
                 }
                 Ok(())
             })?;
-            if let Some((_, cut, mut rows, program, reads, mut live)) = region.take() {
+            if let Some((_, cut, rows, program, reads, mut live, kept, positions)) = region.take() {
                 let parent = owner.ok_or(CoreFault::InvalidPlan)?;
-                if let Some(theme) = links.theme {
-                    (theme.rows)(p, &mut rows);
-                }
                 exact_core::keyed::tree::reconcile(
                     turn,
                     parent,
@@ -1225,12 +1420,19 @@ pub fn boot_product<'p, const DATA: bool>(
                     Value::text,
                     crate::field::repeated,
                 )?;
+                let kept = kept.map(|(links, mut k)| {
+                    (links.fns.placed)(k.as_mut(), turn, parent);
+                    (links, k)
+                });
                 state.region = Some(MountedRegion {
                     render: links.regions.unwrap().render,
+                    links: links.regions.unwrap(),
                     live,
                     program,
                     position: RegionPosition { parent, cut },
                     reads,
+                    rows: kept,
+                    positions,
                 });
             }
             if DATA {
@@ -1258,6 +1460,17 @@ pub fn boot_product<'p, const DATA: bool>(
 }
 
 /// Each distinct refusal is journaled once per commit.
+/// The field bodies a render evaluated, over every node it produced.
+#[cfg(debug_assertions)]
+fn rendered_fields(rows: &[exact_core::keyed::tree::Node<Value>]) -> u64 {
+    rows.iter()
+        .map(|n| n.fields.len() as u64 + 2 + rendered_fields(&n.children))
+        .sum()
+}
+#[cfg(not(debug_assertions))]
+fn rendered_fields(_: &[exact_core::keyed::tree::Node<Value>]) -> u64 {
+    0
+}
 fn once(mut lines: Vec<String>) -> Vec<String> {
     let mut seen = BTreeSet::new();
     lines.retain(|line| seen.insert(line.clone()));

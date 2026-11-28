@@ -135,6 +135,8 @@ pub enum Op {
     Remove(usize),
     Move,
     Scroll,
+    /// A property of the rows' parent changes, on [`crate::parent_source`]'s plan.
+    Parent,
 }
 impl Op {
     pub fn name(self, n: usize) -> String {
@@ -153,6 +155,7 @@ impl Op {
             Op::Remove(i) => format!("remove-{}", at(i)),
             Op::Move => "move-head-to-tail".into(),
             Op::Scroll => "scroll-one-row".into(),
+            Op::Parent => "parent-property".into(),
         }
     }
     /// The matrix at `n` rows: first, middle and last where a position applies.
@@ -238,6 +241,12 @@ pub fn rows_op_with<E: Engine>(
         Op::Press(i) => {
             // The E18 plan names a row by its id, one more than its index.
             let node = find(&mut e, &format!("row-{}", i + 1));
+            keep_setup(&e, &snapshot, &mut s, o);
+            observe(&e);
+            phase(&mut s, "press", || event(&mut e, Event::Press { node }));
+        }
+        Op::Parent => {
+            let node = find(&mut e, "relabel");
             keep_setup(&e, &snapshot, &mut s, o);
             observe(&e);
             phase(&mut s, "press", || event(&mut e, Event::Press { node }));
@@ -421,18 +430,18 @@ pub fn agree(reference: &Sample, core: &Sample) -> Result<crate::classes::Class,
     Ok(worst)
 }
 
-/// The cheapest of the readings for each phase, in order.
-pub fn minima(v: &[Sample]) -> Vec<(String, u64)> {
-    let first = &v[0];
-    first
-        .phases
-        .iter()
-        .enumerate()
-        .map(|(i, (name, _))| {
-            let low = v.iter().map(|s| s.phases[i].1.instructions).min().unwrap();
-            (name.clone(), low)
-        })
-        .collect()
+/// The phases of the reading whose total is lowest: one complete turn, as it ran.
+pub fn cheapest(v: &[Sample]) -> Vec<(String, u64)> {
+    let phases = |s: &Sample| -> Vec<(String, u64)> {
+        s.phases
+            .iter()
+            .map(|(n, c)| (n.clone(), c.instructions))
+            .collect()
+    };
+    v.iter()
+        .map(phases)
+        .min_by_key(|p| total(p))
+        .expect("at least one reading")
 }
 /// The engine's work: every phase but the host's application.
 pub fn total(v: &[(String, u64)]) -> u64 {
@@ -453,4 +462,204 @@ pub fn by_kind(v: &[(String, u64)]) -> serde_json::Value {
         *kinds.entry(kind).or_default() += n;
     }
     json!(kinds)
+}
+
+/// One typed character in Notes' title field with `n` notes listed and the first open, on
+/// a fresh engine; `observe` runs before the character and after its publication, outside
+/// every bracket.
+pub fn notes_type<E: Engine>(mut e: E, n: usize, mut observe: impl FnMut(&E)) -> Sample {
+    let mut snapshot = Snapshot::default();
+    let mut s = Sample::default();
+    e.open("/").unwrap();
+    let c = work(&mut e, "GET", "/notes");
+    accepted(e.deliver(&c, response(&body(n, Op::Boot))));
+    present(
+        &mut e,
+        &mut snapshot,
+        &mut Sample::default(),
+        &Options::default(),
+    );
+    let node = find(&mut e, "row-1");
+    event(&mut e, Event::Press { node });
+    let c = work(&mut e, "GET", "/notes/1");
+    accepted(e.deliver(&c, response(br#"{"id":1,"title":"Note 1"}"#)));
+    present(
+        &mut e,
+        &mut snapshot,
+        &mut Sample::default(),
+        &Options::default(),
+    );
+    let node = find(&mut e, "title");
+    observe(&e);
+    phase(&mut s, "type", || {
+        let text = "Note 1x".into();
+        event(&mut e, Event::Text { node, text })
+    });
+    present(&mut e, &mut snapshot, &mut s, &Options::default());
+    observe(&e);
+    finish(e, snapshot, s)
+}
+
+/// A reply changing one row of Notes' list, after a save with the first note open and a
+/// return to the list, on a fresh engine with `n` notes; `observe` runs before the reply
+/// and after its publication, outside every bracket.
+pub fn notes_reply<E: Engine>(mut e: E, n: usize, mut observe: impl FnMut(&E)) -> Sample {
+    let mut snapshot = Snapshot::default();
+    let mut s = Sample::default();
+    e.open("/").unwrap();
+    let c = work(&mut e, "GET", "/notes");
+    accepted(e.deliver(&c, response(&body(n, Op::Boot))));
+    present(
+        &mut e,
+        &mut snapshot,
+        &mut Sample::default(),
+        &Options::default(),
+    );
+    let node = find(&mut e, "row-1");
+    event(&mut e, Event::Press { node });
+    let c = work(&mut e, "GET", "/notes/1");
+    accepted(e.deliver(&c, response(br#"{"id":1,"title":"Note 1"}"#)));
+    present(
+        &mut e,
+        &mut snapshot,
+        &mut Sample::default(),
+        &Options::default(),
+    );
+    let node = find(&mut e, "save");
+    event(&mut e, Event::Press { node });
+    let c = work(&mut e, "PATCH", "/notes/1");
+    accepted(e.deliver(&c, response(br#"{"id":1,"title":"Note 1"}"#)));
+    let c = work(&mut e, "GET", "/notes");
+    event(&mut e, Event::Back);
+    present(
+        &mut e,
+        &mut snapshot,
+        &mut Sample::default(),
+        &Options::default(),
+    );
+    let reply = response(&body(n, Op::One(0)));
+    observe(&e);
+    phase(&mut s, "list-reply", || accepted(e.deliver(&c, reply)));
+    present(&mut e, &mut snapshot, &mut s, &Options::default());
+    observe(&e);
+    finish(e, snapshot, s)
+}
+
+/// A turn taken many times in a row on one engine, each as a shown input, so that its
+/// acceptance reads the shown snapshot and pays for what earlier publications deferred.
+#[derive(Clone, Copy, Debug)]
+pub enum Consecutive {
+    /// A shown press on the row at this index.
+    Press(usize),
+    /// A shown character typed into cut Notes' title field, the first note open.
+    Type,
+    /// A reply changing the row at this index, alternating with the base body, each with
+    /// the shown press on `refresh` that follows it.
+    Reply(usize),
+}
+impl Consecutive {
+    pub fn name(self, n: usize) -> String {
+        match self {
+            Consecutive::Press(i) => Op::Press(i).name(n),
+            Consecutive::Type => "notes-type".into(),
+            Consecutive::Reply(i) => Op::One(i).name(n),
+        }
+    }
+}
+
+/// A shown input on `node` as the host's snapshot holds it.
+fn shown(snapshot: &Snapshot, node: u32, input: Event) -> Event {
+    let generation = snapshot.item(node).map_or(0, |i| i.node.generation);
+    Event::Shown {
+        revision: snapshot.header.revision,
+        generation,
+        input: Box::new(input),
+    }
+}
+
+/// The engine's work in each of `times` consecutive turns after one setup on a fresh
+/// engine: the shown input, every publication attempt until an empty take and each
+/// acknowledgement, the host's application left out.
+pub fn consecutive<E: Engine>(mut e: E, n: usize, kind: Consecutive, times: usize) -> Vec<u64> {
+    let mut snapshot = Snapshot::default();
+    let quiet = Options {
+        layout: None,
+        frames: false,
+    };
+    let work_of = |s: &Sample| {
+        let phases: Vec<_> = s
+            .phases
+            .iter()
+            .map(|(n, c)| (n.clone(), c.instructions))
+            .collect();
+        total(&phases)
+    };
+    e.open("/").unwrap();
+    let c = work(&mut e, "GET", "/notes");
+    accepted(e.deliver(&c, response(&body(n, Op::Boot))));
+    settle(&mut e, &mut snapshot);
+    let mut out = Vec::with_capacity(times);
+    match kind {
+        Consecutive::Press(i) => {
+            let node = find(&mut e, &format!("row-{}", i + 1));
+            for _ in 0..times {
+                let mut s = Sample::default();
+                let input = shown(&snapshot, node, Event::Press { node });
+                phase(&mut s, "press", || event(&mut e, input));
+                present(&mut e, &mut snapshot, &mut s, &quiet);
+                out.push(work_of(&s));
+            }
+        }
+        Consecutive::Type => {
+            let node = find(&mut e, "row-1");
+            event(&mut e, Event::Press { node });
+            let c = work(&mut e, "GET", "/notes/1");
+            accepted(e.deliver(&c, response(br#"{"id":1,"title":"Note 1"}"#)));
+            settle(&mut e, &mut snapshot);
+            let node = find(&mut e, "title");
+            for k in 0..times {
+                let mut s = Sample::default();
+                let text = if k % 2 == 0 { "Note 1x" } else { "Note 1" };
+                let input = shown(
+                    &snapshot,
+                    node,
+                    Event::Text {
+                        node,
+                        text: text.into(),
+                    },
+                );
+                phase(&mut s, "type", || event(&mut e, input));
+                present(&mut e, &mut snapshot, &mut s, &quiet);
+                out.push(work_of(&s));
+            }
+        }
+        Consecutive::Reply(i) => {
+            let refresh = find(&mut e, "refresh");
+            let mut pending: Option<Sample> = None;
+            for k in 0..=times {
+                // The shown press that follows a reply reads what its publication deferred.
+                let mut s = Sample::default();
+                let input = shown(&snapshot, refresh, Event::Press { node: refresh });
+                phase(&mut s, "shown", || event(&mut e, input));
+                if let Some(mut reply) = pending.take() {
+                    reply.phases.extend(s.phases.drain(..));
+                    out.push(work_of(&reply));
+                }
+                if k == times {
+                    break;
+                }
+                let c = work(&mut e, "PATCH", "/refresh");
+                accepted(e.deliver(&c, response(br#"{"id":1,"title":"Note 1"}"#)));
+                let c = work(&mut e, "GET", "/notes");
+                settle(&mut e, &mut snapshot);
+                let op = if k % 2 == 0 { Op::One(i) } else { Op::Boot };
+                let reply = response(&body(n, op));
+                let mut r = Sample::default();
+                phase(&mut r, "list-reply", || accepted(e.deliver(&c, reply)));
+                present(&mut e, &mut snapshot, &mut r, &quiet);
+                pending = Some(r);
+            }
+        }
+    }
+    out
 }

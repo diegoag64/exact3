@@ -5,6 +5,7 @@
 pub mod classes;
 pub mod drive;
 mod sources;
+pub use sources::parent as parent_source;
 pub use sources::scroll as scroll_source;
 
 use exact_core_engine::{CoreEngine, HostInputs};

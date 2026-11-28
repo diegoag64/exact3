@@ -29,6 +29,86 @@ pub struct Forest {
     scoped: bool,
 }
 type Lower = fn(&[u8]) -> Result<Body, String>;
+/// Where a branch renders: its region, which arm, the path of its site and its key.
+#[derive(Clone, Copy)]
+struct Arm<'a> {
+    region: u32,
+    branch: usize,
+    path: &'a str,
+    key: &'a str,
+}
+/// An occurrence of a keyed region: its identity among the region's keys, its item and
+/// the bytes its key charges to the render's budget.
+#[derive(Clone)]
+pub struct Keyed {
+    pub identity: String,
+    pub key: Value,
+    pub item: Value,
+    pub bytes: usize,
+}
+/// The frame of an enclosing arm: its region, item, index and lexical context.
+#[derive(Clone)]
+pub struct Enclosing {
+    pub region: u32,
+    pub value: Option<Value>,
+    pub index: usize,
+    pub context: Context<Value>,
+}
+/// The enclosing frames as a render descends, innermost first.
+pub struct Link<'a> {
+    frame: Enclosing,
+    up: Option<&'a Link<'a>>,
+}
+/// A keyed region that is a node's only content, met inside an occurrence: its region,
+/// the path of its site, its enclosing frames from the outermost, and its context.
+pub struct SoleSite {
+    pub region: u32,
+    pub path: String,
+    pub frames: Vec<Enclosing>,
+    pub context: Context<Value>,
+}
+/// Renders a keyed region that is a node's only content, so that its caller can keep it:
+/// the node's children and the bytes they charge.
+pub trait Sole {
+    fn render(
+        &mut self,
+        forest: &Forest,
+        site: SoleSite,
+        p: &Plan,
+        scope: &mut dyn Scope,
+        live: &mut Instances<Value>,
+    ) -> Result<(Vec<Node<Value>>, usize), Trap>;
+}
+pub type Hook<'h> = Option<&'h mut dyn Sole>;
+
+/// Run `f` in the scope `frames` enclose, outermost first, over `scope`.
+pub fn within(
+    frames: &[Enclosing],
+    scope: &mut dyn Scope,
+    f: &mut dyn FnMut(&mut dyn Scope) -> Result<(), Trap>,
+) -> Result<(), Trap> {
+    match frames.split_first() {
+        None => f(scope),
+        Some((e, rest)) => {
+            let mut item = super::Item {
+                region: Some(e.region),
+                value: e.value.as_ref(),
+                index: e.index,
+                outer: scope,
+                context: e.context.clone(),
+                initializing: Default::default(),
+            };
+            within(rest, &mut item, f)
+        }
+    }
+}
+
+/// One occurrence rendered on its own.
+pub struct Rendered {
+    pub nodes: Vec<Node<Value>>,
+    pub reads: std::collections::BTreeSet<usize>,
+    pub bytes: usize,
+}
 /// The single keyed collection occupies this interval among its parent's children.
 pub fn interval(p: &Plan) -> Option<exact_core::keyed::schedule::Interval<NodesId>> {
     exact_core::keyed::schedule::Interval::common(
@@ -170,8 +250,193 @@ impl Forest {
             &mut live,
             &mut rows,
             &mut Budget(0),
+            &mut None,
+            None,
         )?;
         Ok((rows, live))
+    }
+    /// One branch of a region at `path`, keyed `key`, in its frame: the arm's state and
+    /// its nodes, appended to `rows`.
+    fn arm(
+        &self,
+        at: Arm<'_>,
+        p: &Plan,
+        frame: &mut super::Item<'_>,
+        context: &Context<Value>,
+        previous: &Instances<Value>,
+        writes: &LocalWrites<Value>,
+        live: &mut Instances<Value>,
+        rows: &mut Vec<Node<Value>>,
+        budget: &mut Budget,
+        hook: &mut Hook<'_>,
+        chain: Option<&Link<'_>>,
+    ) -> Result<(), Trap> {
+        let i = at.region as usize;
+        let Some(arm) = p.regions[i].arms.iter().nth(at.branch) else {
+            return Ok(());
+        };
+        let prefix = format!("{}:{}:{}", at.path, at.key.len(), at.key);
+        budget.charge(prefix.len(), &self.regions[i].subject)?;
+        let next = arm.0 as usize;
+        if self.scoped {
+            frame.context = live.enter_in(
+                previous,
+                writes,
+                context,
+                prefix.clone(),
+                frame.value.cloned(),
+                frame.index,
+                Some(at.region),
+                || {
+                    for (slot, body) in &self.initializers[next] {
+                        let value = exact_core_eval::run(body, p, frame)?;
+                        if !value.conforms(p, p.slot(*slot).ty) {
+                            return Err(Trap::TypeMismatch {
+                                pc: 0,
+                                op: exact_plan::Opcode::Return,
+                            });
+                        }
+                        frame.initializing.insert(slot.0, value);
+                    }
+                    Ok(std::mem::take(&mut frame.initializing))
+                },
+            )?;
+        }
+        let context = frame.context.clone();
+        // The enclosing frames are recorded only for a render that keeps nested regions.
+        let link = hook.is_some().then(|| Link {
+            frame: Enclosing {
+                region: at.region,
+                value: frame.value.cloned(),
+                index: frame.index,
+                context: context.clone(),
+            },
+            up: chain,
+        });
+        self.append(
+            Group::Arm(arm.0),
+            &prefix,
+            p,
+            frame,
+            &context,
+            previous,
+            writes,
+            live,
+            rows,
+            budget,
+            hook,
+            link.as_ref(),
+        )
+    }
+
+    /// The root's keyed region when the root holds exactly that region: its rows can then
+    /// be rendered and kept one occurrence at a time.
+    pub fn rows_region(&self) -> Option<u32> {
+        self.sole(self.tree.root)
+    }
+    /// The keyed region that is a group's only content.
+    fn sole(&self, group: Group) -> Option<u32> {
+        match self.tree.children(group) {
+            [(_, Site::Branch(i))] if self.regions[*i as usize].key.is_some() => Some(*i),
+            _ => None,
+        }
+    }
+
+    /// The occurrences of the root's keyed region `region` in the current state: each
+    /// item with its identity and the bytes its key charges, in order. The cells the
+    /// subject reads are the scope's reads. `kept` names the identity an earlier render
+    /// gave a key at an index, which spares typing and counting the keys while they recur.
+    pub fn occurrences(
+        &self,
+        region: u32,
+        p: &Plan,
+        scope: &mut dyn Scope,
+        kept: &dyn Fn(usize, &Value) -> Option<String>,
+    ) -> Result<Vec<Keyed>, Trap> {
+        let mut out = Vec::new();
+        let region_row = &self.regions[region as usize];
+        region_row.keys(
+            p,
+            scope,
+            Some(region),
+            kept,
+            |identity, key, value, bytes| {
+                out.push(Keyed {
+                    identity,
+                    key,
+                    item: value.clone(),
+                    bytes,
+                });
+                Ok(())
+            },
+        )?;
+        Ok(out)
+    }
+
+    /// One occurrence of the keyed region `region` at `index`, the region's site at `path`
+    /// in the enclosing `context`: its nodes at the region's parent, the cells it read and
+    /// the bytes it charged. Its live frames and handler sites go into `live`; a keyed
+    /// region that is a node's only content inside it renders through `hook`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn occurrence(
+        &self,
+        region: u32,
+        path: &str,
+        context: &Context<Value>,
+        p: &Plan,
+        scope: &mut dyn Scope,
+        previous: &Instances<Value>,
+        writes: &LocalWrites<Value>,
+        live: &mut Instances<Value>,
+        keyed: &Keyed,
+        index: usize,
+        hook: &mut Hook<'_>,
+    ) -> Result<Rendered, Trap> {
+        let earlier = scope.reads().map(std::mem::take);
+        let mut frame = super::Item {
+            region: Some(region),
+            value: Some(&keyed.item),
+            index,
+            outer: scope,
+            context: Default::default(),
+            initializing: Default::default(),
+        };
+        let mut rows = Vec::new();
+        let mut budget = Budget(0);
+        let at = Arm {
+            region,
+            branch: 0,
+            path,
+            key: &keyed.identity,
+        };
+        let result = self.arm(
+            at,
+            p,
+            &mut frame,
+            context,
+            previous,
+            writes,
+            live,
+            &mut rows,
+            &mut budget,
+            hook,
+            None,
+        );
+        let reads = match (scope.reads(), earlier) {
+            (Some(now), Some(mut earlier)) => {
+                let mine = std::mem::take(now);
+                earlier.extend(mine.iter().copied());
+                *now = earlier;
+                mine
+            }
+            _ => Default::default(),
+        };
+        result?;
+        Ok(Rendered {
+            nodes: rows,
+            reads,
+            bytes: budget.0 + keyed.bytes,
+        })
     }
     fn append(
         &self,
@@ -185,6 +450,8 @@ impl Forest {
         live: &mut Instances<Value>,
         rows: &mut Vec<Node<Value>>,
         budget: &mut Budget,
+        hook: &mut Hook<'_>,
+        chain: Option<&Link<'_>>,
     ) -> Result<(), Trap> {
         for (position, (_, site)) in self.tree.children(at).iter().enumerate() {
             let path = format!("{prefix}/{position}");
@@ -203,18 +470,43 @@ impl Forest {
                             Ok(Some(v))
                         }
                     })?;
-                    self.append(
-                        Group::Node(*id),
-                        &path,
-                        p,
-                        scope,
-                        context,
-                        previous,
-                        writes,
-                        live,
-                        &mut node.children,
-                        budget,
-                    )?;
+                    let sole = hook
+                        .as_deref_mut()
+                        .and_then(|h| Some((self.sole(Group::Node(*id))?, h)));
+                    match sole {
+                        Some((region, sole)) => {
+                            let mut frames = Vec::new();
+                            let mut at = chain;
+                            while let Some(link) = at {
+                                frames.push(link.frame.clone());
+                                at = link.up;
+                            }
+                            frames.reverse();
+                            let site = SoleSite {
+                                region,
+                                path: format!("{path}/0"),
+                                frames,
+                                context: context.clone(),
+                            };
+                            let (children, bytes) = sole.render(self, site, p, scope, live)?;
+                            budget.charge(bytes, &[])?;
+                            node.children = children;
+                        }
+                        None => self.append(
+                            Group::Node(*id),
+                            &path,
+                            p,
+                            scope,
+                            context,
+                            previous,
+                            writes,
+                            live,
+                            &mut node.children,
+                            budget,
+                            hook,
+                            chain,
+                        )?,
+                    }
                     rows.push(node);
                 }
                 Site::Branch(i) => self.regions[*i as usize].visit(
@@ -223,49 +515,16 @@ impl Forest {
                     Some(*i as u32),
                     budget,
                     |branch, key, frame, budget| {
-                        if let Some(arm) = p.regions[*i as usize].arms.iter().nth(branch) {
-                            let prefix = format!("{path}:{}:{key}", key.len());
-                            budget.charge(prefix.len(), &self.regions[*i as usize].subject)?;
-                            let next = arm.0 as usize;
-                            if self.scoped {
-                                frame.context = live.enter_in(
-                                    previous,
-                                    writes,
-                                    context,
-                                    prefix.clone(),
-                                    frame.value.cloned(),
-                                    frame.index,
-                                    Some(*i as u32),
-                                    || {
-                                        for (slot, body) in &self.initializers[next] {
-                                            let value = exact_core_eval::run(body, p, frame)?;
-                                            if !value.conforms(p, p.slot(*slot).ty) {
-                                                return Err(Trap::TypeMismatch {
-                                                    pc: 0,
-                                                    op: exact_plan::Opcode::Return,
-                                                });
-                                            }
-                                            frame.initializing.insert(slot.0, value);
-                                        }
-                                        Ok(std::mem::take(&mut frame.initializing))
-                                    },
-                                )?;
-                            }
-                            let context = frame.context.clone();
-                            self.append(
-                                Group::Arm(arm.0),
-                                &prefix,
-                                p,
-                                frame,
-                                &context,
-                                previous,
-                                writes,
-                                live,
-                                rows,
-                                budget,
-                            )?;
-                        }
-                        Ok(())
+                        let at = Arm {
+                            region: *i,
+                            branch,
+                            path: &path,
+                            key: &key,
+                        };
+                        self.arm(
+                            at, p, frame, context, previous, writes, live, rows, budget, hook,
+                            chain,
+                        )
                     },
                 )?,
             }

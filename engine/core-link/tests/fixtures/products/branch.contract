@@ -1,0 +1,8 @@
+component App
+  state on = true
+  action flip
+    on = not on
+  view
+    view
+      if on
+        text "shown"

@@ -1,6 +1,6 @@
 //! The deciding readings: each Rows operation, `engine/cost`'s own Rows turns and Notes'
 //! turns at 10, 1,000 and 10,000 rows, in retired instructions with `engine/cost`'s
-//! allocator, warm-ups and minima, by phase. The subjects are the current engine at 16
+//! allocator, warm-ups and the cheapest complete turn, by phase. The subjects are the current engine at 16
 //! points as `engine/cost` brackets it (input, take, acknowledgement), the same at 16 and
 //! at 17 points with its layout read in its own bracket before each take (`-split`), the
 //! core as its product links it, and the core with every link answering at run time, as
@@ -10,7 +10,9 @@
 #[path = "../../cost/src/resident.rs"]
 mod resident;
 
-use exact_core_cost::drive::{agree, by_kind, minima, rows_op_with, total, Op, Options};
+use exact_core_cost::drive::{
+    agree, by_kind, cheapest, consecutive, rows_op_with, total, Consecutive, Op, Options,
+};
 use exact_core_cost::*;
 use exact_engine_cost::Sample;
 use exact_engine_interim::Interim;
@@ -39,10 +41,10 @@ fn release() {
     );
 }
 
-/// One subject's readings: the cheapest of each phase, their sum by kind and the total of
-/// the engine's work, which leaves the host's application out.
+/// One subject's readings: the phases of its cheapest complete turn, their sum by kind and
+/// the total of the engine's work, which leaves the host's application out.
 fn cell(v: &[Sample]) -> Value {
-    let p = minima(v);
+    let p = cheapest(v);
     let mut totals: Vec<u64> = v
         .iter()
         .map(|s| {
@@ -120,6 +122,7 @@ fn rows_on_both_engines() {
     );
     let scroll = product::scroll::BYTES;
     let (rows_plan, scroll_plan) = (decode(&rows), decode(scroll));
+    let (mut failures, mut presses) = (vec![], vec![]);
     for n in SIZES {
         let mut ops = Op::matrix(n);
         ops.push(Op::Scroll);
@@ -154,9 +157,57 @@ fn rows_on_both_engines() {
                 &COMPARED,
             );
             let head = json!({"n": n, "op": op.name(n), "body_bytes": v[0][0].body_bytes});
+            let name = op.name(n);
+            let ratio =
+                cell(&v[3])["total"].as_f64().unwrap() / cell(&v[0])["total"].as_f64().unwrap();
+            failures.extend(decided(&name, n, ratio, &classes));
+            if name.starts_with("press") {
+                presses.push((name.clone(), n, cell(&v[3])["total"].as_f64().unwrap()));
+            }
             report("DECIDING", head, &ROWS, &v, classes);
         }
     }
+    // A press grows at most 1.25 times from 10 to 10,000 rows.
+    for (name, n, at) in &presses {
+        let small = presses
+            .iter()
+            .find(|p| p.0 == *name && p.1 == SIZES[0])
+            .unwrap()
+            .2;
+        if *n == SIZES[2] && at / small > 1.25 {
+            failures.push(format!(
+                "{name}: grows {:.2} times from 10 rows",
+                at / small
+            ));
+        }
+    }
+    for f in &failures {
+        println!("DECIDED {f}");
+    }
+    assert!(failures.is_empty(), "{} bounds fail", failures.len());
+}
+
+/// The bound an operation the record says passes is held to against the current engine,
+/// at every size, and its frames' class: every frame of both cores equal.
+fn decided(name: &str, n: usize, ratio: f64, classes: &[String]) -> Vec<String> {
+    let mut out = vec![];
+    let bound = match name.split('-').next() {
+        Some("press") => Some(2.),
+        Some("reply") if name.starts_with("reply-one") => Some(2.),
+        Some("insert" | "remove" | "move") => Some(1.5),
+        _ => None,
+    };
+    if let Some(b) = bound.filter(|&b| ratio > b) {
+        out.push(format!(
+            "{name} at {n}: {ratio:.3} times the current engine, over {b}"
+        ));
+    }
+    for c in classes {
+        if !c.ends_with(": Equal") {
+            out.push(format!("{name} at {n}: {c}"));
+        }
+    }
+    out
 }
 
 /// `engine/cost`'s own Rows turns, run unchanged on each subject: the first-row press, an
@@ -236,6 +287,72 @@ fn notes_on_both_engines() {
             report("CUT", head, &names, &v, classes);
         }
     }
+}
+
+/// Consecutive turns on one engine: 200 shown presses of one row, 200 shown characters
+/// typed into cut Notes and 200 one-row replies, each with the shown press that follows
+/// it, at 10, 1,000 and 10,000 rows on the core as its product links it and on the current
+/// engine at 16 points. A shown input's acceptance reads the shown snapshot, so each turn
+/// pays for what the publications before it deferred. Each run is read after two warm-up
+/// runs; the mean and the worst turn are reported beside each other, and the press, the
+/// typed character and the one-row reply are held to twice the current engine's mean.
+#[test]
+#[ignore = "release arm64 macOS instruction readings; run alone"]
+fn consecutive_turns_on_both_engines() {
+    release();
+    const TIMES: usize = 200;
+    let rows = decode(product::rows::BYTES);
+    let notes = decode(product::notes_cut::BYTES);
+    let cut = notes_cut_plan();
+    let mut failures = vec![];
+    for n in SIZES {
+        for kind in [
+            Consecutive::Press(0),
+            Consecutive::Press(n / 2),
+            Consecutive::Press(n - 1),
+            Consecutive::Type,
+            Consecutive::Reply(0),
+        ] {
+            let run = |core: bool| match (kind, core) {
+                (Consecutive::Type, true) => {
+                    consecutive(product::notes_cut::core(&notes), n, kind, TIMES)
+                }
+                (Consecutive::Type, false) => consecutive(interim(&cut), n, kind, TIMES),
+                (_, true) => consecutive(product::rows::core(&rows), n, kind, TIMES),
+                (_, false) => consecutive(interim(product::rows::BYTES), n, kind, TIMES),
+            };
+            let mut line = json!({"n": n, "op": kind.name(n), "turns": TIMES});
+            let mut means = [0.; 2];
+            for (k, (name, core)) in [("interim-16", false), ("core", true)]
+                .into_iter()
+                .enumerate()
+            {
+                for _ in 0..WARMUPS {
+                    run(core);
+                }
+                let v = run(core);
+                let mean = v.iter().sum::<u64>() as f64 / v.len() as f64;
+                let worst = *v.iter().max().unwrap();
+                let at = v.iter().position(|&w| w == worst).unwrap();
+                means[k] = mean;
+                line[name] = json!({"mean": mean, "worst": worst, "worst_at": at,
+                    "first": v[0], "least": v.iter().min()});
+            }
+            let ratio = means[1] / means[0];
+            line["ratio"] = json!(ratio);
+            println!("CONSECUTIVE {line}");
+            if ratio > 2. {
+                failures.push(format!(
+                    "{} at {n}: {ratio:.3} times the current engine's mean",
+                    kind.name(n)
+                ));
+            }
+        }
+    }
+    for f in &failures {
+        println!("DECIDED {f}");
+    }
+    assert!(failures.is_empty(), "{} bounds fail", failures.len());
 }
 
 /// Repeats one core operation at 10,000 rows on one booted product engine for a sampling

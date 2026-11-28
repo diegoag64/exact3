@@ -7,7 +7,7 @@
 #[path = "../../cost/src/resident.rs"]
 mod resident;
 
-use exact_core_cost::drive::{minima, rows_op_with, total, Op, Options};
+use exact_core_cost::drive::{cheapest as lowest, rows_op_with, total, Op, Options};
 use exact_core_cost::*;
 use exact_engine_cost::{law, Sample};
 
@@ -21,7 +21,7 @@ fn none<E>(_: &E) {}
 
 fn cheapest(mut reading: impl FnMut() -> Sample) -> (f64, usize) {
     let v: Vec<Sample> = (0..7).map(|_| reading()).skip(2).collect();
-    (total(&minima(&v)) as f64, v[0].body_bytes)
+    (total(&lowest(&v)) as f64, v[0].body_bytes)
 }
 
 /// The ratio from the first size to the last, a reply's after its decoder allowance.

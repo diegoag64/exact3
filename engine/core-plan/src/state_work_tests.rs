@@ -130,10 +130,8 @@ fn region_work_skips_retained_rows_on_an_unrelated_write() {
                 s.action(ActionsId(1), &[]).unwrap();
                 let elapsed = start.elapsed();
                 let (after, done) = counts(&s);
-                assert_eq!(
-                    s.state.as_ref().unwrap().evaluations - before,
-                    (size as usize + 1) * per_row
-                );
+                // Only the appended row renders; the kept rows are not visited.
+                assert_eq!(s.state.as_ref().unwrap().evaluations - before, per_row);
                 println!("{size} rows of {per_row} nodes seed={seed}: unrelated reads/edits {}/{} in {idle:?}, append {}/{} in {elapsed:?}",read-reads,visit-visits,after-read,done-visit);
                 if cfg!(debug_assertions) {
                     assert!(after - read <= size + 1);
@@ -210,14 +208,8 @@ fn nested_text_contributions_charge_rows_only_when_their_inputs_change() {
             let reads = |s: &Session<'_>| s.core().collection(parent).unwrap().row_reads();
             let before = reads(&s);
             if seed {
-                s.state
-                    .as_mut()
-                    .unwrap()
-                    .region
-                    .as_mut()
-                    .unwrap()
-                    .reads
-                    .insert(2);
+                let region = s.state.as_mut().unwrap().region.as_mut().unwrap();
+                rows::kept(region.rows.as_mut().unwrap().1.as_mut()).seed_reader(2);
             }
             let start = std::time::Instant::now();
             s.action(ActionsId(0), &[]).unwrap();
@@ -229,7 +221,12 @@ fn nested_text_contributions_charge_rows_only_when_their_inputs_change() {
             let changed = reads(&s) - after;
             println!("{n} nested rows seed={seed}: unrelated {idle} in {elapsed:?}, hide {changed} in {:?}", start.elapsed());
             if cfg!(debug_assertions) {
-                assert_eq!(idle, if seed { 2 * n } else { 0 });
+                // A seeded reader re-renders and updates every row in place.
+                if seed {
+                    assert!(idle >= 2 * n, "{idle}");
+                } else {
+                    assert_eq!(idle, 0);
+                }
                 // Reconciliation reads the old list. Each removed row is
                 // also validated and read when its key is removed.
                 let old_rows = 2 * n;
@@ -484,5 +481,187 @@ impl Session<'_> {
     ) -> Result<(), ActionError> {
         self.invoke(id, params, Context::default(), before_settlement)
             .map(drop)
+    }
+}
+
+/// Kept rows, their text and everything the session retains, equal a cold boot of the same
+/// list after every edit of a walk through moves, inserts, removals, repeated keys and an
+/// empty list, and a refused edit leaves them, and the next edit, as a cold boot has them.
+#[test]
+fn kept_rows_equal_a_cold_boot_after_every_edit() {
+    let lists: [&[&str]; 8] = [
+        &["a", "b", "c", "d", "e"],
+        &["e", "a", "b", "c", "d"],
+        &["e", "b", "c", "d", "a", "x"],
+        &["b", "b", "c", "y", "a"],
+        &["a", "b", "c", "b", "b"],
+        &[],
+        &["c", "a"],
+        &["d", "c", "b", "a", "e", "f"],
+    ];
+    let quoted = |l: &[&str]| {
+        let items: Vec<String> = l.iter().map(|s| format!("\"{s}\"")).collect();
+        format!("[{}]", items.join(", "))
+    };
+    let source = |initial: &[&str]| {
+        let mut s = format!("component App\n  state rows = {}\n", quoted(initial));
+        for (i, l) in lists.iter().enumerate() {
+            s += &format!("  action set{i}\n    rows = {}\n", quoted(l));
+        }
+        s + "  view\n    view\n      for item in rows key=item\n        text `${item}!` testId=\"row\"\n"
+    };
+    let shown = |s: &Session<'_>| {
+        let scene = s.reader();
+        let order = scene.child_order(scene.node_at(0).unwrap().id);
+        (0..order.len())
+            .map(|i| {
+                scene
+                    .get(order.get(i).unwrap())
+                    .unwrap()
+                    .text
+                    .try_string()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    let plan = compile(&source(lists[0]));
+    let mut live = crate::boot(&plan, 1, Default::default()).unwrap();
+    assert!(live
+        .state
+        .as_ref()
+        .unwrap()
+        .region
+        .as_ref()
+        .unwrap()
+        .rows
+        .is_some());
+    let walk = [1, 2, 3, 4, 5, 6, 0, 7, 3, 1, 4, 2, 6, 7, 0, 5, 4, 1];
+    for (step, &to) in walk.iter().enumerate() {
+        if step % 3 == 2 {
+            let before = shown(&live);
+            let refused = live.action_with(ActionsId(((to + 1) % 8) as u32), &[], |_, _| {
+                Err(CoreFault::BudgetExceeded)
+            });
+            assert!(refused.is_err());
+            assert_eq!(shown(&live), before, "a refused edit at step {step}");
+        }
+        live.action(ActionsId(to as u32), &[]).unwrap();
+        let cold_plan = compile(&source(lists[to]));
+        let cold = crate::boot(&cold_plan, 2, Default::default()).unwrap();
+        let expected: Vec<String> = lists[to].iter().map(|s| format!("{s}!")).collect();
+        assert_eq!(shown(&live), expected, "step {step}");
+        assert_eq!(shown(&live), shown(&cold), "step {step}");
+        #[cfg(debug_assertions)]
+        assert_eq!(live.retained(), cold.retained(), "step {step}");
+    }
+}
+
+/// Rows kept inside each occurrence of an outer region, which read the outer item, and
+/// everything the session retains, equal a cold boot after every edit of the rows, of the
+/// groups and after refused edits.
+#[test]
+fn nested_kept_rows_equal_a_cold_boot_after_every_edit() {
+    let lists: [&[&str]; 5] = [
+        &["a", "b", "c"],
+        &["c", "a", "b", "d"],
+        &["b", "b"],
+        &[],
+        &["d", "a"],
+    ];
+    let groups: [&[&str]; 2] = [&["g1", "g2"], &["g2", "g3", "g1"]];
+    let quoted = |l: &[&str]| {
+        let items: Vec<String> = l.iter().map(|s| format!("\"{s}\"")).collect();
+        format!("[{}]", items.join(", "))
+    };
+    let source = |rows: &[&str], group: &[&str]| {
+        let mut s = format!(
+            "component App\n  state rows = {}\n  state groups = {}\n",
+            quoted(rows),
+            quoted(group)
+        );
+        for (i, l) in lists.iter().enumerate() {
+            s += &format!("  action set{i}\n    rows = {}\n", quoted(l));
+        }
+        for (i, g) in groups.iter().enumerate() {
+            s += &format!("  action group{i}\n    groups = {}\n", quoted(g));
+        }
+        s + "  view\n    view\n      for g in groups key=g\n        view\n          for item in rows key=item\n            text `${g}:${item}`\n"
+    };
+    let shown = |s: &Session<'_>| {
+        let scene = s.reader();
+        let outer = scene.child_order(scene.node_at(0).unwrap().id);
+        let mut out = vec![];
+        for i in 0..outer.len() {
+            let inner = scene.child_order(outer.get(i).unwrap());
+            for j in 0..inner.len() {
+                let node = scene.get(inner.get(j).unwrap()).unwrap();
+                out.push(node.text.try_string().unwrap());
+            }
+            out.push("|".into());
+        }
+        out
+    };
+    let plan = compile(&source(lists[0], groups[0]));
+    let mut live = crate::boot(&plan, 1, Default::default()).unwrap();
+    let kept = |s: &Session<'_>| {
+        let region = s.state.as_ref().unwrap().region.as_ref().unwrap();
+        let kept = region.rows.as_ref().unwrap().1.as_ref();
+        kept.downcast_ref::<rows::Rows>().unwrap().nested_placed()
+    };
+    assert_eq!(kept(&live), 2, "each group keeps its rows");
+    let (mut rows, mut group) = (0, 0);
+    let walk = [1, 2, 6, 3, 4, 5, 0, 1, 6, 2, 4];
+    for (step, &edit) in walk.iter().enumerate() {
+        if step % 3 == 1 {
+            let before = shown(&live);
+            let refused =
+                live.action_with(ActionsId(0), &[], |_, _| Err(CoreFault::BudgetExceeded));
+            assert!(refused.is_err());
+            assert_eq!(shown(&live), before, "a refused edit at step {step}");
+        }
+        live.action(ActionsId(edit as u32), &[]).unwrap();
+        if edit < lists.len() {
+            rows = edit;
+        } else {
+            group = edit - lists.len();
+        }
+        let cold_plan = compile(&source(lists[rows], groups[group]));
+        let cold = crate::boot(&cold_plan, 2, Default::default()).unwrap();
+        assert_eq!(shown(&live), shown(&cold), "step {step}");
+        #[cfg(debug_assertions)]
+        assert_eq!(live.retained(), cold.retained(), "step {step}");
+        assert_eq!(kept(&live), groups[group].len(), "step {step}");
+    }
+}
+
+/// A turn that grows one row and shrinks a later one by the same bytes, with the region's
+/// charge at its limit, fits: every superseded charge is deducted before the candidate
+/// total is checked, and the charge equals a cold boot's. The seed that checks each
+/// replacement as it is rendered refuses the same turn.
+#[test]
+fn a_grow_and_a_shrink_at_the_regions_limit_fit() {
+    let source = |initial: &str| {
+        format!("component App\n  state step = \"{initial}\"\n  action flip\n    step = step == \"0\" ? \"1\" : \"0\"\n  view\n    view\n      for k in [\"a\", \"b\"] key=k\n        text (step == \"0\" ? (k == \"a\" ? \"x\" : \"yyyyyyyy\") : (k == \"a\" ? \"xxxxxxxx\" : \"y\"))\n")
+    };
+    fn rows<'s>(s: &'s mut Session<'_>) -> &'s mut rows::Rows {
+        let region = s.state.as_mut().unwrap().region.as_mut().unwrap();
+        rows::kept(region.rows.as_mut().unwrap().1.as_mut())
+    }
+    let plan = compile(&source("0"));
+    for seed in [false, true] {
+        let mut s = crate::boot(&plan, 1, Default::default()).unwrap();
+        let (bytes, limit) = rows(&mut s).charge_and_limit();
+        *limit = bytes;
+        if seed {
+            rows(&mut s).seed_eager();
+        }
+        let flipped = s.action(ActionsId(0), &[]);
+        assert_eq!(flipped.is_ok(), !seed, "seeded {seed}: {flipped:?}");
+        if !seed {
+            let cold_plan = compile(&source("1"));
+            let mut cold = crate::boot(&cold_plan, 2, Default::default()).unwrap();
+            assert_eq!(rows(&mut s).charge_and_limit().0, bytes);
+            assert_eq!(rows(&mut cold).charge_and_limit().0, bytes);
+        }
     }
 }

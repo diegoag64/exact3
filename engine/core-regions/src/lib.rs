@@ -20,7 +20,7 @@ use exact_core_eval::run;
 use exact_plan::{Opcode, SlotsId};
 use std::collections::BTreeMap;
 
-struct Item<'a> {
+pub(crate) struct Item<'a> {
     region: Option<u32>,
     value: Option<&'a Value>,
     index: usize,
@@ -77,6 +77,9 @@ impl Scope for Item<'_> {
         } else {
             self.outer.item(depth - 1, pc)
         }
+    }
+    fn reads(&mut self) -> Option<&mut std::collections::BTreeSet<usize>> {
+        self.outer.reads()
     }
     fn index(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
         if depth == 0 {
@@ -164,36 +167,121 @@ impl Region {
                 context: Default::default(),
                 initializing: BTreeMap::new(),
             };
-            let raw = run(key, p, &mut frame)?;
-            budget.charge(raw.text_len().saturating_add(24), key)?;
-            let text = match raw {
-                Value::Number(n) if n.is_finite() => {
-                    format!("n:{}", exact_num::Shortest(if n == 0. { 0. } else { n }))
-                }
-                Value::Bool(b) => format!("b:{b}"),
-                v if v.is_str() => format!("s:{}", v.text()),
-                Value::Number(_) => {
-                    return Err(Trap::NonFiniteKey {
-                        pc: key.last().map_or(0, |s| s.pc),
-                    })
-                }
-                _ => {
-                    return Err(Trap::TypeMismatch {
-                        pc: key.last().map_or(0, |s| s.pc),
-                        op: Opcode::Return,
-                    })
-                }
-            };
-            let occurrence = repeats.entry(text.clone()).or_insert(0);
-            let identity = if *occurrence == 0 {
-                text
-            } else {
-                format!("d{occurrence}:{text}")
-            };
-            *occurrence += 1;
+            let (identity, _) = self.identity(key, p, &mut frame, &mut repeats, budget)?;
             emit(0, identity, &mut frame, budget)?;
         }
         Ok(())
     }
+    /// An item's identity among the region's keys: its typed key, numbered from its second
+    /// occurrence on, with the bytes the key charges.
+    fn identity(
+        &self,
+        key: &[Step],
+        p: &Plan,
+        frame: &mut Item<'_>,
+        repeats: &mut BTreeMap<String, usize>,
+        budget: &mut Budget,
+    ) -> Result<(String, usize), Trap> {
+        let (raw, bytes) = self.raw(key, p, frame, budget)?;
+        Ok((numbered(typed(key, raw)?, repeats), bytes))
+    }
+    /// An item's key, with the bytes it charges.
+    fn raw(
+        &self,
+        key: &[Step],
+        p: &Plan,
+        frame: &mut Item<'_>,
+        budget: &mut Budget,
+    ) -> Result<(Value, usize), Trap> {
+        let raw = run(key, p, frame)?;
+        let bytes = raw.text_len().saturating_add(24);
+        budget.charge(bytes, key)?;
+        Ok((raw, bytes))
+    }
+    /// Each item of a keyed region with its identity, its key and the key's bytes,
+    /// charged to one budget as a whole render charges them. While `kept` names the
+    /// identity an earlier render gave the same key at the same index, that identity is the
+    /// item's and no count of repeated keys is kept.
+    fn keys(
+        &self,
+        p: &Plan,
+        scope: &mut dyn Scope,
+        region: Option<u32>,
+        kept: &dyn Fn(usize, &Value) -> Option<String>,
+        mut each: impl FnMut(String, Value, &Value, usize) -> Result<(), Trap>,
+    ) -> Result<(), Trap> {
+        let subject = run(&self.subject, p, scope)?;
+        let mismatch = Trap::TypeMismatch {
+            pc: self.subject.last().map_or(0, |s| s.pc),
+            op: Opcode::Return,
+        };
+        let (Value::List(items), Some(key)) = (subject, &self.key) else {
+            return Err(mismatch);
+        };
+        // The typed keys of the items before the first that differs from the kept order.
+        let mut repeats: Option<BTreeMap<String, usize>> = None;
+        let mut earlier = Vec::new();
+        let mut budget = Budget(0);
+        for (index, value) in items.iter().enumerate() {
+            let mut frame = Item {
+                region,
+                value: Some(value),
+                index,
+                outer: scope,
+                context: Default::default(),
+                initializing: BTreeMap::new(),
+            };
+            let (raw, bytes) = self.raw(key, p, &mut frame, &mut budget)?;
+            let identity = match &mut repeats {
+                None => match kept(index, &raw) {
+                    Some(identity) => {
+                        earlier.push(identity.clone());
+                        identity
+                    }
+                    None => {
+                        let counts = std::mem::take(&mut earlier).into_iter().map(|t| (t, 1));
+                        numbered(typed(key, raw.clone())?, repeats.insert(counts.collect()))
+                    }
+                },
+                Some(repeats) => numbered(typed(key, raw.clone())?, repeats),
+            };
+            each(identity, raw, value, bytes)?;
+        }
+        Ok(())
+    }
+}
+
+/// A key's typed text: its kind and its value.
+fn typed(key: &[Step], raw: Value) -> Result<String, Trap> {
+    Ok(match raw {
+        Value::Number(n) if n.is_finite() => {
+            format!("n:{}", exact_num::Shortest(if n == 0. { 0. } else { n }))
+        }
+        Value::Bool(b) => format!("b:{b}"),
+        v if v.is_str() => format!("s:{}", v.text()),
+        Value::Number(_) => {
+            return Err(Trap::NonFiniteKey {
+                pc: key.last().map_or(0, |s| s.pc),
+            })
+        }
+        _ => {
+            return Err(Trap::TypeMismatch {
+                pc: key.last().map_or(0, |s| s.pc),
+                op: Opcode::Return,
+            })
+        }
+    })
+}
+
+/// A typed key's identity: itself at its first occurrence, numbered after.
+fn numbered(text: String, repeats: &mut BTreeMap<String, usize>) -> String {
+    let occurrence = repeats.entry(text.clone()).or_insert(0);
+    let identity = if *occurrence == 0 {
+        text
+    } else {
+        format!("d{occurrence}:{text}")
+    };
+    *occurrence += 1;
+    identity
 }
 pub mod mounted;

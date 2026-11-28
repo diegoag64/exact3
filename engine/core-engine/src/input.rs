@@ -132,17 +132,28 @@ where
         let id = self
             .numbers
             .target(&reader, target.node, target.generation)?;
-        if self.publication.recovering() || !accepts(self.scene.snapshot(), &target) {
+        if self.publication.recovering() || !accepts(&self.scene.snapshot(), &target) {
             return None;
         }
         if self.publication.dirty() && self.plan.router.is_some() {
             let tables = self
                 .sites
                 .project(s.core(), &self.entries, &mut self.numbers.clone());
-            let mut producer = Producer::new(self.scene.session(), self.generation).ok()?;
-            producer.walked(tables.ok()?.tables).ok()?;
-            target.revision = producer.snapshot().header.revision;
-            return accepts(producer.snapshot(), &target).then_some(id);
+            #[cfg(exact_native)]
+            {
+                let mut producer = Producer::new(self.scene.session(), self.generation).ok()?;
+                producer.walked(tables.ok()?.tables).ok()?;
+                target.revision = producer.snapshot().header.revision;
+                return accepts(producer.snapshot(), &target).then_some(id);
+            }
+            #[cfg(not(exact_native))]
+            {
+                let mut fresh = Scene::new(self.scene.session(), self.generation).ok()?;
+                fresh.make(None, &tables.ok()?.tables).ok()?;
+                let shown = fresh.snapshot();
+                target.revision = shown.header.revision;
+                return accepts(&shown, &target).then_some(id);
+            }
         }
         Some(id)
     }
@@ -322,13 +333,14 @@ where
 
     fn observed(&mut self, record: Observation, value: &[u8], writes: &mut Vec<Write>) -> Verdict {
         use exact_scene::{Observed, Phase};
-        let scene = self.scene.snapshot();
-        if record.revision != scene.header.revision
-            || self.publication.recovering()
-            || !scene
-                .item(record.node)
-                .is_some_and(|item| item.node.generation == record.node_generation)
-        {
+        let shown = {
+            let scene = self.scene.snapshot();
+            record.revision == scene.header.revision
+                && scene
+                    .item(record.node)
+                    .is_some_and(|item| item.node.generation == record.node_generation)
+        };
+        if !shown || self.publication.recovering() {
             return Verdict::Dropped;
         }
         let Ok(text) = exact_engine_host::observation_text(record, value) else {
