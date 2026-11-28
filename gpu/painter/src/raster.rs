@@ -7,6 +7,9 @@ pub struct RasterStats {
     pub atlas_bytes_written: u64,
     pub solid_spans_emitted: u64,
     pub masked_spans_emitted: u64,
+    /// Samples a shadow blur reads: six passes over the shape's box grown by
+    /// the blur's reach.
+    pub blur_samples: u64,
 }
 #[derive(Clone, Debug)]
 pub struct RowSpan {

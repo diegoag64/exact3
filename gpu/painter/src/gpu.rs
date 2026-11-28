@@ -1,5 +1,6 @@
 use crate::{
-    resources::{MIB, Resources, append},
+    blur::{BLUR_SAMPLES, blur_samples},
+    resources::{ADD_COLOUR, BLENDS, DIMINISH, MIB, Resources, append},
     shaders::STRIDE,
     *,
 };
@@ -22,6 +23,14 @@ pub trait Shade: std::fmt::Debug + Send + Sync {
 pub enum Ink {
     Solid([f32; 4]),
     Shaded(std::sync::Arc<dyn Shade>),
+    /// A premultiplied 8-bit colour and its alpha byte, drawn `source-over`
+    /// as an 8-bit store blends it, `s + ⌊d × (256 − a) / 256⌋` in each
+    /// colour channel: one draw scales the destination's colour by
+    /// `1 − a / 256` and lowers it by just under half a step, so it rounds
+    /// to the floor; a second adds the colour and blends alpha as
+    /// `a + d × (1 − a)`, rounded. Any other operator draws it as
+    /// [`Ink::Solid`].
+    Floored([u8; 4]),
 }
 impl Ink {
     fn solid(color: Color, alpha: f32) -> Self {
@@ -37,6 +46,14 @@ impl Ink {
         match self {
             Self::Solid(color) => *color,
             Self::Shaded(shade) => shade.sample(x, y),
+            Self::Floored(c) => c.map(|v| f32::from(v) / 255.),
+        }
+    }
+    fn transparent(&self) -> bool {
+        match self {
+            Self::Solid(c) => c[3] <= 0.,
+            Self::Floored(c) => c[3] == 0,
+            Self::Shaded(_) => false,
         }
     }
 }
@@ -53,6 +70,9 @@ pub struct Replay {
     view: Handle<TextureView>,
     size: d::Size,
     last: Option<SubmissionId>,
+    /// Why the list cannot be drawn, found before any of it was rasterised
+    /// past the refused command; the first step returns it.
+    refused: Option<String>,
 }
 impl Replay {
     pub fn new(
@@ -65,6 +85,7 @@ impl Replay {
         assert_eq!(canvas.generation, view.generation);
         let mut batches = VecDeque::new();
         let mut clips = ClipStack::new(width, height);
+        let (mut blur_left, mut refused) = (BLUR_SAMPLES, None);
         for cmd in &list.0 {
             let (shape, ink, op) = match cmd {
                 PainterCommand::Save => {
@@ -92,6 +113,25 @@ impl Replay {
                 } => {
                     clips.clip(path, *rule, *transform);
                     continue;
+                }
+                PainterCommand::Blurred {
+                    path,
+                    rule,
+                    ink,
+                    sigma,
+                } => {
+                    match blur_samples(path, *sigma, width, height) {
+                        Some(n) if n <= blur_left => blur_left -= n,
+                        _ => {
+                            refused = Some(format!(
+                                "a list's shadow blurs exceed the painter's {BLUR_SAMPLES} samples; \
+                                 draw smaller blurs"
+                            ));
+                            break;
+                        }
+                    }
+                    let blurred = crate::blur::blur(path, *rule, *sigma, width, height);
+                    (blurred, ink.clone(), CompositeOp::SourceOver)
                 }
                 PainterCommand::Fill {
                     path,
@@ -152,16 +192,40 @@ impl Replay {
                     })
                 }
             };
-            let pipeline = match op {
-                CompositeOp::SourceOver => 0,
-                CompositeOp::DestinationOut => 1,
-                CompositeOp::Copy => {
-                    push(clips.extent(), Ink::Solid([1.; 4]), 1);
-                    2
+            if op.unbounded()
+                && op != CompositeOp::Copy
+                && matches!(clips.current, ClipState::Mask(_))
+            {
+                // Inside the shape a fractional clip keeps the destination's
+                // share, which these blends cannot add back.
+                refused = Some(format!(
+                    "{op:?} under a clip that is not an integer rectangle"
+                ));
+                break;
+            }
+            let erase = CompositeOp::DestinationOut as u32;
+            if op == CompositeOp::Copy {
+                push(clips.extent(), Ink::Solid([1.; 4]), erase);
+            }
+            let shape = clips.apply(shape);
+            if op.unbounded() && op != CompositeOp::Copy {
+                // Where the clip admits and the shape does not, the source is
+                // transparent, so the destination is erased by the clip.
+                push(outside(&clips.extent(), &shape), Ink::Solid([1.; 4]), erase);
+            }
+            match ink {
+                Ink::Floored(c) if op == CompositeOp::SourceOver && c[3] < 255 => {
+                    if c[3] > 0 {
+                        let k = f32::from(c[3]) / 256.;
+                        // Just under half a step, so the store rounds to the floor.
+                        let e = (0.5 - 1. / 512.) / 255.;
+                        let added = Ink::Solid(c.map(|v| f32::from(v) / 255.));
+                        push(shape.clone(), Ink::Solid([e, e, e, k]), DIMINISH);
+                        push(shape, added, ADD_COLOUR);
+                    }
                 }
-            };
-            if !matches!(ink, Ink::Solid(c) if c[3] <= 0.) {
-                push(clips.apply(shape), ink, pipeline);
+                _ if op.unbounded() || !ink.transparent() => push(shape, ink, op as u32),
+                _ => {}
             }
         }
         Self {
@@ -169,6 +233,7 @@ impl Replay {
             view,
             size: d::Size { width, height },
             last: None,
+            refused,
         }
     }
 }
@@ -179,12 +244,14 @@ pub enum Progress {
     Complete,
 }
 /// Share one painter across the session's canvases. Reserve its handle indices starting
-/// at `first_handle` (three fresh indices per trim cycle) and its submission ID range.
+/// at `first_handle` (fourteen fresh indices per trim cycle) and its submission ID range.
 pub struct Painter {
     key: ShaderKey,
     base: u32,
     next: u64,
     resources: Option<Resources>,
+    /// The pipelines `resources` has made, a bit for each.
+    pipelines: u32,
     slots: [Option<SubmissionId>; 2],
     peak: u64,
     other: Vec<Reply>,
@@ -201,6 +268,7 @@ impl Painter {
             base: first_handle,
             next: first_submission.0,
             resources: None,
+            pipelines: 0,
             slots: [None; 2],
             peak: 0,
             other: vec![],
@@ -280,7 +348,7 @@ impl Painter {
                     self.retiring = None;
                     self.trimming = false;
                     self.resources = None;
-                    self.base = self.base.saturating_add(3)
+                    self.base = self.base.saturating_add(BLENDS.len() as u32)
                 }
                 _ => {}
             }
@@ -293,6 +361,9 @@ impl Painter {
         replay: &mut Replay,
     ) -> Result<Progress, String> {
         self.poll(device)?;
+        if let Some(refusal) = &replay.refused {
+            return Err(refusal.clone());
+        }
         if self.trimming || self.creating.is_some() {
             return Ok(Progress::Pending);
         }
@@ -319,7 +390,7 @@ impl Painter {
         let r = if let Some(r) = self.resources {
             r
         } else {
-            if self.base > u32::MAX - 2 {
+            if self.base > u32::MAX - BLENDS.len() as u32 {
                 return Err("painter handle range exhausted".into());
             }
             let r = Resources {
@@ -334,7 +405,17 @@ impl Painter {
         self.slots[slot] = Some(id);
         self.peak = self.peak.max(self.charged_bytes());
         assert!(self.peak <= PAINTER_MEMORY_CAP_BYTES);
-        encode(&mut frame, r, ATLAS_DIM, slot as u32, replay);
+        if self.creating == Some(id) {
+            self.pipelines = 0;
+        }
+        encode(
+            &mut frame,
+            r,
+            ATLAS_DIM,
+            slot as u32,
+            replay,
+            &mut self.pipelines,
+        );
         // A one-texel readback carries GPU completion. Committed only acknowledges submission.
         frame.commands.push(Command::ReadTexture {
             texture: r.h(1),
@@ -376,7 +457,7 @@ impl Painter {
         }
         let id = self.id();
         self.retiring = Some(id);
-        d.submit(id, &r.destroy());
+        d.submit(id, &r.destroy(self.pipelines));
         Ok(Progress::Submitted)
     }
     pub fn trim(&mut self, d: &mut impl Device) -> Result<(), String> {
@@ -386,7 +467,14 @@ impl Painter {
         Ok(())
     }
 }
-fn encode(f: &mut Frame, r: Resources, dim: u32, slot: u32, replay: &mut Replay) {
+fn encode(
+    f: &mut Frame,
+    r: Resources,
+    dim: u32,
+    slot: u32,
+    replay: &mut Replay,
+    pipelines: &mut u32,
+) {
     let mut atlas = Vec::new();
     let mut instances = Vec::new();
     let mut draws = Vec::<(u32, d::Rect, u32)>::new();
@@ -494,6 +582,13 @@ fn encode(f: &mut Frame, r: Resources, dim: u32, slot: u32, replay: &mut Replay)
         offset: u64::from(slot) * 256,
         bytes,
     });
+    for &(blend, ..) in &draws {
+        let p = crate::resources::pipeline(blend);
+        if *pipelines & 1 << p == 0 {
+            r.create_pipeline(f, p);
+            *pipelines |= 1 << p;
+        }
+    }
     f.commands.push(Command::BeginRenderPass(d::PassDesc {
         colors: vec![d::ColorAttachment {
             view: replay.view,
@@ -510,7 +605,7 @@ fn encode(f: &mut Frame, r: Resources, dim: u32, slot: u32, replay: &mut Replay)
     for (pipe, scissor, n) in draws {
         let size = n * STRIDE;
         f.commands.extend([
-            Command::SetPipeline(r.h(pipe)),
+            Command::SetPipeline(r.h(crate::resources::pipeline(pipe))),
             Command::SetScissor(scissor),
             Command::SetVertexBuffer(0, r.h(0), offset.into(), size.into()),
             Command::Draw(d::Span { start: 0, end: 6 }, d::Span { start: 0, end: n }),

@@ -21,7 +21,10 @@
 use std::fmt;
 
 /// A partial pixel or its neighbour: the browser's sub-scanline error.
-const EDGE_DELTA: u8 = 48;
+pub const EDGE_DELTA: u8 = 48;
+/// Half a sub-scanline's area: the most a sliver the browser's four
+/// sub-scanlines miss or fill can cover. Names a note, never a match.
+pub const SLIVER: u8 = 32;
 /// The same against the finer browser coverage: the painter's curve tolerance.
 const GEOMETRY_DELTA: u8 = 16;
 /// Mean edge displacement, in coverage steps (sixteenths of a pixel).
@@ -182,6 +185,43 @@ pub fn compare_fine(bgra: &[u8], alpha: &[u8], size: usize) -> Comparison {
         .expect("one sum");
     out.area = Some(worst.map(|v| v.round() as i64));
     out.matched &= worst[0].abs() <= worst[1];
+    out
+}
+
+/// The most a blurred shadow's coverage may differ from the browser's: the
+/// painter's blur is within 3% of the Gaussian edge (its unit test), 8 steps.
+pub const SHADOW_DELTA: u8 = 8;
+
+/// A shadowed draw alone, opaque black with an opaque black shadow, against
+/// the browser's, where `shape` is the browser's coverage of the shape
+/// alone. Pixels the shape decides must match exactly and its partial
+/// pixels and their neighbours are in the edge band. Elsewhere the pixel is
+/// the shadow's coverage: unblurred, its geometry is held to the same rule;
+/// blurred, every pixel is within [`SHADOW_DELTA`].
+pub fn compare_shadow(
+    bgra: &[u8],
+    alpha: &[u8],
+    shape: &[u8],
+    blurred: bool,
+    size: usize,
+) -> Comparison {
+    let partial = |a: &[u8]| -> Vec<u8> { a.iter().map(|&a| u8::from(a > 0 && a < 255)).collect() };
+    let near_shape = classes(&partial(shape), size);
+    let near_shadow = classes(&partial(alpha), size);
+    let (actual, expected, _) = coverage(bgra, alpha, size);
+    let mut out = compare_premultiplied(&actual, &expected, &near_shape, size);
+    let (mut exact, mut band, mut shadow) = (0u8, 0u8, 0u8);
+    for i in 0..size * size {
+        let delta = actual[i][3].abs_diff(expected[i][3]);
+        if near_shape[i] == 1 || (!blurred && near_shadow[i] == 1) {
+            band = band.max(delta);
+        } else if blurred && shape[i] == 0 {
+            shadow = shadow.max(delta);
+        } else {
+            exact = exact.max(delta);
+        }
+    }
+    out.matched = exact == 0 && band <= EDGE_DELTA && shadow <= SHADOW_DELTA;
     out
 }
 

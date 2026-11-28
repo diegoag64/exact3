@@ -187,6 +187,7 @@ dependencies = [
 name = "exact-canvas-painter-checks"
 version = "0.1.0"
 dependencies = [
+ "exact-canvas",
  "exact-canvas-painter",
  "exact-gpu-bake",
  "exact-gpu-device",

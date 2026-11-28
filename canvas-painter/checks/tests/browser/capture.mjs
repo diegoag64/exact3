@@ -18,9 +18,10 @@ const { programs } = await import("./programs.mjs");
  * draw's compositing is noted in `draws`; otherwise only draw `selected` is
  * issued, opaque black and source-over, so its alpha is its coverage. `mode`
  * "clip" draws the clip alone over the whole bitmap; "shape" skips every
- * clip, at `scale` times the bitmap. Runs in the page and under the
- * recorder alike. */
-function isolate(program, ctx, selected, mode, size, Path2D, tile, flush, draws, scale = 1) {
+ * clip, at `scale` times the bitmap; "shadow" keeps the draw's shadow, its
+ * colour opaque black, so the pixels the shape leaves uncovered are the
+ * shadow's coverage. Runs in the page and under the recorder alike. */
+function isolate(program, ctx, selected, mode, size, Path2D, images, flush, draws, scale = 1) {
   const drawCalls = new Set([
     "fill", "stroke", "fillRect", "strokeRect", "clearRect",
     "fillText", "strokeText", "drawImage", "putImageData",
@@ -53,6 +54,11 @@ function isolate(program, ctx, selected, mode, size, Path2D, tile, flush, draws,
           const opaque = typeof style === "string" && /^#[0-9a-f]{6}$/.test(style) && target.globalAlpha === 1;
           // Where this draw covers a pixel fully, what was under it no longer shows.
           draws?.push({
+            // A shadow is drawn when its colour is not transparent and it
+            // is offset or blurred.
+            shadowed: key !== "clearRect" && key !== "putImageData" && !/, 0\)$/.test(target.shadowColor)
+              && (target.shadowBlur > 0 || target.shadowOffsetX !== 0 || target.shadowOffsetY !== 0),
+            blur: target.shadowBlur,
             copy: key !== "clearRect" && op === "copy",
             obscures: key === "clearRect" || op === "copy"
               || (opaque && (op === "source-over" || op === "destination-out")),
@@ -63,7 +69,7 @@ function isolate(program, ctx, selected, mode, size, Path2D, tile, flush, draws,
         target.fillStyle = target.strokeStyle = "black";
         target.globalAlpha = 1;
         target.globalCompositeOperation = "source-over";
-        target.shadowColor = "transparent";
+        target.shadowColor = mode === "shadow" ? "black" : "transparent";
         if (mode === "clip") {
           target.setTransform(scale, 0, 0, scale, 0, 0);
           return target.fillRect(0, 0, size, size);
@@ -75,7 +81,8 @@ function isolate(program, ctx, selected, mode, size, Path2D, tile, flush, draws,
       return Reflect.set(target, key, value, target);
     },
   });
-  new Function("ctx", "Path2D", "tile", "checking", "flush", program.body)(proxy, Path2D, tile, selected === null, flush);
+  new Function("ctx", "Path2D", "tile", "photo", "checking", "flush", program.body)(
+    proxy, Path2D, images.tile, images.photo, selected === null, flush);
 }
 
 function browserCapture(programs, size, isolate) {
@@ -87,26 +94,29 @@ function browserCapture(programs, size, isolate) {
   };
   const tile = new OffscreenCanvas(2, 2);
   tile.getContext("2d").fillRect(0, 0, 1, 1);
+  const photo = new OffscreenCanvas(PHOTO.width, PHOTO.height);
+  photo.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(PHOTO.pixels), PHOTO.width), 0, 0);
+  const images = { tile, photo };
   const hex = bytes => Array.from(bytes, v => v.toString(16).padStart(2, "0")).join("");
   const alpha = data => data.filter((_, i) => i % 4 === 3);
   const output = [];
   for (const program of programs) {
     const real = canvas(program.p3);
     const draws = [];
-    isolate(program, real, null, false, size, Path2D, tile, () => {}, draws);
+    isolate(program, real, null, false, size, Path2D, images, () => {}, draws);
     const pixels = real.getImageData(0, 0, size, size).data;
-    const shapes = [];
+    const shapes = [], shadows = [];
     // The draw's coverage at the bitmap's scale, with its clip; and its shape
     // alone at a finer scale averaged down, whose rasterisation error is a
     // quarter (a clip multiplies coverage at the bitmap's own scale).
     const one = (i, clipOnly) => {
       const isolated = canvas(program.p3);
-      isolate(program, isolated, i, clipOnly ? "clip" : "draw", size, Path2D, tile, () => {}, null);
+      isolate(program, isolated, i, clipOnly ? "clip" : "draw", size, Path2D, images, () => {}, null);
       const coarse = alpha(isolated.getImageData(0, 0, size, size).data);
       let down = null;
       if (!clipOnly) {
         const fine = canvas(program.p3, FINE);
-        isolate(program, fine, i, "shape", size, Path2D, tile, () => {}, null, FINE);
+        isolate(program, fine, i, "shape", size, Path2D, images, () => {}, null, FINE);
         const f = alpha(fine.getImageData(0, 0, size * FINE, size * FINE).data);
         down = new Uint8Array(size * size);
         for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
@@ -120,30 +130,44 @@ function browserCapture(programs, size, isolate) {
     };
     // Partial coverage still visible after the later draws composite over it.
     const partial = new Uint8Array(size * size);
-    for (const [i, { copy, obscures }] of draws.entries()) {
+    for (const [i, { copy, obscures, shadowed, blur }] of (program.whole ? [] : draws.entries())) {
       const shape = one(i, false);
+      // Compared on its own; it never changes how a pixel is classed.
+      if (shadowed) {
+        const c = canvas(program.p3);
+        isolate(program, c, i, "shadow", size, Path2D, images, () => {}, null);
+        shadows.push([i, blur, hex(alpha(c.getImageData(0, 0, size, size).data)), hex(shape)]);
+      }
       const clip = copy ? one(i, true) : null;
       const cover = clip ?? shape;
       if (obscures) cover.forEach((a, p) => { if (a === 255) partial[p] = 0; });
       for (const a of [shape, clip]) a?.forEach((v, p) => { if (v > 0 && v < 255) partial[p] = 1; });
     }
     output.push([program.name, hex(pixels), hex(partial),
-      shapes.map(s => [s.draw, s.clip, hex(s.alpha), s.fine && hex(s.fine)])]);
+      shapes.map(s => [s.draw, s.clip, hex(s.alpha), s.fine && hex(s.fine)]), shadows]);
   }
   if (window.devicePixelRatio !== 1) throw Error(`devicePixelRatio ${window.devicePixelRatio}`);
   return output;
 }
 
 const SIZE = 64;
+/** The gallery's second image, `photo`: 4 x 4 opaque colours, one translucent
+ * texel, unpremultiplied RGBA as `ImageData` holds it. */
+const PHOTO = { width: 4, height: 4, pixels: [
+  255, 0, 0, 255, 0, 0, 255, 255, 0, 160, 0, 255, 250, 250, 40, 255,
+  20, 200, 220, 255, 255, 255, 255, 255, 120, 30, 160, 255, 0, 0, 0, 255,
+  200, 120, 40, 255, 60, 60, 60, 255, 255, 0, 255, 128, 10, 90, 250, 255,
+  0, 255, 0, 255, 230, 20, 90, 255, 90, 200, 30, 255, 255, 160, 0, 255,
+] };
 const cases = programs(process.argv.includes("--thin"));
 // Each call to `flush()` ends a callback; the lists between are one batch.
 const record = (p3, body, selected = null, mode = "draw") => {
   const ctx = new Recorder();
   ctx._.env.p3 = Boolean(p3);
-  ctx._.env.host = { image: () => [2, 2] };
+  ctx._.env.host = { image: request => ({ tile: [2, 2], photo: [PHOTO.width, PHOTO.height] })[JSON.parse(request).src] };
   const batches = [];
   const flush = () => batches.push(ctx._.take().map(bytes => Buffer.from(bytes).toString("hex")));
-  isolate({ body }, ctx, selected, mode, SIZE, RecordedPath, "tile", flush, null);
+  isolate({ body }, ctx, selected, mode, SIZE, RecordedPath, { tile: "tile", photo: "photo" }, flush, null);
   flush();
   return batches;
 };
@@ -152,9 +176,10 @@ mkdirSync(target, { recursive: true });
 const dir = mkdtempSync(join(target, "canvas-oracle-"));
 try {
   const page = join(dir, "index.html");
-  const input = JSON.stringify(cases.map(({ name, body, p3 }) => ({ name, body, p3 }))).replaceAll("<", "\\u003c");
+  const input = JSON.stringify(cases.map(({ name, body, p3, whole }) => ({ name, body, p3, whole }))).replaceAll("<", "\\u003c");
   writeFileSync(page, `<!doctype html><pre id="out"></pre><script>
     try {
+      const PHOTO = ${JSON.stringify(PHOTO)};
       out.textContent = JSON.stringify({rows:(${browserCapture})(${input}, ${SIZE}, ${isolate})});
     } catch (error) { out.textContent = JSON.stringify({error:String(error)}); }
     </script>`);
@@ -169,17 +194,21 @@ try {
   if (capture.error) throw Error(capture.error);
   if (capture.rows.length !== cases.length) throw Error("browser lost cases");
   const rows = cases.map(({ name, body, seed, p3 }, i) => {
-    const [browserName, pixels, edges, shapes] = capture.rows[i];
+    const [browserName, pixels, edges, shapes, shadows] = capture.rows[i];
     if (browserName !== name) throw Error(`browser case order changed at ${i}`);
     const isolated = (code) => shapes.map(([draw, clip, alpha, fine]) => ({
       lists: record(p3, code, draw, clip ? "clip" : "draw"), alpha,
       fine: fine && { lists: record(p3, code, draw, "shape"), alpha: fine },
     }));
+    const shadowed = (code) => shadows.map(([draw, blur, alpha, shape]) => ({
+      lists: record(p3, code, draw, "shadow"), blur, alpha, shape,
+    }));
     return {
       name, pixels, edges,
       lists: record(p3, body),
       shapes: isolated(body),
-      seed: seed === undefined ? null : { lists: record(p3, seed), shapes: isolated(seed) },
+      shadows: shadowed(body),
+      seed: seed === undefined ? null : { lists: record(p3, seed), shapes: isolated(seed), shadows: shadowed(seed) },
     };
   });
   console.log(JSON.stringify({ size: SIZE, version: VERSION, rows }));

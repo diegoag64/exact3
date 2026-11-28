@@ -841,6 +841,7 @@ name = "exact-canvas-painter"
 version = "0.1.0"
 dependencies = [
  "exact-canvas",
+ "exact-gpu-device",
  "exact-gpu-painter",
 ]
 

@@ -95,7 +95,9 @@ pub fn reference(list: &PaintList, w: u32, h: u32, scale: u32) -> Vec<u8> {
     mask.data_mut().fill(255);
     let mut stack = vec![];
 
+    let identity = Transform::identity();
     for cmd in &list.0 {
+        let solid;
         let (shape, t, color, alpha, op, r, style) = match cmd {
             PainterCommand::Save => {
                 stack.push(mask.clone());
@@ -107,8 +109,35 @@ pub fn reference(list: &PaintList, w: u32, h: u32, scale: u32) -> Vec<u8> {
                 }
                 continue;
             }
-            PainterCommand::Draw { .. } => {
-                panic!("shaded device draws are read by the Canvas oracle")
+            PainterCommand::Draw {
+                path,
+                rule,
+                ink,
+                op,
+            } => {
+                // A solid device draw, as its unpremultiplied colour.
+                let [r, g, b, a] = match ink {
+                    Ink::Solid(c) => *c,
+                    Ink::Floored(c) => c.map(|v| f32::from(v) / 255.),
+                    Ink::Shaded(_) => panic!("shaded device draws are read by the Canvas oracle"),
+                };
+                let un = |c: f32| {
+                    if a > 0. {
+                        (c / a * 255.).round() as u8
+                    } else {
+                        0
+                    }
+                };
+                solid = Color {
+                    r: un(r),
+                    g: un(g),
+                    b: un(b),
+                    a: (a * 255.).round() as u8,
+                };
+                (&**path, &identity, &solid, &1., op, *rule, None)
+            }
+            PainterCommand::Blurred { .. } => {
+                panic!("blurred device draws are read by the Canvas oracle")
             }
             PainterCommand::Clip {
                 path: p,
@@ -166,6 +195,30 @@ pub fn reference(list: &PaintList, w: u32, h: u32, scale: u32) -> Vec<u8> {
             dest.fill_rect(full, &paint, sk::Transform::identity(), Some(&mask))
         }
 
+        if op.unbounded() && *op != CompositeOp::Copy {
+            // Canvas composes the shape as an image transparent outside it,
+            // so the destination is replaced wherever the clip admits.
+            let a = color.a as f32 / 255. * alpha;
+            let source = [color.r, color.g, color.b].map(|c| c as f32 / 255. * a);
+            for (i, px) in dest.data_mut().chunks_exact_mut(4).enumerate() {
+                let (c, m) = (
+                    f32::from(covered.data()[i]) / 255.,
+                    f32::from(mask.data()[i]) / 255.,
+                );
+                let d = [0, 1, 2, 3].map(|k| f32::from(px[k]) / 255.);
+                let s = [source[0] * c, source[1] * c, source[2] * c, a * c];
+                for k in 0..4 {
+                    let x = match op {
+                        CompositeOp::SourceIn => s[k] * d[3],
+                        CompositeOp::SourceOut => s[k] * (1. - d[3]),
+                        CompositeOp::DestinationIn => d[k] * s[3],
+                        _ => s[k] * (1. - d[3]) + d[k] * s[3],
+                    };
+                    px[k] = ((d[k] + (x - d[k]) * m) * 255.).round() as u8;
+                }
+            }
+            continue;
+        }
         for (i, c) in covered.data_mut().iter_mut().enumerate() {
             let m = mask.data()[i];
             *c = ((u16::from(*c) * u16::from(m) + 127) / 255) as u8
@@ -183,6 +236,15 @@ pub fn reference(list: &PaintList, w: u32, h: u32, scale: u32) -> Vec<u8> {
             CompositeOp::Copy => sk::BlendMode::Plus,
             CompositeOp::SourceOver => sk::BlendMode::SourceOver,
             CompositeOp::DestinationOut => sk::BlendMode::DestinationOut,
+            CompositeOp::SourceAtop => sk::BlendMode::SourceAtop,
+            CompositeOp::DestinationOver => sk::BlendMode::DestinationOver,
+            CompositeOp::Lighter => sk::BlendMode::Plus,
+            CompositeOp::Xor => sk::BlendMode::Xor,
+            CompositeOp::Screen => sk::BlendMode::Screen,
+            CompositeOp::SourceIn => sk::BlendMode::SourceIn,
+            CompositeOp::SourceOut => sk::BlendMode::SourceOut,
+            CompositeOp::DestinationIn => sk::BlendMode::DestinationIn,
+            CompositeOp::DestinationAtop => sk::BlendMode::DestinationAtop,
         };
         dest.fill_rect(full, &paint, sk::Transform::identity(), Some(&covered));
     }
@@ -235,6 +297,7 @@ pub fn edge_pixels(list: &PaintList, width: u32, height: u32) -> Vec<bool> {
                 style,
                 ..
             } => (path(p).and_then(|p| p.stroke(&stroke(*style), 32.)), t),
+            PainterCommand::Draw { path: p, .. } => (path(p), &Transform::identity()),
             _ => continue,
         };
         let Some(p) = geometry.and_then(|p| p.transform(transform(*t))) else {

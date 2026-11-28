@@ -171,3 +171,33 @@ fn crop(m: &SparseStripMask, r: &Rect) -> SparseStripMask {
     }
     out
 }
+/// The extent's coverage where the shape covers no pixel.
+pub(crate) fn outside(extent: &SparseStripMask, shape: &SparseStripMask) -> SparseStripMask {
+    let mut out = SparseStripMask::default();
+    let mut gap = |e: &RowSpan, a: u32, b: u32| {
+        if e.bytes.is_empty() {
+            out.run(a, e.y, b.saturating_sub(a), 255)
+        } else {
+            for x in a..b.max(a) {
+                out.run(x, e.y, 1, e.at(x))
+            }
+        }
+    };
+    let mut skips = 0;
+    for e in &extent.spans {
+        let spans = &shape.spans;
+        while skips < spans.len() && (spans[skips].y, spans[skips].end()) <= (e.y, e.x) {
+            skips += 1
+        }
+        let mut x = e.x;
+        for s in spans[skips..]
+            .iter()
+            .take_while(|s| s.y == e.y && s.x < e.end())
+        {
+            gap(e, x, s.x);
+            x = x.max(s.end());
+        }
+        gap(e, x, e.end());
+    }
+    out
+}

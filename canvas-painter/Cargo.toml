@@ -11,3 +11,6 @@ publish = false
 [dependencies]
 exact-canvas = { path = "../canvas" }
 exact-gpu-painter = { path = "../gpu/painter" }
+
+[dev-dependencies]
+exact-gpu-device = { path = "../gpu/device" }

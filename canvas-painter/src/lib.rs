@@ -7,10 +7,12 @@
 #![forbid(unsafe_code)]
 mod dash;
 mod gradient;
+mod image;
 mod records;
 mod shapes;
 mod translate;
 
+pub use image::{IMAGE_BYTES, Image};
 pub use translate::{CanvasError, Context, RECORDING_POINTS};
 
 /// Translate the lists of a canvas generation's first callback.

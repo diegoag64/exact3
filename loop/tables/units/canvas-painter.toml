@@ -1,7 +1,7 @@
 check = "cargo test -p exact-canvas-painter --lib"
-measured_ms = 276
+measured_ms = 272
 budget_ms = 600
-readings_ms = [268, 271, 271, 271, 276]
+readings_ms = [266, 256, 253, 263, 272]
 
 gate = true
 

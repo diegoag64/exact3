@@ -1,11 +1,12 @@
 use crate::dash::{CUT_LIMIT, Dash, Refusal};
 use crate::gradient::{Definition, Kind, STOP_POINTS};
+use crate::image::{IMAGE_BYTES, Image, ImageShade, Tiling};
 use crate::records::*;
 use crate::shapes::{aliased, dot, polyline, zero_length};
 use exact_canvas::{
     COMPOSITE,
     geom::Matrix,
-    list::{Op, Record, records},
+    list::{Op, Record, records, text_at},
 };
 use exact_gpu_painter::*;
 use std::{collections::HashMap, sync::Arc};
@@ -21,6 +22,8 @@ pub enum CanvasError {
     Unsupported(&'static str),
     /// The recording needs more geometry than [`RECORDING_POINTS`].
     Exhausted(&'static str),
+    /// Images or blurs need more than a stated cap: what, and the cap.
+    Over(&'static str, u64),
 }
 
 impl std::fmt::Display for CanvasError {
@@ -32,6 +35,11 @@ impl std::fmt::Display for CanvasError {
                 f,
                 "canvas recording exceeds the painter's {RECORDING_POINTS}-point budget at \
                  {what}; draw fewer or simpler paths per canvas"
+            ),
+            Self::Over(what, cap) => write!(
+                f,
+                "canvas {what} exceed the painter's cap of {cap}; supply smaller images or \
+                 draw smaller shadow blurs"
             ),
         }
     }
@@ -114,6 +122,16 @@ impl Geometry {
 enum Paint {
     Solid([f32; 4]),
     Gradient(u32),
+    Pattern(u32),
+}
+
+/// A `createPattern` result: its image, the directions it repeats in and
+/// its pattern matrix.
+#[derive(Clone)]
+struct Pattern {
+    image: Arc<Image>,
+    repeats: [bool; 2],
+    matrix: Matrix,
 }
 
 /// One clip, sharing the clips under it with every saved state.
@@ -134,6 +152,11 @@ struct State {
     alpha: f32,
     composite: &'static str,
     clip: Option<Arc<ClipNode>>,
+    shadow: [f32; 4],
+    shadow_blur: f64,
+    shadow_offset: [f64; 2],
+    /// `imageSmoothingEnabled`, and `imageSmoothingQuality` from 0 (low).
+    smoothing: (bool, u8),
 }
 
 impl Default for State {
@@ -148,6 +171,10 @@ impl Default for State {
             alpha: 1.,
             composite: "source-over",
             clip: None,
+            shadow: [0.; 4],
+            shadow_blur: 0.,
+            shadow_offset: [0.; 2],
+            smoothing: (true, 0),
         }
     }
 }
@@ -163,6 +190,8 @@ enum Mark {
 enum Undo {
     Defined(u32),
     Stop(u32, u64),
+    Image(u32),
+    Pattern(u32, Option<Pattern>),
 }
 
 struct Journal {
@@ -183,16 +212,24 @@ pub struct Context {
     current: Geometry,
     temporary: Geometry,
     gradients: HashMap<u32, Definition>,
+    /// Images the host supplied by source and their bytes; the source each
+    /// id the list has defined names, resolved when it is drawn; patterns.
+    sources: HashMap<String, Arc<Image>>,
+    image_bytes: u64,
+    images: HashMap<u32, String>,
+    patterns: HashMap<u32, Pattern>,
     /// Points held between callbacks: path verbs and gradient stops.
     retained: usize,
     #[cfg(debug_assertions)]
     pub(crate) work: Work,
 }
 
-/// One callback's translation: the list it builds and its point allowance.
+/// One callback's translation: the list it builds, its point allowance and
+/// the blur samples its list may still take.
 struct Pass {
     list: PaintList,
     left: Allowance,
+    blur_left: u64,
     journal: Journal,
 }
 
@@ -226,6 +263,10 @@ impl Context {
             current: Geometry::default(),
             temporary: Geometry::default(),
             gradients: HashMap::new(),
+            sources: HashMap::new(),
+            image_bytes: 0,
+            images: HashMap::new(),
+            patterns: HashMap::new(),
             retained: 0,
             #[cfg(debug_assertions)]
             work: Work::default(),
@@ -234,6 +275,29 @@ impl Context {
 
     pub fn size(&self) -> [u32; 2] {
         self.size
+    }
+
+    /// Supply the decoded image the list names by `source`, before or after
+    /// the list defines it, once a source. Its bytes are charged against
+    /// [`IMAGE_BYTES`] for the life of the context; a refusal changes nothing.
+    pub fn add_image(&mut self, source: &str, image: Image) -> Result<(), CanvasError> {
+        let Some(bytes) = image.bytes() else {
+            return Err(CanvasError::Malformed(
+                "image dimensions are zero or do not match its pixels".into(),
+            ));
+        };
+        if self.sources.contains_key(source) {
+            return Err(CanvasError::Malformed(format!(
+                "image source {source:?} was already supplied"
+            )));
+        }
+        let total = self.image_bytes + bytes;
+        if total > IMAGE_BYTES {
+            return Err(CanvasError::Over("decoded image bytes", IMAGE_BYTES));
+        }
+        self.image_bytes = total;
+        self.sources.insert(source.to_owned(), Arc::new(image));
+        Ok(())
     }
 
     #[cfg(test)]
@@ -247,6 +311,7 @@ impl Context {
         let mut pass = Pass {
             list: PaintList::default(),
             left: Allowance(RECORDING_POINTS.saturating_sub(self.retained)),
+            blur_left: BLUR_SAMPLES,
             journal: Journal {
                 state: self.state.clone(),
                 floor: self.stack.len(),
@@ -308,6 +373,15 @@ impl Context {
                     if let Some(g) = self.gradients.get_mut(&id) {
                         g.remove(key);
                     }
+                }
+                Undo::Image(id) => {
+                    self.images.remove(&id);
+                }
+                Undo::Pattern(id, before) => {
+                    match before {
+                        Some(p) => self.patterns.insert(id, p),
+                        None => self.patterns.remove(&id),
+                    };
                 }
             }
         }
@@ -513,24 +587,62 @@ impl Context {
                 }
             }
             Op::FillRect | Op::StrokeRect | Op::ClearRect => self.rect(pass, r)?,
-            // Metadata for the text and image draws, which are refused.
+            // A font record is metadata for the text draws, which are refused.
             Op::Font if r.len() < 9 => return Err(malformed(r.op, "fewer than nine operands")),
             Op::Image => {
-                object_id(r)?;
+                let id = object_id(r)?;
+                if self.images.contains_key(&id) {
+                    return Err(malformed(r.op, "image id already defined"));
+                }
+                let source = text_at(&r, 1);
+                pass.left
+                    .take(source.len())
+                    .map_err(spent("an image source"))?;
+                self.retained += source.len();
+                self.images.insert(id, source);
+                pass.journal.gradients.push(Undo::Image(id));
             }
+            Op::Pattern => {
+                let (id, rep) = (object_id(r)?, r.at(2) as u32);
+                if rep > 3 {
+                    return Err(malformed(r.op, "unknown repetition"));
+                }
+                let image = self.image_named(r.at(1), r.op)?;
+                let pattern = Pattern {
+                    image,
+                    repeats: [rep <= 1, rep == 0 || rep == 2],
+                    matrix: Matrix::IDENTITY,
+                };
+                let before = self.patterns.insert(id, pattern);
+                pass.journal.gradients.push(Undo::Pattern(id, before));
+            }
+            Op::PatternTransform => {
+                let id = object_id(r)?;
+                let Some(pattern) = self.patterns.get_mut(&id) else {
+                    return Err(malformed(r.op, "pattern was not defined"));
+                };
+                let before = pattern.clone();
+                pattern.matrix = Matrix::new(r.at(1), r.at(2), r.at(3), r.at(4), r.at(5), r.at(6));
+                pass.journal.gradients.push(Undo::Pattern(id, Some(before)));
+            }
+            Op::FillPattern | Op::StrokePattern => {
+                let id = object_id(r)?;
+                if !self.patterns.contains_key(&id) {
+                    return Err(malformed(r.op, "pattern was not defined"));
+                }
+                match r.op {
+                    Op::FillPattern => self.state.fill = Paint::Pattern(id),
+                    _ => self.state.stroke = Paint::Pattern(id),
+                }
+            }
+            Op::ImageSmoothing => self.state.smoothing = (r.at(0) != 0., r.at(1) as u8),
+            Op::DrawImage => self.image(pass, r)?,
             Op::Font => {}
-            Op::ShadowColor
-            | Op::ShadowBlur
-            | Op::ShadowOffset
-            | Op::ImageSmoothing
-            | Op::Pattern
-            | Op::PatternTransform
-            | Op::FillPattern
-            | Op::StrokePattern
-            | Op::FillText
-            | Op::StrokeText
-            | Op::DrawImage
-            | Op::PutImageData => return Err(CanvasError::Unsupported(r.op.name())),
+            Op::ShadowColor => self.state.shadow = color(r, 0)?,
+            Op::ShadowBlur => self.state.shadow_blur = r.at(0),
+            Op::ShadowOffset => self.state.shadow_offset = [r.at(0), r.at(1)],
+            Op::FillText | Op::StrokeText => return Err(CanvasError::Unsupported(r.op.name())),
+            Op::PutImageData => self.put(pass, r)?,
         }
         Ok(())
     }
@@ -631,14 +743,60 @@ impl Context {
         {
             return Ok(Arc::clone(path));
         }
-        let m = linear(state.matrix);
-        let t = transform(m, op)?;
-        let inverse = m.invert().expect("an invertible matrix");
-        let path = self.materialize(temporary, inverse, op)?;
-        let device = Arc::new(polyline(&outline(&self.state, &path, t, &mut pass.left)?));
+        let device = self.stroke_at(pass, temporary, op, [0.; 2])?;
         let dash = self.state.dash.clone();
         self.geometry_mut(temporary).stroke = Some((key, dash, Arc::clone(&device)));
         Ok(device)
+    }
+
+    /// The stroke outline moved by `offset` device pixels before it is
+    /// clipped to the device, uncached: a shadow's.
+    fn stroke_at(
+        &mut self,
+        pass: &mut Pass,
+        temporary: bool,
+        op: Op,
+        [ox, oy]: [f64; 2],
+    ) -> Result<Arc<Path>, CanvasError> {
+        let m = linear(self.state.matrix);
+        let [a, b, c, d, _, _] = m.operands();
+        let t = transform(Matrix::new(a, b, c, d, ox, oy), op)?;
+        let inverse = m.invert().expect("an invertible matrix");
+        let path = self.materialize(temporary, inverse, op)?;
+        Ok(Arc::new(polyline(&outline(
+            &self.state,
+            &path,
+            t,
+            &mut pass.left,
+        )?)))
+    }
+
+    /// The fill moved by `offset` device pixels before it is clipped to the
+    /// device, uncached: a shadow's.
+    fn fill_at(
+        &mut self,
+        pass: &mut Pass,
+        temporary: bool,
+        op: Op,
+        [ox, oy]: [f64; 2],
+    ) -> Result<Arc<Path>, CanvasError> {
+        let path = self.materialize(temporary, Matrix::new(1., 0., 0., 1., ox, oy), op)?;
+        let contours = path
+            .flatten_within(Transform::identity(), &mut pass.left)
+            .map_err(spent("a shadow outline"))?;
+        Ok(Arc::new(polyline(&contours)))
+    }
+
+    /// Where the current state casts a shadow, its device offset.
+    fn shadow_offset(&self) -> Result<Option<[f64; 2]>, CanvasError> {
+        let s = &self.state;
+        if s.shadow[3] == 0. || (s.shadow_blur == 0. && s.shadow_offset == [0.; 2]) {
+            return Ok(None);
+        }
+        let [dx, dy] = s.shadow_offset;
+        finite(Op::ShadowOffset, dx)?;
+        finite(Op::ShadowOffset, dy)?;
+        Ok(Some([dx, dy]))
     }
 
     fn geometry(&self, temporary: bool) -> &Geometry {
@@ -679,11 +837,19 @@ impl Context {
             Op::Fill | Op::FillPath => {
                 let rule = fill_rule(r)?;
                 let path = self.filled(pass, temporary, r.op)?;
-                self.draw(pass, path, rule, r.op)
+                let shadow = match self.shadow_offset()? {
+                    Some(o) => Some(self.fill_at(pass, temporary, r.op, o)?),
+                    None => None,
+                };
+                self.draw(pass, path, shadow, rule, r.op)
             }
             _ => {
                 let path = self.stroked(pass, temporary, r.op)?;
-                self.draw(pass, path, FillRule::NonZero, r.op)
+                let shadow = match self.shadow_offset()? {
+                    Some(o) => Some(self.stroke_at(pass, temporary, r.op, o)?),
+                    None => None,
+                };
+                self.draw(pass, path, shadow, FillRule::NonZero, r.op)
             }
         }
     }
@@ -709,35 +875,55 @@ impl Context {
             return Ok(());
         };
         let t = transform(self.state.matrix, r.op)?;
-        let contours = match r.op {
-            Op::ClearRect => {
-                let rows = aliased([x, y, w, h], t, self.size, &mut pass.left);
-                erase(pass, rows.map_err(spent("a clear"))?);
-                return Ok(());
-            }
-            Op::FillRect => path
-                .flatten_within(t, &mut pass.left)
-                .map_err(spent("a flattened rectangle"))?,
-            _ => outline(&self.state, &path, t, &mut pass.left)?,
+        if r.op == Op::ClearRect {
+            let rows = aliased([x, y, w, h], t, self.size, &mut pass.left);
+            erase(pass, rows.map_err(spent("a clear"))?);
+            return Ok(());
+        }
+        let device = |t, left: &mut Allowance| -> Result<Arc<Path>, CanvasError> {
+            let contours = match r.op {
+                Op::FillRect => path
+                    .flatten_within(t, left)
+                    .map_err(spent("a flattened rectangle"))?,
+                _ => outline(&self.state, &path, t, left)?,
+            };
+            Ok(Arc::new(polyline(&contours)))
         };
-        self.draw(pass, Arc::new(polyline(&contours)), FillRule::NonZero, r.op)
+        let shape = device(t, &mut pass.left)?;
+        // A shadow's offset is in device pixels, after the matrix.
+        let shadow = match self.shadow_offset()? {
+            Some([ox, oy]) => {
+                let [a, b, c, d, e, f] = self.state.matrix.operands();
+                let t = transform(Matrix::new(a, b, c, d, e + ox, f + oy), r.op)?;
+                Some(device(t, &mut pass.left)?)
+            }
+            None => None,
+        };
+        self.draw(pass, shape, shadow, FillRule::NonZero, r.op)
     }
 
+    /// Draw `path`, and first its shadow, `shadow` being the same outline
+    /// moved by the shadow offset.
     fn draw(
         &mut self,
         pass: &mut Pass,
         path: Arc<Path>,
+        shadow: Option<Arc<Path>>,
         rule: FillRule,
         op: Op,
     ) -> Result<(), CanvasError> {
-        let composite = match self.state.composite {
-            "source-over" => CompositeOp::SourceOver,
-            "destination-out" => CompositeOp::DestinationOut,
-            "copy" => CompositeOp::Copy,
-            other => return Err(CanvasError::Unsupported(other)),
-        };
-        // An empty outline from a nonempty path still erases under copy.
-        if path.verbs().is_empty() && composite != CompositeOp::Copy {
+        let composite = composite(self.state.composite)?;
+        // Inside the shape a fractional clip keeps the destination's share,
+        // which these blends cannot add back.
+        if composite.unbounded() && composite != CompositeOp::Copy && self.state.clip.is_some() {
+            return Err(CanvasError::Unsupported(
+                "an unbounded operator under a clip",
+            ));
+        }
+        // An empty outline from a nonempty path still erases under an
+        // operator whose transparent source clears the destination.
+        let empty = |p: &Option<Arc<Path>>| p.as_ref().is_none_or(|p| p.verbs().is_empty());
+        if path.verbs().is_empty() && empty(&shadow) && !composite.unbounded() {
             return Ok(());
         }
         let stroke = matches!(op, Op::Stroke | Op::StrokePath | Op::StrokeRect);
@@ -747,23 +933,36 @@ impl Context {
             self.state.fill
         };
         let ink = match paint {
-            Paint::Solid([r, g, b, a]) => {
-                let mut a = a * self.state.alpha;
-                if composite == CompositeOp::DestinationOut {
-                    // The 8-bit source alpha is established before masking out the destination.
-                    a = (a * 255.).round() / 255.;
-                }
-                Ink::Solid([r * a, g * a, b * a, a])
-            }
+            Paint::Solid(rgba) => solid(rgba, self.state.alpha, composite),
             Paint::Gradient(id) => {
                 let inverse = self.state.matrix.invert().expect("an invertible matrix");
                 let gradient = self.gradients.get_mut(&id).expect("defined when selected");
-                let shade = gradient
+                let mut shade = gradient
                     .paint(inverse, self.state.alpha, &mut pass.left)
                     .map_err(spent("a gradient stop snapshot"))?;
+                shade.layer = composite.unbounded();
                 Ink::Shaded(Arc::new(shade))
             }
+            Paint::Pattern(id) => {
+                let p = &self.patterns[&id];
+                let inverse = self.state.matrix.invert().expect("an invertible matrix");
+                let to_pattern = p
+                    .matrix
+                    .invert()
+                    .ok_or(CanvasError::Unsupported("a pattern with a singular matrix"))?;
+                let map = to_pattern.then(inverse);
+                Ink::Shaded(Arc::new(ImageShade {
+                    image: Arc::clone(&p.image),
+                    map,
+                    tiling: Tiling::Repeat(p.repeats),
+                    smooth: self.sampling(map)?,
+                    alpha: self.state.alpha,
+                }))
+            }
         };
+        if let Some(shadow) = shadow {
+            self.shadow(pass, shadow, rule, paint, composite)?;
+        }
         pass.list.0.push(PainterCommand::Draw {
             path,
             rule,
@@ -771,6 +970,308 @@ impl Context {
             op: composite,
         });
         Ok(())
+    }
+
+    /// HTML §4.12.5.1.14: `drawImage` fills its destination rectangle, under
+    /// the matrix, with the source rectangle's texels, clamped to it.
+    fn image(&mut self, pass: &mut Pass, r: Record<'_>) -> Result<(), CanvasError> {
+        let image = self.image_named(r.at(0), r.op)?;
+        let Some(inverse) = self.state.matrix.invert() else {
+            return Ok(());
+        };
+        // The source rectangle clipped to the image, and the destination
+        // in the same proportion, as the recorder resolves them for the
+        // size it was told.
+        let [
+            mut sx,
+            mut sy,
+            mut sw,
+            mut sh,
+            mut dx,
+            mut dy,
+            mut dw,
+            mut dh,
+        ] = std::array::from_fn(|i| r.at(i + 1));
+        for (p, d) in [
+            (&mut sx, &mut sw),
+            (&mut sy, &mut sh),
+            (&mut dx, &mut dw),
+            (&mut dy, &mut dh),
+        ] {
+            if *d < 0. {
+                *p += *d;
+                *d = -*d;
+            }
+        }
+        let (kx, ky) = (dw / sw, dh / sh);
+        let (ux, uy) = (sw / dw, sh / dh);
+        let (x0, y0) = (sx.max(0.), sy.max(0.));
+        let (x1, y1) = (
+            (sx + sw).min(image.width.into()),
+            (sy + sh).min(image.height.into()),
+        );
+        if [sw, sh, dw, dh].contains(&0.) || x1 <= x0 || y1 <= y0 {
+            return Ok(());
+        }
+        let (dx, dy) = (dx + (x0 - sx) * kx, dy + (y0 - sy) * ky);
+        let (dw, dh) = ((x1 - x0) * kx, (y1 - y0) * ky);
+        let (sx, sy) = (x0, y0);
+        let [x, y, w, h] = [dx, dy, dw, dh].map(|v| v as f32);
+        if ![x, y, w, h, x + w, y + h].iter().all(|v| v.is_finite()) {
+            return Err(malformed(
+                r.op,
+                "image rectangle exceeds the painter's finite range",
+            ));
+        }
+        let path = Path::rect(x, y, w, h);
+        let t = transform(self.state.matrix, r.op)?;
+        let contours = path
+            .flatten_within(t, &mut pass.left)
+            .map_err(spent("a flattened image"))?;
+        let source = Matrix::new(ux, 0., 0., uy, sx - dx * ux, sy - dy * uy);
+        let map = source.then(inverse);
+        let shade = ImageShade {
+            image,
+            map,
+            tiling: Tiling::Clamp([sx, sy, x1, y1]),
+            smooth: self.sampling(map)?,
+            alpha: self.state.alpha,
+        };
+        self.image_draw(pass, polyline(&contours), shade)
+    }
+
+    /// Whether an image is sampled bilinearly through `map`, from device
+    /// pixels to texels. The browser resamples high quality bicubically and
+    /// medium quality from mipmaps when it shrinks, which are refused.
+    fn sampling(&self, map: Matrix) -> Result<bool, CanvasError> {
+        let [a, b, c, d, ..] = map.operands();
+        match self.state.smoothing {
+            (false, _) | (true, 0) => Ok(self.state.smoothing.0),
+            (true, 1) if (a * d - b * c).abs() <= 1. => Ok(true),
+            (true, 1) => Err(CanvasError::Unsupported(
+                "imageSmoothingQuality medium, shrinking",
+            )),
+            _ => Err(CanvasError::Unsupported("imageSmoothingQuality high")),
+        }
+    }
+
+    /// The image a record names by id, from its source as the host has
+    /// supplied it by now.
+    fn image_named(&self, id: f64, op: Op) -> Result<Arc<Image>, CanvasError> {
+        let source = self
+            .images
+            .get(&(id as u32))
+            .filter(|_| id == f64::from(id as u32))
+            .ok_or_else(|| malformed(op, "image was not defined"))?;
+        self.sources
+            .get(source)
+            .cloned()
+            .ok_or(CanvasError::Unsupported(
+                "an image its host has not supplied",
+            ))
+    }
+
+    fn image_draw(
+        &mut self,
+        pass: &mut Pass,
+        path: Path,
+        shade: ImageShade,
+    ) -> Result<(), CanvasError> {
+        let op = composite(self.state.composite)?;
+        if op.unbounded() && op != CompositeOp::Copy && self.state.clip.is_some() {
+            return Err(CanvasError::Unsupported(
+                "an unbounded operator under a clip",
+            ));
+        }
+        let path = Arc::new(path);
+        // The image is the draw's paint, so a shadow of it is refused.
+        if self.shadow_offset()?.is_some() {
+            self.shadow(
+                pass,
+                Arc::clone(&path),
+                FillRule::NonZero,
+                Paint::Pattern(0),
+                op,
+            )?;
+        }
+        pass.list.0.push(PainterCommand::Draw {
+            path,
+            rule: FillRule::NonZero,
+            ink: Ink::Shaded(Arc::new(shade)),
+            op,
+        });
+        Ok(())
+    }
+
+    /// HTML §4.12.5.1.16: `putImageData` replaces the backing pixels of its
+    /// rectangle with the premultiplied data, outside the matrix, clip,
+    /// alpha, operator and shadows: drawn at the outer level, the rectangle
+    /// erased and the pixels added, then the clips rebuilt.
+    fn put(&mut self, pass: &mut Pass, r: Record<'_>) -> Result<(), CanvasError> {
+        let whole = |v: f64| v.fract() == 0.;
+        let shaped =
+            r.len() >= 4 && (0..4).all(|i| whole(r.at(i))) && r.at(2) >= 0. && r.at(3) >= 0.;
+        if !shaped || r.at(2) * r.at(3) != (r.len() - 4) as f64 {
+            return Err(malformed(r.op, "expected x y w h and w × h pixels"));
+        }
+        if (4..r.len()).any(|i| !whole(r.at(i)) || !(0. ..2f64.powi(32)).contains(&r.at(i))) {
+            return Err(malformed(r.op, "expected 32-bit pixels"));
+        }
+        let [x, y, w, h] = [0, 1, 2, 3].map(|i| r.at(i));
+        let [cw, ch] = self.size.map(f64::from);
+        let (x0, y0) = (x.max(0.), y.max(0.));
+        let (x1, y1) = ((x + w).min(cw), (y + h).min(ch));
+        if x0 >= x1 || y0 >= y1 {
+            return Ok(());
+        }
+        pass.left
+            .take(((x1 - x0) * (y1 - y0)) as usize)
+            .map_err(spent("image data"))?;
+        let mut pixels = vec![];
+        for row in y0 as usize..y1 as usize {
+            for col in x0 as usize..x1 as usize {
+                let at = (row as f64 - y) * w + (col as f64 - x);
+                let v = r.at(4 + at as usize) as u32;
+                let a = v & 255;
+                let premultiplied = |c: u32| {
+                    let p = c * a + 128;
+                    ((p + (p >> 8)) >> 8) as u8
+                };
+                let [r, g, b] = [v >> 24, (v >> 16) & 255, (v >> 8) & 255].map(premultiplied);
+                pixels.push([r, g, b, a as u8]);
+            }
+        }
+        for _ in 0..=self.stack.len() {
+            pass.list.restore();
+        }
+        pass.list.save();
+        let [x0, y0, x1, y1] = [x0, y0, x1, y1].map(|v| v as f32);
+        let rect = || Arc::new(Path::rect(x0, y0, x1 - x0, y1 - y0));
+        erase(pass, (*rect()).clone());
+        let data = ImageData {
+            origin: [x0 as u32, y0 as u32],
+            width: (x1 - x0) as u32,
+            pixels,
+        };
+        pass.list.0.push(PainterCommand::Draw {
+            path: rect(),
+            rule: FillRule::NonZero,
+            ink: Ink::Shaded(Arc::new(data)),
+            op: CompositeOp::Lighter,
+        });
+        self.reestablish(pass)
+    }
+
+    /// HTML §4.12.5.1.18: a shadow is drawn, before the shape, when its
+    /// colour is not transparent and it is offset or blurred: `path`, the
+    /// shape's outline moved by the offset in device pixels, blurred by
+    /// half the shadow blur, in the shadow colour times the paint's alpha.
+    fn shadow(
+        &self,
+        pass: &mut Pass,
+        path: Arc<Path>,
+        rule: FillRule,
+        paint: Paint,
+        op: CompositeOp,
+    ) -> Result<(), CanvasError> {
+        let s = &self.state;
+        let refuse = |what| Err(CanvasError::Unsupported(what));
+        let Paint::Solid([.., a]) = paint else {
+            return refuse("a shadow of a gradient, pattern or image");
+        };
+        if op != CompositeOp::SourceOver {
+            return refuse("a shadow under an operator");
+        }
+        let [r, g, b, alpha] = s.shadow;
+        let ink = solid([r, g, b, alpha * a], s.alpha, op);
+        // The blur's deviation is half the shadow blur, in device pixels.
+        let sigma = finite(Op::ShadowBlur, s.shadow_blur / 2.)?;
+        if sigma > 0. {
+            // Charged before the painter allocates it.
+            let samples = blur_samples(&path, sigma, self.size[0], self.size[1])
+                .filter(|&n| n <= pass.blur_left)
+                .ok_or(CanvasError::Over(
+                    "shadow blur samples a callback",
+                    BLUR_SAMPLES,
+                ))?;
+            pass.blur_left -= samples;
+        }
+        pass.list.0.push(match sigma {
+            0. => PainterCommand::Draw {
+                path,
+                rule,
+                ink,
+                op,
+            },
+            _ => PainterCommand::Blurred {
+                path,
+                rule,
+                ink,
+                sigma,
+            },
+        });
+        Ok(())
+    }
+}
+
+fn composite(name: &'static str) -> Result<CompositeOp, CanvasError> {
+    use CompositeOp::*;
+    Ok(match name {
+        "source-over" => SourceOver,
+        "destination-out" => DestinationOut,
+        "source-atop" => SourceAtop,
+        "destination-over" => DestinationOver,
+        "lighter" => Lighter,
+        "xor" => Xor,
+        "screen" => Screen,
+        "copy" => Copy,
+        "source-in" => SourceIn,
+        "source-out" => SourceOut,
+        "destination-in" => DestinationIn,
+        "destination-atop" => DestinationAtop,
+        other => return Err(CanvasError::Unsupported(other)),
+    })
+}
+
+/// Premultiplied pixels a `putImageData` writes, row by row from `origin`.
+#[derive(Debug)]
+struct ImageData {
+    origin: [u32; 2],
+    width: u32,
+    pixels: Vec<[u8; 4]>,
+}
+
+impl Shade for ImageData {
+    /// Sampled only within its rectangle, which is its draw's path.
+    fn sample(&self, x: u32, y: u32) -> [f32; 4] {
+        let [ox, oy] = self.origin;
+        let at = (y.wrapping_sub(oy) as usize) * self.width as usize + x.wrapping_sub(ox) as usize;
+        self.pixels
+            .get(at)
+            .map_or([0.; 4], |p| p.map(|c| f32::from(c) / 255.))
+    }
+}
+
+/// A solid colour as the browser stores and blends it: alpha rounded to
+/// 8 bits, each 8-bit channel premultiplied by it with rounding, and
+/// source-over as `s + ⌊d × (256 − a) / 256⌋`, which the floored draw
+/// ([`Ink::Floored`]) is in every colour channel. Its alpha is the plain
+/// blend `a + d × (1 − a / 255)`, rounded where the browser floors: a step
+/// a layer at most over a translucent destination, until it settles. The
+/// exact rule for alpha needs the destination's alpha in the shader.
+pub(crate) fn solid([r, g, b, a]: [f32; 4], global: f32, composite: CompositeOp) -> Ink {
+    let a8 = (a * global * 255.).round();
+    let premultiplied = |c: f32| {
+        let p = (c * 255.).round() as u32 * a8 as u32 + 128;
+        ((p + (p >> 8)) >> 8) as u8
+    };
+    let [r, g, b] = [r, g, b].map(premultiplied);
+    match (composite, a8 as u8) {
+        (CompositeOp::SourceOver, a @ 1..=254) => Ink::Floored([r, g, b, a]),
+        _ => {
+            let [r, g, b] = [r, g, b].map(|c| f32::from(c) / 255.);
+            Ink::Solid([r, g, b, a8 / 255.])
+        }
     }
 }
 

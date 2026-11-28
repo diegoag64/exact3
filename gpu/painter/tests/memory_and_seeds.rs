@@ -1,4 +1,7 @@
 use exact_gpu_painter::*;
+#[path = "support/build.rs"]
+mod build;
+use build::Build;
 #[path = "support/area.rs"]
 mod area;
 fn winding_case() -> (Path, SparseStripMask) {

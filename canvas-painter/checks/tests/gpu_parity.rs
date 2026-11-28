@@ -11,6 +11,7 @@ use device::*;
 use exact_gpu_device::*;
 use exact_gpu_manifest::*;
 use exact_gpu_painter::*;
+use scenes::Build;
 #[test]
 fn simulator_bake_verifies() {
     let v = exact_gpu_bake::bake_metal(
@@ -225,7 +226,10 @@ fn pinned_browser_canvas_pixels() {
                 .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
         })
         .collect();
-    assert_eq!(rgba.len(), gallery().len() * 64 * 64 * 4);
+    // The captured scenes are the gallery's first; later scenes are judged
+    // across executors and against the CPU reference.
+    assert_eq!(rgba.len(), 13 * 64 * 64 * 4);
+    assert!(gallery().len() >= 13);
     // LLP 1187 D6.4 Canvas 2D parity band in premultiplied RGBA (what reaches the display):
     // mean |delta| <= 4/255, <= 6% of pixels off by more than 32, and interior max <= 2/255.
     let mut failures = vec![];
@@ -287,4 +291,77 @@ fn pinned_browser_canvas_pixels() {
         failures.is_empty(),
         "browser parity failures (LLP 1187 D6.4 band mean<=4, off>32<=6%, interior<=2): {failures:?}"
     );
+}
+
+/// A canvas that draws with one operator makes one pipeline; one that draws
+/// with all makes one for each distinct blend. Cold set-up is timed for both.
+#[test]
+fn pipelines_are_made_on_first_use() {
+    let ops = [
+        CompositeOp::SourceOver,
+        CompositeOp::DestinationOut,
+        CompositeOp::Copy,
+        CompositeOp::SourceAtop,
+        CompositeOp::DestinationOver,
+        CompositeOp::Lighter,
+        CompositeOp::Xor,
+        CompositeOp::Screen,
+        CompositeOp::SourceIn,
+        CompositeOp::SourceOut,
+        CompositeOp::DestinationIn,
+        CompositeOp::DestinationAtop,
+    ];
+    let color = Color {
+        r: 40,
+        g: 90,
+        b: 200,
+        a: 255,
+    };
+    let fill = |op| PainterCommand::Fill {
+        path: Path::rect(4., 4., 20., 20.),
+        rule: FillRule::NonZero,
+        transform: Transform::identity(),
+        color,
+        alpha: 1.,
+        op,
+    };
+    let floored = PainterCommand::Draw {
+        path: std::sync::Arc::new(Path::rect(8., 8., 20., 20.)),
+        rule: FillRule::NonZero,
+        ink: Ink::Floored([20, 30, 40, 100]),
+        op: CompositeOp::SourceOver,
+    };
+    let one = PaintList(vec![fill(CompositeOp::SourceOver)]);
+    let mut all = PaintList(ops.map(fill).to_vec());
+    all.0.push(floored);
+    // Copy and lighter share a blend; the rest differ.
+    for (name, list, expected) in [("one operator", one, 1), ("every operator", all, 13)] {
+        let mut device = Recording {
+            device: native(),
+            frames: vec![],
+        };
+        run(&mut device, SubmissionId(1), &canvas(1, 64, 64));
+        device.frames.clear();
+        let mut painter = Painter::new(shader().key, 100, SubmissionId(100));
+        let start = std::time::Instant::now();
+        painter
+            .replay(
+                &mut device,
+                Handle::new(1, 1),
+                Handle::new(1, 1),
+                64,
+                64,
+                &list,
+            )
+            .unwrap();
+        let cold = start.elapsed();
+        let made = device
+            .frames
+            .iter()
+            .flat_map(|(_, f)| &f.commands)
+            .filter(|c| matches!(c, Command::CreateRenderPipeline(..)))
+            .count();
+        eprintln!("pipelines, {name}: {made} made, cold replay {cold:?}");
+        assert_eq!(made, expected, "{name}");
+    }
 }

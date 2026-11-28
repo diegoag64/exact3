@@ -10,6 +10,7 @@ license = "MIT"
 publish = false
 
 [dev-dependencies]
+exact-canvas = { path = "../../canvas" }
 exact-canvas-painter = { path = ".." }
 exact-gpu-painter = { path = "../../gpu/painter" }
 exact-gpu-device = { path = "../../gpu/device" }

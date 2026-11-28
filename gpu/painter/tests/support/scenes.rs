@@ -1,4 +1,7 @@
 use exact_gpu_painter::*;
+#[path = "build.rs"]
+mod build;
+pub use build::Build;
 const BLUE: Color = Color {
     r: 32,
     g: 95,
@@ -113,5 +116,46 @@ pub fn scenes() -> Vec<(&'static str, PaintList)> {
     p.clip(shape.clone(), FillRule::EvenOdd, id);
     p.fill(shape, FillRule::EvenOdd, id, ORANGE, 1., over);
     out.push(("coincident-edges", p));
+    // Each further blend: a translucent star over a translucent ground.
+    for (name, op) in [
+        ("source-atop", CompositeOp::SourceAtop),
+        ("destination-over", CompositeOp::DestinationOver),
+        ("lighter", CompositeOp::Lighter),
+        ("xor", CompositeOp::Xor),
+        ("screen", CompositeOp::Screen),
+        ("source-in", CompositeOp::SourceIn),
+        ("source-out", CompositeOp::SourceOut),
+        ("destination-in", CompositeOp::DestinationIn),
+        ("destination-atop", CompositeOp::DestinationAtop),
+    ] {
+        let mut p = PaintList::default();
+        p.fill(
+            Path::rect(2., 3., 44., 46.),
+            FillRule::NonZero,
+            id,
+            BLUE,
+            0.6,
+            over,
+        );
+        p.fill(star(), FillRule::NonZero, id, ORANGE, 0.7, op);
+        out.push((name, p))
+    }
+    // The floored source-over's two blends, over a translucent ground.
+    let mut p = PaintList::default();
+    p.fill(
+        Path::rect(2., 3., 44., 46.),
+        FillRule::NonZero,
+        id,
+        BLUE,
+        0.6,
+        over,
+    );
+    p.0.push(PainterCommand::Draw {
+        path: std::sync::Arc::new(star()),
+        rule: FillRule::NonZero,
+        ink: Ink::Floored([60, 32, 3, 80]),
+        op: over,
+    });
+    out.push(("floored-source-over", p));
     out
 }

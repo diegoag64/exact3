@@ -1,5 +1,6 @@
 //! Canvas draw lists and sparse analytic coverage (LLP 1187 D5).
 #![forbid(unsafe_code)]
+mod blur;
 mod clip;
 mod gpu;
 mod path;
@@ -8,6 +9,7 @@ mod resources;
 mod shaders;
 mod stroke;
 pub use {
+    blur::{BLUR_SAMPLES, blur_samples},
     clip::*,
     gpu::*,
     path::*,
@@ -57,11 +59,30 @@ impl Default for StrokeStyle {
         }
     }
 }
+/// Canvas 2D's operators a fixed-function blend draws exactly. `Copy` and
+/// the last four are unbounded: they replace what the clip admits outside
+/// the shape with the transparent source; the others change only pixels
+/// the shape covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompositeOp {
     SourceOver,
     DestinationOut,
     Copy,
+    SourceAtop,
+    DestinationOver,
+    Lighter,
+    Xor,
+    Screen,
+    SourceIn,
+    SourceOut,
+    DestinationIn,
+    DestinationAtop,
+}
+impl CompositeOp {
+    /// Operators whose transparent source clears the destination.
+    pub fn unbounded(self) -> bool {
+        self == Self::Copy || self as u32 >= Self::SourceIn as u32
+    }
 }
 #[derive(Clone, Debug)]
 pub enum PainterCommand {
@@ -78,6 +99,14 @@ pub enum PainterCommand {
         path: Path,
         rule: FillRule,
         transform: Transform,
+    },
+    /// A device-space path's coverage blurred by a Gaussian of deviation
+    /// `sigma` pixels, drawn `source-over`: a shadow.
+    Blurred {
+        path: std::sync::Arc<Path>,
+        rule: FillRule,
+        ink: Ink,
+        sigma: f32,
     },
     Fill {
         path: Path,
@@ -111,90 +140,5 @@ impl PaintList {
             rule,
             transform,
         })
-    }
-    pub fn fill(
-        &mut self,
-        path: Path,
-        rule: FillRule,
-        transform: Transform,
-        color: Color,
-        alpha: f32,
-        op: CompositeOp,
-    ) {
-        self.0.push(PainterCommand::Fill {
-            path,
-            rule,
-            transform,
-            color,
-            alpha,
-            op,
-        })
-    }
-    pub fn stroke(
-        &mut self,
-        path: Path,
-        style: StrokeStyle,
-        transform: Transform,
-        color: Color,
-        alpha: f32,
-        op: CompositeOp,
-    ) {
-        self.0.push(PainterCommand::Stroke {
-            path,
-            style,
-            transform,
-            color,
-            alpha,
-            op,
-        })
-    }
-    pub fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color) {
-        self.fill(
-            Path::rect(x, y, w, h),
-            FillRule::NonZero,
-            Transform::identity(),
-            color,
-            1.,
-            CompositeOp::SourceOver,
-        )
-    }
-    pub fn stroke_rect(&mut self, rect: [f32; 4], style: StrokeStyle, color: Color) {
-        self.stroke_shape(Path::rect(rect[0], rect[1], rect[2], rect[3]), style, color)
-    }
-    pub fn fill_round_rect(&mut self, [x, y, w, h]: [f32; 4], radii: [f32; 4], color: Color) {
-        self.fill(
-            Path::round_rect(x, y, w, h, radii),
-            FillRule::NonZero,
-            Transform::identity(),
-            color,
-            1.,
-            CompositeOp::SourceOver,
-        )
-    }
-    pub fn stroke_round_rect(
-        &mut self,
-        [x, y, w, h]: [f32; 4],
-        radii: [f32; 4],
-        style: StrokeStyle,
-        color: Color,
-    ) {
-        self.stroke_shape(Path::round_rect(x, y, w, h, radii), style, color)
-    }
-    fn stroke_shape(&mut self, path: Path, style: StrokeStyle, color: Color) {
-        self.stroke(
-            path,
-            style,
-            Transform::identity(),
-            color,
-            1.,
-            CompositeOp::SourceOver,
-        )
-    }
-    pub fn clip_rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
-        self.clip(
-            Path::rect(x, y, w, h),
-            FillRule::NonZero,
-            Transform::identity(),
-        )
     }
 }
