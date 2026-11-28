@@ -127,6 +127,6 @@ fn constant_tables_keep_their_declared_tick_rate_and_packed_payload() {
     );
     assert_eq!(
         EFFECTS.compile(60, 1).unwrap_err().fix,
-        "declare effects at this tick rate"
+        "declare effects at the installation tick rate"
     );
 }

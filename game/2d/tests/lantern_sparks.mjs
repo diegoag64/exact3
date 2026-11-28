@@ -22,6 +22,9 @@ let device, frames;
 export async function start(seed = false) {
   globalThis.particleMutation = text => seed ? text.replace(/(@fragment\\s+fn particle_fragment\\([^]*?->\\s*@location\\(0\\)\\s*vec4f\\s*\\{)/, '$1if true { return vec4f(0.0); }') : text;
   const { instance } = await WebAssembly.instantiate(await (await fetch('./lantern.wasm')).arrayBuffer(), {});
+  const pins = [41, 50, 64].map(tick => BigInt.asUintN(64, instance.exports.lantern_report(tick)).toString());
+  const expectedPins = await (await fetch('./lantern-reports.json')).json();
+  if (JSON.stringify(pins) !== JSON.stringify(expectedPins)) throw Error('native and page particle reports differ');
   const at = instance.exports.lantern_frames(), data = new DataView(instance.exports.memory.buffer);
   const packet = new Uint8Array(data.buffer, at + 4, data.getUint32(at, true)).slice();
   const cpu = [];
@@ -36,7 +39,7 @@ export async function start(seed = false) {
   for (let p = 0; p < packet.length;) { const n = words.getUint32(p, true); frames.push(packet.slice(p + 4, p + 4 + n)); p += 4 + n; }
   device = await make(document.querySelector('canvas'));
   await submit(new Uint8Array(await (await fetch('./lantern-target.bin')).arrayBuffer()), 1, false);
-  return { frames: frames.length, bytes: packet.length, cpu };
+  return { frames: frames.length, bytes: packet.length, cpu, reportPins: pins };
 }
 async function submit(bytes, id, read) {
   device.submit(BigInt(id), bytes);

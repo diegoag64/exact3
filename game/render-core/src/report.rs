@@ -35,6 +35,9 @@ impl Posed<'_> {
     }
 }
 
+/// A particle's size, colour and birth, independent of its projected rectangle.
+pub type ParticlePlace = (f32, [u8; 4], (exact_game_core::Tick, u8));
+
 /// Where a record lands on a view. It is made by [`Placed::new`] and its methods.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -104,6 +107,7 @@ pub struct Reported<'a> {
     pub(crate) phase: f32,
     pub(crate) tick: exact_game_core::Tick,
     pub(crate) producer: &'static str,
+    pub(crate) particles: &'a mut Option<Vec<(usize, ParticlePlace)>>,
     pub(crate) seen: &'a mut Vec<Seen>,
     pub(crate) rejected: &'a mut Vec<Rejected>,
     pub(crate) effects: &'a mut Vec<crate::EffectReport>,
@@ -126,7 +130,11 @@ impl Reported<'_> {
 
     /// The displayed whole tick, before the presented one, at this report's phase.
     pub fn tick(&self) -> exact_game_core::Tick {
-        self.tick
+        exact_game_core::Tick(self.tick.0.saturating_sub(1))
+    }
+    /// The frame's actual simulation tick and interpolation phase.
+    pub fn frame_time(&self) -> (exact_game_core::Tick, f32) {
+        (self.tick, self.phase)
     }
     /// The fraction between the displayed tick and the presented one.
     pub fn phase(&self) -> f32 {
@@ -172,6 +180,40 @@ impl Reported<'_> {
                     placed,
                 });
             }
+        }
+    }
+    /// Appends places and optional particle details in the record's draw position.
+    #[inline]
+    pub fn each_many(
+        &mut self,
+        mut place: impl FnMut(&Posed<'_>, &mut dyn FnMut(Placed, Option<ParticlePlace>)),
+    ) {
+        let particles = self.particles.get_or_insert_with(Vec::new);
+        for (owner, record) in self.store.drawn(self.scope) {
+            let (before, now) = (self.pair)(record.pose);
+            let payload = record
+                .payload
+                .map(|p| self.store.payloads.mirror.get(p.index));
+            let posed = Posed {
+                owner,
+                record: *record,
+                payload: payload.unwrap_or(&[]),
+                pose: mix(before, now, self.phase),
+                pair: self.pair,
+                phase: self.phase,
+            };
+            place(&posed, &mut |placed, detail| {
+                if let Some(detail) = detail {
+                    particles.push((self.seen.len(), detail));
+                }
+                self.seen.push(Seen {
+                    owner: owner.clone(),
+                    producer: self.producer,
+                    overlay: self.scope.is_some(),
+                    record: *record,
+                    placed,
+                });
+            });
         }
     }
 }

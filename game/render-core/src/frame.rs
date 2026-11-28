@@ -211,6 +211,8 @@ pub struct LookReport {
     pixel_grid: Option<([u32; 2], [u32; 4])>,
     /// Each record the view draws, in the order drawn.
     pub seen: Vec<Seen>,
+    /// Particle details indexed by their place in `seen`; absent until a reporting kind asks.
+    pub particles: Option<Vec<(usize, crate::report::ParticlePlace)>>,
     /// Owners refused before a draw record was allocated.
     pub rejected: Vec<crate::producer::Rejected>,
     /// Full-screen effects in the order this view runs them.
@@ -876,6 +878,7 @@ impl Renderer {
         let pair = |slot: u32| self.poses.pair(slot);
         let all = self.fault(RenderFault::PassNamesIgnored);
         let mut rejected = Vec::new();
+        let mut particles = None;
         let (mut seen, mut effects, mut totals) = (Vec::new(), Vec::new(), Totals::default());
         for slot in &self.slots {
             for scope in &self.scopes(id) {
@@ -905,9 +908,10 @@ impl Renderer {
                     scope: *scope,
                     pair: &pair,
                     phase,
-                    tick: Tick(sim.tick().0.saturating_sub(1)),
+                    tick: sim.tick(),
                     producer: slot.registered.name,
                     seen: &mut seen,
+                    particles: &mut particles,
                     rejected: &mut rejected,
                     effects: &mut effects,
                 };
@@ -922,6 +926,7 @@ impl Renderer {
             pixels: facts.pixels,
             pixel_grid,
             seen,
+            particles,
             rejected,
             effects,
             totals,

@@ -326,6 +326,7 @@ pub(crate) struct Registered {
     pub payload: usize,
     pub initial: Option<Box<crate::records::Payloads>>,
     pub arrival: bool,
+    pub pending: Option<crate::arrival::Pending>,
     pub wants_poses: bool,
     pub deadline: Option<Deadline>,
     pub time: Option<&'static crate::time::Uniform>,
@@ -768,6 +769,10 @@ pub struct Changes<'a> {
 }
 
 impl<'a> Changes<'a> {
+    /// This sync was requested only by shelf readiness; it has no world changes.
+    pub fn arrival(&self) -> bool {
+        self.pose.is_none()
+    }
     /// The presented tick whose view declarations are being synchronized.
     pub fn tick(&self) -> exact_game_core::Tick {
         self.tick
@@ -1021,6 +1026,7 @@ impl Draw {
 /// producer cannot draw at another owner's pose, and it reaches no record, payload
 /// or geometry but its own.
 pub struct Records<'a> {
+    pub(crate) waiting: &'a mut Option<Box<dyn crate::arrival::Waits>>,
     pub(crate) store: &'a mut Store,
     pub(crate) scope: Scope,
     pub(crate) poses: &'a mut Instances,

@@ -26,8 +26,8 @@ fn seeded_unminified_definition_is_refused() {
 #[test]
 fn compaction_preserves_separate_operator_and_word_tokens() {
     const SOURCE: &str = "fn fx_test(dimensions: f32) -> f32 { return dimensions - -1.0f; }";
-    let (bytes, len) = minify::compact::<{ SOURCE.len() }>(SOURCE, true);
-    let text = std::str::from_utf8(&bytes[..len]).unwrap();
+    let packed = minify::compact::<{ SOURCE.len() }>(SOURCE, true);
+    let text = minify::text(&packed);
     assert!(text.contains("- -"));
     assert!(text.contains("return _a"));
     exact_game_render_core::validate_shader("operator boundaries", text);

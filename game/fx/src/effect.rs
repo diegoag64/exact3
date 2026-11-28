@@ -1,4 +1,4 @@
-use crate::Curve;
+use crate::{Curve, Frame, FramedEffect};
 use std::borrow::Cow;
 
 /// Index in the game's effects table; a table refuses the wrong kind or an absent id.
@@ -11,6 +11,8 @@ pub struct Refusal {
     pub effect: &'static str,
     pub field: &'static str,
     pub fix: &'static str,
+    /// Declared and installation rates; absent unless the installation rate differs.
+    pub rates: Option<(std::num::NonZeroU32, u32)>,
 }
 impl Refusal {
     pub(crate) const fn new(
@@ -24,6 +26,7 @@ impl Refusal {
             effect,
             field,
             fix,
+            rates: None,
         }
     }
 }
@@ -139,6 +142,13 @@ impl Effect {
         self.picture = Some((cell, frames));
         self
     }
+    /// Selects explicit frames; empty sequences and invalid atlas cells are refused.
+    pub const fn frames(self, frames: &'static [Frame]) -> FramedEffect {
+        FramedEffect {
+            effect: self,
+            frames,
+        }
+    }
     pub const fn additive(mut self) -> Self {
         self.additive = true;
         self
@@ -203,6 +213,7 @@ impl TrailEffect {
 pub enum Definition {
     Particle(Effect),
     Trail(TrailEffect),
+    Framed(Effect, &'static [Frame]),
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Named {
@@ -378,7 +389,12 @@ impl Table {
     pub fn effect(&self, id: Id) -> Result<&Compiled, Refusal> {
         self.rows
             .get(id.0 as usize)
-            .filter(|(r, _)| matches!(r.definition, Definition::Particle(_)))
+            .filter(|(r, _)| {
+                matches!(
+                    r.definition,
+                    Definition::Particle(_) | Definition::Framed(..)
+                )
+            })
             .map(|(_, e)| e)
             .ok_or_else(|| {
                 Refusal::new(
@@ -411,6 +427,7 @@ const fn compile(row: Named, hz: u32, cells: u32) -> Result<Compiled, Refusal> {
     let e = match row.definition {
         Definition::Particle(e) => e,
         Definition::Trail(t) => t.style,
+        Definition::Framed(e, frames) => e.picture(0, frames.len() as u32),
     };
     macro_rules! refuse {
         ($code:expr, $field:expr, $fix:expr $(,)?) => {
@@ -497,8 +514,15 @@ const fn compile(row: Named, hz: u32, cells: u32) -> Result<Compiled, Refusal> {
             "use nonnegative dimensions and drag, ordered speed and spread in 0..pi",
         ));
     }
+    if matches!(row.definition, Definition::Framed(_, frames) if frames.is_empty()) {
+        return Err(refuse!("FX08", "frames", "pass at least one frame"));
+    }
     if let Some((cell, frames)) = picture {
-        if frames == 0 || cell >= cells || frames > cells - cell {
+        if !row.definition.regions_valid(cells)
+            || frames == 0
+            || (!matches!(row.definition, Definition::Framed(..))
+                && (cell >= cells || frames > cells - cell))
+        {
             return Err(refuse!("FX08", "picture", "use cells inside the atlas"));
         }
     }
@@ -599,6 +623,7 @@ pub struct Constants<const N: usize> {
     named: [Named; N],
     rows: [(Named, Compiled); N],
     packed: [[u8; 192]; N],
+    regions: bool,
 }
 impl<const N: usize> Constants<N> {
     /// Checks every definition and packs its payload; refuses invalid content or tick rate.
@@ -606,12 +631,14 @@ impl<const N: usize> Constants<N> {
         const EMPTY: Named = Named::new("", Effect::burst(1).definition());
         let mut rows = [(EMPTY, EMPTY.checked(1)); N];
         let mut packed = [[0; 192]; N];
+        let mut regions = false;
         let mut at = 0;
         while at < N {
             let compiled = match compile(named[at], hz, u32::MAX) {
                 Ok(compiled) => compiled,
                 Err(refusal) => return Err(refusal),
             };
+            regions |= matches!(named[at].definition, Definition::Framed(..));
             packed[at] = compiled.payload();
             rows[at] = (named[at], compiled);
             at += 1;
@@ -620,6 +647,7 @@ impl<const N: usize> Constants<N> {
             named,
             rows,
             packed,
+            regions,
         })
     }
 }
@@ -656,10 +684,16 @@ impl Prepared {
 }
 /// Supplies checked content and its effect payloads; constant sources run no compiler.
 pub trait Content {
+    /// Whether this content needs explicit region resolution.
+    fn regions(&self) -> bool;
     /// Refuses invalid content, atlas bounds or an incompatible installation tick rate.
     fn compile(self, hz: u32, cells: u32) -> Result<Prepared, Refusal>;
 }
 impl Content for &[Named] {
+    fn regions(&self) -> bool {
+        self.iter()
+            .any(|row| matches!(row.definition, Definition::Framed(..)))
+    }
     fn compile(self, hz: u32, cells: u32) -> Result<Prepared, Refusal> {
         let table = Table::build(self, hz, cells)?;
         let packed = table.rows.iter().map(|(_, c)| c.payload()).collect();
@@ -667,23 +701,35 @@ impl Content for &[Named] {
     }
 }
 impl<const N: usize> Content for &[Named; N] {
+    fn regions(&self) -> bool {
+        self.as_slice().regions()
+    }
     fn compile(self, hz: u32, cells: u32) -> Result<Prepared, Refusal> {
         self.as_slice().compile(hz, cells)
     }
 }
 impl<const N: usize> Content for &'static Constants<N> {
+    fn regions(&self) -> bool {
+        self.regions
+    }
     fn compile(self, hz: u32, cells: u32) -> Result<Prepared, Refusal> {
         for (row, c) in &self.rows {
             if c.hz != hz {
-                return Err(Refusal::new(
-                    "FX00",
-                    row.name,
-                    "hz",
-                    "declare effects at this tick rate",
-                ));
+                return Err(Refusal {
+                    rates: Some((std::num::NonZeroU32::new(c.hz).unwrap(), hz)),
+                    ..Refusal::new(
+                        "FX00",
+                        row.name,
+                        "hz",
+                        "declare effects at the installation tick rate",
+                    )
+                });
             }
             if let Some((cell, frames)) = c.effect.picture {
-                if cell >= cells || frames > cells - cell {
+                if !row.definition.regions_valid(cells)
+                    || (!matches!(row.definition, Definition::Framed(..))
+                        && (cell >= cells || frames > cells - cell))
+                {
                     return Err(Refusal::new(
                         "FX08",
                         row.name,

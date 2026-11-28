@@ -12,6 +12,9 @@ exact-gpu-device.workspace = true
 naga.workspace = true
 
 [dev-dependencies]
+exact-game-asset.workspace = true
+exact-game-fx.workspace = true
+exact-game-tiles.workspace = true
 exact-game-2d.workspace = true
 exact-game-drift.workspace = true
 exact-game-mesh.workspace = true

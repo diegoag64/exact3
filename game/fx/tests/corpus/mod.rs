@@ -200,13 +200,36 @@ const TRAILS: &[TrailEffect] = &[
     TrailEffect::points(257),
     TrailEffect::points(3).spacing(0.0),
 ];
-pub const COUNT: usize = EFFECTS.len() + TRAILS.len() + 20 + COUNTS.len() + 8;
+const FRAMED: &[FramedEffect] = &[
+    Effect::burst(1)
+        .life(2)
+        .frames(&[Frame::Rect([1, 2, 3, 4])]),
+    Effect::burst(1).life(2).frames(&[Frame::Picture {
+        picture: Picture(42),
+        frame: 3,
+    }]),
+    Effect::burst(1).life(1).frames(&[
+        Frame::Cell(2),
+        Frame::Rect([0, 0, 1, 1]),
+        Frame::Picture {
+            picture: Picture(42),
+            frame: 0,
+        },
+    ]),
+];
+pub const COUNT: usize = FRAMED.len() + EFFECTS.len() + TRAILS.len() + 20 + COUNTS.len() + 8;
 pub const fn definitions(hz: u32) -> [Named; COUNT] {
     let mut rows = [Named::new("corpus", Effect::burst(1).definition()); COUNT];
     let mut at = 0;
     while at < EFFECTS.len() {
         rows[at].definition = EFFECTS[at].definition();
         at += 1;
+    }
+    let mut f = 0;
+    while f < FRAMED.len() {
+        rows[at].definition = FRAMED[f].definition();
+        at += 1;
+        f += 1;
     }
     let mut i = 0;
     while i < TRAILS.len() {

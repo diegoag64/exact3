@@ -340,7 +340,7 @@ fn seeded_a_pictures_digest_in_the_world_moves_the_capsule() {
     assert!(seeded("cap-seeded-a", false) != seeded("cap-seeded-b", true));
 }
 
-/// Whether the first picture shown after arrival draws the keeper's one record,
+/// Whether the first picture shown draws the keeper's one record,
 /// and whether that record is the placeholder (magenta), by the look report.
 fn first_shown(seed: Option<Seed>) -> (bool, bool) {
     let out = baked(
@@ -351,12 +351,11 @@ fn first_shown(seed: Option<Seed>) -> (bool, bool) {
     );
     let mut session = window(out).start.session(seed).expect("a session");
     session.attach(VIEW, [64.0, 64.0], 1.0).expect("a view");
-    while !session.arrived() {
-        let _ = session.frame(VIEW, 1.0);
+    while let Err(refusal) = session.frame(VIEW, 1.0) {
+        assert_eq!(refusal.code(), "E0171");
         session.advance(0).expect("a step");
         session.upload().expect("an upload");
     }
-    session.frame(VIEW, 1.0).expect("a frame");
     let report = session.report(VIEW, 1.0).expect("a report");
     let tints: Vec<_> = report.seen.iter().map(|s| s.placed.tint).collect();
     let magenta = tints.iter().any(|t| t[..3] == [255, 0, 255]);

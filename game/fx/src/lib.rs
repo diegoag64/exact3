@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod definition;
 mod effect;
+mod frames;
 mod history;
 mod look;
 #[doc(hidden)]
@@ -9,6 +10,7 @@ pub mod minify;
 mod particle;
 pub use effect::*;
 pub use exact_game_core::{Curve, Tick};
+pub use frames::*;
 pub use history::*;
 pub use look::*;
 pub use particle::*;
@@ -24,10 +26,7 @@ const LOCAL_SOURCE: &str = exact_game_math::shader_text!(
 );
 pub const LOCAL_WGSL: &str = {
     const TEXT: ([u8; LOCAL_SOURCE.len()], usize) = minify::compact(LOCAL_SOURCE, true);
-    match std::str::from_utf8(TEXT.0.split_at(TEXT.1).0) {
-        Ok(text) => text,
-        Err(_) => panic!("generated shader is UTF-8"),
-    }
+    minify::text(&TEXT)
 };
 const fn shader_part(from: &str, to: &str) -> &'static str {
     const fn find(text: &[u8], name: &[u8]) -> usize {

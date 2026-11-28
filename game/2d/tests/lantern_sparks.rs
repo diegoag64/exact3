@@ -98,3 +98,30 @@ fn native_bell_frame_readings() {
         );
     }
 }
+
+const REPORT_PINS: [u64; 3] = [
+    6706983117349044899,
+    16757317588689381055,
+    5044490925693972236,
+];
+fn reports(omit: bool) -> [u64; 3] {
+    [41, 50, 64].map(|tick| lantern_frames::report_digest(tick, omit))
+}
+#[test]
+fn bell_particle_reports_are_pinned_at_41_50_and_64() {
+    let pins = reports(false);
+    eprintln!("bell particle report pins: {pins:?}");
+    assert_eq!(pins, REPORT_PINS);
+    if let Ok(dir) = std::env::var("PARTICLE_RECORD") {
+        std::fs::write(
+            format!("{dir}/lantern-reports.json"),
+            format!("[\"{}\",\"{}\",\"{}\"]", pins[0], pins[1], pins[2]),
+        )
+        .unwrap();
+    }
+}
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_missing_spark_report_is_refused() {
+    assert_ne!(reports(true), REPORT_PINS);
+}

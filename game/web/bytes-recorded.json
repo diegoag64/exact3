@@ -20,12 +20,16 @@
   },
   "lantern-field": {
     "total": 231142,
-    "grow": [],
+    "grow": [
+      {"bytes": 120, "for": "typed particle frame selection with the region and report evaluators omitted from the drawing page"}
+    ],
     "tierAllowance": {"bytes": 8192, "for": "every capability crate the tier admits, linked with Lantern Field's own rules and content, reads over the tier's budget for those crates"}
   },
   "lantern-field-stable": {
     "total": 271569,
-    "grow": [],
+    "grow": [
+      {"bytes": 52, "for": "typed particle frame selection with the region and report evaluators omitted from the drawing page"}
+    ],
     "tierAllowance": {"bytes": 48128, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, over Lantern Field's own excess on nightly"}
   },
   "sounding-nightly": {

@@ -1,9 +1,13 @@
 //! The installed shader is compared with the table, through device readback.
+#[path = "particle_arrival/mod.rs"]
+mod arrival;
 mod common;
 #[path = "../../fx/tests/corpus/mod.rs"]
 mod corpus;
 #[path = "particle_density/mod.rs"]
 mod density;
+#[path = "particle_frames/mod.rs"]
+mod frames;
 #[path = "particle_quad/mod.rs"]
 mod quad;
 #[path = "particle_regions/mod.rs"]
@@ -418,7 +422,13 @@ fn law(seed: u8) -> Check {
         expectations.push(format!("{{\"quad\":{bounds:?}}}"));
         recordings.extend([target, frame]);
     }
-    for (target, frame, pixels) in surface::frames(0).into_iter().chain(regions::frames(false)) {
+    for (target, frame, pixels) in surface::frames(0)
+        .into_iter()
+        .chain(regions::frames(false))
+        .chain(frames::frames(false))
+        .chain(arrival::frames(0, false))
+        .chain(arrival::frames(0, true))
+    {
         let mut device = gpu::open("particle surfaces").ok_or("no surface device")?;
         gpu::submit(&mut device, &target)?;
         let actual = gpu::submit(&mut device, &frame)?.ok_or("no surface readback")?;
@@ -558,4 +568,26 @@ fn kept_atlas_is_sampled_by_particle_and_sprite() {
 #[test]
 fn seeded_lost_kept_atlas_anchor_is_refused() {
     refused(regions_law(true), "particle surface");
+}
+
+fn explicit_regions(seed: bool) -> Check {
+    for (index, (target, frame, expected)) in frames::frames(seed).into_iter().enumerate() {
+        let mut device = gpu::open("explicit particle regions").ok_or("no device")?;
+        gpu::submit(&mut device, &target)?;
+        let actual = gpu::submit(&mut device, &frame)?.ok_or("no region readback")?;
+        if let Ok(dir) = std::env::var("PARTICLE_EVIDENCE") {
+            std::fs::write(format!("{dir}/file-frame-{index}.rgba"), &actual).unwrap();
+        }
+        surface::compare(&actual, &expected)?;
+    }
+    Ok(())
+}
+#[test]
+fn explicit_regions_and_short_lives_match_their_pixels() {
+    explicit_regions(false).unwrap();
+}
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_explicit_frame_zero_is_refused() {
+    refused(explicit_regions(true), "particle surface");
 }

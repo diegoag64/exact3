@@ -5,6 +5,14 @@
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderFault {
+    /// Only the producer of the last pixel write is visited.
+    ArrivalOwnProducerOnly,
+    /// An empty arrival list scans every registered producer.
+    ArrivalIdleScan,
+    /// Arrival replays the already consumed world presentation.
+    ArrivalReadsWorld,
+    /// A ready wait survives its pending-frame visit.
+    ArrivalWaitRetained,
     /// Counted planning repeatedly scans its count index.
     CountPlanningScan,
     /// Equal-pose breaks notify ordinary subscribers.

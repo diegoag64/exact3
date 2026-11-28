@@ -48,9 +48,10 @@ pub(crate) const GLYPH_STRIDE: u32 = 8_192;
 
 /// What only sprites that ask for layers reach (`Sprites::layers`): a page whose
 /// sprites ask for none links none of it.
-pub(crate) trait Pictures: 'static {
+pub(crate) trait Pictures: crate::report::Sample + 'static {
     fn ask(&mut self, filter: Filter, layers: Layers);
     fn shelve(&mut self, shelf: Shelf);
+    fn shelf(&self) -> Option<(&Shelf, &Rc<RefCell<GlyphPictures>>)>;
     /// States that the producer's computed atlas is the picture `handle`.
     fn keep_atlas(&mut self, handle: u64, size: [u32; 2]);
     /// States that the text kind draws glyphs from the picture `handle`: the
@@ -118,6 +119,10 @@ pub(crate) struct Arrays {
 }
 
 impl Pictures for Arrays {
+    fn shelf(&self) -> Option<(&Shelf, &Rc<RefCell<GlyphPictures>>)> {
+        self.shelf.as_ref().map(|shelf| (shelf, &self.glyph_sets))
+    }
+
     fn ask(&mut self, filter: Filter, layers: Layers) {
         self.layers[of(filter)] = Some(layers);
     }

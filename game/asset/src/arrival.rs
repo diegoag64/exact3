@@ -70,6 +70,11 @@ pub struct Found {
 pub type Placed = (Sampling, u32, [u32; 4]);
 
 impl Shelf {
+    /// Whether every picture of the start group has been written.
+    pub fn ready(&self) -> bool {
+        self.0.borrow().arrived
+    }
+
     /// A layer's side and the nearest and the linear array's layers, once a
     /// catalogue is shelved.
     pub fn arrays(&self) -> Option<(u32, [u32; 2])> {

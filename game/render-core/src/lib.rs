@@ -81,6 +81,7 @@ mod snippet;
 mod time;
 mod view;
 
+pub use arrival::RetainedDraw;
 pub use exact_gpu_device::{Filter, VertexFormat};
 pub use frame::{
     EffectReport, LookReport, ParameterReport, PassCamera, PassTarget, ScheduledPass, Totals,

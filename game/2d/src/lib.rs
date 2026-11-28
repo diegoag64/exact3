@@ -281,6 +281,7 @@ pub enum Fault2d {
     PayloadIndexedText,
     /// Sprites are drawn binding by binding, as one batch a binding would draw them.
     BatchPerBinding,
+    ArrivalAsleep,
 }
 
 /// The layer's depth broken on purpose, for an acceptance check to refuse.
@@ -478,6 +479,8 @@ fn pos(v: f32) -> bool {
 #[derive(Default)]
 struct DebugState {
     #[cfg(debug_assertions)]
+    arrival_seed: std::rc::Rc<std::cell::Cell<u8>>,
+    #[cfg(debug_assertions)]
     number_metrics: bool,
     #[cfg(debug_assertions)]
     builtin_advance: Option<f32>,
@@ -546,6 +549,9 @@ pub(crate) trait Kind2d: 'static {
 }
 
 trait Extras: 'static {
+    fn pixel_art(&self) -> bool {
+        false
+    }
     fn batch(&self, batch: Batch, _: Blend) -> Batch {
         batch
     }
@@ -573,6 +579,9 @@ trait Extras: 'static {
 struct KindList([Option<Box<dyn Kind2d>>; 4]);
 
 impl Extras for KindList {
+    fn pixel_art(&self) -> bool {
+        self.0[KindTag::Pixel as usize].is_some()
+    }
     fn register(&mut self, r: &mut Registrar<'_>, parts: &mut shader::Parts, faults: u32) {
         let mut shared_atlas = false;
         for kind in self.0.iter_mut().flatten() {
@@ -1079,22 +1088,14 @@ impl SyncState<'_> {
         };
         // A layer's sprite adds its kind and its layer to the record's word; a
         // picture's is placed where it arrived, and draws nothing until it has.
-        let (uv, sample, picture) = match (region, self.layers) {
-            (Region::Layer { .. } | Region::Picture { .. }, Some(layers)) => {
-                match layers.place(region, flip, &mut pivot) {
-                    Some(placed) => placed,
-                    #[cfg(debug_assertions)]
-                    None => return self.unarrived(out, owner, part, s, offset, y, extra, extras),
-                    #[cfg(not(debug_assertions))]
-                    None => {
-                        Self::remove_part(out, owner, part);
-                        return None;
-                    }
-                }
-            }
-            _ => {
-                let (uv, sample) = self.atlas.region_uv_and_colour(region, flip);
-                (uv, sample, 0)
+        let (uv, sample, picture) = match self.resolve_region(region, flip, &mut pivot) {
+            Some(placed) => placed,
+            #[cfg(debug_assertions)]
+            None => return self.unarrived(out, owner, part, s, offset, y, extra, extras),
+            #[cfg(not(debug_assertions))]
+            None => {
+                Self::remove_part(out, owner, part);
+                return None;
             }
         };
         let extra_word = if extra != 0 {

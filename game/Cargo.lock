@@ -698,6 +698,7 @@ dependencies = [
 name = "exact-game-fx"
 version = "0.1.0"
 dependencies = [
+ "exact-game-asset",
  "exact-game-core",
  "exact-game-math",
  "exact-game-render-core",
@@ -911,10 +912,13 @@ name = "exact-game-render-core"
 version = "0.1.0"
 dependencies = [
  "exact-game-2d",
+ "exact-game-asset",
  "exact-game-core",
  "exact-game-drift",
+ "exact-game-fx",
  "exact-game-math",
  "exact-game-mesh",
+ "exact-game-tiles",
  "exact-gpu-device",
  "exact-gpu-wgpu",
  "naga",

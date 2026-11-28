@@ -65,3 +65,11 @@ pub const fn compact<const N: usize>(source: &str, shorten: bool) -> ([u8; N], u
     }
     (out, len)
 }
+
+/// Reads the valid prefix of compacted shader bytes; refuses non-UTF-8 output.
+pub const fn text<const N: usize>(packed: &([u8; N], usize)) -> &str {
+    match std::str::from_utf8(packed.0.split_at(packed.1).0) {
+        Ok(text) => text,
+        Err(_) => panic!("generated shader is UTF-8"),
+    }
+}

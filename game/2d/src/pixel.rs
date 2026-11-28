@@ -152,22 +152,28 @@ pub(crate) fn report<S: crate::report::Sample>(
     out: &mut Reported<'_>,
     source: &S,
 ) {
-    out.each(|posed| {
-        let ([x0, y0, x1, y1], layer, tint, factor) = local_bounds(posed, source)?;
-        let anchor = posed.pose.transform(Vec3::ZERO);
-        let mut rect = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-        for [lx, ly] in [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] {
-            let world = posed.pose.transform(Vec3::new(lx, ly, 0.0));
-            let [x, y, _] = view.project_2d(world, anchor, factor, true, false)?;
-            rect = [
-                rect[0].min(x),
-                rect[1].min(y),
-                rect[2].max(x),
-                rect[3].max(y),
-            ];
-        }
-        let center = Vec3::new((x0 + x1) * 0.5, (y0 + y1) * 0.5, 0.0);
-        let depth = view.project_2d(posed.pose.transform(center), anchor, factor, true, false)?[2];
-        Some(Placed::new(rect, depth).layer(layer).tint(tint))
-    });
+    out.each(|posed| place_one(view, posed, source));
+}
+
+pub(crate) fn place_one<S: crate::report::Sample + ?Sized>(
+    view: &ViewMath,
+    posed: &exact_game_render_core::Posed<'_>,
+    source: &S,
+) -> Option<Placed> {
+    let ([x0, y0, x1, y1], layer, tint, factor) = local_bounds(posed, source)?;
+    let anchor = posed.pose.transform(Vec3::ZERO);
+    let mut rect = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for [lx, ly] in [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] {
+        let world = posed.pose.transform(Vec3::new(lx, ly, 0.0));
+        let [x, y, _] = view.project_2d(world, anchor, factor, true, false)?;
+        rect = [
+            rect[0].min(x),
+            rect[1].min(y),
+            rect[2].max(x),
+            rect[3].max(y),
+        ];
+    }
+    let center = Vec3::new((x0 + x1) * 0.5, (y0 + y1) * 0.5, 0.0);
+    let depth = view.project_2d(posed.pose.transform(center), anchor, factor, true, false)?[2];
+    Some(Placed::new(rect, depth).layer(layer).tint(tint))
 }

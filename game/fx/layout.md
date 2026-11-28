@@ -41,7 +41,22 @@ values retain their two's-complement bits. No Rust padding is transmitted.
 | 112, 116 | first cell (0xffffffff means soft dot), frame count |
 | 120, 124, 128 | additive, world space, drawn births per second |
 | 132, 136 | 2D producer's atlas columns and rows; zero in the hostless payload |
-| 140..192 | reserved zero words |
+| 140 | producer-relative offset in 48-byte records to explicit frames; zero for the cell-run form |
+| 144..192 | reserved zero words |
+
+`Frame` and `FramedEffect` live in `game/fx`; their file reference is the asset
+crate's `Picture`, so neither type depends on a producer. An explicit sequence
+keeps one 48-byte sprite-layout record per frame after the effect records: size
+and pivot at bytes 0..16, UV bounds at 16..32, offset at 32..40, sample at 40..44,
+and picture kind and array layer at 44..48. The 2D producer resolves these through
+the sprite's atlas/picture path. Word 35 holds the frame run's relative offset.
+A constant table without explicit frames selects a kind with no region resolver
+or region shader. Installation refuses a compiled framed row whose content declares
+no regions. An empty explicit list asks for at least one frame.
+Unarrived file frames retain their payload slots as pending. Later syncs visit only
+pending slots and replace each once its picture is available. A pending frame draws
+the sprite placeholder in development and nothing in release; its report agrees.
+The cell-run shorthand keeps its original payload bytes.
 
 `Compiled::payload` is 192 bytes, four 48-byte producer records. Curves use the
 core's tags: Linear 0, EaseIn 1, EaseOut 2, EaseInOut 3, Step 4. Shapes are point 0,

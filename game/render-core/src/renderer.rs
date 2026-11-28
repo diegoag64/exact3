@@ -29,6 +29,9 @@ struct LookSource<'a> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RenderCounters {
+    /// Arrival list checks, shelf tests and producer visits, in development builds.
+    #[cfg(debug_assertions)]
+    pub arrival_work: [u64; 3],
     /// Bytes syncs marked for upload: poses, records, payloads, the draw order and
     /// rewritten vertices.
     pub bytes_uploaded: u64,
@@ -154,7 +157,7 @@ pub struct Renderer {
     breaks: Vec<u32>,
     /// Advances at each sync that changed what every view shows, and at a rebuild.
     pub(crate) epoch: u64,
-    state: PoseMap,
+    pub(crate) state: PoseMap,
     moved_entities: Vec<u32>,
     faults: u128,
     pub(crate) pixel: Option<Box<dyn PixelHook>>,
@@ -162,6 +165,11 @@ pub struct Renderer {
     /// What a producer that registered an array installed.
     layers: Option<&'static crate::layers::LayerHooks>,
     arrival: bool,
+    pub(crate) waiting: Option<Box<dyn crate::arrival::Waits>>,
+    #[cfg(debug_assertions)]
+    pub(crate) last_picture_writer: Option<u32>,
+    #[cfg(debug_assertions)]
+    pub(crate) arrival_work: [u64; 3],
     /// The producer that declared depth passes, and the post producer's frame
     /// with them merged.
     pub(crate) depth: Option<usize>,
@@ -208,6 +216,11 @@ impl Renderer {
             retired_post_views: Vec::new(),
             layers: None,
             arrival: false,
+            waiting: None,
+            #[cfg(debug_assertions)]
+            last_picture_writer: None,
+            #[cfg(debug_assertions)]
+            arrival_work: [0; 3],
             depth: None,
             frame_step: None,
             merged: None,
@@ -455,7 +468,12 @@ impl Renderer {
                 slot.store.clear_pending();
             }
         }
-        if !same || looks.serial() != self.serial {
+        #[cfg(debug_assertions)]
+        let replay = self.fault(RenderFault::ArrivalReadsWorld)
+            && self.waiting.as_ref().is_some_and(|w| w.ready());
+        #[cfg(not(debug_assertions))]
+        let replay = false;
+        if !same || looks.serial() != self.serial || replay {
             self.read_world(sim, same);
         }
         let world = self.counters;
@@ -463,6 +481,19 @@ impl Renderer {
             self.read_view(sim, view, over);
         }
         let views = self.counters;
+        #[cfg(debug_assertions)]
+        {
+            self.arrival_work[0] += 1;
+            if self.fault(RenderFault::ArrivalIdleScan) {
+                for slot in &self.slots {
+                    std::hint::black_box(slot.registered.owner);
+                    self.arrival_work[1] += 1;
+                }
+            }
+        }
+        if let Some(waiting) = self.waiting.take() {
+            waiting.sync(self);
+        }
         self.counters.bytes_uploaded += self.poses.finish(
             self.fault(RenderFault::StalePose),
             self.fault(RenderFault::PoseRunSlotBySlot),
@@ -855,6 +886,7 @@ impl Renderer {
                 restart,
             };
             let mut records = Records {
+                waiting: &mut self.waiting,
                 store: &mut slot.store,
                 scope,
                 poses: &mut self.poses.instances,
@@ -1021,6 +1053,9 @@ impl Renderer {
             (true, true, crate::producer::RestartRead::default()),
             (self.tick, seat.tick, None),
         );
+        if let Some(waiting) = self.waiting.take() {
+            self.waiting = waiting.retire(Some(view));
+        }
         // What a producer left of the view goes too.
         for (producer, slot) in self.slots.iter_mut().enumerate() {
             for key in slot.store.keys(Some(view)) {
@@ -1075,6 +1110,7 @@ impl Renderer {
         let mut counters = self.counters;
         #[cfg(debug_assertions)]
         {
+            counters.arrival_work = self.arrival_work;
             counters.layer_bytes += self.gpu.layer_bytes;
         }
         #[cfg(debug_assertions)]
@@ -1215,7 +1251,7 @@ impl PoseMap {
         }
     }
 
-    fn update(
+    pub(crate) fn update(
         &mut self,
         producer: usize,
         store: &mut Store,

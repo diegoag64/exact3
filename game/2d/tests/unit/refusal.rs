@@ -15,6 +15,11 @@ fn every_delivery_refusal_preserves_code_and_arguments() {
     use Argument::{Float as F, Text as T, Unsigned as U};
     let cases = [
         data(
+            || particle_rate("sparks", 120, 60),
+            "E0851",
+            vec![T("sparks"), U(120), U(60)],
+        ),
+        data(
             || atlas_size(2, 3, 24, 4),
             "E0200",
             vec![U(2), U(3), U(24), U(4)],

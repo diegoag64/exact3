@@ -168,7 +168,7 @@ impl Sample for () {
 
 /// A record's rectangle about its pose, its draw layer, its colour as tinted and its
 /// parallax factor.
-pub(crate) fn local_bounds<S: Sample>(
+pub(crate) fn local_bounds<S: Sample + ?Sized>(
     posed: &exact_game_render_core::Posed<'_>,
     source: &S,
 ) -> Option<([f32; 4], i32, [u8; 4], f32)> {
@@ -218,20 +218,26 @@ pub(crate) fn local_bounds<S: Sample>(
 }
 
 pub(super) fn place<S: Sample>(view: &ViewMath, out: &mut Reported<'_>, source: &S) {
-    out.each(|posed| {
-        let ([x0, y0, x1, y1], layer, tint, _) = local_bounds(posed, source)?;
-        let mut rect = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-        for [lx, ly] in [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] {
-            let [x, y, _] = view.project(posed.pose.transform(Vec3::new(lx, ly, 0.0)))?;
-            rect = [
-                rect[0].min(x),
-                rect[1].min(y),
-                rect[2].max(x),
-                rect[3].max(y),
-            ];
-        }
-        let center = Vec3::new((x0 + x1) * 0.5, (y0 + y1) * 0.5, 0.0);
-        let depth = view.project(posed.pose.transform(center))?[2];
-        Some(Placed::new(rect, depth).layer(layer).tint(tint))
-    });
+    out.each(|posed| place_one(view, posed, source));
+}
+
+pub(super) fn place_one<S: crate::report::Sample + ?Sized>(
+    view: &ViewMath,
+    posed: &exact_game_render_core::Posed<'_>,
+    source: &S,
+) -> Option<Placed> {
+    let ([x0, y0, x1, y1], layer, tint, _) = local_bounds(posed, source)?;
+    let mut rect = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for [lx, ly] in [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] {
+        let [x, y, _] = view.project(posed.pose.transform(Vec3::new(lx, ly, 0.0)))?;
+        rect = [
+            rect[0].min(x),
+            rect[1].min(y),
+            rect[2].max(x),
+            rect[3].max(y),
+        ];
+    }
+    let center = Vec3::new((x0 + x1) * 0.5, (y0 + y1) * 0.5, 0.0);
+    let depth = view.project(posed.pose.transform(center))?[2];
+    Some(Placed::new(rect, depth).layer(layer).tint(tint))
 }

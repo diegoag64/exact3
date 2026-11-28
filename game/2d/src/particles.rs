@@ -1,7 +1,9 @@
 //! Local particle generations in the producer's existing blend and pose order.
 use super::*;
+#[path = "particle_report.rs"]
+mod report;
 use exact_game_core::{Tick, ViewId};
-use exact_game_fx::{Content, Emit, Generation, Ring, Table};
+use exact_game_fx::{Content, Definition, Emit, Generation, Ring, Table};
 
 /// The world's tick rate and the whole-look admission budget.
 #[derive(Clone, Copy)]
@@ -27,11 +29,38 @@ impl Sprites {
     /// Adds particles at the game's tick rate and slot budget. World space needs the next lane.
     #[inline]
     pub fn particles_with(self, effects: impl Content, options: ParticleOptions) -> Self {
-        let (table, packed) = checked(effects.compile(options.hz, self.atlas.cells())).into_parts();
+        if effects.regions() {
+            self.particle_content::<true, false>(effects, options)
+        } else {
+            self.particle_content::<false, false>(effects, options)
+        }
+    }
+    #[inline]
+    fn particle_content<const REGIONS: bool, const REPORT: bool>(
+        self,
+        effects: impl Content,
+        options: ParticleOptions,
+    ) -> Self {
+        let prepared = effects
+            .compile(options.hz, self.atlas.cells())
+            .inspect_err(|r| {
+                if let Some((declared, installation)) = r.rates {
+                    refusal::particle_rate(r.effect, declared.get(), installation);
+                }
+            });
+        let (table, packed) = checked(prepared).into_parts();
         let mut payloads = Vec::new();
         for ((row, _), mut bytes) in table.rows().iter().zip(packed) {
+            if !REGIONS && matches!(row.definition, Definition::Framed(..)) {
+                refusal::particle(
+                    "FX12",
+                    row.name,
+                    "content.regions",
+                    "declare the regions capability",
+                );
+            }
             match row.definition {
-                exact_game_fx::Definition::Particle(e) => {
+                Definition::Particle(e) | Definition::Framed(e, _) => {
                     if e.world {
                         refusal::particle(
                             "FX12",
@@ -43,28 +72,24 @@ impl Sprites {
                     for (at, value) in self.atlas.grid.into_iter().enumerate() {
                         bytes[132 + at * 4..136 + at * 4].copy_from_slice(&value.to_le_bytes());
                     }
-                    payloads.extend(
-                        bytes
-                            .chunks_exact(48)
-                            .map(|p| <[u8; 48]>::try_from(p).unwrap()),
-                    );
+                    payloads.extend_from_slice(bytes.as_chunks::<48>().0);
                 }
-                exact_game_fx::Definition::Trail(_) => payloads.extend([[0; 48]; 4]),
+                Definition::Trail(_) => payloads.extend([[0; 48]; 4]),
             }
         }
         if options.ring_entries == 0 {
-            self.install_particles::<false>(table, payloads, options)
+            self.install_particles::<false, REGIONS, REPORT>(table, payloads, options)
         } else {
-            self.install_particles::<true>(table, payloads, options)
+            self.install_particles::<true, REGIONS, REPORT>(table, payloads, options)
         }
     }
-    fn install_particles<const HISTORY: bool>(
+    fn install_particles<const HISTORY: bool, const REGIONS: bool, const REPORT: bool>(
         mut self,
         table: Table,
         payloads: Vec<[u8; 48]>,
         options: ParticleOptions,
     ) -> Self {
-        self.extras = Some(Box::new(Particles::<HISTORY> {
+        self.extras = Some(Box::new(Particles::<HISTORY, REGIONS, REPORT> {
             other: self
                 .extras
                 .take()
@@ -76,6 +101,7 @@ impl Sprites {
             scopes: Vec::new(),
             budget: options.slots,
             ring_budget: options.ring_entries,
+            pending_frames: Vec::new(),
         }));
         self.particle_layers()
     }
@@ -112,7 +138,7 @@ struct Scope {
     rows: Vec<Held>,
     deadline: Option<Tick>,
 }
-struct Particles<const HISTORY: bool> {
+struct Particles<const HISTORY: bool, const REGIONS: bool, const REPORT: bool> {
     other: Box<dyn Extras>,
     table: Table,
     payloads: Vec<[u8; 48]>,
@@ -121,6 +147,7 @@ struct Particles<const HISTORY: bool> {
     scopes: Vec<Scope>,
     budget: u32,
     ring_budget: u32,
+    pending_frames: Vec<(usize, exact_game_fx::Frame)>,
 }
 impl Held {
     fn remove(&mut self, out: &mut Records<'_>) {
@@ -188,9 +215,28 @@ impl Held {
         }
     }
 }
-impl<const HISTORY: bool> Extras for Particles<HISTORY> {
+impl<const HISTORY: bool, const REGIONS: bool, const REPORT: bool>
+    Particles<HISTORY, REGIONS, REPORT>
+{
+    fn pending(&mut self, sprites: &mut SyncState<'_>, out: &mut Records<'_>) {
+        if let Some(run) = self.effects.filter(|_| REGIONS) {
+            pictures::resolve_pending(
+                &mut self.pending_frames,
+                &mut self.payloads,
+                |frame| sprites.particle_region(frame),
+                |at, bytes| out.payload_at(run, at as u32, bytes),
+            );
+        }
+    }
+}
+impl<const HISTORY: bool, const REGIONS: bool, const REPORT: bool> Extras
+    for Particles<HISTORY, REGIONS, REPORT>
+{
     fn register(&mut self, r: &mut Registrar<'_>, parts: &mut shader::Parts, faults: u32) {
         self.other.register(r, parts, faults);
+        if REGIONS {
+            r.pending_pictures();
+        }
         r.look::<Emit>();
         r.report_rejections();
         r.deadline();
@@ -209,16 +255,52 @@ impl<const HISTORY: bool> Extras for Particles<HISTORY> {
         let mut source = self.other.patch_shader(wgsl, faults);
         source.push_str(exact_game_fx::LOCAL_WGSL);
         source.push_str(SHADER);
-        source.push_str(PICTURE);
+        source.push_str(if REGIONS {
+            exact_game_fx::REGION_PICTURE
+        } else {
+            PICTURE
+        });
+        if REGIONS {
+            source = source
+                .replace(
+                    "if particle.frame!=0xffffffffu{",
+                    exact_game_fx::REGION_VERTEX,
+                )
+                .replace("if in.meta_word==0u", "if in.meta_word!=14u");
+        }
         source
     }
     fn sync(&mut self, sprites: &mut SyncState<'_>, c: &Changes<'_>, out: &mut Records<'_>) {
         if self.effects.is_none() && !self.payloads.is_empty() {
+            if REGIONS {
+                let mut at = self.payloads.len();
+                self.table.pack_regions(&mut self.payloads, |frame| {
+                    let bytes = sprites.particle_region(frame).unwrap_or_else(|| {
+                        self.pending_frames.push((at, frame));
+                        pictures::pending_particle()
+                    });
+                    at += 1;
+                    bytes
+                });
+            }
             let run = out.payloads(self.payloads.len() as u32);
             for (at, bytes) in self.payloads.iter().enumerate() {
                 out.payload_at(run, at as u32, bytes);
             }
             self.effects = Some(run);
+        }
+        // A wait only causes a sync; every sync resolves a ready shelf's pending frames.
+        if REGIONS && !self.pending_frames.is_empty() && !sprites.fault(Fault2d::ArrivalAsleep) {
+            if sprites.shelf_ready() {
+                if c.arrival() || !sprites.arrival_seed(1) {
+                    self.pending(sprites, out);
+                }
+            } else if !sprites.arrival_seed(2) {
+                sprites.wait_for_shelf(out);
+            }
+        }
+        if c.arrival() {
+            return;
         }
         self.other.sync(sprites, c, out);
         let restart = c.restart();
@@ -321,15 +403,12 @@ impl<const HISTORY: bool> Extras for Particles<HISTORY> {
         let mut at = 0;
         while at < scope.rows.len() {
             let end = at + scope.rows[at..].partition_point(|h| h.owner == scope.rows[at].owner);
-            let (slots, entries) =
-                scope.rows[at..end]
-                    .iter()
-                    .fold((0, 0), |(slots, entries), held| {
-                        (
-                            slots + checked(self.table.effect(held.look.effect)).slots,
-                            entries + held.entries(),
-                        )
-                    });
+            let mut slots = 0;
+            let mut entries = 0;
+            for held in &scope.rows[at..end] {
+                slots += checked(self.table.effect(held.look.effect)).slots;
+                entries += held.entries();
+            }
             fits &= slots <= remaining && entries <= rings;
             if fits {
                 remaining -= slots;
@@ -422,10 +501,8 @@ impl<const HISTORY: bool> Extras for Particles<HISTORY> {
         }
     }
     fn batch(&self, batch: Batch, blend: Blend) -> Batch {
-        batch.counted(
-            self.pipelines.expect("registered particles")[usize::from(blend == Blend::Add)],
-            6,
-        )
+        let pipelines = self.pipelines.expect("registered particles");
+        batch.counted(pipelines[usize::from(blend == Blend::Add)], 6)
     }
     fn until(&self, view: ViewId) -> Option<Tick> {
         self.scopes
@@ -446,16 +523,7 @@ impl<const HISTORY: bool> Extras for Particles<HISTORY> {
         out: &mut Reported<'_>,
         layers: Option<&dyn layers::Pictures>,
     ) -> bool {
-        for scope in &self.scopes {
-            if scope.view == out.view() {
-                for held in &scope.rows {
-                    if held.payload.is_none() && held.part == PART {
-                        out.reject(&held.owner, "particle budget: raise slots or ring entries");
-                    }
-                }
-            }
-        }
-        self.other.report(view, out, layers)
+        self.report_kind(view, out, layers)
     }
     fn ensure(&mut self, tag: KindTag, make: fn() -> Box<dyn Kind2d>) -> &mut dyn Kind2d {
         self.other.ensure(tag, make)
@@ -473,10 +541,7 @@ impl<const HISTORY: bool> Extras for Particles<HISTORY> {
 const PICTURE: &str = "fn particle_picture(in:VertexOut)->vec4f{return textureSampleLevel(sprite_atlas, sprite_sampler, in.uv_or_local, 0.0)*in.colour;}";
 const SHADER: &str = {
     const TEXT: ([u8; SOURCE.len()], usize) = exact_game_fx::minify::compact(SOURCE, false);
-    match std::str::from_utf8(TEXT.0.split_at(TEXT.1).0) {
-        Ok(text) => text,
-        Err(_) => panic!("particle shader is UTF-8"),
-    }
+    exact_game_fx::minify::text(&TEXT)
 };
 const SOURCE: &str = r#"
 fn fx_word(base: u32, offset: u32) -> u32 {

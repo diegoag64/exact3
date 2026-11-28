@@ -291,3 +291,109 @@ fn prepared(set: Pending, past: u32) -> PreparedSet {
         kerning: set.kerning,
     }
 }
+
+impl crate::SyncState<'_> {
+    #[inline(always)]
+    pub(crate) fn resolve_region(
+        &self,
+        region: crate::Region,
+        flip: [bool; 2],
+        pivot: &mut exact_game_core::math::Vec2,
+    ) -> Option<([f32; 4], [u8; 4], u32)> {
+        match (region, self.layers) {
+            (crate::Region::Layer { .. } | crate::Region::Picture { .. }, Some(layers)) => {
+                layers.place(region, flip, pivot)
+            }
+            _ => {
+                let (uv, sample) = self.atlas.region_uv_and_colour(region, flip);
+                Some((uv, sample, 0))
+            }
+        }
+    }
+}
+
+impl crate::SyncState<'_> {
+    pub(crate) fn particle_region(&self, frame: exact_game_fx::Frame) -> Option<[u8; 48]> {
+        use crate::{Sprite, Vec2};
+        use exact_game_fx::Frame;
+        let sprite = match frame {
+            Frame::Cell(cell) => Sprite::cell(cell, Vec2::ONE),
+            Frame::Rect([x, y, w, h]) => Sprite::rect(x, y, w, h, Vec2::ONE),
+            Frame::Picture { picture, frame } => Sprite::of(picture).frame(frame),
+        };
+        let mut pivot = sprite.pivot;
+        let (uv, sample, kind) = self.resolve_region(sprite.region, sprite.flip, &mut pivot)?;
+        Some(crate::encode_payload(
+            [1.0, 1.0, pivot.x, pivot.y],
+            uv,
+            [0.0; 2],
+            u32::from_le_bytes(sample),
+            kind,
+        ))
+    }
+}
+pub(crate) fn pending_particle() -> [u8; 48] {
+    let mut bytes = [0; 48];
+    for (at, value) in [1.0_f32, 1.0, 0.5, 0.5].into_iter().enumerate() {
+        bytes[at * 4..at * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes[44] = if cfg!(debug_assertions) { 13 } else { 15 };
+    bytes
+}
+pub(crate) fn resolve_pending(
+    pending: &mut Vec<(usize, exact_game_fx::Frame)>,
+    payloads: &mut [[u8; 48]],
+    mut resolve: impl FnMut(exact_game_fx::Frame) -> Option<[u8; 48]>,
+    mut write: impl FnMut(usize, &[u8; 48]),
+) {
+    pending.retain(|&(slot, frame)| {
+        let Some(bytes) = resolve(frame) else {
+            return true;
+        };
+        payloads[slot] = bytes;
+        write(slot, &bytes);
+        false
+    });
+}
+
+#[cfg(all(test, debug_assertions))]
+#[path = "../tests/unit/particle_pending.rs"]
+mod particle_pending;
+
+impl crate::SyncState<'_> {
+    pub(crate) fn shelf_ready(&self) -> bool {
+        self.layers
+            .and_then(|layers| layers.shelf())
+            .is_some_and(|(shelf, _)| shelf.ready())
+    }
+    pub(crate) fn wait_for_shelf(&self, out: &mut exact_game_render_core::Records<'_>) {
+        if let Some((shelf, key)) = self
+            .layers
+            .and_then(|layers| layers.shelf())
+            .filter(|(shelf, _)| !shelf.ready())
+        {
+            let shelf = shelf.clone();
+            out.wait_for_ready(key, move || shelf.ready());
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Sprites {
+    /// Seeds dispatch-only resolution (1) or missing registration (2) for state checks.
+    #[doc(hidden)]
+    pub fn seed_particle_sync(&mut self, seed: std::rc::Rc<std::cell::Cell<u8>>) {
+        self.debug.arrival_seed = seed;
+    }
+}
+impl crate::SyncState<'_> {
+    pub(crate) fn arrival_seed(&self, seed: u8) -> bool {
+        #[cfg(debug_assertions)]
+        return self.debug.arrival_seed.get() == seed;
+        #[cfg(not(debug_assertions))]
+        {
+            let _ = seed;
+            false
+        }
+    }
+}

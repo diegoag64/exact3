@@ -176,7 +176,12 @@ fn find_keeper(w: &World) -> Entity {
 
 /// The game's atlas: keeper, lit lantern, dark lantern and moth.
 pub fn sprites() -> Sprites {
-    Sprites::new(Atlas::flat(
+    sprites_with_report::<false>()
+}
+
+/// The game's sprites, with optional CPU particle places for an inspecting caller.
+pub fn sprites_with_report<const REPORT: bool>() -> Sprites {
+    let sprites = Sprites::new(Atlas::flat(
         8,
         4,
         &[
@@ -188,15 +193,17 @@ pub fn sprites() -> Sprites {
     ))
     .shapes()
     .numbers()
-    .text()
-    .particles_with(
-        EFFECTS,
-        exact_game_2d::ParticleOptions {
-            hz: HZ,
-            slots: 24,
-            ring_entries: 0,
-        },
-    )
+    .text();
+    let options = exact_game_2d::ParticleOptions {
+        hz: HZ,
+        slots: 24,
+        ring_entries: 0,
+    };
+    if REPORT {
+        sprites.particles_reported_with(EFFECTS, options)
+    } else {
+        sprites.particles_with(EFFECTS, options)
+    }
 }
 
 /// Player-zero bindings for keyboard and pointer/touch targets.

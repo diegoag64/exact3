@@ -60,9 +60,16 @@ pub fn encoded() -> Vec<u8> {
 
 pub type Reading = (Renderer, Sim, View);
 pub fn prepare(tick: u64) -> Reading {
+    prepare_report(tick, false)
+}
+fn prepare_report(tick: u64, report: bool) -> Reading {
     let mut s = start(Args::default(), 17);
     let mut r = Renderer::new(Default::default(), 1, 1);
-    LanternField::producers(&mut r);
+    if report {
+        r.add(exact_game_lantern_field::sprites_with_report::<true>());
+    } else {
+        LanternField::producers(&mut r);
+    }
     let mut v = View::new(
         ViewId(0),
         Size {
@@ -87,4 +94,43 @@ pub fn measure((r, s, v): &mut Reading, repeats: u32) {
     for _ in 0..repeats {
         std::hint::black_box(r.frame(s, v, 1.0, PresentTarget::SharedTexture(Handle::new(0, 1))));
     }
+}
+
+pub fn report_digest(tick: u64, omit: bool) -> u64 {
+    let (r, s, v) = prepare_report(tick, true);
+    let report = r.report(&s, &v, 1.0);
+    let mut bytes = Vec::new();
+    let mut count = 0u32;
+    for (at, row) in report.seen.iter().enumerate() {
+        if let Some((_, particle)) = report
+            .particles
+            .iter()
+            .flatten()
+            .find(|(index, _)| *index == at)
+        {
+            if omit && count == 0 {
+                count += 1;
+                continue;
+            }
+            bytes.extend((at as u32).to_le_bytes());
+            bytes.extend(row.record.sort.to_le_bytes());
+            for value in row
+                .placed
+                .rect
+                .into_iter()
+                .chain([row.placed.depth, particle.0])
+            {
+                bytes.extend(value.to_bits().to_le_bytes());
+            }
+            bytes.extend(row.placed.layer.to_le_bytes());
+            bytes.extend(particle.1);
+            bytes.extend(particle.2 .0 .0.to_le_bytes());
+            bytes.push(particle.2 .1);
+            count += 1;
+        }
+    }
+    assert_eq!(count, 24, "all living sparks appear in the report");
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }

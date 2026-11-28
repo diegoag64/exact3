@@ -1,7 +1,7 @@
 check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-render-core"
-measured_ms = 12206
-budget_ms = 24500
-readings_ms = [12060, 12206, 11833, 10584, 11481]
+measured_ms = 12662
+budget_ms = 25400
+readings_ms = [12662, 12403, 12410, 12330, 12375]
 
 gate = true
 

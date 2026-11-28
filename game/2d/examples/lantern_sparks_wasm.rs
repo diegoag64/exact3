@@ -17,3 +17,8 @@ pub extern "C" fn lantern_prepare(tick: u32) -> *mut reading::Reading {
 pub extern "C" fn lantern_measure(reading: &mut reading::Reading, repeats: u32) {
     reading::measure(reading, repeats);
 }
+
+#[no_mangle]
+pub extern "C" fn lantern_report(tick: u32) -> u64 {
+    reading::report_digest(u64::from(tick), false)
+}

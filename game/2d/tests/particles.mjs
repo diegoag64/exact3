@@ -32,7 +32,17 @@ await writeFile(`${dir}/particles.wasm`, installed);
 await run(build, { RUSTFLAGS: '--cfg exact_particles_unused' });
 const absent = await optimizeWasm(modulePath, false);
 const kindBytes = brotliCompressSync(stripNames(installed)).length - brotliCompressSync(stripNames(absent)).length;
-assert(kindBytes <= 17_218, `particle kind is ${kindBytes} compressed bytes; bar is 17218`);
+// Local generations and density history, with region frames and CPU reports selected separately.
+function ceiling(value, maximum, label) {
+  assert(value <= maximum, `${label} is ${value} compressed bytes; ceiling ${maximum}`);
+}
+// Region installations resolve on every ready sync and register optional shelf dispatch.
+const generalCeiling = 16_491, regionCeiling = 19_698;
+for (const [maximum, label] of [[generalCeiling, 'general kind'], [regionCeiling, 'general region kind']]) {
+  assert.throws(() => ceiling(maximum + 1, maximum, label), /compressed bytes; ceiling/);
+  console.log(`PASS ${label} one-byte excess refused`);
+}
+ceiling(kindBytes, generalCeiling, 'general kind');
 for (const [name, module] of [['installed', installed], ['absent', absent]]) {
   const accounting = ledger(module), shipped = stripNames(module);
   await writeFile(`${dir}/${name}-ledger.json`, JSON.stringify(accounting));
@@ -44,14 +54,25 @@ function unused(module) {
 }
 unused(absent);
 assert.throws(() => unused(installed), /unused displayed-time writer/);
+await run(build, { RUSTFLAGS: '--cfg exact_particles_regions' });
+const regions = await optimizeWasm(modulePath, false);
+const generalRegionKind = brotliCompressSync(stripNames(regions)).length - brotliCompressSync(stripNames(absent)).length;
+ceiling(generalRegionKind, regionCeiling, 'general region kind');
+console.log(JSON.stringify({ generalKind: kindBytes, generalRegionKind }));
 await run(build, { RUSTFLAGS: '--cfg exact_particles_sparse' });
 await writeFile(`${dir}/sparse.wasm`, await optimizeWasm(modulePath, false));
+await run(build, { RUSTFLAGS: '--cfg exact_particles_arrival' });
+await writeFile(`${dir}/arrival.wasm`, await optimizeWasm(modulePath, false));
 assert(!Buffer.from(absent).includes(Buffer.from('fn fx_slot')), 'a page without the kind retains its shader');
 assert(Buffer.from(installed).includes(Buffer.from('fn fx_slot')), 'the installed kind has no particle shader');
 console.log(JSON.stringify({ particleModule: { raw: installed.length, brotli: brotliCompressSync(installed).length }, addedByKind: { raw: installed.length - absent.length, brotli: brotliCompressSync(installed).length - brotliCompressSync(absent).length } }));
 const ring = await readFile('gpu/ring/ring.mjs', 'utf8');
 const seeds = [
   ['', ''],
+  ['fx_word(record.word0, 35u) != 0u', 'false'],
+  ['+ particle.frame', '+ 0u'],
+  ['out.meta_word = fx_word(f, 11u);', 'out.meta_word = 15u;'],
+  ['if out.meta_word == 13u', 'if out.meta_word == 99u'],
   ['2146121005u', '2146121007u'],
   ['time.x,time.y,time.z', 'time.x,0u,time.z'],
   ['(draw>>16u)<density', '(f32(draw) / 4294967296.0 < f32(density) / 65536.0)'],
@@ -70,9 +91,16 @@ await writeFile(`${dir}/index.html`, '<!doctype html><meta charset="utf-8"><canv
 await writeFile(`${dir}/check.mjs`, `import { make, decodeReplies } from './page.mjs';
 import { RingDevice } from './ring.mjs';
 class TimedDevice extends RingDevice { constructor(raw, options) { super(raw, options); this.raw = raw; } }
-export async function read(caseIndex, seed) {
+export async function read(caseIndex, seed, arrival = false) {
   globalThis.particleMutation = text => seed[0] ? text.replaceAll(seed[0], seed[1]) : text;
-  const binary = new Uint8Array(await (await fetch('./frames.bin')).arrayBuffer());
+  let binary;
+  if (arrival) {
+    const { instance } = await WebAssembly.instantiate(await (await fetch('./arrival.wasm')).arrayBuffer(), {});
+    const at = instance.exports.particle_arrivals(), memory = new DataView(instance.exports.memory.buffer);
+    binary = new Uint8Array(memory.buffer, at + 4, memory.getUint32(at, true)).slice();
+  } else {
+    binary = new Uint8Array(await (await fetch('./frames.bin')).arrayBuffer());
+  }
   const data = new DataView(binary.buffer), frames = [];
   for (let at = 0; at < binary.length;) { const n = data.getUint32(at, true); frames.push(binary.slice(at+4, at+4+n)); at += 4+n; }
   const device = await make(document.querySelector('canvas'));
@@ -202,6 +230,15 @@ try {
     if (seed === 0) { assert(!refused, refused); console.log(JSON.stringify({ particles: 'PASS', cases: expected.length, chromium: browser.version() })); }
     else { assert(refused, `seed ${seed} escaped the comparator`); console.log(JSON.stringify({ seed, refused })); }
   }
+  for (let c = 0; c < 4; c++) {
+    const page = await browser.newPage();
+    try {
+      await page.goto(`http://127.0.0.1:${server.port}/`);
+      const bytes = await page.evaluate(async c => (await import('./check.mjs')).read(c, ['', ''], true), c);
+      compare(bytes, expected[expected.length - 8 + c]);
+    } finally { await page.close(); }
+  }
+  console.log(JSON.stringify({ stationaryArrivalInWasm: 'PASS', cases: 4, tick: 0, changedLooks: 0, changedPoses: 0 }));
   let emptyPicture;
   const visible = (picture, empty) => assert(picture.some((value, i) => value !== empty[i]), 'live slots were never presented');
   for (const [slots, sparse] of [[0, false], [16384, false], [16384, true]]) {

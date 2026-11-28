@@ -148,3 +148,11 @@ fn rate_unspecified_content_installs_at_the_supplied_rate() {
         }
     }
 }
+
+#[test]
+#[should_panic(expected = "declares 120 ticks per second; installation uses 60")]
+fn rate_mismatch_names_the_declared_and_installed_rates() {
+    effects! { hz: 120; pub SPARK = Effect::burst(1).life(1); }
+    let _ = SPARK;
+    Sprites::without_atlas().particles(EFFECTS);
+}

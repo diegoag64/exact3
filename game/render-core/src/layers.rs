@@ -312,6 +312,10 @@ impl Renderer {
             rect,
             row: 0,
         };
+        #[cfg(debug_assertions)]
+        {
+            self.last_picture_writer = Some(slot);
+        }
         self.gpu.writes.push(write);
         self.epoch += 1;
     }

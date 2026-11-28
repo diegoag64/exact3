@@ -40,8 +40,10 @@ impl Game for Scene {
     }
 }
 pub fn prepared(slots: u32) -> (Renderer, Sim, View) {
-    #[cfg(not(exact_particles_small))]
+    #[cfg(all(not(exact_particles_small), not(exact_particles_regions)))]
     exact_game_fx::effects! { hz: HZ; pub READING = Effect::burst(16_384).life(60).sphere(4.0).size(0.03, 0.03); }
+    #[cfg(all(not(exact_particles_small), exact_particles_regions))]
+    exact_game_fx::effects! { hz: HZ; pub READING = Effect::burst(16_384).life(60).sphere(4.0).size(0.03, 0.03).frames(&[exact_game_fx::Frame::Rect([0, 0, 1, 1])]); }
     let mut r = Renderer::new(Capabilities::default(), 1, 1);
     #[cfg(all(not(exact_particles_unused), not(exact_particles_small)))]
     {
@@ -51,22 +53,28 @@ pub fn prepared(slots: u32) -> (Renderer, Sim, View) {
     }
     #[cfg(all(not(exact_particles_unused), exact_particles_small))]
     {
+        #[cfg(not(exact_particles_regions))]
         exact_game_fx::effects! { hz: HZ; pub SPARKS = Effect::burst(24).life(36).speed(2.0, 5.0).size(0.08, 0.0).additive(); }
-        r.add(Sprites::without_atlas().particles_with(
-            {
-                #[cfg(exact_particles_runtime)]
-                let content: &[Named] = EFFECTS;
-                #[cfg(not(exact_particles_runtime))]
-                let content = EFFECTS;
-                let _ = SPARKS;
-                content
-            },
-            exact_game_2d::ParticleOptions {
-                hz: HZ,
-                slots: 24,
-                ring_entries: if cfg!(exact_particles_ring) { 64 } else { 0 },
-            },
-        ));
+        #[cfg(exact_particles_regions)]
+        exact_game_fx::effects! { hz: HZ; pub SPARKS = Effect::burst(24).life(36).speed(2.0, 5.0).size(0.08, 0.0).additive().frames(&[exact_game_fx::Frame::Rect([0, 0, 1, 1])]); }
+        let content = {
+            #[cfg(exact_particles_runtime)]
+            let content: &[Named] = EFFECTS;
+            #[cfg(not(exact_particles_runtime))]
+            let content = EFFECTS;
+            let _ = SPARKS;
+            content
+        };
+        let options = exact_game_2d::ParticleOptions {
+            hz: HZ,
+            slots: 24,
+            ring_entries: if cfg!(exact_particles_ring) { 64 } else { 0 },
+        };
+        #[cfg(exact_particles_report)]
+        let sprites = Sprites::without_atlas().particles_reported_with(content, options);
+        #[cfg(not(exact_particles_report))]
+        let sprites = Sprites::without_atlas().particles_with(content, options);
+        r.add(sprites);
     }
     #[cfg(exact_particles_unused)]
     {
