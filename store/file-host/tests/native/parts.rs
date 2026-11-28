@@ -46,18 +46,55 @@ impl Random {
     }
 }
 
+// The two 400-batch workloads. Each entry advances the batch generator past six
+// draws per probe group in the original workload, regardless of this run's calls.
+const MOSTLY_ONE_PAGE: [u8; 400] = [
+    5, 1, 1, 1, 1, 1, 1, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 7, 4, 1, 1,
+    1, 1, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 6, 5, 1, 1, 1, 1, 1, 1, 14, 8, 1, 1, 1, 1, 1, 3, 1,
+    1, 1, 1, 1, 1, 1, 1, 6, 4, 1, 1, 1, 1, 1, 1, 18, 11, 1, 1, 1, 1, 1, 1, 3, 1, 1, 1, 1, 1, 1, 6,
+    5, 13, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1, 1, 1, 1, 1, 1, 1, 24, 4, 3, 6, 4, 4, 4, 8, 1, 1, 1, 1, 1,
+    1, 4, 9, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 26, 5, 3, 20, 1, 1, 1, 1, 1, 1, 1, 1, 4, 7, 5, 2,
+    6, 4, 7, 9, 1, 1, 1, 1, 1, 1, 1, 48, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 4, 6, 4, 3, 1, 1, 1, 1, 1,
+    1, 1, 1, 6, 11, 1, 1, 1, 1, 1, 1, 1, 58, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 4, 6, 4, 6, 5, 11, 1, 1,
+    1, 1, 1, 1, 4, 7, 1, 1, 1, 1, 1, 1, 1, 75, 1, 1, 1, 1, 1, 1, 1, 13, 1, 1, 1, 1, 1, 1, 3, 10, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 4, 9, 4, 3, 5, 4, 8, 1, 1, 1, 1, 1, 1, 6, 9, 1, 1, 1, 1, 1, 1, 6, 17,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 17, 4, 3, 4, 4, 5, 13, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 6, 5, 6, 4, 6,
+    10, 1, 1, 1, 1, 1, 19, 5, 20, 1, 1, 1, 1, 1, 1, 1, 1, 6, 5, 6, 4, 2, 7, 4, 10, 1, 1, 1, 1, 1,
+    1, 1, 11, 1, 1, 1, 1, 1, 1, 1, 1, 1, 24, 5, 3, 5, 4, 5, 23, 1, 1, 1, 1, 1, 1, 1, 1, 6, 5, 6, 4,
+    2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 25, 24, 1, 1, 1, 1, 1, 1, 1, 1, 3, 6, 4, 6, 4, 3, 6, 6,
+];
+const MULTI_PAGE: [u8; 400] = [
+    5, 1, 1, 1, 1, 1, 1, 4, 1, 1, 1, 1, 1, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 7, 4, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 3, 1, 1, 1, 1, 1, 1, 6, 5, 1, 1, 1, 1, 1, 1, 1, 15, 4, 2, 1, 1, 1, 1, 1, 1, 1, 3,
+    1, 1, 1, 1, 1, 1, 1, 6, 6, 1, 1, 1, 1, 1, 1, 1, 1, 17, 5, 3, 5, 4, 5, 4, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 6, 4, 6, 4, 2, 7, 4, 7, 1, 1, 1, 1, 1, 1, 1, 33, 1, 1, 1, 1, 1, 23, 5, 7, 1, 1, 1, 1, 1,
+    1, 1, 1, 5, 5, 4, 4, 7, 4, 2, 9, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 27, 4, 3, 3, 5, 23, 1, 1, 1, 1,
+    1, 1, 1, 1, 6, 5, 6, 4, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 28, 20, 1, 1, 1, 1, 1, 1, 3, 25, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 4, 7, 4, 2, 1, 1, 1, 1, 1, 1, 1, 32, 5, 30, 1, 1, 1, 1, 1, 1, 1, 10, 1, 1,
+    1, 1, 1, 1, 1, 10, 1, 1, 1, 1, 1, 1, 34, 41, 1, 1, 1, 1, 1, 1, 3, 15, 1, 1, 1, 1, 1, 1, 1, 7,
+    1, 1, 1, 1, 1, 1, 1, 12, 1, 1, 1, 1, 1, 1, 1, 1, 4, 4, 5, 4, 3, 1, 1, 1, 1, 1, 1, 5, 4, 6, 4,
+    7, 1, 1, 1, 1, 1, 17, 5, 5, 1, 1, 1, 1, 1, 1, 1, 10, 1, 1, 1, 1, 1, 1, 1, 1, 6, 5, 2, 18, 4, 3,
+    3, 30, 1, 1, 1, 1, 4, 6, 4, 18, 1, 1, 1, 1, 1, 1, 1, 1, 4, 22, 4, 3, 1, 1, 1, 1, 1, 1, 1, 1, 3,
+    5, 4, 6, 1, 1, 1, 1, 1, 1, 4, 3, 1, 1, 1, 1, 1, 1, 1, 51, 1, 1, 1, 1, 1, 1, 4, 6, 1, 1, 1, 1,
+    1, 1, 1, 15, 1, 1, 1, 1, 1, 4, 30, 31, 1, 1, 1, 1, 1, 1, 1, 13, 1, 1, 1, 1, 1, 1, 1, 1,
+];
+
 /// Every get and range agrees with an in-memory map after every maintenance call of two
 /// histories (LLP 1172.026.004.002.000 §4). The second has a cleaned file hold a table page
 /// that no changed part's path reaches, which the first, of mostly one-page tables, lacks.
 fn agrees(seed: exact_store_web::native::runs::Seed) -> Result<String, String> {
-    let first = agrees_from(seed, 0x1172_0264)?;
-    let second = agrees_from(seed, 0x1172_026e)?;
+    let first = agrees_from(seed, 0x1172_0264, &MOSTLY_ONE_PAGE)?;
+    let second = agrees_from(seed, 0x1172_026e, &MULTI_PAGE)?;
     Ok(format!("{first}; then {second}"))
 }
 
 /// One history from `start`: sequential, scattered and deleting batches, with a small level
 /// size and seal so every kind of job, file creation and retirement occur.
-fn agrees_from(seed: exact_store_web::native::runs::Seed, start: u64) -> Result<String, String> {
+fn agrees_from(
+    seed: exact_store_web::native::runs::Seed,
+    start: u64,
+    probe_groups: &[u8; 400],
+) -> Result<String, String> {
     use exact_store_api::Bound;
     let root = tempfile::tempdir().unwrap();
     let host = NativeDirectory::new(
@@ -80,24 +117,28 @@ fn agrees_from(seed: exact_store_web::native::runs::Seed, start: u64) -> Result<
     );
     let mut h = host.create(root.path(), 11, 1).unwrap();
     let mut map = BTreeMap::<Vec<u8>, Vec<u8>>::new();
-    let (mut r, mut checks, mut midway) = (Random(start), 0, 0);
+    let (mut batches, mut checks, mut midway) = (Random(start), 0, 0);
     let mut midway_cleaning = false;
-    for batch in 0..400u64 {
+    for (batch, &groups) in probe_groups.iter().enumerate() {
         let mut ops = Vec::new();
-        for i in 0..1 + r.below(40) {
+        for i in 0..1 + batches.below(40) {
             let n = match batch % 3 {
-                0 => batch * 40 + i,
-                _ => r.below(20_000),
+                0 => batch as u64 * 40 + i,
+                _ => batches.below(20_000),
             };
             let key = format!("k{n:08}").into_bytes();
-            if batch % 3 == 2 && r.below(3) == 0 {
+            if batch % 3 == 2 && batches.below(3) == 0 {
                 map.remove(&key);
                 ops.push(Operation::Delete(key));
             } else {
-                let value = vec![(n % 251) as u8; 10 + r.below(60) as usize];
+                let value = vec![(n % 251) as u8; 10 + batches.below(60) as usize];
                 map.insert(key.clone(), value.clone());
                 ops.push(Operation::Put(key, value));
             }
+        }
+        let mut probes = Random(batches.0);
+        for _ in 0..6 * usize::from(groups) {
+            batches.below(1);
         }
         let batch_ops = Batch::new(ops).unwrap();
         // A commit the log has no room for waits on a maintenance call.
@@ -130,7 +171,7 @@ fn agrees_from(seed: exact_store_web::native::runs::Seed, start: u64) -> Result<
             let more = more.map_err(|e| format!("{e:?}"))?;
             let stop = !rest && h.layout_counts().cleanings > cleaned;
             midway_cleaning = stop;
-            for (key, value) in map.iter().skip(r.below(29) as usize).step_by(29) {
+            for (key, value) in map.iter().skip(probes.below(29) as usize).step_by(29) {
                 if h.get(key).map_err(|e| format!("{e:?}"))?.as_ref() != Some(value) {
                     return Err(format!("batch {batch}: get of {key:?} disagrees"));
                 }
@@ -140,10 +181,10 @@ fn agrees_from(seed: exact_store_web::native::runs::Seed, start: u64) -> Result<
                     "batch {batch}: a retired file's table pages are still held"
                 ));
             }
-            let probe = format!("k{:08}x", r.below(20_000)).into_bytes();
+            let probe = format!("k{:08}x", probes.below(20_000)).into_bytes();
             let mut gather: Vec<_> = map
                 .keys()
-                .skip(batch as usize)
+                .skip(batch)
                 .step_by(29)
                 .take(6)
                 .map(Vec::as_slice)
@@ -161,13 +202,13 @@ fn agrees_from(seed: exact_store_web::native::runs::Seed, start: u64) -> Result<
             if h.get(&probe).map_err(|e| format!("{e:?}"))?.is_some() {
                 return Err(format!("batch {batch}: an absent key is found"));
             }
-            let (a, b) = (r.below(20_000), r.below(20_000));
+            let (a, b) = (probes.below(20_000), probes.below(20_000));
             let (lo, hi) = (format!("k{:08}", a.min(b)), format!("k{:08}", a.max(b)));
             for reverse in [false, true] {
                 let range = exact_store_api::Range {
                     lo: Bound::Included(lo.as_bytes()),
                     hi: Bound::Excluded(hi.as_bytes()),
-                    limit: 1 + r.below(200) as usize,
+                    limit: 1 + probes.below(200) as usize,
                     reverse,
                 };
                 let mut got = Vec::new();

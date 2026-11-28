@@ -335,7 +335,8 @@ impl Grown {
 /// drops it.
 fn list_cuts(seed: Seed, early: bool) -> Result<String, String> {
     use super::cuts_tests::{digest, restart, run_file, selected, unlink_early, Base};
-    let mut g = Grown::on(host_with(seed, 2));
+    // Keep enough room between seals to observe the overflow shrink before it fits the slot.
+    let mut g = Grown::on(host_with(seed, 2).with_seal(3 * UNIT as u64));
     g.grow(130)?;
     let slots = std::os::unix::fs::MetadataExt::ino(
         &fs::metadata(g.host.active(g.root.path()).unwrap().join("0")).unwrap(),

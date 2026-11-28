@@ -579,6 +579,104 @@ fn format1_first_syncs() {
     }
 }
 
+/// The input boundaries that make a first-sync layout. Maintenance drains between
+/// groups of source pages, then leaves a fixed tail in the live log.
+#[derive(Clone, Copy, Debug)]
+struct Checkpoint {
+    pages_per_flush: usize,
+    tail_rows: usize,
+    compact_through: Option<usize>,
+    edit_after: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum FirstSync {
+    Paced(Pace),
+    Fixed(Checkpoint),
+}
+
+fn make_checkpoint(case: Case, dir: &Path, checkpoint: Checkpoint) -> usize {
+    use super::{sync_data::GRANT, sync_reopen, sync_store::SessionStore, sync_work::Work};
+    use crate::fixture::*;
+    use exact_collection_api::{DeltaEdit, Durability};
+    use exact_store_web::Options;
+
+    // A flush is owed even for a short group. The replacement opens with default options.
+    let options = Options {
+        freeze_bytes: 1,
+        ..Default::default()
+    };
+    let directory = |options| NativeDirectory::new(1, options).with_families(families());
+    let mut engine = sync_run::setup(directory(options).create(dir, 1, 1).unwrap());
+    engine.store().schedule_maintenance();
+    let reopen = |options| {
+        let handle = directory(options).open(dir, 1).unwrap();
+        let engine = exact_collection::Engine::new(&SCHEMA, SessionStore::new(handle)).unwrap();
+        engine.store().schedule_maintenance();
+        engine
+    };
+
+    let mut ledger = sync_reopen::Ledger::default();
+    let mut edits = 0;
+    let mut pages = 0usize;
+    let mut pending = 0;
+    let flushed = case.rows - checkpoint.tail_rows;
+    while ledger.cursor < case.rows {
+        let count = match pages {
+            0 => case.chunk() - 2,
+            1 => 1,
+            _ => case.chunk(),
+        };
+        pages += 1;
+        let rows = case.next(ledger.cursor, count);
+        let durability = if pages.is_multiple_of(10) {
+            Durability::Strict
+        } else {
+            Durability::Relaxed
+        };
+        let input = sync_run::capture(&mut engine, case, &ledger, rows.clone(), durability, GRANT);
+        sync_run::accepted(engine.source_grant(GRANT).apply(&input));
+        ledger.accept_page(rows);
+        pending += 1;
+
+        if checkpoint.edit_after == Some(ledger.cursor) {
+            let input = batch(ledger.head + 1, [delta(DeltaEdit::Put(case.row(0, true)))]);
+            sync_run::accepted(engine.source_grant(GRANT).apply(&input));
+            ledger.head += 1;
+            edits += 1;
+        }
+        if ledger.cursor == flushed {
+            engine.store().take();
+            let mut work = Work::default();
+            sync_run::hole(&mut engine, &mut ledger, &mut work);
+            while sync_run::reclaim(&mut engine, &mut ledger, &mut work) {}
+        }
+        let compact = checkpoint.compact_through == Some(ledger.cursor);
+        if compact
+            || ledger.cursor == flushed
+            || (ledger.cursor < flushed && pending == checkpoint.pages_per_flush)
+        {
+            while engine.store().debt() {}
+            pending = 0;
+        }
+        if compact {
+            // During fixture construction, put all existing runs at the same level so
+            // that draining maintenance builds one older run through this input boundary.
+            drop(engine);
+            engine = reopen(Options {
+                level_bytes: 1,
+                ..options
+            });
+            while engine.store().debt() {}
+            drop(engine);
+            engine = reopen(options);
+        }
+    }
+    engine.store().barrier();
+    assert_eq!(sync_reopen::resume(&engine, &ledger).unwrap(), case.rows);
+    edits
+}
+
 /// What 64 consecutive page replaces wrote, in MB: the first, right after the sync, and the
 /// mean and worst of the 64 after it; the runs the first sync rested with, and the reading.
 struct Replaced {
@@ -591,11 +689,10 @@ struct Replaced {
     reading: String,
 }
 
-/// Page replaces after a first sync of `rows` paced by `pace` (§4), at the store: each
-/// rewrites the bodies of 1,000 consecutive ids in one strict batch, and its maintenance
-/// runs out. The first page is replaced right after the sync, its last rows still in the
-/// log; then 64 consecutive pages.
-fn replaces(rows: usize, seed: Seed, format1: bool, pace: Pace) -> Replaced {
+/// Page replaces after a first sync (§4), at the store. Each rewrites the bodies of
+/// 1,000 consecutive ids in one strict batch and runs its maintenance out. The first
+/// page is replaced with the sync's last rows still in the log.
+fn replaces(rows: usize, seed: Seed, format1: bool, first_sync: FirstSync) -> Replaced {
     use exact_store_api::{Batch, Bound, Durability, Operation, Range, Store};
     let dir = tempfile::tempdir().unwrap();
     let case = Case {
@@ -614,9 +711,19 @@ fn replaces(rows: usize, seed: Seed, format1: bool, pace: Pace) -> Replaced {
         h.take_io();
         Box::new(move |batch| step(&mut h, batch))
     } else {
-        let (run, _, opened) = parts_in(case, seed, dir.path(), pace);
-        (runs, edits) = (opened.tables.len(), run.edits);
-        let mut h = directory.open(dir.path(), 3).unwrap();
+        let mut h = match first_sync {
+            FirstSync::Paced(pace) => {
+                let (run, _, opened) = parts_in(case, seed, dir.path(), pace);
+                (runs, edits) = (opened.tables.len(), run.edits);
+                directory.open(dir.path(), 3).unwrap()
+            }
+            FirstSync::Fixed(checkpoint) => {
+                edits = make_checkpoint(case, dir.path(), checkpoint);
+                let mut h = directory.open(dir.path(), 3).unwrap();
+                runs = h.layout_tables().unwrap().len();
+                h
+            }
+        };
         h.take_io();
         Box::new(move |batch| {
             let written = step(&mut h, batch);
@@ -658,6 +765,7 @@ fn replaces(rows: usize, seed: Seed, format1: bool, pace: Pace) -> Replaced {
     thread_local!(static BODIES: std::cell::RefCell<Vec<(Vec<u8>, Vec<u8>)>> = Default::default());
     store(None);
     let bodies = BODIES.with(|b| std::mem::take(&mut *b.borrow_mut()));
+    assert_eq!(bodies.len(), rows, "{first_sync:?}");
     let started = Instant::now();
     let (mut pages, mut worst_page) = (Vec::new(), (0.0, [0; 4], [0; 5], 0));
     for page in 0..65 {
@@ -684,7 +792,7 @@ fn replaces(rows: usize, seed: Seed, format1: bool, pace: Pace) -> Replaced {
     let mean = rest.iter().sum::<f64>() / rest.len() as f64;
     let worst = rest.iter().copied().fold(0.0, f64::max);
     let reading = format!(
-        "{} page replaces after {rows} rows ({pace:?}, {edits} edits, resting with {runs} runs): first {first:.3} MB, 64 consecutive mean {mean:.3} and worst {worst:.3} MB (jobs {:?} and bytes {:?} by flush, join, level, oldest and tables, cleaning {} B), the largest publication {largest} B, {short} short parts written, {:?}",
+        "{} page replaces after {rows} rows ({first_sync:?}, {edits} edits, resting with {runs} runs): first {first:.3} MB, 64 consecutive mean {mean:.3} and worst {worst:.3} MB (jobs {:?} and bytes {:?} by flush, join, level, oldest and tables, cleaning {} B), the largest publication {largest} B, {short} short parts written, {:?}",
         if format1 { "format 1" } else { "parts" },
         worst_page.1,
         worst_page.2,
@@ -708,54 +816,66 @@ fn replaces(rows: usize, seed: Seed, format1: bool, pace: Pace) -> Replaced {
     }
 }
 
-/// A rest state of a sequential first sync of 512,000 rows: the counted pace that reaches
-/// it, the runs it rests with, and the mean and worst in MB its 64 page replaces hold.
+/// A first-sync layout and the write limits for 64 consecutive page replaces.
 struct RestState {
-    pace: Pace,
+    checkpoint: Checkpoint,
     runs: usize,
     mean: f64,
     worst: f64,
     why: &'static str,
 }
 
-/// The rest states the level rules reach (§4), by the pace of maintenance beside the first
-/// sync's commits. Where a first sync rests with two runs, and where only the logs' bound
-/// runs maintenance and it rests with one, the replaces hold the slice's bounds of 0.9 and
-/// 1.8 MB. The value stream's spare takes a slice of its own, so the logs' bound meets
-/// its refusals at other places than it did with three streams. One slice after each commit leaves the most runs, four, and
-/// its worst page is a merge into the oldest run, the unsolved worst page (§3, K7); two
-/// slices rest with two runs whose worst page joins into the newer one. Each of those is
-/// held to its reading and a twentieth more.
+const TWO_RUNS: Checkpoint = Checkpoint {
+    pages_per_flush: 3,
+    tail_rows: 1,
+    compact_through: Some(502_999),
+    edit_after: Some(510_999),
+};
+
+/// The low-write layouts hold 0.9 MB mean and 1.8 MB worst. The four-run layout
+/// exercises a merge into the oldest run, and the second two-run layout exercises
+/// a rewrite in the join into the newer run (LLP 1172.026.004.002.000 §3, K7).
 const REST_STATES: [RestState; 4] = [
     RestState {
-        pace: Pace::Counted {
-            slices: usize::MAX,
-        },
+        checkpoint: TWO_RUNS,
         runs: 2,
         mean: 0.9,
         worst: 1.8,
-        why: "maintenance run out after every commit",
+        why: "two runs with the edit in the newer run",
     },
     RestState {
-        pace: Pace::Counted { slices: 0 },
+        checkpoint: Checkpoint {
+            pages_per_flush: 3,
+            tail_rows: 2_001,
+            compact_through: Some(509_999),
+            edit_after: None,
+        },
         runs: 1,
         mean: 0.9,
         worst: 1.8,
-        why: "maintenance only when the logs' bound holds a commit: one run, read 0.750 and 1.555",
+        why: "one run with a 2,001-row log tail",
     },
     RestState {
-        pace: Pace::Counted { slices: 1 },
+        checkpoint: Checkpoint {
+            pages_per_flush: 2,
+            tail_rows: 1_001,
+            compact_through: None,
+            edit_after: None,
+        },
         runs: 4,
         mean: 1.08,
         worst: 19.9,
-        why: "one slice after each commit, the most runs: the worst page merges into the oldest run (K7), read 1.022 and 18.95",
+        why: "four runs with a merge into the oldest run",
     },
     RestState {
-        pace: Pace::Counted { slices: 2 },
+        checkpoint: Checkpoint {
+            edit_after: Some(512_000),
+            ..TWO_RUNS
+        },
         runs: 2,
         mean: 0.9,
         worst: 5.36,
-        why: "two slices after each commit: the worst page joins 3.55 MB into the newer run (K7), read 5.10",
+        why: "two runs with the edit in the live log",
     },
 ];
 
@@ -765,7 +885,16 @@ fn page_replaces_at_512_000_rows() {
     let read = std::thread::scope(|s| {
         let threads: Vec<_> = REST_STATES
             .iter()
-            .map(|state| s.spawn(|| replaces(512_000, Seed::None, false, state.pace)))
+            .map(|state| {
+                s.spawn(|| {
+                    replaces(
+                        512_000,
+                        Seed::None,
+                        false,
+                        FirstSync::Fixed(state.checkpoint),
+                    )
+                })
+            })
             .collect();
         threads
             .into_iter()
@@ -796,7 +925,7 @@ fn page_replaces_at_512_000_rows() {
 #[test]
 #[ignore = "page replaces at 512,000 rows, hourly"]
 fn seeded_no_gap_cut_fails_the_consecutive_pages() {
-    let r = replaces(512_000, Seed::NoGapCut, false, REST_STATES[0].pace);
+    let r = replaces(512_000, Seed::NoGapCut, false, FirstSync::Fixed(TWO_RUNS));
     println!("{}", r.reading);
     assert!(r.mean > 0.9 || r.worst > 1.8, "{}", r.reading);
 }
@@ -804,7 +933,10 @@ fn seeded_no_gap_cut_fails_the_consecutive_pages() {
 #[test]
 #[ignore = "page replaces at 64,000 rows, hourly"]
 fn page_replaces_at_64_000_rows() {
-    println!("{}", replaces(64_000, Seed::None, false, COUNTED).reading);
+    println!(
+        "{}",
+        replaces(64_000, Seed::None, false, FirstSync::Paced(COUNTED)).reading
+    );
 }
 
 #[test]
@@ -814,10 +946,18 @@ fn page_replace_readings() {
     let slices = std::env::var("EXACT_PARTS_SLICES").unwrap_or_else(|_| "1".into());
     for slices in slices.split(',') {
         let slices = slices.parse().unwrap_or(usize::MAX);
-        let r = replaces(rows, Seed::None, false, Pace::Counted { slices });
+        let r = replaces(
+            rows,
+            Seed::None,
+            false,
+            FirstSync::Paced(Pace::Counted { slices }),
+        );
         println!("{}", r.reading);
     }
-    println!("{}", replaces(rows, Seed::None, true, Pace::Wall).reading);
+    println!(
+        "{}",
+        replaces(rows, Seed::None, true, FirstSync::Paced(Pace::Wall)).reading
+    );
 }
 
 #[test]
