@@ -563,6 +563,7 @@ fn log_ids(log: &[u8]) -> exact_store_web::native::Ids {
     }
 }
 
+#[cfg(feature = "observe")]
 fn copied_fixture() -> BTreeMap<String, Vec<u8>> {
     include_str!("../fixtures/format-2/strict.txt")
         .split("\n@")
@@ -573,6 +574,8 @@ fn copied_fixture() -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
+// `with_draws` exists only under `observe`.
+#[cfg(feature = "observe")]
 #[test]
 fn both_decoders_read_the_frozen_format_two_bytes() {
     let dir = tempfile::tempdir().unwrap();
