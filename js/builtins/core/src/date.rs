@@ -83,6 +83,15 @@ pub fn date_parts(time: f64) -> Option<DateParts> {
     if !time.is_finite() || time.abs() > 8.64e15 {
         return None;
     }
+    local_date_parts(time)
+}
+
+/// Decomposes a local time: a clipped instant shifted by an offset of less than a day, which
+/// can lie up to a day beyond the time value's limits.
+pub fn local_date_parts(time: f64) -> Option<DateParts> {
+    if !time.is_finite() || time.abs() >= 8.64e15 + 8.64e7 {
+        return None;
+    }
     let millis = time as i64;
     let days = millis.div_euclid(DAY);
     let days_in_eras = days + 719_468;

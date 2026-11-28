@@ -139,6 +139,9 @@ impl Realm {
         self.kind(value, K::BigInt)?;
         match op {
             Builtin::ValueOf => Ok(value),
+            Builtin::ToLocaleString if self.intl_selected() => {
+                self.locale_primitive(IntlPrimitive::Number, value, args, host)
+            }
             Builtin::ToLocaleString => self.bigint_string(value, 10),
             Builtin::ToString => {
                 let radix = arg(args, 0);

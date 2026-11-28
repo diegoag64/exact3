@@ -36,7 +36,14 @@ fn property(n: &str, o: &Options) -> u32 {
         "getBigInt64" | "getBigUint64" | "setBigInt64" | "setBigUint64" => {
             BigInt as u32 | TypedArrays as u32
         }
-        "toLocaleString" | "localeCompare" if o.declared_locales => Intl as u32,
+        // A member named `Intl` can read the global through a proxy or another receiver.
+        "Intl" => Intl as u32,
+        "toLocaleString" | "toLocaleDateString" | "toLocaleTimeString" | "toLocaleLowerCase"
+        | "toLocaleUpperCase" | "localeCompare"
+            if o.declared_locales =>
+        {
+            Intl as u32
+        }
         _ => 0,
     }
 }
@@ -214,7 +221,62 @@ fn known_index_or_symbol(x: &Expression, s: &Semantic, depth: u32) -> bool {
         _ => false,
     }
 }
-pub(super) fn check(s: &Semantic, o: &Options, errors: &mut Vec<Diagnostic>) -> Analysis {
+fn intl_path(x: &Expression, s: &Semantic, depth: u8) -> Option<String> {
+    if depth == 0 {
+        return None;
+    }
+    let x = x.get_inner_expression();
+    if global(x, s) == Some("Intl") {
+        return Some("Intl".into());
+    }
+    if let Some(m) = x.as_member_expression() {
+        let key = match m {
+            MemberExpression::ComputedMemberExpression(m) => literal_key(&m.expression, s, 0),
+            _ => m.static_property_name(),
+        };
+        if global(m.object(), s) == Some("globalThis") {
+            return (key == Some("Intl")).then(|| "Intl".into());
+        }
+        let prefix = intl_path(m.object(), s, depth - 1)?;
+        return Some(format!("{prefix}.{}", key.unwrap_or("*")));
+    }
+    match x {
+        Expression::Identifier(i) => intl_path(const_initializer(i, s)?, s, depth - 1),
+        Expression::NewExpression(c) => {
+            let constructor = intl_path(&c.callee, s, depth - 1)?;
+            Some(format!("{constructor}.prototype"))
+        }
+        _ => None,
+    }
+}
+
+fn record_intl(
+    object: &Expression,
+    name: Option<&str>,
+    s: &Semantic,
+    sites: &mut BTreeSet<String>,
+) {
+    if let Some(prefix) = intl_path(object, s, 16) {
+        sites.insert(format!("{prefix}.{}", name.unwrap_or("*")));
+    } else if global(object, s) == Some("globalThis") && name == Some("Intl") {
+        sites.insert("Intl".into());
+    } else if let Some(
+        name @ ("localeCompare" | "toLocaleString" | "toLocaleDateString" | "toLocaleTimeString"
+        | "toLocaleLowerCase" | "toLocaleUpperCase" | "formatToParts"
+        | "formatRangeToParts"),
+    ) = name
+    {
+        // The member name is a witness even where the receiver's type is dynamic.
+        sites.insert(format!("*.{name}"));
+    }
+}
+
+pub(super) fn check(
+    s: &Semantic,
+    o: &Options,
+    errors: &mut Vec<Diagnostic>,
+    mut intl_sites: Option<&mut BTreeSet<String>>,
+) -> Analysis {
     let mut units = Core as u32;
     let mut eval_sites = vec![];
     for (id, node) in s.nodes().iter_enumerated() {
@@ -289,6 +351,9 @@ pub(super) fn check(s: &Semantic, o: &Options, errors: &mut Vec<Diagnostic>) -> 
                 }
             }
             AstKind::BigIntLiteral(_) => units |= BigInt as u32,
+            // The key `Intl` can name the global through a reflected or computed read the walk
+            // cannot follow (`Reflect.get(globalThis, 'Intl')`), so the literal reaches it.
+            AstKind::StringLiteral(l) if l.value == "Intl" => units |= Intl as u32,
             AstKind::IdentifierReference(i) => {
                 let Some(reference) = i.reference_id.get() else {
                     continue;
@@ -298,6 +363,11 @@ pub(super) fn check(s: &Semantic, o: &Options, errors: &mut Vec<Diagnostic>) -> 
                     continue;
                 }
                 let n = i.name.as_str();
+                if n == "Intl" {
+                    if let Some(sites) = intl_sites.as_deref_mut() {
+                        sites.insert("Intl".into());
+                    }
+                }
                 if n != "BigInt" || !type_dispatched_bigint(span, s.nodes().ancestor_kinds(id)) {
                     units |= unit(n, o);
                 }
@@ -310,6 +380,9 @@ pub(super) fn check(s: &Semantic, o: &Options, errors: &mut Vec<Diagnostic>) -> 
             }
             AstKind::StaticMemberExpression(m) => {
                 let n = m.property.name.as_str();
+                if let Some(sites) = intl_sites.as_deref_mut() {
+                    record_intl(&m.object, Some(n), s, sites);
+                }
                 units |= property(n, o);
                 if global(&m.object, s) == Some("Symbol")
                     && matches!(n, "replace" | "split" | "species")
@@ -332,7 +405,11 @@ pub(super) fn check(s: &Semantic, o: &Options, errors: &mut Vec<Diagnostic>) -> 
             }
             AstKind::ComputedMemberExpression(m) => {
                 let is_global = global(&m.object, s) == Some("globalThis");
-                match literal_key(&m.expression, s, 0) {
+                let key = literal_key(&m.expression, s, 0);
+                if let Some(sites) = intl_sites.as_deref_mut() {
+                    record_intl(&m.object, key, s, sites);
+                }
+                match key {
                     Some(k) => {
                         if restricted(&m.object, k, s) {
                             refuse(

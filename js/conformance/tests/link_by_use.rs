@@ -176,6 +176,7 @@ fn seeded_no_parser_in_release() {
                         dep.as_str(),
                         "exact-js-compile"
                             | "exact-js-syntax"
+                            | "exact-js-intl"
                             | "exact-js-typed-arrays"
                             | "exact-js-normalize"
                     ),

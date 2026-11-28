@@ -29,6 +29,10 @@ pub struct SessionInputs {
     pub random_seed: [u8; 32],
     pub locale: String,
     pub time_zone: String,
+    /// The session zone's rules in the internationalisation slice's zone encoding, supplied by
+    /// the host from the platform's database; empty when the host supplies none, in which
+    /// case the zone must be one the build's slice holds.
+    pub time_zone_rules: Vec<u8>,
 }
 impl Default for SessionInputs {
     fn default() -> Self {
@@ -37,6 +41,7 @@ impl Default for SessionInputs {
             random_seed: [0; 32],
             locale: "en".into(),
             time_zone: "UTC".into(),
+            time_zone_rules: Vec::new(),
         }
     }
 }

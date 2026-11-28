@@ -6,9 +6,10 @@
 use crate::{Engine, Failure, JsRealm, Kind, Limits, Phase, Profile, Program, Refused};
 use exact_js_bigint::{BigIntTypedArrays, BigInts};
 use exact_js_compile::{compile_artifact, compile_graph};
+use exact_js_intl::EN_AND_GB;
 use exact_js_normalize::Unicode18;
 use exact_js_regexp::{RegExp, REGEXP_WITH_PROPERTIES};
-use exact_js_syntax::{analyze_named_global, modules, parse, Diagnostic, Mode};
+use exact_js_syntax::{analyze_named_global, modules, parse, Diagnostic, Mode, Options};
 use exact_js_typed_arrays::TypedArrays;
 use exact_js_vm::{verify_with_units, Realm};
 use exact_js_vm_api::{bytecode::BytecodeArtifact, BuiltinUnit, Shape, Thrown};
@@ -91,7 +92,7 @@ fn bundle(
     wrapped: &str,
     prefix: usize,
 ) -> Result<BytecodeArtifact, Refused> {
-    let options = Default::default();
+    let options = test_options(program);
     let resolve = |from: &str, specifier: &str| {
         let name = crate::suite::resolve(from, specifier)?;
         let text = (program.fixture)(from, specifier)?;
@@ -126,6 +127,13 @@ fn bundle(
         compile_graph(&linked, &["printed"])
     };
     artifact.map_err(|errors| unsupported(wrapped, prefix, &errors))
+}
+
+fn test_options(program: &Program<'_>) -> Options {
+    Options {
+        declared_locales: program.path.starts_with("test/intl402/"),
+        ..Options::default()
+    }
 }
 
 pub struct Unit {
@@ -188,7 +196,7 @@ impl Engine for RustVm {
             "\n}\n"
         };
         let text = format!("{host}{text}{}{close}", program.text);
-        let artifact = match parse(&text, Mode::Module, &Default::default()) {
+        let artifact = match parse(&text, Mode::Module, &test_options(program)) {
             Ok(module) => {
                 compile_artifact(&module).map_err(|errors| unsupported(&text, prefix, &errors))?
             }
@@ -236,6 +244,9 @@ impl Engine for RustVm {
         }
         if has(BuiltinUnit::Normalize) {
             realm = realm.with_normalizer(&Unicode18);
+        }
+        if has(BuiltinUnit::Intl) {
+            realm = realm.with_intl(&EN_AND_GB);
         }
         if has(BuiltinUnit::RegExp) {
             realm = realm.with_regexp(if has(BuiltinUnit::RegExpProperties) {

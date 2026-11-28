@@ -172,6 +172,12 @@ impl Realm {
         }
         let string = self.to_string(recv, host)?;
         self.root(string)?;
+        if name == Op::LocaleCompare && self.intl_selected() {
+            return self.locale_primitive(IntlPrimitive::Compare, string, args, host);
+        }
+        if matches!(name, Op::ToLocaleLowerCase | Op::ToLocaleUpperCase) && self.intl_selected() {
+            self.locale_primitive(IntlPrimitive::CaseLocales, string, args, host)?;
+        }
         if name == Op::SymbolIterator {
             return self.record(
                 K::Iterator,

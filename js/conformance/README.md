@@ -29,6 +29,19 @@ node --experimental-vm-modules js/conformance/trace.mjs target/js-sdk-bundles
 node js/conformance/reference.mjs
 ```
 
+To census internationalisation, run both instruments on the same pinned bundles.
+The reference recorder compares every instrumented outcome and host trace with
+an uninstrumented run, and reports property reads and calls by evaluation phase.
+The syntax pass reports direct and constant-aliased references and names whose
+receiver type is dynamic. A unit selected by a computed global key is recorded
+in the unit mask even when the source contains no named reference to it.
+
+```sh
+node --test js/conformance/intl-census.test.mjs
+node --experimental-vm-modules js/conformance/trace.mjs "$S2_BUNDLES" --intl-census
+cargo test -p exact-js-syntax --test bundles pinned_sdk_intl_references -- --ignored --exact --nocapture
+```
+
 The VM's host compares each request with the trace's next line, field by
 field, and releases the recorded reply only on an exact match. The runner
 checkpoints at every turn boundary, and forks and restores at each one; every

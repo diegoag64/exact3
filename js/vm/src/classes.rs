@@ -342,6 +342,11 @@ impl Realm {
                     return Ok(());
                 }
             }
+            if let Some(id) = identity.intl_id() {
+                if self.intl_constructor(id)? {
+                    return Ok(());
+                }
+            }
             if identity.core_operation() == Some((Group::RegExp, Op::NewRegExp)) {
                 return Ok(());
             }

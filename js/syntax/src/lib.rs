@@ -18,6 +18,7 @@ use oxc_ast::ast::Program;
 use oxc_parser::Parser;
 use oxc_semantic::{Semantic, SemanticBuilder};
 use oxc_span::{SourceType, Span as OxcSpan};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -58,7 +59,21 @@ pub struct Analysis {
 }
 pub type Result<T> = std::result::Result<T, Vec<Diagnostic>>;
 pub fn analyze(source: &str, mode: Mode, options: &Options) -> Result<Analysis> {
-    nesting::on_large_stack(|| frontend(source, mode, options, |_, _, a| Ok(a)))
+    nesting::on_large_stack(|| frontend(source, mode, options, None, |_, _, a| Ok(a)))
+}
+/// Collect static Intl witnesses before applying the profile, including in refused bundles.
+pub fn intl_references(source: &str, mode: Mode) -> (BTreeSet<String>, Result<Analysis>) {
+    nesting::on_large_stack(|| {
+        let mut sites = BTreeSet::new();
+        let analysis = frontend(
+            source,
+            mode,
+            &Options::default(),
+            Some(&mut sites),
+            |_, _, a| Ok(a),
+        );
+        (sites, analysis)
+    })
 }
 pub fn analyze_named_global(
     source: &str,
@@ -67,7 +82,7 @@ pub fn analyze_named_global(
     name: &str,
 ) -> Result<bool> {
     nesting::on_large_stack(|| {
-        frontend(source, mode, options, |_, semantic, _| {
+        frontend(source, mode, options, None, |_, semantic, _| {
             Ok(semantic
                 .scoping()
                 .root_unresolved_references()
@@ -76,12 +91,13 @@ pub fn analyze_named_global(
     })
 }
 pub fn parse(source: &str, mode: Mode, options: &Options) -> Result<hir::Module> {
-    nesting::on_large_stack(|| frontend(source, mode, options, lower::module))
+    nesting::on_large_stack(|| frontend(source, mode, options, None, lower::module))
 }
 fn frontend<T>(
     source: &str,
     mode: Mode,
     options: &Options,
+    intl_sites: Option<&mut BTreeSet<String>>,
     finish: impl FnOnce(&Program, &Semantic, Analysis) -> Result<T>,
 ) -> Result<T> {
     if let Some(at) = nesting::exceeds(source, nesting::MAX_NESTING) {
@@ -130,7 +146,7 @@ fn frontend<T>(
     let sem = SemanticBuilder::new_compiler()
         .with_build_nodes(true)
         .build(p);
-    let report = profile::check(&sem.semantic, options, &mut errors);
+    let report = profile::check(&sem.semantic, options, &mut errors, intl_sites);
     errors.extend(sem.diagnostics.into_iter().map(diagnostic));
     if errors.is_empty() {
         finish(p, &sem.semantic, report)

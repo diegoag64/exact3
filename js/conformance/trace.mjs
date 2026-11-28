@@ -15,6 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { format } from "node:util";
 import vm from "node:vm";
+import { installIntlRecorder } from "./intl-census.mjs";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const toml = name => JSON.parse(execFileSync("bun", ["-e",
@@ -23,7 +24,8 @@ const matrix = toml("matrix.toml");
 const platform = toml("platform.toml");
 const ledger = new Map(readFileSync(join(directory, "tests/sdk/ledger.tsv"), "utf8").trim().split("\n")
   .map(line => line.split("\t")).map(([name, stage, units]) => [name, { stage, units: units ? units.split(",") : null }]));
-const [bundles, ...only] = process.argv.slice(2);
+const census = process.argv.includes("--intl-census");
+const [bundles, ...only] = process.argv.slice(2).filter(arg => arg !== "--intl-census");
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 // The VM's session inputs for every fixture: the clock reads 0 and
@@ -267,7 +269,7 @@ class Host {
 
 const PLATFORM = ["Console", "Fetch", "Url", "TextEncoding", "Timers", "WebSocket"];
 
-async function record(fixture, platformUnits) {
+async function record(fixture, platformUnits, observeIntl = false) {
   const row = ledger.get(fixture.name);
   const linked = platformUnits !== undefined || row?.units?.length > 0;
   const units = platformUnits ?? (linked ? row.units.filter(unit => PLATFORM.includes(unit)) : PLATFORM);
@@ -276,9 +278,15 @@ async function record(fixture, platformUnits) {
   for (const name of ["WebAssembly", "SharedArrayBuffer", "Atomics", "FinalizationRegistry", "WeakRef"]) {
     delete context[name];
   }
-  if (linked && !row?.units.includes("Intl")) delete context.Intl;
+  if (!census && linked && !row?.units.includes("Intl")) vm.runInContext("delete globalThis.Intl", context);
   context.__host = host.context();
   vm.runInContext(GLUE, context);
+  const events = [];
+  let phase = "load";
+  if (observeIntl) {
+    const install = vm.runInContext(`(${installIntlRecorder})`, context);
+    install(event => events.push({ phase, ...event }));
+  }
   const source = fixture.source ?? readFileSync(join(bundles, fixture.name + ".mjs"), "utf8");
   const modules = new Map();
   const make = (identifier, text) => new vm.SourceTextModule(text, { identifier, context });
@@ -298,6 +306,7 @@ export async function runFixture() { return JSON.stringify(await fixtureOperatio
   let answer, failure;
   try {
     await wrapper.evaluate();
+    phase = "operation";
     let settled = false;
     wrapper.namespace.runFixture().then(value => { answer = value; settled = true; },
       error => { failure = error; settled = true; });
@@ -311,9 +320,26 @@ export async function runFixture() { return JSON.stringify(await fixtureOperatio
     failure = error;
   }
   if (host.replies.length && !failure) failure = new Error(`unspent reply ${JSON.stringify(host.replies[0])}`);
-  return { host, answer, failure };
+  return { host, answer, failure, events };
 }
 
+if (census) {
+  let mismatches = 0;
+  for (const fixture of matrix.bundle) {
+    if (only.length && !only.includes(fixture.name)) continue;
+    const control = await record(fixture);
+    const observed = await record(fixture, undefined, true);
+    const outcome = ({ host, answer, failure }) =>
+      JSON.stringify({ answer, error: failure && [failure.name, failure.message], trace: host.trace });
+    if (outcome(control) !== outcome(observed)) {
+      mismatches++;
+      console.error(`${fixture.name}: instrumentation changed the reference outcome`);
+    }
+    console.log(JSON.stringify({ bundle: fixture.name, answer: observed.answer,
+      error: observed.failure && [observed.failure.name, observed.failure.message], events: observed.events }));
+  }
+  process.exitCode = mismatches ? 1 : 0;
+} else {
 const out = join(directory, "traces");
 mkdirSync(out, { recursive: true });
 let differ = 0;
@@ -338,3 +364,4 @@ for (const fixture of platform.case) {
   console.log(`${name}\t${host.trace.length} events\t${Buffer.byteLength(text)} bytes\t${verdict}`);
 }
 if (differ) console.log(`${differ} answers differ from the matrix`);
+}

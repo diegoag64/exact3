@@ -38,6 +38,7 @@ mod views;
 pub use arrays::ElementKind;
 pub use views::SeamStats;
 mod collections;
+mod intl;
 mod intrinsics;
 mod iter;
 mod iterator_helpers;
@@ -49,6 +50,7 @@ mod properties;
 mod strings;
 mod suspension;
 pub use exact_js_builtins_core::Operation as RegExpOperation;
+pub use intl::{IntlClass, IntlContext, IntlMember, IntlPrimitive, IntlProvider, IntlState};
 pub use normalize::{NormalizeForm, NormalizeMeter, NormalizeProvider};
 pub use regexp::RegExpProvider;
 pub use typed::{
@@ -117,6 +119,7 @@ struct State {
     regexp: Option<&'static dyn RegExpProvider>,
     bigint: Option<&'static dyn BigIntProvider>,
     normalizer: Option<&'static dyn NormalizeProvider>,
+    intl: Option<&'static dyn IntlProvider>,
     shapes: shape::Shapes,
     layouts: Vec<shape::ShapeId>,
     object_proto: V,
@@ -207,6 +210,11 @@ pub struct Realm {
     gc_stress: bool,
     #[cfg(debug_assertions)]
     work_reading: Cell<Option<work::Reading>>,
+    #[cfg(debug_assertions)]
+    intl_work: usize,
+    /// Loop steps the unit counted since its last charge, and the most between two charges.
+    #[cfg(debug_assertions)]
+    intl_steps: (usize, usize),
     /// The core identities this realm has run, for coverage credit that
     /// comes from execution; development builds only.
     #[cfg(debug_assertions)]
@@ -308,6 +316,10 @@ impl Realm {
             gc_stress: std::env::var_os("EXACT_JS_GC_STRESS").is_some(),
             #[cfg(debug_assertions)]
             work_reading: Cell::new(None),
+            #[cfg(debug_assertions)]
+            intl_work: 0,
+            #[cfg(debug_assertions)]
+            intl_steps: (0, 0),
             #[cfg(debug_assertions)]
             executed: Default::default(),
             thrown: None,

@@ -31,6 +31,9 @@ impl Realm {
             let date = self.core_global(b"Date")?;
             self.named_hidden(global, b"Date", date)?;
         }
+        if units & BuiltinUnit::Intl as u32 != 0 {
+            self.install_intl(global)?;
+        }
         Ok(())
     }
 

@@ -1,5 +1,5 @@
 prepare = "cd js/conformance && bun install --frozen-lockfile --ignore-scripts --cache-dir ../../target/js-sdk-cache && bun bundle.mjs ../../target/js-sdk-bundles"
-check = 'S2_BUNDLES="$PWD/target/js-sdk-bundles" cargo test -p exact-js-conformance --test sdk_matrix pinned_sdk_operations -- --ignored --exact'
+check = 'S2_BUNDLES="$PWD/target/js-sdk-bundles" cargo test --locked -p exact-js-conformance --test sdk_matrix pinned_sdk_operations -- --ignored --exact'
 
 builds = "The check compiles the fixture runner and consumes the generated SDK bundles."
 exclusive = ["build-directory"]

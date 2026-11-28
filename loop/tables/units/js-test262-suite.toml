@@ -1,4 +1,4 @@
-prepare = "cargo build --release -p exact-js-test262 --bin test262-rust-vm && target/release/test262-rust-vm verify"
+prepare = "cargo build --locked --release -p exact-js-test262 --bin test262-rust-vm && target/release/test262-rust-vm verify"
 check = "target/release/test262-rust-vm run"
 
 gate = false

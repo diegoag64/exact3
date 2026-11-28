@@ -268,6 +268,7 @@ impl JsRealm for Realm {
                 regexp: None,
                 bigint: None,
                 normalizer: None,
+                intl: None,
                 attributes: Default::default(),
                 attr_bytes: 0,
                 views: BTreeMap::new(),
@@ -327,6 +328,12 @@ impl JsRealm for Realm {
         }
         if code.0.units & BuiltinUnit::Normalize as u32 != 0 && self.state.normalizer.is_none() {
             return Err(normalize::unlinked().into());
+        }
+        if code.0.units & BuiltinUnit::Intl as u32 != 0 {
+            let provider = self.state.intl.ok_or_else(intl::unlinked)?;
+            provider
+                .admit(&self.state.inputs)
+                .map_err(|why| Refusal::new("intl.session", why))?;
         }
         let n = code.0.globals as usize;
         let result = (|| {
@@ -540,17 +547,18 @@ impl JsRealm for Realm {
             self.state.regexp,
             self.state.bigint,
             self.state.normalizer,
+            self.state.intl,
         )
     }
     fn from_checkpoint(s: &EncodedSnapshot, l: Limits) -> Result<Self, Refusal> {
-        snapshot::restore(s, l, None, Rc::default(), None, None, None, None)
+        snapshot::restore(s, l, None, Rc::default(), None, None, None, None, None)
     }
     fn from_launch_snapshot(
         s: &EncodedSnapshot,
         l: Limits,
         i: SessionInputs,
     ) -> Result<Self, Refusal> {
-        snapshot::restore(s, l, Some(i), Rc::default(), None, None, None, None)
+        snapshot::restore(s, l, Some(i), Rc::default(), None, None, None, None, None)
     }
     fn charged_bytes(&self) -> usize {
         self.charged()

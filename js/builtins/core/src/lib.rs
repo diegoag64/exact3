@@ -1206,8 +1206,8 @@ pub fn constant(group: &str, name: &[u8]) -> Option<f64> {
 }
 mod date;
 pub use date::{
-    clip_date, compose_date, date_parts, format_date, full_year, parse_date, DateFormat, DateParts,
-    ParsedDate,
+    clip_date, compose_date, date_parts, format_date, full_year, local_date_parts, parse_date,
+    DateFormat, DateParts, ParsedDate,
 };
 
 pub mod uri;

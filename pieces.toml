@@ -2899,3 +2899,11 @@ seeded = "cargo test -p exact-core-layout --test fit a_job_that_lays_a_fitted_ro
 interface = "engine/core/src/layout_seam/container.rs"
 ceiling = 331
 grow = []
+
+[[piece]]
+path = "js/builtins/intl"
+check = "cargo test -p exact-js-conformance --test intl"
+seeded = "cargo test -p exact-js-conformance --test intl seeded_intl_locale_rejects_invalid_subtags_and_receivers"
+interface = "js/vm/src/intl.rs"
+ceiling = 4492
+grow = []

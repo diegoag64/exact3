@@ -1,4 +1,4 @@
-use exact_js_syntax::{analyze, Mode, Options};
+use exact_js_syntax::{analyze, intl_references, Mode, Options};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -59,4 +59,48 @@ fn pinned_sdk_admission() {
         }
     }
     assert!(changed.is_empty(), "{}", changed.join("\n"));
+}
+
+#[test]
+#[ignore = "Requires the pinned Rolldown bundles from js/conformance/matrix.toml"]
+fn pinned_sdk_intl_references() {
+    let directory = PathBuf::from(std::env::var_os("S2_BUNDLES").expect("set S2_BUNDLES"));
+    let matrix: Matrix = toml::from_str(include_str!("../../conformance/matrix.toml")).unwrap();
+    for row in matrix.bundle {
+        let source = std::fs::read_to_string(directory.join(format!("{}.mjs", row.name))).unwrap();
+        assert_eq!(
+            format!("{:x}", Sha256::digest(source.as_bytes())),
+            row.sha256
+        );
+        let (references, analysis) = intl_references(&source, Mode::Module);
+        println!(
+            "{}\t{}\t{}",
+            row.name,
+            analysis.map_or_else(|_| "refused".into(), |a| a.required_units.to_string()),
+            references.into_iter().collect::<Vec<_>>().join(",")
+        );
+    }
+}
+
+#[test]
+fn seeded_intl_references_ignore_shadowed_names_and_comments() {
+    let (sites, analysis) = intl_references(
+        r#"// Intl.NumberFormat is a comment.
+           function shadowed(Intl) { return Intl.Segmenter; }
+           const key = 'DateTimeFormat';
+           const constructor = globalThis.Intl[key];
+           const formatter = new constructor();
+           formatter.format(0);
+           with ({}) {}"#,
+        Mode::Module,
+    );
+    assert!(analysis.is_err());
+    assert_eq!(
+        sites.into_iter().collect::<Vec<_>>(),
+        [
+            "Intl",
+            "Intl.DateTimeFormat",
+            "Intl.DateTimeFormat.prototype.format"
+        ]
+    );
 }

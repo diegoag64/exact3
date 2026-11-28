@@ -127,6 +127,11 @@ impl Realm {
                     return typed.call(self, id, receiver, &args, host).map(Some);
                 }
             }
+            if let Some(id) = identity.intl_id() {
+                return self
+                    .call_intl(id, receiver, &args, construct, host)
+                    .map(Some);
+            }
             return Err(type_error());
         }
     }

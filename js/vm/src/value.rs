@@ -127,6 +127,12 @@ impl JsValue {
     pub(crate) fn typed_id(self) -> Option<u16> {
         self.0.checked_sub(NATIVE + 0x10000)?.try_into().ok()
     }
+    pub(super) fn intl_method(id: u16) -> Self {
+        Self(NATIVE + 0x20000 + u64::from(id))
+    }
+    pub(super) fn intl_id(self) -> Option<u16> {
+        self.0.checked_sub(NATIVE + 0x20000)?.try_into().ok()
+    }
     pub fn bits(self) -> u64 {
         self.0
     }
@@ -176,6 +182,7 @@ impl JsValue {
             || self.as_bool().is_some()
             || self.native().is_some()
             || self.typed_id().is_some()
+            || self.intl_id().is_some()
             || self == Self::NULL
             || self == Self::UNDEFINED
     }

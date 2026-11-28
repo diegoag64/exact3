@@ -466,6 +466,9 @@ impl Realm {
                     return Ok(recv);
                 }
                 if name == Op::ToLocaleString {
+                    if self.intl_selected() {
+                        return self.locale_primitive(IntlPrimitive::Number, recv, args, host);
+                    }
                     return self.text(exact_js_builtins_core::number_to_string(n).as_bytes());
                 }
                 let precision = if x == V::UNDEFINED {

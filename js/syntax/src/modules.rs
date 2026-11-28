@@ -93,7 +93,7 @@ fn parse_part(
 ) -> Result<Part> {
     let root = *scope_base;
     let (module, links, scopes) = nesting::on_large_stack(|| {
-        frontend(text, Mode::Module, options, |p, sem, analysis| {
+        frontend(text, Mode::Module, options, None, |p, sem, analysis| {
             let (module, links) = lower::chunk(
                 p,
                 sem,

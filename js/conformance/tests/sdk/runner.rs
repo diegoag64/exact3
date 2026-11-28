@@ -4,6 +4,7 @@ pub mod trace;
 
 use exact_js_bigint::{BigIntTypedArrays, BigInts};
 use exact_js_compile::{compile_graph_with_provenance, Provenance};
+use exact_js_intl::EN;
 use exact_js_normalize::Unicode18;
 use exact_js_regexp::{RegExp, REGEXP_WITH_PROPERTIES};
 use exact_js_syntax::{analyze, modules, Diagnostic, Mode};
@@ -126,6 +127,9 @@ fn realm(units: u32) -> Realm {
     if has(BuiltinUnit::Normalize) {
         realm = realm.with_normalizer(&Unicode18);
     }
+    if has(BuiltinUnit::Intl) {
+        realm = realm.with_intl(&EN);
+    }
     if has(BuiltinUnit::RegExp) {
         realm = realm.with_regexp(if has(BuiltinUnit::RegExpProperties) {
             &REGEXP_WITH_PROPERTIES
@@ -204,9 +208,23 @@ fn failure(
 
 struct Checkpoint {
     during: bool,
+    before: bool,
     fork: Result<Realm, Refusal>,
     image: EncodedSnapshot,
     trace: Trace,
+}
+
+impl Checkpoint {
+    fn take(realm: &Realm, trace: &Trace, before: bool, during: bool) -> Result<Self, String> {
+        let snapshot = realm.snapshot().map_err(|e| e.message)?;
+        Ok(Self {
+            before,
+            during,
+            image: Realm::encode_snapshot(&snapshot),
+            fork: Realm::fork(&snapshot),
+            trace: trace.clone(),
+        })
+    }
 }
 
 struct Outcome {
@@ -235,13 +253,7 @@ fn finish_from(
 ) -> Result<Outcome, String> {
     loop {
         if let Some(points) = points.as_deref_mut() {
-            let snapshot = realm.snapshot().map_err(|e| e.message)?;
-            points.push(Checkpoint {
-                during: answer.is_none(),
-                image: Realm::encode_snapshot(&snapshot),
-                fork: Realm::fork(&snapshot),
-                trace: host.clone(),
-            });
+            points.push(Checkpoint::take(realm, host, false, answer.is_none())?);
         }
         let Some((request, completion)) = host.reply() else {
             break;
@@ -308,6 +320,64 @@ fn finish_from(
         digest: image.digest,
         trace: host.clone(),
     })
+}
+
+fn replay_checkpoint(
+    realm: &Realm,
+    point: Checkpoint,
+    index: usize,
+    id: Option<CallId>,
+    answer: Option<&Value>,
+    describe: &dyn Fn(&mut Realm, Failure) -> String,
+) -> Result<Vec<(String, Outcome)>, String> {
+    let replays = [
+        ("fork", point.fork),
+        (
+            "restore",
+            realm.restore_in_session(&point.image, LIMITS, None),
+        ),
+    ];
+    let mut outcomes = Vec::new();
+    for (kind, replay) in replays {
+        let kind = format!("{kind} at boundary {index}");
+        let mut replay = replay.map_err(|e| format!("{kind}: {}: {}", e.code, e.message))?;
+        let reopened = Realm::encode_snapshot(&replay.snapshot().map_err(|e| e.message)?);
+        if reopened.bytes != point.image.bytes || reopened.digest != point.image.digest {
+            return Err(format!("{kind} changed the checkpoint image"));
+        }
+        let mut trace = point.trace.clone();
+        let (call_id, settled) = if point.before {
+            match replay.start_call("runFixture", &[], &[], &Shape::String, &mut trace) {
+                CallOutcome::Settled(Ok(value)) => (None, Some(value)),
+                CallOutcome::Pending(id) => (Some(id), None),
+                CallOutcome::Settled(Err(e)) => {
+                    return Err(format!("{kind}: {}", describe(&mut replay, e)));
+                }
+            }
+        } else {
+            (id, answer.filter(|_| !point.during).cloned())
+        };
+        let outcome = finish_from(&mut replay, &mut trace, call_id, settled, None, describe)
+            .map_err(|e| format!("{kind}: {e}"))?;
+        outcomes.push((kind, outcome));
+    }
+    Ok(outcomes)
+}
+
+fn compare_outcomes(kind: &str, outcome: &Outcome, original: &Outcome) -> Result<(), String> {
+    if outcome.answer != original.answer
+        || outcome.fuel != original.fuel
+        || outcome.bytes != original.bytes
+        || outcome.digest != original.digest
+    {
+        return Err(format!(
+            "{kind} changed the answer, fuel, bytes or final image"
+        ));
+    }
+    if !original.trace.same_records(&outcome.trace) {
+        return Err(format!("{kind} changed the host trace"));
+    }
+    Ok(())
 }
 
 pub fn run(fixture: &Fixture, source: &str) -> Reading {
@@ -415,6 +485,16 @@ fn execute(fixture: &Fixture, source: &str, row: &mut Reading) -> Result<(), Str
     }
     row.stage = "evaluated";
     row.setup_fuel = row.fuel;
+    let mut points = vec![];
+    let check_ready = row.units & BuiltinUnit::Intl as u32 != 0 && !fixture.measure_only;
+    // Check the ready image while it is the only image held. The budget
+    // also bounds the large namespace while its next turn is exercised.
+    let ready = if check_ready {
+        let point = Checkpoint::take(&realm, &trace, true, false)?;
+        replay_checkpoint(&realm, point, 0, None, None, &describe)?
+    } else {
+        vec![]
+    };
     let (id, answer) = match realm.start_call("runFixture", &[], &[], &Shape::String, &mut trace) {
         CallOutcome::Settled(Err(e)) => {
             row.meter(&realm);
@@ -431,7 +511,6 @@ fn execute(fixture: &Fixture, source: &str, row: &mut Reading) -> Result<(), Str
         row.meter(&realm);
         return Err(reason.to_owned());
     }
-    let mut points = vec![];
     let checkpoints = (!fixture.measure_only).then_some(&mut points);
     let original = finish_from(&mut realm, &mut trace, id, answer, checkpoints, &describe);
     row.meter(&realm);
@@ -448,37 +527,18 @@ fn execute(fixture: &Fixture, source: &str, row: &mut Reading) -> Result<(), Str
     }
     let during = points.iter().filter(|point| point.during).count();
     row.checkpoint = format!("{during} during, {} after", points.len() - during);
+    if check_ready {
+        row.checkpoint.insert_str(0, "1 before, ");
+    }
+    for (kind, outcome) in ready {
+        compare_outcomes(&kind, &outcome, &original)?;
+    }
     for (index, point) in points.into_iter().enumerate() {
-        let replays = [
-            ("fork", point.fork),
-            (
-                "restore",
-                realm.restore_in_session(&point.image, LIMITS, None),
-            ),
-        ];
-        for (kind, replay) in replays {
-            let kind = format!("{kind} at boundary {index}");
-            let mut replay = replay.map_err(|e| format!("{kind}: {}: {}", e.code, e.message))?;
-            let reopened = Realm::encode_snapshot(&replay.snapshot().map_err(|e| e.message)?);
-            if reopened.bytes != point.image.bytes || reopened.digest != point.image.digest {
-                return Err(format!("{kind} changed the checkpoint image"));
-            }
-            let mut replay_trace = point.trace.clone();
-            let settled = (!point.during).then(|| answer.clone());
-            let outcome = finish_from(&mut replay, &mut replay_trace, id, settled, None, &describe)
-                .map_err(|e| format!("{kind}: {e}"))?;
-            if outcome.answer.as_ref() != Some(&answer)
-                || outcome.fuel != row.fuel
-                || outcome.bytes != row.bytes
-                || outcome.digest != original.digest
-            {
-                return Err(format!(
-                    "{kind} changed the answer, fuel, bytes or final image"
-                ));
-            }
-            if !original.trace.same_records(&outcome.trace) {
-                return Err(format!("{kind} changed the host trace"));
-            }
+        let index = index + usize::from(check_ready);
+        for (kind, outcome) in
+            replay_checkpoint(&realm, point, index, id, Some(&answer), &describe)?
+        {
+            compare_outcomes(&kind, &outcome, &original)?;
         }
     }
     row.digest = original

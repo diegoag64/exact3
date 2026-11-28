@@ -141,6 +141,17 @@ impl Realm {
             _ => {}
         }
         let time = self.date_value(recv)?;
+        if self.intl_selected() {
+            let operation = match method {
+                ToLocaleString => Option::Some(IntlPrimitive::DateTime),
+                ToLocaleDateString => Option::Some(IntlPrimitive::Date),
+                ToLocaleTimeString => Option::Some(IntlPrimitive::Time),
+                _ => None,
+            };
+            if let Option::Some(operation) = operation {
+                return self.locale_primitive(operation, V::number(time), args, host);
+            }
+        }
         let format = match method {
             ToISOString => Option::Some(DateFormat::Iso),
             ToUTCString => Option::Some(DateFormat::Utc),

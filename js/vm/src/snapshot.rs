@@ -29,6 +29,9 @@ pub(crate) fn take(r: &Realm) -> Checked<Snapshot> {
         !r.retired && !r.active && r.frames.is_empty() && r.jobs.is_empty(),
         "snapshot requires a live turn boundary",
     )?;
+    if r.state.intl.is_some_and(crate::intl::is_rebound) {
+        return Err(crate::intl::rebound());
+    }
     let holder = r.state.heap.reserve_holder(r.state.table_bytes())?;
     let mut call_records = Vec::new();
     for (id, (v, sh)) in &r.state.calls {
@@ -110,7 +113,7 @@ fn shape(r: &mut Reader<'_>, depth: u32, room: &mut usize) -> Checked<Shape> {
 }
 /// The envelope this build writes; it reads every version from 2. Each step's
 /// additions are listed in LLP 1189's verification scope.
-pub(crate) const SNAPSHOT_VERSION: u32 = 19;
+pub(crate) const SNAPSHOT_VERSION: u32 = 20;
 fn legacy_slot(legacy: Option<u32>, slot: u32) -> usize {
     match legacy {
         Some(start) if (2..=4).contains(&slot) => (start + slot - 2) as usize,
@@ -140,9 +143,16 @@ fn has_extended_records(heap: &Heap) -> bool {
 pub(crate) fn encode(s: &Snapshot) -> EncodedSnapshot {
     let calls = &s.call_records;
     let s = &s.state;
+    let intl = s.intl.filter(|_| {
+        s.program
+            .as_ref()
+            .is_some_and(|p| p.0.units & BuiltinUnit::Intl as u32 != 0)
+    });
     let mut w = b"EXSN".to_vec();
-    w.word(if has_extended_records(&s.heap) {
+    w.word(if intl.is_some() {
         SNAPSHOT_VERSION
+    } else if has_extended_records(&s.heap) {
+        19
     } else if has_growing_records(&s.heap) {
         18
     } else if !s.heap.bounds.is_empty() {
@@ -154,10 +164,16 @@ pub(crate) fn encode(s: &Snapshot) -> EncodedSnapshot {
     let code = s.program.as_ref().map_or(&[][..], |p| p.0.wire.as_slice());
     w.extend(Sha256::digest(code));
     w.blob(code);
+    if let Some(provider) = intl {
+        w.extend(provider.data_id());
+    }
     w.long(s.inputs.clock_ms as u64);
     w.extend(s.inputs.random_seed);
     w.blob(s.inputs.locale.as_bytes());
     w.blob(s.inputs.time_zone.as_bytes());
+    if intl.is_some() {
+        w.blob(&s.inputs.time_zone_rules);
+    }
     w.extend(s.random);
     w.long(s.random_position);
     w.long(s.limits.call_fuel);
@@ -562,9 +578,11 @@ fn records(s: &mut State, version: u32) -> Checked<()> {
             }
             K::BuiltinFn => {
                 n == 2
-                    && words()
-                        .next()
-                        .is_some_and(|v| v.native().is_some() || v.typed_id().is_some())
+                    && words().next().is_some_and(|v| {
+                        v.native().is_some()
+                            || v.typed_id().is_some()
+                            || version >= 20 && v.intl_id().is_some()
+                    })
                     && words().nth(1).is_some_and(|v| has(v, K::Object))
             }
             K::Enumeration if version >= 7 => {
@@ -707,6 +725,7 @@ pub(crate) fn restore(
     regexp: Option<&'static dyn RegExpProvider>,
     bigint: Option<&'static dyn BigIntProvider>,
     normalizer: Option<&'static dyn NormalizeProvider>,
+    intl: Option<&'static dyn IntlProvider>,
 ) -> Checked<Realm> {
     require(
         <[u8; 32]>::from(Sha256::digest(&encoded.bytes)) == encoded.digest,
@@ -738,6 +757,11 @@ pub(crate) fn restore(
                 BuiltinUnit::Normalize as u32
             } else {
                 0
+            }
+            | if intl.is_some() {
+                BuiltinUnit::Intl as u32
+            } else {
+                0
             };
         let code = verify::verify_checkpoint_bytecode(code, mask)?;
         if code.0.units & BuiltinUnit::TypedArrays as u32 != 0 && typed.is_none() {
@@ -749,11 +773,24 @@ pub(crate) fn restore(
         }
         Some(code)
     };
+    let has_intl = program
+        .as_ref()
+        .is_some_and(|p| p.0.units & BuiltinUnit::Intl as u32 != 0);
+    require(has_intl == (version >= 20), "Intl snapshot layout")?;
+    if has_intl {
+        let expected = intl.ok_or_else(crate::intl::unlinked)?.data_id();
+        require(r.array::<32>()? == expected, "Intl data identity")?;
+    }
     let recorded = SessionInputs {
         clock_ms: r.long()? as i64,
         random_seed: r.array()?,
         locale: r.text()?,
         time_zone: r.text()?,
+        time_zone_rules: if has_intl {
+            r.blob()?.to_vec()
+        } else {
+            Vec::new()
+        },
     };
     let random = r.array()?;
     let random_position = r.long()?;
@@ -797,6 +834,7 @@ pub(crate) fn restore(
         regexp,
         bigint,
         normalizer,
+        intl,
         layouts: shapes.layouts(program.as_ref())?,
         shapes,
         attributes: Default::default(),
@@ -1089,10 +1127,8 @@ pub(crate) fn restore(
     }
     if version >= 5 {
         let count = r.word()? as usize;
-        require(
-            count <= 96 && count <= room(&s)? / 24,
-            "intrinsic table length",
-        )?;
+        // The table holds what the realm registered; the image's own size bounds its length.
+        require(count <= room(&s)? / 24, "intrinsic table length")?;
         let mut previous = None;
         for _ in 0..count {
             let id = r.word()?;
@@ -1151,9 +1187,16 @@ pub(crate) fn restore(
         s.random_position = 0;
         s.inputs = i
     }
+    if let (true, Some(provider)) = (has_intl, intl) {
+        provider
+            .admit(&s.inputs)
+            .map_err(|why| Refusal::new("intl.session", why))?;
+    }
     room(&s)?;
     // Opening the decoded shape table starts a new generation with empty feedback.
-    Realm::open(s, generations)
+    let mut realm = Realm::open(s, generations)?;
+    realm.validate_intl_states()?;
+    Ok(realm)
 }
 
 // Only an encoded override can introduce a new edge from an ordinary object.

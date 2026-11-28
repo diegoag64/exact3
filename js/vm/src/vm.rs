@@ -624,6 +624,18 @@ impl Realm {
                     };
                     return self.store_call(a, outcome);
                 }
+                if let Some(id) = identity.intl_id() {
+                    let receiver = if op == Call {
+                        V::UNDEFINED
+                    } else {
+                        self.regs[base + c as usize]
+                    };
+                    let args =
+                        self.regs[base + start as usize..base + (start + len) as usize].to_vec();
+                    self.regs[base + a as usize] =
+                        self.call_intl(id, receiver, &args, op == CallConstructor, host)?;
+                    return Ok(Control::Next);
+                }
                 let func = self.function(target)?;
                 let mut args = Vec::new();
                 if op != Call {

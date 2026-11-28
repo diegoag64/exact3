@@ -1,6 +1,8 @@
 //! Compare the same paused operations and older images on different targets.
 #[path = "../tests/support/checkpoint_fixtures.rs"]
 mod checkpoint_fixtures;
+#[path = "../tests/support/intl_targets.rs"]
+mod intl_targets;
 #[allow(dead_code)]
 #[path = "../tests/sdk/runner.rs"]
 mod runner;
@@ -39,7 +41,7 @@ fn lines(read_bundle: impl Fn(&str) -> String) -> String {
         )
         .unwrap();
     }
-    lines + &targets::lines()
+    lines + &targets::lines() + &intl_targets::lines()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -69,8 +71,8 @@ fn bundle(name: &str) -> String {
         };
     }
     embedded!(
-        "zod4", "zod3", "rpc", "rest", "realtime", "convex", "graphql", "markdown", "count",
-        "bell", "tide"
+        "zod4", "zod3", "effect", "rpc", "rest", "realtime", "convex", "graphql", "dates",
+        "markdown", "count", "bell", "tide"
     )
     .into()
 }

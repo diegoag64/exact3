@@ -91,13 +91,12 @@ fn every_route_to_a_platform_global_links_its_unit_and_no_other_does() {
             };
             let row = runner::run(&fixture, "export const available = true;");
             if route == "dynamic key" {
-                // An unknown key reaches every language unit, and this host
-                // links neither Intl nor structured cloning: verification
-                // refuses by name, before anything runs.
+                // An unknown key reaches every language unit. Verification
+                // names structured cloning, which this host still lacks.
                 assert_eq!(row.stage, "compiled", "{name} by {route}");
                 assert!(row
                     .stop
-                    .starts_with("MissingBuiltin: install units [Intl, StructuredClone]"));
+                    .starts_with("MissingBuiltin: install units [StructuredClone]"));
                 checked += 1;
                 continue;
             }
