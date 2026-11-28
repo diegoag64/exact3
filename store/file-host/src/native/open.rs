@@ -220,6 +220,10 @@ impl Volume {
         }
         if removed != 0 {
             self.sync_directory(self.dir.clone())?;
+            #[cfg(feature = "observe")]
+            {
+                self.retirements += 1;
+            }
         }
         Ok(removed)
     }

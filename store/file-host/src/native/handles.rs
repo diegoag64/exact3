@@ -226,7 +226,12 @@ impl Volume {
     /// Unlinks `name` and syncs its directory; only the sync opens a descriptor.
     pub(super) fn retire(&mut self, name: &Path) -> io::Result<()> {
         exact_store_files::NativeNames::unlink(&mut self.names, &name.to_owned())?;
-        self.sync_directory(name.parent().ok_or(io::ErrorKind::InvalidInput)?.to_owned())
+        self.sync_directory(name.parent().ok_or(io::ErrorKind::InvalidInput)?.to_owned())?;
+        #[cfg(feature = "observe")]
+        {
+            self.retirements += 1;
+        }
+        Ok(())
     }
     /// Places run file `n`, whose descriptor is open, last in the order of use.
     fn place(&mut self, n: u32, uses: u64) {

@@ -307,6 +307,16 @@ impl Handle {
         self.store.counts()
     }
 
+    /// Last layout step and cumulative retirements and witnesses by cause.
+    #[cfg(feature = "observe")]
+    pub fn service_work(&self) -> (exact_store_web::native::runs::Maintenance, u64, [u64; 4]) {
+        let Disk::Two(volume) = &self.disk else {
+            unreachable!("service work requires a native format 2 store");
+        };
+        let (retirements, witnesses) = volume.borrow().service_counts();
+        (self.store.maintenance(), retirements, witnesses)
+    }
+
     /// Whether a bulk commit is over the space bound now.
     #[cfg(any(test, feature = "observe"))]
     pub fn space_binds(&self) -> bool {

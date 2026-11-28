@@ -71,6 +71,8 @@ pub(crate) struct Volume {
     /// Manifests a publication replaced, unlinked once the root naming its successor has
     /// its first head synced.
     retired: Vec<PathBuf>,
+    #[cfg(feature = "observe")]
+    pub(super) retirements: u64,
     /// While the engine opens: a flush of the live log is the open's to settle.
     pub(super) opening: bool,
     /// Files no root names are removed by the session's first maintenance slice.
@@ -144,6 +146,8 @@ impl Volume {
             unheaded: BTreeMap::new(),
             names,
             retired: Vec::new(),
+            #[cfg(feature = "observe")]
+            retirements: 0,
             opening: false,
             swept: false,
             creating: false,
@@ -880,6 +884,10 @@ impl Volume {
         }
         if removed {
             self.sync_directory(partition.clone())?;
+            #[cfg(feature = "observe")]
+            {
+                self.retirements += 1;
+            }
         }
         Ok(())
     }

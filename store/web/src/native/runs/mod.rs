@@ -33,6 +33,8 @@ use std::rc::Rc;
 
 mod clean;
 mod hold;
+#[cfg(feature = "observe")]
+pub use hold::Step as JobStep;
 pub mod list;
 mod policy;
 mod read;
@@ -226,6 +228,8 @@ pub(crate) struct Parts {
     pages: RefCell<read::PageCache>,
     #[cfg(any(test, feature = "observe"))]
     pub(crate) counts: Cell<Counts>,
+    #[cfg(feature = "observe")]
+    maintenance: Maintenance,
     #[cfg(any(test, feature = "observe"))]
     pub(crate) seed: Seed,
     /// The stream that last appended to each file this session.
@@ -238,6 +242,42 @@ pub(crate) struct Parts {
     holder: Option<hold::Holder>,
     /// The files a discarded holder appended to, synced before the next root.
     unsynced: BTreeSet<u32>,
+}
+
+/// The work selected by one native maintenance call.
+#[cfg(feature = "observe")]
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Maintenance {
+    #[default]
+    None,
+    TailCount,
+    Freeze,
+    Staging,
+    Prepare(Job),
+    Job(Job, JobStep),
+    Idle,
+}
+
+#[cfg(feature = "observe")]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Job {
+    Flush,
+    Merge,
+    PartCleaning,
+    ValueRelocation,
+}
+
+#[cfg(feature = "observe")]
+impl Job {
+    fn from_kind(kind: u64) -> Self {
+        match kind {
+            1 => Self::Flush,
+            2 => Self::Merge,
+            3 => Self::PartCleaning,
+            4 => Self::ValueRelocation,
+            _ => unreachable!("unknown job kind {kind}"),
+        }
+    }
 }
 
 /// What a development build counts of the layout's work.
@@ -555,6 +595,8 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             pages: RefCell::default(),
             #[cfg(any(test, feature = "observe"))]
             counts: Cell::default(),
+            #[cfg(feature = "observe")]
+            maintenance: Maintenance::None,
             #[cfg(any(test, feature = "observe"))]
             seed: config.seed,
             #[cfg(any(test, feature = "observe"))]
@@ -754,6 +796,13 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
         Ok(more || self.store.log.end > UNIT)
     }
 
+    #[cfg(feature = "observe")]
+    pub fn maintenance(&self) -> Maintenance {
+        self.parts
+            .as_ref()
+            .map_or(Maintenance::None, |p| p.maintenance)
+    }
+
     /// One call's work: count the next run files' tails until every one is counted, then
     /// forget files the host removed, then a freeze where one is owed and no log is frozen,
     /// then the next step of the job that holds appends, then a staging where a stream has
@@ -763,6 +812,14 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
     fn slice(&mut self, force: bool) -> Result<bool, Refusal> {
         let parts = self.parts.as_mut().expect("a layout");
         let s = &mut self.store;
+        #[cfg(feature = "observe")]
+        {
+            parts.maintenance = if parts.tails.is_some() {
+                Maintenance::TailCount
+            } else {
+                Maintenance::None
+            };
+        }
         #[allow(unused_mut)]
         let mut counted = parts.count_tails(s.files.get_mut())?;
         #[cfg(any(test, feature = "observe"))]
@@ -776,6 +833,10 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
         s.requests.finished.retain(|n| present.contains(n));
         let frozen = s.state.frozen.is_some();
         if !frozen && (force || s.freeze_due() || s.pressed) && s.log.end > UNIT {
+            #[cfg(feature = "observe")]
+            {
+                parts.maintenance = Maintenance::Freeze;
+            }
             let last = s.log.number;
             let done = write::freeze(s)?;
             if done {
@@ -795,6 +856,10 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             return parts.step(s).map(|()| true);
         }
         if parts.lacking() {
+            #[cfg(feature = "observe")]
+            {
+                parts.maintenance = Maintenance::Staging;
+            }
             return parts.stage(s).map(|()| true);
         }
         let ran = if s.state.frozen.is_some() {
@@ -809,6 +874,10 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
         } else if parts.cleaning_owed() {
             parts.begin(s, 3, Parts::clean)
         } else {
+            #[cfg(feature = "observe")]
+            if parts.maintenance == Maintenance::None {
+                parts.maintenance = Maintenance::Idle;
+            }
             s.pressed = false;
             return Ok(!s.requests.finished.is_empty());
         };

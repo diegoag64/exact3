@@ -87,7 +87,8 @@ pub(crate) struct State {
 
 /// The step a holder takes next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Step {
+#[cfg_attr(feature = "observe", derive(Ord, PartialOrd))]
+pub enum Step {
     Append,
     Sync,
     Root,
@@ -162,6 +163,10 @@ impl Parts {
         kind: u64,
         work: impl FnOnce(&mut Self, &mut WebStore<F>) -> Result<(), Refusal>,
     ) -> Result<(), Refusal> {
+        #[cfg(feature = "observe")]
+        {
+            self.maintenance = super::Maintenance::Prepare(super::Job::from_kind(kind));
+        }
         let before = self.state();
         if let Err(error) = work(self, s) {
             self.swap(before);
@@ -224,6 +229,8 @@ impl Parts {
         let files = s.files.get_mut();
         let step = self.holder.as_ref().expect("a holder").step;
         if step == Step::Append {
+            #[cfg(feature = "observe")]
+            self.observe_step(Step::Append);
             let wrote = self.append(files)?;
             s.written.1 += wrote;
             self.holder.as_mut().expect("a holder").calls += 1;
@@ -239,6 +246,8 @@ impl Parts {
                 return Ok(());
             }
         }
+        #[cfg(feature = "observe")]
+        self.observe_step(Step::Sync);
         let holder = self.holder.as_mut().expect("a holder");
         if holder.step == Step::Sync {
             holder.step = Step::Root;
@@ -250,6 +259,8 @@ impl Parts {
                 return Ok(());
             }
         }
+        #[cfg(feature = "observe")]
+        self.observe_step(Step::Root);
         let holder = self.holder.take().expect("a holder");
         self.swap(holder.state);
         self.count_holder(holder.kind, 0);
@@ -262,6 +273,12 @@ impl Parts {
             self.counts.set(counts);
         }
         self.root(s, holder.publication)
+    }
+
+    #[cfg(feature = "observe")]
+    fn observe_step(&mut self, step: Step) {
+        let kind = self.holder.as_ref().expect("a holder").kind;
+        self.maintenance = super::Maintenance::Job(super::Job::from_kind(kind), step);
     }
 
     /// Appends the held writes in order until 512 KiB are appended, ending at a write's
