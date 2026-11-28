@@ -919,5 +919,6 @@ fn run(
 
 mod native;
 pub use native::{
-    native_directory, native_head, native_log_end, read_native, read_native_synced, NativeHead,
+    native_directory, native_head, native_log_end, read_native, read_native_moving,
+    read_native_synced, NativeHead, NATIVE_READ_ATTEMPTS,
 };

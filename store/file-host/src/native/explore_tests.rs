@@ -15,6 +15,7 @@ mod errors_tests;
 mod images_tests;
 mod masks_tests;
 mod medium_tests;
+mod readers_tests;
 pub use medium_tests::{Defect, Medium};
 
 pub const PARTITION: u128 = 7;

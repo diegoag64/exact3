@@ -162,42 +162,104 @@ pub fn native_head(selector: &[u8], slots: &[u8]) -> Option<NativeHead> {
 
 /// The image contains names relative to the selected incarnation directory.
 pub fn read_native(partition: u128, selector: &[u8], files: &BTreeMap<String, Vec<u8>>) -> Outcome {
-    decode(partition, selector, files).unwrap_or_else(|e| e)
+    decode(partition, selector, files, None).unwrap_or_else(|e| e)
 }
 
-/// What a reader in another process reads: each log the selected root names only to the
-/// synced end the newer valid head gives it, or to its header where no head names it
-/// (LLP 1172.026.004.002.001 §2, the slots), so no row it returns rests on a page a
-/// failed writeback can drop.
+/// The attempts a reader in another process makes while the writer moves under it.
+pub const NATIVE_READ_ATTEMPTS: usize = 8;
+
+/// What a reader in another process reads from a still image (LLP 1172.026.004.002 §4):
+/// the newest valid head, the root slot holding the generation that head was written under,
+/// every file that root names, and each log only to the synced end the head gives, so no
+/// row it returns rests on a page a failed writeback can drop (LLP 1172.026.004.002.001
+/// §2, the slots). A newer root that no head is under has promised nothing to a reader and
+/// is not read. Where no valid head exists, the newest valid root is read with each log to
+/// its header. A head whose root slot no longer holds its generation, or a file the root
+/// names that is missing, is `CannotRecover(Missing)`: a still image has no newer head.
 pub fn read_native_synced(partition: u128, selector: &[u8], files: &Image) -> Outcome {
-    let mut synced = files.clone();
+    under_head(partition, selector, files, files)
+}
+
+/// The same reader over a partition a writer may change between reads: `now` reads the
+/// partition as it is at that moment. The reader takes the slots from one read, opens the
+/// files of the next, and on a missing root or file reads the slots again; it retries with
+/// that read only when it holds a newer head, making at most `attempts` attempts, which a
+/// reader sets to `NATIVE_READ_ATTEMPTS`. When the head has not moved, which is every case
+/// where no writer comes back, it returns the refusal after three reads; a writer that
+/// moves at every read ends it after `2 * attempts` reads with the last refusal.
+pub fn read_native_moving(
+    partition: u128,
+    selector: &[u8],
+    attempts: usize,
+    mut now: impl FnMut() -> Image,
+) -> Outcome {
+    let mut slots = now();
+    let mut made = 1;
+    loop {
+        let outcome = under_head(partition, selector, &slots, &now());
+        if outcome != Outcome::CannotRecover(Rule::Missing) || made >= attempts {
+            return outcome;
+        }
+        let again = now();
+        if head_of(selector, &again) == head_of(selector, &slots) {
+            return outcome;
+        }
+        slots = again;
+        made += 1;
+    }
+}
+
+/// The newest valid head's generation in `image`'s slots file.
+fn head_of(selector: &[u8], image: &Image) -> Option<u64> {
+    native_head(selector, image.get("0")?).map(|h| h.generation)
+}
+
+/// The view under the newest valid head of `slots`' file `0`, over the other files of
+/// `files`.
+fn under_head(partition: u128, selector: &[u8], slots: &Image, files: &Image) -> Outcome {
+    let mut view = files.clone();
     let owner = selector_store(selector);
-    let slots = files.get("0").filter(|s| s.len() == SLOTS * UNIT);
-    if let (Some(owner), Some(slots)) = (owner, slots) {
-        let root = slots[..3 * UNIT]
-            .chunks_exact(UNIT)
-            .filter_map(|b| Some((root_generation(b)?, b)))
-            .max_by_key(|r| r.0);
-        let head = newer_head(&owner, slots).ok().flatten();
-        if let Some((_, b)) = root {
-            for i in 0..2 {
-                let (n, id) = (
-                    u32_at(b, 64 + 4 * i).unwrap(),
-                    u64_at(b, 72 + 8 * i).unwrap(),
-                );
-                let named = head.as_ref().and_then(|h| {
-                    (0..2)
-                        .find(|&j| (h.logs[j], h.identities[j]) == (n, id))
-                        .map(|j| h.ends[j])
-                });
-                let end = usize::try_from(named.unwrap_or(UNIT as u64)).unwrap_or(usize::MAX);
-                if let Some(log) = synced.get_mut(&format!("l{n}")) {
-                    log.truncate(end);
-                }
+    let slots = slots.get("0").filter(|s| s.len() == SLOTS * UNIT);
+    let (Some(owner), Some(slots)) = (owner, slots) else {
+        return read_native(partition, selector, files);
+    };
+    view.insert("0".into(), slots.clone());
+    let head = match newer_head(&owner, slots) {
+        Ok(head) => head,
+        Err(refused) => return refused,
+    };
+    let roots: Vec<(u64, &[u8])> = slots[..3 * UNIT]
+        .chunks_exact(UNIT)
+        .filter_map(|b| Some((root_generation(b)?, b)))
+        .collect();
+    let root = match &head {
+        // A head above every valid root is damage, which the decoder refuses as such.
+        Some(h) if roots.iter().all(|r| r.0 < h.root) => None,
+        Some(h) => match roots.iter().find(|r| r.0 == h.root) {
+            Some(r) => Some(*r),
+            None => return Outcome::CannotRecover(Rule::Missing),
+        },
+        None => roots.iter().max_by_key(|r| r.0).copied(),
+    };
+    if let Some((_, b)) = root {
+        for i in 0..2 {
+            let (n, id) = (
+                u32_at(b, 64 + 4 * i).unwrap(),
+                u64_at(b, 72 + 8 * i).unwrap(),
+            );
+            let named = head.as_ref().and_then(|h| {
+                (0..2)
+                    .find(|&j| (h.logs[j], h.identities[j]) == (n, id))
+                    .map(|j| h.ends[j])
+            });
+            let end = usize::try_from(named.unwrap_or(UNIT as u64)).unwrap_or(usize::MAX);
+            if let Some(log) = view.get_mut(&format!("l{n}")) {
+                log.truncate(end);
             }
         }
     }
-    read_native(partition, selector, &synced)
+    let under = head.filter(|_| root.is_some()).map(|h| h.root);
+    decode(partition, selector, &view, under).unwrap_or_else(|e| e)
 }
 
 /// The epoch the root records; an open at a higher epoch publishes a root that carries it.
@@ -205,7 +267,13 @@ fn epoch_of(root: &[u8], _selector: &[u8]) -> u64 {
     u64_at(root, 40).unwrap_or(0)
 }
 
-fn decode(partition: u128, selector: &[u8], files: &Image) -> Result<Outcome, Outcome> {
+/// The store under the newest valid root, or under the root of generation `under`.
+fn decode(
+    partition: u128,
+    selector: &[u8],
+    files: &Image,
+    under: Option<u64>,
+) -> Result<Outcome, Outcome> {
     native_directory(partition, selector).ok_or(Outcome::CannotRecover(Rule::Missing))?;
     let owner = selector_store(selector).ok_or(Outcome::CannotRecover(Rule::Missing))?;
     let file = |s: &str| files.get(s).ok_or(Outcome::CannotRecover(Rule::Missing));
@@ -226,6 +294,9 @@ fn decode(partition: u128, selector: &[u8], files: &Image) -> Result<Outcome, Ou
     roots.sort_by_key(|r| r.0);
     if roots.windows(2).any(|w| w[0].0 == w[1].0) {
         return refuse(Rule::Manifest);
+    }
+    if let Some(g) = under {
+        roots.retain(|r| r.0 <= g);
     }
     let (generation, root) = roots
         .pop()

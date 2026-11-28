@@ -1,4 +1,4 @@
-check = "cargo test --release -p exact-store-file-host --features observe --lib native::explore_tests -- --ignored --nocapture"
+check = "cargo test --release -p exact-store-file-host --features observe --lib native::explore_tests -- --ignored --nocapture --skip native::explore_tests::readers_tests::"
 
 gate = false
 hourly_seconds = 131.35

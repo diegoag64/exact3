@@ -83,6 +83,7 @@ grow = [
   [47, "The rigid-body geometry corpus, swept scenes, swept traces and edit-sequence rows extend the cold replay."],
   [3, "The art unit and the web script rows extend the cold replay."],
   [48, "The generated planar and spatial turning rows and the cursor continuations extend the cold replay."],
+  [92, "The readers instrument's hourly row, five histories cut at every operation with sampled second cuts, extends the cold replay."],
   [1, "The measured SDK operation row reaches the next rounded second on the cold path after the fuel and collection readings are updated."],
   [94, "The hourly spatial lane comparison, every instrument with each lane group checked against the scalar rows, extends the cold replay."],
   [32, "The hourly spatial lane comparison adds the generated sweep, the measured pile's per-tick saves and the continuations saved before batches, and the physics build variants row runs the pinned traces in three builds."],

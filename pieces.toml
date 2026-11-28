@@ -1715,6 +1715,7 @@ grow = [
     [26, "The independent reader reads a group frame only when its data is exactly one engine record, and refuses a counter at its maximum as the writer's open does (LLP 1172.026.004.002.001 §6). 1,550 to 1,576 counted lines."],
     [91, "The independent reader reads the run-file list past the root slot (LLP 1172.026.004.002.000 §2.6): the slot's 20-byte reference to the overflow's root and count, each list page's level, count, store identity, zero tail and checksum against its reference, children's first numbers, each page within a listed file's published end and apart from every named range, and file entries merged with the slot's, checked against their files as before. 1,576 to 1,667 counted lines."],
     [147, "The independent reader checks values kept apart (LLP 1172.026.004.002.002 §2.7): a run file's kind in its header and root entry, each pointer within a listed value file's published end past its header unit, no two overlapping, each value's CRC-32C, each value file's referenced bytes and each part's value bytes and value-file set, and no part or page in a value file; with its six cases. 1,667 to 1,814 counted lines."],
+    [51, "The reader in another process reads under the newest valid head's own root, the root slot holding that head's generation, never a newer root no head is under, and over a partition a writer moves it retries with a newer head at most eight times and refuses after an unchanged second read (LLP 1172.026.004.002 §4). 1,814 to 1,865 counted lines."],
 ]
 
 [[piece]]

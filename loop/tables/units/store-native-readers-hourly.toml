@@ -1,0 +1,11 @@
+check = "cargo test --release -p exact-store-file-host --features observe --lib native::explore_tests::readers_tests -- --ignored --nocapture --skip readers_reading"
+
+gate = false
+hourly_seconds = 2400
+requires = ["test \"$(uname -s)\" = Darwin || test \"$(uname -s)\" = Linux"]
+
+paths = ["store/file-host/src/native", "store/faults/src/native.rs", "store/web/src/native", "store/reader/src/native.rs"]
+
+package = "exact-store-file-host"
+
+reason = "Five histories cut at every operation, each image judged by the reader in another process, the independent reader and a writer's open and first slice, with one unit nothing needs damaged; second cuts through a writing open on the first image of each call, one in 256 by digest and before every kind of operation at least once a history; no finding, and each of five seeds refused on an image it names."
