@@ -157,10 +157,15 @@ impl Realm {
     pub(super) fn shaped_slot(&mut self, shape: ShapeId, key: seam::Key<'_>) -> Run<Option<usize>> {
         let name = match key {
             seam::Key::Name(name) => name,
-            seam::Key::Word(value) if self.kind_matches(value, K::String) => {
-                self.state.heap.bytes(value)?
+            seam::Key::Word(value)
+                if self.seeded(counts::Seed::KeyBytes) && !self.kind_matches(value, K::String) =>
+            {
+                return Ok(None)
             }
-            _ => return Ok(None),
+            seam::Key::Word(value) => match self.state.heap.record_bytes(value, K::String) {
+                Ok(bytes) => bytes,
+                Err(_) => return Ok(None),
+            },
         };
         let mut meter = meter!(self);
         self.state.shapes.find_slot(shape, |candidate| {
@@ -186,7 +191,9 @@ impl Realm {
     }
     pub(crate) fn object_shape(&self, obj: V) -> Run<ShapeId> {
         let id = self
-            .word(obj, K::Object, 0)?
+            .state
+            .heap
+            .first_word(obj, K::Object)?
             .as_number()
             .ok_or_else(heap::type_error)?;
         Ok(ShapeId(id as u32))
@@ -240,13 +247,33 @@ impl Realm {
         }
     }
     pub(super) fn slot_value(&mut self, obj: V, slot: usize) -> Run<V> {
-        let (owner, i) = self.slot_location(obj, slot)?;
-        let v = self
-            .state
-            .heap
-            .words(owner)?
-            .nth(i)
+        #[cfg(debug_assertions)]
+        if self.seeded(counts::Seed::InlineSlot) {
+            let (owner, index) = self.slot_location(obj, slot)?;
+            let value = heap::word_at(self.state.heap.bytes(owner)?, index)?;
+            return if value == V::UNDEFINED
+                && self.state.views.contains_key(&obj.reference().unwrap().1)
+            {
+                self.read_view_slot(obj, slot)
+            } else {
+                Ok(value)
+            };
+        }
+        // The shape and an inline value come from one read of the record.
+        let heap = &self.state.heap;
+        let record = heap.record_bytes(obj, K::Object)?;
+        let shape = heap::word_at(record, 0)?
+            .as_number()
             .ok_or_else(heap::type_error)?;
+        let index = slot / 2;
+        let v = if shape as u32 == DICTIONARY.0 {
+            heap::word_at(record, slot)?
+        } else if index <= INLINE {
+            heap::word_at(record, index)?
+        } else {
+            let overflow = heap::word_at(record, INLINE + 1)?;
+            heap::word_at(heap.bytes(overflow)?, index - INLINE - 1)?
+        };
         if v == V::UNDEFINED && self.state.views.contains_key(&obj.reference().unwrap().1) {
             self.read_view_slot(obj, slot)
         } else {
@@ -279,7 +306,7 @@ impl Realm {
         }
         let mut out = Vec::new();
         for name in self.state.shapes.names(shape) {
-            let key = self.text(&name)?;
+            let key = self.name_string(&name)?;
             self.root(key)?;
             out.push(key)
         }
@@ -300,6 +327,15 @@ impl Realm {
             }
         }
         self.record(K::Object, &words, old)
+    }
+    /// A shaped object's values in slot order, each after an undefined key.
+    pub(super) fn shaped_pairs(&mut self, obj: V) -> Run<Vec<V>> {
+        let count = self.field_count(obj)?;
+        let mut pairs = Vec::with_capacity(count * 2 + 2);
+        for i in 0..count {
+            pairs.extend([V::UNDEFINED, self.slot_value(obj, 2 * i + 2)?]);
+        }
+        Ok(pairs)
     }
     pub(super) fn pairs(&mut self, obj: V) -> Run<Vec<V>> {
         let keys = self.keys_in_order(obj)?;

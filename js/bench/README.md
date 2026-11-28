@@ -57,6 +57,24 @@ largest charge. The script divides the release warm median over them. The baseli
 report what they expose without editing: Hermes's heap statistics around the call, and
 the first baseline's live memory usage after it; neither counts instructions.
 
+**Per kind** (`micro.py`, run on its own after `run.sh` has prepared the inputs): a
+million of one call kind (closures of 0, 1, 3 and 8 arguments, a prototype method, a bound
+function, a native built-in, a getter, `new`, a generator's `next`, `apply`, spread) or one
+allocation kind (objects of 0, 1, 4 and 16 properties, arrays of 0, 4 and 64 elements, a
+closure, a concatenation, a bound function, an iterator result, a generator object, a
+promise), and a computed-key store, each the same body for every engine
+(`js/bench/src/micro.rs`), timed as the eleventh warm call and given as nanoseconds each
+after the `loop` job is subtracted, with the VM's counts for each beside. Each answer uses the measured result. The object and array jobs compare consecutive identities
+and read back the values they store. The reader checks the input manifest against the runner's
+workload list and requires at least eleven checked samples from every engine. With
+`--before BINARY REVISION` it interleaves a second build of the VM with the same workload
+bodies. The results retain each sample and the loop-subtracted median and range in nanoseconds.
+
+```sh
+python3 js/bench/reading/micro.py target/js-reading target/release/exact-js-bench \
+    target/js-counts/release/exact-js-bench target/js-reading/micro
+```
+
 **The first baseline** is built from its pinned archive (`EXACT_JS_FIRST_ARCHIVE`, version
 0.10.1, SHA-256 `4e917eea3bb6051a0551fdd3aac45199ff705fa08920c15b824a08c5fbb032e4`),
 unpacked into a fresh tree and configured in a fresh CMake `Release` build. `prepare.py`
@@ -82,7 +100,10 @@ python3 js/bench/reading/bars.py throughput
 ```
 
 `run.sh` writes inputs and results under `target/js-reading` (`EXACT_JS_READING_DIR` names
-another directory). Bun resolves the packages from the lockfile; a disconnected machine
+another directory). For an interleaved comparison, pass
+`--before BINARY INPUT_DIR` to `measure.py`, using bytecode and checkpoints prepared by
+each build. Point `memory.py` at the same result directory to measure both builds in
+alternating order, with at least eleven samples per configuration. Bun resolves the packages from the lockfile; a disconnected machine
 needs the populated cache. Set `BENCH_SAMPLES=5` for a five-sample reading. A complete
 warm reading gives J1 one vote using the geometric mean of its three shapes. G1 uses J1,
 the 4 MiB J3 and J7. G2 uses J1 and J3 through J7. The companion mean substitutes the

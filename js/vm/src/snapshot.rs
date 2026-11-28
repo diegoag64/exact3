@@ -113,7 +113,7 @@ fn shape(r: &mut Reader<'_>, depth: u32, room: &mut usize) -> Checked<Shape> {
 }
 /// The envelope this build writes; it reads every version from 2. Each step's
 /// additions are listed in LLP 1189's verification scope.
-pub(crate) const SNAPSHOT_VERSION: u32 = 20;
+pub(crate) const SNAPSHOT_VERSION: u32 = 21;
 fn legacy_slot(legacy: Option<u32>, slot: u32) -> usize {
     match legacy {
         Some(start) if (2..=4).contains(&slot) => (start + slot - 2) as usize,
@@ -149,8 +149,9 @@ pub(crate) fn encode(s: &Snapshot) -> EncodedSnapshot {
             .is_some_and(|p| p.0.units & BuiltinUnit::Intl as u32 != 0)
     });
     let mut w = b"EXSN".to_vec();
-    w.word(if intl.is_some() {
-        SNAPSHOT_VERSION
+    let module_free = s.program.is_none() && s.heap.releases_slots;
+    let layout = if intl.is_some() {
+        20
     } else if has_extended_records(&s.heap) {
         19
     } else if has_growing_records(&s.heap) {
@@ -159,8 +160,17 @@ pub(crate) fn encode(s: &Snapshot) -> EncodedSnapshot {
         17
     } else {
         16
+    };
+    w.word(if module_free {
+        SNAPSHOT_VERSION
+    } else {
+        layout
     });
     w.word(2);
+    if module_free {
+        w.word(6);
+        w.word(layout);
+    }
     let code = s.program.as_ref().map_or(&[][..], |p| p.0.wire.as_slice());
     w.extend(Sha256::digest(code));
     w.blob(code);
@@ -738,11 +748,29 @@ pub(crate) fn restore(
         (2..=SNAPSHOT_VERSION).contains(&version) && r.word()? == 2,
         "snapshot format or page ABI",
     )?;
+    let explicit_schedule = if version == 21 {
+        let schedule = r.word()?;
+        require(schedule == 6, "module-free fuel schedule")?;
+        Some(schedule)
+    } else {
+        None
+    };
+    let version = if explicit_schedule.is_some() {
+        let layout = r.word()?;
+        require((16..=19).contains(&layout), "module-free record layout")?;
+        layout
+    } else {
+        version
+    };
     let digest = r.array::<32>()?;
     let code = r.blob()?;
     require(
         digest == <[u8; 32]>::from(Sha256::digest(code)),
         "embedded bytecode digest",
+    )?;
+    require(
+        explicit_schedule.is_none() || code.is_empty(),
+        "module-free envelope",
     )?;
     let program = if code.is_empty() {
         None
@@ -815,7 +843,10 @@ pub(crate) fn restore(
         "collector or identity counters",
     )?;
     let shapes = shape::Shapes::decode(&mut r, limits.heap_bytes)?;
-    let heap = Heap::decode(&mut r, limits, version)?;
+    let schedule = program
+        .as_ref()
+        .map_or(explicit_schedule.unwrap_or(5), |p| p.0.fuel_version);
+    let heap = Heap::decode(&mut r, limits, version, schedule)?;
     let object_proto = value(&mut r, &heap, None)?;
     require(
         object_proto == V::NULL

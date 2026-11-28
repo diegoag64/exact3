@@ -193,6 +193,7 @@ impl Realm {
         self.available()?;
         self.active = true;
         self.remaining = fuel;
+        self.constant_strings_stale = true;
         self.posted.clear();
         if let Some(sites) = &mut self.throw_sites {
             sites.clear();
@@ -337,6 +338,7 @@ impl JsRealm for Realm {
                 .admit(&self.state.inputs)
                 .map_err(|why| Refusal::new("intl.session", why))?;
         }
+        self.state.heap.releases_slots = code.0.fuel_version >= 6;
         let n = code.0.globals as usize;
         let result = (|| {
             for fields in &code.0.shapes {
@@ -358,6 +360,7 @@ impl JsRealm for Realm {
         })();
         self.finish(result)?;
         self.state.globals.resize(n, V::UNDEFINED);
+        self.constant_strings = code.0.empty_string_cache();
         self.state.program = Some(code);
         Ok(())
     }

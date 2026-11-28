@@ -59,11 +59,20 @@ impl Realm {
         self.state
             .program
             .as_ref()
-            .map_or(exact_js_vm_api::bytecode::FUEL_VERSION, |p| {
+            .map_or(if self.state.heap.releases_slots { 6 } else { 5 }, |p| {
                 p.0.fuel_version
             })
     }
+    pub(crate) fn program_ref(&self) -> Run<&verify::Program> {
+        self.state
+            .program
+            .as_ref()
+            .map(|p| &*p.0)
+            .ok_or_else(|| Refusal::new("NoModule", "load verified bytecode").into())
+    }
     pub(crate) fn program(&self) -> Run<Rc<verify::Program>> {
+        #[cfg(debug_assertions)]
+        counts::bump(&self.state.counts.program_clones, 1);
         self.state
             .program
             .as_ref()
@@ -80,8 +89,17 @@ impl Realm {
         self.check_frame_limit()?;
         #[cfg(debug_assertions)]
         counts::bump(&self.state.counts.frames, 1);
-        let count = self.program()?.functions[func as usize].registers as usize;
-        let keep = self.program()?.functions[func as usize].preserve_args;
+        let body = &self.program_ref()?.functions[func as usize];
+        let (count, keep) = (body.registers as usize, body.preserve_args);
+        #[cfg(debug_assertions)]
+        let (count, keep) = if self.seeded(counts::Seed::FrameProgram) {
+            (
+                self.program()?.functions[func as usize].registers as usize,
+                self.program()?.functions[func as usize].preserve_args,
+            )
+        } else {
+            (count, keep)
+        };
         let saved = if keep { args.len() } else { 0 };
         self.spend((count / 4096) as u64)?;
         self.ensure_roots(args, Some(closure), |_| (count + saved) * 8 + 48)?;
@@ -104,8 +122,13 @@ impl Realm {
         Ok(())
     }
     pub(crate) fn function(&self, closure: V) -> Run<u32> {
+        if self.seeded(counts::Seed::ClosureRead) {
+            self.kind(closure, K::Closure)?;
+        }
         Ok(self
-            .word(closure, K::Closure, 0)?
+            .state
+            .heap
+            .first_word(closure, K::Closure)?
             .as_number()
             .ok_or_else(type_error)? as u32)
     }
@@ -179,7 +202,8 @@ impl Realm {
                 let mut used = span;
                 let mut extra = 0;
                 let mut end = span;
-                let mut inline = ic::InlineReads::new(&self.state, &mut self.feedback, func);
+                let mut inline =
+                    ic::InlineReads::new(&self.state, &mut self.feedback, body.site_row);
                 let regs = &mut self.regs[base..];
                 for (offset, &word) in body.code[start..start + span].iter().enumerate() {
                     if offset == end {
@@ -474,6 +498,70 @@ impl Realm {
         }
         Ok(false)
     }
+    /// A string constant's value: the string it last evaluated to while no
+    /// collection has run since, debited as a new string of its bytes would be.
+    pub(super) fn constant_string(&mut self, index: usize, bytes: &[u8]) -> Run<V> {
+        if self.fuel_version() < 6 || self.seeded(counts::Seed::ConstantStrings) {
+            return self.text(bytes);
+        }
+        self.refresh_turn_strings();
+        let generation = self.string_generation;
+        if let Some(&(v, _)) = self
+            .constant_strings
+            .get(index)
+            .filter(|(_, made)| *made == generation)
+        {
+            self.spend(bytes.len() as u64)?;
+            return Ok(v);
+        }
+        let v = self.text(bytes)?;
+        self.constant_strings[index] = (v, self.string_generation);
+        Ok(v)
+    }
+    /// Empties the strings kept for this turn if a turn began since.
+    pub(super) fn refresh_turn_strings(&mut self) {
+        if std::mem::take(&mut self.constant_strings_stale) {
+            self.next_string_generation();
+        }
+    }
+    /// Empties the per-turn string caches: the constants' by advancing the
+    /// generation, the names' by clearing its fixed storage.
+    pub(super) fn next_string_generation(&mut self) {
+        self.string_generation += 1;
+        #[cfg(debug_assertions)]
+        crate::counts::bump(
+            &self.state.counts.cache_entries_cleared,
+            self.names.len() as u64,
+        );
+        self.names.clear();
+        #[cfg(debug_assertions)]
+        if self.seeded(counts::Seed::ConstantSweep) {
+            crate::counts::bump(
+                &self.state.counts.cache_entries_cleared,
+                self.constant_strings.len() as u64,
+            );
+            self.constant_strings.fill((V::UNDEFINED, 0));
+        }
+    }
+    /// An engine-generated string, such as a key or a type name.
+    /// From version 6 a hit reuses the current entry for its hash after
+    /// comparing the bytes. Both a hit and a miss pay for the string bytes.
+    pub(super) fn name_string(&mut self, bytes: &[u8]) -> Run<V> {
+        if self.fuel_version() < 6 || self.seeded(counts::Seed::EngineNames) {
+            return self.text(bytes);
+        }
+        self.refresh_turn_strings();
+        let hash = strings::name_hash(bytes);
+        if let Some(v) = self.names.get(hash) {
+            if self.state.heap.record_bytes(v, K::String)? == bytes {
+                self.spend(bytes.len() as u64)?;
+                return Ok(v);
+            }
+        }
+        let v = self.text(bytes)?;
+        self.names.insert(hash, v, &self.state.heap);
+        Ok(v)
+    }
     #[inline(never)]
     fn execute(&mut self, inst: verify::Instruction, host: &mut dyn Host) -> Run<Control> {
         use Op::*;
@@ -492,7 +580,7 @@ impl Realm {
             Move => reg(b),
             LoadConst => match &self.program()?.constants[b as usize] {
                 Literal::Word(word) => *word,
-                Literal::String(s) => self.text(s)?,
+                Literal::String(s) => self.constant_string(b as usize, s)?,
             },
             Return => return Ok(Control::Return(reg(a))),
             Throw => return Ok(Control::Throw(reg(a))),
@@ -521,7 +609,12 @@ impl Realm {
                 let cell = reg(a);
                 let val = reg(b);
                 self.kind(cell, K::Cell)?;
-                self.record(K::Cell, &[val], Some(cell))?;
+                // From fuel schedule 6 a cell's word is written in place.
+                if self.fuel_version() >= 6 && !self.seeded(counts::Seed::CellRewrite) {
+                    self.state.heap.set_word(cell, 0, val)?;
+                } else {
+                    self.record(K::Cell, &[val], Some(cell))?;
+                }
                 return Ok(Control::Next);
             }
             NewClosure => {
@@ -645,15 +738,25 @@ impl Realm {
                     return Ok(Control::Next);
                 }
                 let func = self.function(target)?;
-                let mut args = Vec::new();
+                let receiver = usize::from(op != Call);
+                let argc = receiver + len as usize;
+                let mut stack = [V::UNDEFINED; 9];
+                let mut heap = Vec::new();
+                let args = if argc <= stack.len() && !self.seeded(counts::Seed::ArgumentVector) {
+                    &mut stack[..argc]
+                } else {
+                    #[cfg(debug_assertions)]
+                    counts::bump(&self.state.counts.argument_vectors, u64::from(argc != 0));
+                    heap.resize(argc, V::UNDEFINED);
+                    &mut heap[..]
+                };
                 if op != Call {
-                    args.push(self.regs[base + c as usize])
+                    args[0] = self.regs[base + c as usize];
                 }
-                args.extend_from_slice(
-                    &self.regs[base + start as usize..base + (start + len) as usize],
-                );
+                let from = base + start as usize;
+                args[receiver..].copy_from_slice(&self.regs[from..from + len as usize]);
                 self.count_call(counts::ORDINARY);
-                self.frame(func, target, &args, a)?;
+                self.frame(func, target, args, a)?;
                 return Ok(Control::Next);
             }
             HostCall | CallBuiltin => {
@@ -737,7 +840,7 @@ impl Realm {
                         _ => "object",
                     }
                 };
-                self.text(name.as_bytes())?
+                self.name_string(name.as_bytes())?
             }
             StrictEq => V::bool(self.equal(reg(b), reg(c))?),
             Eq => V::bool(self.abstract_equal(reg(b), reg(c), host)?),

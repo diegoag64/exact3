@@ -3,7 +3,7 @@ use exact_js_conformance::LocalHost;
 use exact_js_vm::Realm;
 use exact_js_vm_api::{CallOutcome, EncodedSnapshot, JsRealm, Limits, Shape};
 
-pub const IMAGES: [(&str, &str, &str); 3] = [
+pub const IMAGES: [(&str, &str, &str); 4] = [
     (
         "before-initializer",
         include_str!("../images/before-initializer.hex"),
@@ -18,6 +18,11 @@ pub const IMAGES: [(&str, &str, &str); 3] = [
         "forked-holder",
         include_str!("../images/forked-holder.hex"),
         include_str!("../images/forked-holder.expected"),
+    ),
+    (
+        "schedule-5-midrun",
+        include_str!("../images/schedule-5-midrun.hex"),
+        include_str!("../images/schedule-5-midrun.expected"),
     ),
 ];
 

@@ -29,12 +29,29 @@ impl<'a> Compiler<'a> {
         })
     }
     pub(super) fn assignment_place(&mut self, x: &'a Expr) -> Result<Place> {
+        let literal = matches!(&x.kind, ExprKind::Member(_, Key::Computed(key))
+            if matches!(key.kind, ExprKind::Number(_) | ExprKind::String(_)));
         Ok(match self.place(x)? {
-            Place::Index(object, key) => {
+            #[cfg(test)]
+            Place::Index(object, key) if self.eager_key_conversion => {
                 Place::Index(object, self.call_core(b"\0propertyKey", &[key]))
             }
+            Place::Index(object, key) if !literal => Place::Index(object, self.property_key(key)),
             place => place,
         })
+    }
+    /// ToPropertyKey of a computed key before the right-hand side runs: only
+    /// an object's conversion can be observed, so a primitive key is kept
+    /// and the store converts it.
+    fn property_key(&mut self, key: Reg) -> Reg {
+        let out = self.reg();
+        self.emit(Op::Move, &[out, key]);
+        let object = self.value(Op::IsObject, &[out]);
+        let primitive = self.jump(Op::JumpIfFalse, &[object]);
+        let converted = self.call_core(b"\0propertyKey", &[out]);
+        self.emit(Op::Move, &[out, converted]);
+        self.here(primitive);
+        out
     }
     pub(super) fn assign_existing(&mut self, reference: &'a Expr, value: Reg) -> Result<()> {
         let place = self.assignment_place(reference)?;
@@ -642,5 +659,58 @@ impl<'a> Compiler<'a> {
                 }
             }
         })
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+#[test]
+fn seeded_primitive_computed_keys_need_no_helper_call() {
+    use exact_js_vm::Realm;
+    use exact_js_vm_api::*;
+    struct Quiet;
+    impl Host for Quiet {
+        fn post(&mut self, _: RequestId, _: u32, _: Vec<HostArg>) {
+            unreachable!()
+        }
+        fn call_sync(&mut self, _: u32, _: Vec<HostArg>) -> std::result::Result<HostValue, String> {
+            unreachable!()
+        }
+    }
+    let source = "const a = [0]; export function main(n) {
+        let sum = 0; for (let i = 0; i < n; i++) {
+            const key = i & 0; a[key] = 1; sum += a[key];
+        } return sum;
+    }";
+    let module = exact_js_syntax::parse(source, Mode::Module, &Default::default()).unwrap();
+    for eager in [false, true] {
+        let mut compiler = Compiler::new(&module);
+        compiler.eager_key_conversion = eager;
+        let artifact = compiler.module().unwrap();
+        let mut realm = Realm::new(Default::default(), Default::default());
+        realm
+            .load(Realm::verify_bytecode(&artifact.encode()).unwrap())
+            .unwrap();
+        for n in [64, 512] {
+            let run = |r: &mut Realm| {
+                r.start_call(
+                    "main",
+                    &[Value::Number(n as f64)],
+                    &[Shape::Number],
+                    &Shape::Number,
+                    &mut Quiet,
+                )
+            };
+            let expected = CallOutcome::Settled(Ok(Value::Number(n as f64)));
+            assert_eq!(run(&mut realm), expected);
+            realm.reset_counts();
+            let start = std::time::Instant::now();
+            assert_eq!(run(&mut realm), expected);
+            let calls = realm.counts().ops[Op::CoreGlobal as usize].get();
+            eprintln!(
+                "eager={eager} {n}: {calls} helper instructions in {:?}",
+                start.elapsed()
+            );
+            assert_eq!(calls, if eager { n } else { 0 });
+        }
     }
 }

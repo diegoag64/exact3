@@ -29,9 +29,57 @@ struct Site {
     entries: Vec<Slot>,
     mega: bool,
 }
+/// Each function's feedback sites, by its site row (its index among the
+/// functions that have sites), so the table never holds a row for a
+/// function without sites; a function that has recorded none holds an
+/// empty list. The dispatcher reads it at every re-entry of its inner loop,
+/// so it is indexed rather than searched.
+#[derive(Default)]
+struct FunctionSites(Vec<Vec<Site>>);
+impl FunctionSites {
+    fn get(&self, func: &u32) -> Option<&Vec<Site>> {
+        self.0.get(*func as usize).filter(|sites| !sites.is_empty())
+    }
+    fn get_mut(&mut self, func: &u32) -> Option<&mut Vec<Site>> {
+        self.0
+            .get_mut(*func as usize)
+            .filter(|sites| !sites.is_empty())
+    }
+    fn insert(&mut self, func: u32, sites: Vec<Site>) {
+        if self.0.len() <= func as usize {
+            self.0.resize_with(func as usize + 1, Vec::new);
+        }
+        self.0[func as usize] = sites;
+    }
+    /// The function's sites, made empty the first time it records one.
+    fn sites(&mut self, func: u32, count: u32) -> &mut Vec<Site> {
+        if self.get(&func).is_none() {
+            self.insert(func, (0..count).map(|_| Site::default()).collect());
+        }
+        &mut self.0[func as usize]
+    }
+    #[cfg(debug_assertions)]
+    fn rows(&self) -> usize {
+        self.0.len()
+    }
+    fn values_mut(&mut self) -> impl Iterator<Item = &mut Vec<Site>> {
+        self.0.iter_mut()
+    }
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.0.iter().all(Vec::is_empty)
+    }
+}
+#[cfg(test)]
+impl core::ops::Index<&u32> for FunctionSites {
+    type Output = Vec<Site>;
+    fn index(&self, func: &u32) -> &Vec<Site> {
+        self.get(func).unwrap()
+    }
+}
 #[derive(Default)]
 pub(crate) struct Feedback {
-    functions: BTreeMap<u32, Vec<Site>>,
+    functions: FunctionSites,
     mega: BTreeMap<(ShapeId, u32), Slot>,
     pub stats: IcStats,
     pub epoch: u32,
@@ -53,10 +101,27 @@ impl Feedback {
     }
 }
 impl verify::Program {
-    // Reserve both inline storage and eight shared miss-cache entries per site.
-    // The logical charge is independent of warm-up and survives a cold restore.
+    pub(crate) fn empty_string_cache(&self) -> Vec<(V, u64)> {
+        if self.fuel_version >= 6 {
+            vec![(V::UNDEFINED, 0); self.constants.len()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    // Reserve both inline storage and eight shared miss-cache entries per site,
+    // and from fuel version 6 two words per constant for the string it last
+    // made and its generation. The logical charge is independent of warm-up
+    // and survives a cold restore.
     pub(crate) fn feedback_charge(&self) -> usize {
-        self.feedback_sites.saturating_mul(1024)
+        let constants = if self.fuel_version >= 6 {
+            self.constants.len().saturating_mul(16)
+        } else {
+            0
+        };
+        self.feedback_sites
+            .saturating_mul(1024)
+            .saturating_add(constants)
     }
 }
 struct InlineRecord<'a> {
@@ -100,10 +165,10 @@ pub(super) struct InlineReads<'a> {
 }
 
 impl<'a> InlineReads<'a> {
-    pub(super) fn new(state: &'a State, feedback: &'a mut Feedback, func: u32) -> Self {
+    pub(super) fn new(state: &'a State, feedback: &'a mut Feedback, row: u32) -> Self {
         Self {
             state,
-            sites: feedback.functions.get(&func).map(Vec::as_slice),
+            sites: feedback.functions.get(&row).map(Vec::as_slice),
             stats: &mut feedback.stats,
             generation: feedback.shapes_generation,
             epoch: feedback.epoch,
@@ -210,11 +275,22 @@ impl Realm {
         let body = &program.functions[func as usize];
         #[cfg(debug_assertions)]
         counts::bump(&self.state.counts.feedback_probes, 1);
-        let slots = self
-            .feedback
-            .functions
-            .entry(func)
-            .or_insert_with(|| (0..body.sites).map(|_| Site::default()).collect());
+        let row = if self.seeded(counts::Seed::FeedbackRows) {
+            func
+        } else {
+            body.site_row
+        };
+        #[cfg(debug_assertions)]
+        if self.feedback.functions.get(&row).is_none() {
+            let rows = self.feedback.functions.rows();
+            self.feedback.functions.sites(row, body.sites);
+            let rows = (self.feedback.functions.rows() - rows) as u64;
+            counts::bump(
+                &self.state.counts.feedback_entries,
+                rows + u64::from(body.sites),
+            );
+        }
+        let slots = self.feedback.functions.sites(row, body.sites);
         let cache = &slots[site as usize];
         let cached = if cache.mega {
             #[cfg(debug_assertions)]
@@ -296,7 +372,7 @@ impl Realm {
                 let cache = self
                     .feedback
                     .functions
-                    .get_mut(&func)
+                    .get_mut(&row)
                     .and_then(|v| v.get_mut(site as usize))
                     .ok_or_else(heap::type_error)?;
                 let limit = program.feedback_sites.saturating_mul(8);

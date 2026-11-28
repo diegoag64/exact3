@@ -2,6 +2,54 @@ use super::*;
 use core_builtin::{arg, range};
 use exact_js_builtins_core::Operation as Op;
 use seam::Key;
+
+/// The most names `name_string` keeps in one string generation.
+pub(crate) const NAMES: usize = 1024;
+
+/// The 64-bit FNV-1a hash of a name: fixed, so which names share an entry
+/// is the same on every target and run.
+pub(crate) fn name_hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Sorted by hash. A hit is checked against the bytes of the live string.
+#[derive(Default)]
+pub(crate) struct Names(Vec<(u64, V)>);
+
+impl Names {
+    pub(crate) fn get(&self, hash: u64) -> Option<V> {
+        let i = self.0.binary_search_by_key(&hash, |entry| entry.0).ok()?;
+        Some(self.0[i].1)
+    }
+    pub(crate) fn insert(&mut self, hash: u64, value: V, heap: &Heap) {
+        match self.0.binary_search_by_key(&hash, |entry| entry.0) {
+            Ok(i) => self.0[i].1 = value,
+            Err(i) if self.0.len() < NAMES => {
+                if self.0.len() == self.0.capacity() {
+                    let live = heap.live.iter().sum::<usize>();
+                    let capacity = (2 * self.0.len()).clamp(4, NAMES).min(live);
+                    // Each distinct cached name has its own live string handle.
+                    self.0.reserve_exact(capacity - self.0.len());
+                }
+                self.0.insert(i, (hash, value));
+            }
+            Err(_) => {}
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.0.capacity()
+    }
+    #[cfg(debug_assertions)]
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub(crate) fn clear(&mut self) {
+        self.0.clear()
+    }
+}
 fn whitespace(u: u16) -> bool {
     matches!(u,9..=13|32|0xa0|0x1680|0x2000..=0x200a|0x2028|0x2029|0x202f|0x205f|0x3000|0xfeff)
 }

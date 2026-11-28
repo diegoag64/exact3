@@ -148,17 +148,54 @@ impl Realm {
         limit: usize,
     ) -> Run<()> {
         #[cfg(debug_assertions)]
+        let spent = self.state.fuel;
+        let result = self.collect_counted(extra, old, limit);
+        #[cfg(debug_assertions)]
+        counts::bump(
+            &self.state.counts.collector_fuel,
+            self.state.fuel.saturating_sub(spent),
+        );
+        result
+    }
+
+    fn collect_counted(&mut self, extra: &[V], old: Option<V>, limit: usize) -> Run<()> {
+        #[cfg(debug_assertions)]
         {
             self.note_peak();
             counts::bump(&self.state.counts.collections, 1);
+            if self.left > 0 && self.charged() > 4 * self.left + (256 << 10) {
+                counts::bump(&self.state.counts.collections_over_bound, 1);
+            }
+        }
+        // From fuel schedule 6 the mark reset and the sweep each visit every
+        // retained handle slot, and the reset every page row: a unit per 64
+        // visited, debited before either begins.
+        if self.state.heap.releases_slots && !self.seeded(counts::Seed::CollectorRange) {
+            let heap = &self.state.heap;
+            let visits = 2 * heap.entries.len() as u64 + heap.pages.len() as u64;
+            debit(
+                &mut self.remaining,
+                &mut self.state.fuel,
+                visits.div_ceil(64),
+            )?;
         }
         self.invalidate_prototypes();
-        for e in self.state.heap.entries.iter_mut().flatten() {
-            e.marked = false;
-            e.scanned = false
+        self.next_string_generation();
+        self.names = Default::default();
+        for entry in &mut self.state.heap.entries {
+            #[cfg(debug_assertions)]
+            counts::bump(&self.state.counts.collector_slots, 1);
+            if let Some(e) = entry {
+                e.marked = false;
+                e.scanned = false;
+            }
         }
-        for p in self.state.heap.pages.iter_mut().flatten() {
-            p.marked.fill(0)
+        for page in &mut self.state.heap.pages {
+            #[cfg(debug_assertions)]
+            counts::bump(&self.state.counts.collector_slots, 1);
+            if let Some(p) = page {
+                p.marked.fill(0);
+            }
         }
         let mut m = Marker {
             heap: &mut self.state.heap,
@@ -280,7 +317,10 @@ impl Realm {
             m.alive(row.key)
         });
 
+        let mut retained = 0;
         for id in 0..self.state.heap.entries.len() {
+            #[cfg(debug_assertions)]
+            counts::bump(&self.state.counts.collector_slots, 1);
             if self.state.heap.entries[id]
                 .as_ref()
                 .is_some_and(|e| !e.marked)
@@ -291,25 +331,45 @@ impl Realm {
                 if let Some(idx) = self.state.strings.remove(&(id as u32)) {
                     self.state.index_bytes -= 64 + 4 * idx.offsets.len()
                 }
-                if let Some(row) = self.state.attributes.remove(&(id as u32)) {
+                if let Some(row) = self.state.attributes.sweep(&(id as u32)) {
                     self.state.attr_bytes -= row.charge()
                 }
                 if self.state.private.remove(&(id as u32)).is_some() {
                     self.state.attr_bytes -= 24;
                 }
                 self.state.heap.remove(id as u32)?
+            } else if self.state.heap.entries[id].is_some() {
+                retained = id + 1;
             }
         }
         let heap = &mut self.state.heap;
         for list in &mut heap.free {
             list.retain(|&(id, _)| heap.pages[id as usize].is_some())
         }
+        heap.release_vacant(retained);
+        #[cfg(debug_assertions)]
+        {
+            self.surviving = self.surviving.max(self.charged());
+            self.left = self.charged();
+        }
         let t = self.state.threshold;
-        self.state.threshold = if (self.charged() as u64) < t / 4 {
-            (t / 2).max(256 << 10)
-        } else {
-            t.saturating_mul(2).min(1 << 63)
-        };
+        // From fuel schedule 6 the next collection comes when the charge
+        // reaches twice what survived this one, counting retained vacant
+        // handle slots once; earlier schedules double or halve the
+        // threshold, so it follows the limit a run reaches.
+        self.state.threshold =
+            if self.state.heap.releases_slots && !self.seeded(counts::Seed::Threshold) {
+                (self.charged() as u64)
+                    .saturating_mul(2)
+                    .saturating_sub(self.state.heap.vacant_charge() as u64)
+                    .max(256 << 10)
+                    .checked_next_power_of_two()
+                    .unwrap_or(1 << 63)
+            } else if (self.charged() as u64) < t / 4 {
+                (t / 2).max(256 << 10)
+            } else {
+                t.saturating_mul(2).min(1 << 63)
+            };
         Ok(())
     }
 }

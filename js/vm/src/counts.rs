@@ -38,6 +38,11 @@ pub struct Counts {
     pub inline_reads: Cell<u64>,
     pub calls: [Cell<u64>; 7],
     pub frames: Cell<u64>,
+    /// Argument vectors allocated by ordinary calls and compiler helpers looked up by name.
+    pub argument_vectors: Cell<u64>,
+    pub helper_searches: Cell<u64>,
+    /// Shared program handles cloned by the interpreter.
+    pub program_clones: Cell<u64>,
     /// Records allocated and their payload bytes, by handle kind.
     pub allocations: Vec<Cell<u64>>,
     pub allocated_bytes: Vec<Cell<u64>>,
@@ -56,6 +61,28 @@ pub struct Counts {
     /// Register words copied into and out of suspended frames.
     pub suspended_words: [Cell<u64>; 2],
     pub collections: Cell<u64>,
+    /// Handle-table and page-table lookups.
+    pub handle_lookups: Cell<u64>,
+    pub page_lookups: Cell<u64>,
+    /// Handle slots and page-table rows the collector's mark reset and
+    /// sweep visit.
+    pub collector_slots: Cell<u64>,
+    /// Instance storage/prototype reads and the handle lookups inside them.
+    pub instance_reads: Cell<u64>,
+    pub instance_lookups: Cell<u64>,
+    /// Public fields installed by the ordinary-add and descriptor paths.
+    pub ordinary_fields: Cell<u64>,
+    pub descriptor_fields: Cell<u64>,
+    /// Fuel the collector debits.
+    pub collector_fuel: Cell<u64>,
+    /// Collections that began above four times the charge the previous
+    /// collection left, plus 256 KiB.
+    pub collections_over_bound: Cell<u64>,
+    /// Entries of the per-turn constant and name caches made invalid.
+    pub cache_entries_cleared: Cell<u64>,
+    /// Entries the feedback table allocates: one for each function row and
+    /// each site it makes.
+    pub feedback_entries: Cell<u64>,
 }
 
 #[cfg(debug_assertions)]
@@ -67,6 +94,9 @@ impl Default for Counts {
             inline_reads: Cell::new(0),
             calls: Default::default(),
             frames: Cell::new(0),
+            argument_vectors: Cell::new(0),
+            helper_searches: Cell::new(0),
+            program_clones: Cell::new(0),
             allocations: vec![Cell::new(0); KINDS],
             allocated_bytes: vec![Cell::new(0); KINDS],
             prototype_steps: Cell::new(0),
@@ -76,6 +106,17 @@ impl Default for Counts {
             fuel_checks: Cell::new(0),
             suspended_words: Default::default(),
             collections: Cell::new(0),
+            handle_lookups: Cell::new(0),
+            page_lookups: Cell::new(0),
+            collector_slots: Cell::new(0),
+            instance_reads: Cell::new(0),
+            instance_lookups: Cell::new(0),
+            ordinary_fields: Cell::new(0),
+            descriptor_fields: Cell::new(0),
+            collector_fuel: Cell::new(0),
+            collections_over_bound: Cell::new(0),
+            cache_entries_cleared: Cell::new(0),
+            feedback_entries: Cell::new(0),
         }
     }
 }
@@ -83,6 +124,20 @@ impl Default for Counts {
 #[cfg(debug_assertions)]
 pub(crate) fn bump(cell: &Cell<u64>, n: u64) {
     cell.set(cell.get() + n)
+}
+
+#[cfg(debug_assertions)]
+pub(crate) struct InstanceRead<'a> {
+    lookups: &'a Cell<u64>,
+    total: &'a Cell<u64>,
+    before: u64,
+}
+
+#[cfg(debug_assertions)]
+impl Drop for InstanceRead<'_> {
+    fn drop(&mut self) {
+        bump(self.total, self.lookups.get() - self.before);
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -108,6 +163,17 @@ pub struct Breakdown {
 
 #[cfg(debug_assertions)]
 impl Realm {
+    pub(crate) fn count_instance_read(&self, object: super::V) -> Option<InstanceRead<'_>> {
+        object.handle_id(K::Instance)?;
+        bump(&self.state.counts.instance_reads, 1);
+        let lookups = &self.state.heap.lookups[0];
+        Some(InstanceRead {
+            lookups,
+            before: lookups.get(),
+            total: &self.state.counts.instance_lookups,
+        })
+    }
+
     /// The development counts since the realm opened or the last reset.
     pub fn counts(&self) -> Counts {
         let counts = self.state.counts.clone();
@@ -118,6 +184,8 @@ impl Realm {
             counts.allocations[kind].set(n);
             counts.allocated_bytes[kind].set(bytes);
         }
+        counts.handle_lookups.set(self.state.heap.lookups[0].get());
+        counts.page_lookups.set(self.state.heap.lookups[1].get());
         counts
     }
 
@@ -125,6 +193,9 @@ impl Realm {
         self.state.counts = Counts::default();
         self.state.attributes.probes.set(0);
         self.state.heap.allocations.fill((0, 0));
+        for n in &self.state.heap.lookups {
+            n.set(0);
+        }
     }
 
     /// The breakdown at the largest charge reached since the realm opened.
@@ -139,6 +210,19 @@ impl Realm {
         if self.peak.as_ref().is_some_and(|p| p.charge >= charge) {
             return;
         }
+        // The breakdown's own reads are not the program's work.
+        let lookups = self.state.heap.lookups.each_ref().map(Cell::get);
+        let probes = self.state.attributes.probes.get();
+        let strings = self.state.counts.string_probes.get();
+        self.read_peak(charge);
+        for (count, n) in self.state.heap.lookups.iter().zip(lookups) {
+            count.set(n);
+        }
+        self.state.attributes.probes.set(probes);
+        self.state.counts.string_probes.set(strings);
+    }
+
+    fn read_peak(&mut self, charge: usize) {
         let heap = &self.state.heap;
         let mut live = vec![(0usize, 0usize); KINDS];
         let mut large_bytes = 0;
@@ -188,20 +272,151 @@ impl Realm {
     }
 }
 
+/// A production site a development seed sends down its general path, so a
+/// counted law can be seen to refuse the work the direct path skips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seed {
+    /// All ordinary calls copy nonempty arguments into a vector.
+    ArgumentVector,
+    /// Clone the program separately for each of a frame's metadata reads.
+    FrameProgram,
+    /// Resolve the compiler helper by name when its instruction executes.
+    HelperSearch,
+    /// Validate the record kind separately before reading a word.
+    RecordWord,
+    /// Find the owner and slot afresh before reading an inline field.
+    InlineSlot,
+    /// Validate the receiver by kind before reading its shape on a lookup.
+    PropertyKind,
+    /// An ordinary call checks its closure's kind before reading it.
+    ClosureRead,
+    /// An ordinary object's own storage and default prototype are found
+    /// through the attribute table.
+    OrdinaryStorage,
+    /// The matcher copies a long ASCII string instead of sharing it.
+    MatcherText,
+    /// An instance's prototype and storage are read with a lookup each.
+    InstanceRead,
+    /// A string key's kind is checked before its bytes are read.
+    KeyBytes,
+    /// A string constant is made at each evaluation.
+    ConstantStrings,
+    /// A name the engine makes for itself is made at each use.
+    EngineNames,
+    /// Each new string generation empties every constant's entry.
+    ConstantSweep,
+    /// A shaped object's keys are made as strings when it grows.
+    ShapedKeys,
+    /// The collector's threshold doubles or halves, as under schedule 5.
+    Threshold,
+    /// The collector does not pay for the handle slots it scans.
+    CollectorRange,
+    /// A captured variable's cell is rewritten as a new record.
+    CellRewrite,
+    /// A field that fits its object's slot is added by rewriting it.
+    ShapedAddRewrite,
+    /// Adding a field reserves a larger record before trying its slot.
+    ReserveBeforeFit,
+    /// The feedback table holds a row for every function before one with
+    /// sites.
+    FeedbackRows,
+    /// A class field is defined through the general define path.
+    FieldDefine,
+    /// An iterator result is built field by field.
+    IteratorResult,
+    /// An arguments object gets a `values` function of its own.
+    ArgumentsIterator,
+}
+
 impl super::Realm {
-    /// Development only: sends ordinary objects' storage and prototype
-    /// lookups and the matcher's string reads down their general paths, so a
-    /// count law can be seen to refuse the work the direct paths skip.
+    /// Development only: sends `site` down its general path.
     #[cfg(debug_assertions)]
-    pub fn seed_slow_paths(&mut self) {
-        self.seeded_slow_paths = true
+    pub fn seed(&mut self, site: Seed) {
+        self.seeds |= 1 << site as u32
     }
 
     #[inline(always)]
-    pub(crate) fn slow_paths(&self) -> bool {
+    pub(crate) fn seeded(&self, site: Seed) -> bool {
         #[cfg(debug_assertions)]
-        return self.seeded_slow_paths;
+        return self.seeds & (1 << site as u32) != 0;
         #[cfg(not(debug_assertions))]
-        false
+        {
+            let _ = site;
+            false
+        }
     }
+
+    /// Development only: every lookup site's general path.
+    #[cfg(debug_assertions)]
+    pub fn seed_slow_paths(&mut self) {
+        for site in [
+            Seed::ClosureRead,
+            Seed::OrdinaryStorage,
+            Seed::MatcherText,
+            Seed::InstanceRead,
+            Seed::KeyBytes,
+        ] {
+            self.seed(site)
+        }
+    }
+
+    /// Development only: makes every string a turn needs anew, as fuel
+    /// schedule 5 does.
+    #[cfg(debug_assertions)]
+    pub fn seed_fresh_strings(&mut self) {
+        for site in [Seed::ConstantStrings, Seed::EngineNames, Seed::ShapedKeys] {
+            self.seed(site)
+        }
+    }
+
+    /// The largest charge a collection has left: each collection sets the
+    /// next threshold from what it leaves, so a peak is bounded by this.
+    #[cfg(debug_assertions)]
+    pub fn charge_after_collection(&self) -> usize {
+        self.surviving
+    }
+
+    /// Development only: sets the collector's threshold by doubling or
+    /// halving it, as fuel schedule 5 does.
+    #[cfg(debug_assertions)]
+    pub fn seed_limit_threshold(&mut self) {
+        self.seed(Seed::Threshold)
+    }
+
+    /// Development only: every record schedule 6 writes in place or makes
+    /// once is rewritten or made anew, as fuel schedule 5 does.
+    #[cfg(debug_assertions)]
+    pub fn seed_rewrites(&mut self) {
+        for site in [
+            Seed::CellRewrite,
+            Seed::ShapedAddRewrite,
+            Seed::FieldDefine,
+            Seed::IteratorResult,
+            Seed::ArgumentsIterator,
+        ] {
+            self.seed(site)
+        }
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+#[test]
+fn counting_a_peak_excludes_only_the_observers_reads() {
+    let mut realm = super::cap_tests::legacy_midrun();
+    realm.reset_counts();
+    let peak = realm.peak_breakdown();
+    assert!(peak.closure_source_bytes > 0);
+    let isolated = realm.counts();
+    assert_eq!(
+        (isolated.handle_lookups.get(), isolated.page_lookups.get()),
+        (0, 0)
+    );
+    realm.read_peak(peak.charge);
+    let included = realm.counts();
+    eprintln!(
+        "peak observer: {} handle and {} page lookups",
+        included.handle_lookups.get(),
+        included.page_lookups.get()
+    );
+    assert!(included.handle_lookups.get() > 0 && included.page_lookups.get() > 0);
 }

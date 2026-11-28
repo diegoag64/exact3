@@ -6,6 +6,8 @@ use seam::Key;
 const TYPED: u32 = 1 << 16;
 const PROTOTYPE: u32 = 1 << 17;
 const ITERATOR: u32 = 1 << 18;
+/// `%Array.prototype.values%`, the realm's original, from fuel schedule 6.
+const ARRAY_VALUES: u32 = (1 << 18) | 11;
 
 impl Realm {
     pub(super) fn install_selected_globals(&mut self, global: V) -> Run<()> {
@@ -45,6 +47,10 @@ impl Realm {
     }
 
     pub(super) fn core_global(&mut self, name: &[u8]) -> Run<V> {
+        #[cfg(debug_assertions)]
+        if name.starts_with(b"\0") {
+            counts::bump(&self.state.counts.helper_searches, 1);
+        }
         let value = V::builtin("global", name).ok_or_else(type_error)?;
         if name.starts_with(b"\0") {
             return Ok(value);
@@ -210,6 +216,12 @@ impl Realm {
         let own = self.own_object(proto)?;
         if name == b"Array" {
             self.install_array_iterator(own)?;
+            if self.fuel_version() >= 6 {
+                let (_, values) = self
+                    .property(own, Key::Name(b"values"))?
+                    .ok_or_else(type_error)?;
+                self.remember_intrinsic(ARRAY_VALUES, values)?;
+            }
             if self
                 .state
                 .globals
@@ -358,6 +370,43 @@ impl Realm {
 
     pub(super) fn install_array_iterator(&mut self, obj: V) -> Run<()> {
         self.install_iterator_alias(obj, "array", b"values")
+    }
+
+    /// From fuel schedule 6 an arguments object's `@@iterator` is the realm's
+    /// original array values intrinsic, including after replacement of the public property.
+    pub(super) fn install_arguments_iterator(&mut self, obj: V) -> Run<()> {
+        if !self
+            .state
+            .globals
+            .get(4)
+            .is_some_and(|&v| self.kind_matches(v, K::Object))
+        {
+            return Ok(());
+        }
+        let iterator = self.well_known_symbol(b"iterator")?;
+        self.root(iterator)?;
+        let member = match self.state.intrinsics.get(&ARRAY_VALUES) {
+            Some(&member) => member,
+            None => {
+                let array = core::FAMILIES
+                    .iter()
+                    .find(|family| family.constructor == "Array")
+                    .copied()
+                    .ok_or_else(type_error)?;
+                self.core_family(array)?;
+                *self
+                    .state
+                    .intrinsics
+                    .get(&ARRAY_VALUES)
+                    .ok_or_else(type_error)?
+            }
+        };
+        self.root(member)?;
+        self.store_property(obj, iterator, member)?;
+        let (slot, _) = self
+            .property(obj, Key::Word(iterator))?
+            .ok_or_else(type_error)?;
+        self.hide_property(obj, slot)
     }
 
     /// Stores the prototype's `name` member, or a fresh one, as its `@@iterator`.

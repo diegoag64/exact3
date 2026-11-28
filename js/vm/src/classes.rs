@@ -41,6 +41,17 @@ impl Realm {
             }
             Op::PublicField => {
                 let key = self.to_property_key(key, host)?;
+                if self.fuel_version() >= 6
+                    && !self.seeded(counts::Seed::FieldDefine)
+                    && self.plain_new_key(object, key)?
+                {
+                    #[cfg(debug_assertions)]
+                    counts::bump(&self.state.counts.ordinary_fields, 1);
+                    self.store_property(object, key, value)?;
+                    return Ok(value);
+                }
+                #[cfg(debug_assertions)]
+                counts::bump(&self.state.counts.descriptor_fields, 1);
                 self.define_class_data(object, key, value, CONFIGURE | ENUMERATE | WRITE, host)?;
                 Ok(value)
             }

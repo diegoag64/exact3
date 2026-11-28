@@ -25,6 +25,9 @@ pub(super) enum Literal {
 }
 pub(crate) struct Body {
     pub sites: u32,
+    /// This function's row in the feedback table: its index among the
+    /// functions with sites, or `u32::MAX` if it has none.
+    pub site_row: u32,
     pub registers: u32,
     pub preserve_args: bool,
     pub captures: u32,
@@ -47,6 +50,9 @@ pub(crate) struct Program {
     pub uses_date: bool,
     pub wire: Vec<u8>,
     pub constants: Vec<Literal>,
+    /// For each constant naming a compiler helper (`\0` and a global
+    /// operation's name), that operation's value, resolved once at load.
+    pub helpers: Vec<Option<V>>,
     pub shapes: Vec<Vec<u32>>,
     pub functions: Vec<Body>,
     pub exports: BTreeMap<String, u32>,
@@ -371,7 +377,14 @@ fn verify(bytes: &[u8], linked: u32, checkpoint: bool) -> Checked<VerifiedByteco
     } else {
         globals
     };
+    let mut rows = 0;
     for (sites, registers, captures, code, handlers) in decoded {
+        let site_row = if sites == 0 {
+            u32::MAX
+        } else {
+            rows += 1;
+            rows - 1
+        };
         let preserve_args = code
             .iter()
             .any(|i| matches!(i.op, Op::RestArgs | Op::CallExport));
@@ -385,6 +398,7 @@ fn verify(bytes: &[u8], linked: u32, checkpoint: bool) -> Checked<VerifiedByteco
         Word::set_spans(&mut words);
         functions.push(Body {
             sites,
+            site_row,
             preserve_args,
             registers,
             captures,
@@ -409,11 +423,19 @@ fn verify(bytes: &[u8], linked: u32, checkpoint: bool) -> Checked<VerifiedByteco
         .iter()
         .try_fold(0usize, |n, f| n.checked_add(f.sites as usize))
         .ok_or_else(|| invalid("feedback site count"))?;
+    let helpers = constants
+        .iter()
+        .map(|c| match c {
+            Literal::String(name) if name.starts_with(b"\0") => V::builtin("global", name),
+            _ => None,
+        })
+        .collect();
     Ok(VerifiedBytecode(Rc::new(Program {
         feedback_sites,
         units,
         uses_date,
         wire: bytes.to_vec(),
+        helpers,
         constants,
         shapes,
         functions,

@@ -84,6 +84,6 @@ fn sparse_page_allocator_readings() {
             "counter missed the retained allocation"
         );
         drop(excess);
-        eprintln!("scale={scale} end_charge={charged} end_live={actual} peak_live={peak}");
+        eprintln!("scale={scale} end_charge={charged} end_live={actual} peak_live={peak} (diagnostic only, no peak bound)");
     }
 }

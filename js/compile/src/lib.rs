@@ -70,6 +70,8 @@ const GLOBAL_OBJECT: u32 = 2;
 const SYMBOL_REGISTRY: u32 = 3;
 const WELL_KNOWN: u32 = 4;
 struct Compiler<'a> {
+    #[cfg(test)]
+    eager_key_conversion: bool,
     m: &'a Module,
     p: BytecodeArtifact,
     globals: BTreeMap<Id, u32>,
@@ -150,6 +152,8 @@ impl<'a> Compiler<'a> {
             .collect::<BTreeMap<_, _>>();
         p.globals = 5 + globals.len() as u32;
         Self {
+            #[cfg(test)]
+            eager_key_conversion: false,
             m,
             p,
             globals,

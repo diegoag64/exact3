@@ -302,7 +302,7 @@ impl Realm {
         let len = utf16.len as usize;
         let backing = if len > heap::CLASSES[heap::CLASSES.len() - 1]
             && utf16.offsets.is_empty()
-            && !self.slow_paths()
+            && !self.seeded(crate::counts::Seed::MatcherText)
         {
             match &self.state.heap.get(text)?.loc {
                 loc @ (Location::Large(_) | Location::PlanText(_)) => Some(loc.clone()),

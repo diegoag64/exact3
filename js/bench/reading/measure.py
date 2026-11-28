@@ -1,5 +1,6 @@
 """Collect checked samples in rotating engine order, refuse a missing or mislabelled leg, and summarize."""
 from collections import defaultdict
+import argparse
 import csv
 import json
 import math
@@ -9,9 +10,13 @@ from statistics import geometric_mean, median
 import subprocess
 import sys
 
-WORK = Path(sys.argv[1]).resolve()
-EXACT = Path(sys.argv[2]).resolve()
-RESULTS = Path(sys.argv[3]).resolve()
+parser = argparse.ArgumentParser()
+for label in ("work", "exact", "results"):
+    parser.add_argument(label, type=Path)
+parser.add_argument("jobs", nargs="*")
+parser.add_argument("--before", nargs=2, type=Path, metavar=("BINARY", "INPUT_DIR"))
+args = parser.parse_args()
+WORK, EXACT, RESULTS = (getattr(args, k).resolve() for k in ("work", "exact", "results"))
 RESULTS.mkdir()
 CPU = os.environ.get("BENCH_CPU", str(max(os.sched_getaffinity(0))))
 SAMPLES = int(os.environ.get("BENCH_SAMPLES", "11"))
@@ -21,6 +26,12 @@ if SAMPLES <= 0:
 JOBS = ("empty", "j1-1", "j1-2", "j1-4", "j2-512", "j2-4096", "j3-1", "j3-4",
         "j4", "j5", "j6", "j7", "j8-512", "j8-1400", "package")
 ENGINES = ("exact", "first", "hermes")
+if args.before:
+    BEFORE, BEFORE_WORK = (p.resolve() for p in args.before)
+    ENGINES = ("exact", "before", "first", "hermes")
+    (RESULTS / "comparison.json").write_text(json.dumps({
+        "runner": str(BEFORE), "work": str(BEFORE_WORK)
+    }) + "\n")
 EXACT_SEAM = (("in", "in"), ("out", "out"), ("json_in", "json_in"), ("json_out", "json_out"),
               ("bridge", "bridge_total"), ("json", "json_total"))
 HERMES_SEAM = ("in", "out", "host_total")
@@ -28,7 +39,10 @@ HERMES_SEAM = ("in", "out", "host_total")
 
 def commands(engine, job, mode):
     """(label, command, the kinds its rows must carry, in order)."""
-    exe = EXACT if engine == "exact" else WORK / f"g1-{engine}"
+    if engine == "before":
+        engine, exe = "exact", BEFORE
+    else:
+        exe = EXACT if engine == "exact" else WORK / f"g1-{engine}"
     if job == "empty":
         return [(job, [exe, job], ["process", "realm"])]
     if job.startswith("j8-"):
@@ -71,7 +85,7 @@ def modes(job):
 
 failures = {}
 rows = defaultdict(list)
-selected = sys.argv[4:] or JOBS
+selected = args.jobs or JOBS
 print(f"heap limit {HEAP_MIB} MiB for Exact; {SAMPLES} samples a cell on CPU {CPU}", flush=True)
 for job in selected:
     for i in range(SAMPLES):
@@ -83,7 +97,7 @@ for job in selected:
                     if key in failures:
                         continue
                     try:
-                        run = subprocess.run(["taskset", "-c", CPU, *command], cwd=WORK,
+                        run = subprocess.run(["taskset", "-c", CPU, *command], cwd=BEFORE_WORK if engine == "before" else WORK,
                                              text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                              timeout=120)
                         if run.returncode:

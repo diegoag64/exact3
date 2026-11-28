@@ -39,6 +39,7 @@ pub use arrays::ElementKind;
 pub use views::SeamStats;
 mod collections;
 mod counts;
+pub use counts::Seed;
 pub use counts::CALLS;
 #[cfg(debug_assertions)]
 pub use counts::{Breakdown, Counts};
@@ -173,6 +174,24 @@ struct Construction {
 pub struct Realm {
     _holder: Option<heap::Holder>,
     feedback: ic::Feedback,
+    /// The string each string constant of the program last evaluated to,
+    /// by constant index, with the string generation it was made in. An
+    /// entry of an earlier generation is empty: the generation advances at
+    /// each collection, so no entry names a record the collector would
+    /// free, and at each turn, so a realm continues as its fork or restored
+    /// image of the boundary before does. Emptying it costs nothing per
+    /// entry. The program's charge covers two words a constant.
+    constant_strings: Vec<(V, u64)>,
+    constant_strings_stale: bool,
+    string_generation: u64,
+    /// The strings `name_string` made in this string generation, by a
+    /// fixed hash of their bytes; a hit is compared with the string's own
+    /// bytes, so no key is copied. It holds at most `strings::NAMES`
+    /// entries and uses at most 16 bytes per occupied handle.
+    names: strings::Names,
+    /// The shape of `{value, done}`, once a result has been made with it;
+    /// a realm's shapes only grow.
+    iterator_result_shape: Option<shape::ShapeId>,
     resolved_view: Cell<Option<typed::ResolvedView>>,
     seam_stats: SeamStats,
     callback_depth: u32,
@@ -202,8 +221,15 @@ pub struct Realm {
     enumeration_work: [usize; 3],
     #[cfg(debug_assertions)]
     peak: Option<counts::Breakdown>,
+    /// Production sites sent down their general paths; development only.
     #[cfg(debug_assertions)]
-    seeded_slow_paths: bool,
+    seeds: u32,
+    /// The largest charge a collection has left; development only.
+    #[cfg(debug_assertions)]
+    surviving: usize,
+    /// The charge the last collection left; development only.
+    #[cfg(debug_assertions)]
+    left: usize,
     #[cfg(test)]
     spread_words: [usize; 3],
     frames: Vec<Frame>,
@@ -286,6 +312,14 @@ impl Realm {
         Ok(Self {
             _holder: None,
             feedback: ic::Feedback::for_shapes(generation),
+            constant_strings: state
+                .program
+                .as_ref()
+                .map_or_else(Vec::new, |p| p.0.empty_string_cache()),
+            constant_strings_stale: false,
+            string_generation: 1,
+            names: Default::default(),
+            iterator_result_shape: None,
             resolved_view: Cell::new(None),
             seam_stats: Default::default(),
             callback_depth: 0,
@@ -307,7 +341,11 @@ impl Realm {
             #[cfg(debug_assertions)]
             peak: None,
             #[cfg(debug_assertions)]
-            seeded_slow_paths: false,
+            seeds: 0,
+            #[cfg(debug_assertions)]
+            surviving: 0,
+            #[cfg(debug_assertions)]
+            left: 0,
             #[cfg(test)]
             spread_words: [0; 3],
             state,
@@ -517,12 +555,17 @@ impl Realm {
         Ok(v)
     }
     fn word(&self, v: V, k: K, i: usize) -> Run<V> {
-        self.kind(v, k)?;
-        self.state
-            .heap
-            .words(v)?
-            .nth(i)
-            .ok_or_else(heap::type_error)
+        #[cfg(debug_assertions)]
+        if self.seeded(counts::Seed::RecordWord) {
+            self.kind(v, k)?;
+            return self
+                .state
+                .heap
+                .words(v)?
+                .nth(i)
+                .ok_or_else(heap::type_error);
+        }
+        heap::word_at(self.state.heap.record_bytes(v, k)?, i)
     }
     fn kind_matches(&self, v: V, k: K) -> bool {
         v.handle_id(k)
@@ -597,6 +640,8 @@ fn debit(remaining: &mut u64, spent: &mut u64, amount: u64) -> Run<()> {
 mod admission_tests;
 #[cfg(test)]
 mod annex_b_tests;
+#[cfg(test)]
+mod cap_tests;
 #[cfg(test)]
 mod hardening_tests;
 #[cfg(test)]

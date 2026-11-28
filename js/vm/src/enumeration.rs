@@ -166,6 +166,9 @@ mod tests {
         realm.enumeration(V::NULL, &mut NoHost).unwrap();
         let mut encoded = Realm::encode_snapshot(&realm.snapshot().unwrap());
         assert!(Realm::from_checkpoint(&encoded, limits).is_ok());
+        // Strip the module-free envelope before seeding an older record layout.
+        assert_eq!(encoded.bytes[4], 21);
+        encoded.bytes.drain(12..20);
         encoded.bytes[4] = 6;
         encoded.digest = Sha256::digest(&encoded.bytes).into();
         let err = Realm::from_checkpoint(&encoded, limits)

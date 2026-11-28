@@ -887,3 +887,6 @@
 {"command":"cargo test --release --manifest-path game/physics/3d/Cargo.toml --test benchmark benchmark -- --include-ignored --nocapture --test-threads=1","seconds":58.976,"build_seconds":0.998,"evidence":"measured"}
 {"command":"game/fx/scripts/three-architectures","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"game/fixtures/plant-life/scripts/three-architectures","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --locked --release -p exact-js-conformance --test real_memory --test images_at_the_cap","seconds":6.32,"build_seconds":26.909,"evidence":"measured"}
+{"command":"cargo test --locked --release --no-fail-fast -p exact-js-conformance --test real_memory --test images_at_the_cap -- --nocapture","seconds":6.592,"build_seconds":8.328,"evidence":"measured"}
+{"command":"cargo test --locked --release --no-fail-fast -p exact-js-conformance --test real_memory --test images_at_the_cap --test sparse_pages -- --nocapture","seconds":8.783,"build_seconds":7.88,"evidence":"measured"}

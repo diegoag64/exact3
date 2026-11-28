@@ -60,8 +60,16 @@ impl Heap {
             }
         }
     }
-    pub(crate) fn decode(r: &mut Reader<'_>, limits: Limits, version: u32) -> Checked<Self> {
+    /// Decodes a heap written under fuel schedule `schedule`, pricing each
+    /// retained handle slot and page as the runtime charges them.
+    pub(crate) fn decode(
+        r: &mut Reader<'_>,
+        limits: Limits,
+        version: u32,
+        schedule: u32,
+    ) -> Checked<Self> {
         let mut h = Heap::new(limits.snapshot_holder_bytes);
+        h.releases_slots = schedule >= 6;
         let cap = limits.heap_bytes;
         let count = r.word()? as usize;
         require(
@@ -103,11 +111,18 @@ impl Heap {
             h.pages.push(page)
         }
         let count = r.word()? as usize;
+        // Every slot is charged at least what a vacant one is; the table's
+        // exact charge is checked once its slots are known.
+        let least = if h.releases_slots {
+            heap::VACANT_SLOT
+        } else {
+            heap::SLOT
+        };
         require(
-            count <= cap.saturating_sub(h.charge()) / 64 && count <= r.0.len(),
+            count <= cap.saturating_sub(h.charge()) / least && count <= r.0.len(),
             "handle table length",
         )?;
-        let table_charge = count * 64 + h.pages.len() * 320;
+        let table_charge = count * least + h.pages.len() * 320;
         for _ in 0..count {
             let k = r.byte()?;
             if k == 255 {
@@ -301,6 +316,7 @@ impl Heap {
                 h.free[c].push((page, slot as u16))
             }
         }
+        require(h.charge() <= cap, "heap charge cap")?;
         for p in h.pages.iter_mut().flatten() {
             require(
                 p.live > 0

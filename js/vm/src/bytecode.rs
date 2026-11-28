@@ -169,18 +169,60 @@ impl Realm {
         }
         let len = self.state.heap.bytes(obj)?.len() + 16;
         self.spend((len / 8) as u64)?;
-        self.ensure(|r| r.state.heap.additional(len, false, Some(obj)))?;
+        // From fuel schedule 6 a field that fits its record's slot is added
+        // before any larger record is reserved, so near the limit it needs
+        // no page it would not use; earlier schedules reserve first.
+        let fit_first = self.fuel_version() >= 6 && !self.seeded(counts::Seed::ReserveBeforeFit);
+        if !fit_first {
+            self.ensure(|r| r.state.heap.additional(len, false, Some(obj)))?;
+        }
         self.writable(obj, None)?;
         let next = if self.kind_matches(key, K::String) {
             self.transition(parent, &self.state.heap.bytes(key)?.to_vec())?
         } else {
             shape::DICTIONARY
         };
-        let mut words = self.pairs(obj)?;
+        // A shaped record stores values only, so from fuel version 6 its
+        // keys are not made as strings to be dropped again, and a value that
+        // fits its record's slot is written in place.
+        let shaped = next != shape::DICTIONARY && !self.seeded(counts::Seed::ShapedKeys);
+        let in_place =
+            shaped && self.fuel_version() >= 6 && !self.seeded(counts::Seed::ShapedAddRewrite);
+        if in_place && self.add_in_place(obj, next, value)? {
+            return Ok(());
+        }
+        if fit_first {
+            self.ensure(|r| r.state.heap.additional(len, false, Some(obj)))?;
+        }
+        let mut words = if shaped && self.fuel_version() >= 6 {
+            self.shaped_pairs(obj)?
+        } else {
+            self.pairs(obj)?
+        };
         words.extend([key, value]);
         self.changed(obj);
         self.pack_object(next, &words, Some(obj))?;
         Ok(())
+    }
+    /// Adds `value` as a shaped object's next field without moving it: the
+    /// shape word changes and the value is appended to the inline words or
+    /// the overflow record, when that record's slot has room for it.
+    fn add_in_place(&mut self, obj: V, next: shape::ShapeId, value: V) -> Run<bool> {
+        let count = self.field_count(obj)?;
+        let owner = match count.cmp(&shape::INLINE) {
+            std::cmp::Ordering::Less => obj,
+            std::cmp::Ordering::Equal => return Ok(false),
+            std::cmp::Ordering::Greater => self.word(obj, K::Object, shape::INLINE + 1)?,
+        };
+        let heap = &self.state.heap;
+        if heap.bytes(owner)?.len() + 8 > heap.capacity(owner)? {
+            return Ok(false);
+        }
+        self.changed(obj);
+        let heap = &mut self.state.heap;
+        heap.extend_words(owner, 0, &[value])?;
+        heap.set_word(obj, 0, V::number(next.0 as f64))?;
+        Ok(true)
     }
     pub(super) fn index(v: V) -> Option<usize> {
         let n = v.as_number()?;
@@ -373,7 +415,7 @@ impl Realm {
                     self.changed(own);
                     self.put_slot(own, offset, value)?;
                 } else {
-                    let k = self.text(key(b))?;
+                    let k = self.constant_string(b as usize, key(b))?;
                     self.root(k)?;
                     self.dispatch_assignment(obj, k, value, host)?;
                 }
@@ -470,7 +512,10 @@ impl Realm {
                 self.typed_global(id)?.0
             }
             ErrorConstructor => V::builtin("errors", key(b)).ok_or_else(type_error)?,
-            CoreGlobal => self.core_global(key(b))?,
+            CoreGlobal => match program.helpers[b as usize] {
+                Some(helper) if !self.seeded(counts::Seed::HelperSearch) => helper,
+                _ => self.core_global(key(b))?,
+            },
             RegExpGlobal => self.regexp_global()?.0,
             RegExpLiteral => self.regexp_literal(key(b), key(c))?,
             ToNumeric | Increment | Decrement | BitNot => {

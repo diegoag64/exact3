@@ -109,6 +109,15 @@ fn generate() {
         write(&format!("{job}.snapshot"), snap.bytes);
         write(&format!("{job}.digest"), snap.digest);
     }
+    let mut listed = String::new();
+    for (name, prelude, step, answer) in super::micro::MICRO {
+        let job = format!("m-{name}");
+        body(&job, super::micro::body(prelude, step), &["main"]);
+        write(&format!("{job}.answer"), answer.to_string());
+        listed.push_str(name);
+        listed.push('\n');
+    }
+    write("micro.list", listed);
     launch_refusal();
 }
 
@@ -343,6 +352,7 @@ fn job_call(job: &str) -> (Vec<Value>, Vec<Shape>, Shape, Value) {
         (vec![], vec![], Shape::String, answer)
     } else {
         let expected = match job {
+            _ if job.starts_with("m-") => super::micro::answer(job).unwrap() as f64,
             "j7" => 3. * 16777216. + 4.,
             "j4" => 49_995_000.,
             "j5" => 10_000.,
@@ -426,6 +436,11 @@ fn counts(job: &str, warmups: usize) {
         ("suspended words out", c.suspended_words[0].get()),
         ("suspended words in", c.suspended_words[1].get()),
         ("collections", c.collections.get()),
+        ("handle lookups", c.handle_lookups.get()),
+        ("page lookups", c.page_lookups.get()),
+        ("collector slots", c.collector_slots.get()),
+        ("cache entries cleared", c.cache_entries_cleared.get()),
+        ("feedback entries", c.feedback_entries.get()),
     ] {
         println!("count,{name},{n}");
     }
@@ -449,6 +464,12 @@ pub(super) fn run(job: &str) {
     let mut args = std::env::args().skip(2);
     match job {
         "generate" => return generate(),
+        "micro-list" => {
+            for &(name, _, _, _) in super::micro::MICRO {
+                println!("{name}");
+            }
+            return;
+        }
         "compile" => return compile_job(&args.next().unwrap()),
         "counts" => return counts(&args.next().unwrap(), 10),
         _ => {}

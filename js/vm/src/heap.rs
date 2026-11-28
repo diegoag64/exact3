@@ -53,6 +53,11 @@ pub(crate) enum Location {
     PlanText(exact_plan::Str),
 }
 pub(super) const SPARE_HEADER: usize = 8;
+/// What a handle slot that holds a record is charged.
+pub(crate) const SLOT: usize = 64;
+/// What a vacant handle slot the table retains is charged from fuel
+/// schedule 6: the storage for its table row and free handle id.
+pub(crate) const VACANT_SLOT: usize = 40;
 
 fn spare_used(block: &[u8]) -> usize {
     u32::from_le_bytes(block[..4].try_into().unwrap()) as usize
@@ -77,6 +82,8 @@ pub(crate) struct Entry {
     pub marked: bool,
     pub scanned: bool,
 }
+const _: () = assert!(size_of::<Option<Entry>>() + size_of::<u32>() <= VACANT_SLOT);
+
 #[derive(Clone)]
 pub(crate) struct Heap {
     pub budget: Rc<Budget>,
@@ -90,11 +97,18 @@ pub(crate) struct Heap {
     pub free: [Vec<(u32, u16)>; 14],
     pub open: [Option<u32>; 14],
     pub committed: usize,
+    /// From fuel schedule 6 a sweep releases the vacant slots after the
+    /// last occupied one, and the collector pays for the range it scans.
+    /// Every schedule charges each slot the table retains.
+    pub releases_slots: bool,
     #[cfg(test)]
     pub words_published: usize,
     /// Records put and their payload bytes, by handle kind; development only.
     #[cfg(debug_assertions)]
     pub allocations: Vec<(u64, u64)>,
+    /// Handle-table and page-table lookups; development only.
+    #[cfg(debug_assertions)]
+    pub lookups: [Cell<u64>; 2],
 }
 pub(crate) enum Payload<'a> {
     Bytes(&'a [u8]),
@@ -140,6 +154,12 @@ impl Payload<'_> {
         }
     }
 }
+/// Word `i` of a record's bytes.
+pub(crate) fn word_at(bytes: &[u8], i: usize) -> Run<V> {
+    let at = i.checked_mul(8).ok_or_else(type_error)?;
+    let word = bytes.get(at..at + 8).ok_or_else(type_error)?;
+    Ok(V::word(u64::from_le_bytes(word.try_into().unwrap())))
+}
 fn class(len: usize, external: bool) -> Option<usize> {
     if external {
         None
@@ -164,10 +184,13 @@ impl Heap {
             free: Default::default(),
             open: [None; 14],
             committed: 0,
+            releases_slots: true,
             #[cfg(test)]
             words_published: 0,
             #[cfg(debug_assertions)]
             allocations: vec![(0, 0); 64],
+            #[cfg(debug_assertions)]
+            lookups: Default::default(),
         }
     }
     /// Reserves one copy of each page and large block and the tables a
@@ -211,9 +234,65 @@ impl Heap {
             }
         }
     }
+    /// What the handle table is charged: from fuel schedule 6 `SLOT` for a
+    /// slot that holds a record and `VACANT_SLOT` for a vacant one it
+    /// retains, since a vacant slot keeps its storage until released;
+    /// earlier schedules charge `SLOT` for every slot.
+    pub fn slot_charge(&self) -> usize {
+        let len = self.entries.len();
+        if self.releases_slots {
+            let live: usize = self.live.iter().sum();
+            live.saturating_mul(SLOT)
+                .saturating_add(len.saturating_sub(live).saturating_mul(VACANT_SLOT))
+        } else {
+            len.saturating_mul(SLOT)
+        }
+    }
+    /// The part of the charge vacant slots make, which the collector's
+    /// threshold counts once rather than twice.
+    pub fn vacant_charge(&self) -> usize {
+        if self.releases_slots {
+            let live: usize = self.live.iter().sum();
+            self.entries.len().saturating_sub(live) * VACANT_SLOT
+        } else {
+            0
+        }
+    }
+    /// After a sweep: from fuel schedule 6 the vacant slots after the last
+    /// occupied one are released (no live or imaged handle is renumbered,
+    /// and the free list keeps its order), and on every schedule each list
+    /// keeps only the spare capacity a later sweep needs.
+    pub(crate) fn release_vacant(&mut self, len: usize) {
+        if self.releases_slots {
+            if len < self.entries.len() {
+                self.entries.truncate(len);
+                for (class, ids) in self.free_ids.iter_mut().enumerate() {
+                    ids.retain(|&id| (id as usize) < len);
+                    if ids.is_empty() {
+                        self.free_handle_classes &= !(1 << class);
+                    }
+                }
+            }
+            if self.entries.capacity() > self.entries.len() + 128 {
+                self.entries.shrink_to_fit();
+            }
+        }
+        for (class, ids) in self.free_ids.iter_mut().enumerate() {
+            let needed = ids.len() + self.live[class];
+            if ids.capacity() > needed + 128 {
+                ids.shrink_to(needed);
+            }
+        }
+        for (class, slots) in self.free.iter_mut().enumerate() {
+            let needed = slots.len() + self.live[class];
+            if slots.capacity() > needed + 128 {
+                slots.shrink_to(needed);
+            }
+        }
+    }
     pub fn charge(&self) -> usize {
         self.committed
-            .saturating_add(self.entries.len().saturating_mul(64))
+            .saturating_add(self.slot_charge())
             .saturating_add(self.pages.len().saturating_mul(320))
             .saturating_add(self.bounds.len().saturating_mul(32))
     }
@@ -222,12 +301,16 @@ impl Heap {
         self.entry_for(id, k).ok_or_else(type_error)
     }
     pub(super) fn entry_for(&self, id: u32, kind: K) -> Option<&Entry> {
+        #[cfg(debug_assertions)]
+        crate::counts::bump(&self.lookups[0], 1);
         self.entries
             .get(id as usize)
             .and_then(Option::as_ref)
             .filter(|e| e.kind == kind)
     }
     fn page(&self, id: u32) -> Run<&Page> {
+        #[cfg(debug_assertions)]
+        crate::counts::bump(&self.lookups[1], 1);
         self.pages
             .get(id as usize)
             .and_then(Option::as_ref)
@@ -235,6 +318,8 @@ impl Heap {
     }
     pub(crate) fn entry_mut(&mut self, v: V) -> Run<&mut Entry> {
         let (kind, id) = v.reference().ok_or_else(type_error)?;
+        #[cfg(debug_assertions)]
+        crate::counts::bump(&self.lookups[0], 1);
         self.entries
             .get_mut(id as usize)
             .and_then(Option::as_mut)
@@ -259,6 +344,16 @@ impl Heap {
             }
         })
     }
+    /// The bytes of a record of `kind`, with one table lookup.
+    pub fn record_bytes(&self, v: V, kind: K) -> Run<&[u8]> {
+        let id = v.handle_id(kind).ok_or_else(type_error)?;
+        let entry = self.entry_for(id, kind).ok_or_else(type_error)?;
+        self.entry_bytes(entry)
+    }
+    /// The first word of a record of `kind`, with one table lookup.
+    pub fn first_word(&self, v: V, kind: K) -> Run<V> {
+        word_at(self.record_bytes(v, kind)?, 0)
+    }
     pub fn words(&self, v: V) -> Run<impl Iterator<Item = V> + Clone + '_> {
         Ok(self
             .bytes(v)?
@@ -275,10 +370,11 @@ impl Heap {
             })
     }
     pub fn additional(&self, len: usize, external: bool, old: Option<V>) -> usize {
-        let ids = if old.is_none() && self.free_handle_classes == 0 {
-            64
-        } else {
-            0
+        let ids = match old {
+            Some(_) => 0,
+            None if self.free_handle_classes == 0 => SLOT,
+            None if self.releases_slots => SLOT - VACANT_SLOT,
+            None => 0,
         };
         let credit = old
             .and_then(|v| self.get(v).ok())

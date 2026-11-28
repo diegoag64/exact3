@@ -4,8 +4,9 @@
 //! bytes, in hexadecimal) of one module: before its initializer has run, after it with a
 //! suspended generator, an async function awaiting a pending promise and
 //! typed arrays, and from a fork that holds a snapshot. Its `.expected` file
-//! lists the answers and the fuel of three later turns under fuel schedule 3,
-//! the schedule the images were written under and keep after restore.
+//! lists the answers and the fuel of three later turns under the schedule the
+//! image was written under and keeps after restore: schedule 3 for the first
+//! three, and 5 for `schedule-5-midrun` (`images/schedule-5-images.md`).
 #[path = "support/checkpoint_fixtures.rs"]
 mod checkpoint_fixtures;
 use checkpoint_fixtures::{bytes, continue_from, restore, IMAGES};
@@ -77,4 +78,84 @@ fn a_schedule_four_image_keeps_its_intrinsic_inventory() {
         .lines()
         .collect();
     assert_eq!(lines, expected);
+}
+
+fn digest_hex(digest: &[u8]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// An image the build before fuel schedule 6 wrote mid-run continues
+/// through arguments objects, iterator results, captured writes and
+/// collections to the fuel, charge and next image that build gives
+/// (`images/schedule-5-images.md`).
+#[test]
+fn a_schedule_five_image_continues_as_its_writer_did() {
+    use exact_js_vm::Realm;
+    use exact_js_vm_api::JsRealm;
+    let image = bytes(include_str!("images/schedule-5-midrun.hex"));
+    let mut realm = restore(&image).unwrap();
+    let (answers, fuel) = continue_from(&mut realm, false);
+    let expected: Vec<String> = answers
+        .iter()
+        .zip(&fuel)
+        .map(|(answer, fuel)| format!("{answer}\t{fuel}"))
+        .collect();
+    let want: Vec<&str> = include_str!("images/schedule-5-midrun.expected")
+        .lines()
+        .collect();
+    assert_eq!(expected, want);
+    assert_eq!(realm.fuel_spent(), 1_829_903);
+    assert_eq!(realm.charged_bytes(), 7_984_024);
+    let next = Realm::encode_snapshot(&realm.snapshot().unwrap());
+    assert_eq!(
+        digest_hex(&next.digest),
+        "6624da954ab3821a9b1f35fb7f4692d83cccca3ecc410dc6ea3b76a9d3e1ab38"
+    );
+}
+
+/// An image of a realm with no module holds no record whose meaning
+/// depends on a fuel schedule: restored, it is charged and has spent what
+/// its writer's realm had, and a module loaded into it runs under that
+/// module's own schedule exactly as in a fresh realm.
+#[test]
+fn an_image_before_any_module_restores_as_a_fresh_realm() {
+    use exact_js_compile::compile_and_verify;
+    use exact_js_conformance::LocalHost;
+    use exact_js_syntax::Mode;
+    use exact_js_vm::Realm;
+    use exact_js_vm_api::{CallOutcome, JsRealm, Limits, Shape};
+    let image = bytes(include_str!("images/before-module.hex"));
+    let mut restored = restore(&image).unwrap();
+    assert_eq!((restored.charged_bytes(), restored.fuel_spent()), (5, 0));
+    let empty = Realm::encode_snapshot(&restored.snapshot().unwrap());
+    assert_eq!([&empty.digest[..], &empty.bytes].concat(), image);
+    let mut fresh = Realm::with_builtins(
+        Limits::default(),
+        Default::default(),
+        &exact_js_bigint::BigIntTypedArrays,
+    )
+    .with_bigint_provider(&exact_js_bigint::BigInts);
+    let source = include_str!("images/schedule-5-midrun.js");
+    let mut readings = vec![];
+    for realm in [&mut restored, &mut fresh] {
+        let (_, code) =
+            compile_and_verify::<Realm>(source, Mode::Module, &Default::default()).unwrap();
+        realm.load(code).unwrap();
+        let mut turns = vec![];
+        for _ in 0..3 {
+            let CallOutcome::Settled(Ok(answer)) =
+                realm.start_call("step", &[], &[], &Shape::String, &mut LocalHost)
+            else {
+                panic!("step did not settle");
+            };
+            turns.push((
+                answer.text().to_owned(),
+                realm.fuel_spent(),
+                realm.charged_bytes(),
+            ));
+        }
+        let next = Realm::encode_snapshot(&realm.snapshot().unwrap());
+        readings.push((turns, digest_hex(&next.digest)));
+    }
+    assert_eq!(readings[0], readings[1]);
 }

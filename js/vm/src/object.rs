@@ -34,8 +34,13 @@ impl Realm {
         Ok(self.state.object_proto)
     }
     pub(super) fn proto_of(&self, obj: V) -> Run<V> {
-        if self.kind_matches(obj, K::Instance) {
-            self.word(obj, K::Instance, 1)
+        #[cfg(debug_assertions)]
+        let _reading = self.count_instance_read(obj);
+        if self.seeded(counts::Seed::InstanceRead) && self.kind_matches(obj, K::Instance) {
+            return self.word(obj, K::Instance, 1);
+        }
+        if let Ok(instance) = self.state.heap.record_bytes(obj, K::Instance) {
+            heap::word_at(instance, 1)
         } else if let Some(p) = self
             .state
             .object_attributes(obj)
@@ -44,19 +49,23 @@ impl Realm {
             Ok(p)
         } else if self.is_callable(obj) {
             Ok(self.state.function_proto)
-        } else if self.slow_paths() {
+        } else if self.seeded(counts::Seed::OrdinaryStorage) {
             Ok(self.state.object_proto_for(obj))
         } else {
             Ok(self.state.default_object_proto(obj))
         }
     }
     pub(super) fn own_object(&self, obj: V) -> Run<V> {
+        #[cfg(debug_assertions)]
+        let _reading = self.count_instance_read(obj);
         // An ordinary object's own storage is the record itself. Checkpoint
         // decoding also refuses an auxiliary storage reference for this kind.
-        if obj.handle_id(K::Object).is_some() && !self.slow_paths() {
+        if obj.handle_id(K::Object).is_some() && !self.seeded(counts::Seed::OrdinaryStorage) {
             Ok(obj)
-        } else if self.kind_matches(obj, K::Instance) {
+        } else if self.seeded(counts::Seed::InstanceRead) && self.kind_matches(obj, K::Instance) {
             self.word(obj, K::Instance, 0)
+        } else if let Ok(instance) = self.state.heap.record_bytes(obj, K::Instance) {
+            heap::word_at(instance, 0)
         } else if self.kind_matches(obj, K::Closure) {
             Ok(self.function_fields(obj)?.map_or(obj, |fields| {
                 if fields[0] == V::UNDEFINED {
