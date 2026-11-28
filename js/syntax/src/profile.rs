@@ -2,7 +2,7 @@ use super::*;
 use exact_js_vm_api::BuiltinUnit::*;
 use oxc_ast::{ast::*, AstKind};
 use oxc_span::{GetSpan, Span};
-fn unit(n: &str) -> u32 {
+fn unit(n: &str, o: &Options) -> u32 {
     if matches!(n, "BigInt64Array" | "BigUint64Array") {
         return TypedArrays as u32 | BigInt as u32;
     }
@@ -18,6 +18,16 @@ fn unit(n: &str) -> u32 {
         "structuredClone" => StructuredClone,
         _ => Core,
     }) as u32
+        | (exact_js_vm_api::platform::unit_for_global(n) & o.platform_units)
+}
+/// The units a computed `globalThis` key of unknown value can reach: every
+/// language unit, and the platform units the manifest grants and no others.
+fn dynamic_global_units(o: &Options) -> u32 {
+    let platform = exact_js_vm_api::platform::UNITS;
+    let reach = o
+        .computed_global_units
+        .unwrap_or(511 | RegExpProperties as u32 | o.platform_units);
+    reach & !(platform & !o.platform_units)
 }
 fn property(n: &str, o: &Options) -> u32 {
     match n {
@@ -77,32 +87,6 @@ fn constructor_properties<'a>(span: Span, parents: impl Iterator<Item = AstKind<
     }
 }
 
-pub(crate) fn host(n: &str) -> bool {
-    matches!(
-        n,
-        "window"
-            | "document"
-            | "process"
-            | "Deno"
-            | "Bun"
-            | "module"
-            | "exports"
-            | "require"
-            | "__dirname"
-            | "__filename"
-            | "navigator"
-            | "location"
-            | "localStorage"
-            | "sessionStorage"
-            | "XMLHttpRequest"
-            | "self"
-            | "global"
-            | "Buffer"
-            | "HTMLElement"
-            | "Worker"
-            | "indexedDB"
-    )
-}
 fn global<'a>(x: &'a Expression, s: &Semantic) -> Option<&'a str> {
     if let Expression::Identifier(id) = x.get_inner_expression() {
         let r = s.scoping().get_reference(id.reference_id.get()?);
@@ -119,157 +103,6 @@ fn member<'a>(x: &'a Expression, s: &Semantic) -> Option<&'a str> {
         }
     }
     None
-}
-// Recognize only predicates whose selected arm implies presence.
-fn probe<'a>(x: &'a Expression, s: &Semantic) -> Option<(&'a str, bool)> {
-    match x.get_inner_expression() {
-        Expression::BinaryExpression(b) => {
-            let op = b.operator.as_str();
-            if op == "in" && global(&b.right, s) == Some("globalThis") {
-                if let Expression::StringLiteral(k) = b.left.get_inner_expression() {
-                    return Some((k.value.as_str(), true));
-                }
-            }
-            if !matches!(op, "==" | "===" | "!=" | "!==") {
-                return None;
-            }
-            for (left, right) in [(&b.left, &b.right), (&b.right, &b.left)] {
-                if let Expression::UnaryExpression(u) = left.get_inner_expression() {
-                    if u.operator.as_str() == "typeof" {
-                        if let Expression::StringLiteral(tag) = right.get_inner_expression() {
-                            let equal = op.starts_with('=');
-                            return Some((
-                                global(&u.argument, s)?,
-                                if tag.value == "undefined" {
-                                    !equal
-                                } else {
-                                    equal
-                                },
-                            ));
-                        }
-                    }
-                }
-                if let Some(n) = member(left, s) {
-                    if (matches!(right.get_inner_expression(), Expression::NullLiteral(_))
-                        && matches!(op, "!=" | "=="))
-                        || global(right, s) == Some("undefined")
-                    {
-                        return Some((n, op.starts_with('!')));
-                    }
-                }
-            }
-            None
-        }
-        Expression::CallExpression(c)
-            if global(&c.callee, s) == Some("Boolean") && c.arguments.len() == 1 =>
-        {
-            Some((member(c.arguments[0].as_expression()?, s)?, true))
-        }
-        Expression::StaticMemberExpression(_) => Some((member(x, s)?, true)),
-        Expression::UnaryExpression(u) if u.operator.as_str() == "!" => {
-            probe(&u.argument, s).map(|(n, b)| (n, !b))
-        }
-        _ => None,
-    }
-}
-fn implies(test: &Expression, n: &str, truth: bool, s: &Semantic) -> bool {
-    implied(test, n, truth, s, 0)
-}
-fn implied(test: &Expression, n: &str, truth: bool, s: &Semantic, depth: u8) -> bool {
-    if depth >= 24 {
-        return false;
-    }
-    match test.get_inner_expression() {
-        Expression::LogicalExpression(l)
-            if (truth && l.operator.as_str() == "&&")
-                || (!truth && l.operator.as_str() == "||") =>
-        {
-            implied(&l.left, n, truth, s, depth + 1) || implied(&l.right, n, truth, s, depth + 1)
-        }
-        Expression::Identifier(i) => {
-            let Some(sym) = i
-                .reference_id
-                .get()
-                .and_then(|r| s.scoping().get_reference(r).symbol_id())
-            else {
-                return false;
-            };
-            s.scoping().symbol_flags(sym).is_const_variable()
-                && matches!(s.nodes().kind(s.scoping().symbol_declaration(sym)), AstKind::VariableDeclarator(v) if matches!(v.id,BindingPattern::BindingIdentifier(_)) && v.init.as_ref().is_some_and(|x|implied(x,n,truth,s,depth+1)))
-        }
-        Expression::UnaryExpression(u) if u.operator.as_str() == "!" => {
-            implied(&u.argument, n, !truth, s, depth + 1)
-        }
-        _ => probe(test, s) == Some((n, truth)),
-    }
-}
-fn guarded<'a>(
-    n: &str,
-    span: Span,
-    parents: impl Iterator<Item = AstKind<'a>>,
-    s: &Semantic,
-) -> bool {
-    for p in parents {
-        let contains = |v: Span| v.start <= span.start && span.end <= v.end;
-        let direct =
-            |x: &Expression| x.get_inner_expression().span() == span && member(x, s) == Some(n);
-        match p {
-            AstKind::IfStatement(i) if direct(&i.test) => return true,
-            AstKind::ConditionalExpression(i) if direct(&i.test) => return true,
-            AstKind::LogicalExpression(l) if direct(&l.left) || direct(&l.right) => return true,
-            AstKind::UnaryExpression(u)
-                if u.operator.as_str() == "typeof"
-                    && u.argument.get_inner_expression().span() == span =>
-            {
-                return true;
-            }
-            AstKind::BinaryExpression(b)
-                if [&b.left, &b.right]
-                    .iter()
-                    .any(|e| member(e, s) == Some(n) && contains(e.span()))
-                    && matches!(b.operator.as_str(), "==" | "===" | "!=" | "!==")
-                    && [&b.left, &b.right].iter().any(|e| {
-                        matches!(e.get_inner_expression(), Expression::NullLiteral(_))
-                            || global(e, s) == Some("undefined")
-                    }) =>
-            {
-                return true;
-            }
-            AstKind::CallExpression(c)
-                if global(&c.callee, s) == Some("Boolean")
-                    && c.arguments.len() == 1
-                    && c.arguments[0]
-                        .as_expression()
-                        .is_some_and(|e| member(e, s) == Some(n)) =>
-            {
-                return true;
-            }
-            AstKind::IfStatement(i) => {
-                if contains(i.consequent.span()) && implies(&i.test, n, true, s)
-                    || i.alternate.as_ref().is_some_and(|a| contains(a.span()))
-                        && implies(&i.test, n, false, s)
-                {
-                    return true;
-                }
-            }
-            AstKind::ConditionalExpression(i) => {
-                if contains(i.consequent.span()) && implies(&i.test, n, true, s)
-                    || contains(i.alternate.span()) && implies(&i.test, n, false, s)
-                {
-                    return true;
-                }
-            }
-            AstKind::LogicalExpression(l)
-                if contains(l.right.span())
-                    && matches!(l.operator.as_str(), "&&" | "||")
-                    && implies(&l.left, n, l.operator.as_str() == "&&", s) =>
-            {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    false
 }
 // A realm without BigInt cannot produce a BigInt operand. A type-dispatched
 // arm can use that optional unit if no preceding arm can enter it directly.
@@ -319,6 +152,36 @@ fn restricted(obj: &Expression, name: &str, s: &Semantic) -> bool {
                     && global(m.object(), s) == Some("Function")
             })
 }
+fn const_initializer<'a>(
+    id: &IdentifierReference<'a>,
+    s: &'a Semantic<'a>,
+) -> Option<&'a Expression<'a>> {
+    let symbol = s
+        .scoping()
+        .get_reference(id.reference_id.get()?)
+        .symbol_id()?;
+    if !s.scoping().symbol_flags(symbol).is_const_variable() {
+        return None;
+    }
+    match s.nodes().kind(s.scoping().symbol_declaration(symbol)) {
+        AstKind::VariableDeclarator(v) if matches!(v.id, BindingPattern::BindingIdentifier(_)) => {
+            v.init.as_ref()
+        }
+        _ => None,
+    }
+}
+fn literal_key<'a>(x: &'a Expression<'a>, s: &'a Semantic<'a>, depth: u32) -> Option<&'a str> {
+    match x.get_inner_expression() {
+        Expression::StringLiteral(k) => Some(k.value.as_str()),
+        Expression::TemplateLiteral(t) if t.expressions.is_empty() => {
+            Some(t.quasis.first()?.value.cooked.as_ref()?.as_str())
+        }
+        Expression::Identifier(i) if depth < 16 => {
+            literal_key(const_initializer(i, s)?, s, depth + 1)
+        }
+        _ => None,
+    }
+}
 fn known_index_or_symbol(x: &Expression, s: &Semantic, depth: u32) -> bool {
     match x.get_inner_expression() {
         Expression::NumericLiteral(n) => n.value.fract() == 0.,
@@ -346,18 +209,7 @@ fn known_index_or_symbol(x: &Expression, s: &Semantic, depth: u32) -> bool {
                 )
         }
         Expression::Identifier(i) if depth < 16 => {
-            let Some(sym) = i
-                .reference_id
-                .get()
-                .and_then(|r| s.scoping().get_reference(r).symbol_id())
-            else {
-                return false;
-            };
-            if !s.scoping().symbol_flags(sym).is_const_variable() {
-                return false;
-            }
-            matches!(s.nodes().kind(s.scoping().symbol_declaration(sym)),AstKind::VariableDeclarator(v)
-                if matches!(&v.id,BindingPattern::BindingIdentifier(_)) && v.init.as_ref().is_some_and(|x|known_index_or_symbol(x,s,depth+1)))
+            const_initializer(i, s).is_some_and(|x| known_index_or_symbol(x, s, depth + 1))
         }
         _ => false,
     }
@@ -366,7 +218,6 @@ pub(super) fn check(s: &Semantic, o: &Options, errors: &mut Vec<Diagnostic>) -> 
     let mut units = Core as u32;
     let mut eval_sites = vec![];
     for (id, node) in s.nodes().iter_enumerated() {
-        let mut absent = None;
         let span = node.span();
         let mut refuse =
             |code, msg: &str, sp: Span| errors.push(Diagnostic::new(code, msg, sp.into()));
@@ -406,28 +257,27 @@ pub(super) fn check(s: &Semantic, o: &Options, errors: &mut Vec<Diagnostic>) -> 
                 )
             }
             AstKind::BindingProperty(p) => {
-                if let Some(name) = p
-                    .key
-                    .static_name()
-                    .filter(|_| !p.computed || matches!(p.key, PropertyKey::StringLiteral(_)))
-                {
-                    units |= property(&name, o);
-                    if let Some(AstKind::VariableDeclarator(v)) =
-                        s.nodes().ancestor_kinds(id).nth(1)
-                    {
-                        if v.init.as_ref().and_then(|x| global(x, s)) == Some("globalThis") {
-                            units |= unit(&name);
-                            if host(&name) {
-                                refuse(
-                                    "e6.unguarded-host-global",
-                                    &format!(
-                                        "Guard the absent host global {name} before destructuring"
-                                    ),
-                                    p.key.span(),
-                                );
-                            }
+                let from_global = matches!(
+                    s.nodes().ancestor_kinds(id).nth(1),
+                    Some(AstKind::VariableDeclarator(v))
+                        if v.init.as_ref().and_then(|x| global(x, s)) == Some("globalThis")
+                );
+                let name = match (&p.key, p.computed) {
+                    (key, false) => key.static_name().map(|name| name.to_string()),
+                    (key, true) => key
+                        .as_expression()
+                        .and_then(|x| literal_key(x, s, 0))
+                        .map(str::to_owned),
+                };
+                match name {
+                    Some(name) => {
+                        units |= property(&name, o);
+                        if from_global {
+                            units |= unit(&name, o);
                         }
                     }
+                    None if from_global => units |= dynamic_global_units(o),
+                    None => {}
                 }
             }
             AstKind::RegExpLiteral(r) => {
@@ -449,13 +299,10 @@ pub(super) fn check(s: &Semantic, o: &Options, errors: &mut Vec<Diagnostic>) -> 
                 }
                 let n = i.name.as_str();
                 if n != "BigInt" || !type_dispatched_bigint(span, s.nodes().ancestor_kinds(id)) {
-                    units |= unit(n);
+                    units |= unit(n, o);
                 }
                 if n == "RegExp" {
                     units |= constructor_properties(span, s.nodes().ancestor_kinds(id));
-                }
-                if host(n) {
-                    absent = Some(n);
                 }
                 if n == "Atomics" {
                     refuse("e6.shared-memory", "Use realm-local storage", span);
@@ -470,12 +317,9 @@ pub(super) fn check(s: &Semantic, o: &Options, errors: &mut Vec<Diagnostic>) -> 
                     units |= RegExp as u32;
                 }
                 if global(&m.object, s) == Some("globalThis") {
-                    units |= unit(n);
+                    units |= unit(n, o);
                     if n == "RegExp" {
                         units |= constructor_properties(span, s.nodes().ancestor_kinds(id));
-                    }
-                    if host(n) {
-                        absent = Some(n);
                     }
                 }
                 if restricted(&m.object, n, s) {
@@ -488,34 +332,30 @@ pub(super) fn check(s: &Semantic, o: &Options, errors: &mut Vec<Diagnostic>) -> 
             }
             AstKind::ComputedMemberExpression(m) => {
                 let is_global = global(&m.object, s) == Some("globalThis");
-                match m.expression.get_inner_expression() {
-                    Expression::StringLiteral(k) => {
-                        if restricted(&m.object, k.value.as_str(), s) {
+                match literal_key(&m.expression, s, 0) {
+                    Some(k) => {
+                        if restricted(&m.object, k, s) {
                             refuse(
                                 "e6.strict-member",
                                 "Remove the restricted function property read",
                                 span,
                             );
                         }
-                        units |= property(k.value.as_str(), o);
+                        units |= property(k, o);
                         if global(&m.object, s) == Some("Symbol")
-                            && matches!(k.value.as_str(), "replace" | "split" | "species")
+                            && matches!(k, "replace" | "split" | "species")
                         {
                             units |= RegExp as u32;
                         }
                         if is_global {
-                            units |= unit(k.value.as_str());
-                            if k.value.as_str() == "RegExp" {
+                            units |= unit(k, o);
+                            if k == "RegExp" {
                                 units |= constructor_properties(span, s.nodes().ancestor_kinds(id));
                             }
                         }
                     }
-                    key if known_index_or_symbol(key, s, 0) => {}
-                    _ if is_global => {
-                        units |= o
-                            .computed_global_units
-                            .unwrap_or(511 | RegExpProperties as u32)
-                    }
+                    _ if known_index_or_symbol(&m.expression, s, 0) => {}
+                    _ if is_global => units |= dynamic_global_units(o),
                     _ if matches!(s.nodes().ancestor_kinds(id).find(|p|!matches!(p,AstKind::ParenthesizedExpression(_)|AstKind::TSAsExpression(_)|AstKind::TSNonNullExpression(_))),Some(AstKind::CallExpression(c)) if c.callee.get_inner_expression().span()==span) => {
                         units |= RegExp as u32 | Normalize as u32 | property("localeCompare", o)
                     }
@@ -523,15 +363,6 @@ pub(super) fn check(s: &Semantic, o: &Options, errors: &mut Vec<Diagnostic>) -> 
                 }
             }
             _ => {}
-        }
-        if let Some(n) = absent {
-            if !guarded(n, span, s.nodes().ancestor_kinds(id), s) {
-                refuse(
-                    "e6.unguarded-host-global",
-                    &format!("Guard the absent host global {n} before use"),
-                    span,
-                );
-            }
         }
     }
     Analysis {

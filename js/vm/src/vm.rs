@@ -251,6 +251,7 @@ impl Realm {
                 Err(Failure::Thrown(message)) => self.thrown_value(&message)?,
                 Err(failure) => return Err(failure),
             };
+            self.record_throw_site(thrown, func, pc.saturating_sub(1));
             if let Some(value) = self.unwind_throw(&p, boundary, thrown, host)? {
                 return Ok(value);
             }

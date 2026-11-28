@@ -155,7 +155,7 @@ impl Realm {
                 self.buffer_bytes(view.buffer)?;
                 match arrays::array_iterator_mode(name) {
                     Some(mode) => self.record(K::Iterator, &[recv, V::int(mode), V::int(0)], None),
-                    None => self.array_locale_string(recv, args, Some(view.length as usize), host),
+                    None => self.array_locale_string(recv, args, Some(view.length as u64), host),
                 }
             }
             Group::Global if name == Op::InitializeFunction => self.initialize_function(args),

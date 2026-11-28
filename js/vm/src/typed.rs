@@ -310,13 +310,13 @@ impl Realm {
 }
 
 impl Realm {
-    pub fn builtin_array_like_length(&mut self, value: V, host: &mut dyn Host) -> Run<usize> {
+    pub fn builtin_array_like_length(&mut self, value: V, host: &mut dyn Host) -> Run<u64> {
         let object = self.to_object(value)?;
         self.root(object)?;
         self.array_like_length(object, host)
     }
 
-    pub fn builtin_indexed_value(&mut self, value: V, index: usize, host: &mut dyn Host) -> Run<V> {
+    pub fn builtin_indexed_value(&mut self, value: V, index: u64, host: &mut dyn Host) -> Run<V> {
         self.get_value(value, seam::Key::Word(V::number(index as f64)), host)
     }
 
@@ -334,7 +334,9 @@ impl Realm {
         }
         let mut iterator = self.iterator(source, true, host)?;
         if let iter::Iter::Indexed { len: Some(len), .. } = iterator {
-            return Ok((source, len));
+            // A length past every view's limit is refused on every target.
+            let len = u32::try_from(len).map_err(|_| core_builtin::range())?;
+            return Ok((source, len as usize));
         }
         let start = self.roots.len();
         loop {

@@ -31,6 +31,8 @@ pub struct Options {
     pub computed_global_units: Option<u32>,
     /// Statically linked host operation identifiers whose result is bytes.
     pub byte_host_ops: Vec<String>,
+    /// Platform units granted to the module at build.
+    pub platform_units: u32,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {

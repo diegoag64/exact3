@@ -168,6 +168,7 @@ const OPERATORS: &[&str] = &[
     "({...x})",
     "String(x)",
     "x[0]",
+    "Array.prototype.at.call(x, -1)",
     "x.length",
     "delete x.key0",
     "Object.keys(x)",

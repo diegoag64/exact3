@@ -58,6 +58,7 @@ fn arguments(method: &str) -> &'static str {
         "pop" | "shift" | "reverse" | "values" | "keys" | "entries" | "toString" | "toReversed"
         | "toLocaleString" => "",
         "slice" => "1",
+        "at" => "-2",
         "splice" | "toSpliced" => "1, 1, 7",
         "concat" => "[5]",
         "indexOf" | "includes" | "lastIndexOf" => "1",

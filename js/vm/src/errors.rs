@@ -16,6 +16,49 @@ pub(super) fn intrinsic_identity(heap: &Heap, class: V) -> Option<u32> {
 }
 
 impl Realm {
+    /// Opt in to instruction positions for throws during the current turn.
+    /// These observations are kept outside the realm image.
+    pub fn with_throw_sites(mut self) -> Self {
+        self.throw_sites = Some(VecDeque::with_capacity(32));
+        self
+    }
+
+    pub fn throw_site(&self, handle: &ThrownHandle) -> Result<Option<(u32, u32)>, Refusal> {
+        let value = self.retained_throw(handle)?;
+        Ok(self.throw_sites.as_ref().and_then(|sites| {
+            sites
+                .iter()
+                .find_map(|&(seen, function, pc)| (seen == value).then_some((function, pc)))
+        }))
+    }
+
+    pub(super) fn record_throw_site(&mut self, value: V, function: u32, pc: u32) {
+        if let Some(sites) = &mut self.throw_sites {
+            if sites.len() == 32 {
+                sites.pop_front();
+            }
+            sites.push_back((value, function, pc));
+        }
+    }
+
+    /// The stack captured by the VM when this retained error was created.
+    /// Reading it executes no getter.
+    pub fn thrown_stack(&mut self, handle: &ThrownHandle) -> Run<Option<String>> {
+        let error = self.retained_throw(handle)?;
+        let Some(bag) = error
+            .reference()
+            .and_then(|(_, id)| self.state.private.get(&id))
+        else {
+            return Ok(None);
+        };
+        let Some((_, stack)) = self.property(*bag, Key::Name(ERROR_DATA))? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            String::from_utf8_lossy(self.state.heap.bytes(stack)?).into_owned(),
+        ))
+    }
+
     pub(super) fn error_class(&mut self, identity: V) -> Run<V> {
         let Some((Group::Errors, operation)) = identity.core_operation() else {
             return Err(type_error());

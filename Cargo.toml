@@ -71,6 +71,7 @@ members = [
     "js/builtins/core",
     "js/builtins/typed-arrays",
     "js/builtins/normalize",
+    "js/builtins/platform",
     "js/syntax",
     "js/compile",
     "js/bridge",

@@ -20,9 +20,10 @@ use crate::BuiltinUnit;
 pub const MAGIC: &[u8; 4] = b"EXJS";
 pub const VERSION: u32 = 1;
 /// Version 4 charges an append by the words it adds, and at growth by the
-/// words it copies. A checkpoint written under version 3 keeps that
-/// version's charge for the full resulting length.
-pub const FUEL_VERSION: u32 = 4;
+/// words it copies. Version 5 installs the intrinsic identities appended
+/// after version 4 (`Array.prototype.at`). A checkpoint written under an
+/// earlier version keeps that version's charges and intrinsic inventory.
+pub const FUEL_VERSION: u32 = 5;
 pub const WIDE: u8 = 255;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

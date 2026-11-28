@@ -55,7 +55,7 @@ impl Realm {
         let provider = self.typed()?;
         let backwards_index = |i: usize| n - i - 1;
         match method {
-            Op::Join => self.join(receiver, n, x, host),
+            Op::Join => self.join(receiver, n as u64, x, host),
             Op::At => {
                 let index = self.typed_relative(x, n, host)?;
                 if index < 0. || index >= n as f64 {

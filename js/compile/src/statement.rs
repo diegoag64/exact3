@@ -131,7 +131,11 @@ impl<'a> Compiler<'a> {
         }
         for s in statements {
             if let StmtKind::Function(i, f) = &s.kind {
-                let r = self.closure(f)?;
+                let r = if let Some(entry) = self.host_entries.get(i).copied() {
+                    self.host_closure(f, entry)?
+                } else {
+                    self.closure(f)?
+                };
                 self.write(*i, r);
             }
         }
@@ -215,7 +219,13 @@ impl<'a> Compiler<'a> {
         }
         self.emit(Op::Return, &[value]);
     }
-    fn stmt(&mut self, s: &'a Stmt, mut labels: Vec<String>) -> Result<()> {
+    fn stmt(&mut self, s: &'a Stmt, labels: Vec<String>) -> Result<()> {
+        let previous = self.position.replace(s.span);
+        let result = self.statement(s, labels);
+        self.position = previous;
+        result
+    }
+    fn statement(&mut self, s: &'a Stmt, mut labels: Vec<String>) -> Result<()> {
         if !labels.is_empty()
             && !matches!(
                 &s.kind,

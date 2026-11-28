@@ -1,7 +1,7 @@
 # Test262 states per directory for rust-vm: passed passed-strict failed refused trapped timed-out unsupported, then the digests of the passed and the passed-strict file names (js/test262/README.md)
 annexB/built-ins 0 1 0 0 0 0 1 e3b0c44298fc1c14 18170ab590a118c9
 annexB/language 0 0 0 4 0 0 11 e3b0c44298fc1c14 e3b0c44298fc1c14
-built-ins/Array 0 22 2 0 0 0 0 e3b0c44298fc1c14 310bf2fd1addee75
+built-ins/Array 0 23 1 0 0 0 0 e3b0c44298fc1c14 4f30c8dba0bf444c
 built-ins/ArrayBuffer 0 1 1 0 0 0 0 e3b0c44298fc1c14 a121dfd984a6702a
 built-ins/AsyncDisposableStack 0 0 1 0 0 0 0 e3b0c44298fc1c14 e3b0c44298fc1c14
 built-ins/AsyncFunction 0 0 1 0 0 0 0 e3b0c44298fc1c14 e3b0c44298fc1c14

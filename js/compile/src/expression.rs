@@ -426,6 +426,12 @@ impl<'a> Compiler<'a> {
         Ok(object)
     }
     pub(super) fn expr(&mut self, x: &'a Expr) -> Result<Reg> {
+        let previous = self.position.replace(x.span);
+        let result = self.expression(x);
+        self.position = previous;
+        result
+    }
+    fn expression(&mut self, x: &'a Expr) -> Result<Reg> {
         Ok(match &x.kind {
             ExprKind::Number(n) => self.number(*n),
             ExprKind::String(b) => self.text(b),

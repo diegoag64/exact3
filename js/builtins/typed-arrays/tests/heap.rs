@@ -338,9 +338,9 @@ fn seeded_ephemeron_fixpoint_and_ordered_cleanup_replay() {
     assert!(observations.windows(2).all(|pair| pair[0] == pair[1]));
     let expected_digest =
         if cfg!(debug_assertions) && std::env::var_os("EXACT_JS_GC_STRESS").is_some() {
-            "6a46bcf1c58e87a6e3792e2f17c4ef5f93d186a557b47d458e1882feb8365572"
+            "c3f2e78f932e8778fefac171b74430d75540b4d6d6e28d6f07a73a369e25b4d2"
         } else {
-            "844121097fffdc860864620593ca8954454616ad7cc0a53e4758b553c3bd724c"
+            "64a3269b99bb17097756159dd47638b1ec2ba524ac1dfc80c2186730209bd3db"
         };
     assert_eq!(
         format!("{:x}", Sha256::digest(&observations[0].2)),

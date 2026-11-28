@@ -23,19 +23,19 @@ impl Realm {
         Ok(self.state.heap.words(a)?.take(len).all(|v| v != V::HOLE))
     }
 
-    fn index_key(&mut self, i: usize, host: &mut dyn Host) -> Run<V> {
+    fn index_key(&mut self, i: u64, host: &mut dyn Host) -> Run<V> {
         self.to_property_key(V::number(i as f64), host)
     }
 
-    fn get_index(&mut self, o: V, i: usize, host: &mut dyn Host) -> Run<V> {
+    fn get_index(&mut self, o: V, i: u64, host: &mut dyn Host) -> Run<V> {
         self.get_value(o, Key::Word(V::number(i as f64)), host)
     }
 
-    fn has_index(&mut self, o: V, i: usize, host: &mut dyn Host) -> Run<bool> {
+    fn has_index(&mut self, o: V, i: u64, host: &mut dyn Host) -> Run<bool> {
         self.has_property(o, Key::Word(V::number(i as f64)), host)
     }
 
-    fn set_index(&mut self, o: V, i: usize, value: V, host: &mut dyn Host) -> Run<()> {
+    fn set_index(&mut self, o: V, i: u64, value: V, host: &mut dyn Host) -> Run<()> {
         let key = self.index_key(i, host)?;
         if self.internal_set(o, key, value, o, host)? {
             Ok(())
@@ -44,7 +44,7 @@ impl Realm {
         }
     }
 
-    fn delete_index(&mut self, o: V, i: usize, host: &mut dyn Host) -> Run<()> {
+    fn delete_index(&mut self, o: V, i: u64, host: &mut dyn Host) -> Run<()> {
         let key = self.index_key(i, host)?;
         if self.internal_delete(o, key, host)? {
             Ok(())
@@ -53,7 +53,7 @@ impl Realm {
         }
     }
 
-    fn set_length(&mut self, o: V, len: usize, host: &mut dyn Host) -> Run<()> {
+    fn set_length(&mut self, o: V, len: u64, host: &mut dyn Host) -> Run<()> {
         let key = self.text(b"length")?;
         self.root(key)?;
         if self.internal_set(o, key, V::number(len as f64), o, host)? {
@@ -73,10 +73,10 @@ impl Realm {
             Ok(()) => {
                 let array = self.construct(ctor, ctor, &[V::number(args.len() as f64)], host)?;
                 self.root(array)?;
-                for (index, &value) in args.iter().enumerate() {
+                for (index, &value) in (0u64..).zip(args) {
                     self.create_array_element(array, index, value, host)?;
                 }
-                self.set_length(array, args.len(), host)?;
+                self.set_length(array, args.len() as u64, host)?;
                 Ok(array)
             }
         }
@@ -85,7 +85,7 @@ impl Realm {
     fn create_array_element(
         &mut self,
         array: V,
-        index: usize,
+        index: u64,
         value: V,
         host: &mut dyn Host,
     ) -> Run<()> {
@@ -153,7 +153,7 @@ impl Realm {
     }
 
     /// Moves the element at `from` to `to`, or deletes `to` when `from` is absent.
-    fn move_generic_index(&mut self, o: V, from: usize, to: usize, host: &mut dyn Host) -> Run<()> {
+    fn move_generic_index(&mut self, o: V, from: u64, to: u64, host: &mut dyn Host) -> Run<()> {
         self.spend(1)?;
         if self.has_index(o, from, host)? {
             let value = self.get_index(o, from, host)?;
@@ -186,15 +186,16 @@ impl Realm {
         let scope = self.roots.len();
         let answer = match name {
             Op::Push => {
-                if len + args.len() > MAX_SAFE {
-                    return Err(type_error());
-                }
-                for (k, &item) in args.iter().enumerate() {
+                let new_length = len
+                    .checked_add(args.len() as u64)
+                    .filter(|&length| length <= MAX_SAFE)
+                    .ok_or_else(type_error)?;
+                for (k, &item) in (0u64..).zip(args) {
                     self.spend(1)?;
                     self.set_index(o, len + k, item, host)?;
                 }
-                self.set_length(o, len + args.len(), host)?;
-                V::number((len + args.len()) as f64)
+                self.set_length(o, new_length, host)?;
+                V::number(new_length as f64)
             }
             Op::Pop if len == 0 => {
                 self.set_length(o, 0, host)?;
@@ -224,22 +225,23 @@ impl Realm {
                 first
             }
             Op::Unshift => {
-                let count = args.len();
+                let count = args.len() as u64;
+                let new_length = len
+                    .checked_add(count)
+                    .filter(|&length| length <= MAX_SAFE)
+                    .ok_or_else(type_error)?;
                 if count > 0 {
-                    if len + count > MAX_SAFE {
-                        return Err(type_error());
-                    }
                     for k in (0..len).rev() {
                         let mark = self.roots.len();
                         self.move_generic_index(o, k, k + count, host)?;
                         self.roots.truncate(mark);
                     }
-                    for (j, &item) in args.iter().enumerate() {
+                    for (j, &item) in (0u64..).zip(args) {
                         self.set_index(o, j, item, host)?;
                     }
                 }
-                self.set_length(o, len + count, host)?;
-                V::number((len + count) as f64)
+                self.set_length(o, new_length, host)?;
+                V::number(new_length as f64)
             }
             Op::Reverse => {
                 for lower in 0..len / 2 {
@@ -287,11 +289,11 @@ impl Realm {
                     }
                 }
                 self.sorted(&mut items, arg(args, 0), host)?;
-                for (j, &item) in items.iter().enumerate() {
+                for (j, &item) in (0u64..).zip(&items) {
                     self.spend(1)?;
                     self.set_index(o, j, item, host)?;
                 }
-                for j in items.len()..len {
+                for j in items.len() as u64..len {
                     self.spend(1)?;
                     self.delete_index(o, j, host)?;
                 }
@@ -317,11 +319,11 @@ impl Realm {
         &mut self,
         out: &mut Vec<V>,
         source: V,
-        len: usize,
+        len: u64,
         depth: usize,
         host: &mut dyn Host,
     ) -> Run<()> {
-        let mut stack = vec![(source, 0usize, len, depth)];
+        let mut stack = vec![(source, 0u64, len, depth)];
         while let Some((object, k, len, depth)) = stack.pop() {
             if k >= len {
                 continue;
@@ -351,7 +353,7 @@ impl Realm {
         for &item in std::iter::once(&o).chain(args) {
             if self.concat_spreadable(item, host)? {
                 let len = self.array_like_length(item, host)?;
-                if out.len().saturating_add(len) > MAX_SAFE {
+                if out.len() as u64 + len > MAX_SAFE {
                     return Err(type_error());
                 }
                 for k in 0..len {
@@ -394,4 +396,4 @@ impl Realm {
     }
 }
 
-pub(super) const MAX_SAFE: usize = 9_007_199_254_740_991;
+pub(super) const MAX_SAFE: u64 = 9_007_199_254_740_991;

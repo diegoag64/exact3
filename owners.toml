@@ -435,3 +435,7 @@ owner = "runner"
 [[owner]]
 path = "js/builtins/normalize"
 owner = "runner"
+
+[[owner]]
+path = "js/builtins/platform"
+owner = "runner"

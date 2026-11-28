@@ -91,7 +91,8 @@ impl Realm {
             let segment = self.get_value(raw, Key::Word(V::number(index as f64)), host)?;
             self.append_string_value(&mut output, segment, host)?;
             if index + 1 < length {
-                if let Some(&substitution) = args.get(index + 1) {
+                let next = usize::try_from(index + 1).ok();
+                if let Some(&substitution) = next.and_then(|next| args.get(next)) {
                     self.append_string_value(&mut output, substitution, host)?;
                 }
             }

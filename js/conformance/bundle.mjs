@@ -18,7 +18,17 @@ for (const { name, entry } of matrix.bundle) {
     input,
     platform: matrix.platform,
     external: matrix.external,
-    plugins: app ? [] : [{
+    // The contract suites write the app's server origin before building it;
+    // an entry that declares the origin declares it exactly once.
+    plugins: app ? [{
+      name: "fixture-origin",
+      transform(code, id) {
+        if (id !== input || !code.includes("__PULL_ORIGIN__")) return null;
+        const marker = "'__PULL_ORIGIN__'";
+        if (code.split(marker).length !== 2) throw new Error(`${entry}: expected one ${marker}`);
+        return code.replace(marker, "'https://fixture.invalid'");
+      },
+    }] : [{
       name: "sdk-namespace",
       resolveId(id) { if (id === input) return input; },
       load(id) {

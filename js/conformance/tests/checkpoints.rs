@@ -6,71 +6,9 @@
 //! typed arrays, and from a fork that holds a snapshot. Its `.expected` file
 //! lists the answers and the fuel of three later turns under fuel schedule 3,
 //! the schedule the images were written under and keep after restore.
-use exact_js_bigint::{BigIntTypedArrays, BigInts};
-use exact_js_conformance::LocalHost;
-use exact_js_vm::Realm;
-use exact_js_vm_api::{CallOutcome, EncodedSnapshot, JsRealm, Limits, Shape};
-
-const IMAGES: [(&str, &str, &str); 3] = [
-    (
-        "before-initializer",
-        include_str!("images/before-initializer.hex"),
-        include_str!("images/before-initializer.expected"),
-    ),
-    (
-        "suspended",
-        include_str!("images/suspended.hex"),
-        include_str!("images/suspended.expected"),
-    ),
-    (
-        "forked-holder",
-        include_str!("images/forked-holder.hex"),
-        include_str!("images/forked-holder.expected"),
-    ),
-];
-
-/// The bytes of a fixture written as hexadecimal lines.
-fn bytes(hex: &str) -> Vec<u8> {
-    let digits: Vec<u8> = hex.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    digits
-        .chunks(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-        .collect()
-}
-
-fn restore(image: &[u8]) -> Result<Realm, String> {
-    let (digest, bytes) = image.split_at(32);
-    let encoded = EncodedSnapshot {
-        bytes: bytes.to_vec(),
-        digest: digest.try_into().unwrap(),
-    };
-    let host = Realm::with_builtins(Limits::default(), Default::default(), &BigIntTypedArrays)
-        .with_bigint_provider(&BigInts);
-    host.restore_in_session(&encoded, Limits::default(), None)
-        .map_err(|e| format!("{e:?}"))
-}
-
-/// The answers of the three turns after restore, then their fuel.
-fn continue_from(realm: &mut Realm, setup: bool) -> (Vec<String>, Vec<u64>) {
-    if setup {
-        let outcome = realm.start_call("setup", &[], &[], &Shape::Number, &mut LocalHost);
-        assert!(
-            matches!(outcome, CallOutcome::Settled(Ok(_))),
-            "{outcome:?}"
-        );
-    }
-    let mut answers = Vec::new();
-    let mut fuel = Vec::new();
-    for _ in 0..3 {
-        let before = realm.fuel_spent();
-        match realm.start_call("step", &[], &[], &Shape::String, &mut LocalHost) {
-            CallOutcome::Settled(Ok(value)) => answers.push(value.text().to_owned()),
-            other => panic!("step answered {other:?}"),
-        }
-        fuel.push(realm.fuel_spent() - before);
-    }
-    (answers, fuel)
-}
+#[path = "support/checkpoint_fixtures.rs"]
+mod checkpoint_fixtures;
+use checkpoint_fixtures::{bytes, continue_from, restore, IMAGES};
 
 #[test]
 fn images_written_before_this_version_restore_and_continue_identically() {
@@ -104,4 +42,39 @@ fn seeded_a_changed_image_is_refused() {
     let last = changed.len() - 1;
     changed[last] ^= 1;
     assert!(restore(&changed).is_err());
+}
+
+/// An image `main` wrote under fuel schedule 4, before the initializer of a
+/// module that reads `Array.prototype.at`, restores to the answers, fuel and
+/// charged bytes `main` gave: the inventory follows the image's schedule.
+#[test]
+fn a_schedule_four_image_keeps_its_intrinsic_inventory() {
+    use exact_js_conformance::LocalHost;
+    use exact_js_vm_api::{CallOutcome, JsRealm, Shape};
+    let image = bytes(include_str!("images/at-before-initializer.hex"));
+    let mut realm = restore(&image).unwrap();
+    let mut lines = vec![];
+    let before = realm.fuel_spent();
+    let setup = realm.start_call("setup", &[], &[], &Shape::Number, &mut LocalHost);
+    assert!(matches!(setup, CallOutcome::Settled(Ok(_))), "{setup:?}");
+    let fuel = realm.fuel_spent() - before;
+    lines.push(format!("setup\t{fuel}\t{}", realm.charged_bytes()));
+    for _ in 0..3 {
+        let before = realm.fuel_spent();
+        let CallOutcome::Settled(Ok(answer)) =
+            realm.start_call("step", &[], &[], &Shape::String, &mut LocalHost)
+        else {
+            panic!("step did not settle");
+        };
+        let fuel = realm.fuel_spent() - before;
+        lines.push(format!(
+            "{}\t{fuel}\t{}",
+            answer.text(),
+            realm.charged_bytes()
+        ));
+    }
+    let expected: Vec<_> = include_str!("images/at-before-initializer.expected")
+        .lines()
+        .collect();
+    assert_eq!(lines, expected);
 }

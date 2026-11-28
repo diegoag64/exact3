@@ -106,11 +106,23 @@ const SCHEDULE_3_LENGTHS: [u8; 43] = [
     13, 2, 3, 3, 43, 1, 4, 1, 1, 1, 11, 2, 2, 2,
 ];
 
+/// Identities appended after schedule 4, by group and name, with the
+/// schedule that introduced each.
+const LATER: &[(&str, &str, u32)] = &[("array", "at", 5)];
+
 /// The first fuel schedule whose realms install identity `id`.
 pub fn introduced(id: u16) -> u32 {
     let (group, slot) = (usize::from(id >> 8), id & 255);
-    match SCHEDULE_3_LENGTHS.get(group) {
-        Some(&length) if slot < u16::from(length) => 3,
+    let later = GROUPS.get(group).and_then(|(_, name, members)| {
+        let member = members.get(usize::from(slot))?.name();
+        LATER
+            .iter()
+            .find(|(g, m, _)| g == name && *m == member)
+            .map(|later| later.2)
+    });
+    match (later, SCHEDULE_3_LENGTHS.get(group)) {
+        (Some(schedule), _) => schedule,
+        (None, Some(&length)) if slot < u16::from(length) => 3,
         _ => 4,
     }
 }

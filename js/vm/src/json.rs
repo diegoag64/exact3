@@ -544,7 +544,7 @@ impl Writer {
             let n = if arr {
                 r.array_like_length(v, host)?
             } else {
-                keys.len()
+                keys.len() as u64
             };
             let mut any = false;
             for i in 0..n {
@@ -554,7 +554,7 @@ impl Writer {
                     r.root(k)?;
                     k
                 } else {
-                    keys[i]
+                    keys[i as usize]
                 };
                 let value = r.get_value(v, Key::Word(k), host)?;
                 r.root(value)?;

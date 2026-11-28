@@ -1,4 +1,4 @@
-check = "cargo test --locked --release -p exact-js-conformance --test fuel_sweep every_operation -- --include-ignored --nocapture"
+check = "cargo test --locked --release -p exact-js-conformance --test fuel_sweep --test sdk_matrix every_operation -- --include-ignored --nocapture"
 
 gate = false
 

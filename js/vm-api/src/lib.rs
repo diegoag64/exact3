@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! The data module door and the compiler's portable bytecode (LLP 1189).
 pub mod bytecode;
+pub mod platform;
 pub use exact_js_value::Shape;
 pub use exact_plan::Value;
 use std::sync::Arc;
@@ -183,6 +184,12 @@ pub enum BuiltinUnit {
     Normalize = 128,
     StructuredClone = 256,
     RegExpProperties = 512,
+    Console = 1024,
+    Fetch = 2048,
+    Url = 4096,
+    TextEncoding = 8192,
+    Timers = 16384,
+    WebSocket = 32768,
 }
 pub trait JsRealm: Sized {
     type VerifiedBytecode;

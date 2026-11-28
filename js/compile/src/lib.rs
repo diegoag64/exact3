@@ -3,6 +3,7 @@
 use exact_js_syntax::{hir::*, Diagnostic, Mode, Options, Result};
 use exact_js_vm_api::{
     bytecode::{BytecodeArtifact, Constant, Function as Body, HandlerRange, Op},
+    platform::HostEntry,
     JsRealm,
 };
 use std::collections::BTreeMap;
@@ -10,9 +11,11 @@ mod classes;
 mod expression;
 mod intrinsics;
 mod modules;
+mod provenance;
 mod statement;
 mod suspension;
 pub use modules::compile_graph;
+pub use provenance::{compile_graph_with_provenance, Provenance};
 
 /// The same verifier is used at build and by the release realm at load.
 pub fn compile_and_verify<R: JsRealm>(
@@ -25,7 +28,28 @@ pub fn compile_and_verify<R: JsRealm>(
 /// The artifact before verification, for a host that verifies it against
 /// the units it links.
 pub fn compile_artifact(module: &Module) -> Result<BytecodeArtifact> {
+    unlinked_platform(module.analysis.required_units, &[])?;
     Compiler::new(module).module()
+}
+
+/// Refuses a required platform unit whose module is not among `embedded`.
+pub(crate) fn unlinked_platform(required: u32, embedded: &[&str]) -> Result<()> {
+    let missing: Vec<_> = exact_js_vm_api::platform::MODULES
+        .iter()
+        .filter(|(unit, module)| required & *unit as u32 != 0 && !embedded.contains(module))
+        .map(|(_, module)| *module)
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(vec![Diagnostic::new(
+        "s2.platform-unit",
+        format!(
+            "The program reaches platform globals whose modules are not linked: {}. Link the graph with them",
+            missing.join(", ")
+        ),
+        Span::default(),
+    )])
 }
 pub fn compile<R: JsRealm>(module: &Module) -> Result<(BytecodeArtifact, R::VerifiedBytecode)> {
     let artifact = compile_artifact(module)?;
@@ -61,6 +85,10 @@ struct Compiler<'a> {
     expose_globals: bool,
     core_globals: std::collections::BTreeSet<String>,
     graph: Option<modules::GraphSlots<'a>>,
+    provenance: Option<Provenance>,
+    position: Option<Span>,
+    part: usize,
+    host_entries: BTreeMap<Id, HostEntry<'a>>,
 }
 #[derive(Clone, Copy)]
 enum Exit {
@@ -89,6 +117,7 @@ struct Frame {
     asynchronous: bool,
     /// An async generator's `return` awaits its operand where it stands.
     async_generator: bool,
+    positions: Vec<Option<(usize, Span)>>,
 }
 impl Frame {
     fn new(name: &str, args: u32) -> Self {
@@ -103,6 +132,7 @@ impl Frame {
             derived_receiver: None,
             asynchronous: false,
             async_generator: false,
+            positions: vec![],
         }
     }
 }
@@ -133,6 +163,10 @@ impl<'a> Compiler<'a> {
             expose_globals: false,
             core_globals: Default::default(),
             graph: None,
+            provenance: None,
+            position: None,
+            part: 0,
+            host_entries: BTreeMap::new(),
         }
     }
     fn err<T>(&self, span: Span, message: impl Into<String>) -> Result<T> {
@@ -155,12 +189,20 @@ impl<'a> Compiler<'a> {
         self.regs(1)
     }
     fn emit(&mut self, op: Op, args: &[u32]) {
+        let position = self.position.map(|span| (self.part, span));
+        let trace = self.provenance.is_some();
         let f = self.frame();
         if f.since_check >= 1023 && op != Op::CheckFuel {
             f.body.emit(Op::CheckFuel, &[]);
+            if trace {
+                f.positions.push(position);
+            }
             f.since_check = 0
         }
         f.body.emit(op, args);
+        if trace {
+            f.positions.push(position);
+        }
         if op == Op::CheckFuel {
             f.since_check = 0
         } else {
@@ -175,14 +217,22 @@ impl<'a> Compiler<'a> {
         r
     }
     fn jump(&mut self, op: Op, args: &[u32]) -> Patch {
+        let position = self.position.map(|span| (self.part, span));
+        let trace = self.provenance.is_some();
         let f = self.frame();
         if f.since_check >= 1023 {
             f.body.emit(Op::CheckFuel, &[]);
+            if trace {
+                f.positions.push(position);
+            }
             f.since_check = 0
         }
         let mut a = args.to_vec();
         a.push(0);
         f.body.emit_wide(op, &a);
+        if trace {
+            f.positions.push(position);
+        }
         f.since_check += 1;
         f.body.code.len() - 4
     }
@@ -320,6 +370,9 @@ impl<'a> Compiler<'a> {
             return self.err(Span::default(), "Function exceeds 65,535 registers");
         }
         let idx = self.p.functions.len() as u32;
+        if let Some(provenance) = &mut self.provenance {
+            provenance.record(f.positions);
+        }
         let mut body = f.body;
         body.upvalues = f.free.len() as u32;
         self.p.functions.push(body);
@@ -389,7 +442,22 @@ impl<'a> Compiler<'a> {
         let u = self.value(Op::LoadUndef, &[]);
         self.return_value(u);
         let (idx, free) = self.finish()?;
-        let closure = self.make_closure(idx, &free);
+        self.wrap_closure(fun, idx, &free)
+    }
+    fn host_closure(&mut self, fun: &Function, entry: HostEntry<'_>) -> Result<Reg> {
+        self.frames.push(Frame::new("", 1 + entry.arguments));
+        let op = if entry.asynchronous {
+            Op::HostCall
+        } else {
+            Op::CallBuiltin
+        };
+        let answer = self.value(op, &[entry.operation, 1, entry.arguments]);
+        self.emit(Op::Return, &[answer]);
+        let (idx, free) = self.finish()?;
+        self.wrap_closure(fun, idx, &free)
+    }
+    fn wrap_closure(&mut self, fun: &Function, idx: u32, free: &[Id]) -> Result<Reg> {
+        let closure = self.make_closure(idx, free);
         let name = self.text(fun.display_name.as_bytes());
         let source = self.text(fun.source.as_bytes());
         let length = self.number(

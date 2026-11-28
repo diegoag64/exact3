@@ -3,7 +3,7 @@
 mod intrinsics;
 pub use intrinsics::{constants, introduced, members, Family, FAMILIES};
 mod array;
-pub use array::{clamp_index, ArrayCopy, CopySource};
+pub use array::{clamp_index, clamp_length_index, ArrayCopy, CopySource};
 pub mod binary16;
 mod math;
 mod precise_sum;
@@ -437,6 +437,7 @@ operations! {
     DecodeUriComponent => "decodeURIComponent",
     NewUriError => "URIError",
     FlatMap => "flatMap",
+    At => "at",
     GetStack => "get stack",
     SetStack => "set stack",
 }
@@ -618,6 +619,7 @@ const GROUPS: &[(Group, &str, &[Operation])] = &[
             Operation::Keys,
             Operation::Entries,
             Operation::FlatMap,
+            Operation::At,
         ],
     ),
     (

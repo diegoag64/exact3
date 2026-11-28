@@ -22,11 +22,13 @@ impl Realm {
         }
         self.require_constructor(ctor)?;
         if op == Op::Of {
-            let result = self.construct_typed_result(ctor, args.len(), host)?;
+            let result = self.construct_typed_result(ctor, args.len() as u64, host)?;
             for (index, &value) in args.iter().enumerate() {
                 self.spend(1)?;
                 let scope = self.roots.len();
-                self.typed()?.write(self, result, index, value, host)?;
+                // The result holds at least `len` elements, so the index is a storage index.
+                self.typed()?
+                    .write(self, result, index as usize, value, host)?;
                 self.roots.truncate(scope);
             }
             return Ok(result);
@@ -58,7 +60,7 @@ impl Realm {
                 let Some(value) = value else { break };
                 self.root(value)?;
             }
-            (Source::Collected(first), self.roots.len() - first)
+            (Source::Collected(first), (self.roots.len() - first) as u64)
         };
         let result = self.construct_typed_result(ctor, len, host)?;
         // TypedArraySetElement converts each mapped value, then reads the
@@ -68,7 +70,7 @@ impl Realm {
             self.spend(1)?;
             let value = match source {
                 Source::Indexed(object) => self.builtin_indexed_value(object, index, host)?,
-                Source::Collected(first) => self.roots[first + index],
+                Source::Collected(first) => self.roots[first + index as usize],
             };
             self.root(value)?;
             let value = if map == V::UNDEFINED {
@@ -77,17 +79,19 @@ impl Realm {
                 self.callback(map, arg(args, 2), &[value, V::number(index as f64)], host)?
             };
             self.root(value)?;
-            self.typed()?.write(self, result, index, value, host)?;
+            // The result holds at least `len` elements, so the index is a storage index.
+            self.typed()?
+                .write(self, result, index as usize, value, host)?;
             self.roots.truncate(scope);
         }
         Ok(result)
     }
 
-    fn construct_typed_result(&mut self, ctor: V, len: usize, host: &mut dyn Host) -> Run<V> {
+    fn construct_typed_result(&mut self, ctor: V, len: u64, host: &mut dyn Host) -> Run<V> {
         let result = self.construct(ctor, ctor, &[V::number(len as f64)], host)?;
         self.root(result)?;
         let (view, bytes) = self.view_bytes(result)?;
-        if bytes.is_none() || view.kind == 1 || (view.length as usize) < len {
+        if bytes.is_none() || view.kind == 1 || (view.length as u64) < len {
             return Err(type_error());
         }
         Ok(result)

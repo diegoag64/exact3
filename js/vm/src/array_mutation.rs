@@ -1,7 +1,7 @@
 use super::*;
 use core_builtin::{arg, range};
 use descriptors::{CONFIGURE, ENUMERATE, WRITE};
-use exact_js_builtins_core::{clamp_index, Operation as Op};
+use exact_js_builtins_core::{clamp_length_index, Operation as Op};
 use heap::type_error;
 use seam::Key;
 
@@ -10,12 +10,12 @@ impl Realm {
         &mut self,
         args: &[V],
         index: usize,
-        length: usize,
-        default: usize,
+        length: u64,
+        default: u64,
         host: &mut dyn Host,
-    ) -> Run<usize> {
+    ) -> Run<u64> {
         match args.get(index).copied().filter(|&v| v != V::UNDEFINED) {
-            Some(value) => Ok(clamp_index(
+            Some(value) => Ok(clamp_length_index(
                 self.to_integer_or_infinity(value, host)?,
                 length,
             )),
@@ -23,7 +23,7 @@ impl Realm {
         }
     }
 
-    fn indexed_key(&mut self, index: usize) -> Run<V> {
+    fn indexed_key(&mut self, index: u64) -> Run<V> {
         self.key_value(Key::Word(V::number(index as f64)))
     }
 
@@ -45,7 +45,7 @@ impl Realm {
         }
     }
 
-    fn move_index(&mut self, object: V, from: usize, to: usize, host: &mut dyn Host) -> Run<()> {
+    fn move_index(&mut self, object: V, from: u64, to: u64, host: &mut dyn Host) -> Run<()> {
         self.spend(1)?;
         let source = self.indexed_key(from)?;
         let present = self.has_property(object, Key::Word(source), host)?;
@@ -60,7 +60,7 @@ impl Realm {
         }
     }
 
-    fn copy_within(&mut self, object: V, length: usize, args: &[V], host: &mut dyn Host) -> Run<V> {
+    fn copy_within(&mut self, object: V, length: u64, args: &[V], host: &mut dyn Host) -> Run<V> {
         let to = self.relative_array_argument(args, 0, length, 0, host)?;
         let from = self.relative_array_argument(args, 1, length, 0, host)?;
         let end = self.relative_array_argument(args, 2, length, length, host)?;
@@ -78,8 +78,8 @@ impl Realm {
     fn copy_array_range(
         &mut self,
         object: V,
-        start: usize,
-        count: usize,
+        start: u64,
+        count: u64,
         host: &mut dyn Host,
     ) -> Run<V> {
         let species = self.array_species(object, count, host)?;
@@ -123,13 +123,7 @@ impl Realm {
         self.record_roots(K::Array, start_roots, None)
     }
 
-    fn splice_array(
-        &mut self,
-        object: V,
-        length: usize,
-        args: &[V],
-        host: &mut dyn Host,
-    ) -> Run<V> {
+    fn splice_array(&mut self, object: V, length: u64, args: &[V], host: &mut dyn Host) -> Run<V> {
         let start = self.relative_array_argument(args, 0, length, 0, host)?;
         let delete = match args.len() {
             0 => 0,
@@ -137,21 +131,22 @@ impl Realm {
             _ => self
                 .to_integer_or_infinity(args[1], host)?
                 .max(0.)
-                .min((length - start) as f64) as usize,
+                .min((length - start) as f64) as u64,
         };
         let insert = args.get(2..).unwrap_or_default();
+        let inserted = insert.len() as u64;
         let final_length = (length - delete)
-            .checked_add(insert.len())
+            .checked_add(inserted)
             .ok_or_else(type_error)?;
-        if final_length as u64 > 9_007_199_254_740_991 {
+        if final_length > 9_007_199_254_740_991 {
             return Err(type_error());
         }
         let removed = self.copy_array_range(object, start, delete, host)?;
         self.root(removed)?;
         let scope = self.roots.len();
-        if insert.len() < delete {
+        if inserted < delete {
             for i in start..length - delete {
-                self.move_index(object, i + delete, i + insert.len(), host)?;
+                self.move_index(object, i + delete, i + inserted, host)?;
                 self.roots.truncate(scope);
             }
             for i in (final_length..length).rev() {
@@ -160,14 +155,14 @@ impl Realm {
                 self.array_delete(object, key, host)?;
                 self.roots.truncate(scope);
             }
-        } else if insert.len() > delete {
+        } else if inserted > delete {
             for i in (start..length - delete).rev() {
-                self.move_index(object, i + delete, i + insert.len(), host)?;
+                self.move_index(object, i + delete, i + inserted, host)?;
                 self.roots.truncate(scope);
             }
         }
 
-        for (i, &item) in insert.iter().enumerate() {
+        for (i, &item) in (0u64..).zip(insert) {
             self.spend(1)?;
             let key = self.indexed_key(start + i)?;
             self.array_store(object, key, item, host)?;
@@ -181,11 +176,11 @@ impl Realm {
     fn to_sorted_array(
         &mut self,
         object: V,
-        length: usize,
+        length: u64,
         compare: V,
         host: &mut dyn Host,
     ) -> Run<V> {
-        if length > u32::MAX as usize {
+        if length > u64::from(u32::MAX) {
             return Err(range());
         }
         let mut items = Vec::new();
@@ -193,7 +188,7 @@ impl Realm {
             self.spend(1)?;
             let value = self.builtin_indexed_value(object, i, host)?;
             self.root(value)?;
-            self.reserve((i + 1).checked_mul(16).ok_or_else(oom)?)?;
+            self.reserve((items.len() + 1).checked_mul(16).ok_or_else(oom)?)?;
             items.push(value);
         }
         self.sorted(&mut items, compare, host)?;
@@ -245,7 +240,7 @@ impl Realm {
         &mut self,
         receiver: V,
         args: &[V],
-        length: Option<usize>,
+        length: Option<u64>,
         host: &mut dyn Host,
     ) -> Run<V> {
         let object = self.to_object(receiver)?;
@@ -305,8 +300,7 @@ mod tests {
             let start = Instant::now();
             let before = r.fuel_spent();
             let args = [V::int(1), V::int(0)];
-            r.copy_within(array, n as usize, &args, &mut NoHost)
-                .unwrap();
+            r.copy_within(array, n as u64, &args, &mut NoHost).unwrap();
             let work = r.fuel_spent() - before;
             let elapsed = start.elapsed();
             let digits = |index: i32| if index < 10 { 1 } else { 2 };
@@ -322,8 +316,7 @@ mod tests {
             // The same move with its debits removed is refused.
             r.debit_scale = 0;
             let seed_start = r.fuel_spent();
-            r.copy_within(array, n as usize, &args, &mut NoHost)
-                .unwrap();
+            r.copy_within(array, n as u64, &args, &mut NoHost).unwrap();
             let seeded = r.fuel_spent() - seed_start;
             r.debit_scale = 1;
             assert_ne!(seeded, bound);

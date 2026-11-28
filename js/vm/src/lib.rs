@@ -212,6 +212,7 @@ pub struct Realm {
     #[cfg(debug_assertions)]
     executed: std::collections::BTreeSet<u32>,
     thrown: Option<V>,
+    throw_sites: Option<VecDeque<(V, u32, u32)>>,
     thrown_values: BTreeMap<u64, (ThrownHandle, V)>,
     next_thrown: u64,
     kept: Vec<V>,
@@ -310,6 +311,7 @@ impl Realm {
             #[cfg(debug_assertions)]
             executed: Default::default(),
             thrown: None,
+            throw_sites: None,
             thrown_values: BTreeMap::new(),
             next_thrown: 0,
             kept: vec![],

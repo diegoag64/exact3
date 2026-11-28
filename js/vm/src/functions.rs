@@ -255,7 +255,10 @@ impl Realm {
         }
         let len = self.array_like_length(list, host)?;
         let bytes = len.checked_mul(8).ok_or_else(oom)?;
-        self.reserve(bytes)?;
+        // A list too long for the target's addresses meets the same heap
+        // refusal, after the same collection, as one too long for the heap.
+        self.reserve(usize::try_from(bytes).unwrap_or(usize::MAX))?;
+        let len = len as usize;
         let mut values = Vec::with_capacity(len);
         for i in 0..len {
             self.spend(1)?;

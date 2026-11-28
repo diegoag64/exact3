@@ -14,6 +14,7 @@ pub(super) const OPCODES: &[(Op, Case)] = &[
 ];
 
 pub(super) const BUILTINS: &[(Group, Operation, Case)] = &[
+    (Group::Array, Operation::At, Case::ArrayAt),
     (Group::StaticObject, Operation::Is, Case::StringEqual),
     (Group::StaticObject, Operation::Keys, Case::EnumerateKeys),
     (Group::StaticObject, Operation::Values, Case::EnumerateKeys),

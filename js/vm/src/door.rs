@@ -167,7 +167,7 @@ impl Realm {
             (failure, _) => Ok(failure),
         }
     }
-    fn retained_throw(&self, handle: &ThrownHandle) -> Result<V, Refusal> {
+    pub(super) fn retained_throw(&self, handle: &ThrownHandle) -> Result<V, Refusal> {
         self.thrown_values
             .get(&handle.serial())
             .filter(|(identity, _)| identity == handle)
@@ -194,6 +194,9 @@ impl Realm {
         self.active = true;
         self.remaining = fuel;
         self.posted.clear();
+        if let Some(sites) = &mut self.throw_sites {
+            sites.clear();
+        }
         Ok(())
     }
     fn turn(

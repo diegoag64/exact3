@@ -242,15 +242,17 @@ impl Realm {
         let source = self.to_object(source)?;
         self.root(source)?;
         let len = match known {
-            Some(len) => len,
+            Some(len) => len as u64,
             None => self.array_like_length(source, host)?,
         };
         if len
-            .checked_add(offset)
-            .is_none_or(|end| end > view.length as usize)
+            .checked_add(offset as u64)
+            .is_none_or(|end| end > view.length as u64)
         {
             return Err(range());
         }
+        // The range fits the view, whose length is a storage index.
+        let len = len as usize;
         let provider = self.typed()?;
         for k in 0..len {
             self.spend(1)?;

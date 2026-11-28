@@ -1,6 +1,6 @@
 use super::*;
 use core_builtin::{arg, range};
-use exact_js_builtins_core::{clamp_index, ArrayCopy, CopySource, Operation as Op};
+use exact_js_builtins_core::{clamp_length_index, ArrayCopy, CopySource, Operation as Op};
 use heap::type_error;
 use seam::Key;
 
@@ -8,7 +8,7 @@ impl Realm {
     fn visit_array_index(
         &mut self,
         object: V,
-        index: usize,
+        index: u64,
         has_first: bool,
         host: &mut dyn Host,
     ) -> Run<Option<V>> {
@@ -50,15 +50,15 @@ impl Realm {
         &mut self,
         object: V,
         index: i64,
-        length: usize,
+        length: u64,
         step: i64,
         skip_holes: bool,
-    ) -> Run<Option<usize>> {
+    ) -> Run<Option<u64>> {
         if !(0..length as i64).contains(&index) {
             return Ok(None);
         }
         if !skip_holes || !self.dictionary_array(object) {
-            return Ok(Some(index as usize));
+            return Ok(Some(index as u64));
         }
         let scope = self.roots.len();
         let mut candidate = None;
@@ -70,7 +70,7 @@ impl Realm {
                 Some((K::Array | K::Object | K::Instance, _))
             ) {
                 self.roots.truncate(scope);
-                return Ok(Some(index as usize));
+                return Ok(Some(index as u64));
             }
             self.root(layer)?;
             for key in self.property_keys(layer, false, false)? {
@@ -87,7 +87,7 @@ impl Realm {
             layer = self.resolved_proto(layer)?;
         }
         self.roots.truncate(scope);
-        Ok(candidate.map(|index| index as usize))
+        Ok(candidate.map(|index| index as u64))
     }
 
     pub(super) fn array_search(
@@ -172,15 +172,18 @@ impl Realm {
                 if index < 0. || index >= length as f64 {
                     return Err(range());
                 }
-                (ArrayCopy::Replace(index as usize), replacement.as_slice())
+                (ArrayCopy::Replace(index as u64), replacement.as_slice())
             }
             Op::ToSpliced => {
                 let start = self.to_integer_or_infinity(arg(args, 0), host)?;
-                let start = clamp_index(start, length);
+                let start = clamp_length_index(start, length);
                 let delete = match args.len() {
                     0 => 0,
                     1 => length - start,
-                    _ => (self.to_integer_or_infinity(args[1], host)? as usize).min(length - start),
+                    _ => {
+                        let count = self.to_integer_or_infinity(args[1], host)?.max(0.);
+                        count.min((length - start) as f64) as u64
+                    }
                 };
                 (
                     ArrayCopy::Splice { start, delete },
@@ -189,16 +192,17 @@ impl Realm {
             }
             _ => unreachable!("array copy operation"),
         };
-        let length_out = copy.length(length, items.len()).ok_or_else(type_error)?;
-        if length_out as u64 > 9_007_199_254_740_991 {
+        let inserted = items.len() as u64;
+        let length_out = copy.length(length, inserted).ok_or_else(type_error)?;
+        if length_out > 9_007_199_254_740_991 {
             return Err(type_error());
         }
-        if length_out > u32::MAX as usize {
+        if length_out > u64::from(u32::MAX) {
             return Err(range());
         }
         let start = self.roots.len();
         for index in 0..length_out {
-            let value = match copy.source(index, length, items.len()) {
+            let value = match copy.source(index, length, inserted) {
                 CopySource::Property(property) => {
                     let scope = self.roots.len();
                     let value = self.visit_array_index(object, property, false, host)?;
@@ -216,7 +220,7 @@ impl Realm {
     pub(super) fn array_species(
         &mut self,
         object: V,
-        length: usize,
+        length: u64,
         host: &mut dyn Host,
     ) -> Run<Option<V>> {
         if self.proxy_is_array(object)? {
@@ -251,7 +255,7 @@ impl Realm {
                 return Ok(Some(result));
             }
         }
-        if length > u32::MAX as usize {
+        if length > u64::from(u32::MAX) {
             return Err(range());
         }
         Ok(None)
@@ -291,7 +295,7 @@ impl Realm {
         if sparse_result {
             self.root(V::number(length as f64))?;
         }
-        let mut output_length = 0usize;
+        let mut output_length = 0u64;
         let skip_holes = !find && (method != Op::Map || species.is_some() || sparse_result);
         let (mut cursor, step) = if backwards {
             (length as i64 - 1, -1)
@@ -358,7 +362,7 @@ impl Realm {
         &mut self,
         method: Op,
         object: V,
-        length: usize,
+        length: u64,
         callback: V,
         mut accumulator: Option<V>,
         host: &mut dyn Host,

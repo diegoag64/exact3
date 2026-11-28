@@ -2874,3 +2874,11 @@ seeded = "cargo test -p exact-js-normalize seeded_"
 interface = "js/vm/src/normalize.rs"
 ceiling = 400
 grow = []
+
+[[piece]]
+path = "js/builtins/platform"
+check = "cargo test -p exact-js-conformance --test sdk_matrix platform_units"
+seeded = "cargo test -p exact-js-conformance --test sdk_matrix an_adapter_that_changes_what_it_forwards_is_refused"
+interface = "js/vm-api/src/platform.rs"
+ceiling = 896
+grow = []

@@ -8,6 +8,7 @@ enum Case {
     StringEqual,
     ShapeLookup,
     ElementIndex,
+    ArrayAt,
     DictionaryDelete,
     EnumerateKeys,
     ModuleNamespace,
@@ -87,6 +88,13 @@ fn fixture(entry: Entry, case: Case, size: usize) -> (Realm, Vec<V>, V) {
             f.emit(Op::GetElem, &[3, 0, 1]);
             (vec![array, key], V::UNDEFINED)
         }
+        Case::ArrayAt => {
+            let mut values = vec![V::int(7); size];
+            values[size - 1] = V::int(23);
+            let array = r.record(K::Array, &values, None).unwrap();
+            r.root(array).unwrap();
+            (vec![array, V::int(-1)], V::int(23))
+        }
         Case::DictionaryDelete | Case::EnumerateKeys => {
             let obj = dictionary(&mut r, size);
             r.root(obj).unwrap();
@@ -153,7 +161,13 @@ fn dictionary(r: &mut Realm, size: usize) -> V {
     r.record(K::Object, &words, None).unwrap()
 }
 
-fn measure(entry: Entry, case: Case, size: usize, fuel: u64) -> (Run<V>, V, Reading, u64) {
+fn measure(
+    entry: Entry,
+    case: Case,
+    size: usize,
+    fuel: u64,
+    seed: bool,
+) -> (Run<V>, V, Reading, u64) {
     let (mut r, args, expected) = fixture(entry, case, size);
     let before = matches!(case, Case::DictionaryDelete)
         .then(|| r.state.heap.bytes(args[0]).unwrap().to_vec());
@@ -165,6 +179,12 @@ fn measure(entry: Entry, case: Case, size: usize, fuel: u64) -> (Run<V>, V, Read
     }));
     let time = Instant::now();
     let result = match entry {
+        Entry::Builtin(group, op) if matches!(case, Case::ArrayAt) => (|| {
+            if seed {
+                r.dense_array(args[0])?;
+            }
+            r.core_call((group, op), args[0], &args[1..], &mut Local)
+        })(),
         Entry::Builtin(group, op) => r
             .core_call((group, op), V::UNDEFINED, &args, &mut Local)
             .and_then(|answer| {
@@ -204,6 +224,10 @@ fn measure(entry: Entry, case: Case, size: usize, fuel: u64) -> (Run<V>, V, Read
     (result, expected, reading, spent)
 }
 
+fn bounded_at(reading: Reading, fuel: u64) -> bool {
+    reading.work <= 8 && fuel <= 8
+}
+
 #[test]
 fn seeded_operations_pay_before_work() {
     let mut failures = Vec::new();
@@ -229,19 +253,26 @@ fn seeded_operations_pay_before_work() {
             Case::DictionaryDelete
             | Case::EnumerateKeys
             | Case::ModuleNamespace
-            | Case::ImportOptions => [16, 128],
+            | Case::ImportOptions
+            | Case::ArrayAt => [16, 128],
         };
         for size in sizes {
-            let (result, expected, reading, spent) = measure(entry, case, size, 1_000_000);
+            let (result, expected, reading, spent) = measure(entry, case, size, 1_000_000, false);
+            let enough = match case {
+                Case::ArrayAt => bounded_at(reading, spent),
+                Case::ElementIndex => true,
+                _ => reading.work >= size as u64,
+            };
             if result != Ok(expected)
-                || !matches!(case, Case::ElementIndex) && reading.work < size as u64
+                || !enough
                 || reading.unpaid != 0
                 || reading.work > WORK_PER_FUEL * spent
                 || reading.batch > 4096
             {
                 failures.push((entry, size, result, reading, spent));
             }
-            let (stopped, _, refused, _) = measure(entry, case, size, 1);
+            let budget = u64::from(!matches!(case, Case::ArrayAt));
+            let (stopped, _, refused, _) = measure(entry, case, size, budget, false);
             if stopped != Err(Failure::Limit(LimitKind::Fuel)) || refused.unpaid != 0 {
                 failures.push((entry, size, stopped, refused, 1));
             }
@@ -249,6 +280,17 @@ fn seeded_operations_pay_before_work() {
     }
     assert_eq!(exercised, OPCODES.len() + BUILTINS.len());
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn seeded_array_at_refuses_a_retained_array_scan() {
+    let entry = Entry::Builtin(Group::Array, Operation::At);
+    for retained in [16, 128] {
+        let (answer, expected, reading, fuel) =
+            measure(entry, Case::ArrayAt, retained, 1_000_000, true);
+        assert_eq!(answer, Ok(expected));
+        assert!(!bounded_at(reading, fuel), "the seed must exceed the bound");
+    }
 }
 
 #[test]

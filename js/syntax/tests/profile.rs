@@ -9,24 +9,6 @@ fn seeded_refused_forms() {
         ("with (x) {}", Mode::Module, "e6.with-statement", "with"),
         ("let a=2", Mode::Script, "e6.sloppy-mode", "let a=2"),
         ("import(x)", Mode::Module, "e6.computed-dynamic-import", "x"),
-        (
-            "window.foo",
-            Mode::Module,
-            "e6.unguarded-host-global",
-            "window",
-        ),
-        (
-            "process.env.X",
-            Mode::Module,
-            "e6.unguarded-host-global",
-            "process",
-        ),
-        (
-            "typeof window === 'undefined' ? window.x : 1",
-            Mode::Module,
-            "e6.unguarded-host-global",
-            "window",
-        ),
     ] {
         let errors = analyze(src, mode, &Options::default()).unwrap_err();
         assert!(
@@ -92,29 +74,19 @@ fn seeded_builtin_witnesses() {
 }
 
 #[test]
-fn seeded_guard_boundaries() {
+fn absent_host_names_admit_ordinary_property_reads() {
     for src in [
-        "typeof window !== 'undefined' ? 1 : window.x",
-        "if (globalThis.window !== null) window.x",
-        "if (globalThis.window == null) window.x",
-        "function f(Boolean){if(Boolean(globalThis.window)) window.x}",
-        "if(typeof process !== 'undefined') document.x",
-        "function f(globalThis){if('document' in globalThis) document.x}",
-        "arguments['callee']",
-        "Function['prototype']['caller']",
-    ] {
-        assert!(
-            analyze(src, Mode::Module, &Options::default()).is_err(),
-            "{src}"
-        )
-    }
-    for src in [
-        "if(typeof window === 'undefined'){}else{window.x}",
-        "if('process' in globalThis && typeof document !== 'undefined'){process.x;document.y}",
-        "let f=window=>window.x",
-        "function f(){let process={};return process.env}",
+        "const host = globalThis.process",
+        "const { window } = globalThis",
+        "typeof window",
+        "'window' in globalThis",
+        "function read() { return window.location }",
+        "function f() { let process = {}; return process.env }",
     ] {
         report(src);
+    }
+    for src in ["arguments['callee']", "Function['prototype']['caller']"] {
+        assert!(analyze(src, Mode::Module, &Options::default()).is_err());
     }
 }
 #[test]
@@ -123,6 +95,7 @@ fn seeded_manifest_and_computed_keys() {
         declared_locales: true,
         computed_global_units: Some(WeakRef as u32),
         byte_host_ops: vec!["readBytes".into()],
+        platform_units: 0,
     };
     for (src, units) in [
         ("readBytes()", TypedArrays as u32),
@@ -132,6 +105,12 @@ fn seeded_manifest_and_computed_keys() {
         ("const {match:m}=obj", RegExp as u32),
         ("const {WeakRef:w}=globalThis", WeakRef as u32),
         ("const s=Symbol.for('s');globalThis[s]", 0),
+        ("const s=`effect/FiberCurrent`; const t=s; globalThis[t]", 0),
+        (
+            "const s='RegExp';globalThis[s]",
+            RegExp as u32 | RegExpProperties as u32,
+        ),
+        ("let s='x';globalThis[s]", WeakRef as u32),
         (
             "(obj[key])()",
             RegExp as u32 | Normalize as u32 | Intl as u32,
@@ -172,10 +151,4 @@ fn seeded_owned_hir_spans() {
         "(42 as N)"
     );
     assert!(matches!(init.kind, ExprKind::Number(42.)));
-    let s = include_str!("fixtures/strict-host-probe.js")
-        .replace("typeof window !== \"undefined\"", "true");
-    assert_eq!(
-        analyze(&s, Mode::Module, &Options::default()).unwrap_err()[0].code,
-        "e6.unguarded-host-global"
-    );
 }

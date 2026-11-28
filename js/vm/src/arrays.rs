@@ -1,7 +1,6 @@
 use super::*;
 use core_builtin::{arg, range};
 use exact_js_builtins_core::Operation as Op;
-use exact_js_vm_api::bytecode::FUEL_VERSION;
 use heap::type_error;
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -188,7 +187,7 @@ impl Realm {
         } else if i < old {
             self.state.heap.set_word(a, i, value)?;
             self.state.heap.entry_mut(a)?.elements = kind.max(ElementKind::of(value));
-        } else if self.fuel_version() < FUEL_VERSION {
+        } else if self.fuel_version() < 4 {
             let bytes = len.checked_mul(8).ok_or_else(oom)?;
             self.ensure(|r| r.state.heap.additional(bytes, false, Some(a)))?;
             self.spend(len as u64)?;
@@ -319,7 +318,7 @@ impl Realm {
     pub(super) fn join(
         &mut self,
         object: V,
-        length: usize,
+        length: u64,
         separator: V,
         host: &mut dyn Host,
     ) -> Run<V> {
@@ -342,7 +341,7 @@ impl Realm {
     fn join_elements(
         &mut self,
         object: V,
-        length: usize,
+        length: u64,
         sep: &[u16],
         host: &mut dyn Host,
     ) -> Run<V> {
@@ -354,8 +353,8 @@ impl Realm {
             if i != 0 {
                 self.extend_units(&mut units, sep)?;
             }
-            let stored = if array && i < self.array_length(object)? {
-                self.element(object, i)?
+            let stored = if array && i < self.array_length(object)? as u64 {
+                self.element(object, i as usize)?
             } else {
                 None
             };
@@ -432,6 +431,22 @@ impl Realm {
         }
         if name == Op::ArraySpecies {
             return Ok(a);
+        }
+        if name == Op::At {
+            let object = self.to_object(a)?;
+            self.root(object)?;
+            let length = self.array_like_length_number(object, host)?;
+            let relative = self.to_integer_or_infinity(x, host)?;
+            let index = if relative < 0. {
+                length + relative
+            } else {
+                relative
+            };
+            return if (0. ..length).contains(&index) {
+                self.get_value(object, seam::Key::Word(V::number(index)), host)
+            } else {
+                Ok(V::UNDEFINED)
+            };
         }
         if matches!(name, Op::IndexOf | Op::LastIndexOf | Op::Includes) {
             return self.array_search(name, a, args, host);

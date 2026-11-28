@@ -10,7 +10,8 @@ pub(crate) const LINKED: u32 = BuiltinUnit::Core as u32
     | BuiltinUnit::WeakRef as u32
     | BuiltinUnit::RegExp as u32
     | BuiltinUnit::RegExpProperties as u32
-    | BuiltinUnit::Proxy as u32;
+    | BuiltinUnit::Proxy as u32
+    | exact_js_vm_api::platform::UNITS;
 const SUPPORTED: u32 = LINKED | BuiltinUnit::BigInt as u32 | BuiltinUnit::Normalize as u32;
 #[derive(Clone, Copy)]
 pub(crate) struct Instruction {
@@ -76,7 +77,7 @@ fn verify(bytes: &[u8], linked: u32, checkpoint: bool) -> Checked<VerifiedByteco
     require(r.word()? == VERSION, "bytecode version")?;
     let fuel_version = r.word()?;
     require(
-        fuel_version == FUEL_VERSION || (checkpoint && fuel_version == FUEL_VERSION - 1),
+        fuel_version == FUEL_VERSION || (checkpoint && (3..FUEL_VERSION).contains(&fuel_version)),
         "fuel table version",
     )?;
     let units = r.word()?;
@@ -98,6 +99,12 @@ fn verify(bytes: &[u8], linked: u32, checkpoint: bool) -> Checked<VerifiedByteco
             BuiltinUnit::Normalize,
             BuiltinUnit::StructuredClone,
             BuiltinUnit::RegExpProperties,
+            BuiltinUnit::Console,
+            BuiltinUnit::Fetch,
+            BuiltinUnit::Url,
+            BuiltinUnit::TextEncoding,
+            BuiltinUnit::Timers,
+            BuiltinUnit::WebSocket,
         ];
         let names = names
             .iter()

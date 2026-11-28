@@ -9,19 +9,19 @@ use heap::type_error;
 const HEADER: usize = 4;
 /// Insertion indices and iterator cursors are safe integers, so a lifetime
 /// of insertions into a table that stays small never exhausts them.
-const END: usize = MAX_SAFE;
+const END: u64 = MAX_SAFE;
 
 /// A non-negative safe integer: an insertion index or a cursor.
-pub(super) fn position(v: V) -> Option<usize> {
+pub(super) fn position(v: V) -> Option<u64> {
     let n = v.as_number()?;
-    (n >= 0. && n <= MAX_SAFE as f64 && n.fract() == 0.).then_some(n as usize)
+    (n >= 0. && n <= MAX_SAFE as f64 && n.fract() == 0.).then_some(n as u64)
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Layout {
     pub cap: usize,
     pub rows: usize,
-    pub next: usize,
+    pub next: u64,
     pub historical: bool,
 }
 impl Layout {
@@ -38,18 +38,20 @@ impl Layout {
             return (count.is_multiple_of(2) && rows <= cap / 2).then_some(Self {
                 cap,
                 rows,
-                next: rows,
+                next: rows as u64,
                 historical: true,
             });
         }
         let rows = Realm::index(word(2)?)?;
         let next = position(word(3)?)?;
-        (words.len() == Self::length(cap)? && rows <= cap / 2 && rows <= next).then_some(Self {
-            cap,
-            rows,
-            next,
-            historical: false,
-        })
+        (words.len() == Self::length(cap)? && rows <= cap / 2 && rows as u64 <= next).then_some(
+            Self {
+                cap,
+                rows,
+                next,
+                historical: false,
+            },
+        )
     }
     fn length(cap: usize) -> Option<usize> {
         (cap / 2)
@@ -148,9 +150,9 @@ impl Layout {
             false
         })
     }
-    fn insertion_index(self, row: usize, words: &[[u8; 8]]) -> Option<usize> {
+    fn insertion_index(self, row: usize, words: &[[u8; 8]]) -> Option<u64> {
         if self.historical {
-            Some(row)
+            Some(row as u64)
         } else {
             position(decode_word(words.get(self.key(row) - 1)?))
         }
@@ -159,7 +161,7 @@ impl Layout {
 fn decode_word(bytes: &[u8; 8]) -> V {
     V::word(u64::from_le_bytes(*bytes))
 }
-fn empty_table(cap: usize, next: usize) -> Run<Vec<V>> {
+fn empty_table(cap: usize, next: u64) -> Run<Vec<V>> {
     let mut words = vec![V::UNDEFINED; Layout::length(cap).ok_or_else(oom)?];
     words[..HEADER].copy_from_slice(&[
         V::int(0),
@@ -323,7 +325,7 @@ impl Realm {
         })?;
         self.pay_work(words)?;
         self.pay_work(layout.rows * 3)?;
-        let mut table = empty_table(capacity, layout.next + added.len() / 2)?;
+        let mut table = empty_table(capacity, layout.next + u64::from(append.is_some()))?;
         let (mut count, row_base) = (0, HEADER + capacity);
         for row in 0..layout.rows + added.len() / 2 {
             if Some(row) == delete {
@@ -422,7 +424,7 @@ impl Realm {
         }
         Ok(obj)
     }
-    pub(super) fn next_row(&mut self, obj: V, index: usize, mode: u32) -> Run<(Option<V>, usize)> {
+    pub(super) fn next_row(&mut self, obj: V, index: u64, mode: u32) -> Run<(Option<V>, u64)> {
         let layout = self.layout(obj)?;
         if index >= layout.next {
             return Ok((None, index));
@@ -430,11 +432,11 @@ impl Realm {
         let packed = || {
             let words = self.state.heap.bytes(obj).ok()?.as_chunks::<8>().0;
             let first = layout.insertion_index(0, words)?;
-            let row = index.checked_sub(first)?;
+            let row = usize::try_from(index.checked_sub(first)?).ok()?;
             (row < layout.rows && layout.insertion_index(row, words) == Some(index)).then_some(row)
         };
         let mut row = if layout.historical {
-            index
+            index as usize
         } else if let Some(row) = packed() {
             row
         } else {

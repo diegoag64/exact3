@@ -132,12 +132,28 @@ impl GraphSlots<'_> {
 
 pub fn compile_graph(graph: &Graph, direct_exports: &[&str]) -> Result<BytecodeArtifact> {
     exact_js_syntax::nesting::on_large_stack(|| {
-        Compiler::new(&graph.program).graph(graph, direct_exports)
+        Compiler::new(&graph.program)
+            .graph(graph, direct_exports)
+            .map(|(code, _)| code)
     })
 }
 
 impl<'a> Compiler<'a> {
-    fn graph(mut self, graph: &'a Graph, direct_exports: &[&str]) -> Result<BytecodeArtifact> {
+    pub(super) fn graph_with_provenance(
+        self,
+        graph: &'a Graph,
+    ) -> Result<(BytecodeArtifact, Provenance)> {
+        self.graph(graph, &[])
+            .map(|(code, map)| (code, map.unwrap()))
+    }
+
+    fn graph(
+        mut self,
+        graph: &'a Graph,
+        direct_exports: &[&str],
+    ) -> Result<(BytecodeArtifact, Option<Provenance>)> {
+        let embedded: Vec<_> = graph.parts.iter().map(|part| part.name.as_str()).collect();
+        crate::unlinked_platform(self.p.required_units, &embedded)?;
         for (&from, to) in &graph.aliases {
             self.globals.insert(from, self.globals[to]);
         }
@@ -216,7 +232,7 @@ impl<'a> Compiler<'a> {
         let cached = parts[0].asynchronous.then(|| self.module_slot());
         let init = self.initializer(&actions, cached)?;
         self.exports(init, direct_exports, cached.is_some())?;
-        Ok(self.p)
+        Ok((self.p, self.provenance))
     }
 
     fn module_slot(&mut self) -> u32 {
@@ -237,11 +253,12 @@ impl<'a> Compiler<'a> {
             let zero = self.number(0.);
             self.emit(Op::StoreGlobal, &[component.depth, zero]);
         }
-        for part in &graph.parts {
+        for (index, part) in graph.parts.iter().enumerate() {
             if part.failure.is_some() {
                 continue;
             }
             let base = self.frame().next;
+            self.part = index;
             self.scope(part.body.iter())?;
             if let Some(binding) = part.metadata {
                 let meta = self.value(Op::NewObject, &[0]);
@@ -253,8 +270,9 @@ impl<'a> Compiler<'a> {
             }
             self.frame().next = base;
         }
-        for (part, slots) in graph.parts.iter().zip(parts) {
+        for (index, (part, slots)) in graph.parts.iter().zip(parts).enumerate() {
             let base = self.frame().next;
+            self.part = index;
             let body = self.module_body(part, *slots)?;
             let mut seen = std::collections::BTreeSet::new();
             let deps: Vec<_> = part

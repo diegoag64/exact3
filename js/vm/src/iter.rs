@@ -18,7 +18,7 @@ pub(super) enum Iter {
     Indexed {
         value: V,
         index: usize,
-        len: Option<usize>,
+        len: Option<u64>,
     },
 }
 impl Realm {
@@ -312,16 +312,22 @@ impl Realm {
     pub(super) fn get_value(&mut self, obj: V, key: Key<'_>, host: &mut dyn Host) -> Run<V> {
         self.get_with_receiver(obj, key, obj, host)
     }
-    pub(super) fn array_like_length(&mut self, object: V, host: &mut dyn Host) -> Run<usize> {
+    pub(super) fn array_like_length_number(&mut self, object: V, host: &mut dyn Host) -> Run<f64> {
         if self.kind_matches(object, K::Array) {
-            return self.array_length(object);
+            return self.array_length(object).map(|length| length as f64);
         }
         let value = self.get_value(object, Key::Name(b"length"), host)?;
         Ok(self
             .to_number(value, host)?
             .max(0.)
             .trunc()
-            .min(9_007_199_254_740_991.) as usize)
+            .min(array_generic::MAX_SAFE as f64))
+    }
+    /// An array-like length is a safe integer on every target; storage
+    /// indexes convert from it only where the elements exist.
+    pub(super) fn array_like_length(&mut self, object: V, host: &mut dyn Host) -> Run<u64> {
+        self.array_like_length_number(object, host)
+            .map(|length| length as u64)
     }
     pub(super) fn array_iterator_next(&mut self, iter: V, host: &mut dyn Host) -> Run<Option<V>> {
         let object = self.word(iter, K::Iterator, 0)?;
@@ -331,7 +337,7 @@ impl Realm {
         let cursor = self
             .word(iter, K::Iterator, 2)?
             .as_number()
-            .ok_or_else(type_error)? as usize;
+            .ok_or_else(type_error)? as u64;
         if cursor >= self.array_like_length(object, host)? {
             self.state.heap.set_word(iter, 0, V::UNDEFINED)?;
             return Ok(None);
@@ -421,7 +427,7 @@ impl Realm {
                 let i = *index;
                 let obj = *value;
                 let (v, next) = if let Some(n) = len {
-                    if i >= *n {
+                    if i as u64 >= *n {
                         return Ok(None);
                     }
                     (
@@ -469,7 +475,13 @@ impl Realm {
             }
             K::TypedArray => Ok((self.typed()?.read_value(self, obj, i)?, i.saturating_add(1))),
             K::Map | K::Set => {
-                self.next_row(obj, i, if self.kind_matches(obj, K::Set) { 1 } else { 2 })
+                let (value, next) = self.next_row(
+                    obj,
+                    i as u64,
+                    if self.kind_matches(obj, K::Set) { 1 } else { 2 },
+                )?;
+                // Every target refuses a row position past u32::MAX alike.
+                Ok((value, u32::try_from(next).map_err(|_| oom())? as usize))
             }
             K::Enumeration => Ok((self.enumeration_next(obj, host)?, i.saturating_add(1))),
             K::Iterator
@@ -481,6 +493,7 @@ impl Realm {
             }
             K::Iterator if self.word(obj, K::Iterator, 1)? == V::int(arrays::ITER_STRING) => {
                 let cursor = collections::position(self.word(obj, K::Iterator, 2)?)
+                    .and_then(|cursor| usize::try_from(cursor).ok())
                     .ok_or_else(type_error)?;
                 if cursor == u32::MAX as usize {
                     return Ok((None, i));
@@ -501,7 +514,8 @@ impl Realm {
                 let cursor = collections::position(self.word(obj, K::Iterator, 2)?)
                     .ok_or_else(type_error)?;
                 if target == V::UNDEFINED {
-                    return Ok((self.next_plan_row(obj, cursor)?, i.saturating_add(1)));
+                    let index = usize::try_from(cursor).map_err(|_| type_error())?;
+                    return Ok((self.next_plan_row(obj, index)?, i.saturating_add(1)));
                 }
                 let (val, next) = self.next_row(target, cursor, mode as u32)?;
                 self.state.heap.set_word(
