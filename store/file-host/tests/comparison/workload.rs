@@ -786,6 +786,7 @@ fn drive<S: Store>(
     pending: Pending<S>,
     serve: Serve<S>,
     observe: impl Fn(&S) -> Activity,
+    native_pace: Option<isolated::NativePace<S>>,
 ) -> Option<StrictIo> {
     let retries = Cell::new(0);
     let openings = RefCell::new(Vec::new());
@@ -814,7 +815,21 @@ fn drive<S: Store>(
         let revisions = edit_history(reading, &mut store, false);
         drain(&mut store);
         store.take();
-        isolated::measure(reading, &mut store, schedule, revisions);
+        let active = (schedule.interval_ms == 0)
+            .then_some(native_pace)
+            .flatten()
+            .map(|snapshot| {
+                let selector = fs::read(path.join("selector")).unwrap();
+                let active = exact_store_reader::native_directory(1, &selector).unwrap();
+                (snapshot, path.join(active))
+            });
+        isolated::measure(
+            reading,
+            &mut store,
+            schedule,
+            revisions,
+            active.as_ref().map(|(pace, path)| (pace, path.as_path())),
+        );
         return None;
     }
     match workload.name() {
@@ -932,6 +947,10 @@ impl<'a> Workload<'a> {
 }
 
 pub(super) fn isolated(root: &Path, shape: &str, count: u32, interval_ms: u64) {
+    scheduled(root, shape, count, interval_ms, false);
+}
+
+pub(super) fn scheduled(root: &Path, shape: &str, count: u32, interval_ms: u64, pace: bool) {
     assert!(
         matches!(shape, "mixed-3000" | "mixed"),
         "use mixed-3000 or mixed for isolated commits"
@@ -941,16 +960,23 @@ pub(super) fn isolated(root: &Path, shape: &str, count: u32, interval_ms: u64) {
         "choose a positive commit count that fits after aging"
     );
     assert!(
-        interval_ms > 0,
+        pace || interval_ms > 0,
         "choose a positive interval in milliseconds"
     );
-    for width in [1, 10, 100] {
+    let widths: &[u32] = if pace { &[100] } else { &[1, 10, 100] };
+    let backends: &[&str] = if pace {
+        &["native"]
+    } else {
+        &["native", "sqlite"]
+    };
+    for &width in widths {
         let workload = Workload::Isolated(isolated::Schedule {
             width,
             count,
             interval_ms,
+            policy: isolated::Policy::Probe,
         });
-        for backend in ["native", "sqlite"] {
+        for &backend in backends {
             let path = tempfile::tempdir_in(root).unwrap();
             dispatch_work(workload, backend, shape, 0, path.path(), EditKind::Stamp);
             path.close().unwrap();
@@ -998,10 +1024,25 @@ fn dispatch_work(
                 |store, _, maintain| maintain(store),
                 |_, _, _| Ok(()),
                 |_| Activity::Other,
+                None,
             )
         }
         "native" => {
-            let directory = NativeDirectory::new(1, Default::default());
+            let policy = match workload {
+                Workload::Isolated(schedule) => schedule.policy,
+                _ => isolated::Policy::Probe,
+            };
+            let directory = if policy == isolated::Policy::Previous {
+                NativeDirectory::with_options(
+                    1,
+                    exact_store_web::Options {
+                        freeze_bytes: 2 << 20,
+                        ..Default::default()
+                    },
+                )
+            } else {
+                NativeDirectory::new(1, Default::default())
+            };
             if setup {
                 directory
                     .close(directory.create(path, 1, 1).unwrap())
@@ -1011,7 +1052,13 @@ fn dispatch_work(
                 workload,
                 reading,
                 path,
-                |path| directory.open(path, 1).unwrap(),
+                |path| {
+                    let mut store = directory.open(path, 1).unwrap();
+                    if policy == isolated::Policy::Previous {
+                        store.seed_service(exact_store_file_host::ServiceSeed::PreviousCharge);
+                    }
+                    store
+                },
                 |store| directory.close(store),
                 Handle::take_io,
                 // A refused request waits for room: slices until it fits.
@@ -1023,6 +1070,21 @@ fn dispatch_work(
                 },
                 serve,
                 split::native_activity,
+                Some(isolated::NativePace {
+                    snapshot: |h| {
+                        (
+                            h.log_occupancy().0,
+                            h.owed_slices(),
+                            h.witnesses()
+                                .logs
+                                .into_iter()
+                                .map(|(log, _, _)| log)
+                                .collect(),
+                        )
+                    },
+                    bound: Handle::log_room_held,
+                    seed: Handle::seed_service,
+                }),
             )
         }
         "sqlite" => {
@@ -1046,6 +1108,7 @@ fn dispatch_work(
                 |store, _, maintain| maintain(store),
                 |_, _, _| Ok(()),
                 |_| Activity::Sqlite(vfs.checkpoints()),
+                None,
             )
         }
         _ => panic!("unknown comparison backend {backend}: use files, native or sqlite"),
@@ -1060,7 +1123,7 @@ pub fn run(args: &[String]) {
         [name, ..]
             if matches!(
                 name.as_str(),
-                "read-law" | "compare" | "edit-law" | "split-law"
+                "read-law" | "compare" | "edit-law" | "split-law" | "pace-law"
             ) =>
         {
             Some(name.as_str())
@@ -1077,13 +1140,32 @@ pub fn run(args: &[String]) {
 }
 
 fn modes(args: &[String]) {
-    const USAGE: &str = "usage: compare RUNS SHAPE... [edits=KIND] or MODE BACKEND SHAPE RUN PATH [edits=KIND] or read-law | retry-law | edit-law | split-law";
+    const USAGE: &str = "usage: compare RUNS SHAPE... [edits=KIND] or MODE BACKEND SHAPE RUN PATH [edits=KIND] or read-law | retry-law | edit-law | split-law | pace-law";
     match args {
         [mode] if mode == "--help" => println!("{USAGE}\n{}", EditKind::USAGE),
         [mode] if mode == "read-law" => super::ratios::run(),
         [mode] if mode == "edit-law" => super::strict::run(),
         [mode] if mode == "retry-law" => super::session::retry_law(),
         [mode] if mode == "split-law" => super::split::check(&["mixed-3000", "mixed"]),
+        [mode] if mode == "pace-law" => {
+            let root = tempfile::tempdir().unwrap();
+            for shape in ["mixed-3000", "mixed"] {
+                for policy in [
+                    isolated::Policy::Previous,
+                    isolated::Policy::Uncharged,
+                    isolated::Policy::Check,
+                ] {
+                    let path = tempfile::tempdir_in(root.path()).unwrap();
+                    let workload = Workload::Isolated(isolated::Schedule {
+                        width: 100,
+                        count: 300,
+                        interval_ms: 0,
+                        policy,
+                    });
+                    dispatch_work(workload, "native", shape, 0, path.path(), EditKind::Stamp);
+                }
+            }
+        }
         [] => {
             super::split::check(&["mixed-3000"]);
             let root = tempfile::tempdir().unwrap();

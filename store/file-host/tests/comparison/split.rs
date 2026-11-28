@@ -275,6 +275,10 @@ pub(super) struct BatchWork {
 }
 
 impl BatchWork {
+    pub fn service_calls(&self) -> usize {
+        self.calls.len()
+    }
+
     fn service_time(&self) -> Duration {
         self.background_wait + self.calls.iter().map(|call| call.time).sum::<Duration>()
     }
@@ -441,13 +445,23 @@ impl Batches {
         by_kind(self.0.iter().flat_map(|batch| &batch.calls))
     }
 
-    pub fn emit_waits(&self, reading: Reading<'_>) {
-        let mut calls: Vec<_> = self.0.iter().map(|batch| batch.calls.len()).collect();
+    pub fn waits(&self) -> [usize; 6] {
+        let mut calls: Vec<_> = self.0.iter().map(BatchWork::service_calls).collect();
         calls.sort_unstable();
-        let [p50, p95, most] = [50, 95, 100].map(|pct| calls[rank_index(pct, calls.len())]);
+        let [p50, p95, p99, most] =
+            [50, 95, 99, 100].map(|pct| calls[rank_index(pct, calls.len())]);
+        let zero = calls.partition_point(|&calls| calls == 0);
+        let eight_or_more = calls.len() - calls.partition_point(|&calls| calls < 8);
+        [p50, p95, p99, most, zero, eight_or_more]
+    }
+
+    pub fn emit_waits(&self, reading: Reading<'_>) {
+        let [p50, p95, p99, most, zero, eight_or_more] = self.waits();
         reading.detail(
             "strict-100-call-waits",
-            format_args!(r#""p50":{p50},"p95":{p95},"most":{most}"#),
+            format_args!(
+                r#""p50":{p50},"p95":{p95},"p99":{p99},"most":{most},"zero":{zero},"eight_or_more":{eight_or_more}"#
+            ),
         );
     }
 

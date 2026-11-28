@@ -295,6 +295,16 @@ impl Handle {
         records * 2 > self.options.replay_bytes || space
     }
 
+    /// Whether the logs alone would make this offer wait.
+    #[cfg(feature = "observe")]
+    pub fn log_room_held(&self, bytes: usize, entries: usize, mode: Durability) -> bool {
+        let request = Request {
+            bytes: bytes as u64,
+            entries: entries as u64,
+        };
+        request.admit(self.store.log_occupancy(), &self.options, mode) == Err(Refusal::Busy)
+    }
+
     /// Records, entries and charged extent in both logs.
     #[cfg(any(test, feature = "observe"))]
     pub fn log_occupancy(&self) -> (u64, u64, u64) {
@@ -506,8 +516,14 @@ impl Store for Handle {
     fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
         self.disk.begin(false)?;
         let result = self.commit_call(batch, durability);
-        self.disk
-            .settle(false, result.and_then(|()| self.disk.served()))
+        let native_charge = result.and_then(|charge| self.disk.served().map(|()| charge));
+        if let Some((request, owes)) = self.disk.settle(false, native_charge)? {
+            let near = self.near_bound();
+            let flush_watermark = self.store.flush_record_watermark();
+            self.service
+                .committed(&request, owes, near, flush_watermark);
+        }
+        Ok(())
     }
 
     fn maintain(&mut self) -> Result<bool, Refusal> {
@@ -525,7 +541,11 @@ impl Store for Handle {
 }
 
 impl Handle {
-    fn commit_call(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
+    fn commit_call(
+        &mut self,
+        batch: &Batch,
+        durability: Durability,
+    ) -> Result<Option<(Request, bool)>, Refusal> {
         let request = Request::measure(batch);
         let mut bytes = request.bytes as usize;
         if let Disk::Two(v) = &self.disk {
@@ -571,16 +591,11 @@ impl Handle {
         }
         self.disk.head()?;
         let size = self.charge_size();
-        self.debt
-            .get_mut()
-            .charge(self.store.written(), size, bytes);
-        // Native publication and the trailing floor belong to the worker's next step, and
-        // the commit's records owe it slices while work is owed.
+        let pace = self.store.written();
+        self.debt.get_mut().charge(pace, size, bytes);
+        // Charge the worker after the native reply settles.
         if matches!(self.disk, Disk::Two(_)) {
-            let near = self.near_bound();
-            self.service
-                .committed(&request, self.store.written().owes, near);
-            return Ok(());
+            return Ok(Some((request, pace.owes)));
         }
         let after_commit = self.disk.serve(&self.store).and_then(|_| {
             if self.debt.get_mut().state(bytes) == 1 {
@@ -594,7 +609,7 @@ impl Handle {
         if let Err(error) = after_commit {
             self.disk.stop(error);
         }
-        Ok(())
+        Ok(None)
     }
 }
 

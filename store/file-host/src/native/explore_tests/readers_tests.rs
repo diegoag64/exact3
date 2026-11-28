@@ -44,12 +44,27 @@ struct History {
     host: fn() -> NativeDirectory,
 }
 
-pub(super) fn layout_host() -> NativeDirectory {
-    let options = Options {
-        freeze_bytes: 1,
+fn layout_options() -> Options {
+    Options {
         level_bytes: 200,
         level_ratio: std::num::NonZeroU64::new(2).unwrap(),
         ..Default::default()
+    }
+}
+
+pub(super) fn layout_host() -> NativeDirectory {
+    let options = Options {
+        freeze_bytes: 1,
+        ..layout_options()
+    };
+    NativeDirectory::new(PARTITION, options).with_seal(32 << 10)
+}
+
+fn relocation_host() -> NativeDirectory {
+    // Freeze every commit by entries while preserving the normal byte charge.
+    let options = Options {
+        freeze_entries: 0,
+        ..layout_options()
     };
     NativeDirectory::new(PARTITION, options).with_seal(32 << 10)
 }
@@ -121,9 +136,11 @@ fn histories() -> Vec<History> {
         split,
     );
     sliced.host = sliced_host;
+    let mut relocation = layout("relocation", |n| ((n - 1) % 5 + 1) as u8, relocated);
+    relocation.host = relocation_host;
     vec![
         layout("layout", |n| n as u8, split),
-        layout("relocation", |n| ((n - 1) % 5 + 1) as u8, relocated),
+        relocation,
         sliced,
         closes(),
         History {

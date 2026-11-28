@@ -14,7 +14,7 @@ pub(super) type Maintain<'a, S> = dyn FnMut(&mut S) -> Result<bool, Refusal> + '
 pub(super) type Pending<S> = fn(&mut S, Request, &mut Maintain<'_, S>) -> Result<bool, Refusal>;
 pub(super) type Serve<S> = fn(&mut S, Request, &mut Maintain<'_, S>) -> Result<(), Refusal>;
 
-fn request(batch: &Batch) -> Request {
+pub(super) fn request(batch: &Batch) -> Request {
     batch
         .entries()
         .fold((4, 0), |(bytes, entries), (key, value)| {
@@ -128,8 +128,12 @@ impl<'a, S: Store> Session<'a, S> {
         }
     }
 
-    fn inner(&self) -> &S {
+    pub(super) fn inner(&self) -> &S {
         self.inner.as_ref().unwrap()
+    }
+
+    pub fn inner_mut(&mut self) -> &mut S {
+        self.inner.as_mut().unwrap()
     }
 
     pub fn take(&self) -> FileIo {

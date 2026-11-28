@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
 /// The most one call appends before it ends at a part's end; a value is cut here.
-pub(crate) const SLICE: u64 = 512 << 10;
+pub const SLICE: u64 = 512 << 10;
 
 /// A write a job made that no call has appended yet: its file, offset and bytes, and
 /// whether it is a value, which a call may cut; or bytes to copy, read by the call that

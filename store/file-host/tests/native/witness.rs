@@ -258,6 +258,10 @@ fn large() -> Batch {
 }
 
 fn explore(shape: Shape, seed: ServiceSeed) -> Reading {
+    explore_prefix(shape, seed, 0)
+}
+
+fn explore_prefix(shape: Shape, seed: ServiceSeed, skip: usize) -> Reading {
     let dir = tempfile::tempdir().unwrap();
     let h = NativeDirectory::new(1, Options::default())
         .create(dir.path(), 1, 1)
@@ -289,7 +293,9 @@ fn explore(shape: Shape, seed: ServiceSeed) -> Reading {
                 Shape::Mixed(history, _) => history,
                 _ => History::Aged,
             };
-            for (batch, durability) in commits(history, rows, edits) {
+            let batches = commits(history, rows, edits);
+            let prefix = batches.len() - skip;
+            for (batch, durability) in batches.into_iter().take(prefix) {
                 x.r.batches += u64::from(durability == Durability::Strict);
                 x.r.input += batch
                     .entries()
@@ -444,10 +450,11 @@ fn seeded_deadline_in_slices_or_a_floor_every_slice_is_refused() {
     // A slice appends at most 512 KiB and a part, so eight slices rarely pass the window:
     // a deadline counted in slices is refused by its window or by the deadline floors it
     // writes past the deadline counted in work.
-    let (work, slices) = (
-        explore(Shape::Backlog(rows), ServiceSeed::None),
-        explore(Shape::Backlog(rows), ServiceSeed::DeadlineInSlices),
-    );
+    // Take the last strict reply before the aged history drains its relocation backlog.
+    let run = |seed| explore_prefix(Shape::Backlog(3_000), seed, 6);
+    let work = run(ServiceSeed::None);
+    assert!(work.groups > 0 && work.late.is_empty());
+    let slices = run(ServiceSeed::DeadlineInSlices);
     let refused = match slices.late.first() {
         Some(late) => format!("{late}"),
         None if slices.counts[1] > work.counts[1] => format!(

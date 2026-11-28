@@ -19,6 +19,7 @@ fn main() {
         "usage: store-probe DIRECTORY barrier|loaded CASE LAYOUT\n",
         "       store-probe DIRECTORY store|maintenance files|native|sqlite SHAPE SESSION [edits=KIND]\n",
         "       store-probe DIRECTORY isolated mixed-3000|mixed COMMITS [INTERVAL_MS]\n",
+        "       store-probe DIRECTORY pace mixed-3000|mixed COMMITS INTERVAL_MS (0 for closed loop)\n",
         "\nStore output is JSON Lines. Strict-100 reports ranks, totals, kinds, batches, calls and p50/p95/most calls waited behind.\n",
         "Native kinds come from the selected job and step or the host operation. A call's kind covers its full time and I/O.\n",
         "A call also reports any retirements and witness causes it shares with its primary work.\n",
@@ -35,9 +36,10 @@ fn main() {
     match args.as_slice() {
         [help] if help == "--help" => println!("{USAGE}\n{}", values::EditKind::USAGE),
         [directory, mode, shape, count, interval @ ..]
-            if mode == "isolated" && interval.len() <= 1 =>
+            if (mode == "isolated" && interval.len() <= 1)
+                || (mode == "pace" && interval.len() == 1) =>
         {
-            crate::workload::isolated(
+            crate::workload::scheduled(
                 Path::new(directory),
                 shape,
                 count.parse().expect("COMMITS must be a positive integer"),
@@ -45,6 +47,7 @@ fn main() {
                     text.parse()
                         .expect("INTERVAL_MS must be a positive integer")
                 }),
+                mode == "pace",
             );
         }
         [directory, mode, case, layout] if matches!(mode.as_str(), "barrier" | "loaded") => {

@@ -62,8 +62,12 @@ fn filled(
                 None => map.remove(key),
             };
         }
-        while h.commit(batch, Durability::Relaxed) == Err(Refusal::Busy) {
-            h.maintain().unwrap();
+        loop {
+            match h.commit(batch, Durability::Relaxed) {
+                Ok(()) => break,
+                Err(Refusal::Busy) => assert!(h.maintain().unwrap()),
+                Err(error) => panic!("mixed fill: {error}"),
+            }
         }
     };
     for (batch, _) in commits(History::Scattered, rows, EditKind::Stamp) {
@@ -76,6 +80,15 @@ fn filled(
         apply(&mut h, &Batch::new(edits).unwrap());
         let deletes = chunk.iter().map(|n| (n * 11 % rows).to_be_bytes().to_vec());
         apply(&mut h, &Batch::new(deletes.map(Operation::Delete)).unwrap());
+    }
+    // The read counts are for the stored values, including the ones in the last log.
+    if h.log_occupancy().0 != 0 {
+        let (page, request_bytes) = page_needing_empty_logs();
+        assert_eq!(h.commit(&page, Durability::Relaxed), Err(Refusal::Busy));
+        while h.log_occupancy().0 != 0 {
+            assert!(h.maintain().unwrap());
+        }
+        h.withdraw(request_bytes, 1);
     }
     while h.maintain().unwrap() {}
     (dir, h, map)
@@ -242,7 +255,7 @@ fn a_delete_of_large_values_owes_a_merge() {
     println!("{refusal}");
 }
 
-/// The open of a filled store: its read and write calls, and the value files it lists.
+/// The open of a filled store: its run-file reads, writes and listed value files.
 fn opened(rows: u32, seed: Seed) -> (u64, u64, usize) {
     let (dir, h, _) = filled(rows, Seed::None);
     drop(h);
@@ -253,29 +266,32 @@ fn opened(rows: u32, seed: Seed) -> (u64, u64, usize) {
             leaf.starts_with('r') && bytes.len() >= 4096 && bytes[16] == 1
         })
         .count();
+    NativeDirectory::take_work();
     let h = NativeDirectory::new(1, Default::default())
         .with_seed(seed)
         .open(dir.path(), 1)
         .unwrap();
-    let io = h.take_io();
-    (io.read_calls, io.write_calls, values)
+    let run_reads = NativeDirectory::take_work().by[5].reads;
+    (run_reads, h.take_io().write_calls, values)
 }
 
-/// Whether the opens at the two sizes read without regard to the value files they list,
-/// and write only the log's one record, as an open on main does.
+/// The opens at both sizes take file kinds from the root and write at most the log's
+/// first record.
 fn opens(seed: Seed) -> Result<String, String> {
     let [small, large] = SIZES.map(|rows| opened(rows, seed));
-    let reads = large.0 as i64 - small.0 as i64;
-    let files = large.2 as i64 - small.2 as i64;
-    if reads >= files || small.1 != 1 || large.1 != 1 {
+    assert!(
+        small.2 > 0 && large.2 > small.2,
+        "value files: {small:?} {large:?}"
+    );
+    if large.0 > small.0 || small.1 > 1 || large.1 > 1 {
         return Err(format!(
-            "the opens read {} and {} times and wrote {} and {} for {} and {} value files",
+            "the opens read run files {} and {} times and wrote {} and {} for {} and {} value files",
             small.0, large.0, small.1, large.1, small.2, large.2
         ));
     }
     Ok(format!(
-        "opens of {} and {} value files: {} and {} reads, one write each",
-        small.2, large.2, small.0, large.0
+        "opens of {} and {} value files made {} and {} run-file reads, and {} and {} writes",
+        small.2, large.2, small.0, large.0, small.1, large.1
     ))
 }
 

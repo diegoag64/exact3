@@ -14,14 +14,15 @@ fn mixed(key: u32, revision: u32) -> Operation {
 }
 
 /// What the driver saw: offers refused while the logs had room and those refused at
-/// their bound, the slices owed against the records' 256 KiB units (twice them near a
-/// bound), and the most a strict batch of 100 wrote and synced in its call.
+/// their bound, the full slices owed against the record bytes, and the most a strict
+/// batch of 100 wrote and synced in its call.
 #[derive(Debug, Default)]
 struct Calls {
     refused: u64,
     waits: u64,
     owed: u64,
     units: u64,
+    fraction: u64,
     strict: (u64, u64),
 }
 
@@ -59,11 +60,17 @@ fn offer(h: &mut Handle, batch: &Batch, mode: Durability, calls: &mut Calls) -> 
         }
         match reply {
             Ok(()) => {
-                // Twice the units near a bound, read where the commit reads it.
-                if h.owed_slices() > owed {
-                    calls.owed += h.owed_slices() - owed;
-                    let near = u8::from(h.near_bound());
-                    calls.units += request.record().div_ceil(SLICE_RECORDS) << near;
+                calls.owed += h.owed_slices() - owed;
+                if h.store.written().owes {
+                    let multiplier = if h.near_bound() { 2 } else { 1 };
+                    if h.store.flush_record_watermark().is_some() {
+                        // The default watermark takes four appends, a freeze, a sync and a root.
+                        let units = calls.fraction + multiplier * 7 * request.record();
+                        calls.units += units / (2 << 20);
+                        calls.fraction = units % (2 << 20);
+                    } else {
+                        calls.units += multiplier * request.record().div_ceil(SLICE_RECORDS);
+                    }
                 }
                 if entries == 100 && mode == Durability::Strict {
                     calls.strict.0 = calls.strict.0.max(io.write_bytes);
@@ -139,6 +146,42 @@ fn a_commit_call_pays_only_for_itself_at_3_000_mixed_rows() {
 #[ignore = "24,000 mixed rows, hourly"]
 fn a_commit_call_pays_only_for_itself_at_24_000_mixed_rows() {
     commit_calls(24_000);
+}
+
+#[test]
+fn a_commit_replies_before_its_worker_charge() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = NativeDirectory::new(1, Options::default())
+        .create(root.path(), 1, 1)
+        .unwrap();
+    while h.maintain().unwrap() {}
+    let batch = |n: u32| Batch::new((0..100).map(|at| mixed(n * 100 + at, 0))).unwrap();
+    for n in 0..3 {
+        h.commit(&batch(n), Durability::Strict).unwrap();
+    }
+    let owed = h.owed_slices();
+    assert!(owed > 0);
+    assert!(h.maintain().unwrap());
+    assert_eq!(h.owed_slices(), owed - 1);
+    for n in 3..5 {
+        h.take_io();
+        let owed = h.owed_slices();
+        h.commit(&batch(n), Durability::Strict).unwrap();
+        let io = h.take_io();
+        assert_eq!((io.maintenance_slices, io.sync_calls), (0, 1));
+        assert!(h.owed_slices() > owed);
+    }
+    let batch = batch(5);
+    let request = Request::measure(&batch);
+    let before = (h.log_occupancy(), h.owed_slices(), h.service.fraction);
+    assert_eq!(h.commit(&batch, Durability::Strict), Err(Refusal::Busy));
+    h.withdraw(request.bytes as usize, request.entries as usize);
+    assert_eq!(
+        (h.log_occupancy(), h.owed_slices(), h.service.fraction),
+        before
+    );
+    assert_eq!(h.take_io().write_calls, 0);
+    assert_eq!(h.get(&500_u32.to_be_bytes()).unwrap(), None);
 }
 
 /// A bulk request waits behind owed slices while 64 reads are queued: at most eight go in

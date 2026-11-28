@@ -176,9 +176,10 @@ fn schedule(
 /// Cuts the final strict reply at full mixed-batch occupancy, including loss of its
 /// unsynced head. The writer's open must keep the synced rows within the replay bound.
 fn fullest_mixed_replay(host: &NativeDirectory, batches: u32) -> Result<(usize, u64, u64), String> {
-    // Three mixed batches occupy at most three 1 MiB allocation steps across both logs.
-    // Recovery can read that extent once more from its freshly published log.
-    const READ_BOUND: u64 = 6 << 20;
+    // Five 825,232-byte batches fit beside the reserved light edit. A sixth does not.
+    // The frozen three and the live two occupy three and two 1 MiB steps. Recovery
+    // can read the five steps once more, applying at most 500 entries in each pass.
+    const READ_BOUND: u64 = 10 << 20;
     let root = tempfile::tempdir().unwrap();
     let mut h = host.create(root.path(), 11, 1).unwrap();
     let mixed = |batch: u32| {
@@ -191,7 +192,7 @@ fn fullest_mixed_replay(host: &NativeDirectory, batches: u32) -> Result<(usize, 
     while h.maintain().unwrap() {}
     for batch in 0..batches - 1 {
         h.commit(&mixed(batch), Durability::Strict).unwrap();
-        if batch == 1 {
+        if u64::from(batch + 1) == host.options.freeze_bytes.div_ceil(825_232) {
             h.maintain().unwrap();
         }
     }
@@ -217,7 +218,7 @@ fn fullest_mixed_replay(host: &NativeDirectory, batches: u32) -> Result<(usize, 
         assert!((1..=2).contains(&passes));
         let applied = passes * entries;
         most = (most.0 + 1, most.1.max(io.read_bytes), most.2.max(applied));
-        if io.read_bytes > READ_BOUND || records > 3 << 20 || applied > 600 || entries > 300 {
+        if io.read_bytes > READ_BOUND || records > 4 << 20 || applied > 1_000 || entries > 500 {
             rejected.get_or_insert(format!(
                 "fullest mixed replay read {} B, applied {applied} entries, and kept {entries} entries ({records} B of records), beyond its bound",
                 io.read_bytes
@@ -241,44 +242,46 @@ fn every_cut_of_a_full_mixed_log_keeps_replay_bounded() {
         7,
         Options {
             freeze_bytes: 4 << 20,
+            replay_bytes: 4 << 20,
             ..options
         },
     ))
     .unwrap_err();
     assert_eq!(
         seed,
-        "4194304 B freeze watermark exceeds 3145728 B of log records"
+        "4194304 B freeze watermark reaches 4194304 B of log records"
     );
     println!("4 MiB seed: {seed}");
     let control = NativeDirectory::with_options(
         7,
         Options {
             freeze_bytes: 1 << 20,
+            replay_bytes: 4 << 20,
             ..options
         },
     );
     for host in [control, native] {
         let watermark = host.options.freeze_bytes;
-        let (images, bytes, entries) = fullest_mixed_replay(&host, 3).unwrap();
+        let (images, bytes, entries) = fullest_mixed_replay(&host, 5).unwrap();
         println!("{watermark} B watermark: {images} cut images, up to {bytes} log bytes read and {entries} entry applications");
     }
     let seed = fullest_mixed_replay(
         &NativeDirectory::new(
             7,
             Options {
-                replay_bytes: 4 << 20,
+                replay_bytes: 5 << 20,
                 ..options
             },
         ),
-        4,
+        6,
     )
     .unwrap_err();
-    assert!(seed.contains("kept 400 entries"), "{seed}");
+    assert!(seed.contains("kept 600 entries"), "{seed}");
     println!("replay seed: {seed}");
 }
 
 fn watermark_bound(host: &NativeDirectory) -> Result<(), String> {
-    const LOG_RECORDS: u64 = 3 << 20;
+    const LOG_RECORDS: u64 = 4 << 20;
     let Options {
         freeze_bytes,
         replay_bytes,
@@ -291,10 +294,31 @@ fn watermark_bound(host: &NativeDirectory) -> Result<(), String> {
     }
     if freeze_bytes >= LOG_RECORDS {
         return Err(format!(
-            "{freeze_bytes} B freeze watermark exceeds {LOG_RECORDS} B of log records"
+            "{freeze_bytes} B freeze watermark reaches {LOG_RECORDS} B of log records"
         ));
     }
     Ok(())
+}
+
+#[test]
+fn a_commit_aborted_at_its_head_adds_no_worker_charge() {
+    let root = tempfile::tempdir().unwrap();
+    let host = NativeDirectory::new(7, Options::default());
+    let mut h = host.create(root.path(), 11, 1).unwrap();
+    while h.maintain().unwrap() {}
+    let batch = |key| Batch::new([Operation::Put(vec![key], vec![key; 825_193])]).unwrap();
+    for key in 1..=3 {
+        h.commit(&batch(key), Durability::Strict).unwrap();
+    }
+    let before = (h.owed_slices(), h.service.fraction);
+    assert!(before.0 > 0 && before.1 > 0);
+    let slots = host.active(root.path()).unwrap().join("0");
+    let inode = fs::metadata(slots).unwrap().ino();
+    *host.fault.borrow_mut() = Some(Box::new(move |op| {
+        matches!(op, NativeOp::Write(file, _, _) if *file == inode).then_some(io::ErrorKind::Other)
+    }));
+    assert!(h.commit(&batch(4), Durability::Strict).is_err());
+    assert_eq!((h.owed_slices(), h.service.fraction), before);
 }
 
 #[test]

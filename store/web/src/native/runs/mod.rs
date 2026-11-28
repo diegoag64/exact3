@@ -36,6 +36,7 @@ mod clean;
 mod hold;
 #[cfg(feature = "observe")]
 pub use hold::Step as JobStep;
+pub use hold::SLICE as APPEND_BYTES;
 pub mod list;
 mod policy;
 mod read;
@@ -800,6 +801,13 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             || parts.lacking()
             || parts.values_owed()
             || parts.cleaning_owed()
+    }
+
+    /// The byte watermark when a full log, live or frozen, needs a flush.
+    pub fn flush_record_watermark(&self) -> Option<u64> {
+        let s = &self.store;
+        let watermark = s.options.freeze_bytes;
+        (s.log.record_bytes.max(s.frozen_records) > watermark).then_some(watermark.max(1))
     }
 
     /// Whether the worker serves requests: value cleaning then takes files half dead and

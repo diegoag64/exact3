@@ -39,7 +39,7 @@ fn held(seed: Seed) -> Result<(), &'static str> {
     writer.commit(&row(1, small), Durability::Strict).unwrap();
     while writer.maintain().unwrap() {}
     let active = directory.active(root.path()).unwrap();
-    let next = row(2, 3_200_000);
+    let next = row(2, 3_300_000);
     let before = image(&active);
     let start = writer.store.written().maintained;
     writer.take_io();
@@ -62,14 +62,14 @@ fn held(seed: Seed) -> Result<(), &'static str> {
                 return Err("a held commit changed the partition bytes");
             }
         }
-        assert!(writer.commit_held(3_200_013, 1));
+        assert!(writer.commit_held(3_300_013, 1));
     }
     assert_eq!(image(&active), before);
     assert_eq!(writer.get(&[2]).unwrap(), None);
     // A freeze, the flush of a small log in parts and its publication.
     let bound = 2 * (small + 4096).div_ceil(Options::default().slice_bytes) as u64 + 8;
     let mut calls = 0;
-    while writer.commit_held(3_200_013, 1) {
+    while writer.commit_held(3_300_013, 1) {
         calls += 1;
         if calls > bound {
             return Err("held bulk exceeded its slice bound");
@@ -77,7 +77,7 @@ fn held(seed: Seed) -> Result<(), &'static str> {
         writer.maintain().unwrap();
     }
     writer.commit(&next, Durability::Relaxed).unwrap();
-    assert_eq!(writer.get(&[2]).unwrap(), Some(vec![2; 3_200_000]));
+    assert_eq!(writer.get(&[2]).unwrap(), Some(vec![2; 3_300_000]));
     Ok(())
 }
 
@@ -108,7 +108,7 @@ fn replay_refusal_does_not_seal_the_preceding_strict_group() {
         .unwrap();
     let active = directory.active(root.path()).unwrap();
     let before = image(&active);
-    let batch = row(2, 3_050_000);
+    let batch = row(2, 4_050_000);
     writer.take_io();
     assert_eq!(
         writer.commit(&batch, Durability::Relaxed),
@@ -126,7 +126,7 @@ fn native_light_edit_passes_bulk_without_a_slice() {
         let directory = NativeDirectory::new(1, Options::default());
         let mut writer = directory.create(root.path(), 1, 1).unwrap();
         writer.commit(&row(1, bytes), Durability::Relaxed).unwrap();
-        let page = row(2, 3_300_000);
+        let page = row(2, 4_050_000);
         assert_eq!(
             writer.commit(&page, Durability::Relaxed),
             Err(Refusal::Busy)

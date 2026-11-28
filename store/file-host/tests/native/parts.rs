@@ -9,6 +9,14 @@ mod apart;
 #[path = "clean.rs"]
 mod clean;
 
+fn page_needing_empty_logs() -> (Batch, usize) {
+    let key = b"page";
+    let value_len =
+        exact_store_api::MAX_BATCH_BYTES - 65_562 - exact_store_api::ENTRY_HEADER_BYTES - key.len();
+    let page = Batch::new([Operation::Put(key.to_vec(), vec![0; value_len])]).unwrap();
+    (page, 4 + 8 + key.len() + value_len)
+}
+
 fn options() -> exact_store_web::Options {
     exact_store_web::Options {
         freeze_bytes: 1,
@@ -171,11 +179,10 @@ fn agrees_paced(
                 (0, true) => {
                     // A page that fits only into empty logs is refused, and its need for
                     // room freezes the live log.
-                    let page = vec![0; 3_200_000];
-                    let page = Batch::new([Operation::Put(b"page".to_vec(), page)]).unwrap();
+                    let (page, request_bytes) = page_needing_empty_logs();
                     assert_eq!(h.commit(&page, Durability::Relaxed), Err(Refusal::Busy));
                     let more = h.maintain();
-                    h.withdraw(4 + 8 + 4 + 3_200_000, 1);
+                    h.withdraw(request_bytes, 1);
                     more
                 }
                 _ => h.maintain(),

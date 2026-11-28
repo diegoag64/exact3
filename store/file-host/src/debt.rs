@@ -1,8 +1,10 @@
 use crate::pool::UNIT;
 use exact_store_api::{Batch, Durability, Refusal, ENTRY_HEADER_BYTES, MAX_BATCH_BYTES};
+use exact_store_web::native::runs::APPEND_BYTES;
 use exact_store_web::Options;
 
 pub(crate) const LIGHT_BYTES: u64 = exact_store_web::native::COPY_LIMIT as u64;
+pub(crate) const REPLAY_BYTES: u64 = 4 << 20;
 const LIGHT_ENTRIES: u64 = 32;
 const RECORD_OVERHEAD: u64 = 32;
 const REQUEST_COUNT: u64 = 4;
@@ -112,7 +114,7 @@ fn charge(record: u64, durability: Durability) -> u64 {
         + (unit - 1) * u64::from(durability == Durability::Strict)
 }
 
-/// Records committed for each slice the worker owes while work is owed.
+/// Records committed for each slice owed by work other than a flush.
 pub(crate) const SLICE_RECORDS: u64 = 256 << 10;
 /// Light commits, reads and refills served in a row before owed work.
 pub(crate) const JUMPS: u32 = 8;
@@ -123,6 +125,7 @@ pub(crate) const JUMPS: u32 = 8;
 #[derive(Default)]
 pub(crate) struct Service {
     pub owed: u64,
+    pub(super) fraction: u64,
     pub jumped: std::cell::Cell<u32>,
     /// A bulk and a light request refused at the logs' bound, until admitted or withdrawn.
     pub need: [bool; 2],
@@ -150,6 +153,10 @@ pub enum ServiceSeed {
     UnlimitedJumps,
     /// Each commit owes one slice, whatever its records.
     OnePerCommit,
+    /// A flush is charged as other work, one slice per 256 KiB of records.
+    PreviousCharge,
+    /// An admitted commit adds no worker charge.
+    NoCharge,
     /// No space bound: a bulk commit is admitted whatever the run files hold.
     NoSpaceBound,
     /// An owed witness waits for idle, a freeze or a close: no deadline in work.
@@ -169,7 +176,13 @@ pub enum ServiceSeed {
 impl Service {
     /// An admitted commit: its need is met, a bulk commit ends a run of jumps, and while
     /// work is owed its records owe slices, twice as many `near` a bound.
-    pub fn committed(&mut self, request: &Request, owes: bool, near: bool) {
+    pub fn committed(
+        &mut self,
+        request: &Request,
+        owes: bool,
+        near: bool,
+        flush_watermark: Option<u64>,
+    ) {
         let light = request.light();
         self.need[usize::from(light)] = false;
         self.space = false;
@@ -182,7 +195,26 @@ impl Service {
                 self.owed += 1;
                 return;
             }
-            self.owed += request.record().div_ceil(SLICE_RECORDS) << u8::from(near);
+            #[cfg(any(test, feature = "observe"))]
+            if self.seed == ServiceSeed::NoCharge {
+                return;
+            }
+            #[cfg(any(test, feature = "observe"))]
+            let flush_watermark =
+                flush_watermark.filter(|_| self.seed != ServiceSeed::PreviousCharge);
+            let records = request.record();
+            let multiplier = 1 << u8::from(near);
+            self.owed += if let Some(watermark) = flush_watermark {
+                // A freeze, the table's appends, a sync and a root.
+                let calls = 3 + watermark.div_ceil(APPEND_BYTES);
+                let units = u128::from(records) * u128::from(calls) * multiplier
+                    + u128::from(self.fraction);
+                let whole = units / u128::from(watermark);
+                self.fraction = (units % u128::from(watermark)) as u64;
+                whole as u64
+            } else {
+                records.div_ceil(SLICE_RECORDS) << u8::from(near)
+            };
         }
     }
 

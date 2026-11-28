@@ -11,8 +11,10 @@ fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--ignored") {
         // Cargo shares these arguments with the service row's libtest harnesses.
-        if args.iter().any(|arg| arg == "edit-law") {
-            workload::run(&["edit-law".into()]);
+        for law in ["edit-law", "pace-law"] {
+            if args.iter().any(|arg| arg == law) {
+                workload::run(&[law.into()]);
+            }
         }
     } else {
         workload::run(&args);

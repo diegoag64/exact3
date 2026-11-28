@@ -6,7 +6,7 @@
 //! held and the longest wait of one, in calls; time is not read.
 use crate::pace::{commits, history_edits, one_mib_directory, EditKind, History};
 use exact_store_api::{Batch, Durability, Operation, Refusal, Store, StoreDirectory};
-use exact_store_file_host::{Handle, NativeDirectory};
+use exact_store_file_host::{Handle, NativeDirectory, ServiceSeed};
 use exact_store_web::native::runs::{Counts, Seed};
 use exact_store_web::Options;
 use std::{fs, path::Path};
@@ -60,6 +60,14 @@ struct Reading {
     held: u64,
     wait: u64,
     held_slices: u64,
+    bound_offers: u64,
+    unbound_wait: u64,
+    /// Replies with log room that waited behind eight calls or more.
+    unbound_long: u64,
+    unbound_held: u64,
+    drain: Vec<exact_store_web::native::runs::Maintenance>,
+    owed_at_end: u64,
+    calls_to_idle: u64,
     log: (u64, u64, u64),
     /// The largest physical log file and the open at the largest occupied extent.
     log_file: u64,
@@ -246,7 +254,11 @@ impl Driver {
         let entries = batch.entries().count();
         let bytes = 4 + 8 * entries + payload;
         let (mut idle, mut waited) = (0, 0);
-        self.r.held += u64::from(self.h.commit_held(bytes, entries));
+        let bound = self.h.log_room_held(bytes, entries, durability);
+        self.r.bound_offers += u64::from(bound);
+        let held = self.h.commit_held(bytes, entries);
+        self.r.held += u64::from(held);
+        self.r.unbound_held += u64::from(held && !bound);
         loop {
             while self.h.commit_held(bytes, entries) && self.slice()? {
                 waited += 1;
@@ -280,6 +292,10 @@ impl Driver {
             }
         }
         self.r.wait = self.r.wait.max(waited);
+        if !bound {
+            self.r.unbound_wait = self.r.unbound_wait.max(waited);
+            self.r.unbound_long += u64::from(waited >= 8);
+        }
         Ok(())
     }
 }
@@ -298,7 +314,7 @@ fn drive_files(
     seed: Seed,
 ) -> (Reading, std::collections::BTreeMap<String, Vec<u8>>) {
     let host = NativeDirectory::new(1, Options::default()).with_seed(seed);
-    drive_on(&host, history, rows, backlog, false)
+    drive_on(&host, history, rows, backlog, false, ServiceSeed::None)
 }
 
 fn drive_on(
@@ -307,9 +323,11 @@ fn drive_on(
     rows: u32,
     backlog: bool,
     measure_replay: bool,
+    service: ServiceSeed,
 ) -> (Reading, std::collections::BTreeMap<String, Vec<u8>>) {
     let dir = tempfile::tempdir().unwrap();
-    let h = host.create(dir.path(), 1, 1).unwrap();
+    let mut h = host.create(dir.path(), 1, 1).unwrap();
+    h.seed_service(service);
     let mut x = Driver {
         h,
         counts: Counts::default(),
@@ -359,7 +377,15 @@ fn drive_on(
             let large = Operation::Put(b"large".to_vec(), vec![7; 300 << 10]);
             x.offer(&Batch::new([large]).unwrap(), Durability::Strict)?;
         }
-        while x.slice()? {}
+        x.r.owed_at_end = x.h.owed_slices();
+        loop {
+            x.r.calls_to_idle += 1;
+            let more = x.slice()?;
+            x.r.drain.push(x.h.service_work().0);
+            if !more {
+                break;
+            }
+        }
         Ok(())
     };
     if let Err(e) = run(&mut x) {
@@ -469,10 +495,24 @@ fn freeze_watermark_keeps_flush_barriers_and_waits_bounded() {
             } else {
                 u64::from(rows.div_ceil(350))
             };
-            let read = |host| drive_on(&host, history, rows, false, true).0;
-            let before = read(one_mib_directory());
-            let after = read(NativeDirectory::new(1, options));
-            for (which, r) in [("1 MiB", &before), ("candidate", &after)] {
+            let read = |host, seed| drive_on(&host, history, rows, false, true, seed).0;
+            let before = read(one_mib_directory(), ServiceSeed::PreviousCharge);
+            let after = read(NativeDirectory::new(1, options), ServiceSeed::None);
+            let mut readings = vec![("1 MiB", &before), ("candidate", &after)];
+            let previous = (history == History::Aged).then(|| {
+                let host = NativeDirectory::with_options(
+                    1,
+                    Options {
+                        freeze_bytes: 2 << 20,
+                        ..options
+                    },
+                );
+                read(host, ServiceSeed::PreviousCharge)
+            });
+            if let Some(previous) = &previous {
+                readings.push(("main", previous));
+            }
+            for (which, r) in readings {
                 let count = |name: &str| r.calls.get(name).map_or(0, Vec::len);
                 let flush = r
                     .calls
@@ -490,13 +530,18 @@ fn freeze_watermark_keeps_flush_barriers_and_waits_bounded() {
                 println!(
                     "WATERMARK {history:?} {rows} {which}: batches {batches}, freezes {}, flushes {}, \
                      flush barriers {flush}, all file barriers {barriers}, dirs {dirs}, held slices {}, \
-                     offers held {}, max wait {}, log occupancy {:?}, largest file {}, replay {:?}, \
+                     offers held {}, max wait {}, end debt {}, drain calls {}, bound offers {}, held with room {}, max wait with room {}, log occupancy {:?}, largest file {}, replay {:?}, \
                      flush publication {}, frozen payload {}, holder appends {holder}, findings {:?}, {:?}",
                     count("freeze"),
                     count("flush root"),
                     r.held_slices,
                     r.held,
                     r.wait,
+                    r.owed_at_end,
+                    r.calls_to_idle,
+                    r.bound_offers,
+                    r.unbound_held,
+                    r.unbound_wait,
                     r.log,
                     r.log_file,
                     r.replay,
@@ -515,7 +560,7 @@ fn freeze_watermark_keeps_flush_barriers_and_waits_bounded() {
                         "{history:?} {rows} {which}: accepted {batches} batches, expected {expected}"
                     ));
                 }
-                if r.log.0 > options.replay_bytes
+                if r.log.0 > 4 << 20
                     || r.log.1 > options.replay_entries
                     || r.log.2 > options.backpressure_bytes
                 {
@@ -533,7 +578,25 @@ fn freeze_watermark_keeps_flush_barriers_and_waits_bounded() {
                 if !(1..=24 << 20).contains(&r.replay.0) || r.replay.1 != r.log.1 {
                     failures.push(format!("{history:?} {rows} {which}: replay read {} B and kept {} entries, expected at most 24 MiB and exactly {} entries", r.replay.0, r.replay.1, r.log.1));
                 }
+                if history == History::Aged {
+                    println!("{which} {rows} drain {:?}", r.drain);
+                }
                 if which == "candidate" && history == History::Aged {
+                    let previous = previous.as_ref().unwrap();
+                    // With log room a reply waits behind eight calls only where work other
+                    // than the flush is charged double near the run files' space bound:
+                    // two replies of the 24,000-row history. At the history's end the worker
+                    // owes at most the calls of one flush and one merge.
+                    if r.unbound_long > 2
+                        || r.owed_at_end > 12
+                        || r.calls_to_idle > 12
+                        || r.held_slices > previous.held_slices
+                        || r.held.saturating_sub(previous.held)
+                            > previous.bound_offers.saturating_sub(r.bound_offers)
+                    {
+                        failures.push(format!("{rows} aged: {} replies behind eight calls or more with room, debt/drain {}/{}, held calls/offers {}/{} and {} bound offers",
+                            r.unbound_long, r.owed_at_end, r.calls_to_idle, r.held_slices, r.held, r.bound_offers));
+                    }
                     failures.extend(
                         flush_barrier_bound(flush, batches)
                             .err()
@@ -664,7 +727,24 @@ fn seeded_job_built_whole_in_its_first_call_is_refused() {
 #[ignore = "three aged histories at 24,000 rows, about twenty seconds, hourly"]
 fn a_job_across_calls_reads_its_inputs_once() {
     let reads = |seed| {
-        let r = drive(History::Aged, 24_000, false, seed);
+        // Both builds get the same job inputs under the fixed admission and charge.
+        let host = NativeDirectory::with_options(
+            1,
+            Options {
+                freeze_bytes: 2 << 20,
+                ..Options::default()
+            },
+        )
+        .with_seed(seed);
+        let r = drive_on(
+            &host,
+            History::Aged,
+            24_000,
+            false,
+            false,
+            ServiceSeed::PreviousCharge,
+        )
+        .0;
         assert!(
             r.findings.is_empty() || seed != Seed::None,
             "{:?}",

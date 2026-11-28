@@ -535,7 +535,7 @@ fn native(
 fn counted_native_first_sync() {
     for (rows, mixed, chunk) in [
         (3_000, true, 480),
-        (8_000, false, 1_000),
+        (16_000, false, 1_000),
         (24_000, true, 480),
     ] {
         let case = Case {
