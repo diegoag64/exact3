@@ -358,8 +358,9 @@ fn ordinary_addresses_publish() {
                 FORM,
             ),
         ),
+        // Both mutation doors check the live mount and return the original reply verdict.
         ("body",
-            ["54e968ef0382eb1a5439d830d1c19742c131e56927311c347ac4a1aff1cb387c", "89275cc3bcd2e4d398d88fb2e84d81a01447c4066be06d9d8ff2881192c8fd0b"], mutation("https://requests.example/write")),
+            ["9d67dac8872cb153246aff7ce6243c66c561c4d8c5a4b80defdb2b2bec7c8c21", "48efed7eabd65699d6b31f28255d6ed6d9ebb37a7b03e79d7c1e2c4ea4d0b507"], mutation("https://requests.example/write")),
         ("off",
             ["1c9f6e3b844d8f70dfa02d87ce1e143ca3a5a700cd0976987479f3839dc30937", "4f9dab581067c38c18ae7a702553737d57d0f6ad210b26ab9e7088349ecbc7cd"], field(QUERY, r#"autocomplete="off""#)),
         ("amount",

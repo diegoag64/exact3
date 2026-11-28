@@ -22,5 +22,7 @@
 # Authored Back matches the fragment entry (+14 raw, -16 Brotli).
 # The scoped pane reuses its authored router input and omits the unread tab.
 # The selected editor settles against its starting binding and path refusals carry their code.
-script = 40669
-script_brotli = 11269
+# The mount check refuses late resource replies after retirement (+37 raw / +12 Brotli).
+# A refused resource commit returns its original verdict after settling the request (+17 raw / +20 Brotli).
+script = 40723
+script_brotli = 11301
