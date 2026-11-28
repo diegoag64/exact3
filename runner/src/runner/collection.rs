@@ -36,18 +36,10 @@ impl<D: DataSource> Runner<D> {
         view: ViewId,
         bounds: bool,
     ) -> Option<CollectionFeedbackInputs<impl ExactSizeIterator<Item = (ViewId, u64)> + '_>> {
-        let tree = self.tree.as_ref()?;
-        let collection = if bounds {
-            tree.collection_on_path(self.kernel.arena(), view)?
-        } else {
-            tree.mounted_collection(view)?
-        };
+        let lists = self.links.lists?;
+        let arena = bounds.then(|| self.kernel.arena());
+        let (collection, extent) = (lists.scroll_collection)(self.tree.as_ref()?, view, arena)?;
         let (axis, revision, sequence, rows) = collection.scroll_feedback_inputs();
-        let extent = if bounds {
-            collection.total_height()
-        } else {
-            0.0
-        };
         Some((axis, revision, sequence, extent, rows))
     }
     /// The committed correction and whether every mounted row is measured.
@@ -55,7 +47,8 @@ impl<D: DataSource> Runner<D> {
         &self,
         view: ViewId,
     ) -> Option<(Option<AnchorCorrection>, bool)> {
-        let collection = self.tree.as_ref()?.mounted_collection(view)?;
+        let lists = self.links.lists?;
+        let (collection, _) = (lists.scroll_collection)(self.tree.as_ref()?, view, None)?;
         Some(collection.scroll_settlement())
     }
     /// The committed roots in layout order.
@@ -133,6 +126,7 @@ impl<D: DataSource> Runner<D> {
     /// Pre-commit errors return Err; an edge refusal accompanies the
     /// committed receipts in Advanced.error. Hosts must consume both. No timers
     /// advance. Without an edge handler, no resources or keys are evaluated.
+    #[inline(never)]
     pub fn collection_feedback_filled(
         &mut self,
         feedback: CollectionFeedback,
@@ -148,13 +142,27 @@ impl<D: DataSource> Runner<D> {
                 "invalid collection feedback".into(),
             )));
         }
+        let mut result = Advanced {
+            receipts: Vec::new(),
+            now_ms: self.now_ms,
+            error: None,
+            stopped_on_request: false,
+            needs_apply: false,
+        };
+        let Some(lists) = self.links.lists else {
+            // A report that reaches no list did no instance work.
+            if let Some(tree) = &mut self.tree {
+                tree.last_work = Default::default();
+            }
+            return Ok(result);
+        };
         let view = feedback.view;
         let mut tree = self.tree.take().expect("booted");
         let mut ids = std::mem::take(&mut self.ids);
         // A report is its own transaction: refused, the lists are as they were.
         let mut turn = self.spare_turn.take().unwrap_or_default();
         ids.mark(&mut turn);
-        let (turn, result) = {
+        let (turn, updated) = {
             let cell_margins = |view| super::collection::cell_margins(&self.kernel, view);
             let scroll_margin = |view| scroll_margin(&self.kernel, view);
             let scroll_padding = |view| scroll_padding(&self.kernel, view);
@@ -171,7 +179,7 @@ impl<D: DataSource> Runner<D> {
                 update.cell_margins = Some(&cell_margins);
             }
             update.turn = Some(turn);
-            let result = tree.update_collection(&mut update, feedback, fill);
+            let result = (lists.feedback)(&mut tree, &mut update, feedback, fill);
             let turn = update.turn.take().expect("given");
             let result = result.map(|changed| {
                 (
@@ -188,7 +196,7 @@ impl<D: DataSource> Runner<D> {
         };
         self.tree = Some(tree);
         self.ids = ids;
-        let ((changed, edge), ops, surfaces) = match result {
+        let ((changed, edge), ops, surfaces) = match updated {
             Ok((changed, ops, surfaces, notes, renewed, shown, refused)) => {
                 self.notes = notes;
                 self.renewed = renewed;
@@ -202,13 +210,6 @@ impl<D: DataSource> Runner<D> {
                 self.end_turn(turn, false);
                 return Err(error.into());
             }
-        };
-        let mut result = Advanced {
-            receipts: Vec::new(),
-            now_ms: self.now_ms,
-            error: None,
-            stopped_on_request: false,
-            needs_apply: false,
         };
         // A row that showed with animations waiting on it is a commit of its
         // own when the report changed nothing else (LLP 1055 D13).
@@ -614,5 +615,41 @@ pub(super) mod tests {
                 assert!(!within_bound(&runner.collection(old.view).unwrap()));
             }
         }
+    }
+
+    /// A product that selects no lists entry answers a valid report with
+    /// nothing, and reads no instance work for it.
+    #[test]
+    fn a_report_without_the_lists_entry_does_no_work() {
+        let plan = contract::compile(
+            r#"component App
+  view
+    scroll height=80 width=180 testId="scroller"
+      view height=400
+"#,
+        )
+        .unwrap();
+        let mut runner =
+            Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
+        runner.links.lists = None;
+        assert!(runner.last_instance_work().nodes_visited > 0);
+        let handle = runner.kernel().find_first_by_test_id("scroller").unwrap();
+        let view = runner.kernel().node_by_key(handle).unwrap().id;
+        let report = CollectionFeedback {
+            view,
+            revision: 0,
+            scroll_sequence: 1,
+            offset: 0.0,
+            port_main: 80.0,
+            port_cross: 180.0,
+            cross: 180.0,
+            padding: [0.0; 2],
+            focus_view: None,
+            interaction_view: None,
+            measurements: Vec::new(),
+        };
+        let advanced = runner.collection_feedback(report).unwrap();
+        assert!(advanced.receipts.is_empty() && advanced.error.is_none());
+        assert_eq!(runner.last_instance_work(), Default::default());
     }
 }

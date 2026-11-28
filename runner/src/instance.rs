@@ -70,6 +70,8 @@ pub struct ListLinks {
     pub(crate) kept_json: fn(&Tree) -> String,
     /// What the platform covers of a list's port, where no row is aligned.
     pub(crate) covered: fn(&mut Tree, ViewId, [f64; 2]) -> bool,
+    pub(crate) scroll_collection: ScrollCollectionLink,
+    pub(crate) feedback: ListFeedbackLink,
 }
 
 impl ListLinks {
@@ -86,6 +88,17 @@ pub(crate) struct ListSeekLinks {
 
 type ScrollAnchorLink = fn(&Tree, &Kernel, ViewId, f64, f64, f64, f64) -> Option<(Value, f64)>;
 type RevealIndexLink = fn(&mut Tree, &mut Update<'_>, ViewId, usize) -> Result<bool, InstanceError>;
+type ScrollCollectionLink = for<'a> fn(
+    &'a Tree,
+    ViewId,
+    Option<&exact_kernel::arena::NodeArena>,
+) -> Option<(&'a collection::Collection, f64)>;
+type ListFeedbackLink = fn(
+    &mut Tree,
+    &mut Update<'_>,
+    collection::CollectionFeedback,
+    collection::CollectionFill,
+) -> Result<(bool, Option<collection::CollectionEdges>), InstanceError>;
 
 type CreateList = fn(
     &mut Update<'_>,
@@ -127,6 +140,8 @@ pub static LISTS_WITHOUT_SEEK: ListLinks = ListLinks {
     scroll_anchor: Tree::collection_scroll_anchor,
     kept_json: Tree::kept_positions_json,
     covered: Tree::set_list_covered,
+    scroll_collection: Tree::scroll_collection,
+    feedback: Tree::update_collection,
 };
 
 /// A list engine's state where the plan has no way to reach it: admission
@@ -1287,6 +1302,10 @@ pub struct Tree {
 }
 
 impl Tree {
+    pub(crate) fn layout_roots(&self) -> &[ViewId] {
+        &self.last_roots
+    }
+
     /// Realize the plan's root sites.
     pub fn create(u: &mut Update<'_>) -> Result<Tree, InstanceError> {
         let children = realize(u, None, None, &[])?;

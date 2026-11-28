@@ -113,19 +113,25 @@ impl Collection {
     }
 }
 impl Tree {
-    pub(crate) fn layout_roots(&self) -> &[ViewId] {
-        &self.last_roots
-    }
-
-    pub(crate) fn collection_on_path(
+    pub(crate) fn scroll_collection(
         &self,
-        arena: &NodeArena,
         view: ViewId,
-    ) -> Option<&Collection> {
+        bounds: Option<&NodeArena>,
+    ) -> Option<(&Collection, f64)> {
         if !self.has_collections {
             return None;
         }
-        find_collection(&self.children, view, Some((arena, arena.slot_of(view)?)))
+        let path = match bounds {
+            Some(arena) => Some((arena, arena.slot_of(view)?)),
+            None => None,
+        };
+        let collection = find_collection(&self.children, view, path)?;
+        let extent = if bounds.is_some() {
+            collection.total_height()
+        } else {
+            0.0
+        };
+        Some((collection, extent))
     }
 
     pub(crate) fn mounted_collection(&self, view: ViewId) -> Option<&Collection> {
@@ -972,8 +978,8 @@ impl Tree {
         arena: &NodeArena,
         view: ViewId,
     ) -> Option<(ListAxis, f64)> {
-        let collection = self.collection_on_path(arena, view)?;
-        Some((collection.axis, collection.total_height()))
+        let (collection, extent) = self.scroll_collection(view, Some(arena))?;
+        Some((collection.axis, extent))
     }
 }
 
