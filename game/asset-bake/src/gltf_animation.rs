@@ -187,6 +187,15 @@ pub(crate) fn read(
                     .map_err(|w| no("A-model-keys", &format!("{location}.keys[{i}]"), w))?;
                 if track != 1 {
                     v[3] = 0.0;
+                } else if factor == 1 && output.kind != 5126 {
+                    let length = v
+                        .iter()
+                        .map(|x| f64::from(*x) * f64::from(*x))
+                        .sum::<f64>()
+                        .sqrt();
+                    if length > 0.0 {
+                        v = v.map(|x| (f64::from(x) / length) as f32);
+                    }
                 }
                 Ok(v)
             };

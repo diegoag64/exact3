@@ -22,7 +22,9 @@
 //! frame, snapped to its texels so a still scene's shadows stand still.
 #![forbid(unsafe_code)]
 
+mod animate;
 mod cascade;
+pub use animate::{animation_list, Animate, AnimationState};
 mod clusters;
 mod lamps;
 pub use lamps::{list as lamp_list, Lamp, Spot};
@@ -36,7 +38,7 @@ mod text;
 use exact_game_core::components;
 use exact_game_core::math::Vec3;
 
-pub use producer::models::{ArrivalFault, ModelArrival, ModelAssets, ModelLook};
+pub use producer::models::{Animated, ArrivalFault, ModelArrival, ModelAssets, ModelLook};
 #[doc(hidden)]
 pub use producer::SolidsFault;
 pub use producer::{Solids, MODEL_PARTS, RESERVED_PARTS};

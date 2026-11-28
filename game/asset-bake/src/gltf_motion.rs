@@ -302,6 +302,7 @@ fn build_inner(json: &Json, bin: &[u8], path: &str, hz: u32) -> Result<BakedMode
     }
     let required = bindings
         .iter()
+        .filter(|b| b.weights == NONE)
         .map(|b| b.node)
         .chain(weights.iter().flat_map(|w| {
             w.joints

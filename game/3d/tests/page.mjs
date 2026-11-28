@@ -11,15 +11,17 @@ import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 const { chromium: choose } = await import('../../../tools/browser/launch.mjs');
-import { NIGHTLY, NIGHTLY_CARGO, NIGHTLY_RUSTC, assertNoRefusalSentences } from '../../web/build.mjs';
+import { NIGHTLY, NIGHTLY_CARGO, NIGHTLY_RUSTC, assertNoRefusalSentences, assertKindCeilings, functionKind } from '../../web/build.mjs';
+import { ledger, assertNoOrderedMap } from '../../web/build-ledger.mjs';
 import { cargoArtifact } from '../../scripts/artifact.mjs';
 
 const seed = process.argv.includes('--seed') ? process.argv[process.argv.indexOf('--seed') + 1] : '';
 assert(['', 'host-constant'].includes(seed), `unknown seed ${seed}; fix: name host-constant or none`);
 const models = process.argv.includes('--models');
+const animated = process.argv.includes('--animated');
 const clusters = process.argv.includes('--clusters');
-const example = clusters ? 'clusters_wasm' : models ? 'models_wasm' : 'lit3d_wasm';
-const dist = resolve(clusters ? 'game/target/clusters-page' : models ? 'game/target/models-page' : 'game/target/lit3d-page');
+const example = animated ? 'animated_wasm' : clusters ? 'clusters_wasm' : models ? 'models_wasm' : 'lit3d_wasm';
+const dist = resolve(animated ? 'game/target/animated-page' : clusters ? 'game/target/clusters-page' : models ? 'game/target/models-page' : 'game/target/lit3d-page');
 const base = { ...process.env, CARGO_BUILD_JOBS: '4', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0' };
 async function run(args, more = {}) {
   const child = Bun.spawn(args, { stdout: 'inherit', stderr: 'inherit', env: { ...base, ...more } });
@@ -27,7 +29,7 @@ async function run(args, more = {}) {
 }
 await rm(dist, { recursive: true, force: true });
 await mkdir(`${dist}/shared`, { recursive: true });
-await run(['cargo', 'test', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-3d', '--test', clusters ? 'cluster_pixels' : models ? 'models' : 'example', clusters ? 'room_picture' : models ? 'three_lit_models_draw_and_an_override_changes_only_its_instance' : 'the_example_is_its_kept_picture'], { [clusters ? 'CLUSTER_RECORD' : models ? 'MODEL_RECORD' : 'LIT3D_RECORD']: `${dist}/native.json` });
+await run(['cargo', 'test', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-3d', '--test', animated ? 'animated' : clusters ? 'cluster_pixels' : models ? 'models' : 'example', animated ? 'the_arm_turns_on_a_device' : clusters ? 'room_picture' : models ? 'three_lit_models_draw_and_an_override_changes_only_its_instance' : 'the_example_is_its_kept_picture', ...(animated ? ['--', '--ignored'] : [])], { [animated ? 'ANIMATED_RECORD' : clusters ? 'CLUSTER_RECORD' : models ? 'MODEL_RECORD' : 'LIT3D_RECORD']: `${dist}/native.json` });
 if (models) await run(['cargo', 'test', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-3d', '--test', 'sampling', 'repeating_and_clamped_mip_edges_draw_together'], { MODEL_SAMPLING_RECORD: `${dist}/sampling.json` });
 if (models) await run(['cargo', 'test', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-3d', '--test', 'sampling', 'model_shader_addresses_each_axis_at_each_mip'], { MODEL_MIP_RECORD: `${dist}/model-mips.json` });
 // Each page is the example's wasm as a delivery builds it: stable as is, and the
@@ -42,8 +44,18 @@ for (const [name, cargo, rustc, more] of pages) {
     CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z', CARGO_PROFILE_RELEASE_STRIP: 'debuginfo',
   } });
   await copyFile(module, `${dist}/${name}.wasm`);
-  if (models) assertNoRefusalSentences(await readFile(`${dist}/${name}.wasm`));
-  if (models) await run([process.execPath, 'game/scripts/optimizer.mjs', `${dist}/${name}.wasm`, `${dist}/${name}-optimized.wasm`]);
+  if (models || animated) assertNoRefusalSentences(await readFile(`${dist}/${name}.wasm`));
+  if (animated) {
+    const { functions } = ledger(await readFile(`${dist}/${name}.wasm`)), kinds = {};
+    assertNoOrderedMap(functions);
+    for (const f of functions) {
+      const kind = functionKind(f.name);
+      kinds[kind] ??= { bytes: 0 };
+      kinds[kind].bytes += f.bytes;
+    }
+    assertKindCeilings(kinds, { ordered: 0 });
+  }
+  if (models || animated) await run([process.execPath, 'game/scripts/optimizer.mjs', `${dist}/${name}.wasm`, `${dist}/${name}-optimized.wasm`]);
   if (models) {
     const sampling = await cargoArtifact(['build', '--release', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-3d', '--example', 'sampling_wasm', '--target', 'wasm32-unknown-unknown', ...cargo], { name: 'sampling_wasm', kind: 'example', extension: 'wasm' }, { env: {
       ...more, CARGO_TARGET_DIR: target, CARGO_ENCODED_RUSTFLAGS: [...remaps, ...rustc].join('\x1f'),
@@ -57,7 +69,7 @@ const ring = await cargoArtifact(['build', '--release', '--manifest-path', 'gpu/
 await copyFile(ring, `${dist}/fixture.wasm`);
 for (const name of ['command-reader.mjs', 'reply-schema.mjs', 'page.mjs', 'ring.mjs']) await copyFile(`gpu/ring/${name}`, `${dist}/${name}`);
 await copyFile('gpu/web/shared/replies.mjs', `${dist}/shared/replies.mjs`);
-for (const name of clusters ? ['room'] : models ? [] : ['example', 'shadowed']) {
+for (const name of clusters ? ['room'] : models || animated ? [] : ['example', 'shadowed']) {
   const kept = (await readFile(`game/3d/tests/${name}.hex`, 'utf8')).replace(/\s/g, '');
   await writeFile(`${dist}/${name}.hex`, kept);
 }
@@ -122,7 +134,7 @@ export async function check(name) {
     const d = band(picture, hex(native[i].picture)); bands.push(d);
     if (d > 2) failures.push(name + ' picture ' + i + ' is ' + d + ' from native');
   }
-  for (const [i, file] of ${clusters ? JSON.stringify([[0, 'room']]) : models ? '[]' : JSON.stringify([[0, 'example'], [2, 'shadowed']])}) {
+  for (const [i, file] of ${clusters ? JSON.stringify([[0, 'room']]) : models || animated ? '[]' : JSON.stringify([[0, 'example'], [2, 'shadowed']])}) {
     const k = band(read[i], hex(await (await fetch('./' + file + '.hex')).text())); kept.push(k);
     if (k > 2) failures.push(name + ' picture ' + i + ' is ' + k + ' from the kept ' + file);
   }
@@ -134,6 +146,15 @@ export async function check(name) {
       const run = n => { const t = performance.now(); bench(lamps, moving, n); return performance.now() - t; };
       const short = run(40), long = run(240);
       cpu.push({ lamps, moving, microseconds: (long - short) * 5 });
+    }
+  }
+  if (${animated}) {
+    const bench = instance.exports.animation_cpu;
+    bench(10);
+    for (let pair=0; pair<6; pair++) {
+      const run = n => { const t=performance.now(); bench(n); return performance.now()-t; };
+      const short=run(40), long=run(240);
+      cpu.push({ characters:64, entries:64, microseconds:(long-short)*5 });
     }
   }
   return { digests, bands, kept, cpu, gpu: 'unread: device commands expose no timestamp query', failures };

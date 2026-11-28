@@ -81,7 +81,9 @@ mod refusal;
 mod sample;
 
 pub use blend::{fade, Blending, Fading, Weights};
+mod frame;
 pub use clip::{Channel, Clip, ClipError, Draft, Interp, Key, Kind, Marker, Value, MAX_LENGTH};
+pub use frame::{FrameClip, FrameClips, Playback};
 pub use library::{ClipId, Library, Point, Space, SpaceId};
 pub use motion::Spring;
 pub use play::{advance, advance_into, Crossed, Mode, Playing, ONE};

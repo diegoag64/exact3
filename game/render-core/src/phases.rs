@@ -75,6 +75,7 @@ fn merge(
         view: id,
         camera,
         pixels: seat.pixels,
+        tick: r.tick,
         phase,
     };
     let (names, size) = r.slots[slot]

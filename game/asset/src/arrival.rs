@@ -552,3 +552,6 @@ impl Arrival {
         Ok(())
     }
 }
+
+#[path = "animated_arrival.rs"]
+mod animated;

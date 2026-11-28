@@ -484,6 +484,8 @@ dependencies = [
  "exact-game-2d",
  "exact-game-asset",
  "exact-game-asset-bake",
+ "exact-game-clips",
+ "exact-game-clips-indexed",
  "exact-game-core",
  "exact-game-post",
  "exact-game-render-core",

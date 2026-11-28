@@ -4,7 +4,7 @@
 mod device;
 mod stage;
 
-use exact_game_3d::SolidsFault;
+use exact_game_3d::{Shadows, Solids, SolidsFault};
 use exact_game_core::math::Vec3;
 use exact_game_render_core::RenderFault;
 use stage::*;
@@ -488,5 +488,23 @@ fn a_shadow_s_edge_at_a_texel_s_edge_is_filtered() {
 fn seeded_shadow_unfiltered_is_refused() {
     if let Some(read) = at_an_edge(&[SolidsFault::ShadowUnfiltered]) {
         assert!(read.iter().any(|(r, f)| (r - f).abs() >= 0.02), "{read:?}");
+    }
+}
+
+#[test]
+fn shadow_capacity_refusals_keep_a_code_without_float_values() {
+    for shadows in [
+        Shadows::new().cascades(0),
+        Shadows::new().cascades(4),
+        Shadows::new().size(15),
+        Shadows::new().distance(0.0),
+        Shadows::new().distance(f32::NAN),
+    ] {
+        let refused = std::panic::catch_unwind(|| Solids::new().shadows(shadows)).unwrap_err();
+        let text = refused
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| refused.downcast_ref::<String>().map(String::as_str));
+        assert_eq!(text, Some("A-shadow-cascades"));
     }
 }

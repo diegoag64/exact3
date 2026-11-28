@@ -13,8 +13,8 @@
 //! for the lanes after this one; word 1 its shape (the low 24 bits) and whether
 //! its payload is its own ([`OWN`]).
 
-use crate::cascade::{Parts, NAMES, PARTS};
-use crate::panes::{Panes, PANES};
+use crate::cascade::{Parts, NAMES};
+use crate::panes::Panes;
 use crate::shapes::{Shape, LAYOUT};
 use crate::{AlphaMode, Environment, Fill, Material, MaterialId, Override, Shadows, ShapeId};
 use crate::{Solid, Sun};
@@ -224,9 +224,9 @@ struct Fit {
 
 /// The producer that draws [`Solid`] looks under the world's [`Sun`], [`Fill`]
 /// and [`Environment`].
-pub struct Solids {
+pub struct Solids<M: models::Mode = ()> {
     pub(crate) lamps: Option<(crate::lamps::Lamps, &'static crate::lamps::Hooks)>,
-    models: Option<(models::Attached, &'static models::Hooks)>,
+    models: Option<(models::Attached<M>, &'static models::Hooks<M>)>,
     shapes: Vec<(Shape, Held)>,
     materials: Vec<(Material, Option<PayloadId>)>,
     drawn: Option<Drawn>,
@@ -236,9 +236,9 @@ pub struct Solids {
     fill: Option<(Owner, Fill)>,
     environment: Option<(Owner, Environment)>,
     /// The cascades, and what draws them.
-    shadows: Option<(Shadows, &'static Parts)>,
+    shadows: Option<(Shadows, &'static Parts<M>)>,
     /// What draws panes, once told it draws them.
-    panes: Option<&'static Panes>,
+    panes: Option<&'static Panes<M>>,
     fits: Vec<Fit>,
     fitted: u64,
     faults: u64,
@@ -273,7 +273,11 @@ impl Solids {
             visits: 0,
         }
     }
+}
 
+macro_rules! solids {
+    ($mode:ty, $parts:path, $panes:path; $($generic:tt)*) => {
+impl $($generic)* Solids<$mode> {
     /// Cascades fitted: each a view's at a frame whose camera, view size or sun
     /// differed from its last.
     #[doc(hidden)]
@@ -293,13 +297,9 @@ impl Solids {
                 && shadows.size >= 16
                 && shadows.distance.is_finite()
                 && shadows.distance > 0.0,
-            "the sun has {} cascades of {} texels reaching {} m: give one to three, of 16 \
-             texels or more, reaching a positive distance",
-            shadows.cascades,
-            shadows.size,
-            shadows.distance
+            "A-shadow-cascades"
         );
-        self.shadows = Some((shadows, &PARTS));
+        self.shadows = Some((shadows, &$parts));
     }
 
     /// Lets the producer draw panes, before it is added to a renderer: solids of
@@ -310,11 +310,11 @@ impl Solids {
     /// When the producer is in a renderer already.
     pub fn panes(&mut self) {
         self.unregistered("panes", 0);
-        self.panes = Some(&PANES);
+        self.panes = Some(&$panes);
     }
 
     /// The cascades, and what draws them, when given.
-    pub(crate) fn shadowed(&self) -> Option<(Shadows, &'static Parts)> {
+    pub(crate) fn shadowed(&self) -> Option<(Shadows, &'static Parts<$mode>)> {
         self.shadows
     }
 
@@ -967,6 +967,14 @@ impl Solids {
         changed
     }
 }
+    };
+}
+solids!((), crate::cascade::PARTS, crate::panes::PANES;);
+solids!(
+    M,
+    Parts::<M>::VALUE,
+    Panes::<M>::VALUE
+; <M: models::Moving>);
 
 fn check_sun(sun: &Sun) {
     refuse_light(sun.direction, sun.colour, sun.illuminance, "Sun");
@@ -1054,7 +1062,9 @@ fn refuse_light(direction: Vec3, colour: [f32; 3], illuminance: f32, name: &str)
     );
 }
 
-impl Producer for Solids {
+macro_rules! producer {
+    ($mode:ty; $($generic:tt)*) => {
+impl $($generic)* Producer for Solids<$mode> {
     fn register(&mut self, r: &mut Registrar<'_>) {
         r.name("solids");
         r.look::<Solid>();
@@ -1152,6 +1162,9 @@ impl Producer for Solids {
     }
 
     fn frame(&mut self, at: &FrameAt, out: &mut exact_game_render_core::FrameData<'_>) {
+        if let Some((models, _)) = &self.models {
+            models.frame(at, out);
+        }
         let splits = self.shadows.map(|s| s.0);
         if let Some((lamps, hooks)) = &mut self.lamps {
             (hooks.frame)(lamps, at, out, splits);
@@ -1159,6 +1172,9 @@ impl Producer for Solids {
     }
 
     fn forget_view(&mut self, view: ViewId) {
+        if let Some((models, _)) = &self.models {
+            models.forget(view);
+        }
         if let Some((lamps, hooks)) = &mut self.lamps {
             (hooks.forget)(lamps, view);
         }
@@ -1283,3 +1299,7 @@ impl Producer for Solids {
         (hooks.layer)(models, binding, layer)
     }
 }
+    };
+}
+producer!((););
+producer!(M; <M: models::Moving>);

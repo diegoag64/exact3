@@ -44,6 +44,7 @@ pub fn triangle() -> Vec<u8> {
 }
 
 pub fn verdicts() -> u64 {
+    use exact_game_asset::animation::AnimatedModel;
     use exact_game_asset::model::ModelRecord;
     use exact_game_core::data::Hasher;
     let bytes = triangle();
@@ -74,5 +75,42 @@ pub fn verdicts() -> u64 {
         word(&mut bad, at, value);
         h.bytes(ModelRecord::read(&bad).unwrap_err().code().as_bytes());
     }
+    let mut moving = animated_triangle();
+    h.bytes(AnimatedModel::read(&moving).unwrap().geometry.vertices());
+    let joint = 40 + bytes.len() + 56;
+    word(&mut moving, joint, 1);
+    let code = AnimatedModel::read(&moving).unwrap_err();
+    assert_eq!(code, exact_game_asset::Refused::Order);
+    h.bytes(code.code().as_bytes());
     h.finish()
+}
+
+pub fn animated_triangle() -> Vec<u8> {
+    use exact_game_asset::animation::{self, Binding, Joint, Motion, RigNode};
+    use exact_game_asset::model::NONE;
+    use exact_game_asset::skeleton::Matrix;
+    use exact_game_core::math::Pose;
+    animation::write(
+        &triangle(),
+        Motion {
+            nodes: &[RigNode {
+                parent: NONE,
+                source: 0,
+                name: "root",
+                rest: Pose::IDENTITY,
+            }],
+            joints: &[Joint {
+                node: 0,
+                parent: NONE,
+                inverse_bind: Matrix::IDENTITY,
+            }],
+            clips: &[],
+            bindings: &[Binding {
+                node: 0,
+                weights: NONE,
+            }],
+            weights: &[],
+        },
+    )
+    .unwrap()
 }

@@ -128,7 +128,7 @@ fn cascades_out_of_their_range_are_refused() {
         Shadows::new().distance(f32::NAN),
     ] {
         let message = refusal(move || Solids::new().shadows(shadows));
-        assert!(message.contains("give one to three"), "{message}");
+        assert_eq!(message, "A-shadow-cascades");
     }
 }
 

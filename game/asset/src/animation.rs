@@ -35,6 +35,10 @@ use exact_game_core::math::{Pose, Quat, Vec3};
 mod writer;
 pub use writer::{write, Animation, Motion};
 
+#[path = "animation_owner.rs"]
+mod owner;
+pub use owner::OwnedAnimatedModel;
+
 /// A node's local rest pose and source identity. Parents precede children.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RigNode<'a> {
@@ -159,7 +163,7 @@ impl<'a> AnimatedModel<'a> {
         if bytes[6..8] != [0; 2] || bytes[36..40] != [0; 4] {
             return Err(Refused::Field);
         }
-        let c = [8, 12, 16, 20, 24, 28, 32].map(|i| u32_at(bytes, i) as usize);
+        let c: [usize; 7] = std::array::from_fn(|i| u32_at(bytes, 8 + i * 4) as usize);
         if c[1] == 0 || c[1] > 65535 || c[2] > 256 || c[3] > 65535 {
             return Err(Refused::Bound);
         }

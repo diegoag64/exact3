@@ -9,6 +9,8 @@ license.workspace = true
 exact-game-core.workspace = true
 exact-game-render-core.workspace = true
 exact-game-asset.workspace = true
+exact-game-clips.workspace = true
+exact-game-clips-indexed.workspace = true
 exact-gpu-device.workspace = true
 
 [dev-dependencies]
@@ -38,6 +40,10 @@ crate-type = ["cdylib"]
 
 [[example]]
 name = "model_setup_wasm"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "animated_wasm"
 crate-type = ["cdylib"]
 
 [lints.rust]

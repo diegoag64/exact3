@@ -138,6 +138,47 @@ fn rotation_outputs_decode_all_four_normalized_integer_types() {
 }
 
 #[test]
+fn quantized_step_and_linear_rotations_are_normalized_before_validation() {
+    for (kind, diagonal) in [(5120, 90i32), (5122, 23170)] {
+        for interpolation in ["STEP", "LINEAR"] {
+            let (json, mut bin) = skin::source();
+            let json = json.replace("LINEAR", interpolation).replace(
+                "\"bufferView\": 7,\n      \"componentType\": 5126",
+                &format!("\"bufferView\": 7, \"componentType\": {kind}, \"normalized\": true"),
+            );
+            let raw: Vec<u8> = [0, 0, diagonal, diagonal, 0, diagonal, 0, diagonal]
+                .into_iter()
+                .flat_map(|v| {
+                    if kind == 5120 {
+                        vec![v as u8]
+                    } else {
+                        (v as i16).to_le_bytes().to_vec()
+                    }
+                })
+                .collect();
+            bin[276..276 + raw.len()].copy_from_slice(&raw);
+            let baked = gltf::bake_at(&models::glb(&json, bin), "rotation.glb", 1).unwrap();
+            let curve = AnimatedModel::read(&baked.record)
+                .unwrap()
+                .clip(0)
+                .unwrap()
+                .curve(0, 1)
+                .unwrap();
+            let half = core::f32::consts::FRAC_1_SQRT_2;
+            for (key, expected) in [[0.0, 0.0, half, half], [0.0, half, 0.0, half]]
+                .into_iter()
+                .enumerate()
+            {
+                let actual = curve.key(key).unwrap().value;
+                for (a, b) in actual.into_iter().zip(expected) {
+                    assert!((a - b).abs() < 1e-7, "{interpolation} {kind}: {actual:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 #[cfg(debug_assertions)]
 fn a_one_key_cubic_sampler_is_refused_even_without_a_channel() {
     let (json, bin) = skin::glb_parts(&skin::interpolation(true));
@@ -193,28 +234,26 @@ fn a_cubic_rotation_with_opposite_signs_refuses_the_segment() {
 
 #[test]
 #[cfg(debug_assertions)]
-fn root_extraction_requires_all_drawables_and_influences_under_one_root() {
+fn root_extraction_requires_rigid_drawables_and_influences_under_one_root() {
     let (json, bin) = skin::glb_parts(&skin::translation(0, true));
-    for nodes in [
+    let beside = skin::field(
+        &json,
+        "nodes",
         r#"[{"children":[1]},{"translation":[1,0,0]},{"mesh":0,"skin":0}]"#,
+    );
+    let beside = skin::field(&beside, "scenes", r#"[{"nodes":[0,2]}]"#);
+    gltf::bake_at(&models::glb(&beside, bin.clone()), "beside.glb", 1).unwrap();
+    let separated = skin::field(
+        &json,
+        "nodes",
         r#"[{"children":[2]},{"translation":[1,0,0]},{"mesh":0,"skin":0}]"#,
-    ] {
-        let json = skin::field(&json, "nodes", nodes);
-        let json = skin::field(
-            &json,
-            "scenes",
-            if nodes.contains("[1]") {
-                r#"[{"nodes":[0,2]}]"#
-            } else {
-                r#"[{"nodes":[0,1]}]"#
-            },
-        );
-        let e = gltf::bake_at(&models::glb(&json, bin.clone()), "roots.glb", 1)
-            .err()
-            .expect("unrelated root moved");
-        assert_eq!(e.id, "A-model-root-scope");
-        assert!(e.message.contains("animations[0]") && e.message.contains("one common root"));
-    }
+    );
+    let separated = skin::field(&separated, "scenes", r#"[{"nodes":[0,1]}]"#);
+    let e = gltf::bake_at(&models::glb(&separated, bin.clone()), "roots.glb", 1)
+        .err()
+        .expect("unrelated root moved");
+    assert_eq!(e.id, "A-model-root-scope");
+    assert!(e.message.contains("animations[0]") && e.message.contains("one common root"));
     let common = skin::field(
         &json,
         "nodes",

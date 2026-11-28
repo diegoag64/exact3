@@ -134,31 +134,37 @@ pub(crate) static HOOKS: Hooks = Hooks {
     },
     forget: |s, v| s.views.retain(|row| row.0 != v),
 };
-impl Solids {
-    /// Enables local light looks and their per-view grid before registration.
-    /// A producer that does not enable them links no clustering code or buffers.
-    pub fn lamps(&mut self) {
-        self.unregistered("lamps", 0);
-        self.lamps = Some((Lamps::default(), &HOOKS));
-    }
-    #[cfg(debug_assertions)]
-    pub fn cluster_work(&self) -> ClusterWork {
-        self.lamps
-            .as_ref()
-            .map_or(ClusterWork::default(), |l| l.0.work)
-    }
-    #[cfg(debug_assertions)]
-    pub fn clear_cluster_work(&mut self) {
-        if let Some(l) = &mut self.lamps {
-            l.0.work = ClusterWork::default();
+macro_rules! lamps {
+    ($mode:ty; $($generic:tt)*) => {
+        impl $($generic)* Solids<$mode> {
+            /// Enables local light looks and their per-view grid before registration.
+            /// A producer that does not enable them links no clustering code or buffers.
+            pub fn lamps(&mut self) {
+                self.unregistered("lamps", 0);
+                self.lamps = Some((Lamps::default(), &HOOKS));
+            }
+            #[cfg(debug_assertions)]
+            pub fn cluster_work(&self) -> ClusterWork {
+                self.lamps
+                    .as_ref()
+                    .map_or(ClusterWork::default(), |l| l.0.work)
+            }
+            #[cfg(debug_assertions)]
+            pub fn clear_cluster_work(&mut self) {
+                if let Some(l) = &mut self.lamps {
+                    l.0.work = ClusterWork::default();
+                }
+            }
+            #[cfg(debug_assertions)]
+            #[doc(hidden)]
+            pub fn cluster_seed(&mut self, seed: ClusterFault) {
+                self.lamps.as_mut().expect("enable lamps").0.seed = Some(seed);
+            }
         }
-    }
-    #[cfg(debug_assertions)]
-    #[doc(hidden)]
-    pub fn cluster_seed(&mut self, seed: ClusterFault) {
-        self.lamps.as_mut().expect("enable lamps").0.seed = Some(seed);
-    }
+    };
 }
+lamps!((););
+lamps!(M; <M: crate::producer::models::Moving>);
 impl Lamps {
     fn sync(&mut self, c: &Changes<'_>, out: &mut Records<'_>) {
         let lamps = c

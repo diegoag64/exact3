@@ -141,6 +141,7 @@ fn step(r: &mut Renderer, w: Option<&mut Writer>, view: ViewId, phase: f32) -> b
     let seat = r.seats.get(ViewKey(view)).expect("synced view");
     let at = FrameAt {
         view,
+        tick: r.tick,
         phase,
         pixels: seat.pixels,
         camera: crate::view::camera_at(&seat.camera.expect("camera"), seat.before.as_ref(), phase),

@@ -27,7 +27,7 @@ impl Fading {
 
     /// A step holds the run faded from until the fade is done, by its counts: the
     /// fraction of two counts past 2^24 can round to one before it is.
-    fn weights_at(&self, phase: f32) -> [f32; 2] {
+    pub(crate) fn weights_at(&self, phase: f32) -> [f32; 2] {
         let to = match self.done() {
             true => 1.0,
             false if self.ease == Curve::Step => 0.0,
@@ -131,7 +131,7 @@ impl Weights {
     }
 
     /// The places of the clips that weigh anything.
-    fn each(&self) -> impl Iterator<Item = usize> + '_ {
+    pub(crate) fn each(&self) -> impl Iterator<Item = usize> + '_ {
         (0..3).filter(|i| self.weights[*i] > 0.0)
     }
 }
@@ -139,11 +139,11 @@ impl Weights {
 /// A blend's weights and its clips; the weights in 2^-32, summed, and the clips'
 /// lengths weighted by them, `den`. Its clock counts in `1/den` of a 2^-32 of a cycle,
 /// in which a tick's step is whole and a cycle is `den` times 2^32.
-struct Mix<'l> {
-    weights: Weights,
-    clips: [&'l Clip; 3],
+pub(crate) struct Mix<'l> {
+    pub(crate) weights: Weights,
+    pub(crate) clips: [&'l Clip; 3],
     sum: u64,
-    den: u64,
+    pub(crate) den: u64,
 }
 
 impl Mix<'_> {
@@ -218,7 +218,7 @@ impl Blending {
         self.back &= mode == Mode::PingPong;
     }
 
-    fn mix<'l>(&self, library: &'l Library) -> Result<Mix<'l>, ClipError> {
+    pub(crate) fn mix<'l>(&self, library: &'l Library) -> Result<Mix<'l>, ClipError> {
         let weights = library.weights(self.space, self.param)?;
         let clips = [
             library.clip(weights.clips[0]),
@@ -260,7 +260,7 @@ impl Blending {
 
     /// The clock's travel over `part` (of 2^16) of a tick, unfolded along its rate (into
     /// laps or legs): from where it is to where the rate's share of a cycle takes it.
-    fn span(&self, mix: &Mix, part: u64, seeded: Seeded) -> (u128, u128) {
+    pub(crate) fn span(&self, mix: &Mix, part: u64, seeded: Seeded) -> (u128, u128) {
         let (end, ahead) = (mix.cycle(), self.rate >= 0);
         let (pos, back) = (self.at(mix), self.back && self.mode == Mode::PingPong);
         let x = if ahead { pos } else { end - pos };
@@ -277,7 +277,7 @@ impl Blending {
     }
 
     /// A clip's run at the clock's unfolded travel `s`.
-    fn run_of(&self, mix: &Mix, clip: &Clip, s: u128, seeded: Seeded) -> Run {
+    pub(crate) fn run_of(&self, mix: &Mix, clip: &Clip, s: u128, seeded: Seeded) -> Run {
         let (end, ahead) = (clip.end(), self.rate >= 0);
         let at = mix.place(end, s);
         let (x, back) = match at > end {

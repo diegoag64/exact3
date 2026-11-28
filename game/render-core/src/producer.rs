@@ -1314,6 +1314,8 @@ pub struct FrameAt {
     pub camera: exact_game_core::Camera,
     /// The view's size in pixels.
     pub pixels: [u32; 2],
+    /// The presented tick whose preceding interval `phase` measures.
+    pub tick: exact_game_core::Tick,
     pub phase: f32,
 }
 
