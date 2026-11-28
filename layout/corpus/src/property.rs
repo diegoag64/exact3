@@ -5,6 +5,84 @@ pub trait Css {
     fn css(&self) -> String;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColumnCount(pub NonZeroU8);
+
+impl Css for ColumnCount {
+    fn css(&self) -> String {
+        self.0.to_string()
+    }
+}
+
+impl Css for NonZeroU16 {
+    fn css(&self) -> String {
+        self.get().css()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Columns(pub Option<NonZeroU16>, pub Option<ColumnCount>);
+
+impl Css for Columns {
+    fn css(&self) -> String {
+        let width = self.0.map_or_else(|| "auto".into(), |v| v.get().css());
+        self.1
+            .map_or_else(|| width.clone(), |n| format!("{width} {}", n.css()))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ColumnFill {
+    Auto,
+    Balance,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BreakBetween {
+    Auto,
+    Avoid,
+    AvoidColumn,
+    Column,
+}
+
+impl BreakBetween {
+    fn engine(self) -> ColumnBreak {
+        match self {
+            Self::Auto => ColumnBreak::Auto,
+            Self::Avoid | Self::AvoidColumn => ColumnBreak::Avoid,
+            Self::Column => ColumnBreak::Force,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BreakInside {
+    Auto,
+    Avoid,
+    AvoidColumn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DecorationBreak {
+    Slice,
+    Clone,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ColumnSpan {
+    None,
+    All,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColumnRule(pub NonZeroU8);
+
+impl Css for ColumnRule {
+    fn css(&self) -> String {
+        format!("{}px solid black", self.0)
+    }
+}
+
 macro_rules! keywords {
     ($($ty:ident { $($variant:ident => $css:literal),+ $(,)? })+) => {
         $(impl Css for $ty {
@@ -17,6 +95,11 @@ macro_rules! keywords {
     };
 }
 keywords! {
+    ColumnFill { Auto => "auto", Balance => "balance" }
+    BreakBetween { Auto => "auto", Avoid => "avoid", AvoidColumn => "avoid-column", Column => "column" }
+    BreakInside { Auto => "auto", Avoid => "avoid", AvoidColumn => "avoid-column" }
+    DecorationBreak { Slice => "slice", Clone => "clone" }
+    ColumnSpan { None => "none", All => "all" }
     Display {
         Inline => "inline", None => "none", Block => "block", InlineBlock => "inline-block",
         Flex => "flex", InlineFlex => "inline-flex", Grid => "grid", InlineGrid => "inline-grid",
@@ -741,6 +824,14 @@ macro_rules! properties {
                 match self { $(Self::$name(v) => ($css, v.css()),)+ }
             }
 
+            #[cfg(test)]
+            pub fn has_engine_projection(&self) -> bool {
+                !matches!(self.kind(),
+                    Kind::ColumnCount | Kind::ColumnWidth | Kind::Columns | Kind::ColumnFill
+                    | Kind::ColumnSpan | Kind::ColumnRule | Kind::BreakBefore | Kind::BreakAfter
+                    | Kind::BreakInside | Kind::Orphans | Kind::Widows | Kind::DecorationBreak)
+            }
+
             pub fn apply(&self, box_style: &mut BoxStyle, text_style: &mut TextStyle) {
                 match self {
                     $(Self::$name($value) => {
@@ -880,8 +971,40 @@ properties! {
     JustifySelf(JustifySelf) "justify-self", |v, b, _t| { b.grid_item.justify_self = v.engine(); },
         JustifySelf::Justify(Justify::Position { place: Place::SelfStart, safe: false }) => "self-start",
         |b, _t| b.grid_item.justify_self == GridAlignment::SelfStart { safe: false };
-    ColumnGap(Extent) "column-gap", |v, b, _t| { b.gap[0] = v.engine(); },
+    ColumnGap(Extent) "column-gap", |v, b, _t| { b.gap[0] = v.engine(); b.column_style_mut().gap = b.gap[0]; },
         E::Px(5) => "5px", |b, _t| b.gap[0] == LengthValue::Px(5.);
+    ColumnCount(ColumnCount) "column-count", |v, b, _t| { b.column_style_mut().count = NonZeroU16::new(u16::from(v.0.get())); },
+        crate::property::ColumnCount(NonZeroU8::new(3).unwrap()) => "3", |b, _t| b.column_style().count.map(|n| n.get()) == Some(3);
+    ColumnWidth(NonZeroU16) "column-width", |v, b, _t| { b.column_style_mut().width = Some(unit(v.get())); },
+        NonZeroU16::new(50).unwrap() => "50px", |_b, _t| true;
+    Columns(Columns) "columns", |v, b, _t| {
+        b.column_style_mut().width = v.0.map(|w| unit(w.get()));
+        b.column_style_mut().count = v.1.and_then(|n| NonZeroU16::new(u16::from(n.0.get())));
+    },
+        crate::property::Columns(NonZeroU16::new(50), None) => "50px", |_b, _t| true;
+    ColumnFill(ColumnFill) "column-fill", |v, b, _t| {
+        b.column_style_mut().fill = match v {
+            ColumnFill::Auto => exact_layout::ColumnFill::Auto,
+            ColumnFill::Balance => exact_layout::ColumnFill::Balance,
+        };
+    },
+        ColumnFill::Auto => "auto", |_b, _t| true;
+    ColumnSpan(ColumnSpan) "column-span", |v, b, _t| { b.column_style_mut().spans_all = *v == ColumnSpan::All; },
+        ColumnSpan::All => "all", |_b, _t| true;
+    ColumnRule(ColumnRule) "column-rule", |_v, _b, _t| {},
+        crate::property::ColumnRule(NonZeroU8::new(3).unwrap()) => "3px solid black", |_b, _t| true;
+    BreakBefore(BreakBetween) "break-before", |v, b, _t| { b.column_style_mut().breaks[0] = v.engine(); },
+        BreakBetween::Column => "column", |_b, _t| true;
+    BreakAfter(BreakBetween) "break-after", |v, b, _t| { b.column_style_mut().breaks[1] = v.engine(); },
+        BreakBetween::Avoid => "avoid", |_b, _t| true;
+    BreakInside(BreakInside) "break-inside", |v, b, _t| { b.column_style_mut().avoid_inside = *v != BreakInside::Auto; },
+        BreakInside::AvoidColumn => "avoid-column", |b, _t| b.column_style().avoid_inside;
+    Orphans(ColumnCount) "orphans", |v, _b, t| { t.orphans = exact_layout::LineCount(v.0); },
+        crate::property::ColumnCount(NonZeroU8::new(2).unwrap()) => "2", |_b, t| t.orphans.0.get() == 2;
+    Widows(ColumnCount) "widows", |v, _b, t| { t.widows = exact_layout::LineCount(v.0); },
+        crate::property::ColumnCount(NonZeroU8::new(3).unwrap()) => "3", |_b, t| t.widows.0.get() == 3;
+    DecorationBreak(DecorationBreak) "box-decoration-break", |v, b, _t| { b.column_style_mut().clone_decorations = *v == DecorationBreak::Clone; },
+        DecorationBreak::Clone => "clone", |_b, _t| true;
     RowGap(Extent) "row-gap", |v, b, _t| { b.gap[1] = v.engine(); },
         E::Percent(6) => "6%", |b, _t| b.gap[1] == percent(6);
     AspectRatio(Ratio) "aspect-ratio", |v, b, _t| {

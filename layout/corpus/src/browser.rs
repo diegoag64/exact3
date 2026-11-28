@@ -22,7 +22,9 @@ impl Browser {
 
     pub fn start_for(corpus: Corpus) -> Result<Self, String> {
         let current = corpus.current();
-        let file = if current {
+        let file = if corpus.captures_column_fragments() {
+            "src/browser-columns.mjs"
+        } else if current {
             "src/browser.mjs"
         } else {
             "src/browser-v2.mjs"
@@ -189,7 +191,7 @@ fn frame(value: &Value) -> Result<Option<Frame>, String> {
     };
     if let Some(key) = object
         .keys()
-        .find(|k| !["f", "p", "t", "i"].contains(&k.as_str()))
+        .find(|k| !["f", "p", "t", "i", "c"].contains(&k.as_str()))
     {
         return Err(format!("unknown browser frame field {key}"));
     }
@@ -202,6 +204,7 @@ fn frame(value: &Value) -> Result<Option<Frame>, String> {
     );
     frame.text = rects(object.get("t"))?;
     frame.pieces = rects(object.get("i"))?;
+    frame.fragments = rects(object.get("c"))?;
     Ok(Some(frame))
 }
 
@@ -236,7 +239,7 @@ mod tests {
         for (row, supported) in rows.iter().zip(support) {
             assert_eq!(supported.as_bool(), Some(true), "browser rejected {row:?}");
         }
-        assert_eq!(rows.len(), 63);
+        assert_eq!(rows.len(), 75);
     }
 
     #[test]

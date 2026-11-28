@@ -186,6 +186,7 @@ struct Frames {
     anonymous: HashMap<u32, Geometry>,
     /// The first laid-out scroll container published without scroll geometry.
     absent_scroll: Option<u32>,
+    columns: super::columns::Observations,
 }
 
 fn publish_hidden_rows(
@@ -271,7 +272,10 @@ pub fn evaluate(case: &super::corpus::RecordedCase, shift: f64) -> Outcome {
         &case.native,
         || case.expected.clone(),
         |r| r,
-        |expected, frames| compare(case, expected, &frames, shift),
+        |expected, frames| match &case.columns {
+            Some(capture) => capture.compare(&frames.columns, case.rule),
+            None => compare(case, expected, &frames, shift),
+        },
     )
 }
 
@@ -311,11 +315,12 @@ fn judge(
     for node in &case.nodes {
         let family = missing_kind(&node.kind);
         let parent = node.parent.map(|p| keys[&p]);
-        let mut computed_style = match compute_for_node(
+        let mut computed_style = match compute_for_node_with_columns(
             &node.css,
             node.parent.map(|p| &computed[&p]),
             &mut tree.calc,
             super::style::default_overflow(&node.kind),
+            case.columns.is_some(),
         ) {
             Ok(s) => s,
             Err(reason) => return Outcome::unsupported(reason),
@@ -443,6 +448,9 @@ fn judge(
         registry.register_measured_leaves();
         exact_layout_flex::register_flex(&mut registry);
         exact_layout_grid::register_grid(&mut registry);
+        if case.columns.is_some() {
+            exact_layout_columns::register_columns(&mut registry);
+        }
         let faces = Rc::new(faces);
         let metrics = faces.clone();
         let kernel_publication = case.kernel_publication;
@@ -501,6 +509,12 @@ fn judge(
             .collect();
         let mut placed = HashMap::new();
         let mut absent_scroll = None;
+        let mut columns = super::columns::Observations::default();
+        let column_ids = case.columns.as_ref().map(|_| {
+            keys.iter()
+                .map(|(&id, &key)| (key, id))
+                .collect::<HashMap<_, _>>()
+        });
         let (x, y) = margins.map_or((0., 0.), |m| m.origin(job.arena().get(fragment).size.width));
         let mut stack = vec![(fragment, x, y)];
         while let Some((id, x, y)) = stack.pop() {
@@ -528,6 +542,9 @@ fn judge(
                     frame.edges[axis + 4] = (frame.edges[axis + 4] - border).max(floor);
                 }
             }
+            if let Some(id) = column_ids.as_ref().and_then(|ids| ids.get(&f.node)) {
+                columns.add(*id, job.arena(), &f, frame.edges);
+            }
             placed.insert(f.node, frame);
             stack.extend(
                 f.children
@@ -547,10 +564,14 @@ fn judge(
             nodes: collect(keys),
             anonymous: collect(anonymous),
             absent_scroll,
+            columns,
         })
     }));
     match result {
         Ok(Ok(frames)) => compare_frames(&expected, frames),
+        Ok(Err(LayoutRefusal::UnsupportedFragmentation(reason))) if case.columns.is_some() => {
+            Outcome::unsupported(reason)
+        }
         Ok(Err(reason)) => Outcome::Differs(format!("solver refused: {reason:?}")),
         Err(message) => {
             let m = message
@@ -564,7 +585,7 @@ fn judge(
 }
 
 impl ComparisonRule {
-    fn accepts(self, got: f64, want: f64) -> bool {
+    pub(super) fn accepts(self, got: f64, want: f64) -> bool {
         if !got.is_finite() || !want.is_finite() {
             return false;
         }
@@ -579,17 +600,55 @@ impl ComparisonRule {
             Self::Exact => got == want,
         }
     }
+
+    /// A recorded value off the 1/64 px grid cannot be the pinned browser's
+    /// layout; a solver value is a recording unit only when it is the grid
+    /// value nearest the recording (within half a unit). The farther grid
+    /// neighbour, and two values both on the grid, never qualify.
+    pub(super) fn recording_unit(got: f64, want: f64) -> bool {
+        let on_grid = |v: f64| (v * 64.).fract() == 0.;
+        got.is_finite()
+            && want.is_finite()
+            && !on_grid(want)
+            && on_grid(got)
+            && (got - want).abs() <= 1. / 128.
+    }
+}
+
+/// Classifies one compared field: `None` when it agrees, `Some(Ok)` with the
+/// diagnostic when it is a recording unit, `Some(Err)` when it differs.
+pub(super) fn field(
+    rule: ComparisonRule,
+    id: u32,
+    edge: &str,
+    want: f64,
+    got: Option<f64>,
+) -> Option<Result<String, String>> {
+    // The ledger compares by equality, then the recording unit. A value
+    // the source assertion's tolerance accepts still differs here; the
+    // detail says so.
+    match got {
+        // The browser's values are f32.
+        Some(got) if got as f32 == want as f32 => None,
+        Some(got) if ComparisonRule::recording_unit(got, want) => {
+            Some(Ok(format!("#{id} {edge} expected {want} got {got}")))
+        }
+        Some(got) if rule.accepts(got, want) => Some(Err(format!(
+            "#{id} {edge} expected {want} got {got}, within the source's tolerance"
+        ))),
+        Some(got) => Some(Err(format!("#{id} {edge} expected {want} got {got}"))),
+        None => Some(Err(format!("#{id} {edge} expected {want} got absent"))),
+    }
 }
 
 fn compare(case: &Case, expected: &super::Expected, frames: &Frames, shift: f64) -> Outcome {
-    let assertion = |id, edge, want, got| match got {
-        Some(got) if case.rule.accepts(got, want) => None,
-        Some(got) => Some(Outcome::Differs(format!(
-            "#{id} {edge} expected {want} got {got}"
-        ))),
-        None => Some(Outcome::Differs(format!(
-            "#{id} {edge} expected {want} got absent"
-        ))),
+    let mut unit = None;
+    let mut assertion = |id, edge, want, got| match field(case.rule, id, edge, want, got)? {
+        Ok(detail) => {
+            unit.get_or_insert(detail);
+            None
+        }
+        Err(detail) => Some(Outcome::Differs(detail)),
     };
     if let Some(id) = frames.absent_scroll {
         return Outcome::Differs(format!(
@@ -714,12 +773,17 @@ fn compare(case: &Case, expected: &super::Expected, frames: &Frames, shift: f64)
             missing_count += 4;
         }
     }
-    if missing.is_empty() {
+    if let (Some(detail), true) = (&unit, missing.is_empty()) {
+        // Every compared field agrees up to the recording's grid.
+        Outcome::Unit(detail.clone())
+    } else if missing.is_empty() {
         Outcome::Matched
     } else {
         let possible = 4 * (case.nodes.len() + frames.anonymous.len()) + scroll_possible;
+        // A recording unit beside unrecorded edges stays partial.
+        let unit = unit.map_or(String::new(), |detail| format!("; recording unit {detail}"));
         Outcome::Partial(format!(
-            "{}/{possible} frame edges compared; unrecorded {}",
+            "{}/{possible} frame edges compared; unrecorded {}{unit}",
             possible - missing_count,
             missing.join(", ")
         ))

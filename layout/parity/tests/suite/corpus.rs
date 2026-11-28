@@ -359,6 +359,7 @@ pub fn fixture(file: &str, line: &str, variant: Variant) -> RecordedCase {
     let f: Vec<_> = line.split('\t').collect();
     let mut case = Case::default();
     let is_position = file == "browser_position.tsv";
+    let is_columns = matches!(file, "browser_columns.tsv" | "browser_columns_aligned.tsv");
     let relative = is_position && matches!(variant, Variant::Original);
     // These captures measure from the offer, whose inline direction is the
     // root's. The root's margins take part in its viewport placement.
@@ -374,6 +375,8 @@ pub fn fixture(file: &str, line: &str, variant: Variant) -> RecordedCase {
     };
     let root = if matches!(variant, Variant::Static) {
         format!("position:static;{}", f[1])
+    } else if is_columns {
+        format!("font-size:16;line-height:18px;{}", f[1])
     } else {
         css(f[1])
     };
@@ -386,11 +389,15 @@ pub fn fixture(file: &str, line: &str, variant: Variant) -> RecordedCase {
         if let Some(text) = parts.next() {
             node.text = text.replace('|', "\n");
         }
-        node.css.push_str(";font-size:16;line-height:18px");
+        if !is_columns {
+            node.css.push_str(";font-size:16;line-height:18px");
+        }
         case.nodes.push(node);
     }
     match file {
-        "browser_columns.tsv" | "browser_columns_aligned.tsv" => case.extra = "multicol".into(),
+        "browser_columns.tsv" | "browser_columns_aligned.tsv" => {
+            case.columns = Some(super::columns::Capture::parse(&f[3..6]));
+        }
         "browser_paint_order.tsv" => case.extra = "paint-order".into(),
         "browser_sticky.tsv" => case.extra = "sticky".into(),
         "browser_host_block.tsv" => {

@@ -76,6 +76,19 @@ pub struct Fragmentainer {
     pub available_block: LayoutUnit,
     pub break_rules: BreakRules,
 }
+impl BreakRules {
+    pub const COLUMN: Self = Self(0);
+    pub const COLUMN_CONTENT: Self = Self(1);
+}
+
+/// The column behavior of a break before or after an in-flow box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColumnBreak {
+    #[default]
+    Auto,
+    Avoid,
+    Force,
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum HeightProof {
     Definite,

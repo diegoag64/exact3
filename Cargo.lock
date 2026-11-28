@@ -1617,6 +1617,7 @@ name = "exact-layout-block"
 version = "0.1.0"
 dependencies = [
  "exact-layout",
+ "exact-layout-columns",
  "exact-layout-flex",
  "exact-layout-grid",
  "exact-layout-shapes",
@@ -1626,11 +1627,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-layout-columns"
+version = "0.1.0"
+dependencies = [
+ "exact-layout",
+ "exact-layout-block",
+]
+
+[[package]]
 name = "exact-layout-corpus"
 version = "0.1.0"
 dependencies = [
  "exact-layout",
  "exact-layout-block",
+ "exact-layout-columns",
  "exact-layout-flex",
  "exact-layout-grid",
  "exact-text",
@@ -1663,6 +1673,7 @@ dependencies = [
  "exact-kernel",
  "exact-layout",
  "exact-layout-block",
+ "exact-layout-columns",
  "exact-layout-flex",
  "exact-layout-grid",
  "quote",

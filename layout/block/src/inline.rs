@@ -57,6 +57,27 @@ pub(crate) enum InlineStep {
     Work(FrameStep),
     Done,
 }
+
+/// The inline phase a frame built with inline formatting starts.
+pub(crate) fn paragraph(
+    ctx: &StepContext<'_>,
+    start: LayoutPoint,
+    text: Option<NodeKey>,
+    intrinsic: bool,
+) -> Box<dyn InlinePhase> {
+    Box::new(Paragraph::new(ctx, start, text, intrinsic))
+}
+
+impl InlinePhase for Paragraph {
+    fn step(
+        &mut self,
+        f: &mut BlockFrame,
+        ctx: &StepContext<'_>,
+        budget: &mut Budget,
+    ) -> InlineStep {
+        Paragraph::step(self, f, ctx, budget)
+    }
+}
 impl Paragraph {
     pub fn new(
         ctx: &StepContext<'_>,
@@ -512,9 +533,16 @@ impl Paragraph {
                 .bands
                 .free(origin, top, bottom, p.settings.width, p.settings.direction),
         };
-        let policy = f.balance.filter(|_| {
-            !f.intrinsic() && self.styles[0].text_wrap == TextWrap::Balance && f.rects.is_empty()
-        });
+        let policy = f
+            .balance
+            .as_ref()
+            .and_then(|policy| policy.downcast_ref::<exact_text::lines::BalancePolicy>())
+            .copied()
+            .filter(|_| {
+                !f.intrinsic()
+                    && self.styles[0].text_wrap == TextWrap::Balance
+                    && f.rects.is_empty()
+            });
         let result = if let Some(policy) = policy {
             if self.balanced.is_none() {
                 self.balanced = Some(p.balanced(&mut self.shaper, policy).into_iter());

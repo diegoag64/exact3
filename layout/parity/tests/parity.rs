@@ -2,6 +2,10 @@
 //! The first line of the ledger gives the totals of the full comparison.
 #[path = "suite/census.rs"]
 mod census;
+#[path = "suite/column_census.rs"]
+mod column_census;
+#[path = "suite/columns.rs"]
+mod columns;
 #[path = "suite/corpus.rs"]
 mod corpus;
 #[path = "suite/engine.rs"]
@@ -67,6 +71,7 @@ struct Case {
     kernel_publication: bool,
     scroll_sizes: bool,
     flex_root_in_viewport: bool,
+    columns: Option<columns::Capture>,
 }
 fn definite(w: f32, h: f32) -> [Available; 2] {
     [w, h].map(|n| Available::Definite(style::unit(n)))
@@ -86,6 +91,7 @@ impl Default for Case {
             kernel_publication: false,
             scroll_sizes: false,
             flex_root_in_viewport: false,
+            columns: None,
         }
     }
 }
@@ -98,6 +104,11 @@ enum Outcome {
     /// Every recorded field agrees and a field the adapter computes is
     /// compared too. Never counted as matched.
     Derived(String),
+    /// Every compared field agrees, or its recorded value is off the 1/64 px
+    /// grid and the solver gives a grid value less than one unit from it: the
+    /// recording's binary32 arithmetic, not the pinned browser's layout.
+    /// Counted apart from matched and never added to it.
+    Unit(String),
 }
 impl Outcome {
     fn unsupported(s: &str) -> Self {
@@ -110,6 +121,7 @@ impl Outcome {
             Self::Unsupported(s) => ("unsupported", s, 2),
             Self::Partial(s) => ("partial", s, 3),
             Self::Derived(s) => ("derived", s, 4),
+            Self::Unit(s) => ("unit", s, 5),
         }
     }
 }
@@ -140,10 +152,10 @@ fn ledger_path() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("ledger.tsv")
 }
 
-fn ledger_header(totals: [usize; 5]) -> String {
+fn ledger_header(totals: [usize; 6]) -> String {
     format!(
-        "# {} matched, {} differs, {} unsupported, {} partial, {} derived",
-        totals[0], totals[1], totals[2], totals[3], totals[4]
+        "# {} matched, {} differs, {} unsupported, {} partial, {} derived, {} unit",
+        totals[0], totals[1], totals[2], totals[3], totals[4], totals[5]
     )
 }
 
@@ -210,6 +222,12 @@ fn matched_id(line: &str) -> Option<&str> {
     fields.starts_with("matched\t").then_some(id)
 }
 
+/// The unit floor: a case recorded as unit stays unit or becomes matched.
+fn unit_id(line: &str) -> Option<&str> {
+    let (id, fields) = line.split_once('\t')?;
+    fields.starts_with("unit\t").then_some(id)
+}
+
 fn check(stride: usize, refresh: bool) {
     let entries = corpus::inventory();
     assert_eq!(entries.len(), DENOMINATOR);
@@ -221,21 +239,32 @@ fn check(stride: usize, refresh: bool) {
     let ledger = floor::live(&ledger_path());
     let (header, rows) = ledger.split_once('\n').unwrap();
     let expected: Vec<_> = rows.lines().collect();
-    let mut file: BTreeMap<String, [usize; 5]> = BTreeMap::new();
-    let mut contexts: BTreeMap<String, [usize; 5]> = BTreeMap::new();
+    let mut file: BTreeMap<String, [usize; 6]> = BTreeMap::new();
+    let mut contexts: BTreeMap<String, [usize; 6]> = BTreeMap::new();
     let mut changes = vec![];
     let mut current = Vec::new();
+    let mut current_units = Vec::new();
     let mut new_rows = String::new();
     let mut census = census::Census::default();
+    let mut columns = column_census::Census::default();
     let mut rules: BTreeMap<&str, BTreeMap<String, usize>> = BTreeMap::new();
-    let (mut accepted, mut turns, mut matched_turns) = (0, 0, 0);
+    let (mut accepted, mut turns, mut matched_turns, mut unit_turns) = (0, 0, 0, 0);
     for (index, entry) in entries.iter().enumerate().step_by(stride) {
         let (context, outcome, digest) = match &entry.input {
             corpus::Input::Generated(family, seed, rounds, baseline) => {
-                let world = generated::run(family, *seed, *rounds, *baseline);
+                let world = generated::run(family, *seed, *rounds, *baseline, stride == 1);
                 accepted += world.accepted;
                 matched_turns += world.matched;
+                unit_turns += world.units;
                 turns += world.turns;
+                if stride == 1 {
+                    columns.add(
+                        "generated",
+                        &world.columns,
+                        &world.outcome,
+                        world.context == "columns",
+                    );
+                }
                 (world.context, world.outcome, Some(world.digest))
             }
             input => {
@@ -247,6 +276,27 @@ fn check(stride: usize, refresh: bool) {
                     _ => unreachable!(),
                 };
                 let recorded = engine::evaluate(&c, 0.);
+                if stride == 1 {
+                    let mut uses = column_census::Uses::read(&c);
+                    if let corpus::Input::Fixture(line, _) = input {
+                        if matches!(
+                            entry.file.as_str(),
+                            "browser_columns.tsv" | "browser_columns_aligned.tsv"
+                        ) {
+                            uses.observe_capture(line);
+                        }
+                    }
+                    columns.add(
+                        if matches!(input, corpus::Input::Rust(_)) {
+                            "source assertions"
+                        } else {
+                            "browser capture"
+                        },
+                        &uses,
+                        &recorded,
+                        engine::context(&c) == "columns",
+                    );
+                }
                 for rule in adapter_rules(&c) {
                     *rules
                         .entry(rule)
@@ -269,6 +319,9 @@ fn check(stride: usize, refresh: bool) {
         if outcome == Outcome::Matched {
             current.push(entry.id.as_str());
         }
+        if matches!(outcome, Outcome::Matched | Outcome::Unit(_)) {
+            current_units.push(entry.id.as_str());
+        }
         file.entry(entry.file.clone()).or_default()[k] += 1;
         contexts.entry(context.clone()).or_default()[k] += 1;
         census.add(context, &outcome, &entry.id);
@@ -287,7 +340,7 @@ fn check(stride: usize, refresh: bool) {
     for (rule, outcomes) in &rules {
         println!("adapter rule {rule}: {outcomes:?}");
     }
-    println!("matched differs unsupported partial derived");
+    println!("matched differs unsupported partial derived unit");
     for (label, rows) in [("file", &file), ("context", &contexts)] {
         for (key, counts) in rows {
             println!("{label} {key} {counts:?}");
@@ -295,14 +348,15 @@ fn check(stride: usize, refresh: bool) {
     }
     let totals = file
         .values()
-        .fold([0; 5], |a, v| std::array::from_fn(|i| a[i] + v[i]));
+        .fold([0; 6], |a, v| std::array::from_fn(|i| a[i] + v[i]));
     assert_eq!(totals.iter().sum::<usize>(), DENOMINATOR.div_ceil(stride));
     assert!(totals[0] > 0);
     println!(
-        "total {totals:?}; generated accepted {accepted}/{turns} turns; matched {matched_turns}"
+        "total {totals:?}; generated accepted {accepted}/{turns} turns; matched {matched_turns}; unit {unit_turns}"
     );
     if stride == 1 {
         census.print();
+        columns.print();
         let stated = ledger_header(totals);
         println!("{stated}");
         if header != stated {
@@ -323,11 +377,30 @@ fn check(stride: usize, refresh: bool) {
                 .collect()
         };
         let written = format!("{}\n{new_rows}", ledger_header(totals));
+        let units = floor::changes(
+            expected.iter().filter_map(|row| unit_id(row)),
+            current_units.iter().copied(),
+            true,
+        );
+        assert!(units.is_empty(), "unit floor: {}", units.join("\n"));
         if let Err(lost) = floor::refresh(&ledger_path(), matched, &current, &written) {
             panic!("{}", lost.join("\n"));
         }
         return;
     }
+    let unit_changes = floor::changes(
+        expected
+            .iter()
+            .step_by(stride)
+            .filter_map(|row| unit_id(row)),
+        current_units,
+        true,
+    );
+    assert!(
+        unit_changes.is_empty(),
+        "unit floor: {}",
+        unit_changes.join("\n")
+    );
     let floor_changes = floor::changes(
         expected
             .iter()

@@ -608,3 +608,79 @@ fn a_nested_positioned_child_contributes_to_its_flex_containing_block() {
         Outcome::Matched
     );
 }
+
+/// The unit class, through the real comparison: a recorded value off the
+/// 1/64 px grid whose nearer grid neighbour is the solver's value. Seeds:
+/// two units off; both on the grid one unit apart (inside the source's
+/// layout-unit tolerance); an off-grid recording whose nearer neighbour the
+/// solver did not give; a recording no grid value brackets; and a unit
+/// field beside an unrecorded edge, which stays partial.
+#[test]
+fn unit_class_takes_only_the_nearer_grid_value_of_an_off_grid_recording() {
+    let outcome = |height: f64, rule: ComparisonRule, x: Option<f64>| {
+        let case = Case {
+            nodes: vec![super::super::Node::view(
+                1,
+                None,
+                "width:30px;height:20px".into(),
+            )],
+            expected: vec![(1, [x, Some(0.), Some(30.), Some(height), None, None])],
+            rule,
+            ..Default::default()
+        };
+        evaluate(
+            &super::super::corpus::RecordedCase {
+                case,
+                ..Default::default()
+            },
+            0.,
+        )
+    };
+    let exact = |height| outcome(height, ComparisonRule::Exact, Some(0.));
+    assert_eq!(exact(20.), Outcome::Matched);
+    assert_eq!(
+        exact(20.005),
+        Outcome::Unit("#1 height expected 20.005 got 20".into())
+    );
+    assert_eq!(
+        exact(19.995),
+        Outcome::Unit("#1 height expected 19.995 got 20".into())
+    );
+    for (seed, want) in [
+        ("two units off", 20.03),
+        ("off the grid, the farther neighbour", 20.01),
+        ("off the grid, the farther neighbour below", 19.99),
+    ] {
+        assert_eq!(
+            exact(want),
+            Outcome::Differs(format!("#1 height expected {want} got 20")),
+            "{seed}"
+        );
+    }
+    for (name, rule, want) in [
+        (
+            "both on the grid, one unit apart",
+            ComparisonRule::LayoutUnit,
+            20.015625,
+        ),
+        ("inside a centipixel", ComparisonRule::Centipixel, 20.005),
+    ] {
+        assert!(rule.accepts(20., want), "{name}");
+        let expected = if name.starts_with("both") {
+            format!("#1 height expected {want} got 20, within the source's tolerance")
+        } else {
+            // Off the grid and nearer 20: a unit, never a match.
+            String::new()
+        };
+        match outcome(want, rule, Some(0.)) {
+            Outcome::Differs(detail) => assert_eq!(detail, expected, "{name}"),
+            Outcome::Unit(_) => assert!(expected.is_empty(), "{name}"),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    let beside = outcome(20.005, ComparisonRule::Exact, None);
+    assert!(
+        matches!(&beside, Outcome::Partial(detail) if detail.contains("recording unit")),
+        "{beside:?}"
+    );
+}

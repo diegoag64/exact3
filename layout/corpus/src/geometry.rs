@@ -13,6 +13,8 @@ pub struct Frame {
     pub port: Option<[i32; 4]>,
     pub text: Option<Vec<[i32; 4]>>,
     pub pieces: Option<Vec<[i32; 4]>>,
+    /// A block box's ordered client rectangles when it crosses a column break.
+    pub fragments: Option<Vec<[i32; 4]>>,
 }
 
 impl Frame {
@@ -23,6 +25,7 @@ impl Frame {
             port,
             text: None,
             pieces: None,
+            fragments: None,
         }
     }
 
@@ -144,6 +147,24 @@ fn compare_with(
                     }
                 }
                 (Some(expected), Some(actual)) => {
+                    if expected.fragments.is_some() || actual.fragments.is_some() {
+                        if let Some(d) = rects(
+                            &mut change,
+                            node,
+                            "fragments",
+                            PIECE,
+                            expected
+                                .fragments
+                                .as_deref()
+                                .unwrap_or(std::slice::from_ref(&expected.rect)),
+                            actual
+                                .fragments
+                                .as_deref()
+                                .unwrap_or(std::slice::from_ref(&actual.rect)),
+                        ) {
+                            return Some(d);
+                        }
+                    }
                     for (i, edge) in RECT.into_iter().enumerate() {
                         if let Some(d) =
                             change(node, edge, Some(expected.rect[i]), Some(actual.rect[i]))
@@ -217,6 +238,23 @@ fn compare_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fragmented_boxes_are_compared_in_order() {
+        let mut block = Frame::new([0, 0, 1440, 640], [23, 10], None);
+        block.fragments = Some(vec![[0, 0, 640, 640], [800, 0, 640, 320]]);
+        let expected = vec![Some(block.clone())];
+        block.fragments.as_mut().unwrap().swap(0, 1);
+        assert_eq!(
+            compare(&expected, &vec![Some(block.clone())]).unwrap().edge,
+            "piece-x"
+        );
+        block.fragments = None;
+        assert_eq!(
+            compare(&expected, &vec![Some(block)]).unwrap().edge,
+            "fragments"
+        );
+    }
 
     #[test]
     fn comparison_work_law_refuses_a_second_comparison_per_edge() {

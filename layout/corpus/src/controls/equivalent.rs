@@ -135,6 +135,13 @@ pub(super) fn check(rule: Rule, document: &Node) -> Option<Result<(), String>> {
                 if flip(a.rect) != b.rect {
                     return Some(differ(index, "border box", &flip(a.rect), &b.rect));
                 }
+                let pieces = a
+                    .fragments
+                    .as_ref()
+                    .map(|pieces| pieces.iter().copied().map(flip).collect::<Vec<_>>());
+                if pieces != b.fragments {
+                    return Some(differ(index, "column fragments", &pieces, &b.fragments));
+                }
                 // Inline content's extent is not mirrored unless its text is.
                 if (textless || own_text_only && mirrored_text) && a.scroll != b.scroll {
                     return Some(differ(index, "scroll extent", &a.scroll, &b.scroll));
@@ -211,6 +218,8 @@ fn describe(a: &Frame, b: &Frame) -> &'static str {
         "scroll extent"
     } else if a.text != b.text {
         "text lines"
+    } else if a.fragments != b.fragments {
+        "column fragments"
     } else {
         "inline pieces"
     }

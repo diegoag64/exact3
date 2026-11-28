@@ -4,6 +4,7 @@ package = "exact-layout-corpus"
 paths = [
     "layout/api",
     "layout/block",
+    "layout/columns",
     "layout/corpus",
     "layout/flex",
     "layout/grid",

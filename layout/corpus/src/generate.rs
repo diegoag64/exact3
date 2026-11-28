@@ -28,6 +28,7 @@ pub enum Family {
     Sizing,
     Replaced,
     Deep,
+    Columns,
 }
 
 impl Family {
@@ -64,6 +65,7 @@ impl fmt::Display for Family {
             Self::Sizing => "sizing",
             Self::Replaced => "replaced",
             Self::Deep => "deep",
+            Self::Columns => "columns",
         })
     }
 }
@@ -132,9 +134,12 @@ pub fn generate(seed: u64) -> Node {
         Family::Sizing => scenarios::sizing(&mut random, scenario(seed).unwrap()),
         Family::Replaced => scenarios::replaced(&mut random, scenario(seed).unwrap()),
         Family::Deep => scenarios::deep(&mut random, scenario(seed).unwrap()),
+        Family::Columns => columns::document(&mut random, scenario(seed).unwrap()),
     }
 }
 
+#[path = "columns.rs"]
+mod columns;
 #[path = "scenarios.rs"]
 mod scenarios;
 
@@ -149,6 +154,7 @@ impl Family {
             Self::Sizing => scenarios::SIZING,
             Self::Replaced => scenarios::REPLACED,
             Self::Deep => scenarios::DEEP,
+            Self::Columns => columns::STRATA,
             _ => &[],
         }
     }
@@ -687,6 +693,7 @@ mod tests {
                 let document = generate(seed);
                 let bounds = match Family::for_seed(seed) {
                     Family::Deep => 20..=80,
+                    Family::Columns => 4..=52,
                     family if family.strata().is_empty() => 1..=10,
                     _ => 1..=30,
                 };

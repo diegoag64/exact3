@@ -166,7 +166,7 @@ fn read_in_host(document: &Node, seeds: &Seeds, pixels: [u16; 2]) -> Result<Read
             }
         }
         walk(document, &mut glyphless);
-        return project(&emitted, &inline, text, &glyphless);
+        return project(&emitted, &inline, text, &glyphless, info.columns);
     }
     Err("the host's scrollbar decisions did not settle".into())
 }
@@ -195,6 +195,7 @@ fn percent_as_calc(style: &mut BoxStyle, table: &mut CalcTable) {
         .chain(&mut style.padding)
         .chain(&mut style.inset)
         .chain(&mut style.gap)
+        .chain(style.columns.as_deref_mut().map(|c| &mut c.gap))
         .chain(std::iter::once(&mut style.flex_basis));
     lengths.for_each(&mut each);
 }
@@ -228,6 +229,7 @@ struct Info {
     inline: Vec<bool>,
     /// The box's own text a rectangle a line, where it has text.
     text: Vec<Option<Vec<[i32; 4]>>>,
+    columns: bool,
 }
 
 fn lay_out(
@@ -250,6 +252,12 @@ fn lay_out(
     let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
     exact_layout_flex::register_flex(&mut registry);
     exact_layout_grid::register_grid(&mut registry);
+    let columns = keys
+        .iter()
+        .any(|&node| tree.style(node).establishes_columns());
+    if columns {
+        exact_layout_columns::register_columns(&mut registry);
+    }
     registry.register_measured_leaves();
     let (flex, grid) = (registry.flex, registry.grid);
     let measurements = measurements.cloned();
@@ -296,7 +304,14 @@ fn lay_out(
         &mut text,
         document,
     )?;
-    Ok(Ok((emitted, Info { inline, text })))
+    Ok(Ok((
+        emitted,
+        Info {
+            inline,
+            text,
+            columns,
+        },
+    )))
 }
 
 #[cfg(all(test, debug_assertions))]
@@ -552,12 +567,18 @@ fn collect(
     while let Some((id, [x, y])) = stack.pop() {
         let f = job.arena().get(id);
         let mut content: Option<[i32; 4]> = None;
+        // Children are visited in order, so a box's pieces in successive
+        // columns read their lines in column order.
+        let visit = stack.len();
         for child in f.children.iter() {
             let c = job.arena().get(child.fragment);
-            stack.push((
-                child.fragment,
-                [x + child.offset.x.raw(), y + child.offset.y.raw()],
-            ));
+            stack.insert(
+                visit,
+                (
+                    child.fragment,
+                    [x + child.offset.x.raw(), y + child.offset.y.raw()],
+                ),
+            );
             let overflow = c.overflow_for_parent(tree.style(c.node));
             if has_scrollable_area(overflow) {
                 let [cx, cy, cw, ch] = rect_of(overflow);
@@ -754,11 +775,13 @@ fn project(
     inline: &[bool],
     mut text: Vec<Option<Vec<[i32; 4]>>>,
     glyphless: &[bool],
+    columns: bool,
 ) -> Result<Reading, String> {
     let count = inline.len();
     let mut frames: Frames = vec![None; count];
     let mut fragments = vec![0; count];
     let mut pieces: Vec<Vec<Option<[i32; 4]>>> = vec![Vec::new(); count];
+    let mut block_extents = columns.then(|| vec![[0, 0]; count]);
     // Each piece's content edge: where the browser draws a box's own text
     // that has no glyph (an untaken soft hyphen), a zero-width rectangle.
     let mut content: Vec<Vec<[i32; 4]>> = vec![Vec::new(); count];
@@ -775,6 +798,8 @@ fn project(
                 0,
                 e.size[1] - e.border[0] - e.padding[0] - e.border[2] - e.padding[2],
             ]);
+        }
+        if inline[e.index] || columns {
             let list = &mut pieces[e.index];
             let at = e.piece as usize;
             if list.len() <= at {
@@ -794,15 +819,31 @@ fn project(
             ),
             e.scroll.map(|scroll| rect_of(scroll.port)),
         ));
+        if let Some(extents) = &mut block_extents {
+            let extent = &mut extents[e.index];
+            // A fragmented box's scrolling area is its padding box: each
+            // piece adds its block size less the borders it keeps.
+            let [_, right, _, left] = e.border;
+            let [ox, _, ow, _] = e.overflow;
+            let width = axis_extent(
+                e.leftward,
+                e.size[0],
+                [left, right],
+                [ox, ox + ow],
+                e.content.map(|c| (c[0], c[2])),
+            );
+            extent[0] = extent[0].max(width);
+            extent[1] += e.size[1] - e.border[0] - e.border[2];
+        }
     }
-    if let Some(node) = (0..count).find(|&n| fragments[n] > 1 && !inline[n]) {
+    if let Some(node) = (0..count).find(|&n| !columns && fragments[n] > 1 && !inline[n]) {
         return Ok(Reading::Fragments {
             node,
             count: fragments[node],
         });
     }
     for (node, frame) in frames.iter_mut().enumerate() {
-        if inline[node] {
+        if inline[node] || (columns && fragments[node] > 1) {
             let list = std::mem::take(&mut pieces[node])
                 .into_iter()
                 .enumerate()
@@ -810,11 +851,26 @@ fn project(
                     rect.ok_or_else(|| format!("box {node}: no piece publishes index {at}"))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let rect = list.first().copied().unwrap_or_default();
-            frame.replace(Frame {
-                pieces: Some(list),
-                ..Frame::new(rect, [0, 0], None)
-            });
+            if inline[node] {
+                let rect = list.first().copied().unwrap_or_default();
+                frame.replace(Frame {
+                    pieces: Some(list),
+                    ..Frame::new(rect, [0, 0], None)
+                });
+            } else {
+                let f = frame.as_mut().unwrap();
+                let [mut left, mut top, w, h] = list[0];
+                let (mut right, mut bottom) = (left + w, top + h);
+                for &[x, y, w, h] in &list[1..] {
+                    left = left.min(x);
+                    top = top.min(y);
+                    right = right.max(x + w);
+                    bottom = bottom.max(y + h);
+                }
+                f.rect = [left, top, right - left, bottom - top];
+                f.scroll = block_extents.as_ref().unwrap()[node].map(browser_pixels);
+                f.fragments = Some(list);
+            }
         }
         if let Some(frame) = frame {
             frame.text = text[node].take();

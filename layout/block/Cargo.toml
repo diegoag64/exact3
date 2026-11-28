@@ -11,6 +11,7 @@ exact-layout = { path = "../api" }
 exact-text = { path = "../../text/engine" }
 
 [dev-dependencies]
+exact-layout-columns = { path = "../columns" }
 exact-layout-flex = { path = "../flex" }
 exact-layout-grid = { path = "../grid" }
 exact-layout-shapes = { path = "../shapes" }

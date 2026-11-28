@@ -132,6 +132,41 @@ fn equivalent_inputs_lay_out_alike() {
     assert!(report.is_empty(), "{}", report.join("\n"));
 }
 
+#[test]
+fn direct_columns_keep_equivalent_geometry() {
+    let mut counts = BTreeMap::new();
+    let documents = super::columns::sizing()
+        .into_iter()
+        .chain(super::columns::balancing())
+        .chain(super::columns::boundaries())
+        .chain(super::column_nested::nested())
+        .chain(super::column_nested::lines())
+        .chain(super::column_nested::placed())
+        .chain(super::column_nested::spanners())
+        .chain(super::column_nested::balanced());
+    for (name, node) in documents {
+        let rules = [
+            Rule::PercentAsCalc,
+            Rule::UndecoratedSpan,
+            Rule::Mirror,
+            Rule::BoxSizingSwap,
+        ];
+        for rule in rules {
+            if let Some(result) = check(rule, &node) {
+                result.unwrap_or_else(|why| panic!("{name}: {rule:?} {why}"));
+                *counts.entry(rule).or_insert(0) += 1;
+            }
+        }
+    }
+    println!("{counts:?}");
+    // Fragmented content is compared: broken paragraphs in spans, mirrored
+    // nested breaks, spanners and positioned boxes.
+    assert!(counts[&Rule::PercentAsCalc] >= 24);
+    assert!(counts[&Rule::UndecoratedSpan] >= 18);
+    assert!(counts[&Rule::Mirror] >= 240);
+    assert!(counts[&Rule::BoxSizingSwap] >= 240);
+}
+
 const FLOORS: [(Rule, usize); 4] = [
     (Rule::PercentAsCalc, 1),
     (Rule::UndecoratedSpan, 1),

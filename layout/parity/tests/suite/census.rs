@@ -60,6 +60,7 @@ impl<'a> Census<'a> {
     pub fn add(&mut self, context: String, outcome: &Outcome, id: &'a str) {
         let (state, field) = match outcome {
             Outcome::Differs(detail) => ("differs", differing_field(without_turn(detail))),
+            Outcome::Unit(detail) => ("unit", differing_field(without_turn(detail))),
             Outcome::Partial(detail) => {
                 let (_, unrecorded) = detail
                     .split_once("; unrecorded ")
@@ -81,8 +82,15 @@ impl<'a> Census<'a> {
             }
             Outcome::Matched | Outcome::Unsupported(_) | Outcome::Derived(_) => return,
         };
+        let field = match outcome {
+            Outcome::Differs(detail) => {
+                let (_, class) = super::column_census::precision(without_turn(detail));
+                format!("{field} / {class}")
+            }
+            _ => field.to_owned(),
+        };
         self.clusters
-            .entry((state, context, field.to_owned()))
+            .entry((state, context, field))
             .or_insert((0, id))
             .0 += 1;
     }

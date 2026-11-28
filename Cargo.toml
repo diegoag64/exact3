@@ -126,6 +126,7 @@ members = [
     "svg-filter",
     "layout/api",
     "layout/block",
+    "layout/columns",
     "layout/corpus",
     "layout/flex",
     "layout/grid",

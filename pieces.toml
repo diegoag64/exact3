@@ -2908,3 +2908,11 @@ seeded = "cargo test -p exact-js-conformance --test intl seeded_intl_locale_reje
 interface = "js/vm/src/intl.rs"
 ceiling = 4492
 grow = []
+
+[[piece]]
+path = "layout/columns"
+check = "cargo test -p exact-layout-columns"
+seeded = "cargo test -p exact-layout-corpus seeded_column_gap_is_refused_by_the_browser_capture"
+interface = "layout/columns/src/lib.rs"
+ceiling = 408
+grow = []

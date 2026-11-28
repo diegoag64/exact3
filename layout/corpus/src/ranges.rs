@@ -42,6 +42,7 @@ pub const CORPORA: &[Corpus] = &[
     Corpus::new(Family::Sizing, 11000, 11500),
     Corpus::new(Family::Replaced, 12000, 12500),
     Corpus::new(Family::Deep, 13000, 13500),
+    Corpus::new(Family::Columns, 14000, 14500),
 ];
 
 impl Corpus {
@@ -58,6 +59,10 @@ impl Corpus {
     /// The original six keep the harness they were captured with.
     pub fn current(self) -> bool {
         self.family.is_some()
+    }
+
+    pub fn captures_column_fragments(self) -> bool {
+        self.family == Some(Family::Columns)
     }
 
     pub fn len(self) -> u64 {

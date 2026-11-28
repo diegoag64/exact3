@@ -2,7 +2,7 @@ use exact_layout::*;
 
 pub(crate) type U = LayoutUnit;
 pub(crate) const Z: U = U::ZERO;
-pub(crate) fn sides(
+pub fn sides(
     values: [LengthValue; 4],
     basis: Option<U>,
     calc: &CalcTable,
@@ -34,7 +34,7 @@ pub(crate) fn margin(a: MarginStrut, b: U) -> MarginStrut {
 pub(crate) fn sum(s: MarginStrut) -> U {
     s.positive + s.negative
 }
-pub(crate) fn positioned(s: &BoxStyle) -> bool {
+pub fn positioned(s: &BoxStyle) -> bool {
     matches!(s.position, Position::Absolute | Position::Fixed)
 }
 pub(crate) fn separate(s: &BoxStyle) -> bool {
@@ -54,8 +54,9 @@ pub(crate) fn separate(s: &BoxStyle) -> bool {
                 | Display::TableCell
         )
         || s.is_scroll_container()
+        || s.establishes_columns()
 }
-pub(crate) fn solver(s: &BoxStyle) -> Solver {
+pub fn solver(s: &BoxStyle) -> Solver {
     match s.display {
         Display::Flex | Display::InlineFlex => Solver::Flex,
         Display::Grid | Display::InlineGrid => Solver::Grid,
@@ -63,7 +64,7 @@ pub(crate) fn solver(s: &BoxStyle) -> Solver {
         _ => Solver::Block,
     }
 }
-pub(crate) fn is_inline(s: &BoxStyle) -> bool {
+pub fn is_inline(s: &BoxStyle) -> bool {
     !positioned(s)
         && s.float == FloatSide::None
         && matches!(
@@ -96,7 +97,7 @@ pub(crate) fn clears(clear: ClearSide, on_left: bool, dir: Direction) -> bool {
     }
 }
 #[derive(Default)]
-pub(crate) struct Metrics {
+pub struct Metrics {
     pub padding: LayoutSides,
     pub start: LayoutPoint,
     pub edges: [U; 2],
@@ -109,6 +110,14 @@ pub(crate) struct Metrics {
     pub grows: [bool; 2],
 }
 impl Metrics {
+    pub(crate) fn column_content(width: U) -> Self {
+        Self {
+            size: [Some(width), None],
+            definite: [true, false],
+            max: [U::MAX; 2],
+            ..Self::default()
+        }
+    }
     pub fn new(
         s: &BoxStyle,
         sp: &ConstraintSpace,

@@ -149,7 +149,7 @@ pub struct CalcExpression {
 impl CalcExpression {
     /// Pixels. Scaling by 64 is exact, so a sum without a percentage term
     /// equals `px + fraction * basis`.
-    fn at(self, basis: LayoutUnit) -> f64 {
+    pub fn at(self, basis: LayoutUnit) -> f64 {
         let raw =
             self.px * 64. + self.fraction * f64::from(basis.raw()) + self.percent.raw_units(basis);
         raw / 64.
@@ -289,6 +289,9 @@ pub struct BoxStyle {
     pub align_self: AlignSelf,
     pub align_content: AlignContent,
     pub gap: [LengthValue; 2],
+    /// Multi-column and break properties: none for a box that declares
+    /// none, so a tree without columns holds one empty pointer a box.
+    pub columns: Option<Box<ColumnStyle>>,
     pub order: i32,
     pub aspect_ratio: Option<AspectRatio>,
     /// The authored ratio with `auto` relates content-box dimensions.
@@ -328,6 +331,7 @@ impl Default for BoxStyle {
             align_self: AlignSelf::Auto,
             align_content: AlignContent::Normal,
             gap: [LengthValue::Px(0.); 2],
+            columns: None,
             order: 0,
             aspect_ratio: None,
             aspect_ratio_content_box: false,
@@ -336,6 +340,66 @@ impl Default for BoxStyle {
             grid_item: GridItemStyle::default(),
             resolved_deps: SubtreeDeps::default(),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColumnFill {
+    Auto,
+    #[default]
+    Balance,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColumnStyle {
+    pub count: Option<std::num::NonZeroU16>,
+    pub width: Option<LayoutUnit>,
+    pub gap: LengthValue,
+    pub fill: ColumnFill,
+    pub spans_all: bool,
+    pub avoid_inside: bool,
+    /// In-flow column boundaries in block-start, block-end order.
+    pub breaks: [ColumnBreak; 2],
+    /// `box-decoration-break: clone`: each piece of the box draws its own
+    /// decorations. The cutter implements `slice` only and refuses a
+    /// cloned box it cuts.
+    pub clone_decorations: bool,
+}
+
+impl ColumnStyle {
+    pub const INITIAL: Self = Self {
+        count: None,
+        width: None,
+        gap: LengthValue::Auto,
+        fill: ColumnFill::Balance,
+        spans_all: false,
+        avoid_inside: false,
+        breaks: [ColumnBreak::Auto; 2],
+        clone_decorations: false,
+    };
+}
+
+impl Default for ColumnStyle {
+    fn default() -> Self {
+        Self::INITIAL
+    }
+}
+
+impl BoxStyle {
+    /// The box's column and break properties, initial where it declares none.
+    pub fn column_style(&self) -> &ColumnStyle {
+        self.columns.as_deref().unwrap_or(&ColumnStyle::INITIAL)
+    }
+    /// The box's column and break properties to write.
+    pub fn column_style_mut(&mut self) -> &mut ColumnStyle {
+        self.columns.get_or_insert_with(Default::default)
+    }
+    pub fn establishes_columns(&self) -> bool {
+        self.columns
+            .as_deref()
+            .is_some_and(|c| c.count.is_some() || c.width.is_some())
+            && matches!(self.display, Display::Block | Display::InlineBlock)
+            && !self.leaf_sizing.is_replaced()
     }
 }
 impl BoxStyle {
@@ -448,6 +512,18 @@ pub struct TextStyle {
     pub letter_spacing: LayoutUnit,
     pub word_spacing: LayoutUnit,
     pub line_height: Option<LayoutUnit>,
+    /// The fewest lines a paragraph's fragment keeps before and after a
+    /// break (CSS Fragmentation 3 §3.3); inherited, initially two.
+    pub orphans: LineCount,
+    pub widows: LineCount,
+}
+/// A count of line boxes, at least one; the initial value is two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LineCount(pub std::num::NonZeroU8);
+impl Default for LineCount {
+    fn default() -> Self {
+        Self(std::num::NonZeroU8::new(2).unwrap())
+    }
 }
 pub trait LayoutTree {
     fn children(&self, node: NodeKey) -> &[NodeKey];

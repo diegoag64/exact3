@@ -13,7 +13,9 @@ impl BlockFrame {
                 || self.space.layout_root
                 || ctx.tree.parent(ctx.node).is_none()
                 || (style.position != Position::Static && child.position != Position::Fixed);
-            if !contains {
+            // Column contents are a cut of the flow: the columns solver,
+            // which knows the container's size, positions what they hold.
+            if !contains || self.column_content() {
                 self.exported.push(e);
                 return FrameStep::Continue;
             }

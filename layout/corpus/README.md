@@ -86,6 +86,17 @@ The v4 harness measures three more things, each compared exactly:
   the published `Fragment::scroll` port; its extents are the published
   scrollable overflow.
 
+The columns family also records a block's ordered client rectangles when
+it straddles a column break, along with the union rectangle and the
+ordinary observations. The browser exposes no element for a column.
+The fragment list is part of both the development comparison and the
+held-out digest. A fragmented box's scrolling area is its padding box
+stitched across its pieces: the sum of the pieces' block sizes less the
+borders each keeps (the first keeps the block-start border, the last the
+block-end one), and the widest piece's inline extent, its text included.
+The engine visits a fragment's children in order, so a box's pieces in
+successive columns read their lines in column order.
+
 The corpus is the host. It posts the observed gutter thickness for the
 bars it shows, on the physical right, or the left under `direction: rtl`,
 and at the bottom. It shows the bars `overflow: scroll` asks for, lays the
@@ -292,6 +303,13 @@ boxes carry which role) as well as its values; sizes are drawn from ranges.
   flex and grid containers of drawn tracks, under every sizing input.
 - **Deeper trees**: the seven fixtures above in a flex column and a grid,
   in drawn order, one or two levels deeper in two strata.
+- **Columns**: definite-height sequential flow, auto-height balancing,
+  breaks and text, mixed contents, and nested formatting contexts. The five
+  strata vary count and width in their longhand and shorthand forms, gaps,
+  direction, block and line heights, forced and avoided breaks, widows and
+  orphans, decoration breaks, spanning boxes, rules and scroll containers.
+  The solver admits the two direct block strata. The other strata exercise
+  the limits of its fragmentation geometry.
 
 ## Readings at this capture
 

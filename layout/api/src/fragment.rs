@@ -92,6 +92,70 @@ struct Storage {
     exclusions: ExclusionSpaceInterner,
     lines: Interner<Vec<u8>>,
     breaks: Interner<Vec<u8>>,
+    /// Column records by container; none in an arena that never held one.
+    /// Behind a trait object made only where a record is set, so an arena
+    /// that never holds one links none of the table's code.
+    columns: Option<Box<dyn ColumnTable>>,
+}
+
+/// The column records of an arena.
+trait ColumnTable {
+    fn get(&self, node: NodeKey) -> Option<Rc<ColumnRecord>>;
+    fn put(&mut self, node: NodeKey, record: Option<ColumnRecord>) -> Option<Rc<ColumnRecord>>;
+    fn containers(&self) -> Vec<NodeKey>;
+}
+
+impl ColumnTable for HashMap<NodeKey, Rc<ColumnRecord>> {
+    fn get(&self, node: NodeKey) -> Option<Rc<ColumnRecord>> {
+        HashMap::get(self, &node).cloned()
+    }
+    fn put(&mut self, node: NodeKey, record: Option<ColumnRecord>) -> Option<Rc<ColumnRecord>> {
+        match record {
+            Some(record) => self.insert(node, Rc::new(record)),
+            None => self.remove(&node),
+        }
+    }
+    fn containers(&self) -> Vec<NodeKey> {
+        self.keys().copied().collect()
+    }
+}
+
+/// What a multi-column container's last layout cut, kept so the next
+/// layout of the same container can take back the columns an edit left
+/// alone. A cache, never a source of truth: a solver takes a column back
+/// only where every box with a piece in it is unchanged. The record holds a
+/// reference to its content and to every piece, is bound to its container
+/// and arena, and goes when the container is removed or stops establishing
+/// columns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColumnRecord {
+    pub node: NodeKey,
+    /// The unbroken column content the columns were cut from.
+    pub content: FragmentId,
+    pub column_width: LayoutUnit,
+    pub block_size: LayoutUnit,
+    pub columns: Vec<RecordedColumn>,
+}
+
+/// One recorded column: its pieces, offset from the column's top, the
+/// solver's encoding of where the next column resumes, and the band of the
+/// unbroken content its cut read, from `start` to `reach` inclusive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedColumn {
+    pub pieces: Vec<PlacedChild>,
+    pub next: Option<Vec<u8>>,
+    pub start: LayoutUnit,
+    pub reach: LayoutUnit,
+}
+
+impl ColumnRecord {
+    fn ids(&self) -> impl Iterator<Item = FragmentId> + '_ {
+        std::iter::once(self.content).chain(
+            self.columns
+                .iter()
+                .flat_map(|column| column.pieces.iter().map(|p| p.fragment)),
+        )
+    }
 }
 impl Storage {
     fn retain(&mut self, id: FragmentId) {
@@ -232,6 +296,10 @@ impl FragmentArena {
     pub fn get(&self, id: FragmentId) -> Rc<Fragment> {
         self.store.borrow().fragments[&id].0.clone()
     }
+    /// How many fragments the arena holds: what a session retains.
+    pub fn fragment_count(&self) -> usize {
+        self.store.borrow().fragments.len()
+    }
     pub fn contains(&self, id: FragmentId) -> bool {
         self.store.borrow().fragments.contains_key(&id)
     }
@@ -306,6 +374,73 @@ impl FragmentArena {
             .get(id.0)
             .expect("unknown break")
             .clone()
+    }
+    /// The record of `node`'s last column cut, if any.
+    pub fn column_record(&self, node: NodeKey) -> Option<Rc<ColumnRecord>> {
+        self.store.borrow().columns.as_ref()?.get(node)
+    }
+    /// Replaces `node`'s column record, holding its fragments and releasing
+    /// those of the record it replaces. `None` removes the record. A record
+    /// for another container, or naming a fragment this arena does not hold
+    /// or a content fragment of another node, is refused whole and changes
+    /// nothing.
+    pub fn set_column_record(&self, node: NodeKey, record: Option<ColumnRecord>) -> bool {
+        if let Some(record) = &record {
+            let store = self.store.borrow();
+            let held = record.ids().all(|id| store.fragments.contains_key(&id));
+            if record.node != node || !held || store.fragments[&record.content].0.node != node {
+                return false;
+            }
+        }
+        if let Some(record) = &record {
+            for id in record.ids() {
+                self.retain(id);
+            }
+        }
+        let old = {
+            let mut store = self.store.borrow_mut();
+            match record {
+                Some(record) => store
+                    .columns
+                    .get_or_insert_with(|| Box::new(HashMap::<NodeKey, Rc<ColumnRecord>>::new()))
+                    .put(node, Some(record)),
+                None => store
+                    .columns
+                    .as_mut()
+                    .and_then(|table| table.put(node, None)),
+            }
+        };
+        if let Some(old) = old {
+            for id in old.ids() {
+                self.release(id);
+            }
+        }
+        true
+    }
+    /// Removes the records of every container `keep` refuses; nothing to
+    /// visit in an arena that never held a record.
+    pub fn evict_column_records(&self, keep: impl Fn(NodeKey) -> bool) {
+        let gone: Vec<NodeKey> = match &self.store.borrow().columns {
+            Some(table) => table
+                .containers()
+                .into_iter()
+                .filter(|&node| !keep(node))
+                .collect(),
+            None => return,
+        };
+        for node in gone {
+            let old = self
+                .store
+                .borrow_mut()
+                .columns
+                .as_mut()
+                .and_then(|t| t.put(node, None));
+            if let Some(old) = old {
+                for id in old.ids() {
+                    self.release(id);
+                }
+            }
+        }
     }
     pub fn release_break(&self, id: BreakTokenId) {
         self.store.borrow_mut().breaks.release(id.0);

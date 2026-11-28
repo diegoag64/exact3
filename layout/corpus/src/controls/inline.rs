@@ -107,13 +107,13 @@ pub(super) fn pieces() -> Vec<(String, Node)> {
     cases
 }
 
-fn render(cases: &[(String, Node)], captures: &[Frames]) -> String {
+fn render(corpus: Corpus, cases: &[(String, Node)], captures: &[Frames]) -> String {
     let mut out = String::new();
     for ((name, node), frames) in cases.iter().zip(captures) {
         writeln!(
             out,
             "{name}\t{}\t{}",
-            document_digest(harness(), node),
+            document_digest(corpus, node),
             render_frames(frames)
         )
         .unwrap();
@@ -128,11 +128,15 @@ fn browser_inline_pieces_match_their_captures() {
 }
 
 pub(super) fn browser_matches_capture(family: &str, cases: &[(String, Node)]) {
-    let mut browser = Browser::start_for(harness()).unwrap();
+    browser_matches_capture_for(harness(), family, cases);
+}
+
+pub(super) fn browser_matches_capture_for(corpus: Corpus, family: &str, cases: &[(String, Node)]) {
+    let mut browser = Browser::start_for(corpus).unwrap();
     let frames = browser
         .capture(&cases.iter().map(|(_, node)| node).collect::<Vec<_>>())
         .unwrap();
-    let actual = render(cases, &frames);
+    let actual = render(corpus, cases, &frames);
     let path = data_path(&format!("controls-{family}.tsv"));
     if std::env::var_os("EXACT_CONTROLS_RECORD").is_some() {
         atomic_write(&path, &actual).unwrap();

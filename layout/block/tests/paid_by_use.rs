@@ -5,7 +5,7 @@ use std::{
     process::{Command, Output},
 };
 
-const CRATES: [&str; 7] = [
+const CRATES: [&str; 8] = [
     "exact_layout_unit",
     "exact_layout",
     "exact_layout_block",
@@ -13,6 +13,7 @@ const CRATES: [&str; 7] = [
     "exact_text_tables",
     "exact_layout_flex",
     "exact_layout_grid",
+    "exact_layout_columns",
 ];
 fn checked(cmd: &mut Command) -> Output {
     let output = cmd.output().unwrap();
@@ -24,10 +25,10 @@ fn checked(cmd: &mut Command) -> Output {
     output
 }
 /// Attribute selected input sections to their object of origin after link-time optimization.
-fn sections(path: &Path) -> ([usize; 2], [[usize; 2]; 7]) {
+fn sections(path: &Path) -> ([usize; 2], [[usize; 2]; 8]) {
     let map = fs::read_to_string(path).unwrap();
     let mut total = [0; 2];
-    let mut crates = [[0; 2]; 7];
+    let mut crates = [[0; 2]; 8];
     let mut section = None;
     let mut rows = map.lines();
     let output_column = rows
@@ -63,7 +64,7 @@ fn sections(path: &Path) -> ([usize; 2], [[usize; 2]; 7]) {
         }
     }
     assert!(total.into_iter().all(|n| n > 0));
-    assert!(crates[2][0] > 0 && crates[4][1] > 0);
+    assert!(crates[2][0] > 0);
     (total, crates)
 }
 #[test]
@@ -79,9 +80,15 @@ fn release_link_map_proves_paid_by_use() {
     let target = fs::canonicalize(target).unwrap();
     let examples = target.join("release/examples");
     fs::create_dir_all(&examples).unwrap();
-    for (index, name) in ["block_only", "block_and_flex", "full_layout"]
-        .into_iter()
-        .enumerate()
+    for (index, name) in [
+        "block_only",
+        "block_and_flex",
+        "full_layout",
+        "with_columns",
+        "block_without_inline",
+    ]
+    .into_iter()
+    .enumerate()
     {
         let map = examples.join(format!("{name}.{}.map", std::process::id()));
         checked(
@@ -109,7 +116,7 @@ fn release_link_map_proves_paid_by_use() {
                 .arg(&binary),
         );
         let symbols = String::from_utf8(nm.stdout).unwrap();
-        let counts = [2, 5, 6].map(|i| {
+        let counts = [2, 5, 6, 7].map(|i| {
             symbols
                 .lines()
                 .filter(|l| l.contains(&format!("{}::", CRATES[i])))
@@ -117,17 +124,97 @@ fn release_link_map_proves_paid_by_use() {
         });
         assert_eq!(
             counts.map(|n| n > 0),
-            [true, index >= 1, index == 2],
+            [true, matches!(index, 1 | 2), index == 2, index == 3],
             "{name} {counts:?}"
         );
         let (total, parts) = sections(&map);
+        // Every example with inline formatting links the text crates; the
+        // one registered without it links none of them.
+        let text = index != 4;
+        assert_eq!(parts[3] != [0; 2], text, "{name} {:?}", parts[3]);
+        assert_eq!(parts[4] != [0; 2], text, "{name} {:?}", parts[4]);
         fs::rename(map, examples.join(format!("{name}.map"))).unwrap();
-        assert_eq!(parts[5] != [0; 2], index >= 1);
+        assert_eq!(parts[5] != [0; 2], matches!(index, 1 | 2));
         assert_eq!(parts[6] != [0; 2], index == 2);
+        assert_eq!(parts[7] != [0; 2], index == 3);
         println!("{name} symbols {counts:?}; section bytes .text .rodata");
         println!("  executable {} {}", total[0], total[1]);
         for (k, [code, data]) in CRATES.iter().zip(parts) {
             println!("  {k} {code} {data}");
         }
     }
+}
+
+fn lay_out(
+    factory: exact_layout::SolverFactory,
+    text: bool,
+) -> Result<exact_layout::CanonicalTree, exact_layout::LayoutRefusal> {
+    use exact_layout::*;
+    let mut tree = SimpleTree::default();
+    let block = |height: f32| BoxStyle {
+        display: Display::Block,
+        size: [LengthValue::Auto, LengthValue::Px(height)],
+        ..Default::default()
+    };
+    let root = tree.insert(None, block(0.));
+    tree.set_style(
+        root,
+        BoxStyle {
+            display: Display::Block,
+            ..Default::default()
+        },
+    );
+    for height in [12., 30.] {
+        tree.insert(Some(root), block(height));
+    }
+    if text {
+        let leaf = tree.insert(
+            Some(root),
+            BoxStyle {
+                display: Display::Block,
+                ..Default::default()
+            },
+        );
+        tree.set_text(leaf, "text".into());
+    }
+    let mut job = LayoutJob::new(1, 1, tree, SolverRegistry::new(factory));
+    let space = ConstraintSpace::root(
+        [
+            Available::Definite(LayoutUnit::from_raw(160 * 64)),
+            Available::MaxContent,
+        ],
+        EnvRevision(0),
+    );
+    job.start(root, space, Solver::Block).unwrap();
+    loop {
+        match job.step(&mut Budget::new(64)) {
+            Poll::Done(a) => return Ok(canonicalize_fragment_tree(job.arena(), a.root)),
+            Poll::Refused(reason) => return Err(reason),
+            Poll::Yielded => (),
+            Poll::NeedsShaping(batch) => {
+                for (ticket, input) in batch.requests {
+                    let run = DeterministicShaper::default().shape(&input.request());
+                    job.deliver_shaping(ticket, Ok(run)).unwrap();
+                }
+            }
+        }
+    }
+}
+
+/// Block flow without inline formatting lays out a text-free tree as block
+/// flow with it does, and refuses a paragraph by name. Seed: the same
+/// paragraph through `block_factory` is laid out, so the refusal is the
+/// registration's.
+#[test]
+fn block_flow_without_inline_refuses_a_paragraph_by_name() {
+    use exact_layout_block::{block_factory, block_factory_without_inline};
+    assert_eq!(
+        lay_out(block_factory_without_inline, false),
+        lay_out(block_factory, false)
+    );
+    assert_eq!(
+        lay_out(block_factory_without_inline, true),
+        Err(exact_layout::LayoutRefusal::UnlinkedSolver("inline"))
+    );
+    assert!(lay_out(block_factory, true).is_ok());
 }

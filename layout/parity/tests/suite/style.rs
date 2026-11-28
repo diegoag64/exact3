@@ -239,6 +239,16 @@ pub fn compute_for_node(
     table: &mut CalcTable,
     default_overflow: [Overflow; 2],
 ) -> Result<Computed, Missing> {
+    compute_for_node_with_columns(css, parent, table, default_overflow, false)
+}
+
+pub fn compute_for_node_with_columns(
+    css: &str,
+    parent: Option<&Computed>,
+    table: &mut CalcTable,
+    default_overflow: [Overflow; 2],
+    allow_columns: bool,
+) -> Result<Computed, Missing> {
     let mut s = BoxStyle {
         display: Display::Block,
         ..Default::default()
@@ -377,8 +387,14 @@ pub fn compute_for_node(
                 grid_placement[usize::from(name.starts_with("grid-row"))]
                     [usize::from(name.ends_with("-end"))] = v;
             }
-            "gap" => s.gap = [length(v, table)?; 2],
-            "column-gap" | "row-gap" => s.gap[usize::from(name == "row-gap")] = length(v, table)?,
+            "gap" | "column-gap" => {
+                s.gap[0] = length(v, table)?;
+                s.column_style_mut().gap = s.gap[0];
+                if name == "gap" {
+                    s.gap[1] = s.gap[0];
+                }
+            }
+            "row-gap" => s.gap[1] = length(v, table)?,
             "overflow" | "overflow-x" | "overflow-y" => {
                 let o = keyword!(v,Overflow,"visible"=>Visible,"hidden"=>Hidden,"scroll"=>Scroll,"auto"=>Auto,"clip"=>Clip);
                 if name != "overflow-y" {
@@ -392,7 +408,14 @@ pub fn compute_for_node(
             "border-style" => painted = [!matches!(v, "none" | "hidden"); 4],
             "padding" => s.padding = [length(v, table)?; 4],
             "margin" => s.margin = [length(v, table)?; 4],
-            "font-size" => t.font.size = number(v),
+            "font-size" => {
+                t.font.size = if allow_columns {
+                    v.strip_suffix("em")
+                        .map_or_else(|| number(v), |em| number(em) * t.font.size)
+                } else {
+                    number(v)
+                }
+            }
             "line-height" => {
                 t.line_height = match v {
                     "normal" => None,
@@ -407,7 +430,28 @@ pub fn compute_for_node(
                 t.overflow_wrap = keyword!(v,OverflowWrap,"normal"=>Normal,"anywhere"=>Anywhere,"break-word"=>BreakWord)
             }
             "column-count" | "column-width" => {
-                columns[usize::from(name == "column-width")] = !matches!(v, "auto" | "0")
+                let width = name == "column-width";
+                columns[usize::from(width)] = !matches!(v, "auto" | "0");
+                if allow_columns {
+                    set_column_dimension(s.column_style_mut(), v, width, table)?;
+                }
+            }
+            "columns" if allow_columns => {
+                s.column_style_mut().count = None;
+                s.column_style_mut().width = None;
+                for value in v.split_ascii_whitespace() {
+                    if value != "auto" {
+                        set_column_dimension(
+                            s.column_style_mut(),
+                            value,
+                            value.ends_with("px"),
+                            table,
+                        )?;
+                    }
+                }
+            }
+            "column-fill" if allow_columns => {
+                s.column_style_mut().fill = keyword!(v,ColumnFill,"auto"=>Auto,"balance"=>Balance);
             }
             "column-fill" => (),
             "background-color" | "z-index" | "opacity" | "isolation" => (),
@@ -430,6 +474,27 @@ pub fn compute_for_node(
             _ if side(name).is_some() => s.inset[side(name).unwrap()] = length(v, table)?,
             // These constrain fragmentation only. A column count or width already
             // refuses that context, wherever it occurs in the case tree.
+            "break-before" | "break-after" if allow_columns => {
+                s.column_style_mut().breaks[usize::from(name == "break-after")] = keyword!(v,ColumnBreak,"auto"=>Auto,"avoid"=>Avoid,"avoid-column"=>Avoid,"column"=>Force);
+            }
+            "column-span" if allow_columns => s.column_style_mut().spans_all = v == "all",
+            "break-inside" if allow_columns => {
+                s.column_style_mut().avoid_inside = matches!(v, "avoid" | "avoid-column");
+            }
+            "orphans" | "widows" if allow_columns => {
+                // Inherited with the text style; a count past 255 lines is
+                // refused rather than clamped.
+                let count = v
+                    .parse::<u8>()
+                    .ok()
+                    .and_then(std::num::NonZeroU8::new)
+                    .ok_or("line count")?;
+                if name == "orphans" {
+                    t.orphans = LineCount(count);
+                } else {
+                    t.widows = LineCount(count);
+                }
+            }
             "break-before" | "break-after" | "break-inside" | "widows" | "orphans" => (),
             "line-clamp" if v == "0" => (),
             "line-clamp" => return Err("line-clamp"),
@@ -466,7 +531,7 @@ pub fn compute_for_node(
     } else {
         s.align_self = keyword!(align_self,AlignSelf,"auto"=>Auto,"normal"=>Normal,"stretch"=>Stretch,"start"=>Start,"end"=>End,"center"=>Center,"flex-start"=>FlexStart,"flex-end"=>FlexEnd,"baseline"=>Baseline);
     }
-    if s.display == Display::Block && columns.into_iter().any(|active| active) {
+    if !allow_columns && s.display == Display::Block && columns.into_iter().any(|active| active) {
         return Err("multicol");
     }
     if matches!(s.display, Display::Block | Display::InlineBlock) && justify_items != "normal" {
@@ -501,4 +566,22 @@ pub fn compute_for_node(
         text: t,
         containing_effect: ancestor_effect || effect.is_some(),
     })
+}
+
+fn set_column_dimension(
+    style: &mut ColumnStyle,
+    value: &str,
+    width: bool,
+    table: &mut CalcTable,
+) -> Result<(), Missing> {
+    if width {
+        style.width =
+            resolve_length(length(value, table)?, None, table).map_err(|_| "column-width")?;
+    } else {
+        style.count = match value {
+            "auto" | "0" => None,
+            _ => Some(value.parse().map_err(|_| "column-count")?),
+        };
+    }
+    Ok(())
 }

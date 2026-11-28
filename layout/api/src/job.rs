@@ -57,6 +57,10 @@ pub struct LayoutWork {
     pub aligned_block_records: u32,
     pub scroll_rectangles: u32,
     pub exclusion_visits: u32,
+    pub column_answers: u32,
+    pub column_placements: u32,
+    /// Pieces of columns taken back from the container's column record.
+    pub column_retained: u32,
 }
 #[derive(Debug)]
 pub struct AcceptedLayout {
@@ -85,6 +89,7 @@ pub enum FrameAnswer {
 pub enum LayoutRefusal {
     UnlinkedSolver(&'static str),
     UnsupportedSpace,
+    UnsupportedFragmentation(&'static str),
     Busy,
     UnknownNode,
     UnsupportedWritingMode,
@@ -423,7 +428,27 @@ impl LayoutJob {
                 CacheInput::Intrinsic(*i)
             }
         };
-        match self.registry.frame(&self.tree, &q) {
+        // A block question for a multi-column container, asked by anyone but
+        // the container itself, is the columns solver's; it is answered and
+        // cached as the block question it is. Asked only on a cache miss.
+        let frame = if q.solver == Solver::Block
+            && self.tree.style(q.node).establishes_columns()
+            && !work
+                .stack
+                .last()
+                .is_some_and(|caller| caller.node == q.node)
+        {
+            self.registry.frame(
+                &self.tree,
+                &Question {
+                    solver: Solver::Columns,
+                    ..q.clone()
+                },
+            )
+        } else {
+            self.registry.frame(&self.tree, &q)
+        };
+        match frame {
             Ok(solver) => {
                 self.caches
                     .entry(q.node)
@@ -479,6 +504,10 @@ impl LayoutJob {
                 self.caches.remove(&node);
             }
         }
+        let tree = &self.tree;
+        self.arena.evict_column_records(|node| {
+            tree.contains(node) && tree.style(node).establishes_columns()
+        });
     }
     pub fn drain_releases(&mut self, limit: usize) -> usize {
         let mut spent = 0;

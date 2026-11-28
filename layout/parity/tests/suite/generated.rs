@@ -1,4 +1,4 @@
-use super::{engine, Case, Digest, Node, Outcome};
+use super::{column_census, engine, Case, Digest, Node, Outcome};
 use exact_kernel::{
     AlignItems, Dimension, Display, FlexDirection, JustifyContent, Kernel, NodeType, Offer, Op,
     Overflow, PositionType, PropId, StyleId, StyleProps,
@@ -35,11 +35,19 @@ pub struct Reading {
     pub outcome: Outcome,
     pub accepted: usize,
     pub matched: usize,
+    pub units: usize,
     pub turns: usize,
     pub digest: Digest,
+    pub columns: column_census::Uses,
 }
 
-pub fn run(family: &str, seed: u64, rounds: usize, baseline: bool) -> Reading {
+pub fn run(
+    family: &str,
+    seed: u64,
+    rounds: usize,
+    baseline: bool,
+    observe_columns: bool,
+) -> Reading {
     let mode = if baseline {
         Comparison::Baseline
     } else {
@@ -51,7 +59,7 @@ pub fn run(family: &str, seed: u64, rounds: usize, baseline: bool) -> Reading {
         "multicol" => run_multicol_counted(seed, mode),
         _ => unreachable!(),
     };
-    judge(inputs)
+    judge(inputs, observe_columns)
 }
 
 fn dimension(d: &Dimension) -> String {
@@ -176,9 +184,11 @@ fn judge(
         first,
         rounds,
     }: ProofCounts,
+    observe_columns: bool,
 ) -> Reading {
     let mut first_missing = None;
     let mut first_partial = None;
+    let mut first_unit = None;
     let mut first_difference = None;
     let mut digest = Digest::new();
     let mut k = Kernel::with_monospace();
@@ -186,8 +196,10 @@ fn judge(
     let mut applied = 1;
     let mut accepted = 0;
     let mut matched = 0;
+    let mut units = 0;
     let mut visited = 0;
     let mut context = String::new();
+    let mut columns = column_census::Uses::default();
     for turn in 0..=rounds {
         visited += 1;
         if turn > 0 {
@@ -198,6 +210,9 @@ fn judge(
             applied += 1;
         }
         let case = kernel_case(&k);
+        if observe_columns {
+            columns.extend(column_census::Uses::read(&case));
+        }
         if turn == 0 {
             context = engine::context(&case).to_string();
         }
@@ -207,6 +222,9 @@ fn judge(
         }
         if result == Outcome::Matched {
             matched += 1;
+        }
+        if matches!(result, Outcome::Unit(_)) {
+            units += 1;
         }
         digest.outcome(&result);
         match result {
@@ -231,6 +249,14 @@ fn judge(
                     )
                 });
             }
+            Outcome::Unit(why) => {
+                first_unit.get_or_insert_with(|| {
+                    (
+                        engine::context(&case).to_owned(),
+                        Outcome::Unit(format!("turn {turn} {why}")),
+                    )
+                });
+            }
             Outcome::Matched => (),
             Outcome::Derived(why) => panic!("a generated world derives no field: {why}"),
         }
@@ -238,14 +264,17 @@ fn judge(
     let (context, outcome) = first_difference
         .or(first_missing)
         .or(first_partial)
+        .or(first_unit)
         .unwrap_or((context, Outcome::Matched));
     Reading {
         context,
         outcome,
         accepted,
         matched,
+        units,
         turns: visited,
         digest,
+        columns,
     }
 }
 

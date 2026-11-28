@@ -265,7 +265,8 @@ impl Summary {
         let failures: Vec<_> = corpus.families().iter().filter_map(|family| {
             let [matched, differs, refused, trapped, unpublished, recoverable] = self.counts.get(family).copied().unwrap_or_default();
             let accepted = matched + differs + unpublished;
-            let required = 400;
+            // Direct block flow is admitted in both column sizing strata.
+            let required = if *family == Family::Columns { 200 } else { 400 };
             let total = PER_FAMILY as usize;
             (accepted < required || accepted + refused + trapped + recoverable != total).then(|| {
                 format!("{} {family}: accepted {accepted}, refused {refused}, trapped {trapped}, recoverable {recoverable}; expected {total} documents and at least {required} accepted", set.name())

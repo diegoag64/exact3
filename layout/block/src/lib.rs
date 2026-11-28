@@ -14,8 +14,14 @@ mod shaper;
 
 use exact_layout::*;
 use flow::Child;
+pub use geometry::Metrics as BlockMetrics;
 use geometry::*;
-use inline::{InlineStep, Paragraph};
+pub use geometry::{is_inline, positioned, sides, solver};
+/// The published line records, read and cut by the columns crate.
+pub mod lines {
+    pub use super::line_output::{cut_lines, line_boxes, line_inline_extents};
+}
+use inline::InlineStep;
 use positioned::{PositionedBox, PositionedStep};
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -38,6 +44,38 @@ pub fn block_factory(
 pub fn register_block(registry: &mut SolverRegistry) {
     registry.block = block_factory;
 }
+
+/// Block flow without inline formatting: a product whose plan lays out no
+/// text registers this and links none of the text crates. A box with text
+/// or inline content is refused as `UnlinkedSolver("inline")`.
+pub fn block_factory_without_inline(
+    _: NodeKey,
+    kind: &QuestionKind,
+) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
+    let writing = match kind {
+        QuestionKind::Layout(s) | QuestionKind::Measure(s) => s.writing,
+        QuestionKind::Intrinsic(i) => i.writing,
+    };
+    if writing.mode != WritingMode::HorizontalTb {
+        return Err(LayoutRefusal::UnsupportedWritingMode);
+    }
+    Ok(Box::new(BlockFrame::without_inline(kind)))
+}
+
+/// The inline formatting phase of one run of inline content, linked only by
+/// a frame built with it.
+pub(crate) trait InlinePhase {
+    fn step(
+        &mut self,
+        f: &mut BlockFrame,
+        ctx: &StepContext<'_>,
+        budget: &mut Budget,
+    ) -> InlineStep;
+}
+
+/// Starts the inline phase of a run: its block-start point, the box whose
+/// own text it is, and whether the question is intrinsic.
+type InlineEntry = fn(&StepContext<'_>, LayoutPoint, Option<NodeKey>, bool) -> Box<dyn InlinePhase>;
 
 enum Phase {
     Init,
@@ -73,7 +111,11 @@ pub type BandResolver = fn(
 ) -> Vec<(LayoutUnit, LayoutUnit)>;
 pub struct BlockFrame {
     shape_bands: Option<BandResolver>,
-    balance: Option<exact_text::lines::BalancePolicy>,
+    /// The text crates' balance policy, held opaquely: the frame's type
+    /// names nothing of the text crates.
+    balance: Option<Box<dyn std::any::Any>>,
+    /// The inline phase; none in a frame built without inline formatting.
+    inline: Option<InlineEntry>,
     font_services: Option<Box<dyn Shaper>>,
     kind: QuestionKind,
     space: ConstraintSpace,
@@ -83,7 +125,7 @@ pub struct BlockFrame {
     /// display: contents children being walked, with the next index in each.
     walk: Vec<(NodeKey, usize)>,
     child: Option<Child>,
-    paragraph: Option<Paragraph>,
+    paragraph: Option<Box<dyn InlinePhase>>,
     arena: Option<FragmentArena>,
     refs: Vec<FragmentId>,
     root: Option<FragmentId>,
@@ -133,6 +175,12 @@ pub struct BlockFrame {
 }
 impl BlockFrame {
     pub fn new(kind: &QuestionKind) -> Self {
+        let mut frame = Self::without_inline(kind);
+        frame.inline = Some(inline::paragraph);
+        frame
+    }
+    /// A frame that refuses inline content: it links no text crate.
+    pub fn without_inline(kind: &QuestionKind) -> Self {
         let space = match kind {
             QuestionKind::Intrinsic(i) => ConstraintSpace {
                 writing: i.writing,
@@ -148,6 +196,7 @@ impl BlockFrame {
         Self {
             shape_bands: None,
             balance: None,
+            inline: None,
             font_services: None,
             kind: kind.clone(),
             space,
@@ -213,7 +262,7 @@ impl BlockFrame {
         balance: Option<exact_text::lines::BalancePolicy>,
     ) -> Self {
         self.shape_bands = bands;
-        self.balance = balance;
+        self.balance = balance.map(|policy| Box::new(policy) as Box<dyn std::any::Any>);
         self
     }
     fn intrinsic(&self) -> bool {
@@ -232,8 +281,17 @@ impl BlockFrame {
     fn child_percent_basis(&self) -> [Option<U>; 2] {
         [
             self.metrics.inner(0),
-            self.metrics.inner(1).filter(|_| self.metrics.definite[1]),
+            if self.column_content() {
+                self.space.percent_basis[1]
+            } else {
+                self.metrics.inner(1).filter(|_| self.metrics.definite[1])
+            },
         ]
+    }
+    fn column_content(&self) -> bool {
+        self.space
+            .fragmentainer
+            .is_some_and(|offer| offer.break_rules == BreakRules::COLUMN_CONTENT)
     }
     fn child_space(&self, ctx: &StepContext<'_>, n: NodeKey) -> ConstraintSpace {
         let basis = self.child_percent_basis();
@@ -357,18 +415,41 @@ impl BlockFrame {
     }
     fn init(&mut self, ctx: &StepContext<'_>) -> FrameStep {
         self.arena = Some(ctx.arena.clone());
+        // Block flow lays out anonymous column contents unbroken, at the
+        // column width; the columns crate cuts the columns from it.
+        if let Some(offer) = self.space.fragmentainer {
+            if offer.break_rules != BreakRules::COLUMN_CONTENT
+                || offer.available_block != U::MAX
+                || self.space.incoming_break.is_some()
+            {
+                return FrameStep::Refuse(LayoutRefusal::UnsupportedSpace);
+            }
+        } else if self.space.incoming_break.is_some() {
+            return FrameStep::Refuse(LayoutRefusal::UnsupportedSpace);
+        }
         let s = ctx.tree.style(ctx.node);
         if s.display == Display::None {
             // CSS Display 3 §2.6: no box; reached only as a job's root.
             self.phase = Phase::Publish;
             return FrameStep::Continue;
         }
-        match Metrics::new(s, &self.space, ctx.tree.calc_table()) {
+        let column_content = self.column_content();
+        let metrics = if column_content {
+            let Available::Definite(width) = self.space.available[0] else {
+                return FrameStep::Refuse(LayoutRefusal::UnsupportedSpace);
+            };
+            Ok(Metrics::column_content(width))
+        } else {
+            Metrics::new(s, &self.space, ctx.tree.calc_table())
+        };
+        match metrics {
             Ok(metrics) => self.metrics = metrics,
             Err(error) => return error.into(),
         }
-        self.separate =
-            ctx.tree.parent(ctx.node).is_none() || self.space.new_formatting_context || separate(s);
+        self.separate = ctx.tree.parent(ctx.node).is_none()
+            || self.space.new_formatting_context
+            || column_content
+            || separate(s);
         if !self.separate {
             if let Some(id) = self.space.exclusions {
                 self.rects = ctx.arena.exclusions(id).rects.into_vec();
@@ -384,8 +465,10 @@ impl BlockFrame {
         // White space alone that collapses starts no anonymous block: at a
         // paragraph's start it is removed (CSS Text 3 §4.1.1).
         self.own_text = rendered_text(ctx.tree, ctx.node);
-        self.scroll_content = s.is_scroll_container().then(ScrollContent::default);
-        self.alignment = content_alignment::Alignment::new(s);
+        if !column_content {
+            self.scroll_content = s.is_scroll_container().then(ScrollContent::default);
+            self.alignment = content_alignment::Alignment::new(s);
+        }
         let leaf = ctx.tree.children(ctx.node).is_empty();
         self.phase = Phase::Children;
         if leaf && !self.own_text {
@@ -503,7 +586,10 @@ impl BlockFrame {
             } else {
                 self.cursor() + sum(self.pending)
             };
-            self.paragraph = Some(Paragraph::new(
+            let Some(inline) = self.inline else {
+                return FrameStep::Refuse(LayoutRefusal::UnlinkedSolver("inline"));
+            };
+            self.paragraph = Some(inline(
                 ctx,
                 point(self.metrics.start.x, y),
                 text,
@@ -522,8 +608,8 @@ impl BlockFrame {
             FlowChild::Advanced => return FrameStep::Continue,
             FlowChild::Text(_) => unreachable!(),
         };
-        self.bump();
         let s = ctx.tree.style(n);
+        self.bump();
         if s.display == Display::None {
             return FrameStep::Continue;
         }

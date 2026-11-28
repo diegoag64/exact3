@@ -24,6 +24,7 @@ const PIN: &str = "Chrome 156.0.8078.4";
 /// The page fixture and the measuring code, both in the browser script.
 const MEASURE_V2: &str = include_str!("browser-v2.mjs");
 const MEASURE_V4: &str = include_str!("browser.mjs");
+const MEASURE_V5: &str = include_str!("browser-columns.mjs");
 
 /// What a stored capture says the engine must produce.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,8 +59,13 @@ pub fn hex(bytes: impl AsRef<[u8]>) -> String {
 pub fn document_digest(corpus: Corpus, document: &Node) -> String {
     let html = document.browser_html();
     if corpus.current() {
+        let measure = if corpus.captures_column_fragments() {
+            MEASURE_V5
+        } else {
+            MEASURE_V4
+        };
         hex(format!(
-            "{MEASURE_V4}\0{}\0{html}",
+            "{measure}\0{}\0{html}",
             crate::scroll_hosts::OBSERVATION
         ))
     } else {
@@ -95,13 +101,24 @@ fn header(corpus: Corpus, set: Set, generation: &str) -> String {
         Set::Development => "seed, document digest, then preorder boxes: x,y,w,h in 1/64 px from the page and the scrolling area's width,height in px",
         Set::HeldOut => "seed, document digest, digest of the captured frames",
     };
-    let version = if corpus.current() { 4 } else { 2 };
+    let version = if corpus.captures_column_fragments() {
+        5
+    } else if corpus.current() {
+        4
+    } else {
+        2
+    };
     let tail = if corpus.current() && set == Set::Development {
         "; optional scrollport x,y,w,h in 1/64 px; then ;t= the text's line rectangles and ;i= an inline box's pieces, x,y,w,h in 1/64 px joined by /"
     } else {
         ""
     };
-    format!("# layout corpus v{version}; {PIN}; generation {generation}; {rows}{tail}")
+    let fragments = if corpus.captures_column_fragments() && set == Set::Development {
+        "; then ;c= ordered client rectangles of a fragmented block box"
+    } else {
+        ""
+    };
+    format!("# layout corpus v{version}; {PIN}; generation {generation}; {rows}{tail}{fragments}")
 }
 
 fn generation(development: &str, held_out: &str) -> String {
@@ -247,8 +264,17 @@ pub fn parse_frames<'a>(
                     Some(("t=", rects)) if frame.text.is_none() && frame.pieces.is_none() => {
                         frame.text = Some(list(seed, rects)?)
                     }
-                    Some(("i=", rects)) if frame.pieces.is_none() => {
+                    Some(("i=", rects)) if frame.pieces.is_none() && frame.fragments.is_none() => {
                         frame.pieces = Some(list(seed, rects)?)
+                    }
+                    Some(("c=", rects)) if frame.fragments.is_none() && frame.pieces.is_none() => {
+                        let rects = list(seed, rects)?;
+                        if rects.len() < 2 {
+                            return Err(format!(
+                                "seed {seed}: fragmented box needs at least two pieces"
+                            ));
+                        }
+                        frame.fragments = Some(rects);
                     }
                     _ => return Err(format!("seed {seed}: invalid frame part {part}")),
                 }
@@ -264,7 +290,8 @@ pub fn render_frames(frames: &Frames) -> String {
 
 /// The fields `geometry::compare` reads, rendered: for a non-atomic inline
 /// box its scrollport, its text's lines and its ordered pieces; for every
-/// other box its border box, scroll extents, scrollport and lines.
+/// other box its border box, scroll extents, scrollport, lines and any
+/// ordered column fragments.
 pub fn compared(frames: &Frames) -> String {
     render(frames, true)
 }
@@ -306,6 +333,10 @@ fn render(frames: &Frames, compared: bool) -> String {
         if let Some(pieces) = &frame.pieces {
             output.push_str(";i=");
             list(&mut output, pieces);
+        }
+        if let Some(fragments) = &frame.fragments {
+            output.push_str(";c=");
+            list(&mut output, fragments);
         }
     }
     output
@@ -432,11 +463,13 @@ fn sample_drift(
 
 /// Recaptures the rotation's sample of both sets and compares it with the store.
 pub fn validate_sample(rotation: u64) -> Result<usize, String> {
-    let mut browsers = [None, None];
+    let mut browsers = [None, None, None];
     let mut total = 0;
     let mut failures = Vec::new();
     for &corpus in CORPORA {
-        let browser = &mut browsers[usize::from(corpus.current())];
+        let version =
+            usize::from(corpus.current()) + usize::from(corpus.captures_column_fragments());
+        let browser = &mut browsers[version];
         if browser.is_none() {
             *browser = Some(Browser::start_for(corpus)?);
         }

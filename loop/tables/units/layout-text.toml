@@ -8,6 +8,7 @@ paths = [
     "layout/unit",
     "layout/api",
     "layout/block",
+    "layout/columns",
     "layout/flex",
     "layout/grid",
     "layout/shapes",

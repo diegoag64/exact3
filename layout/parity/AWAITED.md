@@ -10,9 +10,24 @@ refused by name before the refresh writes the ledger.
 
 - Descendant border origin. Both modes of random seed `00000055`, turns 26 and 27, first differ at node 1's padding-origin right endpoint. Reduce to a 5.5 px wide absolute block at x = 0 with 4 px left padding, 5 px top padding and no border. Its absolute text child starts at x = 24, y = 25 relative to the padding origin, has width 68% of 9.5 px and a 3 px left border, and contains `10:42` on a 19.2 px line. Five 9.6 px advances reach 48 px from the child's padding origin. The kernel publishes 24 + 48 = 72 px. CSS Overflow 3 §2.2 includes the translated scrollable overflow of boxes for which the block is the containing block, so the endpoint is 24 + 3 + 48 = 75 px. The fragment reaches 75.015625 px after quantization. Chrome with 12 px Ahem and −2.4 px letter spacing measures 48.015625 px of text and reports a scroll width of 75 px. A reference that includes the child's 3 px border in translation closes the discrepancy.
 
-## Sub-unit differences in generated worlds
+## Recording units
 
-Generated worlds compare exactly, as their source does. Of 1,510 differing generated rows, 1,132 first differ by at most 1/64 px. The expected value is off the layout-unit grid in 1,098 of those rows. For example, `panes/00000584` turn 31 resolves a 66% child of a 4 px padding box to 2.64 px. Its right edge is 6.64 px in the reference and 6.625 px in the fixed-point solver. Resolving this class requires a decision about the reference's precision or the layout interface's representation.
+A recorded value off the 1/64 px layout-unit grid cannot have come from the
+pinned browser's layout; it is the recording engine's binary32 arithmetic.
+The ledger compares each field by equality (in binary32, as the browser's
+values are). A compared field whose recorded value is off the grid and whose
+solver value is the grid value nearest it (within half a unit) is a unit
+field; the farther grid neighbour, and two values both on the grid, differ,
+even where the source assertion's tolerance accepts them (the difference
+says so). A case whose compared fields are all equal or unit, with every
+edge recorded, is `unit`, a class counted apart from `matched` with its own
+floor: a unit case stays unit or becomes matched. A unit field beside an
+unrecorded edge leaves the case `partial`. A generated world is judged over
+all its turns (differs, then unsupported, then partial, then unit). For
+example, `panes/00000584` turn 31 resolves a 66% child of a 4 px padding box
+to 2.64 px; its right edge is 6.64 px in the reference and 6.625 px in the
+solver, the farther grid neighbour of 6.64 (6.640625 is nearer), so the
+field differs.
 
 The recorded grid text overflow case uses a kernel content width of 100 px inside a 200 px scroll container. The browser scroll area includes the scrollport, so the fragment's scroll geometry reports 200 px. The source assertion and the browser scroll area describe different fields.
 

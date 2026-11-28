@@ -477,3 +477,86 @@ impl LineOutput {
         Ok((width == Z && height > Z && self.line.hanging.is_none()).then_some(offset.x))
     }
 }
+
+/// The byte span of each line record in published line bytes, and the
+/// offsets of its block coordinates: the line box top, each glyph's
+/// baseline and each atomic inline's top.
+fn line_records(bytes: &[u8]) -> Vec<(std::ops::Range<usize>, Vec<usize>)> {
+    let word = |at: usize, n: usize| -> usize {
+        let mut raw = [0; 8];
+        raw[..n].copy_from_slice(&bytes[at..at + n]);
+        u64::from_le_bytes(raw) as usize
+    };
+    let mut records = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let begin = at;
+        let mut coordinates = vec![at + 36];
+        at += 32 + 20 + 1;
+        let glyphs = word(at, 8);
+        at += 8;
+        for _ in 0..glyphs {
+            coordinates.push(at + 44);
+            at += 48;
+        }
+        at += 8;
+        let atomics = word(at, 8);
+        at += 8;
+        for _ in 0..atomics {
+            coordinates.push(at + 28);
+            at += 40;
+        }
+        records.push((begin..at, coordinates));
+    }
+    records
+}
+
+fn read_unit(bytes: &[u8], at: usize) -> U {
+    U::from_raw(i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()))
+}
+
+/// Each line box's top and height, in record order.
+pub fn line_boxes(bytes: &[u8]) -> Vec<(U, U)> {
+    line_records(bytes)
+        .into_iter()
+        .map(|(range, _)| {
+            (
+                read_unit(bytes, range.start + 36),
+                read_unit(bytes, range.start + 40),
+            )
+        })
+        .collect()
+}
+
+/// The line records whose line box top lies in `[from, to)`, each block
+/// coordinate moved by `dy`.
+pub fn cut_lines(bytes: &[u8], from: U, to: U, dy: U) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (range, coordinates) in line_records(bytes) {
+        let top = read_unit(bytes, range.start + 36);
+        if top < from || top >= to {
+            continue;
+        }
+        let base = out.len();
+        out.extend_from_slice(&bytes[range.clone()]);
+        for at in coordinates {
+            let moved = read_unit(bytes, at) + dy;
+            let at = base + at - range.start;
+            out[at..at + 4].copy_from_slice(&moved.raw().to_le_bytes());
+        }
+    }
+    out
+}
+
+/// Each line box's inline start and used inline size, in record order.
+pub fn line_inline_extents(bytes: &[u8]) -> Vec<(U, U)> {
+    line_records(bytes)
+        .into_iter()
+        .map(|(range, _)| {
+            (
+                read_unit(bytes, range.start + 32),
+                read_unit(bytes, range.start + 48),
+            )
+        })
+        .collect()
+}

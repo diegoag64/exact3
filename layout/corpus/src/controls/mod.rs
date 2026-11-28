@@ -16,6 +16,9 @@ mod bidi_wrap;
 mod clearance_nested;
 mod client;
 #[cfg(test)]
+mod column_nested;
+mod columns;
+#[cfg(test)]
 mod cyclic_leaf;
 #[cfg(test)]
 mod cyclic_minimum;
