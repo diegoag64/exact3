@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { cdpBrowser } from '../../tools/browser/launch.mjs';
 import { traceStart } from './bar-driver.mjs';
-import { firstPaintAfter, frameCategories, paintCategory, rendererAt, rendererFrames } from './bar-frames.mjs';
+import { firstPaintAfter, firstPresentationAfter, frameCategories, paintCategory, rendererAt, rendererFrames } from './bar-frames.mjs';
 import { webPublisher } from './support/browser.mjs';
 
 const root = resolve(import.meta.dir, '../..');
@@ -288,14 +288,67 @@ async function drag(page, { moves, touch, bounds, cancelled = '', refused = fals
 
 const missingPresentation = 'Chromium presentation feedback for the new height';
 
+async function waitForHeightPresentation(evaluate, expectedHeight) {
+  // Element Timing delivers the visible probe's render time after compositor feedback.
+  // The probe is painted while the target is still held at the measured height.
+  let timer;
+  try {
+    const height = await Promise.race([
+      evaluate(`(async () => {
+        await ${afterFrame};
+        const height = ${byId('sheet')}.getBoundingClientRect().height;
+        if (height !== ${expectedHeight}) return height;
+        await new Promise(resolve => {
+          const probe = document.createElement('span');
+          probe.setAttribute('elementtiming', 'height-drag-presentation');
+          probe.style.cssText = 'position:fixed;top:0;left:0;pointer-events:none;color:black;background:white';
+          probe.textContent = '.';
+          const observer = new PerformanceObserver(list => {
+            if (!list.getEntries().some(entry => entry.element === probe && entry.renderTime > 0)) return;
+            observer.disconnect();
+            resolve();
+          });
+          observer.observe({type:'element'});
+          requestAnimationFrame(() => document.body.append(probe));
+        });
+        return height;
+      })()`),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Error(`${missingPresentation}: Chromium presented nothing within 10 seconds`)), 10000);
+      }),
+    ]);
+    expect(height).toBe(expectedHeight);
+  } finally { clearTimeout(timer); }
+}
+
 function presentedHeightFrame(trace, renderer, id, writtenAt) {
   const frame = firstPaintAfter(rendererFrames(trace, renderer, [id]), writtenAt);
   expect(frame, 'Chromium paints after the height write').toBeDefined();
-  expect(Number.isFinite(frame.shown), missingPresentation).toBe(true);
-  expect(frame.shown).toBeGreaterThanOrEqual(frame.paint);
+  const shown = firstPresentationAfter(renderer, frame);
+  expect(Number.isFinite(shown), missingPresentation).toBe(true);
+  expect(shown).toBeGreaterThanOrEqual(frame.paint);
   expect(frame.paintNodes, 'the presented frame paints the resized target').toContain(id);
-  return frame.shown;
+  return shown;
 }
+
+test('height presentation can follow a later main frame carrying the paint', () => {
+  const id = (source_id, sequence_number) => ({source_id, sequence_number});
+  const request = (key, frame) => ({
+    name: 'AnimationFrame', ph: 'b', args: {id: key, animation_frame_timing_info: {begin_frame_id: frame}},
+  });
+  const receipt = (key, frame, ts) => ({
+    name: 'AnimationFrame::Presentation', ts, args: {id: key, begin_frame_id: frame},
+  });
+  const painted = {sequence: 20, paint: 100, commit: 105};
+  const requests = [request('old', id(4, 19)), request('painted', id(4, 20)),
+    request('other', id(5, 21)), request('later', id(4, 21))];
+  const unrelated = [...requests, receipt('painted', id(4, 20), 104),
+    receipt('other', id(5, 21), 106), receipt('old', id(4, 21), 107)];
+  expect(firstPresentationAfter(unrelated, painted)).toBeUndefined();
+  expect(firstPresentationAfter([...unrelated, receipt('later', id(4, 22), 108),
+    receipt('painted', id(4, 20), 109)], painted)).toBe(108);
+  expect(firstPresentationAfter([...unrelated, receipt('painted', id(4, 20), 108)], painted)).toBe(108);
+});
 
 async function measureMove(page, checkMissingFeedback) {
   const { evaluate } = page;
@@ -319,10 +372,7 @@ async function measureMove(page, checkMissingFeedback) {
       return {before, id: sheet.id};
     })()`);
     await send('move', -45);
-    await evaluate(afterFrame);
-    expect(await evaluate(`${byId('sheet')}.getBoundingClientRect().height`)).toBe(reading.before + 35);
-    // The renderer's animation frame can finish before compositor feedback reaches the trace.
-    await Bun.sleep(500);
+    await waitForHeightPresentation(evaluate, reading.before + 35);
     trace = await stop();
     const { renderer } = rendererAt(trace, 'height-drag-clock');
     const delivery = renderer.find(event => event.name === 'height-drag-input');
@@ -333,15 +383,16 @@ async function measureMove(page, checkMissingFeedback) {
     expect(writeMark?.ts, 'height write in the renderer').toBeGreaterThanOrEqual(delivery.ts);
     const shown = presentedHeightFrame(trace, renderer, reading.id, writeMark.ts);
     if (checkMissingFeedback) {
-      const withoutFeedback = renderer.filter(event => event.name !== 'AnimationFrame::Presentation');
-      expect(() => presentedHeightFrame(trace, withoutFeedback, reading.id, writeMark.ts))
+      const withoutFeedback = trace.filter(event => event.name !== 'AnimationFrame::Presentation');
+      const unpresented = rendererAt(withoutFeedback, 'height-drag-clock').renderer;
+      expect(() => presentedHeightFrame(withoutFeedback, unpresented, reading.id, writeMark.ts))
         .toThrow(missingPresentation);
       console.info(`height drag trace seed refused: ${missingPresentation}`);
     }
-    return (shown - native[0].ts) / 1000;
+    return {inputMs: (shown - native[0].ts) / 1000, writeMs: (shown - writeMark.ts) / 1000};
   } finally {
-    if (!trace) await stop();
-    await send('up', -45);
+    try { if (!trace) await stop(); }
+    finally { await send('up', -45); }
   }
 }
 
@@ -466,7 +517,10 @@ test('published height drags follow trusted pointer samples and release once', a
     for (const bad of ['absent', 'anchor anchor']) expect(() => seedOnce(bad, 'anchor', 'changed')).toThrow('needs one');
     for (const mode of ['release', 'dev']) for (const name of ['plain', 'bound']) {
       const page = await browserPage(browser, address(`${mode}-${name}`));
-      try { console.info(`height drag ${mode}/${name} input-to-presented-frame: ${await measureMove(page, name === 'plain')} ms`); }
+      try {
+        const {inputMs, writeMs} = await measureMove(page, name === 'plain');
+        console.info(`height drag ${mode}/${name} input-to-presented-frame: ${inputMs} ms (${writeMs} ms from height write)`);
+      }
       finally { await page.close(); }
     }
   } finally {

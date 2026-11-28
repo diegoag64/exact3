@@ -208,6 +208,22 @@ export function firstPaintAfter(frames, write) {
   return frames.find(frame => frame.paint >= write);
 }
 
+export function firstPresentationAfter(renderer, painted) {
+  const frames = new Map(renderer.filter(event => event.name === 'AnimationFrame' && event.ph === 'b')
+    .map(event => [event.args?.id, event.args?.animation_frame_timing_info?.begin_frame_id]));
+  const source = painted.source ?? [...frames.values()].find(frame => frame?.sequence_number === painted.sequence)?.source_id;
+  const receipt = renderer.find(event => {
+    const presented = event.args?.begin_frame_id;
+    if (event.name !== 'AnimationFrame::Presentation' || event.ts < (painted.commit ?? painted.paint) ||
+        !presented?.source_id || !(presented.sequence_number >= painted.sequence) ||
+        (source !== undefined && presented.source_id !== source)) return false;
+    const requested = frames.get(event.args.id);
+    // The request must carry the painted main frame or one that retains it.
+    return requested?.source_id === presented.source_id && requested.sequence_number >= painted.sequence;
+  });
+  return receipt && (painted.shown === undefined || receipt.ts < painted.shown) ? receipt.ts : painted.shown;
+}
+
 export function browserInputTime(trace, hardware) {
   const kind = 'COMPONENT_INPUT_EVENT_LATENCY_BEGIN_RWH';
   const inputs = trace.filter(event => event.ph === 'b' && event.name.startsWith('InputLatency::') &&
