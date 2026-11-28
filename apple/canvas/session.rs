@@ -5,7 +5,7 @@ use exact_engine_api::{
     Viewport,
 };
 use exact_engine_carrier::{DrawCarrier, DrawWork};
-use exact_engine_interim::{Declared, Drawing, DrawingCapability};
+use exact_engine_interim::{Drawing, DrawingCapability};
 use std::{
     collections::VecDeque,
     sync::{
@@ -28,7 +28,7 @@ pub type InputSource = exact_engine_interim::AppSources;
     not(exact_app_calls),
     any(exact_canvas_field_events, exact_canvas_seek)
 ))]
-type InputSource = exact_engine_interim::CapturedInputs<
+pub(crate) type InputSource = exact_engine_interim::CapturedInputs<
     { cfg!(exact_canvas_seek) },
     { cfg!(exact_canvas_field_events) },
 >;
@@ -36,7 +36,7 @@ type InputSource = exact_engine_interim::CapturedInputs<
     not(exact_app_calls),
     not(any(exact_canvas_field_events, exact_canvas_seek))
 ))]
-type InputSource = exact_engine_interim::Declared;
+pub(crate) type InputSource = exact_engine_interim::Declared;
 
 #[cfg(exact_app_calls)]
 pub type Interim = Drawing<InputSource>;
@@ -228,7 +228,7 @@ pub unsafe fn create<D: exact_engine_carrier::DrawingSource>(
         signal,
         release,
     };
-    let links = crate::links::Registry::<Declared>::take(links).linked;
+    let links = crate::links::Registry::<InputSource>::take(links).selected();
     let bytes = slice::from_raw_parts(bytes, len);
     let made = (|| -> Result<Session, String> {
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
@@ -254,7 +254,7 @@ pub unsafe fn create<D: exact_engine_carrier::DrawingSource>(
                 return Err(format!("UIKit cannot present Canvas surface `{name}`; register its 2D drawer and rebuild"));
             }
         }
-        let core = exact_engine_interim::Calling::from_styled_plan_inputs::<true>(
+        let core = exact_engine_interim::Calling::from_styled_plan_selected::<true>(
             bytes,
             id,
             Box::new(PlatformStyledMeasure(measure)),

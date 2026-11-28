@@ -1,17 +1,21 @@
+#[cfg(exact_apple_canvas)]
+use crate::canvas::InputSource as RegistrySource;
+#[cfg(not(exact_apple_canvas))]
+use exact_engine_interim::Declared as RegistrySource;
 use exact_engine_interim::{
-    Answering, Declared, Linked, Links, ReplyEntry, SeekDriver, SelectedLinks, RECEIPTS, WALK,
+    Answering, Linked, Links, ReplyEntry, SeekDriver, SelectedLinks, RECEIPTS, WALK,
 };
 use std::ffi::c_void;
 include!("../link_table.rs");
 /// Each archive constructs and consumes a registry for one engine source.
 #[repr(C)]
-pub struct Registry<S: Answering = Declared> {
+pub struct Registry<S: Answering = RegistrySource> {
     pub linked: Linked,
     reply: Option<ReplyEntry<S>>,
     seek: Option<SeekDriver<S>>,
 }
 
-pub type FixedRegistry = Registry<Declared>;
+pub type FixedRegistry = Registry;
 
 impl<S: Answering> Registry<S> {
     pub fn new(linked: Linked) -> Self {
@@ -52,19 +56,13 @@ impl<S: Answering> Registry<S> {
 
     pub fn select_requests(&mut self) {
         self.linked.0.requests = SELECTED.requests;
-        #[cfg(not(exact_apple_canvas))]
-        {
-            self.reply = Some(ReplyEntry::LINKED);
-        }
+        self.reply = Some(ReplyEntry::LINKED);
     }
 
     pub fn select_seek(&mut self) {
         self.linked.0.lists = SELECTED.lists;
         self.linked.1 = RECEIPTS;
-        #[cfg(not(exact_apple_canvas))]
-        {
-            self.seek = Some(SelectedLinks::<S>::SEEK);
-        }
+        self.seek = Some(SelectedLinks::<S>::SEEK);
     }
 }
 
@@ -143,7 +141,7 @@ mod tests {
     #[test]
     fn the_final_list_row_selects_the_seek_entry() {
         for seek_last in [true, false] {
-            let raw = Registry::<Declared>::core().into_raw();
+            let raw = FixedRegistry::core().into_raw();
             unsafe {
                 if seek_last {
                     lists::select(raw);
@@ -152,7 +150,7 @@ mod tests {
                     list_seek::select(raw);
                     lists::select(raw);
                 }
-                let mut registry = Registry::<Declared>::take(raw);
+                let mut registry = FixedRegistry::take(raw);
                 registry.keep_selected_entries();
                 assert_eq!(
                     registry.seek.is_some(),
@@ -167,7 +165,7 @@ mod tests {
     fn the_final_request_record_selects_the_reply_entry() {
         let clear = |registry: &mut Registry| registry.linked.0.requests = None;
         for requests_last in [true, false] {
-            let mut registry = Registry::<Declared>::core();
+            let mut registry = FixedRegistry::core();
             if requests_last {
                 clear(&mut registry);
                 registry.select_requests();

@@ -265,6 +265,26 @@ fn cargo_args(
     Ok(args)
 }
 
+#[cfg(all(test, target_os = "macos"))]
+impl Options {
+    pub(crate) fn canvas_archive_build(
+        self,
+        app: &Path,
+        out: &Path,
+        target_dir: &Path,
+        plan: &exact_plan::Plan,
+        target: &str,
+    ) -> Result<std::process::Command> {
+        let kind = ResidentKind::for_plan(&plan.encode(), true)?;
+        let (manifest, _) = write_shim(app, out, kind, false)?;
+        let flags = Configuration::for_plan(plan).rust_flags(kind, self.development);
+        let args = cargo_args(&["build"], target, target_dir, &manifest, &flags)?;
+        let mut command = std::process::Command::new("cargo");
+        command.current_dir(root()).args(args);
+        Ok(command)
+    }
+}
+
 #[doc(hidden)]
 pub fn typecheck_caltrain_canvas_inputs(compiler: &Path) -> Result<()> {
     let app = root().join("apps/caltrain");

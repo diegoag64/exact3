@@ -359,6 +359,18 @@ fn built_archive(build: &mut std::process::Command, package: &str) -> std::path:
         .unwrap_or_else(|| panic!("Cargo reported no static archive for {package}"))
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn link_probe_work_dir(target: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let stamp = std::time::SystemTime::UNIX_EPOCH
+        .elapsed()
+        .unwrap()
+        .as_nanos();
+    let work = target.join(format!("{name}-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(target).unwrap();
+    std::fs::create_dir(&work).unwrap();
+    work
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "builds and links the release session archive with the Linux linker"]
@@ -395,8 +407,7 @@ fn list_seek_registry_archive_keeps_seek_code_outside_the_window_row() {
             .arg(&target),
         "exact-apple-session",
     );
-    let work = target.join(format!("apple-seek-rows-{}", std::process::id()));
-    fs::create_dir(&work).unwrap();
+    let work = link_probe_work_dir(&target, "apple-seek-rows");
     let source = work.join("rows.c");
     let binary = work.join("rows");
     let mut results = Vec::new();
@@ -512,25 +523,61 @@ fn canvas_input_archive_omits_the_captured_constructors() {
 }
 
 #[cfg(target_os = "macos")]
-fn driver_bytes(map: &[u8]) -> [u64; 4] {
-    let map = String::from_utf8_lossy(map);
+fn text_section(map: &str) -> (u64, u64) {
+    map.lines()
+        .find_map(|line| {
+            let row = line.strip_suffix("\t__TEXT\t__text")?;
+            let (address, size) = row.split_once('\t').expect("section address and size");
+            Some((map_hex(address), map_hex(size)))
+        })
+        .expect("__TEXT,__text link-map section")
+}
+
+#[cfg(target_os = "macos")]
+fn map_hex(value: &str) -> u64 {
+    u64::from_str_radix(value.strip_prefix("0x").expect("link-map hex prefix"), 16)
+        .expect("hexadecimal link-map field")
+}
+
+#[cfg(target_os = "macos")]
+fn live_symbols(map: &str) -> impl Iterator<Item = (u64, &str, u64)> {
     let (_, symbols) = map
         .split_once("# Symbols:\n# Address\tSize    \tFile  Name\n")
         .expect("live link-map symbols");
-    let mut bytes = [0; 4];
-    for line in symbols
+    symbols
         .lines()
         .take_while(|line| *line != "# Dead Stripped Symbols:")
         .filter(|line| line.starts_with("0x"))
-    {
-        let (_, row) = line.split_once('\t').expect("symbol address");
-        let (size, name) = row.split_once('\t').expect("symbol size");
-        let (_, name) = name.split_once("] ").expect("symbol object");
-        if name.starts_with("__RNvM") && name.contains("12exact_runner") {
+        .map(|line| {
+            let (address, row) = line.split_once('\t').expect("symbol address");
+            let (size, name) = row.split_once('\t').expect("symbol size");
+            let (_, name) = name.split_once("] ").expect("symbol object");
+            (map_hex(address), name, map_hex(size))
+        })
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Default)]
+struct DriverBytes {
+    total: [u64; 4],
+    view_retention: u64,
+}
+
+#[cfg(target_os = "macos")]
+fn driver_symbol_bytes(map: &str) -> DriverBytes {
+    let mut bytes = DriverBytes::default();
+    let (start, size) = text_section(map);
+    let text = start..start + size;
+    for (address, name, size) in live_symbols(map) {
+        if text.contains(&address) && name.contains("12exact_runner") {
             for (index, (_, encoded)) in DRIVER_SYMBOLS.iter().enumerate() {
                 if name.contains(encoded) {
-                    bytes[index] += u64::from_str_radix(size.trim_start_matches("0x"), 16)
-                        .expect("hexadecimal symbol size");
+                    bytes.total[index] += size;
+                    // Ordinary commits and seeks both retain live view IDs.
+                    // LTO can name their shared retain functions after the seek closure.
+                    if index == 2 && name.starts_with("__RINv") && name.contains("6retainNC") {
+                        bytes.view_retention += size;
+                    }
                 }
             }
         }
@@ -539,12 +586,47 @@ fn driver_bytes(map: &[u8]) -> [u64; 4] {
 }
 
 #[cfg(target_os = "macos")]
-fn check_driver_selection(bytes: [u64; 4], reply: bool, seek: bool) -> Vec<String> {
+#[test]
+fn driver_symbol_bytes_count_live_text_closures() {
+    let map = concat!(
+        "# Sections:\n# Address\tSize    \tSegment\tSection\n",
+        "0x1000\t0x4000\t__TEXT\t__text\n",
+        "0x5000\t0x1000\t__TEXT\t__const\n",
+        "# Symbols:\n# Address\tSize    \tFile  Name\n",
+        "0x1000\t0x2FC0\t[  2] __RNvM_12exact_runner16apply_into_views\n",
+        "0x3FC0\t0x01C0\t[  2] __RNCNvM_12exact_runner16apply_into_viewss0_0\n",
+        "0x4180\t0x0010\t[  2] __RNvM_12other_runner16apply_into_views\n",
+        "0x4190\t0x0200\t[  2] __RINvM_12exact_runner6retainNCNvM16apply_into_viewss1_0\n",
+        "0x5000\t0x0040\t[  2] __RNvM_12exact_runner16apply_into_views\n",
+        "# Dead Stripped Symbols:\n",
+        "0x0000\t0x0080\t[  2] __RNvM_12exact_runner16apply_into_views\n",
+    );
+    let bytes = driver_symbol_bytes(map);
+    assert_eq!(bytes.total, [0, 0, 13_184, 0]);
+    assert_eq!(bytes.view_retention, 512);
+    assert_eq!(
+        check_driver_selection(bytes, false, false),
+        ["apply_into_views: 12672 B"]
+    );
+    assert!(check_driver_selection(
+        DriverBytes {
+            total: [0, 0, bytes.view_retention, 0],
+            ..bytes
+        },
+        false,
+        false,
+    )
+    .is_empty());
+}
+
+#[cfg(target_os = "macos")]
+fn check_driver_selection(bytes: DriverBytes, reply: bool, seek: bool) -> Vec<String> {
     // Ordinary document commits also restore their live-time records on refusal.
+    let [reply_bytes, seek_bytes, settlement_bytes, _] = bytes.total;
     [
-        (Some(reply), bytes[0]),
-        (Some(seek), bytes[1]),
-        (None, bytes[2]),
+        (Some(reply), reply_bytes),
+        (Some(seek), seek_bytes),
+        (None, settlement_bytes - bytes.view_retention),
     ]
     .into_iter()
     .enumerate()
@@ -573,8 +655,7 @@ fn hello_session_archives_omit_unselected_reply_and_seek() {
 
     let root = crate::root();
     let target = root.join("target");
-    let work = target.join(format!("apple-constructor-links-{}", std::process::id()));
-    fs::create_dir(&work).unwrap();
+    let work = link_probe_work_dir(&target, "apple-constructor-links");
     let hello = contract::compile_path(&root.join("apps/hello/app.contract"))
         .unwrap()
         .encode();
@@ -670,8 +751,9 @@ fn hello_session_archives_omit_unselected_reply_and_seek() {
                     ));
                 }
             }
-            let sizes = driver_bytes(&fs::read(map).unwrap());
-            for ((symbol, _), bytes) in DRIVER_SYMBOLS.iter().zip(sizes) {
+            let map = fs::read(map).unwrap();
+            let sizes = driver_symbol_bytes(&String::from_utf8_lossy(&map));
+            for ((symbol, _), bytes) in DRIVER_SYMBOLS.iter().zip(sizes.total) {
                 println!("{stem} {symbol}: {bytes} B");
             }
             failures.extend(
@@ -691,6 +773,160 @@ fn hello_session_archives_omit_unselected_reply_and_seek() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "builds and links optimized Canvas product wrappers on macOS"]
+fn canvas_product_needs_registry_rows_for_list_window_and_seek() {
+    use std::{fs, process::Command};
+
+    let root = crate::root();
+    let target = root.join("target");
+    let work = link_probe_work_dir(&target, "apple-canvas-links");
+    fs::write(work.join("Scene.h"), exact_scene::NATIVE_C_HEADER).unwrap();
+    println!("Canvas link maps: {}", work.display());
+    let fixture = root.join("apple/tool/tests/canvas");
+    let app = fixture.join("resident");
+    let options = crate::build::Options {
+        simulator: false,
+        development: false,
+        reference: false,
+    };
+    let triple = format!("{}-apple-darwin", std::env::consts::ARCH);
+    let mut failures = Vec::new();
+    for (configuration, source) in [
+        ("clockless", app.join("app.contract")),
+        ("seek-clock", fixture.join("retired-wake.contract")),
+    ] {
+        let out = work.join(configuration);
+        let plan = contract::compile_path(&source).unwrap();
+        let archive = built_archive(
+            &mut options
+                .canvas_archive_build(
+                    &app,
+                    &out,
+                    &target.join("canvas-seek-archive").join(configuration),
+                    &plan,
+                    &triple,
+                )
+                .unwrap(),
+            "exact-canvas-product",
+        );
+        let nm = Command::new("xcrun")
+            .args(["nm", "--no-llvm-bc", "-gUj"])
+            .arg(&archive)
+            .output()
+            .unwrap();
+        assert!(
+            nm.status.success(),
+            "{configuration}: nm failed: {}",
+            String::from_utf8_lossy(&nm.stderr)
+        );
+        let symbols = String::from_utf8(nm.stdout).unwrap();
+        let deadline_exports = symbols
+            .lines()
+            .filter(|symbol| *symbol == "_exact_canvas_deadline")
+            .count();
+        let expected = usize::from(configuration == "seek-clock");
+        println!("{configuration}: _exact_canvas_deadline exports={deadline_exports}");
+        if deadline_exports != expected {
+            failures.push(format!(
+                "{configuration}: expected {expected} _exact_canvas_deadline exports, found {deadline_exports}"
+            ));
+        }
+        for (name, rows) in [
+            ("no-rows", &[][..]),
+            ("lists", &["lists"][..]),
+            ("lists-and-seek", &["lists", "list_seek"][..]),
+        ] {
+            let (header, _) = emit(rows, false).unwrap();
+            let calls: String = rows
+                .iter()
+                .map(|name| format!("    exact_links_{name}(links);\n"))
+                .collect();
+            let source = out.join(format!("{name}.c"));
+            let map = out.join(format!("{name}.map"));
+            fs::write(
+                &source,
+                format!("{header}\n{CANVAS_PROBE}\n{calls}{CANVAS_CALL}"),
+            )
+            .unwrap();
+            let output = Command::new("xcrun")
+                .arg("clang")
+                .arg("-I")
+                .arg(root.join("apple/include"))
+                .arg("-I")
+                .arg(&work)
+                .arg(&source)
+                .arg(format!("-Wl,-dead_strip,-map,{}", map.display()))
+                .arg(&archive)
+                .args(["-liconv", "-o"])
+                .arg(out.join(name))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{configuration}/{name}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let map = fs::read(map).unwrap();
+            let map = String::from_utf8_lossy(&map);
+            for root in ["_exact_host_canvas_session", "_exact_links_create"] {
+                assert!(
+                    live_symbols(&map).any(|(_, symbol, size)| symbol == root && size != 0),
+                    "{configuration}/{name}: missing live root {root}"
+                );
+            }
+            for row in ["lists", "list_seek"] {
+                let name = format!("_exact_links_{row}");
+                assert_eq!(
+                    live_symbols(&map).any(|(_, symbol, _)| symbol == name),
+                    rows.contains(&row)
+                );
+            }
+            let [reply, seek, into_views, undo] = driver_symbol_bytes(&map).total;
+            let (windows, window_bytes) = live_symbols(&map)
+                .filter(|(_, name, _)| name.contains("realize_window"))
+                .fold((0, 0), |(count, bytes), (_, _, size)| {
+                    (count + 1, bytes + size)
+                });
+            let (_, text) = text_section(&map);
+            println!("{configuration}/{name}: fulfill_reported={reply} B, drive_seek={seek} B, apply_into_views={into_views} B, LiveUndo::restore={undo} B, realize_window={windows} symbols/{window_bytes} B, __TEXT,__text={text} B");
+            if (seek != 0) != rows.contains(&"list_seek") {
+                failures.push(format!("{configuration}/{name}: drive_seek: {seek} B"));
+            }
+            if (windows != 0) != rows.contains(&"lists") {
+                failures.push(format!("{configuration}/{name}: realize_window: {windows} live symbols ({window_bytes} B)"));
+            }
+            if rows.is_empty() && reply != 0 {
+                failures.push(format!(
+                    "{configuration}/{name}: fulfill_reported: {reply} B"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[cfg(target_os = "macos")]
+const CANVAS_PROBE: &str = r#"
+#include "Canvas.h"
+
+static void measure_text(const ExactSceneMeasureRun *runs, size_t run_count,
+                         const ExactSceneMeasureParagraph *paragraph,
+                         const uint8_t *bytes, size_t length, float width, ExactSceneMetrics *out) {}
+static void wake(size_t context) {}
+int main(void) {
+    static const uint8_t plan[] = {0};
+    void *links = exact_links_create();
+"#;
+
+#[cfg(target_os = "macos")]
+const CANVAS_CALL: &str = r#"
+    return exact_host_canvas_session(plan, sizeof(plan), 1, 390, 700, 17,
+                                     measure_text, links, 1, 0, wake, wake) == NULL;
+}
+"#;
 
 #[cfg(target_os = "macos")]
 const PROBE: &str = r#"
