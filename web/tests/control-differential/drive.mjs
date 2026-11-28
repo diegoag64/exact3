@@ -31,7 +31,7 @@ export const mutations = {
 export function site(root) {
   const pages = new Map();
   const failures = new Set();
-  const server = Bun.serve({port: 0, async fetch(request) {
+  const server = Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === '/editor-answer') {
       const origin = request.headers.get('origin');
@@ -107,7 +107,7 @@ export function site(root) {
   }});
   return {
     close: () => server.stop(true), failures,
-    answer: `http://localhost:${server.port}/editor-answer`,
+    answer: `http://127.0.0.1:${server.port}/editor-answer`,
     url(fixture, mode, mutation, observed, cold = false, route = '/', editor = null) {
       const host = `${fixture.id}.${mode}.${pages.size}.localhost`;
       pages.set(host, {fixture, mode, mutation, observed, cold, editor});

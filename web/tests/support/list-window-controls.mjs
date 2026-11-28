@@ -77,7 +77,7 @@ async function checkMounted({cli, engine}, mode, size, port, rowHeight, change =
     if (mode === 'development') live = countWork(live);
     live = change(live);
     const restored = await publish(cli, fixture, source(...options, true, 1), mode, 'restored');
-    server = Bun.serve({port:0, fetch: request => {
+    server = Bun.serve({hostname:'127.0.0.1',port:0, fetch: request => {
       const path = new URL(request.url).pathname;
       const body = path === '/' ? live : path === '/live' ? restored :
         restored.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '');
@@ -197,7 +197,7 @@ async function checkUnread({cli, engine}, mode, editable, seed = false) {
     app = once(app, 'input type="checkbox" checked=checked aria-label="Mark"',
       'input value=`${count}` aria-label="Draft" testId="draft"' + (editable ? ' readonly=false' : ''));
     const html = await publish(cli, fixture, app, mode, 'live');
-    server = Bun.serve({port:0, fetch: request => new Response(
+    server = Bun.serve({hostname:'127.0.0.1',port:0, fetch: request => new Response(
       new URL(request.url).pathname === '/cold' ? html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '') : html,
       {headers:{'content-type':'text/html'}})});
     browser = await suiteBrowser(engine);

@@ -17,7 +17,7 @@ beforeAll(async () => {
   });
   expect(await child.exited).toBe(0);
   reference = JSON.parse(readFileSync(resolve(temp, 'runner.json'), 'utf8'));
-  server = Bun.serve({port:0, fetch:() => new Response(html, {headers:{'content-type':'text/html', 'cache-control':'no-store'}})});
+  server = Bun.serve({hostname:'127.0.0.1',port:0, fetch:() => new Response(html, {headers:{'content-type':'text/html', 'cache-control':'no-store'}})});
   browser = await cdpBrowser({args:['--host-resolver-rules=MAP shadow.test 127.0.0.1', '--no-proxy-server']});
 }, 120000);
 afterAll(async () => { await browser?.close(); server?.stop(true); if (temp) rmSync(temp, {recursive:true, force:true}); });

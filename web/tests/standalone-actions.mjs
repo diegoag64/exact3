@@ -9,7 +9,7 @@ const records = Array.isArray(input) ? input : input.records;
 const expected = new Set(input.awaited ?? []);
 const observed = new Set();
 let html, activate, page = 0;
-const server = Bun.serve({port: 0, fetch: () => new Response(`<!--${page}-->${html}`, {
+const server = Bun.serve({hostname: '127.0.0.1', port: 0, fetch: () => new Response(`<!--${page}-->${html}`, {
   headers: {'content-type': 'text/html', 'cache-control': 'no-store',
     ...(!activate && {'content-security-policy': "script-src 'none'"})}
 })});

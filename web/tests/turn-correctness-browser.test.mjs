@@ -14,7 +14,7 @@ beforeAll(async()=>{
   const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','turn-correctness'],{env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_TURN_CASES:temp},stdout:'inherit',stderr:'inherit'});
   expect(await child.exited).toBe(0);
  }
- server=Bun.serve({port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});
+ server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});
  browser=await cdpBrowser();
 },120000);
 afterAll(async()=>{await browser?.close();server?.stop(true);if(temp&&!published)rmSync(temp,{recursive:true,force:true})});

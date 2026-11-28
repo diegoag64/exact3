@@ -17,7 +17,7 @@ test('root percentages match the kernel and native document scrolling',async()=>
     expect(await child.exited,stdout+stderr).toBe(0);
     const data=JSON.parse(readFileSync(path,'utf8'));
     expect(data.length).toBe(26);
-    server=Bun.serve({port:0,fetch:request=>{
+    server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:request=>{
       const path=new URL(request.url).pathname.slice(1);
       return new Response(path?files[path]||'':html,{headers:{'content-type':path.endsWith('.js')?'text/javascript':'text/html'}});
     }});

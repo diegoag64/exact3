@@ -137,7 +137,7 @@ test('native editor findings at activation, delivery and publication', async () 
     await Bun.write(resolve(root,'fixtures.json'), JSON.stringify(generated.map(f => ({...f, source:f.source ?? contract(f)}))));
     const refusals = await publish(root);
     expect(generated.length * modes.length - refusals.length).toBeGreaterThanOrEqual(20);
-    browser = await cdpBrowser();
+    browser = await cdpBrowser({args:['--host-resolver-rules=MAP *.localhost 127.0.0.1']});
     for (const scenario of editorSchedules) for (const mode of modes) {
       const {name, id, steps} = scenario;
       const f = generated.find(f => f.id === id);
@@ -418,7 +418,8 @@ test('generated native controls agree with the runner except the awaited prefixe
     }
     const published = performance.now();
     host = site(root);
-    browser = await cdpBrowser({args:['--disable-background-timer-throttling', '--disable-renderer-backgrounding']});
+    browser = await cdpBrowser({args:['--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+      '--host-resolver-rules=MAP *.localhost 127.0.0.1']});
     const jobs = [];
     for (const f of generated) for (const mode of modes) {
       if (refused(refusals, f.id, mode)) continue;

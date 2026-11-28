@@ -27,17 +27,17 @@ beforeAll(async () => {
   if (cargo.exitCode) throw Error('node and property cases did not build');
   data = JSON.parse(readFileSync(out, 'utf8'));
   recorded.$runtime=data.runtime;recorded.$refused=data.refused;
-  server = Bun.serve({ port: 0, fetch: request => {
+  server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: request => {
     const path = new URL(request.url).pathname;
     if(path==='/rows')return Response.json([{id:1},{id:2}]);
     if(path==='/image.svg')return new Response(readFileSync(resolve(root,'apps/web-fixture/nodes/image.svg')), {headers:{'Content-Type':'image/svg+xml'}});
-    return new Response(path==='/static' ? data.static_page : path==='/list' ? data.list_page.replaceAll('https://nodes.example',`http://localhost:${server.port}`) : '<!doctype html><body>', {headers:{'Content-Type':'text/html'}});
+    return new Response(path==='/static' ? data.static_page : path==='/list' ? data.list_page.replaceAll('https://nodes.example',`http://127.0.0.1:${server.port}`) : '<!doctype html><body>', {headers:{'Content-Type':'text/html'}});
   } });
   browser = await cdpBrowser();
   ({ sessionId: session } = await browser.page('about:blank'));
   await send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
   await send('Accessibility.enable');
-  await navigate(`http://localhost:${server.port}/`);
+  await navigate(`http://127.0.0.1:${server.port}/`);
 }, 120000);
 afterAll(async () => { await browser?.close(); server?.stop(); if (temp) rmSync(temp, { recursive: true, force: true }); });
 
@@ -139,12 +139,12 @@ async function pixels(testid) {
 }
 
 test('static vectors, browser-loaded image and live list elements match the platform',async()=>{
-  await navigate(`http://localhost:${server.port}/static`);
+  await navigate(`http://127.0.0.1:${server.port}/static`);
   expect(await evaluate(`document.querySelectorAll('script').length`)).toBe(0);
   await pixels('vector');
   const image=await evaluate(`(async()=>{const e=document.querySelector('[data-testid="image"]');await e.decode();const b=e.getBoundingClientRect();return [e.localName,e.naturalWidth,e.naturalHeight,b.width,b.height,getComputedStyle(e).objectFit]})()`);
   expect(image).toEqual(['img',40,20,80,40,'contain']);
-  await navigate(`http://localhost:${server.port}/list`);
+  await navigate(`http://127.0.0.1:${server.port}/list`);
   await fixtureReady({evaluate}, 'nodes list', `!!document.querySelector('[data-testid="path-2"]')`);
   expect(await evaluate(`['vector-1','path-1','circle-1','vector-2','path-2','circle-2'].map(id=>document.querySelector('[data-testid="'+id+'"]').namespaceURI)`)).toEqual(Array(6).fill('http://www.w3.org/2000/svg'));
   await pixels('vector-1');

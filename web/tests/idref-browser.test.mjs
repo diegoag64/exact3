@@ -36,6 +36,7 @@ beforeAll(async () => {
   temp = mkdtempSync(join(tmpdir(), 'exact-idref-'));
   publisher = webPublisher(process.env.EXACT_IDREF_PUBLISHER);
   server = Bun.serve({
+    hostname:'127.0.0.1',
     port:0,
     fetch(request) {
       const url = new URL(request.url);
@@ -48,7 +49,7 @@ beforeAll(async () => {
       return new Response(Bun.file(file), {headers});
     },
   });
-  browser = await cdpBrowser();
+  browser = await cdpBrowser({args:['--host-resolver-rules=MAP *.localhost 127.0.0.1']});
   const {sessionId} = await browser.page('about:blank');
   send = (method, params = {}) => browser.cdp.send(method, params, sessionId);
 }, 120000);

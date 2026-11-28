@@ -405,7 +405,7 @@ test('published height drags follow trusted pointer samples and release once', a
     }
     expect(failures.join('\n'), 'generated publication refusals').toBe('');
     expect(products.size, 'accepted publication floor').toBe(cases.length * 2);
-    server = Bun.serve({ port: 0, fetch(request) {
+    server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
       return new Response(products.get(new URL(request.url).searchParams.get('fixture')), { headers: { 'content-type': 'text/html' } });
     }});
     browser = await cdpBrowser({ needs: ['perf'] });
@@ -535,7 +535,7 @@ for (const dev of [false, true]) {
       let browser, server;
       try {
         const product = await publish(dir, 'app', contract(options), dev);
-        server = Bun.serve({port:0, fetch:() => new Response(product, {headers:{'content-type':'text/html'}})});
+        server = Bun.serve({hostname:'127.0.0.1',port:0, fetch:() => new Response(product, {headers:{'content-type':'text/html'}})});
         browser = await cdpBrowser({needs:['perf']});
         const page = await browserPage(browser, server.url.href);
         const [x, y] = await page.evaluate(`(()=>{const b=${byId('handle')}.getBoundingClientRect();return [b.x+20,b.y+15]})()`);
@@ -646,7 +646,7 @@ async function transitionDrag(page, from, {measure = false} = {}) {
 test('timed style transitions publish and settle on the browser clock', async () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-timed-transition-'));
   const products = new Map();
-  const server = Bun.serve({port:0, fetch(request) {
+  const server = Bun.serve({hostname:'127.0.0.1',port:0, fetch(request) {
     return new Response(products.get(new URL(request.url).pathname), {headers:{'content-type':'text/html'}});
   }});
   let browser;
@@ -697,7 +697,7 @@ test('timed style transitions publish and settle on the browser clock', async ()
 test('timed transition checks refuse missing, wrong and unsuspended CSS', async () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-timed-seeds-'));
   const products = new Map();
-  const server = Bun.serve({port:0, fetch(request) {
+  const server = Bun.serve({hostname:'127.0.0.1',port:0, fetch(request) {
     return new Response(products.get(new URL(request.url).pathname), {headers:{'content-type':'text/html'}});
   }});
   let browser;
@@ -860,7 +860,7 @@ async function springFrames(page, config, from, to, velocity, unit = false, max 
 test('spring from rest publishes a CSS linear curve over a 400 pixel change', async () => {
   const dir=mkdtempSync(resolve(tmpdir(),'exact-rest-spring-'));
   const products=new Map();
-  const server=Bun.serve({port:0,fetch(request) {
+  const server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(request) {
     return new Response(products.get(new URL(request.url).pathname),{headers:{'content-type':'text/html'}});
   }});
   let browser;
@@ -901,7 +901,7 @@ test('spring from rest publishes a CSS linear curve over a 400 pixel change', as
 test('drag release settles with measured velocity and the next contact takes the shown height', async () => {
   const dir=mkdtempSync(resolve(tmpdir(),'exact-release-spring-'));
   const products=new Map();
-  const server=Bun.serve({port:0,fetch(request) {
+  const server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(request) {
     return new Response(products.get(new URL(request.url).pathname),{headers:{'content-type':'text/html'}});
   }});
   let browser;
@@ -1076,7 +1076,7 @@ for (const dev of [false, true]) {
         } finally { await page.close(); }
       }
       try {
-        server = Bun.serve({port:0, fetch:request => new Response(
+        server = Bun.serve({hostname:'127.0.0.1',port:0, fetch:request => new Response(
           new URL(request.url).pathname === '/detail' ? detail : product,
           {headers:{'content-type':'text/html'}})});
         browser = await cdpBrowser({needs:['perf']});

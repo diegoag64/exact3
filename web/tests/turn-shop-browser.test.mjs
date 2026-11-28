@@ -15,7 +15,7 @@ describe('routed source turn costs',()=>{
   const run=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','turn','turn_fixture_publications'],{env:{...process.env,EXACT_TURN_OUTPUT:temp},stdout:'inherit',stderr:'inherit'});
   expect(await run.exited).toBe(0);
   html=readFileSync(resolve(temp,'dev/turn-shop/index.html'),'utf8');release=readFileSync(resolve(temp,'release/turn-shop/index.html'),'utf8');
-  server=Bun.serve({port:0,fetch(req){
+  server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(req){
    const path=new URL(req.url).pathname;
    if(path==='/products'){requests++;return Response.json(Array.from({length:n},(_,id)=>({id,price:id===0&&invalidRow?'invalid':`${id}.50`})))}
    if(path==='/cart'){requests++;return Response.json({id:0,price:'0.50'})}

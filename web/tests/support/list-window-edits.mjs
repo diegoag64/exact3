@@ -101,7 +101,7 @@ export async function observeEdit({ cli, engine }, kind, mode, source, change = 
     expect(built.exitCode, String(built.stdout) + String(built.stderr)).toBe(0);
     const live = change(await Bun.file(join(out, 'index.html')).text());
     const cold = live.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '');
-    server = Bun.serve({ port:0, fetch: request => new Response(
+    server = Bun.serve({ hostname:'127.0.0.1', port:0, fetch: request => new Response(
       new URL(request.url).pathname === '/cold' ? cold : live,
       { headers:{'content-type':'text/html'} }) });
     browser = await suiteBrowser(engine);

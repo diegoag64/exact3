@@ -34,7 +34,7 @@ export async function browserReload(mode) {
     const deploy = {...resource,id:'new-resource-logic',changedLogic:true};
     const sources = [...sensitive,resource,deploy].map(f=>({...f,source:contract(f,host.origin)}));
     await runner(root,sources);
-    browser = await suiteBrowser('chromium');
+    browser = await suiteBrowser('chromium',{args:['--host-resolver-rules=MAP *.turn.localhost 127.0.0.1']});
     const act = id => ({op:'press',id});
     const type = {op:'type'}, reload = {op:'reload'}, finish = {op:'finish'};
     const job = (f,seed,steps)=>({fixture:f.id,seed,steps,mode,entry:'/',historyAudit:true});
@@ -319,7 +319,8 @@ export async function run({generated, seeds, report, seededJobs = [], verifySeed
     const discoveries = await home.exists() ? await home.json() : {};
     for (const page of pages.filter(f=>f.discover_home)) page.homeActions = discoveries[page.id];
     const published = performance.now();
-    browser = await suiteBrowser('chromium',{args:['--disable-renderer-backgrounding','--disable-background-timer-throttling']});
+    browser = await suiteBrowser('chromium',{args:['--disable-renderer-backgrounding','--disable-background-timer-throttling',
+      '--host-resolver-rules=MAP *.turn.localhost 127.0.0.1']});
     const jobs = pages.flatMap(f=>modes.flatMap(mode=>[...schedules(f,seeds)].map(schedule=>({
       ...schedule,fixture:f.id,mode,instrument:mode === 'development',
     }))));

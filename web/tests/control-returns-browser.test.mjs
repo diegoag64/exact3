@@ -82,7 +82,7 @@ let root, server, chromium, firefox;
 const publications = new Map();
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), 'exact-control-returns-'));
-  server = Bun.serve({port:0, fetch(request) {
+  server = Bun.serve({hostname:'127.0.0.1',port:0, fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === '/away') return new Response('<title>Away</title>');
     const file = publications.get(url.pathname);

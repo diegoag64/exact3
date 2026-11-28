@@ -17,7 +17,7 @@ beforeAll(async()=>{
   data=JSON.parse(readFileSync(out,'utf8'));
   expect(data.accepted_kinds).toBe(12);
   expect(data.awaited_kinds).toEqual(['navigate','submit']);
-  server=Bun.serve({port:0,fetch(req){
+  server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(req){
     if(new URL(req.url).pathname==='/rows'){requests++;return Response.json([]);}
     return new Response(sourcePage?replaceOnce(html,'https://events.example',server.url.origin):html,{headers:{'content-type':'text/html'}});
   }});

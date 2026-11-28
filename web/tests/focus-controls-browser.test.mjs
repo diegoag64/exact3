@@ -110,7 +110,7 @@ async function publish(mode, source, exact = publisher, {fragment, refused, insp
 
 async function page(mode, source, run, {seed = html => html, cold = false, path = '/', onRequest, exact} = {}) {
   const product = typeof source === 'string' ? await publish(mode, source, exact) : source;
-  const server = Bun.serve({port:0, fetch(request) {
+  const server = Bun.serve({hostname:'127.0.0.1',port:0, fetch(request) {
     const path = new URL(request.url).pathname;
     const response = onRequest?.(path, request);
     if (response) return response;

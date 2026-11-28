@@ -14,7 +14,7 @@ import {seeds,seed} from './sources-seeds.mjs';
 test('requests match the engine over native fetch and refuse every retained seed',async()=>{
   const dir=mkdtempSync(resolve(tmpdir(),'exact-requests-'));
   let html,requests=[],pending=[],browser;
-  const server=Bun.serve({port:0,async fetch(req){
+  const server=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
     const path=new URL(req.url).pathname;
     if(path.startsWith('/read/')||path.startsWith('/write/')){
       requests.push({method:req.method,url:req.url,path,headers:Object.fromEntries(['accept','content-type','x-client','x-schema'].filter(n=>req.headers.has(n)).map(n=>[n,req.headers.get(n)])),body:await req.text()});
@@ -253,7 +253,7 @@ function acceptsValueBody(body, integer) {
 test('numeric request bytes match the runner through a typed local server',async()=>{
   const dir=mkdtempSync(resolve(tmpdir(),'exact-request-values-'));
   let html, row, seen=[], browser;
-  const server=Bun.serve({port:0,async fetch(req){
+  const server=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
     if(new URL(req.url).pathname.startsWith('/read/')) {
       const body=await req.text(),integer=['24','-24','0'].includes(row.number);
       const accepted=acceptsValueBody(body,integer);

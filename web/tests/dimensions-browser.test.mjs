@@ -36,7 +36,7 @@ beforeAll(async () => {
   pages = JSON.parse(readFileSync(pagesPath, 'utf8'));
   contexts = JSON.parse(readFileSync(contextsPath, 'utf8'));
   writerSeeds = JSON.parse(readFileSync(seedsPath, 'utf8'));
-  server = Bun.serve({port:0, fetch(request) {
+  server = Bun.serve({hostname:'127.0.0.1',port:0, fetch(request) {
     const path = new URL(request.url).pathname;
     if (path === '/reply') return Response.json(request.method === 'POST' ? true : [true]);
     const html = documents.get(path);

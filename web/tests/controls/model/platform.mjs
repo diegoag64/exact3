@@ -168,7 +168,7 @@ async function observe(browsers, server, o) {
 export const recorded = () => JSON.parse(readFileSync(file, 'utf8'));
 
 if (import.meta.main) {
-  const server = Bun.serve({ port: 0, fetch: (r) => new Response(new URL(r.url).pathname === '/other' ? '<!doctype html><title>other</title>' : server.html, { headers: { 'content-type': 'text/html' } }) });
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: (r) => new Response(new URL(r.url).pathname === '/other' ? '<!doctype html><title>other</title>' : server.html, { headers: { 'content-type': 'text/html' } }) });
   const opened = new Map();
   const browsers = async (needs = []) => { const k = needs.join(); if (!opened.has(k)) opened.set(k, await cdpBrowser({ needs })); return opened.get(k); };
   const { product } = await (await browsers()).cdp.send('Browser.getVersion');

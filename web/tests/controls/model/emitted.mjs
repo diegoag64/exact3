@@ -435,7 +435,7 @@ if (import.meta.main) {
   // the browser's defaults without offering a turn to the published app.
   const walkRule = words ? rule : rules({ reset: 'leave' });
   if (words && !candidate) throw Error('another answer to a decision is compared with a candidate only');
-  const server = Bun.serve({ port: 0, fetch: (r) => new Response(new URL(r.url).pathname === '/other' ? '<!doctype html><title>other</title>' : server.html, { headers: { 'content-type': 'text/html' } }) });
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: (r) => new Response(new URL(r.url).pathname === '/other' ? '<!doctype html><title>other</title>' : server.html, { headers: { 'content-type': 'text/html' } }) });
   const browser = await cdpBrowser({ args: ['--disable-back-forward-cache'] });
   const ratchet = join(here, 'agree.json'), listed = new Set(existsSync(ratchet) ? JSON.parse(readFileSync(ratchet, 'utf8')).pairs : []);
   const record = [], failures = [], agreeing = [], driven = [];

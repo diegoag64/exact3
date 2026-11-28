@@ -157,7 +157,7 @@ beforeAll(async () => {
   }
   for(const mode of ['release','development'])for(const port of ['document','element'])publishVisibilityFixture(mode,port);
   browser = await suiteBrowser(engine);
-  server = Bun.serve({ port: 0, fetch(req) {
+  server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(req) {
     const { pathname, searchParams } = new URL(req.url);
     if (pathname === '/window-fixture-font.ttf') {
       return new Response(Bun.file(join(root,'host/web-js/testdata/InterVariable.ttf')));

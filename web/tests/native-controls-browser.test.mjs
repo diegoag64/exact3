@@ -12,7 +12,7 @@ beforeAll(async()=>{
  temp=mkdtempSync(resolve(tmpdir(),'exact-native-controls-'));
  const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','native_controls'],{env:{...process.env,EXACT_NATIVE_CONTROLS:temp},stdout:'inherit',stderr:'inherit'});
  expect(await child.exited).toBe(0);
- server=Bun.serve({port:0,fetch:async request=>{const path=new URL(request.url).pathname;if(path==='/leave')return new Response('<!doctype html><title>Away</title><p>Away</p>',{headers:{'content-type':'text/html'}});if(site&&path.endsWith('.js')){return new Response(Bun.file(resolve(site,'.'+path)),{headers:{'content-type':'text/javascript'}});}return new Response(html,{headers:{'content-type':'text/html'}})}});
+ server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:async request=>{const path=new URL(request.url).pathname;if(path==='/leave')return new Response('<!doctype html><title>Away</title><p>Away</p>',{headers:{'content-type':'text/html'}});if(site&&path.endsWith('.js')){return new Response(Bun.file(resolve(site,'.'+path)),{headers:{'content-type':'text/javascript'}});}return new Response(html,{headers:{'content-type':'text/html'}})}});
  browser=await cdpBrowser({needs:['bfcache']});
 },120000);
 afterAll(async()=>{await browser?.close();server?.stop(true);if(temp)rmSync(temp,{recursive:true,force:true});expect(seedFailures).toEqual([])});

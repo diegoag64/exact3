@@ -15,8 +15,8 @@ beforeAll(async () => {
     env: {...process.env, EXACT_VIEWPORT_TOPOLOGY_OUTPUT: out}, stdout: 'inherit', stderr: 'inherit',
   });
   expect(await child.exited).toBe(0);
-  browser = await cdpBrowser({args: ['--disable-features=BackForwardCache']});
-  server = Bun.serve({port: 0, async fetch(req) {
+  browser = await cdpBrowser({args: ['--disable-features=BackForwardCache', '--host-resolver-rules=MAP localhost 127.0.0.1']});
+  server = Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(req) {
     const path = new URL(req.url).pathname;
     if (path === '/retired') {
       publication.recordRetirement?.(await req.json());
@@ -757,7 +757,7 @@ test('a refused browser observation and an aborted action preserve the accepted 
 async function navigationAcceptance(options) {
   await page('fold-eight', async ({evaluate: e, send, name}) => {
     const away = new URL('/away', server.url);
-    away.hostname = away.hostname === 'localhost' ? '127.0.0.1' : 'localhost';
+    away.hostname = 'localhost';
     const requested = Promise.withResolvers(), respond = Promise.withResolvers(), retired = Promise.withResolvers();
     publication.loadingAway = () => {requested.resolve(); return respond.promise;};
     publication.recordRetirement = retired.resolve;

@@ -84,7 +84,7 @@ function publish(source, mode, data) {
 
 function serve(files, onRequest = () => {}) {
   const routes = JSON.parse(files.get('routes.json') ?? 'null');
-  return Bun.serve({port: 0, async fetch(request) {
+  return Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(request) {
     const {pathname} = new URL(request.url);
     const path = pathname.slice(1);
     await onRequest(path);

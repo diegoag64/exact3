@@ -16,7 +16,7 @@ beforeAll(async()=>{
   data=JSON.parse(readFileSync(cases,'utf8'));
   browser=await suiteBrowser();
   page=await browser.newPage();
-  server=Bun.serve({port:0,fetch:req=>new URL(req.url).pathname==='/rows'?new Response(body,{status}):new Response(html.replaceAll('https://sources.example',server.url.origin),{headers:{'content-type':'text/html'}})});
+  server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:req=>new URL(req.url).pathname==='/rows'?new Response(body,{status}):new Response(html.replaceAll('https://sources.example',server.url.origin),{headers:{'content-type':'text/html'}})});
 },180000);
 afterAll(async()=>{
   try{server?.stop(true);await browser?.close()}

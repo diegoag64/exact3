@@ -150,7 +150,7 @@ async function deliver({size, mode, shared = false, wide = false, noTabs = false
   const labels = ['First', 'Second'];
   let publication;
   const detailRequested = Promise.withResolvers(), detailReply = Promise.withResolvers();
-  const server = Bun.serve({port: 0, async fetch(request) {
+  const server = Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(request) {
     switch (new URL(request.url).pathname) {
       case '/answers/catalogue': return Response.json({rows: Array.from({length: size}, (_, i) => i)});
       case '/answers/detail':

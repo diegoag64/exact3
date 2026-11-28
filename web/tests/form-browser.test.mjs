@@ -28,7 +28,7 @@ beforeAll(async () => {
   });
   if (generated.exitCode !== 0) throw new Error('the form publications did not build within their byte bar');
   cases = JSON.parse(readFileSync(out, 'utf8'));
-  server = Bun.serve({port: 0, fetch: () => new Response(html, {
+  server = Bun.serve({hostname: '127.0.0.1', port: 0, fetch: () => new Response(html, {
     headers: {
       'content-type': 'text/html', 'cache-control': 'no-store',
       ...(!scripts && {'content-security-policy': "script-src 'none'"})

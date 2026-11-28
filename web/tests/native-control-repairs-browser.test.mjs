@@ -16,7 +16,7 @@ beforeAll(async()=>{
  temp=process.env.EXACT_CONTROL_REPAIRS_MAIN||mkdtempSync(resolve(tmpdir(),'exact-control-repairs-'));
  if(!process.env.EXACT_CONTROL_REPAIRS_MAIN){const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','native_control_repairs'],{env:{...process.env,EXACT_CONTROL_REPAIRS:temp},stdout:'inherit',stderr:'inherit'});expect(await child.exited).toBe(0)}
  ranges=JSON.parse(readFileSync(resolve(temp,'range-oracle.json'),'utf8'));
- server=Bun.serve({port:0,fetch:async request=>{
+ server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:async request=>{
   const path=new URL(request.url).pathname;
   if(site&&path.startsWith('/regions/')){
    const asset=Bun.file(resolve(site,'.'+path));

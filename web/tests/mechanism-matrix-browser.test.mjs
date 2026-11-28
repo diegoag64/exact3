@@ -14,7 +14,7 @@ test('every published mechanism pair boots in Chrome and retains both standalone
   if(owned){const run=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','mechanism_matrix'],{env:{...process.env,EXACT_MATRIX_OUTPUT:temp},stdout:'inherit',stderr:'inherit'});expect(await run.exited).toBe(0);}
   const receipt=JSON.parse(readFileSync(resolve(temp,'matrix.json'),'utf8'));
   const failures=[],solos=new Map();let completed=0,unsupported=0;
-  server=Bun.serve({port:0,fetch(request){
+  server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(request){
    const name=decodeURIComponent(new URL(request.url).pathname).slice(1)||'index.html',path=resolve(site,name);
    if(!path.startsWith(site+sep)||!existsSync(path))return new Response('Missing',{status:404});
    const type=extname(path)==='.js'?'text/javascript':extname(path)==='.json'?'application/json':'text/html';

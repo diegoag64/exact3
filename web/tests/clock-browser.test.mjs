@@ -16,7 +16,7 @@ for(const tabs of [false,true])test(`clock ${tabs?'tabs visit':'single root'} br
     if(tabs){app=resolve(dir,'app');mkdirSync(app);writeFileSync(resolve(app,'app.contract'),readFileSync(resolve(root,'web/tests/clock-tabs.contract')));copyFileSync(resolve(root,'apps/web-fixture/clock/app.json'),resolve(app,'app.json'));}
     await command(['cargo','run','-q','-p','exact-cli','--bin','exact','--','--static-web','build',app,'--out',resolve(dir,'site'),'--json']);
     const original=readFileSync(resolve(dir,'site/index.html'),'utf8');let html=original,requests=[];
-    server=Bun.serve({port:0,fetch(req){const path=new URL(req.url).pathname;if(path.startsWith('/record/')){requests.push({at:null,text:decodeURIComponent(path.slice(8))});return Response.json(tabs?{title:''}:[]);}return new Response(html,{headers:{'content-type':'text/html'}});}});
+    server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(req){const path=new URL(req.url).pathname;if(path.startsWith('/record/')){requests.push({at:null,text:decodeURIComponent(path.slice(8))});return Response.json(tabs?{title:''}:[]);}return new Response(html,{headers:{'content-type':'text/html'}});}});
     browser=await cdpBrowser();
     async function compare(mutate=s=>s,retirement='route'){html=mutate(original);requests=[];const {targetId,sessionId}=await browser.page();const call=(m,p)=>browser.cdp.send(m,p,sessionId);
       const evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
@@ -76,7 +76,7 @@ test('clock on real time: no turn throws, one request after its delay, a closed 
       // The resource reads at mount and the timer arms at mount, in one turn.
       armed:await build('armed',s=>s.replace('when query != ""','when query == ""').replace('state draft = ""','state draft = "x"')),
     };
-    server=Bun.serve({port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});
+    server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});
     browser=await cdpBrowser();
     async function open(page,inject=''){html=page;const {targetId,sessionId}=await browser.page(),call=(m,p)=>browser.cdp.send(m,p,sessionId),requests=[],exceptions=[];
       const listener=m=>{if(m.sessionId!==sessionId)return;

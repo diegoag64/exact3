@@ -14,7 +14,7 @@ beforeAll(async()=>{
   temp=mkdtempSync(resolve(tmpdir(),'exact-reach-'));
   const p=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','events','reach::'],{cwd:root,env:{...process.env,EXACT_REACH_CASES:resolve(temp,'cases.json'),EXACT_REACH_JOURNEY:resolve(temp,'journey.json')},stdout:'inherit',stderr:'inherit'});
   expect(await p.exited).toBe(0);cases=JSON.parse(readFileSync(resolve(temp,'cases.json')));data=JSON.parse(readFileSync(resolve(temp,'journey.json')));
-  server=Bun.serve({port:0,fetch(req){if(new URL(req.url).pathname==='/unused')return Response.json([]);if(new URL(req.url).pathname==='/rows'){requests.push(req.headers.get('accept'));return new Promise(done=>waiting.push(done));}return new Response(html,{headers:{'content-type':'text/html'}})}});
+  server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(req){if(new URL(req.url).pathname==='/unused')return Response.json([]);if(new URL(req.url).pathname==='/rows'){requests.push(req.headers.get('accept'));return new Promise(done=>waiting.push(done));}return new Response(html,{headers:{'content-type':'text/html'}})}});
   browser=webkit?await suiteBrowser('webkit'):await cdpBrowser();
 },120000);
 afterAll(async()=>{releaseReplies();await browser?.close();server?.stop(true);if(temp)rmSync(temp,{recursive:true,force:true})});

@@ -92,7 +92,7 @@ describe('routed push work', () => {
   });
 
   async function push(layout, size, publication, {cold = false, text = '0', nodes = 8} = {}) {
-    const server = Bun.serve({port: 0, fetch: request => {
+    const server = Bun.serve({hostname: '127.0.0.1', port: 0, fetch: request => {
       const document = new URL(request.url).pathname === '/detail/0' ? publication.detail : publication.home;
       return new Response(document, {headers: {'content-type': 'text/html'}});
     }});
@@ -179,7 +179,7 @@ describe('routed push work', () => {
   }, 60000);
 
   async function deepPush(depth, publication) {
-    const server = Bun.serve({port: 0, fetch: () => new Response(publication.home,
+    const server = Bun.serve({hostname: '127.0.0.1', port: 0, fetch: () => new Response(publication.home,
       {headers: {'content-type': 'text/html'}})});
     let page;
     try {
@@ -290,7 +290,7 @@ describe('routed push work', () => {
   }, 60000);
 
   async function opened(document, observe, options) {
-    const server = Bun.serve({port: 0, fetch: request => new Response(
+    const server = Bun.serve({hostname: '127.0.0.1', port: 0, fetch: request => new Response(
       new URL(request.url).pathname === '/detail/0' ? document.detail : document.home,
       {headers: {'content-type': 'text/html'}})});
     let page;

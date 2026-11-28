@@ -24,7 +24,7 @@ const texts = `Object.fromEntries([...document.querySelectorAll('[data-testid]')
 
 async function show(html) {
   server?.stop(true);
-  server = Bun.serve({ port: 0, fetch: request => new URL(request.url).pathname === '/rows'
+  server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: request => new URL(request.url).pathname === '/rows'
     ? new Response(data.rows, { headers: { 'content-type': 'application/json' } })
     : new Response(html.replaceAll('https://expr.example', `http://127.0.0.1:${server.port}`), { headers: { 'content-type': 'text/html' } }) });
   await send('Page.navigate', { url: `http://127.0.0.1:${server.port}/` });

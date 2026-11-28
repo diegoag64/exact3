@@ -10,7 +10,7 @@ test('root derive validation precedes command preparation and native release',as
  try{
   const run=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','modal_derive','--','--include-ignored'],{env:{...process.env,EXACT_MODAL_OUTPUT:temp},stdout:'inherit',stderr:'inherit'});expect(await run.exited).toBe(0);
   const expected=JSON.parse(readFileSync(resolve(temp,'runner.json'),'utf8'));
-  server=Bun.serve({port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});browser=await cdpBrowser();
+  server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});browser=await cdpBrowser();
   const readings=[];
   for(const mode of ['release','dev'])for(const seed of [false,true]){
    html=readFileSync(resolve(temp,`${mode}.html`),'utf8');

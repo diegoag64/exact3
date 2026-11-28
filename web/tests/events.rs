@@ -148,6 +148,17 @@ fn root() -> std::path::PathBuf {
         .unwrap()
         .into()
 }
+
+#[test]
+fn browser_test_servers_use_matching_loopback_addresses() {
+    let status = std::process::Command::new("bun")
+        .arg("web/tests/support/loopback-check.mjs")
+        .current_dir(root())
+        .status()
+        .expect("run the test loopback address check with Bun");
+    assert!(status.success(), "fix the test loopback findings above");
+}
+
 fn build_source(source: &str) -> (tempfile::TempDir, exact_op::Envelope) {
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path().join("app");
