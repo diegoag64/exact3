@@ -318,6 +318,21 @@ impl Volume {
         }
         closed
     }
+    /// Staged run file `n`, nothing written to it, closes its descriptor: its first use
+    /// opens it again by name, and the device and inode kept here check it is the same.
+    pub(super) fn close_staged(&mut self, n: u32) -> io::Result<()> {
+        let Some(e) = self.files.get_mut(&n) else {
+            return Ok(());
+        };
+        let Some(f) = e.file.file.get() else {
+            return Ok(());
+        };
+        let m = f.metadata()?;
+        self.handles.open.remove(&e.file.used);
+        e.file.file.take();
+        (e.file.closed, e.file.identity) = (true, Some((m.dev(), m.ino())));
+        Ok(())
+    }
     /// Run file `n` is leaving the volume: its place in the order goes with it.
     pub(super) fn forget(&mut self, n: u32) {
         if let Some(e) = self.files.get(&n) {

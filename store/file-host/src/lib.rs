@@ -48,6 +48,8 @@ pub struct Io {
     pub sync_calls: u64,
     pub renames: u64,
     pub directory_syncs: u64,
+    /// Names unlinked: a retirement's each with a directory sync of its own.
+    pub unlinks: u64,
     pub maintenance_slices: u64,
     /// Native run-file descriptors opened, at a first use or again after the cap closed one.
     pub run_opens: u64,
@@ -320,11 +322,17 @@ impl Handle {
         self.store.value_files()
     }
 
-    /// Each file of parts: its number, its stream and whether it is the spare, its bytes
-    /// and its reachable bytes.
+    /// Each file of parts: its number, the stream appending to it, its bytes and its
+    /// reachable bytes.
     #[cfg(any(test, feature = "observe"))]
-    pub fn part_files(&self) -> Vec<(u32, Option<(usize, bool)>, u64, u64)> {
+    pub fn part_files(&self) -> Vec<(u32, Option<usize>, u64, u64)> {
         self.store.part_files()
+    }
+
+    /// Each stream's staged spares, the first taken first.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn staged_spares(&self) -> [[Option<u32>; 2]; 4] {
+        self.store.staged()
     }
 
     #[cfg(any(test, feature = "observe"))]
