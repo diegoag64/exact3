@@ -589,6 +589,10 @@ impl View {
 
     pub(crate) fn tick(&mut self) -> ViewTick<'_> {
         ViewTick {
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            bake: None,
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            look_rows: None,
             view: self,
             run: Run::new((u32::MAX, u32::MAX)),
             ordered: 0,
@@ -638,6 +642,10 @@ pub struct ViewReport {
 /// it declares replaces what the last run declared. Overlay looks are exclusive
 /// to this view but use its world camera; they are not a screen-space or always-on-top layer.
 pub struct ViewTick<'a> {
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub(crate) bake: Option<crate::authoring::LookBake>,
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub(crate) look_rows: Option<&'a crate::LookRows>,
     view: &'a mut View,
     run: Run,
     ordered: u32,

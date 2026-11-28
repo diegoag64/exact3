@@ -22,7 +22,7 @@ use proc_macro::TokenStream;
 /// - A field is inline, `Shared<T>`, or a growing `Vec` or `String` marked
 ///   `#[data(owned)]`. Anything else is refused, with the field named.
 /// - A type whose fields are all inline must be `Copy`: its pages are copied as bytes.
-#[proc_macro_derive(Data, attributes(data))]
+#[proc_macro_derive(Data, attributes(data, hint))]
 pub fn derive_data(input: TokenStream) -> TokenStream {
     data::derive(input.into())
         .unwrap_or_else(|e| e.to_compile_error())
@@ -68,4 +68,52 @@ pub fn assets(input: TokenStream) -> TokenStream {
     assets::expand(input.into())
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
+}
+
+/// Includes the checked build's private canonical look rows.
+#[doc(hidden)]
+#[proc_macro]
+pub fn look_bytes(_: TokenStream) -> TokenStream {
+    let identity = std::env::var("CARGO_PKG_NAME").expect("Cargo supplies the package name");
+    let package = identity.replace('-', "_").to_uppercase();
+    let rows = format!("EXACT_LOOK_ROWS_{package}");
+    let digest = format!("EXACT_LOOK_DESCRIPTION_{package}");
+    let body = match std::env::var(&rows) {
+        Ok(path) => {
+            let expected = std::env::var(&digest)
+                .ok()
+                .and_then(|s| s.parse::<u64>().ok());
+            match expected {
+                Some(expected) => quote::quote! {{
+                    const DATA: (&str, u64, &[(u64, u64, &[u8])]) = include!(#path);
+                    const _: () = {
+                        let actual = DATA.0.as_bytes();
+                        let expected = #identity.as_bytes();
+                        assert!(actual.len() == expected.len(), "look rows name another package; bake for this package through its build entry");
+                        let mut at = 0;
+                        while at < actual.len() {
+                            assert!(actual[at] == expected[at], "look rows name another package; bake for this package through its build entry");
+                            at += 1;
+                        }
+                    };
+                    const _: () = assert!(DATA.1 == #expected, "look rows name another description; build through the page build or the fixture's entry");
+                    Some(::exact_game_core::authoring::LookBake::new(DATA.1, DATA.2))
+                }},
+                None => {
+                    quote::quote! { compile_error!(concat!("missing ", #digest, "; build through the page build or the fixture's entry")) }
+                }
+            }
+        }
+        Err(_) => quote::quote! {{
+            #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+            compile_error!(concat!("missing ", #rows, "; build through the page build or the fixture's entry"));
+            None
+        }},
+    };
+    quote::quote! {{
+        const _: Option<&str> = option_env!(#rows);
+        const _: Option<&str> = option_env!(#digest);
+        #body
+    }}
+    .into()
 }

@@ -147,6 +147,7 @@ export async function open(canvas, options = {}) {
         return request('input', { kind: { name: 'Message', 0: { topic, payload } } }).catch(error => { sends.delete(id); throw error; });
       },
     } : {}),
+    ...(LOOKS ? { looks: bytes => request('looks', { bytes: [...bytes] }) } : {}),
     firstFrame: performance.now(),
     advance: n => request('advance', { n }), draw: phase => request('draw', { phase }),
     clock: value => { SOUND && sound?.then(s => s?.clock(value === 'held')); return request('clock', { value }); },

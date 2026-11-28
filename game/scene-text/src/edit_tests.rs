@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::parse::Item;
-use exact_game_core::authoring::{describe, Authored, Listing};
+use exact_game_core::authoring::describe;
 use exact_game_core::data::Seq;
 use exact_game_core::{Data, Game, Input, Registration, World};
 
@@ -61,20 +61,13 @@ impl Game for Lit {
     fn tick(_: &mut World, _: &Input, _: &()) {}
 }
 
-struct Listed;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Data)]
 pub struct Other {
     #[data(default)]
     pub value: f32,
 }
 
-impl Authored for Listed {
-    fn list(to: &mut impl Listing) {
-        to.rows::<Light>();
-        to.rows::<Other>();
-    }
-}
+exact_game_core::authored! { Listed { params: [], tables: [Light, Other], looks: [] } }
 
 fn light() -> Desc {
     Desc::read(&describe::<Lit, Listed>().unwrap().export()).unwrap()

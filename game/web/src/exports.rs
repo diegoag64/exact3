@@ -72,3 +72,12 @@ macro_rules! export {
         }
     };
 }
+
+/// Exports look-part installation for the page build's description digest.
+#[macro_export]
+macro_rules! export_looks {
+    ($authored:ty) => {
+        #[cfg(all(target_arch = "wasm32", debug_assertions))]
+        $crate::calls! { looks(s) -> u32 = s.looks::<$authored>(<$authored as $crate::core::authoring::Authored>::bake().expect("build the look rows before serving").description()); }
+    };
+}

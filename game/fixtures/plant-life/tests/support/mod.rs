@@ -25,7 +25,8 @@ impl Garden {
         Garden::of(Sim::new::<PlantLife>(args, seed, IDENTITY).expect("a garden"))
     }
 
-    pub fn of(sim: Sim) -> Garden {
+    pub fn of(mut sim: Sim) -> Garden {
+        install_look_rows(&mut sim);
         let delivery = Delivery::new(sim.lifetime());
         Garden {
             sim,
@@ -183,6 +184,33 @@ impl Garden {
     pub fn reloaded(&mut self) -> Garden {
         Garden::of(Sim::load::<PlantLife>(&self.sim.save()).expect("the save loads"))
     }
+}
+
+/// Installs the rows baked from the fixture's checked look text, as each host does.
+pub fn install_look_rows(sim: &mut Sim) {
+    sim.lend_look_rows(std::rc::Rc::new(look_rows()));
+}
+
+/// Reads the fixture's checked text into the rows a session owns.
+pub fn look_rows() -> exact_game_core::LookRows {
+    look_rows_from(include_str!("../../looks/picture.scene"))
+}
+
+/// Checks and reads a supplied look text, including a test's seeded edit.
+pub fn look_rows_from(text: &str) -> exact_game_core::LookRows {
+    use exact_game_core::authoring::describe;
+    use exact_game_plant_life::tuning::Tuning;
+    let description = describe::<Drawn, Tuning>().expect("Plant Life's description");
+    let digest = description.digest();
+    let desc = exact_game_scene_text::Desc::read(&description.export()).expect("the description");
+    let files = vec![("picture.scene".to_string(), text.to_string())];
+    let verdict = exact_game_scene_text::check(&desc, &files);
+    assert!(verdict.diagnostics.is_empty(), "{:?}", verdict.diagnostics);
+    let part = exact_game_scene_text::look_part(&desc, &verdict).expect("the look part");
+    exact_game_core::LookPart::decode(&exact_game_core::data::encode(&part))
+        .unwrap()
+        .read::<Tuning>(digest)
+        .expect("the saved look rows")
 }
 
 /// Seconds as garden ticks.

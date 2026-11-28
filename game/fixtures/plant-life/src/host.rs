@@ -305,6 +305,7 @@ mod page {
     use exact_game_web_sound::Sound;
 
     exact_game_web::export!(crate::Drawn, supplied);
+    exact_game_web::export_looks!(crate::tuning::Tuning);
     exact_game_web_store::export!();
 
     // The asset shell's calls, arriving the art as `art::Models` does.

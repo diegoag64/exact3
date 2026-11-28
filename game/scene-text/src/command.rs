@@ -1,4 +1,4 @@
-//! `scene-check <description> <content dir> [--bake <bundle>] [--assets <assets
+//! `scene-check <description> <content dir> [--bake <bundle>] [--looks <part>] [--assets <assets
 //! dir> <out dir>]`: checks every `.scene` file of a directory against an
 //! authoring description, prints every refusal, and exits with 1 when there is
 //! one and 2 when it could not read its inputs; with `--bake`, makes the bundle,
@@ -13,7 +13,7 @@ use exact_game_asset_bake::{prepare_dir, write_dir, Named, Prepared};
 use exact_game_core::data::{encode, Hasher};
 use std::path::Path;
 
-const USAGE: &str = "usage: scene-check <description> <content dir> [--bake <bundle>] [--assets <assets dir> <out dir>], or scene-check --resident";
+const USAGE: &str = "usage: scene-check <description> <content dir> [--bake <bundle>] [--looks <part>] [--look-rust <source> --look-package <package>] [--assets <assets dir> <out dir>], or scene-check --resident";
 
 /// Runs the command on its arguments, and gives its exit code. With
 /// `--resident` alone it answers requests on its input until it ends
@@ -67,17 +67,28 @@ enum Staged {
 }
 
 fn run(args: &[String], seeds: Seeds, between: &mut dyn FnMut(&Path)) -> u8 {
-    let (mut out, mut assets, mut bad) = (None, None, args.len() < 2);
+    let (mut out, mut looks, mut rust, mut assets, mut bad) =
+        (None, None, None, None, args.len() < 2);
+    let mut package = None;
     let mut rest = args.iter().skip(2);
     while let Some(flag) = rest.next() {
         match flag.as_str() {
+            "--look-package" => (package, bad) = (rest.next(), bad || package.is_some()),
+            "--look-rust" => (rust, bad) = (rest.next(), bad || rust.is_some()),
+            "--looks" => (looks, bad) = (rest.next(), bad || looks.is_some()),
             "--bake" => (out, bad) = (rest.next(), bad || out.is_some()),
             "--assets" => assets = rest.next().zip(rest.next()),
             _ => bad = true,
         }
     }
     let wanted = |flag: &str, given: bool| !args.iter().any(|a| a == flag) || given;
-    if bad || !wanted("--bake", out.is_some()) || !wanted("--assets", assets.is_some()) {
+    if bad
+        || rust.is_some() != package.is_some()
+        || !wanted("--bake", out.is_some())
+        || !wanted("--looks", looks.is_some())
+        || !wanted("--look-rust", rust.is_some())
+        || !wanted("--assets", assets.is_some())
+    {
         eprintln!("{USAGE}");
         return 2;
     }
@@ -128,6 +139,12 @@ fn run(args: &[String], seeds: Seeds, between: &mut dyn FnMut(&Path)) -> u8 {
         }
     }
     let verdict = check(&desc, &files);
+    if looks.or(rust).is_some() && verdict.diagnostics.is_empty() {
+        if let Err(why) = crate::look_part(&desc, &verdict) {
+            eprintln!("{why}");
+            return 1;
+        }
+    }
     let early = seeds.has(Seed::WrittenBeforeChecked);
     let mut refused = !verdict.diagnostics.is_empty();
     let mut bundle = None;
@@ -204,6 +221,30 @@ fn run(args: &[String], seeds: Seeds, between: &mut dyn FnMut(&Path)) -> u8 {
     if let Some(code) = staged.and_then(|b| publish_bundle(b, assets_published, between)) {
         return code;
     }
+    if let Some(path) = rust {
+        match crate::look_rust(&desc, &verdict, package.unwrap())
+            .and_then(|text| std::fs::write(path, text).map_err(|e| e.to_string()))
+        {
+            Ok(()) => {}
+            Err(error) => {
+                eprintln!("{path}: {error}");
+                return 2;
+            }
+        }
+    }
+    if let Some(path) = looks {
+        let part = match crate::look_part(&desc, &verdict) {
+            Ok(part) => part,
+            Err(why) => {
+                eprintln!("{path}: {why}");
+                return 2;
+            }
+        };
+        if let Err(error) = std::fs::write(path, encode(&part)) {
+            eprintln!("{path}: {error}");
+            return 2;
+        }
+    }
     println!(
         "{} files checked against description {:#018x}: no refusal",
         files.len(),
@@ -218,7 +259,7 @@ fn made(out: &str, verdict: &Verdict, bytes: Vec<u8>) -> Bundle {
     let texts = verdict.parts.iter().flat_map(|p| match p.kind {
         PartKind::Table => p.rows.iter().map(|(k, _)| k.as_str()).collect(),
         PartKind::Scene => p.paths.iter().map(String::as_str).collect(),
-        PartKind::Prefab => Vec::new(),
+        PartKind::Prefab | PartKind::Looks => Vec::new(),
     });
     let mut hash = Hasher::new();
     hash.bytes(&bytes);

@@ -11,7 +11,7 @@ use exact_game_store::{Class, Count, Entity, Fault, Revision, Stored, Work};
 pub use exact_game_store::{Key, PresentFault, PresentWork};
 use std::panic::Location;
 
-mod scopes;
+pub(crate) mod scopes;
 #[cfg(test)]
 use scopes::ScopeTable;
 use scopes::{Declarations, Group, Scope};
@@ -113,6 +113,12 @@ pub enum PresentSeed {
 /// The scopes of one look store, and what they have read up to.
 #[derive(Clone, Default)]
 pub(crate) struct Scopes {
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub(crate) bake: Option<crate::authoring::LookBake>,
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub(crate) look_changed: Vec<(u64, u64)>,
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub(crate) look_rows: Option<std::rc::Rc<crate::LookRows>>,
     groups: Vec<Group>,
     #[cfg(debug_assertions)]
     group_steps: std::cell::Cell<u64>,
@@ -280,6 +286,12 @@ impl Instance<'_> {
 
 /// What the world's scope declares: instances, and the resources it depends on.
 pub struct GlobalOut<'a> {
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub(crate) bake: Option<crate::authoring::LookBake>,
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub(crate) recorder: &'a Recorder<'a>,
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub(crate) look_rows: Option<&'a crate::LookRows>,
     run: &'a mut Run,
     looks: Judge<'a>,
 }
@@ -318,7 +330,7 @@ impl GlobalOut<'_> {
 /// What one entity's scope declares: looks on the entity and keyed instances.
 /// Publications belong to `Present::global`.
 pub struct Out<'a> {
-    global: GlobalOut<'a>,
+    pub(crate) global: GlobalOut<'a>,
     entity: Entity,
 }
 
@@ -347,6 +359,10 @@ impl Out<'_> {
 /// What `present` writes through. Scope calls keep one order and count;
 /// deviations are refused before publication.
 pub struct Present<'a> {
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub(crate) bake: Option<crate::authoring::LookBake>,
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    look_rows: Option<&'a crate::LookRows>,
     read: Read<'a>,
     looks: &'a mut Looks,
     scopes: &'a mut Scopes,
@@ -755,6 +771,11 @@ impl Present<'_> {
             }
         }
         if g.kinds[2] > 0 {
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            for &(row, key) in &self.scopes.look_changed {
+                self.scopes.count(|c| c.visited += 1);
+                self.users(g, Dep::Look(row, key), &mut targets);
+            }
             for slot in 0..w.world.schema.resources.len() {
                 if (g.kinds[9 + slot] > 0 || self.scopes.fault(PresentFault::ScanResourceUsers))
                     && w.world.resources.marked(slot, self.scopes.since)
@@ -932,7 +953,16 @@ impl Present<'_> {
                 scope(
                     entity,
                     &mut Out {
-                        global: GlobalOut { run, looks },
+                        global: GlobalOut {
+                            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+                            recorder,
+                            run,
+                            looks,
+                            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+                            look_rows: self.look_rows,
+                            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+                            bake: self.bake,
+                        },
                         entity,
                     },
                 );
@@ -1026,7 +1056,16 @@ impl Present<'_> {
         recorder.owner.set(None);
         recorder.active.set(true);
         let recording = Recording(recorder);
-        scope(&mut GlobalOut { run, looks });
+        scope(&mut GlobalOut {
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            recorder,
+            run,
+            looks,
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            look_rows: self.look_rows,
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            bake: self.bake,
+        });
         if let Some(project) = run.project {
             project(self.looks);
         }
@@ -1120,6 +1159,8 @@ pub(crate) fn present(
                 Dep::Row(c, i) => w.store.columns()[c].row_marked(i, scopes.since),
                 Dep::Column(c) => w.store.columns()[c].any_marked(scopes.since),
                 Dep::Resource(c) => w.resources.marked(c, scopes.since),
+                #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+                Dep::Look(row, key) => scopes.look_changed.contains(&(row, key)),
                 Dep::Life(i) => w.store.life_marked(Some(i), scopes.since),
                 Dep::Lives => w.store.life_marked(None, scopes.since),
                 Dep::Epoch(i) => {
@@ -1162,7 +1203,13 @@ pub(crate) fn present(
         ..read
     };
     let fixed = scopes.sequence_published && !scopes.stale;
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    let rows = scopes.look_rows.clone();
     let mut p = Present {
+        #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+        bake: scopes.bake,
+        #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+        look_rows: rows.as_deref(),
         read,
         looks,
         scopes,
@@ -1244,6 +1291,8 @@ pub(crate) fn present(
     });
     let report = p.report;
     scopes.unfinished = false;
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    scopes.look_changed.clear();
     scopes.outside_staging = std::mem::replace(&mut scopes.outside, recorder.outside.take());
     std::mem::swap(
         &mut scopes.outside_epochs,
@@ -1375,15 +1424,6 @@ impl Scopes {
     }
 }
 
-#[cfg(debug_assertions)]
-impl crate::Sim {
-    /// Breaks a behaviour of `present` on purpose, for a check to refuse.
-    #[doc(hidden)]
-    pub fn seed_present(&self, seed: PresentSeed) {
-        self.scopes.seed(seed);
-    }
-}
-
 impl Scopes {
     /// Each row in `judging` that the present adds or changes, with its value:
     /// what a tracked list's keeper reads before publication.
@@ -1397,34 +1437,6 @@ impl Scopes {
             if resolved.changed {
                 each(key, &**value);
             }
-        }
-    }
-}
-
-#[cfg(debug_assertions)]
-impl Scopes {
-    fn seed_scope_work(&mut self, group: usize, key: u32) {
-        if self.fault(PresentFault::ReinsertScope) {
-            let entry = self.groups[group].scopes.entry(key);
-            let old = entry.take();
-            *entry = std::hint::black_box(old);
-            self.count(|c| c.scope_slots = c.scope_slots.saturating_add(2));
-        }
-        if self.fault(PresentFault::DenseScopes) {
-            let mut dense = vec![false; key as usize + 1];
-            dense[key as usize] = true;
-            self.count(|c| {
-                c.scope_slots = c
-                    .scope_slots
-                    .saturating_add(std::hint::black_box(dense).len() as u64)
-            });
-        }
-    }
-    /// Last presented revision, or zero when the next present runs every scope.
-    pub(crate) fn since(&self) -> Revision {
-        match self.stale {
-            true => Revision(0),
-            false => self.since,
         }
     }
 }

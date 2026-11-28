@@ -65,6 +65,15 @@ impl Session {
         }
     }
 
+    /// Installs a baked look part for the compiled description, without a tick.
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub fn looks<A: core::authoring::Authored>(&mut self, description: u64) -> u32 {
+        let done = core::LookPart::decode(&self.bytes)
+            .map_err(refusal::decode_error)
+            .and_then(|part| self.session.install_look_part::<A>(description, &part));
+        self.code(done)
+    }
+
     /// The session this shell holds.
     #[doc(hidden)]
     pub fn shared(&mut self) -> &mut exact_game_session::Session {

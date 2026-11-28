@@ -8,7 +8,7 @@ import { input, argumentsShape, tickRate, seed } from './schema.mjs';
 
 export function serve() {
 let wasm, pointer, device, submitFrame, raw, refusals, names, startRefusal, held = true, suspended = false, failed = false;
-let callback, submission = 0n, heard;
+let callback, submission = 0n, heard, pendingLooks, looksReady = false;
 let stopped = false, recovering = false, repaint = false, bridgeHistory = 0, losses = 0;
 const lifetime = new AbortController();
 const current = () => { if (stopped || failed) throw Error('session stopped or failed; fix: open a new game'); };
@@ -202,6 +202,7 @@ const stop = () => {
 // Test worker seam.
 async function dispatch(data) {
   current();
+  if (LOOKS && data.type === 'looks') { put(Uint8Array.from(data.bytes)); invoke('looks'); await draw(1, false); return; }
   switch (data.type) {
     case 'start': {
       if (wasm) throw Error('session exists; fix: start a fresh worker');
@@ -227,6 +228,14 @@ async function dispatch(data) {
       const assets = ASSETS && await wait(import('./assets.mjs'));
       if (ASSETS) await assets.make({ wasm, pointer, put, invoke, output, device, decodeReplies, current, retry, signal: lifetime.signal, wait }, bytes); else { put(bytes); invoke('make'); }
       current();
+      if (LOOKS) {
+        if (!pendingLooks) {
+          const part = await wait(fetch(new URL('./looks', import.meta.url), { signal: lifetime.signal }));
+          if (!part.ok) throw Error('look part unavailable; fix: serve looks beside the worker');
+          const bytes = new Uint8Array(await wait(part.arrayBuffer())); pendingLooks ??= bytes;
+        }
+        put(Uint8Array.from(pendingLooks)); invoke('looks'); pendingLooks = undefined; looksReady = true;
+      }
       /* PAGE_STORE_RESTORE */
       if (away) { const saved = startRefusal ? null : options.stored?.resume, mark = saved?.wall ?? saved?.page?.at; wall = Number.isSafeInteger(mark) && mark >= 0 ? mark : Date.now(); }
       const sound = SOUND && await wait(import('./sound-worker.mjs'));
@@ -287,8 +296,8 @@ async function dispatch(data) {
   }
 }
 onmessage = ({ data }) => {
-  if (data.type === 'stop') {
-    try { record(data.type, data); stop(); postMessage(record('reply', { id: data.id, result: undefined, error: '' })); }
+  if (data.type === 'stop' || LOOKS && data.type === 'looks' && !looksReady) {
+    try { record(data.type, data); if (LOOKS && data.type === 'looks') { current(); pendingLooks = data.bytes; } else stop(); postMessage(record('reply', { id: data.id, result: undefined, error: '' })); }
     catch (error) { postMessage(record('reply', { id: data.id, result: undefined, error: String(error) })); }
     return;
   }

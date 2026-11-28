@@ -25,6 +25,7 @@ pub enum PartKind {
     Scene,
     Prefab,
     Table,
+    Looks,
 }
 
 /// A part as checked: its entities in creation order with their components'
@@ -165,7 +166,9 @@ pub fn check(desc: &Desc, files: &[(String, String)], seeds: Seeds) -> Verdict {
     let mut tables = HashMap::new();
     for ((file, part), info) in parsed.iter().zip(declared) {
         match (&part.kind, info) {
-            (Kind::Table(ty), _) => out.push(c.table(*file, part, ty, &mut tables)),
+            (Kind::Table(ty) | Kind::Looks(ty), _) => {
+                out.push(c.table(*file, part, ty, &mut tables))
+            }
             (_, Some(i)) => {
                 at[i] = out.len();
                 out.push(c.part(i, part));
@@ -246,7 +249,7 @@ impl Checker<'_> {
         for (file, part) in parsed {
             let name = &part.name.text;
             let (kind, params) = match &part.kind {
-                Kind::Table(_) => {
+                Kind::Table(_) | Kind::Looks(_) => {
                     declared.push(None);
                     continue;
                 }
@@ -665,8 +668,14 @@ impl Checker<'_> {
         ty: &Name,
         tables: &mut HashMap<u64, (String, String)>,
     ) -> CheckedPart {
+        let look = matches!(part.kind, Kind::Looks(_));
+        let role = if look { Role::Look } else { Role::Row };
         let mut out = CheckedPart {
-            kind: PartKind::Table,
+            kind: if look {
+                PartKind::Looks
+            } else {
+                PartKind::Table
+            },
             name: ty.text.clone(),
             entities: Vec::new(),
             paths: Vec::new(),
@@ -674,8 +683,8 @@ impl Checker<'_> {
             uses: Vec::new(),
             node: None,
         };
-        let label = format!("table of {}", ty.text);
-        let (node, listed) = match self.desc.tool(Role::Row, &ty.text, self.near) {
+        let label = format!("{} of {}", if look { "looks" } else { "table" }, ty.text);
+        let (node, listed) = match self.desc.tool(role, &ty.text, self.near) {
             Ok((node, path)) => (node, path.to_string()),
             Err(fault) => {
                 self.fail(file, ty.at, fault.at(label));

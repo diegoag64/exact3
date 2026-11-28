@@ -26,6 +26,13 @@ pub trait Game: 'static {
     type Args: Data + Clone + Default + 'static;
     /// The game's lists, its tick rate and its capabilities.
     fn registration() -> Registration;
+    /// Adds asset declarations shared by export and baked-row validation.
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    fn finalize_description(_description: &mut crate::authoring::Description) {}
+    /// The authored listing's bake; refuses a description mismatch before making the world.
+    fn look_bake() -> Result<Option<crate::authoring::LookBake>, crate::data::refusal::Fragment> {
+        Ok(None)
+    }
     /// Makes the world's first state.
     fn setup(w: &mut World, args: &Self::Args);
     /// Advances the world one fixed step.
@@ -190,6 +197,8 @@ type EncodeArgs = fn(&dyn Any, &mut Writer);
 /// A game, erased to the functions a simulation calls.
 #[derive(Clone, Copy)]
 pub(crate) struct Calls {
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    look_bake: fn() -> Result<Option<crate::authoring::LookBake>, crate::data::refusal::Fragment>,
     pub setup: fn(&mut World, &dyn Any),
     tick: fn(&mut World, &Input, &dyn Any),
     present: fn(&Read, &mut Present, &Settings),
@@ -213,6 +222,8 @@ impl Calls {
             Ok(Rc::new(value))
         }
         Calls {
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            look_bake: G::look_bake,
             setup: |w, a| G::setup(w, args::<G>(a)),
             tick: |w, i, a| G::tick(w, i, args::<G>(a)),
             present: G::present,
@@ -440,6 +451,12 @@ impl Sim {
     #[inline(never)]
     pub(crate) fn over(calls: Calls, world: World, identity: Identity) -> Result<Sim, SimError> {
         let pause = pause_prefix(world.schema.registration.pause, &(calls.args_shape)())?;
+        #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+        let scopes = {
+            let mut scopes: Box<crate::present::Scopes> = Box::default();
+            scopes.bake = (calls.look_bake)().map_err(SimError::InitialContent)?;
+            scopes
+        };
         Ok(Sim {
             pause,
             paused: false,
@@ -473,6 +490,9 @@ impl Sim {
             tools: Default::default(),
             looks: Looks::default(),
             epochs: Epochs::default(),
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            scopes,
+            #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
             scopes: Box::default(),
         })
     }
@@ -1213,6 +1233,14 @@ impl Sim {
     }
     fn run_view(&self, view: &mut View, settings: &Settings, step: bool) -> ViewReport {
         let mut tick = view.tick();
+        #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+        {
+            tick.bake = self.scopes.bake;
+        }
+        #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+        {
+            tick.look_rows = self.scopes.look_rows.as_deref();
+        }
         let read_only = self.world.store.read_only();
         (self.calls.view)(&self.read(), &mut tick);
         let run = tick.finish(&self.read(), settings, step);

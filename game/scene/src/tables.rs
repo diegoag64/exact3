@@ -8,7 +8,7 @@ use crate::refusal as no;
 use crate::Scenes;
 #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
 use exact_game_core::data::Hasher;
-use exact_game_core::data::{self, fnv1a, Named};
+use exact_game_core::data::{self, fnv1a};
 use exact_game_core::Data;
 
 #[derive(Clone, Data)]
@@ -19,8 +19,7 @@ struct KeyTexts {
 }
 
 /// A table's row type: a record the game lists for tools (K8).
-pub trait TableRow: Data + Named {}
-impl<T: Data + Named> TableRow for T {}
+pub use exact_game_core::authoring::TableRow;
 
 /// A row's key, as its id: `fnv1a` of its text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

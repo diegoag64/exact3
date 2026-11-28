@@ -33,18 +33,11 @@ macro_rules! version {
         pub mod $m {
             #![allow(dead_code)]
             use exact_game_core::data::{fnv1a, Seq, Str};
-            use exact_game_core::authoring::{self, Listing};
             use exact_game_core::{components, Data, Entity, Game, Input, Registration, World};
             use exact_game_scene::Scenes;
             $($def)*
             components! { saved: [Spot, Tags], }
-            pub struct Authored;
-            impl authoring::Authored for Authored {
-                fn list(to: &mut impl Listing) {
-                    to.params(Lit::default);
-                    to.rows::<Row>();
-                }
-            }
+            exact_game_core::authored! { pub Authored { params: [Lit::default], tables: [Row], looks: [] } }
             pub struct G<const SEED: u8 = 0>;
             impl<const SEED: u8> Game for G<SEED> {
                 type Args = ();

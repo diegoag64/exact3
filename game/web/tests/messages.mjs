@@ -161,6 +161,30 @@ export const messageDrivers = {
       return { length: ctx.savedBytes.length, magic: String.fromCharCode(...ctx.savedBytes.slice(0, 8)), bytes: ctx.savedBytes };
     },
   },
+  looks: {
+    fields: ['id', 'bytes'],
+    async run(ctx) {
+      await ctx.page.addInitScript(() => {
+        window.lookRequests = [];
+        const post = Worker.prototype.postMessage;
+        Worker.prototype.postMessage = function (data, ...rest) { if (data.type === 'looks') window.lookRequests.push(data); return post.call(this, data, ...rest); };
+      });
+      await ctx.page.goto(`${ctx.origin}/index.html?held`);
+      const result = await ctx.page.evaluate(async () => {
+        const game = await window.game, before = await game.state(), save = await game.save();
+        const bytes = [...new Uint8Array(await (await fetch('./looks')).arrayBuffer())];
+        await game.looks(bytes);
+        const after = await game.state(), saved = await game.save();
+        await game.close();
+        return { before, after, save, saved, bytes, request: window.lookRequests[0] };
+      });
+      assert(Number.isSafeInteger(result.request.id) && result.request.id > 0);
+      assert.deepEqual(result.request.bytes, result.bytes);
+      assert.deepEqual(result.after, result.before);
+      assert.deepEqual(result.saved, result.save);
+      return { id: result.request.id, bytes: result.bytes.length };
+    },
+  },
   load: {
     fields: ['id', 'bytes'],
     async run(ctx) {

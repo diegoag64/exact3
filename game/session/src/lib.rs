@@ -237,6 +237,8 @@ pub struct Turn {
 /// the commands pending for the next frame, the device generation, where the world
 /// came from, its live clock and its deliveries.
 pub struct Session {
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    look_rows: Option<std::rc::Rc<core::LookRows>>,
     sim: Option<Sim>,
     renderer: Option<Renderer>,
     /// The views, and beside each its seat.
@@ -324,6 +326,14 @@ pub use settings::{PlayerSettings, Volume};
 /// The refusal of a call that panicked, with the panic's text.
 #[cfg(not(target_arch = "wasm32"))]
 fn panicked(payload: &(dyn std::any::Any + Send)) -> Refusal {
+    if let Some(fragment) = payload.downcast_ref::<Fragment>() {
+        return Refusal {
+            code: fragment.data.code,
+            sentence: fragment.to_string(),
+            #[cfg(test)]
+            data: fragment.data.clone(),
+        };
+    }
     let text = payload.downcast_ref::<String>().map(String::as_str);
     let text = text.or_else(|| payload.downcast_ref::<&str>().copied());
     refusal::panicked_with(text.unwrap_or("a panic with no text").into())
@@ -334,6 +344,8 @@ impl Session {
     /// (`Renderer::new`). `make` gives it a world.
     pub fn new(generation: u32, lifetime: u64) -> Session {
         Session {
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            look_rows: None,
             sim: None,
             renderer: None,
             views: vec![],
@@ -450,6 +462,8 @@ impl Session {
             s.clock = Clock::rated(sim.world().hz());
             s.clock.seed = s.seed;
             (s.sim, s.renderer, s.origin) = (Some(sim), Some(renderer), Some(origin));
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            s.lend_look_rows();
             // The start is an input: a live clock runs at least until the first tick.
             s.nudged = true;
             Ok(())
@@ -555,6 +569,47 @@ impl Session {
         self.pending.extend(frame.commands);
         let old = self.seats[at].target;
         self.pending.push(Command::Destroy(Kind::Texture, old));
+    }
+
+    /// Replaces presentation's rows, presenting without input or a tick.
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub fn install_look_rows(&mut self, rows: core::LookRows) -> Result<(), Refusal> {
+        call!(self, |s| {
+            s.put_look_rows(rows);
+            Ok(())
+        })
+    }
+
+    /// Reads a part for this build's description before changing any row.
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub fn install_look_part<A: core::authoring::Authored>(
+        &mut self,
+        description: u64,
+        part: &core::LookPart,
+    ) -> Result<(), Refusal> {
+        call!(self, |s| {
+            let rows = part
+                .read::<A>(description)
+                .map_err(refusal::content_error)?;
+            s.put_look_rows(rows);
+            Ok(())
+        })
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    fn put_look_rows(&mut self, rows: core::LookRows) {
+        self.look_rows = Some(std::rc::Rc::new(rows));
+        self.lend_look_rows();
+        if self.sim.is_some() {
+            self.sync(0);
+        }
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    fn lend_look_rows(&mut self) {
+        if let Some((sim, rows)) = self.sim.as_mut().zip(self.look_rows.as_ref()) {
+            sim.lend_look_rows(rows.clone());
+        }
     }
 
     fn target_of(&self, at: usize) -> PresentTarget {
@@ -1169,6 +1224,8 @@ impl Session {
                 s.deliver();
             }
             s.sim = Some(sim);
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            s.lend_look_rows();
             s.nudged = true;
             s.sync(0);
             s.deliver();

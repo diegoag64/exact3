@@ -7,7 +7,7 @@
 
 #![allow(dead_code)]
 
-use exact_game_core::authoring::{self, describe, Listing};
+use exact_game_core::authoring::describe;
 use exact_game_core::data::{self, encode, DecodeError, Reader, Shape, Str, Writer};
 use exact_game_core::{
     components, Component, Content, Data, Entity, Game, Identity, Input, Registration,
@@ -108,14 +108,7 @@ pub struct Row {
 
 components! { saved: [Label, Glow, Count], }
 
-pub struct Authored;
-impl authoring::Authored for Authored {
-    fn list(to: &mut impl Listing) {
-        to.params(Rich::default);
-        to.params(Counted::default);
-        to.rows::<Row>();
-    }
-}
+exact_game_core::authored! { pub Authored { params: [Rich::default, Counted::default], tables: [Row], looks: [] } }
 
 pub const RICH: PrefabId = PrefabId::named("rich");
 pub const COUNTED: PrefabId = PrefabId::named("counted");

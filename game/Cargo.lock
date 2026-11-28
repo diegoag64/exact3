@@ -761,6 +761,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-look-rows-fixture"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-core",
+ "exact-game-native",
+ "exact-game-web",
+]
+
+[[package]]
+name = "exact-game-look-rows-literal"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-core",
+ "exact-game-web",
+]
+
+[[package]]
 name = "exact-game-math"
 version = "0.1.0"
 dependencies = [
@@ -884,6 +903,7 @@ dependencies = [
  "exact-game-post",
  "exact-game-render-core",
  "exact-game-scenario",
+ "exact-game-scene-text",
  "exact-game-session",
  "exact-game-web",
  "exact-game-web-sound",

@@ -15,6 +15,12 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/plant-life-architectures.XXXXXX")
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 drive="$work/drive.bin"
 package=exact-game-plant-life
+cargo run -q -p $package --example description -- "$work/description" || { echo "the look description was not written"; exit 2; }
+EXACT_LOOK_DESCRIPTION_EXACT_GAME_PLANT_LIFE=$(bun -e 'const b = await Bun.file(process.argv[1]).arrayBuffer(); console.log(new DataView(b).getBigUint64(b.byteLength - 8, true).toString());' "$work/description")
+export EXACT_LOOK_DESCRIPTION_EXACT_GAME_PLANT_LIFE
+cargo run -q -p exact-game-scene-text --bin scene-check -- "$work/description" "$here/looks" --look-rust "$work/looks.rs" --look-package "$package" || exit 2
+EXACT_LOOK_ROWS_EXACT_GAME_PLANT_LIFE="$work/looks.rs"
+export EXACT_LOOK_ROWS_EXACT_GAME_PLANT_LIFE
 cargo run -q --release -p $package --example architecture_hash -- write "$drive" || { echo "the drive was not written"; exit 2; }
 echo "pinned                    $pinned"
 status=0

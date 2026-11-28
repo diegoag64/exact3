@@ -55,6 +55,7 @@ struct Field {
     default: bool,
     owned: bool,
     unit: String,
+    hint: Option<TokenStream>,
 }
 
 /// The last segment of a type's path: `Vec` for `std::vec::Vec<u8>`.
@@ -108,6 +109,7 @@ fn fields(fields: &Fields, variant: bool) -> Result<Vec<Field>> {
             default: a.default,
             owned: a.owned,
             unit: a.unit.unwrap_or_default(),
+            hint: hint(&field.attrs)?,
         });
     }
     Ok(out)
@@ -124,7 +126,11 @@ fn told(fields: &[Field], form: &Fields) -> TokenStream {
             })),
             false => quote!(None),
         };
-        quote!(__d::Told { default: #default, unit: #unit, about: <#ty as __d::Data>::about })
+        let about = match &f.hint {
+            Some(hint) => quote!(|| __d::About::Hint(<#ty as __d::Data>::about, #hint)),
+            None => quote!(<#ty as __d::Data>::about),
+        };
+        quote!(__d::Told { default: #default, unit: #unit, about: #about })
     });
     let form = match form {
         Fields::Named(_) => quote!(__d::Form::Named),
@@ -364,4 +370,73 @@ fn choice(
             }
         },
     }
+}
+
+fn hint(attrs: &[syn::Attribute]) -> Result<Option<TokenStream>> {
+    use proc_macro2::TokenTree;
+    let mut hints = attrs.iter().filter(|a| a.path().is_ident("hint"));
+    let Some(attr) = hints.next() else {
+        return Ok(None);
+    };
+    if hints.next().is_some() {
+        return Err(Error::new(attr.span(), "write one hint per field"));
+    }
+    let (mut extent, mut step, mut group, mut kind) =
+        (quote!(None), quote!(None), quote!(""), quote!(""));
+    let mut seen = Vec::new();
+    let mut tokens = attr.parse_args::<TokenStream>()?.into_iter().peekable();
+    let stream = |tokens: &[TokenTree]| tokens.iter().cloned().collect::<TokenStream>();
+    let punct = |token: &TokenTree, ch| matches!(token, TokenTree::Punct(p) if p.as_char() == ch);
+    while tokens.peek().is_some() {
+        let mut clause = Vec::new();
+        for token in tokens.by_ref() {
+            if punct(&token, ',') {
+                break;
+            }
+            clause.push(token);
+        }
+        let bad = || {
+            Error::new(
+                attr.span(),
+                "use an inclusive extent, step, group, colour or angle",
+            )
+        };
+        let key = match clause.as_slice() {
+            [TokenTree::Ident(name)] if name == "colour" || name == "angle" => {
+                let name = name.to_string();
+                kind = quote!(#name);
+                "kind"
+            }
+            [TokenTree::Ident(name), eq, value @ ..] if punct(eq, '=') && !value.is_empty() => {
+                let value = stream(value);
+                if name == "step" {
+                    step = quote!(Some((#value) as f64));
+                    "step"
+                } else if name == "group" {
+                    group = value;
+                    "group"
+                } else {
+                    return Err(bad());
+                }
+            }
+            values => {
+                let at = values
+                    .windows(3)
+                    .position(|w| punct(&w[0], '.') && punct(&w[1], '.') && punct(&w[2], '='));
+                let at = at
+                    .filter(|at| *at > 0 && *at + 3 < values.len())
+                    .ok_or_else(bad)?;
+                let (a, b) = (stream(&values[..at]), stream(&values[at + 3..]));
+                extent = quote!(Some([(#a) as f64, (#b) as f64]));
+                "extent"
+            }
+        };
+        if seen.contains(&key) {
+            return Err(Error::new(attr.span(), "state each hint once"));
+        }
+        seen.push(key);
+    }
+    Ok(Some(
+        quote!(__d::Hint { extent: #extent, step: #step, group: #group, kind: #kind }),
+    ))
 }

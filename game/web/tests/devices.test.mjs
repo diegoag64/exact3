@@ -8,7 +8,7 @@ import { assertNoDeviceRules } from './devices.mjs';
 
 const demangle = names => execFileSync('c++filt', { input: names.join('\n') + '\n', encoding: 'utf8' }).trim().split('\n');
 const wasmNames = wasm => demangle(inspectWasm(wasm).functions.map(f => f.name));
-const PAGES = Object.fromEntries(Object.values(games).map(game => [game.name, game.package.replaceAll('-', '_')]));
+const PAGES = Object.fromEntries(Object.values(games).map(game => [game.name, game.entry ? `examples/${game.entry}` : game.package.replaceAll('-', '_')]));
 
 // Each game's page under the pinned nightly and under stable, by name, where its
 // delivery build leaves its named wasm.

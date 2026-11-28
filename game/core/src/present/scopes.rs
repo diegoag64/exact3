@@ -165,10 +165,26 @@ impl Run {
         at
     }
 }
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
 macro_rules! refusals {
+    ($( $name:ident($($arg:ident: $ty:ty),*) = $code:literal: $message:literal; )*) => {
+        $(
+        #[cold]
+        pub(crate) fn $name($($arg: $ty),*) -> crate::data::refusal::Fragment {
+            crate::data::refusal::Fragment::new(format!($message), $code, vec![$($arg.into()),*])
+        })*
+    };
+}
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+refusals! {
+    look_type(first: &'static str, second: &'static str) = "E0754": "look types `{first}` and `{second}` have the same identity; give one #[data(name = \"unique_name\")]";
+    description(found: u64, expected: u64) = "E0752": "the look part names description {found:#018x}, and this build reads {expected:#018x}; bake the look rows with this build's description";
+    look_part(row: u64, key: u64) = "E0753": "look row {row:#018x} at key {key:#018x} is unlisted, out of order or not canonical; bake the look rows with this build's description";
+}
+macro_rules! scope_refusal {
     ($name:ident($($arg:ident: $ty:ty),*) = $code:literal: $message:literal;) => {
         #[cold]
-        fn $name($($arg: $ty),*) -> ! {
+        pub(crate) fn $name($($arg: $ty),*) -> ! {
             #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
             panic!($message);
             #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
@@ -178,6 +194,57 @@ macro_rules! refusals {
         }
     };
 }
-refusals! {
+macro_rules! look_refusal {
+    ($name:ident($($arg:ident: $ty:ty),*) = $code:literal: $message:literal;) => {
+        #[cold]
+        pub(crate) fn $name($($arg: $ty),*) -> ! {
+            #[cfg(not(target_arch = "wasm32"))]
+            std::panic::panic_any(crate::data::refusal::Fragment::new(format!($message), $code, vec![$($arg.into()),*]));
+            #[cfg(target_arch = "wasm32")]
+            crate::data::refusal::raise_refusal(crate::data::refusal::Refusal { code: $code, arguments: vec![$($arg.into()),*] });
+        }
+    };
+}
+look_refusal! {
+    missing(row: &'static str, key: String) = "E0751": "look row `{row}` key `{key}` is unavailable or undeclared; add it to `looks: [{row} => KEYS]` and bake its `looks of {row}` text";
+}
+scope_refusal! {
     sequence(file: &'static str, line: u32, column: u32) = "E0750": "scope sequence differs at {file}:{line}:{column}; call every scope in every present, in one order; put the condition inside the scope; for a scope per entity use `each`";
+}
+
+#[cfg(debug_assertions)]
+impl crate::Sim {
+    /// Breaks a behaviour of `present` on purpose, for a check to refuse.
+    #[doc(hidden)]
+    pub fn seed_present(&self, seed: PresentSeed) {
+        self.scopes.seed(seed);
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Scopes {
+    pub(super) fn seed_scope_work(&mut self, group: usize, key: u32) {
+        if self.fault(PresentFault::ReinsertScope) {
+            let entry = self.groups[group].scopes.entry(key);
+            let old = entry.take();
+            *entry = std::hint::black_box(old);
+            self.count(|c| c.scope_slots = c.scope_slots.saturating_add(2));
+        }
+        if self.fault(PresentFault::DenseScopes) {
+            let mut dense = vec![false; key as usize + 1];
+            dense[key as usize] = true;
+            self.count(|c| {
+                c.scope_slots = c
+                    .scope_slots
+                    .saturating_add(std::hint::black_box(dense).len() as u64)
+            });
+        }
+    }
+    /// Last presented revision, or zero when the next present runs every scope.
+    pub(crate) fn since(&self) -> Revision {
+        match self.stale {
+            true => Revision(0),
+            false => self.since,
+        }
+    }
 }

@@ -228,3 +228,5 @@ fn seeded_9_first_listed_in_two_listed_is_refused() {
         two_listed_types_with_one_short_name_are_ambiguous,
     );
 }
+
+exact_game_core::authored! { MoreTableRows { params: [], tables: [other::Row, twin_a::Row, twin_b::Row, mycrate::Row, mycrate::names::mycrate::Row], looks: [] } }

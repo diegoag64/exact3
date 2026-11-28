@@ -17,11 +17,12 @@ use crate::gardener::{Gardener, Gesture};
 use crate::hud::{self, Tended, BARREL};
 use crate::look::{self, rgb, v, Held, Part, Piece, CUBE};
 use crate::schedule::GardenClock;
+use crate::tuning::{Daylight, Framing, Night, Tone};
 use exact_game_3d::{Environment, Fill, Fog, Sun};
 use exact_game_audio::{BusId, Voice};
 use exact_game_core::math::{atan2, sin_cos, Pose, Quat, Vec3};
 use exact_game_core::*;
-use exact_game_post::{Grade, ToneCurve, ToneMap, ViewPost};
+use exact_game_post::{Grade, ToneMap, ViewPost};
 use exact_game_render_core::Place;
 
 /// Growth is redrawn in this many steps from start to end.
@@ -317,25 +318,30 @@ fn sky(read: &Read, present: &mut Present) {
     present.global(|out| {
         let now = read.tick().0 + out.resource::<GardenClock>(read).away;
         let sky = out.resource::<Weather>(read).sky;
+        let key = match sky {
+            Sky::Clear => "clear",
+            Sky::Rain => "rain",
+            Sky::Snow => "snow",
+            Sky::Storm => "storm",
+        };
+        let light = out.look_row::<Daylight>(key);
+        let night = out.look_row::<Night>("night");
         // A step of a 3,600th of a day: about every five ticks.
         let d = (day(now) * 3600.0).floor() / 3600.0;
         let (sin, cos) = sin_cos(d * core::f32::consts::TAU);
         let up = sin.max(0.0);
-        let overcast = match sky {
-            Sky::Clear => 1.0,
-            Sky::Rain | Sky::Snow => 0.4,
-            Sky::Storm => 0.25,
-        };
+        let overcast = 1.0 - light.cloud_cover;
         let daylight = (up * 4.0).min(1.0);
         let towards_sun = Vec3::new(cos, sin, 0.35);
-        let sun = if sin > -0.05 {
-            Sun::new(-towards_sun, 3.4 * daylight * overcast + 0.01)
-                .colour([1.0, 0.85 + 0.15 * daylight, 0.7 + 0.3 * daylight])
-                .shadows(true)
+        let between = |a: [f32; 3], b: [f32; 3]| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * daylight);
+        let sun = if sin > night.begins_below_horizon {
+            Sun::new(-towards_sun, light.sun_strength * daylight + 0.01)
+                .colour(between(light.sun_horizon, light.sun_noon))
+                .shadows(light.sun_shadows)
         } else {
-            Sun::new(Vec3::new(cos, sin, -0.35), 0.25)
-                .colour([0.6, 0.7, 1.0])
-                .shadows(true)
+            Sun::new(Vec3::new(cos, sin, -0.35), night.moon_strength)
+                .colour(night.moon_colour)
+                .shadows(light.sun_shadows)
         };
         out.instance("sun").look(sun);
         // Rain, snow and storms are heard while they last.
@@ -348,26 +354,30 @@ fn sky(read: &Read, present: &mut Present) {
             );
         }
         out.instance("fill").look(Fill {
-            colour: [0.75, 0.85, 1.0],
+            colour: light.fill_colour,
             ..Fill::new(
-                Vec3::new(0.5, -0.6, -0.6),
-                0.25 + 0.45 * daylight * overcast,
+                Vec3::new(
+                    light.fill_direction[0],
+                    light.fill_direction[1],
+                    light.fill_direction[2],
+                ),
+                light.fill_night + (light.fill_day - light.fill_night) * daylight,
             )
         });
         let k = 0.04 + 0.86 * daylight * (0.5 + 0.5 * overcast);
-        let grey = 1.0 - overcast;
-        let blend =
-            |clear: [f32; 3], cloud: f32| clear.map(|c| (c * (1.0 - grey) + cloud * grey) * k);
+        let blend = |clear: [f32; 3], cloud: f32| {
+            clear.map(|c| (c * (1.0 - light.cloud_cover) + cloud * light.cloud_cover) * k)
+        };
         out.instance("sky").look(Environment {
-            zenith: blend([0.22, 0.38, 0.75], 0.45),
-            horizon: blend([0.7, 0.76, 0.84], 0.6),
-            ground: blend([0.3, 0.27, 0.2], 0.25),
-            sun_disc: if sin > 0.0 { 0.03 } else { 0.0 },
-            ambient: 1.0,
+            zenith: blend(light.sky_zenith, light.sky_grey[0]),
+            horizon: blend(light.sky_horizon, light.sky_grey[1]),
+            ground: blend(light.sky_ground, light.sky_grey[2]),
+            sun_disc: if sin > 0.0 { light.sun_disc } else { 0.0 },
+            ambient: light.ambient,
             fog: Fog {
-                density: 0.004 + 0.01 * grey,
-                falloff: 0.05,
-                base: 0.0,
+                density: light.fog_density,
+                falloff: light.fog_falloff,
+                base: light.fog_base,
             },
         });
     });
@@ -375,8 +385,9 @@ fn sky(read: &Read, present: &mut Present) {
 
 /// The camera's pose: behind and above the gardener, or over the whole garden
 /// while the overview is chosen; and where the gardener stands.
-pub fn camera(read: &Read) -> (Pose, Vec3) {
+pub fn camera(read: &Read, view: &ViewTick<'_>) -> (Pose, Vec3, Framing) {
     let Shown { overview, .. } = shown(read);
+    let framing = view.look_row::<Framing>(if overview { "overview" } else { "garden" });
     let mut target = None;
     read.query::<(&Gardener, &Transform)>()
         .for_each(|(_, t)| target = Some(t.0.translation));
@@ -385,9 +396,20 @@ pub fn camera(read: &Read) -> (Pose, Vec3) {
     let (eye, aim) = if overview {
         let middle = v((size - 1.0) * TILE / 2.0, 0.0, -(size - 1.0) * TILE / 2.0);
         let reach = size * TILE + 4.0;
-        (middle + v(0.0, reach * 0.95, reach * 0.75), middle)
+        (
+            middle
+                + v(
+                    0.0,
+                    reach * framing.eye_height,
+                    reach * framing.eye_distance,
+                ),
+            middle + v(0.0, framing.look_height, 0.0),
+        )
     } else {
-        (feet + v(0.0, 6.0, 7.5), feet + v(0.0, 0.8, 0.0))
+        (
+            feet + v(0.0, framing.eye_height, framing.eye_distance),
+            feet + v(0.0, framing.look_height, 0.0),
+        )
     };
     let to = aim - eye;
     let pitch = atan2(to.y, Vec3::new(to.x, 0.0, to.z).length());
@@ -396,14 +418,23 @@ pub fn camera(read: &Read) -> (Pose, Vec3) {
         rotation: Quat::from_axis_angle(Vec3::X, pitch),
         ..Pose::IDENTITY
     };
-    (pose, feet)
+    (pose, feet, framing)
 }
 
 /// The view both hosts draw: the camera, exposed and tone-mapped.
 pub fn view(read: &Read, view: &mut ViewTick) {
-    view.camera(Camera::new(camera(read).0, Lens::perspective(0.9, 0.1)));
-    view.post(Grade::default());
-    view.post(ToneMap {
-        curve: ToneCurve::Filmic,
+    let (pose, _, framing) = camera(read, view);
+    let tone = view.look_row::<Tone>("default");
+    view.camera(Camera::new(
+        pose,
+        Lens::perspective(framing.lens_angle, framing.near_plane),
+    ));
+    view.post(Grade {
+        exposure: tone.exposure,
+        contrast: tone.contrast,
+        saturation: tone.saturation,
+        lift: tone.lift,
+        gain: tone.gain,
     });
+    view.post(ToneMap { curve: tone.curve });
 }

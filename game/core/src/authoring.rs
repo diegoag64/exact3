@@ -6,6 +6,15 @@
 
 use crate::data;
 
+pub use crate::look_read::{look_bake, LookBake};
+pub use data::{LookKind, Row, TableKind, TableRow};
+
+/// A presentation row whose opaque constants belong to its authored listing.
+pub trait LookRow: data::LookRow {
+    #[doc(hidden)]
+    const BAKE: Option<LookBake> = None;
+}
+
 /// What a game's content names beyond its registration (LLP 1183.004 K6, K8): its
 /// prefabs' parameter records, each with the value a resolve probes it with, and
 /// its tables' row types, declared once beside its `components!`. The native
@@ -14,6 +23,12 @@ use crate::data;
 pub trait Authored {
     /// Names each listed type to `to`, in a fixed order.
     fn list(to: &mut impl Listing);
+    /// The checked constants included by this listing, absent during description export.
+    const BAKE: Option<LookBake> = None;
+    /// Gives the listing's provider for validation when a session is made.
+    fn bake() -> Option<LookBake> {
+        Self::BAKE
+    }
 }
 
 /// What an [`Authored`] list is walked with: each type it lists, in order.
@@ -24,7 +39,9 @@ pub trait Listing {
     /// export reads its shape and never the value.
     fn params<T: data::Data>(&mut self, probe: fn() -> T);
     /// A table's row type, a record of named fields.
-    fn rows<T: data::Data>(&mut self);
+    fn rows<T: TableRow>(&mut self);
+    /// A session's presentation row, absent from the world's bundle.
+    fn looks<T: LookRow>(&mut self);
 }
 
 /// A game whose content names no type beyond its registration.
@@ -58,7 +75,9 @@ pub use described::{
 /// in one role.
 #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
 pub fn describe<G: crate::Game, A: Authored>() -> Result<Description, String> {
-    described::describe::<G, A>(true)
+    let mut description = described::describe::<G, A>(true)?;
+    G::finalize_description(&mut description);
+    Ok(description)
 }
 
 /// The description and its export: a native build's, never a delivery's.
@@ -165,6 +184,9 @@ mod described {
         Input,
         Params,
         Row,
+        Look,
+        /// A required look key: the tool's path is its key, its node the row type.
+        LookKey,
     }
 
     /// One shape, with what [`About`] adds. A child is named by its index in `nodes`.
@@ -194,6 +216,16 @@ mod described {
         /// An enum: its id, its names, and its variants, each naming a record of its
         /// fields.
         Enum(u64, #[data(owned)] Vec<String>, #[data(owned)] Vec<Member>),
+        /// A field's editor guidance, pointing at its unchanged value shape.
+        Hint {
+            node: u32,
+            extent: Option<[f64; 2]>,
+            step: Option<f64>,
+            #[data(owned)]
+            group: String,
+            #[data(owned)]
+            kind: String,
+        },
     }
 
     /// How a record or a variant is written: with named fields, by position, or
@@ -236,12 +268,18 @@ mod described {
 
     /// A listed type: its role, its shape and what tools are told of it, and its
     /// Rust path.
-    type Entry = (Role, fn() -> Shape, fn() -> About, &'static str);
+    type Entry = (
+        Role,
+        fn() -> Shape,
+        fn() -> About,
+        &'static str,
+        &'static [&'static str],
+    );
 
     impl Tools {
         fn of<T: data::Data>(&mut self, role: Role) {
             let path = std::any::type_name::<T>();
-            self.0.push((role, T::shape, T::about, path));
+            self.0.push((role, T::shape, T::about, path, &[]));
         }
     }
 
@@ -249,8 +287,12 @@ mod described {
         fn params<T: data::Data>(&mut self, _: fn() -> T) {
             self.of::<T>(Role::Params);
         }
-        fn rows<T: data::Data>(&mut self) {
+        fn rows<T: super::TableRow>(&mut self) {
             self.of::<T>(Role::Row);
+        }
+        fn looks<T: super::LookRow>(&mut self) {
+            self.of::<T>(Role::Look);
+            self.0.last_mut().unwrap().4 = T::KEYS;
         }
     }
 
@@ -262,8 +304,9 @@ mod described {
 
     /// Refuses a listed type that is not a record, and one listed twice in a role.
     fn eligible(listed: &[Entry]) -> Result<(), String> {
-        let what = |role: Role| ["", "", "a parameter record", "a row type"][role as usize];
-        for (role, shape, _, path) in &listed[2..] {
+        let what =
+            |role: Role| ["", "", "a parameter record", "a row type", "a look row"][role as usize];
+        for (role, shape, _, path, _) in &listed[2..] {
             if !matches!(shape(), Shape::Record(_)) {
                 return Err(format!(
                     "`{path}` is listed as {} and is not a record; fix: list a record (a struct), or remove it from the game's `authoring::Authored`",
@@ -273,14 +316,14 @@ mod described {
         }
         let mut sorted: Vec<(usize, &str)> = listed[2..]
             .iter()
-            .map(|(r, _, _, p)| (*r as usize, *p))
+            .map(|(r, _, _, p, _)| (*r as usize, *p))
             .collect();
         sorted.sort_unstable();
         match sorted.windows(2).find(|w| w[0] == w[1]) {
             Some(w) => Err(format!(
                 "`{}` is listed twice as {}; fix: list it once in the game's `authoring::Authored`",
                 w[0].1,
-                what([Role::Args, Role::Input, Role::Params, Role::Row][w[0].0])
+                what([Role::Args, Role::Input, Role::Params, Role::Row, Role::Look][w[0].0])
             )),
             None => Ok(()),
         }
@@ -332,11 +375,19 @@ mod described {
         A::list(&mut listed);
         if check {
             eligible(&listed.0)?;
+            crate::look_rows::Readers::checked::<A>().map_err(|e| e.to_string())?;
         }
-        for (role, shape, about, path) in listed.0 {
+        for (role, shape, about, path, keys) in listed.0 {
             let node = d.node(&shape(), about());
             let path = path.into();
             d.tools.push(Tool { role, node, path });
+            for key in keys {
+                d.tools.push(Tool {
+                    role: Role::LookKey,
+                    node,
+                    path: (*key).into(),
+                });
+            }
         }
         Ok(d)
     }
@@ -412,6 +463,25 @@ mod described {
 
         /// The node of a shape with its notes, once by its value.
         fn node(&mut self, shape: &Shape, about: About) -> u32 {
+            if let About::Hint(
+                about,
+                data::Hint {
+                    extent,
+                    step,
+                    group,
+                    kind,
+                },
+            ) = about
+            {
+                let node = self.node(shape, about());
+                return self.push(Node::Hint {
+                    node,
+                    extent,
+                    step,
+                    group: group.into(),
+                    kind: kind.into(),
+                });
+            }
             let (cap, items) = match about {
                 About::Capped(n, items) => (Some(n), items),
                 About::Items(items) => (None, items),

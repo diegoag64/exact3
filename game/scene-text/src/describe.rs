@@ -15,6 +15,7 @@ pub(crate) fn default_text(desc: &Desc, m: &Member) -> Option<String> {
 
 fn render(desc: &Desc, node: u32, unit: &str, r: &mut Reader) -> Result<String, DecodeError> {
     let value = match desc.node(node) {
+        Node::Hint { .. } => unreachable!("node unwraps hints"),
         Node::Leaf(_) => {
             let mut text = String::new();
             crate::shape(desc, node).render(r, &mut text)?;
@@ -104,6 +105,7 @@ fn render(desc: &Desc, node: u32, unit: &str, r: &mut Reader) -> Result<String, 
 
 fn shape(desc: &Desc, node: u32) -> String {
     let (kind, rest) = match desc.node(node) {
+        Node::Hint { .. } => unreachable!("node unwraps hints"),
         Node::Leaf(_) => (desc.type_name(node), String::new()),
         Node::Str(cap) => (
             "string".into(),

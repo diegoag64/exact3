@@ -1,8 +1,8 @@
 //! Every crop at every stage, in a window: a row a crop, from the seedling to
 //! the mature plant with its fruit ripe, then mature with its fruit unripe,
 //! gold, and under the weather's mutations. A picture of the art, not a garden
-//! anyone plays: `cargo run --release -p exact-game-plant-life --example gallery
-//! -- --held --ticks 2 --screenshot gallery.png`.
+//! anyone plays: `bun game/fixtures/plant-life/build.mjs --window --gallery
+//! --release --held --ticks 2 --screenshot gallery.png`.
 #![forbid(unsafe_code)]
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -20,6 +20,9 @@ mod gallery {
 
     impl Game for Gallery {
         type Args = Args;
+        fn look_bake() -> Result<Option<authoring::LookBake>, data::refusal::Fragment> {
+            Windowed::look_bake()
+        }
         fn registration() -> Registration {
             Windowed::registration()
         }

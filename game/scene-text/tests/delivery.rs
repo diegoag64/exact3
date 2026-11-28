@@ -23,11 +23,12 @@ struct Resolve {
 }
 
 impl Listing for Resolve {
+    fn looks<T: exact_game_core::authoring::LookRow>(&mut self) {}
     fn params<T: Data>(&mut self, probe: fn() -> T) {
         self.decoders.push(|b| decode::<T>(b).is_ok());
         self.probes.push(encode(&probe()));
     }
-    fn rows<T: Data>(&mut self) {
+    fn rows<T: exact_game_core::authoring::TableRow>(&mut self) {
         self.decoders.push(|b| decode::<T>(b).is_ok());
     }
 }
@@ -87,11 +88,16 @@ fn a_record_with_no_default_is_probed_with_a_stated_value() {
     assert!(d.tools[2].path.ends_with("delivery::Sign"));
 }
 
+#[derive(Clone, Copy, Data)]
+enum NotRecord {
+    Unit,
+}
+exact_game_core::authored! { NonRecord { params: [], tables: [NotRecord], looks: [] } }
 struct NotARecord;
 
 impl Authored for NotARecord {
     fn list(to: &mut impl Listing) {
-        to.rows::<u8>();
+        to.rows::<NotRecord>();
     }
 }
 
@@ -123,7 +129,7 @@ fn the_export_refuses_what_a_list_cannot_use(
 ) {
     let refused = describe(0).expect_err("a row type that is not a record");
     assert!(
-        refused.starts_with("`u8` is listed as a row type and is not a record; fix: "),
+        refused.contains("NotRecord` is listed as a row type and is not a record; fix: "),
         "{refused}"
     );
     let refused = describe(1).expect_err("a type listed twice");

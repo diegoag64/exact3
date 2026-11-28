@@ -20,6 +20,7 @@ pub enum Kind {
     Prefab(Option<Name>),
     /// A table, with its row type.
     Table(Name),
+    Looks(Name),
 }
 
 #[derive(Debug)]
@@ -315,17 +316,22 @@ impl Parser<'_> {
             self.next();
             return Ok(None);
         }
-        let head = self.word("begin a part with `scene`, `prefab`, `table` or `tiles`")?;
+        let head = self.word("begin a part with `scene`, `prefab`, `table`, `looks` or `tiles`")?;
         let kind = match head.text.as_str() {
             "scene" => Kind::Scene,
             "prefab" => Kind::Prefab(None),
-            "table" => {
+            "table" | "looks" => {
                 let of = self.word("write `table of` and a row type")?;
                 if of.text != "of" {
                     self.i -= 1;
                     return self.fail("write `table of` and a row type");
                 }
-                Kind::Table(self.ty()?)
+                let ty = self.ty()?;
+                if head.text == "looks" {
+                    Kind::Looks(ty)
+                } else {
+                    Kind::Table(ty)
+                }
             }
             "tiles" => {
                 self.faults.push((head.at, Fault::reserved()));
@@ -334,11 +340,13 @@ impl Parser<'_> {
             }
             _ => {
                 self.i -= 1;
-                return self.fail("begin a part with `scene`, `prefab`, `table` or `tiles`");
+                return self
+                    .fail("begin a part with `scene`, `prefab`, `table`, `looks` or `tiles`");
             }
         };
         let (kind, name) = match kind {
             Kind::Table(ty) => (Kind::Table(ty.clone()), ty),
+            Kind::Looks(ty) => (Kind::Looks(ty.clone()), ty),
             Kind::Prefab(_) => {
                 let name = self.ident("name the prefab", false)?;
                 let mut params = None;
@@ -355,6 +363,7 @@ impl Parser<'_> {
             Kind::Scene => format!("scene {}", name.text),
             Kind::Prefab(_) => format!("prefab {}", name.text),
             Kind::Table(ty) => format!("table of {}", ty.text),
+            Kind::Looks(ty) => format!("looks of {}", ty.text),
         };
         self.line_end()?;
         let mut part = Part {
@@ -369,7 +378,7 @@ impl Parser<'_> {
         self.next();
         while !matches!(self.tok(), Tok::Dedent | Tok::End) {
             let line = match part.kind {
-                Kind::Table(_) => self.row().map(|row| part.rows.push(row)),
+                Kind::Table(_) | Kind::Looks(_) => self.row().map(|row| part.rows.push(row)),
                 _ => self.item().map(|item| part.items.push(item)),
             };
             if line.is_err() {

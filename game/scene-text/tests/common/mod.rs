@@ -220,7 +220,7 @@ impl Authored for Listed {
 /// A list of one row type.
 pub struct Rows<A>(std::marker::PhantomData<A>);
 
-impl<A: exact_game_core::data::Data> Authored for Rows<A> {
+impl<A: exact_game_core::authoring::TableRow> Authored for Rows<A> {
     fn list(to: &mut impl Listing) {
         to.rows::<A>();
     }
@@ -229,7 +229,9 @@ impl<A: exact_game_core::data::Data> Authored for Rows<A> {
 /// A list of two row types.
 pub struct TwoRows<A, B>(std::marker::PhantomData<(A, B)>);
 
-impl<A: exact_game_core::data::Data, B: exact_game_core::data::Data> Authored for TwoRows<A, B> {
+impl<A: exact_game_core::authoring::TableRow, B: exact_game_core::authoring::TableRow> Authored
+    for TwoRows<A, B>
+{
     fn list(to: &mut impl Listing) {
         to.rows::<A>();
         to.rows::<B>();
@@ -334,3 +336,5 @@ pub fn component(v: &Verdict, part: &str, key: &str) -> exact_game_scene_text::C
         .expect("the entity");
     e.components[0].1.clone()
 }
+
+exact_game_core::authored! { TableRows { params: [], tables: [Row, RowA, RowB], looks: [] } }

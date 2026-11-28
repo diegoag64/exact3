@@ -199,7 +199,7 @@ fn baked(desc: &Desc, verdict: &Verdict, seed: Bake, held: u64) -> Result<Bundle
         held,
     };
     for (i, p) in verdict.parts.iter().enumerate() {
-        if p.kind != PartKind::Table {
+        if matches!(p.kind, PartKind::Scene | PartKind::Prefab) {
             b.by_name.insert(p.name.as_str(), i);
         }
     }
@@ -213,6 +213,7 @@ fn baked(desc: &Desc, verdict: &Verdict, seed: Bake, held: u64) -> Result<Bundle
     for (i, p) in verdict.parts.iter().enumerate() {
         match p.kind {
             PartKind::Table => tables.push(b.table(p)?),
+            PartKind::Looks => {}
             _ => parts.push(b.part(i)?),
         }
     }
@@ -371,6 +372,7 @@ impl<'a> Baker<'a> {
             };
         let described = self.desc.node(node).clone();
         let size = match described {
+            Node::Hint { .. } => unreachable!("node unwraps hints"),
             Node::Leaf(_) | Node::Str(_) => Some(1),
             Node::Seq { item, .. } | Node::Option(item) => self.shape_size(item)?.checked_add(1),
             Node::Array { item, .. } => self.shape_size(item)?.checked_add(5),
@@ -723,6 +725,7 @@ pub fn shape(desc: &Desc, node: u32) -> Shape {
         members.iter().map(field).collect()
     };
     match desc.node(node) {
+        Node::Hint { .. } => unreachable!("node unwraps hints"),
         Node::Leaf(kind) => Shape::decode(&mut Reader::new(&[*kind])).expect("a leaf's kind"),
         Node::Str(_) => Shape::Str(Cap::NONE),
         Node::Seq { item, .. } => Shape::Seq(Box::new(shape(desc, *item)), Cap::NONE),
@@ -747,5 +750,99 @@ pub fn shape(desc: &Desc, node: u32) -> Shape {
                 })
                 .collect(),
         }),
+    }
+}
+
+/// Bakes only look rows, with no world bundle, include expansion or resolve.
+/// Refuses a verdict with diagnostics or one checked against another description.
+pub fn look_part(desc: &Desc, verdict: &Verdict) -> Result<BakedLooks, String> {
+    if !verdict.diagnostics.is_empty() || verdict.digest != desc.digest {
+        return Err("check the look text against this description before baking".into());
+    }
+    let mut rows = Vec::new();
+    for part in verdict.parts.iter().filter(|p| p.kind == PartKind::Looks) {
+        let Node::Record(row, ..) = desc.node(part.node.expect("checked look type")) else {
+            unreachable!("checked record")
+        };
+        for (key, value) in &part.rows {
+            rows.push(LookBytes {
+                row: *row,
+                key: fnv1a(key.as_bytes()),
+                bytes: value.bytes.clone(),
+                spelling: key.clone(),
+            });
+        }
+    }
+    rows.sort_unstable_by_key(|r| (r.row, r.key));
+    for required in desc
+        .description
+        .tools
+        .iter()
+        .filter(|t| t.role == exact_game_core::authoring::Role::LookKey)
+    {
+        let Node::Record(_, names, ..) = desc.node(required.node) else {
+            return Err("a required look key needs a record; export the description again".into());
+        };
+        let key = &required.path;
+        if !verdict.parts.iter().any(|part| {
+            part.kind == PartKind::Looks
+                && part.node == Some(required.node)
+                && part.rows.iter().any(|(written, _)| written == key)
+        }) {
+            return Err(format!("look row `{}` has no key `{key}`; fix: add `{key}` to its `looks of {}` text before building", names[0], names[0]));
+        }
+    }
+    let mut part = BakedLooks {
+        description: desc.digest,
+        checksum: 0,
+        rows,
+    };
+    part.checksum = part.digest();
+    Ok(part)
+}
+
+/// Rust constants made from the same canonical rows as the host's look part.
+pub fn look_rust(desc: &Desc, verdict: &Verdict, package: &str) -> Result<String, String> {
+    use std::fmt::Write;
+    let part = look_part(desc, verdict)?;
+    let mut text = format!("({package:?}, {}, &[\n", part.description);
+    for LookBytes {
+        row: ty,
+        key,
+        bytes,
+        ..
+    } in part.rows
+    {
+        writeln!(text, "    ({ty}, {key}, &{bytes:?}),").unwrap();
+    }
+    text.push_str("] )");
+    Ok(text)
+}
+
+/// The tool's transport codec; games cannot link the scene checker.
+#[derive(Clone, exact_game_core::Data)]
+pub struct BakedLooks {
+    pub description: u64,
+    pub checksum: u64,
+    #[data(owned)]
+    pub rows: Vec<LookBytes>,
+}
+/// One tool-owned canonical look row.
+#[derive(Clone, exact_game_core::Data)]
+pub struct LookBytes {
+    pub row: u64,
+    pub key: u64,
+    #[data(owned)]
+    pub bytes: Vec<u8>,
+    #[data(owned)]
+    pub spelling: String,
+}
+impl BakedLooks {
+    /// The digest the host validates before installing the part.
+    pub fn digest(&self) -> u64 {
+        let mut hash = exact_game_core::data::Hasher::new();
+        hash.bytes(&self.description.to_le_bytes());
+        hash.bytes(&exact_game_core::data::encode(&self.rows));
+        hash.finish()
     }
 }

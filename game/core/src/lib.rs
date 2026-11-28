@@ -158,7 +158,12 @@ mod hier;
 #[path = "tests/hier.rs"]
 mod hier_tests;
 mod input;
+mod look_read;
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+mod look_rows;
 mod looks;
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+pub use look_rows::{LookPart, LookRows};
 mod restarts;
 pub use restarts::Restart;
 #[cfg(debug_assertions)]
@@ -197,7 +202,9 @@ pub use chance::{RollKey, CHANCE_ID};
 pub use deadlines::DeadlineFault;
 pub use deadlines::Keep;
 pub use diff::{first_difference, first_difference_shallow, Difference, Section};
-pub use exact_game_data::Data;
+pub use exact_game_data::{authored, Data};
+#[doc(hidden)]
+pub use exact_game_derive::look_bytes;
 pub use exact_game_derive::{components, Data};
 pub use exact_game_store::{
     Bundle, Class, Component, Counters, Dense, Entity, Fault, Fetch, Iter, Kind, ListId, Listed,

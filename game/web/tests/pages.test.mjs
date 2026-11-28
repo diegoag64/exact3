@@ -10,7 +10,7 @@ import { pageBuild } from './page.mjs';
 
 /** The games a build's source names: by `game.name ===`, or by a game's name or title anywhere in it. */
 export function gamesNamed(source) {
-  const named = Object.values(games).filter(g => [g.name, g.title].some(n => new RegExp(`\\b${n.replace(/[^\w ]/g, '.')}\\b`, 'i').test(source)));
+  const named = Object.values(games).filter(g => [g.name, g.title].some(n => new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(source)));
   return [...(source.includes('game.name ===') ? ['game.name ==='] : []), ...named.map(g => g.name)];
 }
 
@@ -18,10 +18,9 @@ describe('the build reads every game from its description', () => {
   test('build.mjs names no game, and a seeded branch for one is refused', async () => {
     const source = await readFile('game/web/build.mjs', 'utf8');
     assert.deepEqual(gamesNamed(source), []);
-    // The seed: one of the branches the build held before each game had a description.
-    const seeded = source.replace('  const bare = gateSeams(baseSources, game, gated, !!game.assets, bridge);', "  if (game.name === 'lantern-field') html = await readFile('game/fixtures/lantern-field/web/index.html', 'utf8');\n  const bare = gateSeams(baseSources, game, gated, !!game.assets, bridge);");
+    const seeded = "if (game.name === 'lantern-field') html = '';\n" + source;
     assert.deepEqual(gamesNamed(seeded), ['game.name ===', 'lantern-field']);
-    assert.deepEqual(gamesNamed(source.replace('// These entry points', '// Drift\'s entry points')), ['drift']);
+    assert.deepEqual(gamesNamed('// Drift\n' + source), ['drift']);
   });
 
   test('each description is at most 60 lines, and names a package of the workspace', async () => {

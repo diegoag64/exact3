@@ -149,6 +149,7 @@ fn bytes(nodes: &[Node], at: u32, scalar: usize) -> Vec<u8> {
         }
     }
     match &nodes[at as usize] {
+        Node::Hint { node, .. } => bytes(nodes, *node, scalar),
         Node::Leaf(k) => match k {
             0 => vec![0],
             1..=8 => 1u64.to_le_bytes()[..[1, 1, 2, 4, 8, 1, 2, 4, 8][*k as usize]].to_vec(),

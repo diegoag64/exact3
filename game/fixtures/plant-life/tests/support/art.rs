@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 /// A catalogue and every record it names, by digest.
 pub struct Baked {
+    pub facts: Vec<u8>,
     pub catalogue: Vec<u8>,
     pub records: Vec<(u64, Vec<u8>)>,
 }
@@ -103,6 +104,7 @@ pub fn baked_from(seed: Option<(&str, &str)>) -> Baked {
         .map(|(d, r)| (d, r.to_vec()))
         .collect();
     Baked {
+        facts: b.facts,
         catalogue: b.catalogue,
         records,
     }
@@ -151,6 +153,8 @@ pub fn arrived_with(
 ) -> Result<(Session, u32), String> {
     let mut s = Session::new(1, 1);
     s.seed = session;
+    s.install_look_rows(super::look_rows())
+        .expect("the look rows are installed before the garden");
     let args = data::encode(&Args::default());
     let origin = || Ok(Origin::of::<Drawn>(IDENTITY, args, SEED, host::producers));
     s.make(origin).expect("the garden is made");

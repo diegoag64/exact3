@@ -24,7 +24,9 @@ mod index;
 pub mod refusal;
 mod shape;
 mod slots;
-pub use about::{About, Fields, Form, Told, DESCRIBED};
+pub use about::{
+    About, Fields, Form, Hint, LookKind, LookRow, Row, TableKind, TableRow, Told, DESCRIBED,
+};
 pub use codec::{fnv1a, CodecFault, DecodeError, Hasher, Reader, Sip, Wire, Writer};
 pub use fixed::{Seq, Shared, Str};
 #[rustfmt::skip]

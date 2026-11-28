@@ -105,14 +105,32 @@
   "plant-life-nightly": {
     "total": 299453,
     "grow": [
-      {"bytes": 294, "for": "the reset prompt only while a refused save is held and the page's declared time away, captured with its save and admitted before the next tick"}
+      {"bytes": 294, "for": "the reset prompt only while a refused save is held and the page's declared time away, captured with its save and admitted before the next tick"},
+      {"bytes": 1826, "for": "the look-row reader and the picture's daylight, night, framing and tone rows"}
     ]
   },
   "plant-life-stable": {
     "total": 352642,
     "grow": [
-      {"bytes": 18, "for": "the reset prompt only while a refused save is held and the page's declared time away, captured with its save and admitted before the next tick"}
+      {"bytes": 18, "for": "the reset prompt only while a refused save is held and the page's declared time away, captured with its save and admitted before the next tick"},
+      {"bytes": 2412, "for": "the look-row reader and the picture's daylight, night, framing and tone rows"}
     ],
     "tierAllowance": {"bytes": 49152, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
+  },
+  "look-rows-nightly": {
+    "total": 140252,
+    "grow": []
+  },
+  "look-rows-plain-nightly": {
+    "total": 139616,
+    "grow": []
+  },
+  "look-rows-plain-stable": {
+    "total": 162001,
+    "grow": []
+  },
+  "look-rows-stable": {
+    "total": 162681,
+    "grow": []
   }
 }

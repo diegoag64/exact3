@@ -105,8 +105,8 @@ export function pageSeams(sources, game) {
   listen(document, 'freeze', () => { frozen = true; visibility(); });
   listen(document, 'resume', () => { frozen = false; visibility(); });\n  ` + setup;
   if (game.away) seams.push(['./host.mjs', "listen(document, 'visibilitychange', () => { if (document.hidden) release(); request('suspend', { value: document.hidden }).catch(failure); });\n  if (document.hidden || workerOptions.hidden) await request('suspend', { value: document.hidden });", "ready = true; await request('suspend', { value: document.hidden || frozen });"]);
-  for (const [id, seam, text] of seams) {
-    assert.equal(sources[id].split(seam).length, 2, `${id} holds no single ${seam}; fix: write the seam once`);
+  for (const [id, seam, text] of [...['./host.mjs', './worker.mjs'].map(id => [id, /\bLOOKS\b/g, String(!!game.looks)]), ...seams]) {
+    if (typeof seam === 'string') assert.equal(sources[id].split(seam).length, 2, `${id} holds no single ${seam}; fix: write the seam once`);
     sources[id] = sources[id].replace(seam, () => text);
   }
 }

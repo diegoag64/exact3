@@ -58,6 +58,13 @@ import {
 } from '../build.mjs';
 import { pictureCheck } from './inject.mjs';
 
+test('a no-look delivery does not link the look reader refusal adapter', async () => {
+  const ledger = JSON.parse(await readFile('game/web/dist/ledger.json', 'utf8'));
+  const check = functions => assert(!functions.some(f => f.name === 'exact_game_core::content::raise'), 'unused look reader refusal adapter');
+  check(ledger.functions);
+  assert.throws(() => check([...ledger.functions, { name: 'exact_game_core::content::raise' }]), /unused look reader/);
+});
+
 test('build help spellings print usage without building', async () => {
   for (const args of [['--help'], ['-h'], ['--game', 'missing', '--help'], ['-h', '--check']]) {
     const child = Bun.spawn([process.execPath, 'game/web/build.mjs', ...args], { stdout: 'pipe', stderr: 'pipe' });
@@ -197,7 +204,7 @@ test('all refusal tables parse every declaration and refuse missing or duplicate
   assert.equal(webTable.E0002.template, 'refusal receipt exceeded 1,024 bytes; fix: see the console or reproduce in a development build');
   assert.equal(webTable.E0130.template, '`{name}` and `{other}` have one id; give one a `#[data(name = "…")]` of its own');
   assert.match(combined.E0750.template, /call every scope in every present, in one order/);
-  assert.equal(parsed.find(([p]) => p === 'game/core/src/present/scopes.rs')[2], 1);
+  assert.equal(parsed.find(([p]) => p === 'game/core/src/present/scopes.rs')[2], 5);
   assert.match(combined.E0138.template, /list each earlier identity once, directly under the build identity/);
   assert.match(combined.E0300.template, /scale a collider's chain/);
   assert.match(combined.E0325.template, /raise `Limits::PAIRS`/);

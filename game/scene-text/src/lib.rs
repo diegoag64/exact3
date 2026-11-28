@@ -25,7 +25,7 @@ mod scene;
 mod value;
 
 pub use bake::bake_schema_within;
-pub use bake::{bake, bake_within, shape};
+pub use bake::{bake, bake_within, look_part, look_rust, shape, BakedLooks, LookBytes};
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use bake::{

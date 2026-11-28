@@ -51,8 +51,7 @@ macro_rules! build {
         pub mod $m {
             #![allow(dead_code)]
             use super::Positive;
-            use exact_game_core::authoring::{self, Listing};
-            use exact_game_core::{components, Data, Entity, Game, Input, Registration, World};
+                        use exact_game_core::{components, Data, Entity, Game, Input, Registration, World};
             use exact_game_scene::Scenes;
             #[derive(Clone, Copy, Debug, Default, PartialEq, Data)]
             #[data(name = "convert.Gp")]
@@ -62,13 +61,7 @@ macro_rules! build {
             pub struct Config { pub scale: f32 }
             $($def)*
             components! { saved: [Gauge, Link, Config], }
-            pub struct Authored;
-            impl authoring::Authored for Authored {
-                fn list(to: &mut impl Listing) {
-                    to.params(Gp::default);
-                    to.rows::<Config>();
-                }
-            }
+            exact_game_core::authored! { pub Authored { params: [Gp::default], tables: [Config], looks: [] } }
             pub struct G<const SEED: u8 = 0>;
             impl<const SEED: u8> Game for G<SEED> {
                 type Args = ();

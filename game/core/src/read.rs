@@ -208,6 +208,8 @@ pub enum Dependency {
     Row(usize, u32),
     Column(usize),
     Resource(usize),
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    Look(u64, u64),
     Life(u32),
     Lives,
     Epoch(u32),
@@ -221,6 +223,8 @@ impl Dependency {
             Self::Row(..) => 0,
             Self::Column(_) => 1,
             Self::Resource(_) => 2,
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            Self::Look(..) => 2,
             Self::Life(_) => 3,
             Self::Lives => 4,
             Self::Epoch(_) => 5,
@@ -307,6 +311,8 @@ impl Recorder<'_> {
             Dependency::Row(..) => PresentFault::MissRow,
             Dependency::Column(_) => PresentFault::MissColumn,
             Dependency::Resource(_) => PresentFault::MissResource,
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            Dependency::Look(..) => PresentFault::MissResource,
             Dependency::Life(_) | Dependency::Lives => PresentFault::MissLife,
             Dependency::Epoch(_) | Dependency::Reset => PresentFault::MissEpoch,
             Dependency::Tick => PresentFault::MissTick,

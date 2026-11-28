@@ -10,6 +10,7 @@ use crate::Writer;
 /// walked with it.
 #[derive(Clone, Copy)]
 pub enum About {
+    Hint(fn() -> About, Hint),
     /// Nothing beyond the shape: a leaf, or a record written by hand.
     Plain,
     /// A string of at most this many bytes, or a sequence of this many items, and
@@ -62,4 +63,58 @@ impl About {
     pub fn plain() -> About {
         About::Plain
     }
+}
+
+/// A listed row's single role, selected by [`authored`].
+pub trait Row: crate::Data + crate::Named + Clone + 'static {
+    type Kind;
+    /// Every key this game's presentation requires the bake to hold.
+    const KEYS: &'static [&'static str] = &[];
+}
+pub enum TableKind {}
+pub enum LookKind {}
+/// A row that a world's tables may hold.
+pub trait TableRow: Row<Kind = TableKind> {}
+impl<T: Row<Kind = TableKind>> TableRow for T {}
+/// A row that only presentation may read.
+pub trait LookRow: Row<Kind = LookKind> {}
+impl<T: Row<Kind = LookKind>> LookRow for T {}
+
+/// Declares parameter probes and each row's role once. A type in both row lists
+/// is refused by conflicting implementations of [`Row`].
+#[macro_export]
+macro_rules! authored {
+    (@bake) => {};
+    (@bake $first:ty $(, $rest:ty)*) => {
+        const BAKE: Option<::exact_game_core::authoring::LookBake> = ::exact_game_core::look_bytes!();
+    };
+    ($vis:vis $name:ident { params: [$($param:expr),* $(,)?], tables: [$($table:ty),* $(,)?], looks: [$($look:ty $(=> $keys:expr)?),* $(,)?] }) => {
+        $vis struct $name;
+        $(impl ::exact_game_core::authoring::Row for $table { type Kind = ::exact_game_core::authoring::TableKind; })*
+        $(impl ::exact_game_core::authoring::Row for $look {
+            type Kind = ::exact_game_core::authoring::LookKind;
+            $(const KEYS: &'static [&'static str] = $keys;)?
+        })*
+        $(impl ::exact_game_core::authoring::LookRow for $look {
+            const BAKE: Option<::exact_game_core::authoring::LookBake> = <$name as ::exact_game_core::authoring::Authored>::BAKE;
+        })*
+        impl ::exact_game_core::authoring::Authored for $name {
+            $crate::authored!(@bake $($look),*);
+            fn list(to: &mut impl ::exact_game_core::authoring::Listing) {
+                $(to.params($param);)*
+                $(to.rows::<$table>();)*
+                $(to.looks::<$look>();)*
+                let _ = to;
+            }
+        }
+    };
+}
+
+/// Editor guidance; it changes neither a value's acceptance nor its wire shape.
+#[derive(Clone, Copy)]
+pub struct Hint {
+    pub extent: Option<[f64; 2]>,
+    pub step: Option<f64>,
+    pub group: &'static str,
+    pub kind: &'static str,
 }

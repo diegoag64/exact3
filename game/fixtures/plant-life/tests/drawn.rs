@@ -263,7 +263,8 @@ fn seeded_garden_that_draws_every_plant_is_refused() {
 
 /// The captions a game's view draws: the 2D text in front of the camera.
 fn captions<G: Game<Args = Args>>() -> usize {
-    let sim = Sim::new::<G>(Args::default(), 3, IDENTITY).expect("a garden");
+    let mut sim = Sim::new::<G>(Args::default(), 3, IDENTITY).expect("a garden");
+    support::install_look_rows(&mut sim);
     let size = exact_game_core::Size {
         width: 640.0,
         height: 360.0,

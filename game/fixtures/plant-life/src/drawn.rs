@@ -78,6 +78,14 @@ fn choose(w: &mut World, change: impl FnOnce(&mut Shown)) {
 impl Game for Drawn {
     type Args = Args;
 
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    fn finalize_description(description: &mut authoring::Description) {
+        crate::tuning::finalize(description);
+    }
+    fn look_bake() -> Result<Option<authoring::LookBake>, data::refusal::Fragment> {
+        authoring::look_bake::<Self, crate::tuning::Tuning>()
+    }
+
     fn registration() -> Registration {
         PlantLife::registration()
             .list(list())

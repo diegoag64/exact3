@@ -62,10 +62,11 @@ impl Types {
 }
 
 impl Listing for Types {
+    fn looks<T: exact_game_core::authoring::LookRow>(&mut self) {}
     fn params<T: Data>(&mut self, probe: fn() -> T) {
         self.push::<T>(false, data::encode(&probe()));
     }
-    fn rows<T: Data>(&mut self) {
+    fn rows<T: exact_game_core::authoring::TableRow>(&mut self) {
         self.push::<T>(true, Vec::new());
     }
 }

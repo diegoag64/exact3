@@ -19,7 +19,7 @@ pub struct Desc {
     components: HashMap<String, Vec<u32>>,
     /// The types listed as parameter records and as row types, each Rust path
     /// once, and their indexes.
-    listed: [Listed; 2],
+    listed: [Listed; 3],
 }
 
 /// The types listed in one role: each one's Rust name, path and node; and each
@@ -99,6 +99,9 @@ fn well_formed(d: &Description) -> bool {
     let tools = d.tools.iter().all(|t| t.node < n);
     let record = |i: u32| matches!(d.nodes.get(i as usize), Some(Node::Record(..)));
     let nodes = (0..).zip(&d.nodes).all(|(at, node): (u32, _)| match node {
+        Node::Hint { node, .. } => {
+            *node < at && !matches!(d.nodes[*node as usize], Node::Hint { .. })
+        }
         Node::Leaf(k) => *k <= 10,
         Node::Str(_) => true,
         Node::Seq { item, .. } | Node::Array { item, .. } | Node::Option(item) => *item < at,
@@ -137,6 +140,7 @@ fn deepest(d: &Description) -> u32 {
     for node in &d.nodes {
         let below = |i: &u32| depth[*i as usize];
         let here = match node {
+            Node::Hint { node, .. } => below(node),
             Node::Leaf(_) | Node::Str(_) => 0,
             Node::Seq { item, .. } | Node::Array { item, .. } | Node::Option(item) => {
                 1 + below(item)
@@ -219,9 +223,12 @@ impl Desc {
                 components.entry(c.short.clone()).or_default().push(i);
             }
         }
-        let mut listed = [Listed::default(), Listed::default()];
+        let mut listed = [Listed::default(), Listed::default(), Listed::default()];
         for t in &description.tools {
-            let Some(role) = [Role::Params, Role::Row].iter().position(|r| *r == t.role) else {
+            let Some(role) = [Role::Params, Role::Row, Role::Look]
+                .iter()
+                .position(|r| *r == t.role)
+            else {
                 continue;
             };
             let past = t.path.match_indices("::").nth(TYPE_SEGMENTS as usize - 1);
@@ -256,7 +263,10 @@ impl Desc {
     }
 
     pub fn node(&self, i: u32) -> &Node {
-        &self.description.nodes[i as usize]
+        match &self.description.nodes[i as usize] {
+            Node::Hint { node, .. } => self.node(*node),
+            node => node,
+        }
     }
 
     pub fn hz(&self) -> u32 {
@@ -317,7 +327,7 @@ impl Desc {
         written: &str,
         near: &Near,
     ) -> Result<(u32, &str), Fault> {
-        let listed = &self.listed[(role == Role::Row) as usize];
+        let listed = &self.listed[role as usize - Role::Params as usize];
         let types = &listed.types;
         let exact = listed
             .by_path
@@ -337,7 +347,11 @@ impl Desc {
         };
         #[cfg(debug_assertions)]
         let found = &seeded[..];
-        let what = ["a parameter record", "a table's row type"][(role == Role::Row) as usize];
+        let what = [
+            "a parameter record",
+            "a table's row type",
+            "a look row type",
+        ][role as usize - Role::Params as usize];
         let one = |at: u32| {
             let (_, path, node) = &types[at as usize];
             Ok((*node, &**path))
@@ -346,6 +360,21 @@ impl Desc {
             [first, ..] if near.has(Seed::FirstListed) => one(first),
             [at] => one(at),
             [] => {
+                let other = match role {
+                    Role::Row => Some(Role::Look),
+                    Role::Look => Some(Role::Row),
+                    _ => None,
+                };
+                if let Some(other) = other {
+                    let other = &self.listed[other as usize - Role::Params as usize];
+                    if let Some((_, path, _)) = other.types.iter().find(|(short, path, _)| {
+                        short == written
+                            || &**path == written
+                            || path.ends_with(&format!("::{written}"))
+                    }) {
+                        return Err(Fault::new("K-type-unknown", format!("`{written}` is listed at `{path}` as a {} row", if role == Role::Look { "table" } else { "look" }), format!("write it in its declared block, or change its authored listing to {what}")));
+                    }
+                }
                 let fault = Fault::new(
                     "K-type-unknown",
                     format!("`{written}` is not listed for tools as {what}"),
@@ -389,6 +418,7 @@ impl Desc {
             "bool", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64",
         ];
         match self.node(node) {
+            Node::Hint { .. } => unreachable!("node unwraps hints"),
             Node::Leaf(k) => LEAVES[*k as usize].into(),
             Node::Str(Some(n)) => format!("Str<{n}>"),
             Node::Str(None) => "String".into(),

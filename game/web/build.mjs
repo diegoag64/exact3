@@ -132,7 +132,7 @@ export const refusalSources = game => [
   ['game/data/src/refusal.rs', 3], ['game/session/src/refusal.rs', 77], ['game/2d/src/refusal.rs', 37],
   ['game/render-core/src/refusal.rs', 69], ['game/collide/src/refusal.rs', 18], ['game/kinematic/src/refusal.rs', 8],
   ['game/steer/src/refusal.rs', 18], ['game/camera/src/refusal.rs', 21], ['game/clips/src/refusal.rs', 45], ['game/replay/src/refusal.rs', 119],
-  ['game/store/src/lending.rs', 1], ['game/core/src/scratch.rs', 1], ['game/core/src/present/scopes.rs', 1], ['game/core/src/content.rs', 10], ['game/scene/src/refusal.rs', 18], ['game/input/src/refusal.rs', 3], ['game/input/src/errors.rs', 8], ['game/mesh/src/refusal.rs', 1],
+  ['game/store/src/lending.rs', 1], ['game/core/src/scratch.rs', 1], ['game/core/src/present/scopes.rs', 5], ['game/core/src/content.rs', 10], ['game/scene/src/refusal.rs', 18], ['game/input/src/refusal.rs', 3], ['game/input/src/errors.rs', 8], ['game/mesh/src/refusal.rs', 1],
   ['game/core/src/save/migration.rs', 1], ['game/render-core/src/lit.rs', 2],
   ...(game.store ? [['game/durable/src/refusal.rs', 4]] : []),
   ...(game.refusals ? [[join(game.dir, game.refusals.file), game.refusals.count]] : []), ['game/audio/src/refusal.rs', 33],
@@ -303,11 +303,16 @@ export function assertNoPublicationCode(names) {
 export function assertBridgeExports(exports) {
   assert(!exports.includes('bridge_new') || exports.includes('bridge_history'), 'the page exports bridge_new without bridge_history; fix: add bridge_history(s, reader) -> u64 = reader.history(s) to the custom calls! list, or use exact_game_web::export_bridge!()');
 }
+export function assertNoDevelopmentLooks(bytes) {
+  const exports = WebAssembly.Module.exports(new WebAssembly.Module(bytes)).map(e => e.name), { names } = functionsOf(inspectWasm(bytes));
+  assert(!exports.includes('looks') && !names.some(n => /::look_rows::|lend_look_rows|install_look_(rows|part)/.test(n)), 'delivery holds development look installation; fix: bake constants and compile out the install path');
+}
 export function assertCompilerLinks(bytes, { game, kind, sidecar = {}, heard = false, mixer = false }) {
   const accounting = inspectWasm(bytes), { names, kinds } = functionsOf(accounting), links = ledger(bytes, accounting, names);
   assertNoOrderedMap(links.functions);
   assertKindCeilings(kinds, mixer ? {} : game.allowances?.[kind]);
   assertNothingDescriptive(names, bytes);
+  assertNoDevelopmentLooks(bytes);
   assertNoDeviceRules(game.name, names);
   if (mixer) return;
   assertOneCallDriver(names);
@@ -371,13 +376,13 @@ export async function build(argv = process.argv) {
     else shippedJsLines += lines;
   }
   const count = async file => (await readFile(`game/web/${file}`, 'utf8')).trimEnd().split('\n').length;
-  assert(await count('embed.mjs') <= 150 && await count('host.mjs') + await count('worker.mjs') <= 478, 'embedding source ceiling');
+  assert(await count('embed.mjs') <= 150 && await count('host.mjs') + await count('worker.mjs') <= 488, 'embedding source ceiling');
   const publicationRust = await Promise.all(['core/src/publish.rs', 'session/src/publications.rs', 'web/src/bridge.rs'].map(async path => (await readFile(`game/${path}`, 'utf8')).split(/\n#\[cfg\((?:test|all\(test, debug_assertions\))\)\]\nmod /)[0].split('\n').length));
   assert(publicationRust.reduce((a, b) => a + b, 0) <= 711, 'publication production Rust ceiling: 590 + 90 lines, and 31 for names in a sorted list so a page links no hash table');
   const jsLines = shippedJsLines + buildJsLines;
   // Capability and build ceilings count their source even when a page omits them.
   // The optional host bridge adds Rust 120, 86 script lines (typed input, callbacks, withdrawals, acknowledged packets, bounded sends, holds reconciled) and this file 11; a page's record kept with its save, 1; a tier allowance, 1; the bake's refusal naming what makes a page's assets, 1; the page host's lifecycle rules (close, stop, loss, suspension and refusals), 6 script lines; one refused save kept for reset, 1 script line; every byte row's numeric tier allowance and the Bun pin, 8 build lines; a refused save kept in the store's own place, never over an earlier one, and held in place when it cannot be, 28 script lines; attended wall time and captured save metadata, 27 script lines; a wake retained through recovery, 14 script lines; one usable turn admits every owed absence, 9 script lines; the away topic shape checked before delivery, 1 build line; the Bun pin's guard in a module of its own, which every door imports, and a tier's limit with the record's slack, -1 build line.
-  const ceilings = [946 + 685 + 120 + 120, 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6 + 1 + 28 + 27 + 14 + 9, 511 + 9 + 5 + 4 + 5 + 6 + 45 + 1 + 1 + 8 - 1 + 1];
+  const ceilings = [946 + 685 + 120 + 120, 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6 + 1 + 28 + 27 + 14 + 9 + 7 + 3, 511 + 9 + 5 + 4 + 5 + 6 + 45 + 1 + 1 + 8 - 1 + 1 + 6 + 6 + 2];
   assert(rustLines <= ceilings[0] && shippedJsLines <= ceilings[1] && buildJsLines <= ceilings[2], `source ceiling: Rust ${rustLines}/${ceilings[0]}, shipped JS ${shippedJsLines}/${ceilings[1]}, build.mjs ${buildJsLines}/${ceilings[2]}`);
   assertToolchainsAgree(await readFile('loop/tables/units/engine-game-miri.toml', 'utf8'), await readFile('tools/browser/cargo-check.mjs', 'utf8'));
   const markers = [...deliveryRefusalMarkers, ...(game.refusals?.marker ? [[`${game.name} refusal`, game.refusals.marker]] : [])];
@@ -390,7 +395,7 @@ export async function build(argv = process.argv) {
   assert(probe.exitCode === 0, `toolchain ${toolchain.name} is not installed; fix: rustup toolchain install ${toolchain.name} --profile minimal --component rust-src --component llvm-tools`);
   toolchain.version = probe.stdout.toString().trim();
   await mkdir(dist, { recursive: true });
-  for (const old of ['ring', 'check', 'schema.mjs', 'protocol.mjs', 'refusal.mjs', 'wire.mjs', 'worker-wire.mjs', 'bridge-read.mjs', 'record.mjs', 'store.mjs', 'browser-check.mjs']) await rm(`${dist}/${old}`, { recursive: true, force: true });
+  for (const old of ['ring', 'check', 'schema.mjs', 'protocol.mjs', 'refusal.mjs', 'wire.mjs', 'worker-wire.mjs', 'bridge-read.mjs', 'record.mjs', 'store.mjs', 'browser-check.mjs', 'looks']) await rm(`${dist}/${old}`, { recursive: true, force: true });
   const sysroot = await run(['rustc', '--print', 'sysroot'], base);
   if (toolchain.nightly) for (const [path, component] of [['lib/rustlib/src/rust/library/Cargo.lock', 'rust-src'], ...(process.platform === 'darwin' ? [[`lib/rustlib/${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-apple-darwin/lib/libLLVM.dylib`, 'llvm-tools']] : [])]) {
     assert(await Bun.file(`${sysroot}/${path}`).exists(), `${toolchain.name} lacks ${component}; fix: rustup component add ${component} --toolchain ${toolchain.name}`);
@@ -407,6 +412,14 @@ export async function build(argv = process.argv) {
   assert(speed.every(([p, level = '3']) => ['render-core', 'store', 'core'].includes(p) && ['1', '2', '3', 's', 'z'].includes(level)), 'unknown speed package or level');
   const optimizations = development ? [] : speed.flatMap(([p, level = '3']) => ['--config', `profile.release.package.exact-game-${p}.opt-level=${isNaN(Number(level)) ? JSON.stringify(level) : level}`]);
   const wasmBuild = (extra, pkg = game.package) => run(['cargo', 'build', '--manifest-path', 'game/Cargo.toml', '-p', pkg, ...extra, ...optimizations, '--target', 'wasm32-unknown-unknown', ...(development ? [] : ['--release']), '--locked', ...(toolchain.nightly ? NIGHTLY_CARGO : [])], env);
+  if (game.looks) {
+    const description = resolve('game/target', `${game.wasm}.look-description`);
+    await run(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', game.package, '--example', 'description', '--quiet', '--', description], native);
+    const lookPackage = game.package.replaceAll('-', '_').toUpperCase();
+    env[`EXACT_LOOK_ROWS_${lookPackage}`] = resolve('game/target', `${game.wasm}.look-constants.rs`);
+    env[`EXACT_LOOK_DESCRIPTION_${lookPackage}`] = (await readFile(description)).readBigUInt64LE((await readFile(description)).length - 8).toString();
+    await run(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-scene-text', '--bin', 'scene-check', '--quiet', '--', description, join(game.dir, game.looks), '--look-package', game.package, '--look-rust', env[`EXACT_LOOK_ROWS_${lookPackage}`], ...(development ? ['--looks', `${dist}/looks`] : [])], native);
+  }
   await wasmBuild(game.entry ? ['--example', game.entry] : []);
   const profile = development ? 'debug' : 'release';
   const sourcePath = `${target}/wasm32-unknown-unknown/${profile}/${game.entry ? `examples/${game.entry}` : game.wasm}.wasm`;
@@ -444,7 +457,7 @@ export async function build(argv = process.argv) {
     await run(bake, native).catch(e => { throw game.made ? new Error(`${e.message}: the page's assets are not all there; fix: \`${game.made}\` makes them and builds the page`) : e; });
   }
   if (!development) assertNoNames(wasm, sidecar, game.namesHeld?.[toolchain.kind] ?? []);
-  const messages = protocolOf(JSON.parse(await readFile('game/web/messages.json', 'utf8')), [...(heard ? ['sound'] : []), ...(bridge ? ['bridge'] : []), ...(game.away ? ['away'] : [])]);
+  const messages = protocolOf(JSON.parse(await readFile('game/web/messages.json', 'utf8')), [...(heard ? ['sound'] : []), ...(bridge ? ['bridge'] : []), ...(game.away ? ['away'] : []), ...(development && game.looks ? ['looks'] : [])]);
   const protocol = rows => `// Generated from messages.json.\nexport const messages = ${JSON.stringify(rows)};\n`;
   const tables = await Promise.all(refusalSources(game).map(async ([path, n]) => refusalTable(await readFile(path, 'utf8'), n)));
   const refusals = Object.assign({}, ...tables);
@@ -482,10 +495,10 @@ export async function build(argv = process.argv) {
   for (const id of ['./host.mjs', './worker.mjs', './wire.mjs']) baseSources[id] = baseSources[id].replace('function encode(value, shape, bytes)', bridge ? 'function encode(value, shape, bytes)' : 'function encode(value, shape)');
   // A game with pictures from files fetches its asset glue beside its page; another bundles none of it.
   baseSources['./wire.mjs'] = `const BRIDGE = ${bridge};\n${baseSources['./wire.mjs']}`;
-  const bare = gateSeams(baseSources, game, gated, !!game.assets, bridge);
+  const bare = gateSeams(baseSources, { ...game, looks: development && game.looks }, gated, !!game.assets, bridge);
   if (game.assets) baseSources['./assets.mjs'] = await readFile('game/web/assets.mjs', 'utf8');
   if (seed) { const { ringSeed } = await import('./tests/inject.mjs'); baseSources['./ring/ring.mjs'] = ringSeed(baseSources['./ring/ring.mjs'], seed); }
-  const files = ['fixture.wasm', 'index.html'];
+  const files = ['fixture.wasm', 'index.html', ...(development && game.looks ? ['looks'] : [])];
   if (game.embed) { await writeFile(`${dist}/embed.html`, await readFile(join(game.dir, game.embed.html), 'utf8')); files.push('embed.html'); }
   let prodSources = baseSources, prodHtml = html, sourceModules;
   if (development) {

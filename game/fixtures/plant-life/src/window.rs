@@ -20,6 +20,10 @@ pub struct Windowed;
 impl Game for Windowed {
     type Args = Args;
 
+    fn look_bake() -> Result<Option<authoring::LookBake>, data::refusal::Fragment> {
+        Drawn::look_bake()
+    }
+
     fn registration() -> Registration {
         Drawn::registration().list(exact_game_2d::list())
     }
@@ -44,7 +48,7 @@ impl Game for Windowed {
 
 /// The prompt and the status line, drawn a metre in front of the camera.
 pub fn captions(read: &Read, view: &mut ViewTick) {
-    let (pose, feet) = picture::camera(read);
+    let (pose, feet, _) = picture::camera(read, view);
     let (status, prompt) = lines(read, feet);
     for (n, (line, y)) in [(prompt, -0.23f32), (status, -0.28)]
         .into_iter()

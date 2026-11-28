@@ -1,7 +1,5 @@
 # Write a game
 
-This is the start-to-finish authoring path for the exact3 game engine. It assumes Rust and game-development experience, but no engine source knowledge.
-
 Every Rust block below is the exact text between a named marker in `game/guide/src/lib.rs`. Read the blocks in order as one small game. The guide crate compiles them together, runs their scenario and direct checks, and rejects any block that differs from its source marker while naming its section.
 
 ## Pinned Bun
@@ -892,7 +890,8 @@ What goes wrong: a script given without `--held` is refused as “a script needs
 First inspect scenario budgets and core counters for rows written, rows propagated, and pages copied; renderer measurement separates `sync` from `frame`; the delivery build reports code, data, and compressed bytes. Then check the common expensive mistakes:
 
 1. A cell far from the common query radius scans crowds or many keys. Match the cell to radius and density, then batch.
-2. A look rewritten every tick makes presentation and uploads dirty. Save its cause once and use a track or a scope dependency.
+2. A look rewritten every tick makes presentation and uploads dirty. Save its cause once and use a track or a scope dependency. Presentation-only values use `authored! { Listed { params: [], tables: [], looks: [Style => KEYS] } }`, `looks of Style` text and `out.look_row::<Style>(key)` or `view.look_row::<Style>(key)`. Set `Game::look_bake` to `authoring::look_bake::<Self, Listed>()`: its listing owns the constants and checks their description before the session is made. A game never conditions its listing or its reads on a build flag. Bare `looks: [Style]` declares no keys; an undeclared read raises typed E0751 even if its row exists. As with any refusal raised in a present, the session is poisoned and refuses further calls; the last complete frame remains published. A native host catches the refusal and a page host catches its instance's trap; the process keeps running. Reopen a checkpoint or make a new session after fixing the declaration.
+The page build and `game/fixtures/look-rows/build.mjs` export `authoring::describe` (with assets added by `Game::finalize_description`), bake `--look-rust PATH --look-package PACKAGE`, and pass `EXACT_LOOK_ROWS_<PACKAGE>` and `EXACT_LOOK_DESCRIPTION_<PACKAGE>` (uppercase, hyphens replaced by underscores) for delivery. A delivery listing look types without its bake is a compile error. A development session can install a replacement `LookPart`; hints describe editor controls without constraining values. A page names its content directory as `looks`, exports `export_looks!(Listed)`, and supplies a native `description` example.
 3. Allocation every tick obscures and enlarges work. Use `World::with_scratch` for game buffers and `school_each_buffered` for schools. Spatial cells retain empty run capacity and reuse it for new layer masks. Cell slots and run vectors keep their peak capacities until the index is rebuilt or dropped; a shrinking world does not give them back. New occupancy peaks can still allocate. The allocation law warms the whole digest script, restores and replays it, and checks the maximum over its warm ticks.
 
 The executable law below checks visited cells for one spatial batch at 8 and 64 dots. Its retained seed repeats the batch once per dot.

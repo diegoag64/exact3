@@ -488,7 +488,7 @@ impl exact_game_core::Game for Bare {
     fn tick(_: &mut exact_game_core::World, _: &exact_game_core::Input, _: &()) {}
 }
 
-fn described<T: Data>() -> Description {
+fn described<T: exact_game_core::authoring::TableRow>() -> Description {
     describe::<Bare, Rows<T>>().expect("one row type")
 }
 
@@ -586,3 +586,5 @@ fn the_description_names_writers_short_names_and_module_paths() {
     assert_eq!(d.hz, 60);
     let _ = Vec2::ZERO;
 }
+
+exact_game_core::authored! { TableRows { params: [], tables: [v0::T, renamed::T, with_unit::T, wider::T], looks: [] } }

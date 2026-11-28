@@ -2,13 +2,36 @@
 // (`art/art.mjs`), holds what it wrote to the corpus's pin (`art/pin.mjs`), then
 // runs the common page build with the arguments given, from any directory:
 // `bun game/fixtures/plant-life/build.mjs [--development | --toolchain stable] [--check] [--serve]`.
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { readFileSync, writeFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
 import { assertBunVersion } from '../../web/bun-pin.mjs';
 import { make } from './art/pin.mjs';
 
 assertBunVersion();
 make(join(import.meta.dir, 'assets/art'));
 const root = join(import.meta.dir, '../../..');
+const contract = process.argv.includes('--contract'), native = process.argv.includes('--window') || contract;
+if (native) {
+  const art = Bun.spawnSync(['sh', 'game/fixtures/plant-life/scripts/art'], { cwd: root, stdio: ['inherit', 'inherit', 'inherit'] });
+  if (art.exitCode) process.exit(art.exitCode);
+  const directory = resolve(import.meta.dir, 'target/art'), bytes = readFileSync(`${directory}/description`);
+  const env = { ...process.env, EXACT_LOOK_ROWS_EXACT_GAME_PLANT_LIFE: `${directory}/looks.rs`, EXACT_LOOK_DESCRIPTION_EXACT_GAME_PLANT_LIFE: bytes.readBigUInt64LE(bytes.length - 8).toString() };
+  if (contract) {
+    const checked = Bun.spawnSync(['cargo', 'test', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--test', 'build_contract', '--', '--ignored', '--nocapture'], { cwd: root, env, stdio: ['inherit', 'inherit', 'inherit'] });
+    assert.equal(checked.exitCode, 0, 'the actual package starts from its bake and refuses an undeclared read');
+    const stale = `${directory}/stale.rs`, source = readFileSync(env.EXACT_LOOK_ROWS_EXACT_GAME_PLANT_LIFE, 'utf8');
+    writeFileSync(stale, source.replace(/^(\("[^"]+", )\d+/, (_, prefix) => `${prefix}0`));
+    const refused = Bun.spawnSync(['cargo', 'check', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--lib', '--release', '--target', 'wasm32-unknown-unknown'], { cwd: root, env: { ...env, EXACT_LOOK_ROWS_EXACT_GAME_PLANT_LIFE: stale } });
+    assert.notEqual(refused.exitCode, 0, 'a stale Plant Life bake compiled');
+    assert.match(refused.stdout.toString() + refused.stderr.toString(), /look rows name another description/);
+    console.log('PASS Plant Life finalized bake, typed undeclared key, stale delivery bake');
+    process.exit(0);
+  }
+  const args = process.argv.slice(2).filter(a => !['--release', '--gallery'].includes(a));
+  const run = Bun.spawnSync(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', ...(process.argv.includes('--release') ? ['--release'] : []), ...(process.argv.includes('--gallery') ? ['--example', 'gallery'] : []), '--', ...args], { cwd: root, env, stdio: ['inherit', 'inherit', 'inherit'] });
+  process.exit(run.exitCode ?? 1);
+}
 const args = [process.execPath, 'game/web/build.mjs', '--game', 'plant-life', ...process.argv.slice(2)];
 const build = Bun.spawnSync(args, { cwd: root, stdio: ['inherit', 'inherit', 'inherit'] });
 process.exit(build.exitCode ?? 1);

@@ -24,6 +24,7 @@ pub mod play;
 pub mod present;
 pub mod published;
 pub mod schedule;
+pub mod tuning;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod window;
 

@@ -1,0 +1,15 @@
+export default {
+  name: 'look-rows',
+  package: 'exact-game-look-rows-fixture',
+  title: 'Look rows',
+  html: 'web/index.html',
+  tier: 'simple',
+  entry: 'drawn',
+  looks: 'content',
+  dist: 'web/dist',
+  record: { nightly: 'look-rows-nightly', stable: 'look-rows-stable' },
+  shaders: 'One sprite atlas and its shader in fixture.wasm',
+  start: options => ({}),
+  keys: {},
+  namesHeld: { nightly: ['Args', 'Entity', 'Pose', 'Quat', 'Sprite', 'Vec3'], stable: ['Args', 'Body', 'Entity', 'InHierarchy', 'Pose', 'Quat', 'Sprite', 'Transform', 'Vec3', 'WorldMatrix', 'WorldPose'] },
+};

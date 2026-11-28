@@ -1,4 +1,4 @@
-//! Plant Life in a window: `cargo run -p exact-game-plant-life`.
+//! Plant Life in a window: `bun game/fixtures/plant-life/build.mjs --window`.
 #![forbid(unsafe_code)]
 
 #[cfg(not(target_arch = "wasm32"))]

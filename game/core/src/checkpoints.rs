@@ -28,6 +28,8 @@ pub(super) struct State {
 /// A simulation as it was at one tick. Taking one copies page tables and no page;
 /// while it lives, the first write to a page it shares copies that page.
 pub struct Checkpoint {
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    look_rows: Option<Rc<crate::LookRows>>,
     calls: Calls,
     schema: Rc<Schema>,
     identity: Identity,
@@ -60,6 +62,10 @@ impl Checkpoint {
         let mut sim =
             Sim::over(self.calls, world, self.identity).expect("checkpoint registration is valid");
         sim.apply(&self.state, false);
+        #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+        {
+            sim.scopes.look_rows = self.look_rows.clone();
+        }
         #[cfg(debug_assertions)]
         if sim
             .world
@@ -207,6 +213,8 @@ impl Sim {
     pub fn checkpoint(&mut self) -> Checkpoint {
         self.whole();
         Checkpoint {
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            look_rows: self.scopes.look_rows.clone(),
             calls: self.calls,
             schema: self.world.schema.clone(),
             identity: self.identity,

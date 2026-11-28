@@ -2,7 +2,6 @@
 //! its prefabs' parameter records and its table's row type, listed once as
 //! [`Authored`]. The native export reads the list; the page walks none of it.
 
-use exact_game_core::authoring::{self, Listing};
 use exact_game_core::math::Vec3;
 use exact_game_core::Data;
 
@@ -32,13 +31,4 @@ pub struct Tuning {
     pub sense_radius: f32,
 }
 
-/// The types Lantern Field's content names that its registration does not.
-pub struct Authored;
-
-impl authoring::Authored for Authored {
-    fn list(to: &mut impl Listing) {
-        to.params(Wall::default);
-        to.params(At::default);
-        to.rows::<Tuning>();
-    }
-}
+exact_game_core::authored! { pub Authored { params: [Wall::default, At::default], tables: [Tuning], looks: [] } }

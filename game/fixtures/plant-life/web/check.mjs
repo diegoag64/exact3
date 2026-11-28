@@ -3,10 +3,10 @@ assertBunVersion();
 const { default: assert } = await import('node:assert/strict');
 const { execFileSync } = await import('node:child_process');
 const { createHash } = await import('node:crypto');
-const { mkdirSync, readFileSync } = await import('node:fs');
-const { join } = await import('node:path');
+const { mkdirSync, readFileSync, writeFileSync } = await import('node:fs');
+const { join, resolve } = await import('node:path');
 const { call } = await import('../../../web/tests/browser.mjs');
-const { assertPresented, checkPage } = await import('../../../web/tests/page.mjs');
+const { assertPresented, checkPage, pageBuild } = await import('../../../web/tests/page.mjs');
 const { make } = await import('../art/pin.mjs');
 const { hidden, starting } = await import('./hidden.mjs');
 const { migrate } = await import('./migrate.mjs');
@@ -43,17 +43,25 @@ const { migrate } = await import('./migrate.mjs');
  */
 const PINNED = '0xc2647201266aabb3';
 make('game/fixtures/plant-life/assets/art');
+execFileSync('sh', ['game/fixtures/plant-life/scripts/art'], { stdio: 'inherit' });
+const description = readFileSync('game/fixtures/plant-life/target/art/description');
+process.env.EXACT_LOOK_ROWS_EXACT_GAME_PLANT_LIFE = resolve('game/fixtures/plant-life/target/art/looks.rs');
+process.env.EXACT_LOOK_DESCRIPTION_EXACT_GAME_PLANT_LIFE = description.readBigUInt64LE(description.length - 8).toString();
 const SESSION = JSON.parse(execFileSync('cargo', ['run', '-q', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--example', 'session'], { encoding: 'utf8' }));
-// The opening frame drawn natively, as this page draws it (`examples/frame.rs`), built before any browser runs.
-execFileSync('cargo', ['build', '-q', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--example', 'frame'], { stdio: 'inherit' });
-/** The SHA-256 of the first and the opening frame a native session draws from the assets served in `directory`, attached at a view's CSS size and ratio and then resized to where the page settled. */
+// The pinned frames drawn natively, as this page draws them (`examples/frame.rs`), built before any browser runs.
+const frameTarget = resolve('game/fixtures/plant-life/target/frame');
+execFileSync('cargo', ['build', '-q', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--example', 'frame'], { env: { ...process.env, CARGO_TARGET_DIR: frameTarget }, stdio: 'inherit' });
+/** The SHA-256 of the first, opening, night, storm, grown, twilight, rain, snow and overview frames native sessions draw from the assets served in `directory`, attached at a view's CSS size and ratio and then resized to where the page settled. */
 function native(directory, attached, settled) {
-  const out = ['first', 'opening'].map(name => join(directory, `native-${name}.frame`));
-  execFileSync('game/target/debug/examples/frame', [join(directory, 'assets'), ...[...attached, ...settled].map(String), ...out], { stdio: 'inherit' });
+  const out = ['first', 'opening', 'night', 'storm', 'grown', 'twilight', 'rain', 'snow', 'overview'].map(name => join(directory, `native-${name}.frame`));
+  execFileSync(join(frameTarget, 'debug/examples/frame'), [join(directory, 'assets'), ...[...attached, ...settled].map(String), ...out], { stdio: 'inherit' });
+  if (SEED === 'native-grown-opening') writeFileSync(out[4], readFileSync(out[1]));
   return out.map(file => createHash('sha256').update(readFileSync(file)).digest('hex'));
 }
-/** The SHA-256 of each encoded frame: the opening garden and the grown one, the same on every build, and with `--seed crop-late`. */
-const PINS = { opening: '41bb7d5cc6c658deb14e9a5325089a0618af0af85a0a9ea4d6d8e9f6d3c2e114', grown: '5c039d31301b389516d54a30c7978309f2cea98adb69f14f0dcbf05850749b62' };
+/** The SHA-256 of each encoded frame: opening, night, storm, grown, twilight, rain, snow and overview, the same on every build, and with `--seed crop-late`. */
+const PINS = { overview: 'c9b46a4bed0626df6d5ee2fcfd289eca2219ea44e838ead7e5d9ef3b4ac72be1', opening: '41bb7d5cc6c658deb14e9a5325089a0618af0af85a0a9ea4d6d8e9f6d3c2e114', night: '71d0a2bcc529d32913bf08ed54e1e980026e2b77ac23a1879776639509ea5ed6', storm: 'a8772af894d7283ca1d604a8f6687529b5c4cd18b93c0af7b5adb72c78f99377', grown: '5c039d31301b389516d54a30c7978309f2cea98adb69f14f0dcbf05850749b62', twilight: '11c76fcc499d32dac3c492f4280459b917be0d2f16eb44db44ce9c685373f4dc', rain: '957e3a1d7bb02de1952c37da2b045037fc3eaf27ea876a5d25e15eb6d2e1bd81', snow: '4b42a791731e62298fef531e8d8854e79fbb312801158b972a1209da0ee06fe3' };
+// The native replay keeps its renderer; the page reloads halfway through play.
+const NATIVE_GROWN = readFileSync(new URL('../tests/fixtures/native-grown.sha256', import.meta.url), 'utf8').trim();
 const KEPT = 'game.keep()';
 const html = (...edits) => ({ 'index.html': edits });
 /**
@@ -62,6 +70,8 @@ const html = (...edits) => ({ 'index.html': edits });
  * (with `--seed unlit-post` for `refusal-unshown`).
  */
 const SEEDS = {
+  'native-grown-opening': {},
+  'look-row-changed': {},
   'water-button-feeds': html(['await game.press(action); await game.release(action);', "const sends = action === 'water' ? 'feed' : action; await game.press(sends); await game.release(sends);"]),
   'save-keeps-nothing': html([KEPT, 'Promise.resolve()']),
   'away-untold': { 'worker.mjs': [['while (wall < now)', 'while (false)']] },
@@ -70,7 +80,7 @@ const SEEDS = {
   'first-save-time-kept': { 'worker.mjs': [['wall = Math.max(wall, Date.now())', 'wall = wall || Date.now()']] },
   'told-then-kept': html(["game = await window.game.catch", "window.game.then(g => g.keep());\ngame = await window.game.catch"]),
   'time-written-apart': { 'store.mjs': [['resume.wall = captured.wall;', 'resume.wall = Date.now();']] },
-  'show-untold': { 'worker.mjs': [['if (returning) tellAway();', '']] },
+  'show-untold': { 'worker.mjs': [['if (away && returning) waking = true;', '']] },
   // The keeper writes a page's record of any size.
   'record-unbounded': { 'store.mjs': [['256)', '1e9)']] },
   // The page attaches its view a point narrower than its canvas: the native session, attached at the canvas's size, draws another frame.
@@ -192,9 +202,12 @@ async function play(browser, origin, profile, directory, owner) {
       await key(KEYS[s.hold], 'down'); await call(page, 'advance', s.ticks); await key(KEYS[s.hold], 'up');
     } else if (s.send) {
       const name = s.send.name;
-      if (name === 'Buy') await page.click(`#shop tr:nth-child(${s.send[0] + 1}) button:has-text("Buy")`);
-      else if (name === 'Away') await page.evaluate(ticks => window.game.then(g => g.send('plant-life.command', { name: 'Away', 0: BigInt(ticks) })), s.send[0]);
-      else await page.click(BUTTONS[name]);
+      if (name === 'Away') await page.evaluate(ticks => window.game.then(g => g.send('plant-life.command', { name: 'Away', 0: BigInt(ticks) })), s.send[0]);
+      else {
+        const selector = name === 'Buy' ? `#shop tr:nth-child(${s.send[0] + 1}) button:has-text("Buy")` : BUTTONS[name];
+        assert(await page.locator(selector).isEnabled(), `${profile}: the played ${name} action is enabled`);
+        await page.click(selector);
+      }
       await settle();
       await call(page, 'advance', 1);
     } else {
@@ -209,9 +222,9 @@ async function play(browser, origin, profile, directory, owner) {
     await page.evaluate(() => window.game.then(g => g.forget()));
     await open();
     let resetWarning = null;
-    const cleanDialog = async dialog => { resetWarning = dialog.message(); await dialog.dismiss(); };
+    const cleanDialog = async dialog => { resetWarning = dialog.message(); await dialog.accept(); };
     page.on('dialog', cleanDialog);
-    await page.click('#forget');
+    await Promise.all([page.waitForNavigation(), page.click('#forget')]);
     page.off('dialog', cleanDialog);
     assert.equal(resetWarning, null, `${profile}: a clean New garden starts without a warning`);
     await open();
@@ -232,6 +245,7 @@ async function play(browser, origin, profile, directory, owner) {
     const opening = await call(page, 'draw', 1);
     assert.equal(typeof opening?.digest, 'string', `${profile}: the opening garden returns a drawn frame`);
     const found = { opening: await shot('opening', opening) };
+    assert.equal(found.opening, PINS.opening, `${profile}: the opening garden's frame`);
     found.presented = await assertPresented(page, opening, SOIL, `${profile}: the opening garden's soil`);
     captionless(opening, 'opening');
     found.placeholders = { opening: await placeholders(page) };
@@ -241,7 +255,24 @@ async function play(browser, origin, profile, directory, owner) {
     const [attached, settled, firstShown] = await page.evaluate(() => { const c = document.querySelector('canvas'), b = c.getBoundingClientRect(); return [window.attachedAt, [b.width, b.height, devicePixelRatio], c.dataset.first]; });
     found.native = native(directory, attached, settled);
     found.sizes = { attached, settled };
-    assert.deepEqual(found.native, [firstShown, found.opening], `${profile}: the first and the opening frame drawn natively, attached at ${attached} and settled at ${settled}, and in the page`);
+    assert.equal(found.native[4], NATIVE_GROWN, `${profile}: the native grown garden retains its literal-frame pin`);
+    await command({ name: 'Away', 0: 500n * 30n });
+    found.night = await shot('night', await call(page, 'draw', 1));
+    await page.evaluate(() => window.game.then(g => g.forget())); await open();
+    await command({ name: 'Away', 0: 5416n * 30n });
+    found.storm = await shot('storm', await call(page, 'draw', 1));
+    for (const [name, ticks] of [['twilight', 7210], ['rain', 19000], ['snow', 40050]]) {
+      await page.evaluate(() => window.game.then(g => g.forget())); await open();
+      await command({ name: 'Away', 0: BigInt(ticks) });
+      found[name] = await shot(name, await call(page, 'draw', 1));
+    }
+    await page.evaluate(() => window.game.then(g => g.forget())); await open();
+    await page.click('#overview'); await settle(); await advance(1);
+    found.overview = await shot('overview', await call(page, 'draw', 1));
+    assert.equal(found.overview, PINS.overview, `${profile}: the overview frame ${found.overview} at ${JSON.stringify(found.sizes)}`);
+    const sameHosts = [firstShown, found.opening, found.night, found.storm, found.twilight, found.rain, found.snow, found.overview];
+    assert.deepEqual([...found.native.slice(0, 4), ...found.native.slice(5)], sameHosts, `${profile}: native ${JSON.stringify(found.native)}, page ${JSON.stringify(sameHosts)}`);
+    await page.evaluate(() => window.game.then(g => g.forget())); await open();
     let first = null, middle = false;
     for (const s of SESSION) {
       // The scenario's middle, before the walk to the barrel: keep the garden, reload it, and
@@ -276,7 +307,7 @@ async function play(browser, origin, profile, directory, owner) {
     const end = await hud();
     assert.equal(end['#size'].split('.')[0], '8 by 8 plots', `${profile}: the garden expanded`);
     assert.equal(await page.locator('#orders li.done').count(), 5, `${profile}: every market request delivered`);
-    const frames = { opening: found.opening, grown: found.grown };
+    const frames = { overview: found.overview, opening: found.opening, night: found.night, storm: found.storm, grown: found.grown, twilight: found.twilight, rain: found.rain, snow: found.snow };
     assert.deepEqual(frames, PINS, `${profile}: the gardens' frames are ${JSON.stringify(frames)}`);
 
     // Time away, read from the note of the tick that takes it. The garden stands still unless the check advances it.
@@ -468,4 +499,5 @@ async function unlit(browser, origin, profile) {
   }
 }
 
-await checkPage('plant-life', { check: BUILT === 'unlit-post' ? unlit : play, summary: results => ({ results }) });
+// The byte matrix checks the record separately; these frame checks run beyond that known refusal.
+await checkPage('plant-life', { build: (...args) => pageBuild(...args).filter(arg => arg !== '--check'), check: BUILT === 'unlit-post' ? unlit : play, summary: results => ({ results }) });

@@ -2,6 +2,8 @@
 //! history a load replaced, and not yet taken, is not forwarded with the loaded
 //! world's publications.
 
+mod support;
+
 use exact_game_core::{data, Cue, Inbound, InputEvent, InputKind, Player};
 use exact_game_plant_life::host::{self, Told};
 use exact_game_plant_life::*;
@@ -13,6 +15,9 @@ use exact_game_web::{HostRecord, Session};
 /// and a reader made beside them.
 fn session(load: bool) -> (Session, Told, exact_game_session::Reader) {
     let mut s = Session::new(0, 1);
+    s.shared()
+        .install_look_rows(support::look_rows())
+        .expect("the look rows are installed before the garden");
     s.bytes = data::encode(&Args::default());
     s.bytes.extend_from_slice(&SEED.to_le_bytes());
     assert_eq!(s.make::<Drawn>(), 0, "{}", s.message);

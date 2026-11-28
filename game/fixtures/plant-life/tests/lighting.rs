@@ -1,0 +1,281 @@
+//! The literal picture is the reference for the saved look rows (LLP 1183.012 law 15).
+mod support;
+#[path = "lighting/view.rs"]
+mod view;
+
+use exact_game_3d::{Environment, Fill, Fog, Sun};
+use exact_game_core::{
+    math::{sin_cos, Vec3},
+    Settings, Sim,
+};
+use exact_game_plant_life::*;
+use support::Garden;
+
+fn day(now: u64) -> f32 {
+    let day = balance::seconds(balance::DAY_S);
+    ((now % day + day / 12) % day) as f32 / day as f32
+}
+
+// These expressions are the literal picture, with only the output collection changed.
+fn literal(now: u64, sky: Sky) -> (Sun, Fill, Environment) {
+    // A step of a 3,600th of a day: about every five ticks.
+    let d = (day(now) * 3600.0).floor() / 3600.0;
+    let (sin, cos) = sin_cos(d * core::f32::consts::TAU);
+    let up = sin.max(0.0);
+    let overcast = match sky {
+        Sky::Clear => 1.0,
+        Sky::Rain | Sky::Snow => 0.4,
+        Sky::Storm => 0.25,
+    };
+    let daylight = (up * 4.0).min(1.0);
+    let towards_sun = Vec3::new(cos, sin, 0.35);
+    let sun = if sin > -0.05 {
+        Sun::new(-towards_sun, 3.4 * daylight * overcast + 0.01)
+            .colour([1.0, 0.85 + 0.15 * daylight, 0.7 + 0.3 * daylight])
+            .shadows(true)
+    } else {
+        Sun::new(Vec3::new(cos, sin, -0.35), 0.25)
+            .colour([0.6, 0.7, 1.0])
+            .shadows(true)
+    };
+    let fill = Fill {
+        colour: [0.75, 0.85, 1.0],
+        ..Fill::new(
+            Vec3::new(0.5, -0.6, -0.6),
+            0.25 + 0.45 * daylight * overcast,
+        )
+    };
+    let k = 0.04 + 0.86 * daylight * (0.5 + 0.5 * overcast);
+    let grey = 1.0 - overcast;
+    let blend = |clear: [f32; 3], cloud: f32| clear.map(|c| (c * (1.0 - grey) + cloud * grey) * k);
+    let environment = Environment {
+        zenith: blend([0.22, 0.38, 0.75], 0.45),
+        horizon: blend([0.7, 0.76, 0.84], 0.6),
+        ground: blend([0.3, 0.27, 0.2], 0.25),
+        sun_disc: if sin > 0.0 { 0.03 } else { 0.0 },
+        ambient: 1.0,
+        fog: Fog {
+            density: 0.004 + 0.01 * grey,
+            falloff: 0.05,
+            base: 0.0,
+        },
+    };
+    (sun, fill, environment)
+}
+
+fn channels((sun, fill, sky): &(Sun, Fill, Environment)) -> Vec<(String, f32)> {
+    let Sun {
+        direction: sun_direction,
+        colour: sun_colour,
+        illuminance: sun_strength,
+        shadows,
+    } = sun;
+    let Fill {
+        direction: fill_direction,
+        colour: fill_colour,
+        illuminance: fill_strength,
+    } = fill;
+    let Environment {
+        zenith,
+        horizon,
+        ground,
+        sun_disc,
+        ambient,
+        fog: Fog {
+            density,
+            falloff,
+            base,
+        },
+    } = sky;
+    let mut values = Vec::new();
+    for (name, vector) in [
+        (
+            "sun.direction",
+            [sun_direction.x, sun_direction.y, sun_direction.z],
+        ),
+        ("sun.colour", *sun_colour),
+        (
+            "fill.direction",
+            [fill_direction.x, fill_direction.y, fill_direction.z],
+        ),
+        ("fill.colour", *fill_colour),
+        ("sky.zenith", *zenith),
+        ("sky.horizon", *horizon),
+        ("sky.ground", *ground),
+    ] {
+        values.extend(
+            vector
+                .into_iter()
+                .enumerate()
+                .map(|(i, v)| (format!("{name}[{i}]"), v)),
+        );
+    }
+    values.extend(
+        [
+            ("sun.illuminance", *sun_strength),
+            ("fill.illuminance", *fill_strength),
+            ("sun.shadows", f32::from(*shadows)),
+            ("sky.sun_disc", *sun_disc),
+            ("sky.ambient", *ambient),
+            ("fog.density", *density),
+            ("fog.falloff", *falloff),
+            ("fog.base", *base),
+        ]
+        .map(|(name, value)| (name.into(), value)),
+    );
+    values
+}
+
+fn distance(a: f32, b: f32) -> u32 {
+    assert!(a.is_finite() && b.is_finite());
+    a.to_bits().abs_diff(b.to_bits())
+}
+
+fn compare(
+    actual: &(Sun, Fill, Environment),
+    expected: &(Sun, Fill, Environment),
+    bound: u32,
+) -> Result<(u32, String), String> {
+    let mut worst = (0, String::new());
+    for ((name, a), (_, b)) in channels(actual).into_iter().zip(channels(expected)) {
+        let ulps = distance(a, b);
+        if ulps > worst.0 {
+            worst = (ulps, format!("{name}: {a:?} versus {b:?}"));
+        }
+    }
+    if worst.0 > bound {
+        Err(format!("{} ULP, {}", worst.0, worst.1))
+    } else {
+        Ok(worst)
+    }
+}
+
+#[test]
+fn saved_picture_matches_literals_through_the_day() {
+    let mut g = Garden::of(Sim::new::<Drawn>(Args::default(), SEED, IDENTITY).unwrap());
+    let day = balance::seconds(balance::DAY_S);
+    let choice = g.edit(|w| w.spawn((drawn::Shown::DEFAULT,)));
+    let mut worst = (0, String::new());
+    let mut samples = 0;
+    let pins = [0, 1, 15_001, 162_481, 7_211, 19_001, 40_051, 23_583];
+    let hundredths = (0..=100).map(|i| (i * day / 100 + day - day / 12) % day);
+    for now in hundredths.chain(pins).chain([17_150]) {
+        for weather in [Sky::Clear, Sky::Rain, Sky::Snow, Sky::Storm] {
+            g.edit(|w| {
+                w.resource_mut::<GardenClock>().away = now;
+                w.resource_mut::<Weather>().sky = weather;
+            });
+            g.sim.present(&Settings::default());
+            let actual = (
+                g.sim.looks().instances::<Sun>().next().unwrap().1.clone(),
+                g.sim.looks().instances::<Fill>().next().unwrap().1.clone(),
+                g.sim
+                    .looks()
+                    .instances::<Environment>()
+                    .next()
+                    .unwrap()
+                    .1
+                    .clone(),
+            );
+            let bound = if pins.contains(&now) { 0 } else { 1 };
+            let reading = compare(&actual, &literal(now, weather), bound)
+                .unwrap_or_else(|error| panic!("time {now}, {weather:?}: {error}"));
+            if reading.0 > worst.0 {
+                worst = (reading.0, format!("time {now}, {weather:?}, {}", reading.1));
+            }
+            for overview in [false, true] {
+                g.edit(|w| w.require_mut::<drawn::Shown>(choice).overview = overview);
+                view::compare(&mut g).unwrap_or_else(|error| {
+                    panic!("time {now}, {weather:?}, overview {overview}: {error}")
+                });
+            }
+            samples += 1;
+        }
+    }
+    println!(
+        "{samples} pictures, {} channels each, both views bit for bit; largest difference {} ULP at {}",
+        channels(&literal(0, Sky::Clear)).len(),
+        worst.0,
+        worst.1
+    );
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn seeded_channel_two_ulps_away_is_refused() {
+    let expected = literal(0, Sky::Clear);
+    for (green, bound, refused) in [("0.9999999", 1, "2 ULP"), ("0.99999994", 0, "1 ULP")] {
+        let text = include_str!("../looks/picture.scene").replace(
+            "sun_noon: [1.0, 1.0, 1.0]",
+            &format!("sun_noon: [1.0, {green}, 1.0]"),
+        );
+        let mut g = Garden::of(Sim::new::<Drawn>(Args::default(), SEED, IDENTITY).unwrap());
+        g.sim
+            .lend_look_rows(std::rc::Rc::new(support::look_rows_from(&text)));
+        g.sim.present(&Settings::default());
+        let actual = (
+            g.sim.looks().instances::<Sun>().next().unwrap().1.clone(),
+            g.sim.looks().instances::<Fill>().next().unwrap().1.clone(),
+            g.sim
+                .looks()
+                .instances::<Environment>()
+                .next()
+                .unwrap()
+                .1
+                .clone(),
+        );
+        assert!(compare(&actual, &expected, bound)
+            .unwrap_err()
+            .contains(refused));
+    }
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn seeded_view_values_are_refused_through_the_reader() {
+    let text = include_str!("../looks/picture.scene");
+    let garden = text
+        .lines()
+        .find(|line| line.starts_with("  garden {"))
+        .unwrap()
+        .split_once('{')
+        .unwrap()
+        .1;
+    let overview = text
+        .lines()
+        .find(|line| line.starts_with("  overview {"))
+        .unwrap();
+    for (name, changed, overview, refused) in [
+        (
+            "framing distance",
+            text.replace("eye_distance: 7.5", "eye_distance: 7.6"),
+            false,
+            "camera.pose",
+        ),
+        (
+            "grade saturation",
+            text.replace("saturation: 1.0", "saturation: 0.9"),
+            false,
+            "grade",
+        ),
+        (
+            "overview reads garden",
+            text.replace(overview, &format!("  overview {{{garden}")),
+            true,
+            "camera.pose",
+        ),
+    ] {
+        let mut g = Garden::of(Sim::new::<Drawn>(Args::default(), SEED, IDENTITY).unwrap());
+        g.sim
+            .lend_look_rows(std::rc::Rc::new(support::look_rows_from(&changed)));
+        g.edit(|w| {
+            w.spawn((drawn::Shown {
+                overview,
+                ..drawn::Shown::DEFAULT
+            },))
+        });
+        let error = view::compare(&mut g).unwrap_err();
+        assert!(error.contains(refused), "{name}: {error}");
+        println!("refused {name}: {error}");
+    }
+}

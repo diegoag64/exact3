@@ -33,6 +33,7 @@ exact-game-scenario = { workspace = true }
 # The bake is a native tool: a wasm example builds without it.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 exact-game-asset-bake = { workspace = true }
+exact-game-scene-text = { workspace = true }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(plant_life_seed_unlit)', 'cfg(plant_life_seed_crop_late)'] }

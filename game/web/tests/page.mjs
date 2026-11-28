@@ -17,7 +17,7 @@ export const pageBuild = (name, profile, seed) => [process.execPath, 'game/web/b
  * in a browser of its own; `agree(results)` then holds the profiles to one another. It prints
  * one verdict, with `summary(results)`, and exits nonzero on any failure.
  */
-export async function checkPage(name, { check, agree = () => {}, summary = () => ({}) }) {
+export async function checkPage(name, { check, build = pageBuild, agree = () => {}, summary = () => ({}) }) {
   const { chromium: choose } = await import('../../../tools/browser/launch.mjs');
   const argv = process.argv, option = flag => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : '');
   const owner = new Owner(), seed = option('--seed'), only = option('--toolchain'), steps = new Steps('', owner), started = performance.now();
@@ -30,7 +30,7 @@ export async function checkPage(name, { check, agree = () => {}, summary = () =>
     const server = await ownedServer(owner, () => serve(0, directory)).ready;
     const origin = `http://127.0.0.1:${server.port}`, results = {};
     for (const profile of only ? [only] : Object.keys(BUILDS)) {
-      const args = pageBuild(name, profile, seed);
+      const args = build(name, profile, seed);
       await steps.step(args.join(' '), 'command to exit successfully', limits.build, () => runCommand(owner, args, { GAME_WEB_DIST: directory }));
       const browser = await steps.launch(selected.executable, profile);
       results[profile] = await steps.group(`${profile}.check`, () => check(browser, origin, profile, directory, owner));

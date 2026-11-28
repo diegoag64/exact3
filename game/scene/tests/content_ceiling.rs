@@ -1,4 +1,4 @@
-use exact_game_core::{authoring, data, *};
+use exact_game_core::{data, *};
 use exact_game_scene::{Bundle, Scenes, Schema, Table, FORMAT, HELD};
 
 #[derive(Clone, Data)]
@@ -6,12 +6,7 @@ struct Bytes {
     #[data(owned)]
     body: Vec<u8>,
 }
-struct Rows;
-impl authoring::Authored for Rows {
-    fn list(to: &mut impl authoring::Listing) {
-        to.rows::<Bytes>();
-    }
-}
+exact_game_core::authored! { Rows { params: [], tables: [Bytes], looks: [] } }
 struct Build;
 impl Game for Build {
     type Args = ();

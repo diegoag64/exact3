@@ -8,6 +8,7 @@
   "suspend": { "id": "integer", "value": "boolean" },
   "state": { "id": "integer" },
   "save": { "id": "integer" },
+  "looks": { "id": "integer", "bytes": "bytes", "@capability": "looks" },
   "load": { "id": "integer", "bytes": { "default": "bytes", "away": "any" } },
   "barrier": { "id": "integer" },
   "sound": { "id": "integer", "value": "any", "@capability": "sound" },

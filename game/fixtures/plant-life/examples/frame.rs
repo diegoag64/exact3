@@ -1,75 +1,137 @@
-//! The opening garden's frames as a held page draws them, drawn natively: a
+//! The garden's pinned frames as a held page draws them, drawn natively: a
 //! session made from the facts, the catalogue and the records a page's bake
 //! wrote, with the page's arguments and seed; its art shelved; its view
 //! attached at the size and ratio the page attached it at; its art arrived an
 //! advance and an upload at a time; the frame that shows it arrived; the view
-//! resized to where the page's layout settled; and the next frame. Each frame,
-//! encoded, is written for the browser check to compare with the page's.
+//! resized to where the page's layout settled; and the opening, night and storm
+//! frames, an uninterrupted native replay of the grown garden, and twilight, rain
+//! and snow, followed by the overview. Each encoded frame is written for the browser check to compare
+//! with the page's.
 //!
-//! `cargo run -p exact-game-plant-life --example frame -- <assets> <width> <height> <ratio> <width> <height> <ratio> <first> <opening>`
+//! `cargo run -p exact-game-plant-life --example frame -- <assets> <width> <height> <ratio> <width> <height> <ratio> <first> <opening> <night> <storm> <grown> <twilight> <rain> <snow> <overview>`
 #![forbid(unsafe_code)]
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
-    use exact_game_core::{data, Component, ViewId};
-    use exact_game_plant_life::{art, host, Args, Drawn, IDENTITY, SEED};
-    use exact_game_session::{Arrives, Origin, Session};
+    use exact_game_core::{data, Inbound, InputEvent, InputKind, Player, ViewId};
+    use exact_game_plant_life::Command;
+    use exact_game_session::Session;
     use std::path::Path;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [assets, width, height, ratio, settled @ .., first, opening] = &args[..] else {
+    let [assets, width, height, ratio, w, h, r, first, opening, night, storm, grown, twilight, rain, snow, overview] =
+        &args[..]
+    else {
         panic!("give the assets a page's bake wrote, the view's width, height and ratio as attached and as settled, and where to write each frame");
-    };
-    let [w, h, r] = settled else {
-        panic!("give the settled view's width, height and ratio");
     };
     let number = |s: &String| s.parse::<f32>().expect("a number");
     let assets = Path::new(assets);
     let read = |name: &str| std::fs::read(assets.join(name)).expect("a file the bake wrote");
-    // A page makes the world from its facts, then its arguments and seed (`web/assets.mjs`).
-    let mut content = data::Writer::new();
-    content.u32(1);
-    content.u64(<exact_game_asset::Facts as Component>::ID);
-    content.bytes(&read("facts"));
-    content.raw(&data::encode(&Args::default()));
-    let content = content.into_bytes();
-    let mut s = Session::new(1, 1);
-    let origin = || {
-        Ok(Origin::supplied::<Drawn>(
-            IDENTITY,
-            content,
-            SEED,
-            host::producers,
-        ))
+    let looks = match std::fs::read(assets.parent().expect("the page directory").join("looks")) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("the page's look part cannot be read: {error}"),
     };
-    s.make(origin).expect("the garden is made");
-    s.shelve_with(read("catalogue"), art::add)
-        .expect("the art is shelved");
-    let wanted = s.arrives(|m: &mut art::Models| m.wanted()).unwrap();
-    for digest in wanted {
-        let record = read(&format!("records/{digest:016x}"));
-        s.arrives(|m: &mut art::Models| m.record(digest, record))
-            .unwrap()
-            .expect("a baked record is taken");
-    }
-    let size = [number(width), number(height)];
-    s.attach(ViewId(0), size, number(ratio))
-        .expect("the view is attached");
-    while !s.arrived() {
-        s.advance(0).expect("a step of arrival");
-        s.upload().expect("its upload");
-    }
+    let start = || {
+        setup::start(
+            read,
+            looks.as_deref(),
+            [number(width), number(height), number(ratio)],
+        )
+    };
     let write = |path: &String, s: &mut Session| {
         let (frame, _) = s.frame(ViewId(0), 1.0).expect("a frame");
         std::fs::write(path, exact_gpu_device::encode(&frame)).expect("the frame is written");
     };
+    let resize = |s: &mut Session| {
+        if [w, h, r] != [width, height, ratio] {
+            s.resize(ViewId(0), [number(w), number(h)], number(r))
+                .expect("the view is resized");
+        }
+    };
+    let mut s = start();
     write(first, &mut s);
-    if [w, h, r] != [width, height, ratio] {
-        s.resize(ViewId(0), [number(w), number(h)], number(r))
-            .expect("the view is resized");
-    }
+    resize(&mut s);
     write(opening, &mut s);
+    let away = |s: &mut Session, ticks: u64| {
+        s.input(InputEvent {
+            at: s.next_tick().expect("the garden's next tick"),
+            player: Player(0),
+            kind: InputKind::Message(Inbound {
+                topic: exact_game_plant_life::COMMAND.into(),
+                payload: data::encode(&Command::Away(ticks)),
+            }),
+        })
+        .expect("the time away is queued");
+        s.advance(1).expect("the time away is applied");
+    };
+    away(&mut s, 500 * 30);
+    s.frame(ViewId(0), 1.0)
+        .expect("the post-advance frame is presented");
+    write(night, &mut s);
+    let mut s = start();
+    s.frame(ViewId(0), 1.0)
+        .expect("the first frame is presented");
+    resize(&mut s);
+    s.frame(ViewId(0), 1.0)
+        .expect("the opening frame is presented");
+    away(&mut s, 5_416 * 30);
+    s.frame(ViewId(0), 1.0)
+        .expect("the post-advance frame is presented");
+    write(storm, &mut s);
+    let mut s = start();
+    s.frame(ViewId(0), 1.0).expect("the first frame");
+    resize(&mut s);
+    s.frame(ViewId(0), 1.0).expect("the opening frame");
+    replay::grown(&mut s);
+    write(grown, &mut s);
+    for (path, ticks, weather) in [
+        (twilight, 7_210, exact_game_plant_life::Sky::Clear),
+        (rain, 19_000, exact_game_plant_life::Sky::Rain),
+        (snow, 40_050, exact_game_plant_life::Sky::Snow),
+    ] {
+        let mut s = start();
+        s.frame(ViewId(0), 1.0).expect("the first frame");
+        resize(&mut s);
+        s.frame(ViewId(0), 1.0).expect("the opening frame");
+        away(&mut s, ticks);
+        s.read(|sim| {
+            assert_eq!(
+                sim.world().resource::<exact_game_plant_life::Weather>().sky,
+                weather
+            )
+        })
+        .unwrap();
+        s.frame(ViewId(0), 1.0).expect("the post-advance frame");
+        write(path, &mut s);
+    }
+    let mut s = start();
+    s.frame(ViewId(0), 1.0).expect("the first frame");
+    resize(&mut s);
+    s.frame(ViewId(0), 1.0).expect("the opening frame");
+    for kind in [
+        InputKind::Pressed("overview".into()),
+        InputKind::Released("overview".into()),
+    ] {
+        s.input(InputEvent {
+            at: s.next_tick().unwrap(),
+            player: Player(0),
+            kind,
+        })
+        .unwrap();
+    }
+    s.advance(1).unwrap();
+    s.frame(ViewId(0), 1.0).expect("the overview after advance");
+    write(overview, &mut s);
 }
 
 #[cfg(target_arch = "wasm32")]
 fn main() {}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "frame/replay.rs"]
+mod replay;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "frame/setup.rs"]
+mod setup;
