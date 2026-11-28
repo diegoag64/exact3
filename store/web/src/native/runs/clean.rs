@@ -7,17 +7,17 @@
 //! them, publishes, and retires the file once nothing reachable lies in it. When only open
 //! files hold dead bytes, the sparsest is sealed first.
 //!
-//! Cleaning is sliced as a merge is: a call copies parts until three sixteenths of a seal
-//! are appended and publishes, so no publication writes more than a merge's slice and a
-//! call holds one part's bytes. It runs only when no merge is in progress, since the level
+//! Cleaning is sliced as a merge is: a slice copies parts until three sixteenths of a seal
+//! are appended and publishes, so no publication writes more than a merge's slice. A part's
+//! bytes are read by the call that appends them, so a call holds one part's bytes. It runs only when no merge is in progress, since the level
 //! rules' jobs come first; a flush or merge that falls due between its slices runs first,
 //! and the next slice reads the file's live parts from the tables as they then stand.
 //! Each slice is charged to pacing by the bytes it wrote. A file whose cleaning left no
 //! fewer dead bytes stops cleaning until the next ordinary job, so cleaning always ends.
+use super::hold::Copy;
 use super::read::PageIo;
 use super::write::Cause;
 use super::{Parts, RunFiles};
-use crate::format::file_error;
 use crate::maintenance::Job;
 use crate::{required_writer, WebStore};
 use exact_store_api::Refusal;
@@ -137,14 +137,18 @@ impl Parts {
                 let copy = match copied.get(&place) {
                     Some(copy) => copy.clone(),
                     None => {
-                        let mut bytes = vec![0; part.length as usize];
-                        self.check(files, part.file, Some(false))?;
-                        files
-                            .read(part.file, part.offset, &mut bytes)
-                            .map_err(file_error)?;
-                        self.note_copy(part.rows, bytes.len() as u64);
+                        // Its bytes are read by the call that appends them.
+                        let length = u64::from(part.length);
+                        let (file, offset) = (part.file, part.offset);
+                        let source = Copy::Part {
+                            file,
+                            offset,
+                            length,
+                        };
+                        self.note_copy(part.rows, length);
+                        self.count_built(0);
                         let mut copy = part.clone();
-                        (copy.file, copy.offset) = out.append(files, &bytes, Cause::Part)?;
+                        (copy.file, copy.offset) = out.copy(files, length, source, Cause::Part)?;
                         copied.insert(place, copy.clone());
                         gone.push(place);
                         copy

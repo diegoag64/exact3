@@ -19,6 +19,7 @@
 //! Value cleaning has its own `stalled` mark: a choice that finds no file, or a slice that
 //! moves nothing, stops it until the next ordinary job. It waits for a merge in progress
 //! and for the part streams' cleaning, and they for it.
+use super::hold::Copy;
 use super::read::{Chain, PageIo};
 use super::spare::VALUES;
 use super::values::{Change, Pointer};
@@ -53,6 +54,24 @@ pub(crate) struct Relocating {
     used: u64,
     /// Seeded: a part naming the file was passed over, its pointers counted as moved.
     skipped: bool,
+}
+
+/// A relocation's slice between two of the parts it rewrites: the file it empties, its
+/// appends, the run and the part it goes on from, the changes to that run's table and its
+/// parts, the pointers it moved and dropped, the parts it replaced, how many pointers moved
+/// and whether it stopped.
+pub(crate) struct Moving {
+    victim: Relocating,
+    out: Appends,
+    at: usize,
+    index: usize,
+    remove: Vec<Vec<u8>>,
+    insert: Vec<Part>,
+    parts: Option<Vec<Part>>,
+    changes: Vec<Change>,
+    gone: Vec<(u32, u64)>,
+    moved: u64,
+    stopped: bool,
 }
 
 /// What a choice found.
@@ -268,8 +287,13 @@ impl Parts {
                 if self.confirmed.borrow().contains_key(&place) {
                     continue;
                 }
-                // A slice reads at most a seal (16 MiB) of candidates.
-                if read >= self.seal {
+                // A call reads at most three times its appends of candidates; seeded, a
+                // seal's.
+                #[cfg(any(test, feature = "observe"))]
+                if self.seed == super::Seed::BuiltWhole && read >= self.seal {
+                    return Ok(Choice::Confirming);
+                }
+                if self.paused() {
                     return Ok(Choice::Confirming);
                 }
                 read += u64::from(part.length);
@@ -375,7 +399,7 @@ impl Parts {
         for at in 0..self.list.len() {
             self.load(files, at)?;
         }
-        let mut victim = match self.relocating {
+        let victim = match self.relocating {
             Some(r) if self.files.contains_key(&r.file) => r,
             _ => match self.choose(files)? {
                 Choice::Confirming => return Ok(()),
@@ -394,21 +418,46 @@ impl Parts {
         }
         let mut out = self.appends(2, s.ahead);
         out.apart = Some(Box::new(self.appends(VALUES, s.ahead)));
-        let (mut changes, mut gone, mut moved, mut stopped) = (Vec::new(), Vec::new(), 0, false);
-        let bit = 1u64 << (victim.file % 64);
-        for at in 0..self.list.len() {
-            if stopped {
-                break;
-            }
-            let held = self.list[at].held.borrow().clone().expect("a loaded run");
-            let (mut remove, mut insert) = (Vec::new(), Vec::new());
-            let mut parts: Vec<Part> = held.to_vec();
-            for (index, part) in held.iter().enumerate() {
+        let moving = Moving {
+            victim,
+            out,
+            at: 0,
+            index: 0,
+            remove: Vec::new(),
+            insert: Vec::new(),
+            parts: None,
+            changes: Vec::new(),
+            gone: Vec::new(),
+            moved: 0,
+            stopped: false,
+        };
+        self.move_values(s, Box::new(moving))
+    }
+
+    /// Goes on with a relocation's slice from the part it reached, one part at a time
+    /// while the call's share lasts; once the slice ends, prepares its publication.
+    pub(crate) fn move_values<F: FileLayer + FileInventory + RunFiles>(
+        &mut self,
+        s: &mut WebStore<F>,
+        mut m: Box<Moving>,
+    ) -> Result<(), Refusal> {
+        let files = s.files.get_mut();
+        let bit = 1u64 << (m.victim.file % 64);
+        while m.at < self.list.len() && !m.stopped {
+            let held = self.list[m.at].held.borrow().clone().expect("a loaded run");
+            while m.index < held.len() {
+                let (index, part) = (m.index, &held[m.index]);
                 if part.named & bit == 0 {
+                    m.index += 1;
                     continue;
                 }
+                if self.paused() {
+                    self.building = Some(super::hold::Building::Relocation(m));
+                    return Ok(());
+                }
+                m.index += 1;
                 let names = self.confirm(files, part)?;
-                let names_it = names.iter().any(|n| n.file == victim.file);
+                let names_it = names.iter().any(|n| n.file == m.victim.file);
                 // Seeded: every candidate is rewritten, confirmed or not.
                 #[cfg(any(test, feature = "observe"))]
                 let names_it = names_it || self.seed == super::Seed::Unconfirmed;
@@ -418,10 +467,10 @@ impl Parts {
                 // Seeded: the first part naming the file is passed over, its pointers counted
                 // as moved.
                 #[cfg(any(test, feature = "observe"))]
-                if self.seed == super::Seed::SkipsOnePart && !victim.skipped {
-                    victim.skipped = true;
-                    for n in names.iter().filter(|n| n.file == victim.file) {
-                        changes.push(Change {
+                if self.seed == super::Seed::SkipsOnePart && !m.victim.skipped {
+                    m.victim.skipped = true;
+                    for n in names.iter().filter(|n| n.file == m.victim.file) {
+                        m.changes.push(Change {
                             key: part.first.clone(),
                             file: n.file,
                             bytes: -i64::from(n.length),
@@ -429,40 +478,58 @@ impl Parts {
                     }
                     continue;
                 }
-                let before = out.total();
+                let before = m.out.total();
+                let Moving {
+                    victim,
+                    out,
+                    changes,
+                    ..
+                } = &mut *m;
                 let (rewritten, done, count) =
-                    self.relocate(files, &mut out, part, victim.file, &mut changes)?;
-                moved += count;
+                    self.relocate(files, out, part, victim.file, changes)?;
+                m.moved += count;
                 if let Some(new) = rewritten {
-                    victim.rewritten += u64::from(new.length);
+                    m.victim.rewritten += u64::from(new.length);
                     self.count_values(1, u64::from(new.length));
-                    self.count_values(0, out.total() - before - u64::from(new.length));
+                    self.count_values(0, m.out.total() - before - u64::from(new.length));
                     self.count_values(5, u64::from(count == 0));
-                    remove.push(part.first.clone());
-                    gone.push((part.file, part.offset));
-                    parts[index] = new.clone();
-                    insert.push(new);
+                    m.remove.push(part.first.clone());
+                    m.gone.push((part.file, part.offset));
+                    m.parts.get_or_insert_with(|| held.to_vec())[index] = new.clone();
+                    m.insert.push(new);
                 }
                 if !done {
-                    stopped = true;
+                    m.stopped = true;
                     break;
                 }
             }
-            if insert.is_empty() {
-                continue;
+            if !m.insert.is_empty() {
+                let at = m.at;
+                let io = PageIo {
+                    parts: self,
+                    files,
+                    out: Some(&mut m.out),
+                };
+                let root =
+                    Table::new(io).rewrite(Some(self.list[at].root), &m.remove, &m.insert)?;
+                let root = root.expect("a relocated table lists its parts");
+                let adjacent = self.list[at].adjacent.get();
+                let parts = m.parts.take().expect("a run's rewritten parts");
+                let run = self.run_of(files, root, parts)?;
+                run.adjacent.set(adjacent);
+                self.list[at] = run;
             }
-            let io = PageIo {
-                parts: self,
-                files,
-                out: Some(&mut out),
-            };
-            let root = Table::new(io).rewrite(Some(self.list[at].root), &remove, &insert)?;
-            let root = root.expect("a relocated table lists its parts");
-            let adjacent = self.list[at].adjacent.get();
-            let run = self.run_of(files, root, parts)?;
-            run.adjacent.set(adjacent);
-            self.list[at] = run;
+            (m.at, m.index, m.parts) = (m.at + 1, 0, None);
+            (m.remove, m.insert) = (Vec::new(), Vec::new());
         }
+        let Moving {
+            victim,
+            mut out,
+            changes,
+            gone,
+            moved,
+            ..
+        } = *m;
         self.forget(&gone);
         self.account(&changes, None)?;
         let none = Job {
@@ -515,9 +582,11 @@ impl Parts {
                     if total + u64::from(p.length) > stop && total > 0 {
                         done = false;
                     } else {
-                        let body = self.value(files, bytes)?;
+                        // Its bytes are read by the call that appends them.
                         let apart = out.apart.as_mut().expect("a relocation appends values");
-                        let (to, offset) = apart.append(files, &body, Cause::Value)?;
+                        let copy = Copy::Value(bytes.clone());
+                        let length = u64::from(p.length);
+                        let (to, offset) = apart.copy(files, length, copy, Cause::Value)?;
                         #[allow(unused_mut)]
                         let mut new = Pointer {
                             file: to,
@@ -560,6 +629,7 @@ impl Parts {
             return Ok((None, done, 0));
         }
         let (bytes, mut new) = encoder.finish(0)?;
+        self.count_built(new.rows);
         (new.file, new.offset) = out.append(files, &bytes, Cause::Part)?;
         let place = (new.file, new.offset, new.first.clone());
         self.confirmed.borrow_mut().insert(place, Rc::new(named));

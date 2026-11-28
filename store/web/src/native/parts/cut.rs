@@ -88,7 +88,59 @@ pub struct Cutter<'a> {
     pub(crate) work: u64,
 }
 
+/// Where a cutter stands, without the lists it reads: a job's walk that goes on in a
+/// later call takes its cutter back over the same lower runs.
+pub struct Cut {
+    limits: Limits,
+    above: Vec<usize>,
+    last: Vec<u8>,
+    open: Option<Unit>,
+    held: VecDeque<Unit>,
+    out: VecDeque<Out>,
+    kept: Vec<usize>,
+    #[cfg(any(test, feature = "observe"))]
+    seed: Seed,
+    #[cfg(any(test, feature = "observe"))]
+    work: u64,
+}
+
 impl<'a> Cutter<'a> {
+    /// The cutter's place, apart from what it reads.
+    pub fn suspend(self) -> Cut {
+        Cut {
+            limits: self.limits,
+            above: self.above,
+            last: self.last,
+            open: self.open,
+            held: self.held,
+            out: self.out,
+            kept: self.kept,
+            #[cfg(any(test, feature = "observe"))]
+            seed: self.seed,
+            #[cfg(any(test, feature = "observe"))]
+            work: self.work,
+        }
+    }
+
+    /// The cutter `cut` was taken from, over the same families and lower runs.
+    pub fn restore(families: &'a Families, lower: &'a [&'a [Part]], cut: Cut) -> Self {
+        Self {
+            limits: cut.limits,
+            families,
+            lower,
+            above: cut.above,
+            last: cut.last,
+            open: cut.open,
+            held: cut.held,
+            out: cut.out,
+            kept: cut.kept,
+            #[cfg(any(test, feature = "observe"))]
+            seed: cut.seed,
+            #[cfg(any(test, feature = "observe"))]
+            work: cut.work,
+        }
+    }
+
     pub fn new(limits: Limits, families: &'a Families, lower: &'a [&'a [Part]]) -> Self {
         Self {
             limits,

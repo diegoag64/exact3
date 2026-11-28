@@ -50,7 +50,56 @@ pub struct Plan<'a> {
     pub(crate) work: u64,
 }
 
+/// Where a plan stands, without what it reads: a job's walk that goes on in a later call
+/// takes its plan back over the same log and inputs.
+pub struct Planned {
+    at: usize,
+    next: Vec<usize>,
+    above: Vec<usize>,
+    fixed: Vec<(u32, u64)>,
+    #[cfg(any(test, feature = "observe"))]
+    seed: Seed,
+    #[cfg(any(test, feature = "observe"))]
+    work: u64,
+}
+
 impl<'a> Plan<'a> {
+    /// The plan's place, apart from what it reads.
+    pub fn suspend(self) -> Planned {
+        Planned {
+            at: self.at,
+            next: self.next,
+            above: self.above,
+            fixed: self.fixed,
+            #[cfg(any(test, feature = "observe"))]
+            seed: self.seed,
+            #[cfg(any(test, feature = "observe"))]
+            work: self.work,
+        }
+    }
+
+    /// The plan `planned` was taken from, over the same log and inputs.
+    pub fn restore(
+        log: Option<&'a dyn Keys>,
+        inputs: &'a [&'a [Part]],
+        families: &'a Families,
+        planned: Planned,
+    ) -> Self {
+        Self {
+            log,
+            inputs,
+            families,
+            at: planned.at,
+            next: planned.next,
+            above: planned.above,
+            fixed: planned.fixed,
+            #[cfg(any(test, feature = "observe"))]
+            seed: planned.seed,
+            #[cfg(any(test, feature = "observe"))]
+            work: planned.work,
+        }
+    }
+
     /// `inputs` are the part lists of the runs the job takes, newest first.
     pub fn new(
         log: Option<&'a dyn Keys>,

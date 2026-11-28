@@ -2,21 +2,25 @@
 //!
 //! A job decides what it appends as it did when it published at once: a flush whole, and a
 //! merge, a cleaning or a relocation in slices of 3 MiB, each stopping at a part's end, so
-//! every publication writes what it wrote before and no more. Its writes are held in
-//! memory, and the worker appends them over the calls that follow: at most 512 KiB a call,
-//! ending at the end of a part or page, a value cut where the call's bytes end. The call
-//! after the last append syncs the files the job appended to; the next writes the root and
-//! hands back the files it retires. A pointer is so published only once its value is whole.
+//! every publication writes what it wrote before and no more. What it decides up front it
+//! decides in the call that begins it; its reading and building go on across calls (`walk`,
+//! `relocate`), each call reading and building until the writes it holds reach its appends
+//! or it has read three times them, and a part or value it copies is read by the call that
+//! appends it. Each call appends at most 512 KiB of the held writes, ending at the end of a
+//! part or page, a value cut where the call's bytes end, so its appends are those of the
+//! job built whole. The call after the last append syncs the files the job appended to; the
+//! next writes the root and hands back the files it retires. A pointer is so published only
+//! once its value is whole.
 //!
-//! The layout the job made is kept aside until its root is written, and every read, every
-//! admission and every other step meanwhile sees the newest root's. No other job starts
-//! while one holds appends, and nothing is staged: a flush that falls due waits for the
-//! holder's root. A freeze, which appends to no run file, still runs. A call refused before
-//! its first visible write discards the holder: its layout is dropped, every file it
-//! appended to that a root names is sealed with its tail dead at its physical length and
-//! synced before the next root names it, a staged spare it first used goes back to the
-//! host for removal, and the next job begins from the newest root. A session that ends while a job
-//! holds leaves the same tails.
+//! The layout the job makes is kept aside while it builds and until its root is written,
+//! and every read, every admission and every other step meanwhile sees the newest root's.
+//! No other job starts while one holds appends, and nothing is staged: a flush that falls
+//! due waits for the holder's root. A freeze, which appends to no run file, still runs. A
+//! call refused before its first visible write discards the holder: its layout and its
+//! work are dropped, every file it appended to that a root names is sealed with its tail
+//! dead at its physical length and synced before the next root names it, a staged spare it
+//! first used goes back to the host for removal, and the next job begins from the newest
+//! root. A session that ends while a job holds leaves the same tails.
 use super::list::Tree;
 use super::relocate::Relocating;
 use super::slice::Merging;
@@ -35,26 +39,128 @@ use std::rc::Rc;
 pub(crate) const SLICE: u64 = 512 << 10;
 
 /// A write a job made that no call has appended yet: its file, offset and bytes, and
-/// whether it is a value, which a call may cut.
+/// whether it is a value, which a call may cut; or bytes to copy, read by the call that
+/// appends them.
 pub(crate) struct Write {
     file: u32,
     at: u64,
     bytes: Vec<u8>,
     value: bool,
+    copy: Option<Copy>,
 }
 
-/// The writes jobs hold, in the order they made them.
-pub(crate) type Writes = Rc<RefCell<VecDeque<Write>>>;
+/// Bytes a write copies from a run file the published root names: a part's, read as they
+/// lie, or a value's by its pointer, its checksum compared.
+pub(crate) enum Copy {
+    Part { file: u32, offset: u64, length: u64 },
+    Value(Vec<u8>),
+}
+
+impl Write {
+    fn len(&self) -> u64 {
+        match &self.copy {
+            Some(Copy::Part { length, .. }) => *length,
+            Some(Copy::Value(pointer)) => {
+                super::values::Pointer::decode(pointer).map_or(0, |p| u64::from(p.length))
+            }
+            None => self.bytes.len() as u64,
+        }
+    }
+}
+
+/// The writes jobs hold, in the order they made them; the bytes they append, copies
+/// counted at their length; and the bytes they keep in memory, a copy's once it is read.
+#[derive(Default)]
+pub(crate) struct Queue {
+    writes: VecDeque<Write>,
+    bytes: u64,
+    memory: u64,
+    /// Every byte ever built to append, a copy's once it is read, as the counts read what a
+    /// call built.
+    #[cfg(any(test, feature = "observe"))]
+    pushed: u64,
+}
+
+pub(crate) type Writes = Rc<RefCell<Queue>>;
+
+impl Queue {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.writes.is_empty()
+    }
+
+    /// Every byte ever built.
+    #[cfg(any(test, feature = "observe"))]
+    pub(crate) fn pushed(&self) -> u64 {
+        self.pushed
+    }
+
+    /// The bytes held and not yet appended.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// The bytes held in memory.
+    pub(crate) fn memory(&self) -> u64 {
+        self.memory
+    }
+
+    fn clear(&mut self) -> Vec<Write> {
+        (self.bytes, self.memory) = (0, 0);
+        self.writes.drain(..).collect()
+    }
+
+    fn push(&mut self, write: Write) {
+        self.bytes += write.len();
+        self.memory += write.bytes.len() as u64;
+        #[cfg(any(test, feature = "observe"))]
+        {
+            self.pushed += write.bytes.len() as u64;
+        }
+        self.writes.push_back(write);
+    }
+
+    /// Takes `take` bytes from the front write, the whole of it where that is its length.
+    fn take_front(&mut self, take: u64) {
+        let write = self.writes.front_mut().expect("a held write");
+        self.bytes -= take;
+        self.memory -= take;
+        if take == write.bytes.len() as u64 {
+            self.writes.pop_front();
+        } else {
+            write.at += take;
+            write.bytes.drain(..take as usize);
+        }
+    }
+}
 
 /// Holds `bytes` at `at` of `file` for the calls that append them.
 pub(crate) fn hold(writes: &Writes, file: u32, at: u64, bytes: &[u8], value: bool) {
     let bytes = bytes.to_vec();
-    (writes.borrow_mut()).push_back(Write {
+    (writes.borrow_mut()).push(Write {
         file,
         at,
         bytes,
         value,
+        copy: None,
     });
+}
+
+/// Holds a copy of `length` bytes to `at` of `file`, read by the call that appends it.
+pub(crate) fn hold_copy(writes: &Writes, file: u32, at: u64, copy: Copy, value: bool) {
+    (writes.borrow_mut()).push(Write {
+        file,
+        at,
+        bytes: Vec::new(),
+        value,
+        copy: Some(copy),
+    });
+}
+
+/// A job's work that goes on across calls: a flush's or a merge's walk, or a relocation
+/// between two parts it rewrites.
+pub(crate) enum Building {
+    Walk(Box<super::write::Walked>),
+    Relocation(Box<super::relocate::Moving>),
 }
 
 /// What a job's publication does once its appends are made: the files it syncs before its
@@ -69,6 +175,7 @@ pub(crate) struct Publication {
 }
 
 /// The layout a publication changes, kept aside while a job holds appends.
+#[derive(Default)]
 pub(crate) struct State {
     list: Vec<Run>,
     files: BTreeMap<u32, RunFile>,
@@ -94,12 +201,14 @@ pub enum Step {
     Root,
 }
 
-/// The job that holds appends: the layout its root names, what its publication does, its
-/// next step, its kind as the counts index calls, the end of what it appended to each
+/// The job that holds appends: the layout its root names, or while it builds the layout it
+/// is making and the work it goes on with; what its publication does, once it is built;
+/// its next step, its kind as the counts index calls, the end of what it appended to each
 /// file, and the calls that appended.
 pub(crate) struct Holder {
     state: State,
-    publication: Publication,
+    building: Option<Building>,
+    publication: Option<Publication>,
     step: Step,
     kind: u64,
     written: BTreeMap<u32, u64>,
@@ -155,8 +264,9 @@ impl Parts {
         }
     }
 
-    /// Runs the job `work` of `kind`; where it publishes, it becomes the holder and the
-    /// layout returns to the newest root's, and its first appends are made in this call.
+    /// Begins the job `work` of `kind`, which reads and builds this call's share; where it
+    /// publishes, it becomes the holder and the layout returns to the newest root's, and
+    /// its first appends are made in this call.
     pub(crate) fn begin<F: FileLayer + FileInventory + RunFiles>(
         &mut self,
         s: &mut WebStore<F>,
@@ -168,23 +278,31 @@ impl Parts {
             self.maintenance = super::Maintenance::Prepare(super::Job::from_kind(kind));
         }
         let before = self.state();
+        self.call_from = self.read.get();
+        #[cfg(any(test, feature = "observe"))]
+        {
+            let mut counts = self.counts.get();
+            counts.begun[kind as usize - 1] += 1;
+            self.counts.set(counts);
+        }
         if let Err(error) = work(self, s) {
             self.swap(before);
             self.writes.borrow_mut().clear();
-            self.prepared = None;
+            (self.prepared, self.building) = (None, None);
             return Err(error);
         }
-        let Some(publication) = self.prepared.take() else {
+        if self.prepared.is_none() && self.building.is_none() {
             debug_assert!(
                 self.writes.borrow().is_empty(),
                 "a job appended and did not publish"
             );
             return Ok(());
-        };
+        }
         let state = self.swap(before);
         self.holder = Some(Holder {
             state,
-            publication,
+            building: self.building.take(),
+            publication: self.prepared.take(),
             step: Step::Append,
             kind,
             written: BTreeMap::new(),
@@ -197,16 +315,65 @@ impl Parts {
             || (self.seed == super::Seed::RelocationInOneCall && kind == 4)
         {
             while self.holder.is_some() {
-                self.step(s)?;
+                self.stepped(s)?;
             }
             return Ok(());
         }
-        self.step(s)
+        self.stepped(s)
     }
 
-    /// The holder's next step: up to 512 KiB of its appends; then the syncs of the files
-    /// it appended to; then its root. A step with nothing to do gives way to the next.
+    /// Whether this call's share of a job's work is done: the writes held reach a call's
+    /// appends, so its appends are those of a job built whole, or the call has read three
+    /// times that from the run files. Seeded: a job is built whole in its first call.
+    pub(crate) fn paused(&self) -> bool {
+        #[cfg(any(test, feature = "observe"))]
+        if self.seed == super::Seed::BuiltWhole || self.whole {
+            return false;
+        }
+        let slice = self.slice_bytes();
+        self.writes.borrow().bytes() >= slice || self.read.get() - self.call_from >= 3 * slice
+    }
+
+    /// Goes on with the holder's work for this call's share, in the layout it is making;
+    /// once the work ends, its publication is prepared.
+    fn build<F: FileLayer + FileInventory + RunFiles>(
+        &mut self,
+        s: &mut WebStore<F>,
+    ) -> Result<(), Refusal> {
+        #[cfg(any(test, feature = "observe"))]
+        {
+            let mut counts = self.counts.get();
+            counts.builds += 1;
+            self.counts.set(counts);
+        }
+        let holder = self.holder.as_mut().expect("a holder");
+        let (state, building) = (std::mem::take(&mut holder.state), holder.building.take());
+        let published = self.swap(state);
+        let built = match building.expect("work to go on with") {
+            Building::Walk(walked) => self.walk_job(s, walked),
+            Building::Relocation(moving) => self.move_values(s, moving),
+        };
+        let state = self.swap(published);
+        let holder = self.holder.as_mut().expect("a holder");
+        holder.state = state;
+        holder.building = self.building.take();
+        holder.publication = holder.publication.take().or(self.prepared.take());
+        built
+    }
+
+    /// The holder's next step: this call's share of its work while it builds, and up to
+    /// 512 KiB of its appends; then the syncs of the files it appended to; then its root. A
+    /// step with nothing to do gives way to the next.
     pub(crate) fn step<F: FileLayer + FileInventory + RunFiles>(
+        &mut self,
+        s: &mut WebStore<F>,
+    ) -> Result<(), Refusal> {
+        self.call_from = self.read.get();
+        self.stepped(s)
+    }
+
+    /// The holder's next step in a call whose reading began at `call_from`.
+    fn stepped<F: FileLayer + FileInventory + RunFiles>(
         &mut self,
         s: &mut WebStore<F>,
     ) -> Result<(), Refusal> {
@@ -226,6 +393,10 @@ impl Parts {
         &mut self,
         s: &mut WebStore<F>,
     ) -> Result<(), Refusal> {
+        let holder = self.holder.as_ref().expect("a holder");
+        if holder.step == Step::Append && holder.building.is_some() && !self.paused() {
+            self.build(s)?;
+        }
         let files = s.files.get_mut();
         let step = self.holder.as_ref().expect("a holder").step;
         if step == Step::Append {
@@ -238,7 +409,8 @@ impl Parts {
             // Appended bytes past a published end are dead until the root names them.
             #[cfg(any(test, feature = "observe"))]
             self.count_files();
-            if !self.writes.borrow().is_empty() {
+            let building = self.holder.as_ref().is_some_and(|h| h.building.is_some());
+            if !self.writes.borrow().is_empty() || building {
                 return Ok(());
             }
             self.holder.as_mut().expect("a holder").step = Step::Sync;
@@ -251,10 +423,11 @@ impl Parts {
         let holder = self.holder.as_mut().expect("a holder");
         if holder.step == Step::Sync {
             holder.step = Step::Root;
-            for &file in &holder.publication.synced {
+            let publication = holder.publication.as_ref().expect("a built publication");
+            for &file in &publication.synced {
                 crate::write_span!(Sync, 0, files.flush(file)).map_err(file_error)?;
             }
-            if !holder.publication.synced.is_empty() {
+            if !publication.synced.is_empty() {
                 self.count_step(1);
                 return Ok(());
             }
@@ -272,7 +445,7 @@ impl Parts {
             *span = (*span).max(holder.calls);
             self.counts.set(counts);
         }
-        self.root(s, holder.publication)
+        self.root(s, holder.publication.expect("a built publication"))
     }
 
     #[cfg(feature = "observe")]
@@ -283,17 +456,18 @@ impl Parts {
 
     /// Appends the held writes in order until 512 KiB are appended, ending at a write's
     /// end; a value is cut where the bytes end. Answers the bytes appended.
-    fn append(&mut self, files: &mut impl FileLayer) -> Result<u64, Refusal> {
+    fn append(&mut self, files: &mut (impl FileLayer + RunFiles)) -> Result<u64, Refusal> {
         let slice = self.slice_bytes();
         let mut wrote = 0;
         loop {
-            let mut writes = self.writes.borrow_mut();
-            let Some(write) = writes.front_mut() else {
-                break;
-            };
             if wrote >= slice {
                 break;
             }
+            self.read_copy(files)?;
+            let mut writes = self.writes.borrow_mut();
+            let Some(write) = writes.writes.front() else {
+                break;
+            };
             let length = write.bytes.len() as u64;
             let take = match write.value {
                 true => length.min(slice - wrote),
@@ -309,12 +483,7 @@ impl Parts {
                 true => length,
                 false => take,
             };
-            if take == length {
-                writes.pop_front();
-            } else {
-                write.at = end;
-                write.bytes.drain(..take as usize);
-            }
+            writes.take_front(take);
             drop(writes);
             wrote += take;
             let holder = self.holder.as_mut().expect("a holder");
@@ -325,6 +494,40 @@ impl Parts {
             *length = (*length).max(end);
         }
         Ok(wrote)
+    }
+
+    /// Reads the bytes the front write copies, where it is a copy: a part's as they lie, a
+    /// value's whole, its checksum compared, however much of it this call appends.
+    fn read_copy(&self, files: &mut (impl FileLayer + RunFiles)) -> Result<(), Refusal> {
+        let copy = self
+            .writes
+            .borrow_mut()
+            .writes
+            .front_mut()
+            .and_then(|w| w.copy.take());
+        let bytes = match copy {
+            None => return Ok(()),
+            Some(Copy::Part {
+                file,
+                offset,
+                length,
+            }) => {
+                let mut bytes = vec![0; length as usize];
+                self.check(files, file, Some(false))?;
+                files.read(file, offset, &mut bytes).map_err(file_error)?;
+                self.read.set(self.read.get() + length);
+                bytes
+            }
+            Some(Copy::Value(pointer)) => self.value(files, &pointer)?,
+        };
+        let mut writes = self.writes.borrow_mut();
+        writes.memory += bytes.len() as u64;
+        #[cfg(any(test, feature = "observe"))]
+        {
+            writes.pushed += bytes.len() as u64;
+        }
+        writes.writes.front_mut().expect("a held write").bytes = bytes;
+        Ok(())
     }
 
     /// Drops the holder: its layout and the writes not yet appended. Every file it
@@ -366,6 +569,7 @@ impl Parts {
         {
             let mut counts = self.counts.get();
             counts.discarded += 1;
+            counts.returned += unnamed.len() as u64;
             self.counts.set(counts);
         }
         #[cfg(any(test, feature = "observe"))]
@@ -381,10 +585,14 @@ impl Parts {
     ) -> Result<(), Refusal> {
         let publication = self.prepared.take().expect("a publication");
         let files = s.files.get_mut();
-        let writes: Vec<Write> = self.writes.borrow_mut().drain(..).collect();
-        for w in writes {
+        while !self.writes.borrow().is_empty() {
+            self.read_copy(files)?;
+            let mut writes = self.writes.borrow_mut();
+            let w = writes.writes.front().expect("a held write");
             crate::write_span!(Write, w.bytes.len(), files.write(w.file, w.at, &w.bytes))
                 .map_err(file_error)?;
+            let length = w.bytes.len() as u64;
+            writes.take_front(length);
         }
         for &file in &publication.synced {
             crate::write_span!(Sync, 0, files.flush(file)).map_err(file_error)?;
@@ -448,9 +656,9 @@ impl Parts {
     pub(crate) fn read_held(&self, file: u32, at: u64, out: &mut [u8]) -> bool {
         let writes = self.writes.borrow();
         let end = at + out.len() as u64;
-        let covering = writes
-            .iter()
-            .find(|w| w.file == file && w.at <= at && end <= w.at + w.bytes.len() as u64);
+        let covering = (writes.writes.iter()).find(|w| {
+            w.copy.is_none() && w.file == file && w.at <= at && end <= w.at + w.bytes.len() as u64
+        });
         if let Some(w) = covering {
             let from = (at - w.at) as usize;
             out.copy_from_slice(&w.bytes[from..from + out.len()]);
@@ -511,10 +719,33 @@ impl Parts {
         let mut counts = self.counts.get();
         counts.holders = counts.holders.max(2);
         self.counts.set(counts);
-        let pending: Vec<Write> = self.writes.borrow_mut().drain(..).collect();
-        self.run_job(s, job)?;
+        let pending = self.writes.borrow_mut().clear();
+        self.whole = true;
+        let ran = self.run_job(s, job);
+        self.whole = false;
+        ran?;
         let result = self.publish_now(s);
-        self.writes.borrow_mut().extend(pending);
+        let mut queue = self.writes.borrow_mut();
+        for write in pending {
+            queue.push(write);
+        }
         result
+    }
+}
+
+impl Parts {
+    /// Whether the holder's work goes on in a later call.
+    #[cfg(any(test, feature = "observe"))]
+    pub(crate) fn holder_builds(&self) -> bool {
+        self.holder.as_ref().is_some_and(|h| h.building.is_some())
+    }
+
+    /// The bytes of keys and values the holder's work keeps between calls.
+    #[cfg(any(test, feature = "observe"))]
+    pub(crate) fn walk_held(&self) -> u64 {
+        match self.holder.as_ref().and_then(|h| h.building.as_ref()) {
+            Some(Building::Walk(walked)) => walked.held(),
+            _ => 0,
+        }
     }
 }

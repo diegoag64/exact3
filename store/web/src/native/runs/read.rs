@@ -10,7 +10,7 @@ use crate::rows::Rows;
 use crate::run::{Cursor, Run as Image, HELD, POINTED};
 use exact_store_api::{Bound, Range, Refusal, Value};
 use exact_store_files::{FileLayer, FileNumber, Refusal as FileRefusal};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::ops::RangeBounds;
 use std::rc::Rc;
@@ -114,6 +114,8 @@ pub(crate) struct Window<'a, F> {
     pub(crate) file: u32,
     pub(crate) offset: u64,
     pub(crate) length: u64,
+    /// The layout's count of bytes read from the run files.
+    pub(crate) read: &'a Cell<u64>,
 }
 
 impl<F: FileLayer> FileLayer for Window<'_, F> {
@@ -125,6 +127,7 @@ impl<F: FileLayer> FileLayer for Window<'_, F> {
         if at + out.len() as u64 > self.length {
             return Err(FileRefusal::ShortRead);
         }
+        self.read.set(self.read.get() + out.len() as u64);
         self.files.read(self.file, self.offset + at, out)
     }
 
@@ -206,6 +209,8 @@ impl<F: FileLayer + super::RunFiles> PageIo<'_, F> {
         self.files
             .read(at.file, at.offset, page)
             .map_err(file_error)?;
+        let read = &self.parts.read;
+        read.set(read.get() + PAGE as u64);
         self.parts.count_read(0);
         Ok(())
     }
@@ -308,7 +313,7 @@ impl Parts {
         }
         self.count_read(1);
         self.check(files, part.file, Some(false))?;
-        let mut window = window(files, part);
+        let mut window = window(files, part, &self.read);
         let file = crate::run::File {
             number: part.file,
             length: part.length.into(),
@@ -351,7 +356,7 @@ impl Parts {
             let mut requests = [(key, 0)];
             let mut answer = [None];
             run.points(
-                &mut window(files, &part),
+                &mut window(files, &part, &self.read),
                 &mut requests,
                 &mut answer,
                 Some(self.wide.clone()),
@@ -385,7 +390,7 @@ impl Parts {
             let mut point = |files: &mut _, part: &Part, group: &mut [(&[u8], usize)]| {
                 let image = self.open(files, part)?;
                 image.points(
-                    &mut window(files, part),
+                    &mut window(files, part, &self.read),
                     group,
                     answers,
                     Some(self.wide.clone()),
@@ -435,7 +440,7 @@ impl Parts {
             let run = self.open(files, &part)?;
             let mut path = crate::run::Path::default();
             if run.may_hold(
-                &mut window(files, &part),
+                &mut window(files, &part, &self.read),
                 &mut path,
                 key,
                 #[cfg(test)]
@@ -583,12 +588,13 @@ fn below(lo: Bound<&[u8]>, key: &[u8]) -> bool {
     }
 }
 
-pub(crate) fn window<'a, F>(files: &'a mut F, part: &Part) -> Window<'a, F> {
+pub(crate) fn window<'a, F>(files: &'a mut F, part: &Part, read: &'a Cell<u64>) -> Window<'a, F> {
     Window {
         files,
         file: part.file,
         offset: part.offset,
         length: part.length.into(),
+        read,
     }
 }
 
@@ -714,7 +720,7 @@ impl Chain {
             if cursor.lacks() {
                 cursor.load(
                     run,
-                    &mut window(files, part),
+                    &mut window(files, part, &parts.read),
                     within,
                     #[cfg(test)]
                     Defect::None,
@@ -732,6 +738,17 @@ impl Chain {
 
     pub(crate) fn entry(&self) -> Option<(&[u8], Option<&[u8]>)> {
         self.open.as_ref().and_then(|(_, _, cursor)| cursor.entry())
+    }
+
+    /// Seeded: the part a forward walk over listed parts is in is opened again at its
+    /// next fill and read from its start.
+    #[cfg(any(test, feature = "observe"))]
+    pub(crate) fn reopen(&mut self) {
+        if let (Source::Listed(_, next), Some(_), false) =
+            (&mut self.source, &self.open, self.reverse)
+        {
+            (*next, self.open) = (*next - 1, None);
+        }
     }
 
     /// Whether the entry the walk is on holds a pointer.

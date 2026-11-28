@@ -156,6 +156,7 @@ impl Parts {
         files
             .read(p.file, p.offset, &mut value)
             .map_err(file_error)?;
+        self.read.set(self.read.get() + u64::from(p.length));
         self.count_read(2);
         #[cfg(any(test, feature = "observe"))]
         if self.seed == super::Seed::UncheckedValues {

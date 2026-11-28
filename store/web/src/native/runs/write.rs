@@ -12,9 +12,9 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use super::super::parts::table::{Table, PAGE};
-use super::super::parts::{Cutter, Limits, Out, Part, Plan, Source, Step};
+use super::super::parts::{Cutter, Limits, Out, Part, Source};
 use super::read::{Chain, PageIo};
-use super::values::{Change, Form};
+use super::walk::{Walk, Walking};
 #[cfg(any(test, feature = "observe"))]
 use super::RunFile;
 use super::{ready, Frozen, Layout, Parts, Run, RunFiles};
@@ -110,14 +110,27 @@ pub(crate) struct Appends {
 impl Appends {
     /// Appends `bytes`, going on in the spare where the open file would pass its seal, and
     /// answers their place. A call appends them later (`hold`).
-    #[cfg_attr(not(any(test, feature = "observe")), allow(unused_variables))]
     pub(crate) fn append<F: FileLayer + RunFiles>(
         &mut self,
         files: &mut F,
         bytes: &[u8],
         cause: Cause,
     ) -> Result<(u32, u64), Refusal> {
-        if self.file == 0 || (self.end + bytes.len() as u64 > self.seal && self.end > UNIT) {
+        let (file, at) = self.place(files, bytes.len() as u64)?;
+        let value = matches!(cause, Cause::Value);
+        super::hold::hold(&self.writes, file, at, bytes, value);
+        self.placed(file, at, bytes.len() as u64, cause);
+        Ok((file, at))
+    }
+
+    /// Where `length` bytes go.
+    #[cfg_attr(not(any(test, feature = "observe")), allow(unused_variables))]
+    fn place<F: FileLayer + RunFiles>(
+        &mut self,
+        files: &mut F,
+        length: u64,
+    ) -> Result<(u32, u64), Refusal> {
+        if self.file == 0 || (self.end + length > self.seal && self.end > UNIT) {
             #[cfg(any(test, feature = "observe"))]
             if let Some((ahead, made)) = &mut self.inline {
                 let number = *ahead;
@@ -134,15 +147,32 @@ impl Appends {
                 None => return Err(Refusal::Full),
             }
         }
-        let (file, at) = (self.file, self.end);
-        let value = matches!(cause, Cause::Value);
-        super::hold::hold(&self.writes, file, at, bytes, value);
-        self.end = at + bytes.len() as u64;
+        Ok((self.file, self.end))
+    }
+
+    /// Notes `length` bytes held at `at` of `file`.
+    fn placed(&mut self, file: u32, at: u64, length: u64, cause: Cause) {
+        self.end = at + length;
         match self.touched.iter_mut().find(|(f, _)| *f == file) {
             Some((_, end)) => *end = self.end,
             None => self.touched.push((file, self.end)),
         }
-        self.written[cause as usize] += bytes.len() as u64;
+        self.written[cause as usize] += length;
+    }
+
+    /// Holds a copy of `length` bytes, read by the call that appends it, going on in the
+    /// spare as `append` does, and answers its place.
+    pub(crate) fn copy<F: FileLayer + RunFiles>(
+        &mut self,
+        files: &mut F,
+        length: u64,
+        copy: super::hold::Copy,
+        cause: Cause,
+    ) -> Result<(u32, u64), Refusal> {
+        let (file, at) = self.place(files, length)?;
+        let value = matches!(cause, Cause::Value);
+        super::hold::hold_copy(&self.writes, file, at, copy, value);
+        self.placed(file, at, length, cause);
         Ok((file, at))
     }
 
@@ -154,7 +184,7 @@ impl Appends {
 }
 
 /// A row the cutter has been given and the writer holds until its part is decided.
-struct Row {
+pub(crate) struct Row {
     key: Vec<u8>,
     value: Option<Vec<u8>>,
     hash: Option<u32>,
@@ -285,8 +315,8 @@ impl Encoder {
 }
 
 impl Parts {
-    /// Runs a flush into a run of its own whole, and a merge one slice at a time, and
-    /// publishes what it wrote.
+    /// Begins a flush into a run of its own, published whole, or a merge's slice: what it
+    /// reads, where it appends and its walk, which goes on across calls (`walk_job`).
     pub(crate) fn run_job<F: FileLayer + FileInventory + RunFiles>(
         &mut self,
         s: &mut WebStore<F>,
@@ -305,18 +335,92 @@ impl Parts {
         let lists: Vec<Rc<Vec<Part>>> = (0..self.list.len())
             .map(|at| self.list[at].held.borrow().clone().expect("a loaded run"))
             .collect();
-        #[cfg(any(test, feature = "observe"))]
-        let kind = self.kind(job, &s.options);
         let stream = self.stream(job);
         let mut out = self.appends(stream, s.ahead);
         if job.frozen {
             out.apart = Some(Box::new(self.appends(super::spare::VALUES, s.ahead)));
         }
         // A merge, and a flush that merges into runs, are published in slices.
-        if job.to > job.from {
-            let frozen = job.frozen.then(|| Frozen::of(&s.frozen));
-            let started = self.merge_slice(files, &lists, job, frozen.as_ref(), &mut out)?;
-            drop(frozen);
+        let (resume, starts, log, walk) = match job.to > job.from {
+            true => {
+                let frozen = job.frozen.then(|| Frozen::of(&s.frozen));
+                self.merge_begin(&lists, job, frozen.as_ref())
+            }
+            false => {
+                let last = self.frozen_last.unwrap_or(0);
+                let (after, kept, fixed) = (None, Vec::new(), Vec::new());
+                let (stop, to) = (u64::MAX, job.to);
+                let walk = Walk {
+                    stop,
+                    after,
+                    kept,
+                    fixed,
+                    to,
+                    last,
+                };
+                (None, Vec::new(), 0, walk)
+            }
+        };
+        let walked = Walked {
+            job,
+            #[cfg(any(test, feature = "observe"))]
+            kind: self.kind(job, &s.options),
+            stream,
+            out,
+            lists,
+            starts,
+            resume,
+            log,
+            walking: Walking::new(walk),
+        };
+        self.walk_job(s, Box::new(walked))
+    }
+
+    /// Goes on with the walk of a flush or a merge's slice; once it ends, writes the
+    /// output's tables, puts its list in place and prepares its publication.
+    pub(crate) fn walk_job<F: FileLayer + FileInventory + RunFiles>(
+        &mut self,
+        s: &mut WebStore<F>,
+        mut w: Box<Walked>,
+    ) -> Result<(), Refusal> {
+        let files = s.files.get_mut();
+        let merge = w.job.to > w.job.from;
+        let written = {
+            let frozen = w.job.frozen.then(|| Frozen::of(&s.frozen).from(w.log));
+            let Walked {
+                job,
+                lists,
+                starts,
+                out,
+                walking,
+                ..
+            } = &mut *w;
+            let older: Vec<&[Part]> = (lists[job.to..].iter()).map(|l| &l[..]).collect();
+            let inputs: Vec<&[Part]> = match merge {
+                true => (lists[job.from..job.to].iter().zip(starts.iter()))
+                    .map(|(l, &s)| &l[s..])
+                    .collect(),
+                false => Vec::new(),
+            };
+            self.walk(files, &inputs, &older, frozen.as_ref(), out, walking)?
+        };
+        let Some(written) = written else {
+            self.building = Some(super::hold::Building::Walk(w));
+            return Ok(());
+        };
+        let Walked {
+            job,
+            stream,
+            mut out,
+            lists,
+            starts,
+            resume,
+            ..
+        } = *w;
+        #[cfg(any(test, feature = "observe"))]
+        let kind = w.kind;
+        if merge {
+            let started = self.merge_end(files, &lists, job, &starts, resume, written, &mut out)?;
             let ended = self.merging.is_none();
             let published = Job {
                 frozen: job.frozen && ended,
@@ -328,17 +432,6 @@ impl Parts {
             let _ = started;
             return Ok(());
         }
-        let frozen = Frozen::of(&s.frozen);
-        let last = self.frozen_last.unwrap_or(0);
-        let older: Vec<&[Part]> = lists.iter().map(|l| &l[..]).collect();
-        let walk = Walk {
-            stop: u64::MAX,
-            after: None,
-            kept: &[],
-            fixed: &[],
-            to: job.to,
-        };
-        let written = self.write(files, &[], &older, Some(&frozen), last, &mut out, &walk)?;
         self.account(&written.changes, None)?;
         let output = written.output;
         self.count_short(&output);
@@ -355,7 +448,6 @@ impl Parts {
             Some(root) => Some(self.run_of(files, root, output)?),
             None => None,
         };
-        drop(frozen);
         // A flush of its own lists a run ahead of a merge in progress.
         if let Some(merging) = &mut self.merging {
             let added = usize::from(run.is_some());
@@ -479,7 +571,7 @@ impl Parts {
     }
 
     /// The part limits: the check's where it scales them down.
-    fn limits(&self) -> Limits {
+    pub(crate) fn limits(&self) -> Limits {
         #[cfg(any(test, feature = "observe"))]
         return self.limits;
         #[cfg(not(any(test, feature = "observe")))]
@@ -527,160 +619,8 @@ impl Parts {
         end.next_multiple_of(UNIT)
     }
 
-    /// The job's output parts, in key order: each component of the plan, rewritten through
-    /// the cutter or moved, its rows read through a cursor an input as they are written.
-    /// Where `walk.stop` bytes are appended, it stops at the end of a part it has written
-    /// and answers that part's last key; rows it holds past it are read again by the next
-    /// slice.
-    pub(crate) fn write<F: FileLayer + RunFiles>(
-        &self,
-        files: &mut F,
-        inputs: &[&[Part]],
-        older: &[&[Part]],
-        frozen: Option<&Frozen<'_>>,
-        last: u64,
-        out: &mut Appends,
-        walk: &Walk<'_>,
-    ) -> Result<Written, Refusal> {
-        let families = self.families.clone();
-        let log = frozen.map(|f| f as &dyn super::super::parts::Keys);
-        let mut plan = Plan::new(log, inputs, &families);
-        plan.fixed = walk.fixed.to_vec();
-        #[cfg(any(test, feature = "observe"))]
-        {
-            plan.seed = match self.seed {
-                super::Seed::RewriteAll => super::super::parts::Seed::RewriteAll,
-                super::Seed::FirstKeyOnly => super::super::parts::Seed::FirstKeyOnly,
-                _ => super::super::parts::Seed::None,
-            };
-        }
-        #[allow(unused_mut)]
-        let mut limits = self.limits();
-        #[cfg(any(test, feature = "observe"))]
-        if self.seed == super::Seed::NoFloor {
-            limits.floor = 0;
-        }
-        let mut cutter = Cutter::new(limits, &families, older);
-        if let Some(after) = walk.after {
-            cutter.resume(after, walk.kept);
-        }
-        #[cfg(any(test, feature = "observe"))]
-        {
-            cutter.seed = match self.seed {
-                super::Seed::NoGapCut => super::super::parts::Seed::NoGapCut,
-                _ => super::super::parts::Seed::None,
-            };
-        }
-        let mut writer = Writer {
-            held: VecDeque::new(),
-            bytes: 0,
-            output: Vec::new(),
-            charge: Charge::default(),
-            family: usize::MAX,
-            last,
-        };
-        let mut changes = Vec::new();
-        let stopped = |out: &Appends, writer: &Writer| {
-            let done = out.total() >= walk.stop;
-            let last = writer.output.last().filter(|_| done);
-            last.map(|part| part.last.clone())
-        };
-        loop {
-            let remain = |part: &Part| overlaps(older, part);
-            let Some(step) = plan.next(remain) else { break };
-            match step {
-                Step::Move(input, index) => {
-                    #[cfg(any(test, feature = "observe"))]
-                    if self.seed == super::Seed::CopyMove {
-                        let rows = self.rows(files, &[inputs[input][index].clone()])?;
-                        for (key, value, hash, pointer) in rows {
-                            writer.row(&mut cutter, &families, key, value, hash, pointer);
-                        }
-                        self.drain(files, inputs, &mut cutter, &mut writer, out)?;
-                        continue;
-                    }
-                    cutter.moved(input, index, &inputs[input][index]);
-                }
-                Step::Rewrite { log, parts } => {
-                    let log = frozen.map_or(&[][..], |f| &f.0[log]);
-                    let mut merge = Merge::new(log, inputs, &parts);
-                    #[allow(unused_mut)]
-                    let mut collected: Option<VecDeque<Merged>> = None;
-                    #[cfg(any(test, feature = "observe"))]
-                    if self.seed == super::Seed::CollectComponent {
-                        let mut all = VecDeque::new();
-                        while let Some(row) = merge.next(self, files, &mut changes)? {
-                            all.push_back(row);
-                        }
-                        let bytes = all.iter().map(|r| row_bytes(&r.0, r.1.as_deref())).sum();
-                        self.note_held(all.len() as u64, bytes);
-                        collected = Some(all);
-                    }
-                    loop {
-                        let row = match &mut collected {
-                            Some(all) => all.pop_front(),
-                            None => merge.next(self, files, &mut changes)?,
-                        };
-                        let Some((key, value, hash, form)) = row else {
-                            break;
-                        };
-                        if value.is_none() && !self.keeps_delete(files, walk.to, &key)? {
-                            continue;
-                        }
-                        let (value, pointer) =
-                            self.apart(files, out, &key, value, form, &mut changes)?;
-                        writer.row(&mut cutter, &families, key, value, hash, pointer);
-                        self.note_held(writer.held.len() as u64, writer.bytes);
-                        self.drain(files, inputs, &mut cutter, &mut writer, out)?;
-                        if let Some(after) = stopped(out, &writer) {
-                            return Ok(Written::stopped(writer, after, &cutter, changes));
-                        }
-                    }
-                }
-            }
-            self.drain(files, inputs, &mut cutter, &mut writer, out)?;
-            if let Some(after) = stopped(out, &writer) {
-                return Ok(Written::stopped(writer, after, &cutter, changes));
-            }
-        }
-        cutter.finish();
-        self.drain(files, inputs, &mut cutter, &mut writer, out)?;
-        Ok(Written {
-            output: writer.output,
-            stopped: None,
-            kept: Vec::new(),
-            changes,
-        })
-    }
-
-    /// Whether a delete is written: where a run older than the output may hold its key.
-    fn keeps_delete<F: FileLayer + RunFiles>(
-        &self,
-        files: &mut F,
-        to: usize,
-        key: &[u8],
-    ) -> Result<bool, Refusal> {
-        #[cfg(any(test, feature = "observe"))]
-        if self.seed == super::Seed::DropDeletes {
-            return Ok(false);
-        }
-        self.may_hold(files, to, key)
-    }
-
-    /// Raises the high-water mark of rows and bytes a job holds.
-    #[inline]
-    fn note_held(&self, _rows: u64, _bytes: u64) {
-        #[cfg(any(test, feature = "observe"))]
-        {
-            let mut counts = self.counts.get();
-            counts.held[0] = counts.held[0].max(_rows);
-            counts.held[1] = counts.held[1].max(_bytes);
-            self.counts.set(counts);
-        }
-    }
-
     /// Writes the parts the cutter has decided.
-    fn drain<F: FileLayer + RunFiles>(
+    pub(crate) fn drain<F: FileLayer + RunFiles>(
         &self,
         files: &mut F,
         inputs: &[&[Part]],
@@ -763,6 +703,7 @@ impl Parts {
     ) -> Result<(), Refusal> {
         let (bytes, mut part) = encoder.finish(writer.last)?;
         (part.file, part.offset) = out.append(files, &bytes, Cause::Part)?;
+        self.count_built(part.rows);
         writer.output.push(part);
         self.count_part(0);
         #[cfg(any(test, feature = "observe"))]
@@ -772,6 +713,18 @@ impl Parts {
             self.counts.set(counts);
         }
         Ok(())
+    }
+
+    /// A part built or copied for a job, of `_entries` encoded entries.
+    #[inline]
+    pub(crate) fn count_built(&self, _entries: u64) {
+        #[cfg(any(test, feature = "observe"))]
+        {
+            let mut counts = self.counts.get();
+            counts.built[1] += 1;
+            counts.built[2] += _entries;
+            self.counts.set(counts);
+        }
     }
 
     #[inline]
@@ -786,7 +739,7 @@ impl Parts {
 
     /// Every row of `parts`, which follow one another in key order, with whether it holds a
     /// pointer.
-    fn rows<F: FileLayer + RunFiles>(
+    pub(crate) fn rows<F: FileLayer + RunFiles>(
         &self,
         files: &mut F,
         parts: &[Part],
@@ -972,28 +925,31 @@ impl Parts {
     }
 }
 
-/// Whether a part of a run older than the output lies within `part`'s interval, so its
-/// deletes may hide a key there.
-fn overlaps(older: &[&[Part]], part: &Part) -> bool {
-    older.iter().any(|list| {
-        let at = list.partition_point(|p| p.last < part.first);
-        list.get(at).is_some_and(|p| p.first <= part.last)
-    })
-}
-
 /// The rows given to the cutter and not yet written, and the parts written so far.
-struct Writer {
-    held: VecDeque<Row>,
+pub(crate) struct Writer {
+    pub(crate) held: VecDeque<Row>,
     /// The bytes of keys and values `held` holds.
-    bytes: u64,
-    output: Vec<Part>,
+    pub(crate) bytes: u64,
+    pub(crate) output: Vec<Part>,
     charge: Charge,
     family: usize,
     last: u64,
 }
 
 impl Writer {
-    fn row(
+    /// A writer whose parts state the commit `last`.
+    pub(crate) fn new(last: u64) -> Self {
+        Self {
+            held: VecDeque::new(),
+            bytes: 0,
+            output: Vec::new(),
+            charge: Charge::default(),
+            family: usize::MAX,
+            last,
+        }
+    }
+
+    pub(crate) fn row(
         &mut self,
         cutter: &mut Cutter<'_>,
         families: &super::super::parts::Families,
@@ -1019,7 +975,7 @@ impl Writer {
     }
 }
 
-fn row_bytes(key: &[u8], value: Option<&[u8]>) -> u64 {
+pub(crate) fn row_bytes(key: &[u8], value: Option<&[u8]>) -> u64 {
     (key.len() + value.map_or(0, <[u8]>::len)) as u64
 }
 
@@ -1029,130 +985,26 @@ impl Row {
     }
 }
 
-/// A row of a component as a merge yields it: key, value, pointer or a delete, key-checksum
-/// and the form its value takes.
-type Merged = (Vec<u8>, Option<Vec<u8>>, Option<u32>, Form);
-
-/// How far a job's walk goes: the bytes after which it stops at a part's end, the last key
-/// a previous slice's output holds and the families keeping a small part in it, the parts
-/// that must be rewritten rather than moved, and the first run older than the output.
-pub(crate) struct Walk<'w> {
-    pub(crate) stop: u64,
-    pub(crate) after: Option<&'w [u8]>,
-    pub(crate) kept: &'w [usize],
-    pub(crate) fixed: &'w [(u32, u64)],
-    pub(crate) to: usize,
+/// A flush, or a merge's slice, whose walk goes on across calls: the job, its kind as the
+/// counts index it, its stream and appends, the part lists its inputs were read from, where
+/// each input begins and the merge a slice goes on with, the first of the frozen log's keys
+/// it reads, and its walk.
+pub(crate) struct Walked {
+    job: Job,
+    #[cfg(any(test, feature = "observe"))]
+    kind: usize,
+    stream: usize,
+    out: Appends,
+    lists: Vec<Rc<Vec<Part>>>,
+    starts: Vec<usize>,
+    resume: Option<super::slice::Merging>,
+    log: usize,
+    walking: Walking,
 }
 
-/// What a walk wrote: its output parts in key order, and where it stopped, the last key
-/// they hold and the families keeping a small part; and the pointers it wrote and dropped,
-/// which change value files' referenced bytes at the keys the published root holds.
-pub(crate) struct Written {
-    pub(crate) output: Vec<Part>,
-    pub(crate) stopped: Option<Vec<u8>>,
-    pub(crate) kept: Vec<usize>,
-    pub(crate) changes: Vec<Change>,
-}
-
-impl Written {
-    fn stopped(writer: Writer, after: Vec<u8>, cutter: &Cutter<'_>, changes: Vec<Change>) -> Self {
-        Self {
-            output: writer.output,
-            stopped: Some(after),
-            kept: cutter.kept(),
-            changes,
-        }
-    }
-}
-
-/// A component's rows, the newest version of each key winning, read through the frozen
-/// log's keys and one cursor an input: what it holds is a block a cursor.
-struct Merge<'f> {
-    log: &'f [(&'f [u8], Option<&'f [u8]>)],
-    chains: Vec<Chain>,
-}
-
-impl<'f> Merge<'f> {
-    /// `parts` are (input, index), sorted, newest input first.
-    fn new(
-        log: &'f [(&'f [u8], Option<&'f [u8]>)],
-        inputs: &[&[Part]],
-        parts: &[(usize, usize)],
-    ) -> Self {
-        let mut chains = Vec::new();
-        let mut at = 0;
-        while at < parts.len() {
-            let input = parts[at].0;
-            let mut list = Vec::new();
-            while at < parts.len() && parts[at].0 == input {
-                list.push(inputs[input][parts[at].1].clone());
-                at += 1;
-            }
-            chains.push(Chain::whole(list, 256 << 10));
-        }
-        Self { log, chains }
-    }
-
-    /// The next row; each older version of its key it passes that holds a pointer is
-    /// dropped, and its length goes to `changes`.
-    fn next<F: FileLayer + RunFiles>(
-        &mut self,
-        parts: &Parts,
-        files: &mut F,
-        changes: &mut Vec<Change>,
-    ) -> Result<Option<Merged>, Refusal> {
-        let unbounded = (std::ops::Bound::Unbounded, std::ops::Bound::Unbounded);
-        for chain in &mut self.chains {
-            chain.fill(parts, files, unbounded)?;
-        }
-        // The least key, from the newest source that holds it.
-        let mut best: Option<(&[u8], usize)> = self.log.first().map(|row| (row.0, 0));
-        for (at, chain) in self.chains.iter().enumerate() {
-            if let Some((key, _)) = chain.entry() {
-                if best.is_none_or(|(least, _)| key < least) {
-                    best = Some((key, at + 1));
-                }
-            }
-        }
-        let Some((_, from)) = best else {
-            return Ok(None);
-        };
-        let row: Merged = match from {
-            0 => {
-                let (key, value) = self.log[0];
-                (key.to_vec(), value.map(<[u8]>::to_vec), None, Form::Log)
-            }
-            _ => {
-                let chain = &self.chains[from - 1];
-                let (key, value) = chain.entry().expect("an entry");
-                let form = match chain.pointer() {
-                    true => Form::Pointer,
-                    false => Form::Inline,
-                };
-                let row = (key.to_vec(), value.map(<[u8]>::to_vec), chain.hash());
-                (row.0, row.1, row.2, form)
-            }
-        };
-        if self.log.first().is_some_and(|r| r.0 == row.0.as_slice()) {
-            self.log = &self.log[1..];
-        }
-        for (at, chain) in self.chains.iter_mut().enumerate() {
-            let Some((key, value)) = chain.entry() else {
-                continue;
-            };
-            if key != row.0.as_slice() {
-                continue;
-            }
-            if at + 1 != from && chain.pointer() {
-                let pointer = super::values::Pointer::decode(value.unwrap_or_default())?;
-                changes.push(Change {
-                    key: row.0.clone(),
-                    file: pointer.file,
-                    bytes: -i64::from(pointer.length),
-                });
-            }
-            chain.advance();
-        }
-        Ok(Some(row))
+impl Walked {
+    /// The bytes of keys and values its walk holds between calls.
+    pub(crate) fn held(&self) -> u64 {
+        self.walking.held()
     }
 }

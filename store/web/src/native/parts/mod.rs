@@ -18,8 +18,8 @@ mod cut;
 mod plan;
 pub mod table;
 
-pub use cut::{Cutter, Out, Source};
-pub use plan::{Keys, Plan, Step};
+pub use cut::{Cut, Cutter, Out, Source};
+pub use plan::{Keys, Plan, Planned, Step};
 
 /// A part as its run's table lists it (§2.4): where it lies, its footer's checksum, its
 /// inclusive key interval, and what the level rules sum.

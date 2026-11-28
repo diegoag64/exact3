@@ -17,7 +17,8 @@
 use super::super::parts::table::Table;
 use super::super::parts::Part;
 use super::read::{Chain, PageIo};
-use super::write::{Appends, Walk};
+use super::walk::{Walk, Written};
+use super::write::Appends;
 use super::{Frozen, Parts, Run};
 use crate::maintenance::Job;
 use exact_store_api::Refusal;
@@ -56,40 +57,56 @@ impl Parts {
         self.seal / 16 * 3
     }
 
-    /// One slice of the merge `job`, its tables written and its list in place; whether it
-    /// began the merge.
-    pub(crate) fn merge_slice<F: FileLayer + super::RunFiles>(
+    /// Where a slice of the merge `job` begins: the merge it goes on with, the first part
+    /// of each input above what the output holds, the first of the frozen log's keys above
+    /// it, and its walk. The log's keys state no commit in its parts, as a merge's do, since
+    /// the runs' commit is the root's until the flush ends.
+    pub(crate) fn merge_begin(
         &mut self,
-        files: &mut F,
         lists: &[Rc<Vec<Part>>],
         job: Job,
         frozen: Option<&Frozen<'_>>,
-        out: &mut Appends,
-    ) -> Result<bool, Refusal> {
+    ) -> (Option<Merging>, Vec<usize>, usize, Walk) {
         let resume = self.merging.take();
         let resume = resume.filter(|m| (m.frozen, m.from, m.to) == (job.frozen, job.from, job.to));
         let after = resume.as_ref().map(|m| m.after.as_slice());
-        // The frozen log's keys above what the output holds; its parts state no commit,
-        // as a merge's do, since the runs' commit is the root's until the flush ends.
-        let log = frozen.map(|f| {
-            let at = after.map_or(0, |b| f.0.partition_point(|row| row.0 <= b));
-            Frozen(f.0[at..].to_vec())
+        let log = frozen.map_or(0, |f| {
+            after.map_or(0, |b| f.0.partition_point(|row| row.0 <= b))
         });
         let full = &lists[job.from..job.to];
         let starts: Vec<usize> = full
             .iter()
             .map(|list| after.map_or(0, |b| list.partition_point(|p| p.first.as_slice() <= b)))
             .collect();
-        let inputs: Vec<&[Part]> = full.iter().zip(&starts).map(|(l, &s)| &l[s..]).collect();
-        let older: Vec<&[Part]> = lists[job.to..].iter().map(|l| &l[..]).collect();
         let walk = Walk {
             stop: self.stop(),
-            after,
-            kept: resume.as_ref().map_or(&[], |m| &m.kept),
-            fixed: resume.as_ref().map_or(&[], |m| &m.narrowed),
+            after: after.map(<[u8]>::to_vec),
+            kept: resume.as_ref().map_or_else(Vec::new, |m| m.kept.clone()),
+            fixed: resume
+                .as_ref()
+                .map_or_else(Vec::new, |m| m.narrowed.clone()),
             to: job.to,
+            last: 0,
         };
-        let written = self.write(files, &inputs, &older, log.as_ref(), 0, out, &walk)?;
+        (resume, starts, log, walk)
+    }
+
+    /// Ends a slice of the merge `job` whose walk wrote `written` from the inputs in `lists`
+    /// beginning at `starts`: its tables written and its list in place. Answers whether it
+    /// began the merge.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn merge_end<F: FileLayer + super::RunFiles>(
+        &mut self,
+        files: &mut F,
+        lists: &[Rc<Vec<Part>>],
+        job: Job,
+        starts: &[usize],
+        resume: Option<Merging>,
+        written: Written,
+        out: &mut Appends,
+    ) -> Result<bool, Refusal> {
+        let full = &lists[job.from..job.to];
+        let inputs: Vec<&[Part]> = full.iter().zip(starts).map(|(l, &s)| &l[s..]).collect();
         self.account(&written.changes, written.stopped.as_deref())?;
         self.count_short(&written.output);
         let stopped = written.stopped.as_deref();

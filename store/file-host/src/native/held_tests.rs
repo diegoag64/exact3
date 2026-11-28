@@ -53,6 +53,17 @@ pub(super) fn value(n: usize) -> Vec<u8> {
     vec![n as u8; if n % 2 == 1 { 6_000 } else { 1_500 }]
 }
 
+/// `value`, but the ninth's, whose flush is discarded, is 16,000 bytes, more than its value
+/// file has room for: the flush appends it to a staged spare from its first append call, so
+/// the discard hands the spare back. A flush built across calls is discarded before it
+/// builds the pages that first use a staged spare in `value`'s history.
+fn spare_value(n: usize) -> Vec<u8> {
+    match n {
+        9 => vec![9; 16_000],
+        _ => value(n),
+    }
+}
+
 /// The history's host: a small level size, seal and part size, four families, calls of 1
 /// KiB, and a failed run write answered `Full`.
 pub(super) fn host() -> NativeDirectory {
@@ -83,8 +94,11 @@ pub(super) struct Did {
     synced: bool,
     rooted: bool,
     discarded: bool,
-    /// Whether the job the call began first used a staged spare.
+    /// Whether the job the call began first used a staged spare; whether the call went on
+    /// with a job's work a call before it left building, and whether it leaves it building.
     first_used: bool,
+    built: bool,
+    building: bool,
 }
 
 fn events(h: &Handle) -> Vec<NativeOp> {
@@ -104,14 +118,18 @@ fn one(h: &mut Handle) -> (Did, Result<bool, Refusal>) {
         synced: after.steps[1] > before.steps[1],
         rooted: after.steps[2] > before.steps[2],
         discarded: after.discarded > before.discarded,
-        first_used: after.first_uses > before.first_uses,
+        // A holder discarded before its publication is built hands its spare back.
+        first_used: after.first_uses > before.first_uses || after.returned > before.returned,
+        built: after.builds > before.builds,
+        building: after.building,
     };
     (did, answer)
 }
 
 /// The `Full` call: maintenance calls until a job holds appends it made in a call, then
-/// calls without free space until one is refused and discards the holder; appends within
-/// units the medium has charged need no space. `each` sees every call and what it did.
+/// calls without free space until
+/// one is refused and discards the holder; appends within units the medium has charged need
+/// no space. `each` sees every call and what it did.
 pub(super) fn refuse(
     h: &mut Handle,
     host: &NativeDirectory,
@@ -165,6 +183,12 @@ struct Places {
     across: usize,
     before_sync: usize,
     before_root: usize,
+    /// Cuts inside a call that went on building a job, and at the start of one whose call
+    /// before it left the job building.
+    building: usize,
+    between_builds: usize,
+    /// Whether the last call left a job building.
+    unbuilt: bool,
 }
 
 impl Places {
@@ -182,6 +206,12 @@ impl Places {
         if let Some(h) = self.after {
             *self.by_holder.entry(h).or_default() += images;
         }
+        if did.built {
+            self.building += images;
+        }
+        if first && did.built && self.unbuilt {
+            self.between_builds += images;
+        }
     }
     fn begin(&mut self, did: Did) {
         if did.appended && self.appends == 0 {
@@ -197,7 +227,7 @@ impl Places {
         }
     }
     fn end(&mut self, did: Did) {
-        self.last = None;
+        (self.last, self.unbuilt) = (None, did.building);
         if did.appended {
             (self.appends, self.last) = (self.appends + 1, Some("append"));
         }
@@ -206,6 +236,9 @@ impl Places {
         }
         if did.rooted {
             (self.appends, self.after, self.last) = (0, None, None);
+        }
+        if did.first_used {
+            self.first_used.insert(self.holder);
         }
         if did.discarded {
             self.discarded.insert(self.holder);
@@ -237,6 +270,13 @@ impl Places {
 /// calls reach the model: each sync call's barriers after the root call that follows it.
 /// Answers its counts.
 pub(super) fn held_cuts(seed: Seed, defect: Defect, early: bool) -> Result<String, String> {
+    held_cuts_of(false, seed, defect, early)
+}
+
+/// `held_cuts`, on `spare_value`'s history where `spare` is set; a place inside a discarded
+/// holder that first used a staged spare is asked of that history alone.
+fn held_cuts_of(spare: bool, seed: Seed, defect: Defect, early: bool) -> Result<String, String> {
+    let value: fn(usize) -> Vec<u8> = if spare { spare_value } else { value };
     let root = tempfile::tempdir().unwrap();
     let host = host().with_seed(seed);
     let mut h = host.create(root.path(), 11, 1).unwrap();
@@ -253,7 +293,12 @@ pub(super) fn held_cuts(seed: Seed, defect: Defect, early: bool) -> Result<Strin
                 let row = Operation::Put(vec![key(n)], value(n));
                 h.commit(&Batch::new([row]).unwrap(), Durability::Strict)
                     .unwrap();
-                calls.push((events(&h), Did::default()));
+                let building = h.layout_counts().building;
+                let did = Did {
+                    building,
+                    ..Did::default()
+                };
+                calls.push((events(&h), did));
             }
             Call::Full => refuse(&mut h, &host, |h, did| calls.push((events(h), did)))?,
             Call::Rest => loop {
@@ -308,7 +353,7 @@ pub(super) fn held_cuts(seed: Seed, defect: Defect, early: bool) -> Result<Strin
     }
     let c = h.layout_counts();
     let reading = format!(
-        "{images} images, {} restarts; append calls a job at most by kind (flush, merge, cleaning, relocation) {:?}; calls {:?}; {} holders discarded; images cut at an append call after the first {}, between an append call and the sync call {}, between the sync and the root {}, inside a discarded holder {} ({} of them one that first used a staged spare); {:?}",
+        "{images} images, {} restarts; append calls a job at most by kind (flush, merge, cleaning, relocation) {:?}; calls {:?}; {} holders discarded; images cut at an append call after the first {}, between an append call and the sync call {}, between the sync and the root {}, inside a discarded holder {} ({} of them one that first used a staged spare); calls that went on building a job {}, images cut inside them {} and between two of them {}; {:?}",
         seen.len(),
         c.spans,
         c.steps,
@@ -318,6 +363,9 @@ pub(super) fn held_cuts(seed: Seed, defect: Defect, early: bool) -> Result<Strin
         places.before_root,
         places.in_discarded(),
         places.in_discarded_spare(),
+        c.builds,
+        places.building,
+        places.between_builds,
         started.elapsed()
     );
     let spans = [c.spans[0], c.spans[1], c.spans[3]];
@@ -331,7 +379,9 @@ pub(super) fn held_cuts(seed: Seed, defect: Defect, early: bool) -> Result<Strin
         places.before_sync,
         places.before_root,
         places.in_discarded(),
-        places.in_discarded_spare(),
+        places.in_discarded_spare() + usize::from(!spare),
+        places.building,
+        places.between_builds,
     ];
     if places.contains(&0) || c.discarded == 0 {
         return Err(format!("{reading}: a place has no cut"));
@@ -343,6 +393,13 @@ pub(super) fn held_cuts(seed: Seed, defect: Defect, early: bool) -> Result<Strin
 #[ignore = "every cut of twenty commits whose jobs append over calls, hourly"]
 fn every_cut_inside_a_job_appended_across_calls_keeps_each_acknowledged_row() {
     println!("{}", held_cuts(Seed::None, Defect::None, false).unwrap());
+}
+
+#[test]
+#[ignore = "every cut of twenty commits whose jobs append over calls, hourly"]
+fn every_cut_inside_a_discarded_holder_that_appended_to_a_staged_spare_keeps_each_row() {
+    let reading = held_cuts_of(true, Seed::None, Defect::None, false).unwrap();
+    println!("{reading}");
 }
 
 #[test]

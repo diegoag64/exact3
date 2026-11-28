@@ -1782,6 +1782,7 @@ grow = [
     [18, "A table rewrite moves every page of a file cleaning empties with its ancestors, even where none of its parts changes (LLP 1172.026.004.002.000 §2.5)."],
     [201, "A checked part-table page exposes its decoded entries and charge to the native reader. A gather groups its keys along one walk and a range retains one path as it visits successive parts."],
     [11, "A part's leaf entry carries its value bytes and the set of value files its pointers name, and a run's sums its value bytes (LLP 1172.026.004.002.002 §5). 1,047 to 1,058 counted lines."],
+    [87, "The plan and the cutter are suspended apart from what they read and restored over the same inputs, so a job's walk goes on in a later call (LLP 1172.026.004.002.003 §9). 1,058 to 1,145 counted lines."],
 ]
 
 [[piece]]
@@ -2424,6 +2425,8 @@ grow = [
     [61, "A discarded holder's files are synced before the next root names them, calls end at a check's own size, and the counts of each job's append calls and of files of parts at rest, with the three seeds the checks refuse. 4,459 to 4,520 counted lines."],
     [6, "A discarded holder's first-used staged spare leaves its stream and goes back to the host for removal, with its seed and the view of staged spares; the recovery seed no job can meet is removed (LLP 1172.026.004.002.003 §9). 4,567 to 4,573 counted lines."],
     [6, "The count of retired files' table pages counts a staged spare a holder first used as listed by the holder's layout. 4,573 to 4,579 counted lines."],
+    [547, "A job reads and builds across its calls what it appends (LLP 1172.026.004.002.003 §9): a flush's or a merge's walk kept between calls with its plan, cutter, writer and component, a relocation that goes on from the part it reached, part and value copies read by the call that appends them, a call's read count, and development counts of what each call reads, builds and keeps with four seeds. 4,579 to 5,126 counted lines."],
+    [80, "A merge of main, not this lane's growth: the native maintenance labels each call selects, under the observe feature, landed in main beside the work across calls. 5,126 to 5,206 counted lines."],
 ]
 
 # Seeded refusals are kept as tests.

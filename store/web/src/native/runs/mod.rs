@@ -9,8 +9,9 @@
 //! delete figure and what a job drops are format 1's, read from the tables' sums.
 //!
 //! A job reads its inputs through cursors and writes its output as it goes, holding the
-//! rows of at most the cutter's three parts. A merge between levels is published in slices
-//! (`slice`); a flush is published whole.
+//! rows of at most the cutter's three parts, over as many calls as its appends take
+//! (`walk`). A merge between levels is published in slices (`slice`); a flush is published
+//! whole.
 //!
 //! Parts and table pages go to three append streams by expected lifetime (`STREAMS`), each
 //! with the file it appends to and spares staged ahead of need by a maintenance call of
@@ -42,6 +43,7 @@ mod relocate;
 mod slice;
 mod spare;
 mod values;
+mod walk;
 mod write;
 
 #[cfg(feature = "observe")]
@@ -240,6 +242,15 @@ pub(crate) struct Parts {
     writes: hold::Writes,
     prepared: Option<hold::Publication>,
     holder: Option<hold::Holder>,
+    /// The work a job goes on with in its next call, between the call that left it and the
+    /// holder that keeps it.
+    building: Option<hold::Building>,
+    /// Bytes read from the run files, and their count where the call in progress began.
+    read: Cell<u64>,
+    call_from: u64,
+    /// Set while a seeded second holder's job is built whole.
+    #[cfg(any(test, feature = "observe"))]
+    whole: bool,
     /// The files a discarded holder appended to, synced before the next root.
     unsynced: BTreeSet<u32>,
 }
@@ -359,6 +370,18 @@ pub struct Counts {
     pub holds: u64,
     /// The most append calls one published job took, by kind as `holding` counts from 1.
     pub spans: [u64; 4],
+    /// What jobs read and built, counted from the first: jobs begun; bytes held for
+    /// appending, parts built or copied, and entries encoded; and at the end of the last
+    /// call, the bytes a holder keeps in memory to append.
+    pub begun: [u64; 4],
+    pub built: [u64; 3],
+    pub memory: u64,
+    /// Calls that went on with a job's work after the call that began it, and whether a
+    /// job's work goes on in a later call.
+    pub builds: u64,
+    pub building: bool,
+    /// Staged spares discarded holders appended to, handed back to the host.
+    pub returned: u64,
 }
 
 /// The mutations the layout's checks refuse (LLP 1177.010 W1), compiled only where a
@@ -490,6 +513,13 @@ pub enum Seed {
     UnsyncedTails,
     /// A staged spare a discarded holder first used stays staged for the next job.
     SpareKeptAtDiscard,
+    /// A job reads and builds everything it appends in the call that begins it.
+    BuiltWhole,
+    /// A walk that goes on in a later call reads its component's inputs again from their
+    /// start.
+    ReReads,
+    /// A walk ends the part it is writing at the end of each call.
+    CutAtCall,
 }
 
 /// What a host gives the layout beside its files: the key families, and in a
@@ -604,6 +634,11 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             writes: hold::Writes::default(),
             prepared: None,
             holder: None,
+            building: None,
+            read: Cell::new(0),
+            call_from: 0,
+            #[cfg(any(test, feature = "observe"))]
+            whole: false,
             unsynced: BTreeSet::new(),
         };
         parts.listed(layout.list.clone());
@@ -674,6 +709,9 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             // A staged spare a holder first used is listed by the holder's layout alone.
             let listed = |file| p.files.contains_key(&file) || p.held_file(file);
             counts.table_retired = pages.retired(listed);
+            let queue = p.writes.borrow();
+            (counts.built[0], counts.memory) = (queue.pushed(), queue.memory() + p.walk_held());
+            counts.building = p.holder_builds();
             counts
         })
     }
@@ -846,14 +884,21 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             return Ok(true);
         }
         if parts.holding() {
-            // Seeded: a flush begins beside the holder.
+            // Seeded: a flush begins beside a holder whose work is built.
             #[cfg(any(test, feature = "observe"))]
-            if let (Seed::TwoHolders, Some(job)) = (parts.seed, parts.flush_job(&s.options)) {
+            if let (Seed::TwoHolders, Some(job), false) = (
+                parts.seed,
+                parts.flush_job(&s.options),
+                parts.holder_builds(),
+            ) {
                 if s.state.frozen.is_some() && job.frozen {
                     return parts.second_holder(s, job).map(|()| true);
                 }
             }
-            return parts.step(s).map(|()| true);
+            let stepped = parts.step(s);
+            // A job refused for want of a spare has the next slice try a staging again.
+            parts.unstaged &= stepped != Err(Refusal::Full);
+            return stepped.map(|()| true);
         }
         if parts.lacking() {
             #[cfg(feature = "observe")]
@@ -1098,5 +1143,11 @@ impl<'a> Frozen<'a> {
     fn of(rows: &'a Rows) -> Self {
         use std::ops::Bound::Unbounded;
         Self(rows.range(Unbounded, Unbounded).collect())
+    }
+
+    /// The keys from the `at`th on.
+    fn from(mut self, at: usize) -> Self {
+        self.0.drain(..at);
+        self
     }
 }
