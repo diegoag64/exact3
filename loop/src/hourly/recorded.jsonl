@@ -884,3 +884,5 @@
 {"command":"cargo test --release --manifest-path game/Cargo.toml -p exact-game-render-core --test shelf_ready sprite_and_tile_arrival_law_through_four -- --ignored --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test --release --manifest-path game/physics/2d/Cargo.toml --test benchmark benchmark -- --include-ignored --nocapture --test-threads=1","seconds":9.558,"build_seconds":1.073,"evidence":"measured"}
 {"command":"cargo test --release --manifest-path game/physics/3d/Cargo.toml --test benchmark benchmark -- --include-ignored --nocapture --test-threads=1","seconds":58.976,"build_seconds":0.998,"evidence":"measured"}
+{"command":"game/fx/scripts/three-architectures","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"game/fixtures/plant-life/scripts/three-architectures","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}

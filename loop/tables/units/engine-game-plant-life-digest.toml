@@ -1,0 +1,13 @@
+check = "game/fixtures/plant-life/scripts/three-architectures"
+
+builds = "The script bakes the look description, then builds and runs the played session natively, for x86-64 macOS and as Wasm under Bun, as compiled and as optimized."
+
+exclusive = ["build-directory"]
+
+gate = false
+
+platform = "macos"
+
+paths = ["game/fixtures/plant-life", "game/core", "game/store", "game/data", "game/derive", "game/math", "game/session", "game/input", "game/scene-text"]
+
+reason = "Plant Life's played session has one world hash on three architectures hourly."
