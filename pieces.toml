@@ -2949,3 +2949,11 @@ seeded = "cargo test -p exact-core-fetch --lib a_reply_is_read_converted_and_pro
 interface = "engine/core-data/src/lib.rs"
 ceiling = 161
 grow = []
+
+[[piece]]
+path = "engine/core-cost"
+check = "cargo test --release -p exact-core-cost -- --test-threads=1"
+seeded = "cargo test --release -p exact-core-cost --test classes the_comparison_refuses_each_seeded_difference"
+interface = "engine/api/src/lib.rs"
+ceiling = 950
+grow = []
