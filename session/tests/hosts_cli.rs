@@ -158,7 +158,7 @@ fn inner(dir: &Path, host: &str) -> Client {
     let candidates = std::fs::read_dir(dir)
         .unwrap()
         .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".replay-"))
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("replay-"))
         .map(|entry| entry.path().join(host));
     std::iter::once(dir.join(host))
         .chain(candidates)
