@@ -177,6 +177,22 @@ dependencies = [
  "naga",
  "naga-types",
  "pollster",
+ "spirv",
+]
+
+[[package]]
+name = "exact-gpu-census"
+version = "0.1.0"
+dependencies = [
+ "exact-gpu-bake",
+ "exact-gpu-device",
+ "exact-gpu-manifest",
+ "exact-gpu-metal",
+ "exact-gpu-vulkan",
+ "exact-gpu-wgpu",
+ "objc2-foundation",
+ "objc2-metal",
+ "pollster",
 ]
 
 [[package]]

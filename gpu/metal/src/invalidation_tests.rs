@@ -243,12 +243,10 @@ fn seeded_stale_draw_cache_accepts_each_invalid_draw() {
         let frame = &recording.frames[0];
         let table = ResourceTable::new(1, Capabilities::default());
         let objects = Map::new();
-        let mut checks = Checks::new(frame, &objects, |key| {
-            recording
-                .metal_variants
-                .iter()
-                .find(|variant| variant.reflection.key == key)
-                .map(|variant| &variant.reflection)
+        let mut checks = Checks::new(frame, &objects, |key, layouts| {
+            recording.metal_variants.iter().find(|variant| {
+                variant.key == key && layouts.is_none_or(|l| *l == variant.vertex_layouts_hash)
+            })
         });
         let mut hit = 0;
         let mut offset = 0;

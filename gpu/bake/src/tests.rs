@@ -20,7 +20,10 @@ fn size_words_match_the_emitted_msl_struct() {
         };
         2
     ];
-    let (msl, stages) = translate(&shader, &layouts).unwrap();
+    let (sources, stages) = translate(&shader, &layouts).unwrap();
+    let [msl] = &sources[..] else {
+        panic!("one entry, one source")
+    };
     let members = msl
         .split_once("struct _mslBufferSizes {")
         .unwrap()
@@ -60,6 +63,10 @@ fn sampled_integer_textures_are_refused_at_their_binding() {
              }}"
         );
         let err = super::reflect::reflect_wgsl(&wgsl).unwrap_err();
+        assert!(
+            err.contains(if kind == "u32" { "Uint" } else { "Sint" }),
+            "{err}"
+        );
         assert!(
             err.contains("unsupported resource at group 0 binding 3"),
             "{err}"

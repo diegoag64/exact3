@@ -7,7 +7,7 @@ pub use rewrite::{RewrittenRecording, rewrite_frames, rewrite_frames_source_only
 
 mod compiler;
 mod metal;
-pub use metal::bake_metal;
+pub use metal::{MetalTranslation, bake_metal, translate_metal};
 
 #[cfg(test)]
 mod tests;
@@ -16,3 +16,6 @@ mod tests;
 mod vulkan;
 #[cfg(feature = "vulkan")]
 pub use vulkan::{SpirvValidator, bake_vulkan};
+
+mod game;
+pub use game::{GameShaderLedger, GameTarget, ShaderRequest, bake_game};

@@ -19,7 +19,10 @@ pub fn prepare(frame: &Frame, dir: &Path) {
     let (frame, restored) = load(dir).unwrap();
     assert_eq!(restored, rec.metal_variants);
     assert_eq!(frame, rec.frames[0]);
-    let libraries = restored.iter().map(|v| v.metallib.len()).sum::<usize>();
+    let libraries = restored
+        .iter()
+        .map(|v| v.libraries.iter().map(Vec::len).sum::<usize>())
+        .sum::<usize>();
     println!(
         "Metal manifest {} bytes, {} library bytes",
         fs::metadata(path).unwrap().len(),

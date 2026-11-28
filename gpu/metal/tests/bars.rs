@@ -333,7 +333,12 @@ fn launch(mode: &str, dir: &Path) {
         let archive = dir.join("pipelines.archive");
         let warm = mode == "warm";
         let mut d = MetalDevice::new(Default::default()).unwrap();
+        let start = Instant::now();
         let frame = load_native(dir, &mut d).unwrap();
+        println!(
+            "{mode} registration {:.6} ms",
+            start.elapsed().as_secs_f64() * 1000.
+        );
         assert_eq!(
             d.install_binary_archive(warm.then_some(archive.as_path()))
                 .unwrap(),
@@ -508,5 +513,58 @@ fn capture_counted_submissions() {
             })
             .count();
         assert_eq!(count as u64, expected, "{method} stacks in Metal capture");
+    }
+}
+
+#[path = "../../painter/src/shaders.rs"]
+mod painter_shaders;
+
+/// Libraries, their bytes and registration time for the landed fixtures: the quad, the 24
+/// pipelines of the first-frame bar and the painter, five fresh devices each.
+#[test]
+#[ignore = "bakes the fixtures and times registration on the Mac's GPU"]
+fn registration_cost() {
+    let bake = |frame: &Frame| {
+        exact_gpu_bake::rewrite_frames(
+            std::slice::from_ref(frame),
+            MetalTarget::MacOs,
+            MetalMathMode::DefaultFast,
+        )
+        .unwrap()
+        .metal_variants
+    };
+    let mut quad = exact_gpu_web_fixture::scene(1);
+    quad.commands
+        .retain(|c| !matches!(c, Command::Present { .. }));
+    let painter = exact_gpu_bake::bake_metal(
+        painter_shaders::PAINTER_WGSL,
+        &[painter_shaders::vertex_layout()],
+        MetalTarget::MacOs,
+        MetalMathMode::Safe,
+    )
+    .unwrap();
+    for (name, variants) in [
+        ("quad", bake(&quad)),
+        ("24 pipelines", bake(&pipelines(0x5eed))),
+        ("painter", vec![painter]),
+    ] {
+        let libraries = variants.iter().map(|v| v.libraries.len()).sum::<usize>();
+        let bytes = variants
+            .iter()
+            .flat_map(|v| &v.libraries)
+            .map(Vec::len)
+            .sum::<usize>();
+        let readings = (0..5)
+            .map(|_| {
+                let mut d = MetalDevice::new(Default::default()).unwrap();
+                let start = Instant::now();
+                d.register_shaders(variants.clone()).unwrap();
+                format!("{:.3}", start.elapsed().as_secs_f64() * 1000.)
+            })
+            .collect::<Vec<_>>();
+        println!(
+            "{name}: {libraries} libraries, {bytes} B, registration ms {}",
+            readings.join(" ")
+        );
     }
 }

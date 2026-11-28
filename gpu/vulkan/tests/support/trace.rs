@@ -33,6 +33,8 @@ pub(super) enum Seed {
     OneIdleChunk,
     /// Gives two views of one texture one identity, as a driver may give them one handle.
     AliasedViews,
+    /// Drops the barrier a recycled staging chunk records before its first copy.
+    ChunkUnprepared,
 }
 
 /// How many observations (completion reads and timed waits) each submission reads as
@@ -290,6 +292,12 @@ impl Trace {
             .filter(|b| match self.seed {
                 Seed::HostRead => !b.dst_access_mask.contains(Access::HOST_READ),
                 Seed::BufferVisibility => !b.dst_stage_mask.intersects(shader),
+                Seed::ChunkUnprepared => {
+                    let both = Access::TRANSFER_READ | Access::TRANSFER_WRITE;
+                    (b.src_stage_mask, b.dst_stage_mask)
+                        != (Stage::ALL_TRANSFER, Stage::ALL_TRANSFER)
+                        || (b.src_access_mask, b.dst_access_mask) != (both, both)
+                }
                 _ => true,
             })
             .copied()

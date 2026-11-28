@@ -3,11 +3,13 @@ use super::*;
 fn check(
     frame: &Frame,
     table: &ResourceTable,
-    reflection: Option<&ShaderReflection>,
+    variant: Option<&BakedMetalVariant>,
     skip_bounds: bool,
 ) -> Result<ResourceChanges, Refusal> {
     let empty = Map::new();
-    let mut checks = Checks::new(frame, &empty, |key| reflection.filter(|r| r.key == key));
+    let mut checks = Checks::new(frame, &empty, |key, layouts| {
+        variant.filter(|v| v.key == key && layouts.is_none_or(|l| *l == v.vertex_layouts_hash))
+    });
     checks.skip_bounds = skip_bounds;
     if table
         .capabilities
@@ -35,11 +37,11 @@ fn refusal(frame: &Frame, table: &ResourceTable, index: u32, reason: &str) {
 fn refusal_with(
     frame: &Frame,
     table: &ResourceTable,
-    reflection: Option<&ShaderReflection>,
+    variant: Option<&BakedMetalVariant>,
     index: u32,
     reason: &str,
 ) {
-    let error = check(frame, table, reflection, false).unwrap_err();
+    let error = check(frame, table, variant, false).unwrap_err();
     assert_eq!(error.command_index, index, "{error:?}");
     assert!(error.reason.starts_with(reason), "{error:?}");
 }
@@ -120,7 +122,7 @@ fn check_draw_work(recheck: bool) {
             .extend(exact_gpu_ring_fixture::case(1, 16, draws).commands);
         let table = ResourceTable::new(1, Capabilities::default());
         let objects = Map::new();
-        let mut checks = Checks::new(&frame, &objects, |_| None);
+        let mut checks = Checks::new(&frame, &objects, |_, _| None);
         let start = std::time::Instant::now();
         validate_native(&frame, &table, |c, view| {
             if recheck && matches!(c, Command::Draw(..)) {
@@ -358,6 +360,43 @@ fn seeded_direct_draw_ranges_exceed_bound_slices() {
     refusal(&frame, &table, 11, "draw vertex buffer bounds");
 }
 
+/// A record holding what `layouts` serve of `reflection`, with empty slot maps: frame
+/// preflight reads which stages a record holds, not their slots.
+fn variant(reflection: &ShaderReflection, layouts: Vec<VertexLayout>) -> BakedMetalVariant {
+    let stages = reflection
+        .entries
+        .iter()
+        .filter(|e| exact_gpu_manifest::serves(e, &layouts))
+        .map(|e| MetalStageSlots {
+            entry_wgsl: e.name.clone(),
+            entry_msl: e.name.clone(),
+            stage: e.stage,
+            bindings: vec![],
+            vertex_buffer_slots: vec![],
+            sizes_buffer_slot: None,
+            sizes_buffer_fields: vec![],
+            needs_sizes_buffer: false,
+            has_vertex_pulling: false,
+            max_buffer_slot: 0,
+            max_texture_slot: 0,
+            max_sampler_slot: 0,
+        })
+        .collect::<Vec<_>>();
+    let libraries = vec![vec![]; stages.len()];
+    let abi = MetalAbi {
+        manifest_version: MANIFEST_VERSION,
+        target: MetalTarget::MacOs,
+        min_os: String::new(),
+        msl_version: (2, 4),
+        math_mode: MetalMathMode::Safe,
+        preserve_invariance: true,
+        bounds_check_policy: String::new(),
+        translator_version: String::new(),
+        compiler_version: String::new(),
+    };
+    BakedMetalVariant::new(layouts, abi, reflection.clone(), stages, libraries)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn seeded_baked_shader_registration_and_pipeline_reflection() {
@@ -409,12 +448,14 @@ fn seeded_baked_shader_registration_and_pipeline_reflection() {
             },
         ],
     };
-    assert!(check(&frame, &table, Some(&reflection), false).is_ok());
+    let held = variant(&reflection, desc.vertices.clone());
+    let reflection = &held;
+    assert!(check(&frame, &table, Some(reflection), false).is_ok());
     let denied = ResourceTable::new(1, Capabilities(0));
     refusal_with(
         &frame,
         &denied,
-        Some(&reflection),
+        Some(reflection),
         0,
         "ungranted shader capability",
     );
@@ -445,18 +486,21 @@ fn seeded_baked_shader_registration_and_pipeline_reflection() {
         },
     ] {
         frame.commands[1] = CreateBindGroupLayout(group, vec![bad]);
-        refusal_with(&frame, &table, Some(&reflection), 3, "baked shader binding");
+        refusal_with(&frame, &table, Some(reflection), 3, "baked shader binding");
     }
     frame.commands[1] = CreateBindGroupLayout(group, vec![binding]);
     let mut bad = desc.clone();
     bad.vertices.clear();
     frame.commands[3] = CreateRenderPipeline(pipeline, bad);
+    refusal_with(&frame, &table, Some(reflection), 3, "missing Metal variant");
+    let unserved = variant(&reflection.reflection, vec![]);
+    assert_eq!(unserved.stages.len(), 1);
     refusal_with(
         &frame,
         &table,
-        Some(&reflection),
+        Some(&unserved),
         3,
-        "baked shader vertex input",
+        "Metal variant holds no vertex entry `vs`",
     );
     let mut bad = desc.clone();
     bad.vertex_entry = ByteRange {
@@ -467,7 +511,7 @@ fn seeded_baked_shader_registration_and_pipeline_reflection() {
     refusal_with(
         &frame,
         &table,
-        Some(&reflection),
+        Some(reflection),
         3,
         "baked shader vertex entry",
     );
@@ -477,13 +521,13 @@ fn seeded_baked_shader_registration_and_pipeline_reflection() {
     refusal_with(
         &frame,
         &table,
-        Some(&reflection),
+        Some(reflection),
         3,
         "baked shader fragment entry",
     );
 
     frame.commands[3] = CreateRenderPipeline(pipeline, desc.clone());
-    assert!(check(&frame, &table, Some(&reflection), false).is_ok());
+    assert!(check(&frame, &table, Some(reflection), false).is_ok());
 }
 
 #[cfg(not(target_arch = "wasm32"))]

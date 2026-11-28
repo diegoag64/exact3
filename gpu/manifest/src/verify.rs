@@ -81,18 +81,6 @@ impl MetalStageSlots {
     }
 }
 
-/// Index shared by the reflection and its verified, parallel Metal stage map.
-pub fn metal_entry_index(
-    reflection: &ShaderReflection,
-    name: &[u8],
-    stage: Stages,
-) -> Option<usize> {
-    reflection
-        .entries
-        .iter()
-        .position(|entry| entry.stage == stage && entry.name.as_bytes() == name)
-}
-
 impl BakedMetalVariant {
     pub fn verify(
         &self,
@@ -107,9 +95,6 @@ impl BakedMetalVariant {
         if self.abi.target != expected_target {
             return Err("Metal library target mismatch".into());
         }
-        if !self.metallib.starts_with(b"MTLB") {
-            return Err("invalid Metal library magic".into());
-        }
         if self.key != self.reflection.key {
             return Err("stale Metal reflection key".into());
         }
@@ -119,24 +104,55 @@ impl BakedMetalVariant {
         {
             return Err("incomplete or unsupported Metal compiler options".into());
         }
-        if self.stages.len() != self.reflection.entries.len() {
-            return Err("incomplete Metal entry map".into());
+        // Each (name, stage) once across the whole reflection, before any entry is matched:
+        // preflight and the stage maps must find the same entry.
+        if self.reflection.entries.is_empty() {
+            return Err("empty Metal shader reflection".into());
         }
         let mut identities = BTreeSet::new();
-        for (stage, entry) in self.stages.iter().zip(&self.reflection.entries) {
-            let vertex = match entry.stage {
-                Stages::Vertex => true,
-                Stages::Fragment => false,
-                Stages::VertexFragment => return Err("combined Metal shader entry stage".into()),
-            };
-            if !identities.insert((vertex, &entry.name)) {
+        for entry in &self.reflection.entries {
+            if entry.stage == Stages::VertexFragment {
+                return Err("combined Metal shader entry stage".into());
+            }
+            if !identities.insert((entry.stage == Stages::Vertex, &entry.name)) {
                 return Err("duplicate Metal shader entry".into());
             }
-            if stage.entry_wgsl != entry.name
-                || stage.stage != entry.stage
-                || stage.entry_msl.is_empty()
-            {
+        }
+        if vertex_layouts_digest(&self.vertex_layouts) != self.vertex_layouts_hash {
+            return Err("Metal vertex layouts disagree with their digest".into());
+        }
+        // The stage maps are exactly the entries the layouts serve, in the reflection's order.
+        let served = self
+            .reflection
+            .entries
+            .iter()
+            .filter(|e| crate::serves(e, &self.vertex_layouts))
+            .collect::<Vec<_>>();
+        if served.len() != self.stages.len()
+            || served
+                .iter()
+                .zip(&self.stages)
+                .any(|(e, s)| s.entry_wgsl != e.name || s.stage != e.stage)
+        {
+            return Err(format!(
+                "Metal entry map holds {:?} where its vertex layouts serve {:?}",
+                self.stages
+                    .iter()
+                    .map(|s| &s.entry_wgsl)
+                    .collect::<Vec<_>>(),
+                served.iter().map(|e| &e.name).collect::<Vec<_>>(),
+            ));
+        }
+        if self.libraries.len() != self.stages.len() {
+            return Err("a Metal stage without its library".into());
+        }
+        let mut functions = BTreeSet::new();
+        for (stage, entry) in self.stages.iter().zip(served) {
+            if stage.entry_msl.is_empty() {
                 return Err("Metal entry disagrees with reflection".into());
+            }
+            if !functions.insert(&stage.entry_msl) {
+                return Err("duplicate Metal function name".into());
             }
             stage.verify([max_buffers, max_textures, max_samplers])?;
             if stage.bindings.len() != entry.bindings.len() {
@@ -163,6 +179,16 @@ impl BakedMetalVariant {
         }
         if self.manifest_sha256 != self.digest() {
             return Err("Metal manifest SHA-256 mismatch".into());
+        }
+        // Each library lists its stage's function and no other, read without loading it.
+        for (stage, library) in self.stages.iter().zip(&self.libraries) {
+            let listed = crate::library::functions(library)?;
+            if listed != [(stage.entry_msl.as_str(), Some(stage.stage))] {
+                return Err(format!(
+                    "the library of Metal entry `{}` lists {listed:?}, not its {:?} function `{}` alone",
+                    stage.entry_wgsl, stage.stage, stage.entry_msl
+                ));
+            }
         }
         Ok(())
     }

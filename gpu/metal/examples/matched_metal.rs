@@ -11,7 +11,9 @@ fn main() {
     let dir = std::path::PathBuf::from(args.next().expect("pass the baked fixture directory"));
     assert!(args.next().is_none());
     let shader = manifest::variant(
-        std::fs::read(dir.join("quads.metallib")).unwrap(),
+        (0..2)
+            .map(|i| std::fs::read(dir.join(format!("quads.{i}.metallib"))).unwrap())
+            .collect(),
         std::fs::read_to_string(dir.join("quads.compiler")).unwrap(),
         std::fs::read(dir.join("quads.manifest-sha256"))
             .expect("load the digest written by the bake")

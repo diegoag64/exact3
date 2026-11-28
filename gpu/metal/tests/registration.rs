@@ -90,14 +90,30 @@ fn archive_does_not_publish_a_pipeline_from_an_aborted_batch() {
     let accepted = bake(WGSL, 4);
     let earlier = bake(&WGSL.replace("vec4f(1.0)", "vec4f(0.5)"), 4);
     let later = bake(&WGSL.replace("vec4f(1.0)", "vec4f(0.25)"), 4);
-    let mut stages = later.stages.clone();
-    stages[0].entry_msl = "not_in_the_library".into();
+    // `later`'s record with a fragment library that reads a location its vertex entry does
+    // not write: the record verifies, each library is valid alone, and Metal refuses the
+    // pipeline that pairs them.
+    let reading = bake(
+        &WGSL.replace(
+            "@fragment fn fs() -> @location(0) vec4f { return vec4f(1.0); }",
+            "@fragment fn fs(@location(3) c: vec4f) -> @location(0) vec4f { return c; }",
+        ),
+        4,
+    );
+    let fragment = later
+        .stages
+        .iter()
+        .position(|s| s.stage == Stages::Fragment)
+        .unwrap();
+    let (mut stages, mut libraries) = (later.stages.clone(), later.libraries.clone());
+    stages[fragment] = reading.stages[fragment].clone();
+    libraries[fragment] = reading.libraries[fragment].clone();
     let broken = BakedMetalVariant::new(
-        later.vertex_layouts_hash,
+        later.vertex_layouts.clone(),
         later.abi.clone(),
         later.reflection.clone(),
         stages,
-        later.metallib.clone(),
+        libraries,
     );
     broken.verify(MetalTarget::MacOs, 31, 31, 16).unwrap();
     let mut device = MetalDevice::new(Default::default()).unwrap();
@@ -132,9 +148,11 @@ fn archive_does_not_publish_a_pipeline_from_an_aborted_batch() {
     }
     let id = SubmissionId(2);
     device.submit(id, &frame);
+    let replies = device.poll();
     assert!(
-        matches!(device.poll().as_slice(), [Reply { submission, body: ReplyBody::Refused(r), .. }]
-            if *submission == id && r.command_index == 3 && r.reason == "missing function in Metal library")
+        matches!(replies.as_slice(), [Reply { submission, body: ReplyBody::Refused(r), .. }]
+            if *submission == id && r.command_index == 3 && r.reason.contains("user(loc3)")),
+        "{replies:?}"
     );
 
     let path = std::env::temp_dir().join(format!("exact-aborted-archive-{}", std::process::id()));
@@ -205,13 +223,13 @@ fn seeded_conflicting_reflections_refuse_the_whole_registration_batch() {
         .find(|e| e.stage == Stages::Vertex)
         .unwrap()
         .vertex_inputs
-        .push(1);
+        .push(0);
     let conflicting = BakedMetalVariant::new(
-        conflicting.vertex_layouts_hash,
+        conflicting.vertex_layouts,
         conflicting.abi,
         conflicting.reflection,
         conflicting.stages,
-        conflicting.metallib,
+        conflicting.libraries,
     );
     conflicting.verify(MetalTarget::MacOs, 31, 31, 16).unwrap();
 
@@ -326,12 +344,17 @@ fn source_shader_refusal_keeps_priority_over_other_native_errors() {
 fn refused_native_library_installs_none_of_its_batch() {
     let good = bake(WGSL, 4);
     let second = bake(&WGSL.replace("vec4f(1.0)", "vec4f(0.5)"), 4);
+    // Each library still lists its function, but its code is cut short.
     let invalid = BakedMetalVariant::new(
-        second.vertex_layouts_hash,
+        second.vertex_layouts.clone(),
         second.abi.clone(),
         second.reflection.clone(),
         second.stages.clone(),
-        b"MTLBnot a library".to_vec(),
+        second
+            .libraries
+            .iter()
+            .map(|l| l[..l.len() / 2].to_vec())
+            .collect(),
     );
     invalid.verify(MetalTarget::MacOs, 31, 31, 16).unwrap();
     let mut d = MetalDevice::new(Default::default()).unwrap();

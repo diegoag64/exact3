@@ -43,10 +43,10 @@ def reading(package, dest):
          "-C", f"link-arg=-Wl,-map,{mapfile}"], check=True,
     )
     binary = target / "release/examples" / example
-    shader = dest / ("painter.metallib" if package == "painter" else "quads.metallib")
+    shader = "painter" if package == "painter" else "quads"
     resources = [] if package == "wgpu" else [
-        shader, shader.with_suffix(".compiler"), shader.with_suffix(".manifest-sha256"),
-    ]
+        dest / f"{shader}.{i}.metallib" for i in range(2)
+    ] + [dest / f"{shader}.compiler", dest / f"{shader}.manifest-sha256"]
     binary = Path(shutil.copy2(binary, dest / (example + ".unstripped")))
     stripped = dest / example
     subprocess.run(["xcrun", "strip", "-o", stripped, binary], check=True)
@@ -84,7 +84,7 @@ if __name__ == "__main__":
     )
     for package in ("metal", "wgpu", "painter"):
         reading(package, destination)
-    a, b = (destination / f"{shader}.metallib" for shader in ("quads", "painter"))
+    a, b = (destination / f"{shader}.0.metallib" for shader in ("quads", "painter"))
     left, right = a.read_bytes(), b.read_bytes()
     assert left != right, "the swap needs two distinct baked libraries"
     try:

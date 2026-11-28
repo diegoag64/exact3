@@ -439,3 +439,7 @@ owner = "runner"
 [[owner]]
 path = "js/builtins/platform"
 owner = "runner"
+
+[[owner]]
+path = "gpu/census"
+owner = "web"

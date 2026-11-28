@@ -1,7 +1,7 @@
-check = "cargo test -j 4 --manifest-path gpu/Cargo.toml --workspace --exclude exact-gpu-bake --exclude exact-gpu-manifest --exclude exact-gpu-metal --exclude exact-gpu-painter"
-measured_ms = 10930
-budget_ms = 21900
-readings_ms = [10916, 10930, 10663, 10645, 10533]
+check = "cargo test -j 4 --manifest-path gpu/Cargo.toml --workspace --exclude exact-gpu-bake --exclude exact-gpu-manifest --exclude exact-gpu-metal --exclude exact-gpu-painter --exclude exact-gpu-census"
+measured_ms = 15720
+budget_ms = 31500
+readings_ms = [15589, 15720, 15361, 15467, 15209]
 
 gate = true
 

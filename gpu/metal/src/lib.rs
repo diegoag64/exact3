@@ -31,7 +31,8 @@ use transfer::Transfers;
 
 type Obj<T> = Retained<ProtocolObject<T>>;
 type Encoder = ProtocolObject<dyn MTLRenderCommandEncoder>;
-type Libraries = BTreeMap<(ShaderKey, [u8; 32]), (BakedMetalVariant, Obj<dyn MTLLibrary>)>;
+/// Each registered entry with one library for each of its stages, in the stages' order.
+type Libraries = BTreeMap<(ShaderKey, [u8; 32]), (BakedMetalVariant, Vec<Obj<dyn MTLLibrary>>)>;
 const SOURCE_SHADER_REFUSAL: &str =
     "WGSL shader refused on native executor; fix: run exact-gpu-bake";
 
@@ -66,6 +67,7 @@ counters!(
     staging_allocations,
     upload_bytes_logical,
     pipelines_created,
+    libraries_loaded,
     presents,
     presents_skipped,
     present_scan_commands,
@@ -231,12 +233,18 @@ impl MetalDevice {
             }
             let mut registered = Vec::with_capacity(variants.len());
             for v in variants {
-                let data = dispatch2::DispatchData::from_bytes(&v.metallib);
-                let library = self
-                    .raw
-                    .newLibraryWithData_error(&data)
-                    .map_err(|e| ffi::error_text(Some(&e)))?;
-                registered.push((v, library));
+                let libraries = v
+                    .libraries
+                    .iter()
+                    .map(|bytes| {
+                        self.count.libraries_loaded(1);
+                        let data = dispatch2::DispatchData::from_bytes(bytes);
+                        self.raw
+                            .newLibraryWithData_error(&data)
+                            .map_err(|e| ffi::error_text(Some(&e)))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                registered.push((v, libraries));
             }
             Ok(registered)
         })??;
@@ -384,8 +392,17 @@ impl MetalDevice {
                 reason: "device lost; fix: recover and rebuild resources".into(),
             });
         }
-        let mut checks =
-            validate::Checks::new(frame, &self.resources, |key| self.shader_reflection(key));
+        let mut checks = validate::Checks::new(frame, &self.resources, |key, layouts| {
+            match layouts {
+                Some(layouts) => self.shaders.get(&(key, *layouts)),
+                None => self
+                    .shaders
+                    .range((key, [0; 32])..=(key, [255; 32]))
+                    .next()
+                    .map(|(_, variant)| variant),
+            }
+            .map(|(variant, _)| variant)
+        });
         let changes = validate_native(frame, &self.table, |command, view| {
             checks.command(command, view)
         })?;

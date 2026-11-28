@@ -82,7 +82,7 @@ pub fn main() {
         }
     }
     let mut generated =
-        String::from("fn baked() -> Vec<(&'static str, BakedVulkanShader)> { vec![\n");
+        String::from("pub(super) fn baked() -> Vec<(&'static str, BakedVulkanShader)> { vec![\n");
     for (wgsl, layouts) in shaders {
         let layout_refs: Vec<_> = layouts.iter().map(Vec::as_slice).collect();
         let shader = bake_vulkan(&wgsl, &layout_refs, &tool)

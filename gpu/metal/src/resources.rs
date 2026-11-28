@@ -216,13 +216,13 @@ impl MetalDevice {
                         .ok_or_else(|| {
                             format!("missing Metal variant {key:?}; fix: bake this vertex layout")
                         })
-                        .and_then(|(variant, library)| {
+                        .and_then(|(variant, libraries)| {
                             prepare_pipeline(
                                 &self.raw,
                                 frame,
                                 d,
                                 variant,
-                                library,
+                                libraries,
                                 minimums.remove(&id).unwrap_or_default(),
                                 &mut self.count,
                             )
@@ -343,7 +343,7 @@ fn prepare_pipeline(
     frame: &Frame,
     d: &PipelineDesc,
     variant: &BakedMetalVariant,
-    library: &ProtocolObject<dyn MTLLibrary>,
+    libraries: &[Obj<dyn MTLLibrary>],
     minimums: validate::BindingSizes,
     count: &mut MetalCounters,
 ) -> Result<PreparedPipeline, String> {
@@ -354,10 +354,11 @@ fn prepare_pipeline(
         (Stages::Fragment, d.fragment_entry),
     ] {
         let Some(range) = range else { continue };
-        let name = arena(frame, range)?;
-        let index = exact_gpu_manifest::metal_entry_index(&variant.reflection, name, stage)
+        // Frame preflight resolved this stage in this variant before any driver work.
+        let held = variant
+            .stage(arena(frame, range)?, stage)
             .ok_or("missing Metal stage map")?;
-        let slots = &variant.stages[index];
+        let (slots, library) = (held.slots, &libraries[held.library]);
         if stage == Stages::Vertex && slots.vertex_buffer_slots.len() != d.vertices.len() {
             return Err(
                 "Metal vertex slot map differs from the baked layout; fix: rebake the variant"

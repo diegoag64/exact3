@@ -6,11 +6,19 @@ fn entries() -> [BakedMetalVariant; 2] {
     reflection.key.0[0] += 1;
     reflection.entries[0].vertex_inputs.push(1);
     let second = BakedMetalVariant::new(
-        [9; 32],
+        vec![exact_gpu_device::VertexLayout {
+            stride: 8,
+            step: VertexStep::Instance,
+            attributes: vec![VertexAttribute {
+                format: VertexFormat::Unorm8x4,
+                offset: 4,
+                location: 1,
+            }],
+        }],
         first.abi.clone(),
         reflection,
         first.stages.clone(),
-        b"MTLBsecond".to_vec(),
+        vec![crate::library::tests::listing(&[("test_", 0)])],
     );
     [first, second]
 }
@@ -94,7 +102,7 @@ fn seeded_manifest_file_refuses_hostile_counts() {
     let mut w = Writer::default();
     write(&entries()[..1], &mut w).unwrap();
     assert_eq!(decode_metal_manifest(&w.bytes).unwrap().len(), 1);
-    assert_eq!(w.counts.len(), 8);
+    assert_eq!(w.counts.len(), 10);
     for (i, (offset, min)) in w.counts.into_iter().enumerate() {
         let mut bytes = w.bytes.clone();
         let available = bytes.len() - offset - 8;
@@ -116,6 +124,7 @@ fn seeded_manifest_file_refuses_ambiguous_shader_entries() {
         .entries
         .push(duplicate.reflection.entries[0].clone());
     duplicate.stages.push(duplicate.stages[0].clone());
+    duplicate.libraries.push(duplicate.libraries[0].clone());
     duplicate.manifest_sha256 = duplicate.digest();
     assert_eq!(
         decode_metal_manifest(&unchecked(&[duplicate.clone()])).unwrap_err(),

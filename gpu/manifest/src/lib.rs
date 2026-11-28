@@ -1,8 +1,8 @@
 //! The Metal library registration record (LLP 1187 D2 and D3).
 #![forbid(unsafe_code)]
-use exact_gpu_device::{ShaderKey, ShaderReflection, Stages};
+use exact_gpu_device::{ShaderEntryReflection, ShaderKey, ShaderReflection, Stages, VertexLayout};
 
-pub const MANIFEST_VERSION: u32 = 3;
+pub const MANIFEST_VERSION: u32 = 5;
 pub const SIZES_BUFFER_SLOT: u8 = 30;
 pub const BUFFER_LIMIT: u8 = 31;
 pub const TEXTURE_LIMIT: u8 = 31;
@@ -74,11 +74,18 @@ pub struct MetalStageSlots {
 pub struct BakedMetalVariant {
     pub key: ShaderKey,
     pub vertex_layouts_hash: [u8; 32],
+    /// The layouts the digest names. They decide which vertex entries the record holds.
+    pub vertex_layouts: Vec<VertexLayout>,
     pub abi: MetalAbi,
     pub reflection: ShaderReflection,
     pub stages: Vec<MetalStageSlots>,
     pub manifest_sha256: [u8; 32],
-    pub metallib: Vec<u8>,
+    /// One library for each stage, in the stages' order, holding that entry's function and
+    /// no other. A
+    /// translation of several vertex entries that pull vertices declares each pulled
+    /// buffer's type once for each of them, and the Metal linker refuses AIR modules that
+    /// define the same helper function, so each entry is translated and compiled alone.
+    pub libraries: Vec<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,12 +95,58 @@ pub struct SourceShaderEntry {
     pub reflection: ShaderReflection,
 }
 
+/// Whether a pipeline over `layouts` may name `entry`: a fragment entry always, a vertex
+/// entry when the layouts supply every location it reads. The bake, the verifier and the
+/// executor's preflight decide this here and nowhere else (LLP 1187 D3). The numeric kind
+/// of each supplied location is held to the entry's input by the bake, which refuses the
+/// layouts otherwise; the reflection records locations only.
+pub fn serves(entry: &ShaderEntryReflection, layouts: &[VertexLayout]) -> bool {
+    entry.stage != Stages::Vertex
+        || entry.vertex_inputs.iter().all(|location| {
+            layouts
+                .iter()
+                .flat_map(|l| &l.attributes)
+                .any(|a| a.location == *location)
+        })
+}
+
+/// A stage a record holds, with its reflected entry and the index of its library in
+/// `libraries` (and in whatever registration loaded from them).
+pub struct MetalStage<'a> {
+    pub entry: &'a ShaderEntryReflection,
+    pub slots: &'a MetalStageSlots,
+    pub library: usize,
+}
+
+impl BakedMetalVariant {
+    /// The stage a pipeline names, or `None` when the record holds no such entry: it is not
+    /// in the reflection, or its layouts do not serve it.
+    pub fn stage(&self, name: &[u8], stage: Stages) -> Option<MetalStage<'_>> {
+        let library = self
+            .stages
+            .iter()
+            .position(|s| s.stage == stage && s.entry_wgsl.as_bytes() == name)?;
+        let entry = self
+            .reflection
+            .entries
+            .iter()
+            .find(|e| e.stage == stage && e.name.as_bytes() == name)?;
+        Some(MetalStage {
+            entry,
+            slots: &self.stages[library],
+            library,
+        })
+    }
+}
+
 mod file;
 mod hash;
-pub use file::{decode_metal_manifest, encode_metal_manifest};
+mod library;
+pub use file::{
+    decode_metal_manifest, decode_vulkan_manifest, encode_metal_manifest, encode_vulkan_manifest,
+};
 mod verify;
 pub use hash::{sha256, vertex_layouts_digest};
-pub use verify::metal_entry_index;
 
 #[cfg(test)]
 mod tests;

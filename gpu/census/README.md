@@ -1,0 +1,191 @@
+# Game shader census
+
+The census records every shader module and pipeline the game engine's renderers can
+ask for, bakes each for Vulkan and through the Metal translation, creates every
+recorded pipeline on the Vulkan executor, draws each distinct pair of entry points on
+it and on the reference, and bakes each repository game's closure with `bake_game`.
+
+The input is a producer registration and the first frame that creates its resources.
+The census reads the command byte arena, including entry-point names, and resolves
+pipeline and bind-group layout handles within that frame. A module is counted once per
+distinct text; a pipeline once per module and canonical descriptor (entries, vertex
+layouts, colour, depth, raster and sampling state); session handles have no identity.
+Every module a frame creates is named: a producer's by the renderer, the pixel clear by
+the fixture that attached a pixel view. An unnamed module is refused.
+
+## Each renderer's option space, from the engine
+
+| Renderer | What defines it in the engine | How the census holds it |
+|---|---|---|
+| Solids, cascades | `Solids::shadows` accepts one to three cascades | swept from one to the first count the engine refuses |
+| Solids, model pools | `exact_game_asset::model_picture::CLASSES` and a border of 0 or 1 | enumerated from `CLASSES`; a side outside it and a border of 2 are asserted refused |
+| Solids, lights and panes | `Solids::lamps`, `Solids::panes` | swept |
+| Post | `Post::builtins()` | the census's effects are asserted to assemble the text of `builtins()`; every ordering of them, with and without `lit` |
+| Sprites | crate-private kinds (shapes, numbers, text, pixel placement, particles) | five feature bits, nine layer and kept-atlas choices, and the cutout registration; no public list (`awaited.toml`, `sprite_kinds`) |
+| Tiles | `Tiles::new` (cutout when the atlas has a nonopaque texel) and `Tiles::of` | both alphas and a kept picture |
+| Mesh | `Meshes::new`, `Meshes::linear` | the drift meshes and their linear selection |
+| Pixel clear | `PixelArt::attach` | each sprite selection with pixel placement attaches a view |
+
+Each renderer type's public methods are held to the list in `tests/corpus/axes.rs`, each
+classified: swept, probed, data, asset, query or development. A method the engine adds,
+or one it removes, fails every census row until it is classified. A method classified as
+data is asserted in the sweep to leave the assembled text unchanged where it can be: a
+cascade's side, a layer array's count and size, a glyph set, particle options, the particle
+layer hook alone, and pixel art's rules. Glyph pictures' dimensions appear in the text and
+follow a game's catalogue, so they are captured from each game.
+
+## Games
+
+`fixtures/places.mjs` classifies every bin, example and page target of the game workspace
+from `cargo metadata`: each place names the games it builds and the census case that
+registers their producers, or builds no game. A package or target the table does not name
+is refused. Games' labels in the ledgers come from that table. Engine packages' examples
+and binaries are pages of those crates' own checks.
+
+Easel and Plant Life are baked as their windows are: each game's `description` example,
+then the scene check, into the temporary directory. Plant Life's art is written by its
+generator and held to its pin; on Linux the generator writes another corpus, accepted
+only at the digest recorded in `fixtures/places.mjs` (`awaited.toml`, `plant_life_art_linux`).
+The Bun the tree pins is required.
+
+## Ledgers
+
+The ledgers hold digests, sizes and references; each structure is written once, and a
+module's text is not stored (`EXACT_SHADER_OUTPUT` writes it with the baked outputs).
+A reference is the first four bytes of a SHA-256, unique within the census.
+
+- `shaders.tsv`: a module per line: its source SHA-256 and byte length, renderers, census
+  cases, games, its source paths' set, its pipelines' set, the requests games make
+  (`descriptor~layout@games`), the Vulkan result (validated entry modules) and the Metal
+  translation result (translated vertex layouts, and any refusal by layout).
+- `pipelines.tsv`: a descriptor's entries and state.
+- `layouts.tsv`: each bind group (`0uvf`: binding 0, uniform, vertex and fragment;
+  `s` storage, `t` texture, `a` texture array, `d` depth texture, `p` sampler, `c`
+  comparison sampler) and each pipeline layout as its groups.
+- `sets.tsv`: each set of layouts, each module's pipelines (a layout set, then the
+  descriptors that use it) and each set of source paths.
+- `preflight.tsv`: how many recorded pipelines the Vulkan executor accepted and refused,
+  then each refusal with its reason.
+- `parity.tsv`: a module per line: each drawn entry pair's descriptor and its readback's
+  digest, marked `clear:` where both executors left the clear colour.
+- `bundles.tsv`: per game, distinct modules, module and layout pairs and the encoded Vulkan
+  manifest's bytes.
+- `metal-bundles.tsv`, from the Metal compiler named on its first line: per game, module
+  and layout pairs, libraries (one an entry each pair holds), library bytes, the encoded
+  Metal manifest's bytes, translated Metal source bytes and reflected interface bytes.
+- `metal-preflight.tsv` and `metal-parity.tsv`: as `preflight.tsv` and `parity.tsv`, on
+  the Metal executor from each pair's baked libraries, on a Mac's GPU.
+
+`EXACT_REFRESH_SHADER_CENSUS=1` replaces a ledger with what was observed; review the diff.
+
+## What preflight and the one-draw comparison show
+
+Preflight creates every recorded module and pipeline pair on the Vulkan executor, without
+drawing, through the binding layout with the fewest bindings that the pair was recorded
+with; a refusal of a pair a repository game requests fails the row.
+
+For each module, each distinct pair of entry points its recorded pipelines use draws one
+triangle into a four-by-four target, with fixed buffer and texture data, on the Vulkan
+executor from the baked artifact and on the reference from the WGSL, on the same physical
+adapter with validation on. The readbacks must agree byte for byte; their digest is
+recorded. A draw that changed a pixel shows that each entry pair's baked code and
+the executor's pipeline, binding and attachment handling give the reference's pixels for
+that draw. A draw that left the clear colour on both (particles, whose fixed data has no
+live particle) shows only that both executors drew nothing; a change either way changes its
+digest and fails the ledger. The comparison cannot show more: both sides compile through the same translator (naga),
+so a defect in its parser or SPIR-V writer is on both; the data is fixed and mostly zero,
+so branches it does not reach are not executed; one descriptor per entry pair is drawn,
+so other targets, blends and depth states of the same entries are only preflighted.
+
+Each module preflights on a Vulkan device of its own and each draw has one: the pinned
+validation layer does not follow host waits on a timeline semaphore, which the executor's
+public devices complete on (`gpu/vulkan/awaited.toml`, `timeline_host_waits`). On fences
+a device reused across frames is clean (`second_frame` in `gpu/vulkan`).
+
+The parity row's seeds: an unregistered key is refused at command 0 and a vertex layout
+the artifact does not admit at the pipeline's command, both before any driver call, and
+the pixel clear with its draw omitted fails the comparison.
+
+## Rows
+
+From the repository root, with the pinned Bun first on the path and, on Linux, the ALSA
+development files:
+
+- `cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-census --test census game_shader_ledger -- --ignored --exact`
+- `... game_shader_bakes ...`, with SPIRV-Tools 2025.1 as `spirv-val`
+- `... game_shader_bundles ...`
+- `... game_shader_parity ...`, on Linux with Vulkan and the Khronos validation layer
+- `game_shader_metal`, on a Mac with Xcode: compiles every repository game's Metal
+  libraries through `bake_game`, decodes each manifest, holds its entries to the game's
+  module and layout pairs, prints each bake's time and holds its bytes to `metal-bundles.tsv`:
+  `cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-census --test census game_shader_metal -- --ignored --exact --nocapture`
+- `game_shader_metal_parity`, on a Mac with Xcode: bakes every pair, preflights every
+  recorded pipeline on the Metal executor and draws each entry pair there and on the
+  reference, as `game_shader_parity` does on Vulkan, into `metal-preflight.tsv` and
+  `metal-parity.tsv`, and prints how many readback digests equal the Vulkan ledger's. Its
+  seeds: an unregistered key, a layout no library was baked for and a vertex entry its
+  pair's libraries do not hold are refused by name before any driver call, and the pixel
+  clear with its draw omitted fails the comparison.
+- `game_shader_metal_pairs`, on a Mac with Xcode: bakes every censused module and
+  vertex-layout pair for Metal through the manifest's decoder and prints the failures
+  grouped by the compiler's first diagnostic, each with one module that shows it
+
+The census crate's own tests (`cargo test -p exact-gpu-census`) are its seeds: a widened
+engine method, a widened probe bound, a missing or extra module, and the awaited record.
+
+## Adding a renderer method or a game
+
+What the census refuses, every row at once, until it is classified:
+
+- a public method a renderer type gains or loses: `Sprites::glow is unclassified` or
+  `Sprites::glow is no longer public; fix: sweep, probe or classify each in
+  gpu/census/tests/corpus/axes.rs`;
+- a package under `game/` that is neither a game nor an engine package: `classify
+  game/<dir> in the shader census's places`;
+- a bin, example or cdylib target of a game package the table does not name, or a named one
+  that is gone: `update the shader census's places: unnamed <dir> example:<name>; absent none`;
+- a module a frame creates that its fixture does not name: `<case>: module <n> has no name;
+  fix: name it in the fixture`;
+- a ledger that differs from what was observed: `shader ledger differs at line <n> (<a>
+  observed, <b> recorded); review and refresh`.
+
+**A method.** Add `("name", "<class>")` under its type in `tests/corpus/axes.rs`, with the
+class the comment there defines. A method that selects text is `swept` (add its choices to
+the renderer's sweep in `fixtures/options/`) or `probed`. A `data` method is asserted in
+that renderer's sweep to assemble the same text as the call it varies, as
+`particles_reported_with` is against `particles_with` in `fixtures/options/sprites.rs`;
+where the text cannot be compared, say why beside the class.
+
+**A game.** In `fixtures/places.mjs`, name each bin, example and cdylib target of the
+package: in `places` as `{ '<label>': '<case>' }`, or in `notGames` if the target builds no
+game (a schema, a description, a digest, a drive or a refusal probe). The label is the
+page's `name` in its `page.mjs`, or `native-<name>` for a window. The case is the package
+name without `exact-game-`, and it is the guest that registers the game's producers: a
+target that runs another game's producers names that game's case and needs nothing more.
+A new case needs two lines: an entry `<cfg>: '<case>'` in `fixtures` in
+`fixtures/record.mjs`, which builds `exact-game-<case>` as a library and links the guest
+against it as `game`, and a `#[cfg(<cfg>)]` call of the game's producers in
+`fixtures/guest.rs` through its public path (for a page game, `WebGame::producers`). The
+labels and cases come from the table and the package from the case; the producers' path
+is the part no metadata holds. A game whose producers are not public cannot be driven; it
+waits on the engine making them public. A game whose producers read baked assets bakes
+them as Easel's and Plant Life's are, in `fixtures/record.mjs`.
+
+**Refreshing.** From the repository root, with the environment of the rows above, each
+command replaces its ledgers with what it observed; review the diff:
+
+| Ledger | Command (`EXACT_REFRESH_SHADER_CENSUS=1 cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-census --test census <row> -- --ignored --exact`) | Where |
+|---|---|---|
+| `shaders.tsv`, `pipelines.tsv`, `layouts.tsv`, `sets.tsv` | `game_shader_bakes` (`game_shader_ledger` leaves `shaders.tsv`'s two result columns as recorded) | Linux |
+| `bundles.tsv` | `game_shader_bundles` | Linux |
+| `preflight.tsv`, `parity.tsv` | `game_shader_parity` | Linux, Vulkan with the validation layer |
+| `metal-bundles.tsv` | `game_shader_metal` | a Mac with Xcode |
+| `metal-preflight.tsv`, `metal-parity.tsv` | `game_shader_metal_parity` | a Mac with Xcode |
+
+A game that selects only modules other games select changes `shaders.tsv`'s lines for those
+modules (cases, games and requests), adds its lines to `bundles.tsv` and
+`metal-bundles.tsv`, and changes nothing else. A new module or pipeline also changes
+`pipelines.tsv`, `layouts.tsv`, `sets.tsv` and both platforms' preflight and parity. The
+hourly rows `gpu-game-shader-census`, `-bake`, `-bundles` and `-parity` then pass on Linux,
+and `gpu-game-shader-metal`, `-metal-parity` and `-metal-pairs` on a Mac once its two
+commands have refreshed the Metal ledgers.

@@ -1,6 +1,9 @@
 # GPU runtime
 
-`gpu/` is a standalone workspace. It knows nothing of games.
+`gpu/` is a standalone workspace. It knows nothing of games, except `census`: a
+test-only crate, depended on by nothing, that reads `game/` sources and runs the game
+workspace's fixtures under that workspace's lock (into `game/target` and a temporary
+directory). It takes no game crate as a dependency and writes nothing else under `game/`.
 `device` holds plain commands, the codec, validation and the surface lifecycle.
 `wgpu` executes those commands on wgpu; presentation uses attached browser canvases or native offscreen textures.
 The design is LLP 1183 D0 to D2. LLP 1177.010 governs fresh code.

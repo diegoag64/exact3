@@ -3,6 +3,13 @@
 # frame	process	workload	before	after	paired CPU ratio	Metal CPU	Metal wall	Metal off-CPU	wgpu CPU	wgpu wall	wgpu off-CPU
 # Frame triples are median,min,max of the 24 paired 100-frame blocks.
 # launch	process	mode	before	after	ms to 24 PipelineReady replies and commit
+# Registration (`registration_cost`, release, five fresh devices each, three runs) with one library a
+# stage; the launch interval above starts after it. Before the libraries were split, one library a
+# variant: quad 1 library 9,264 B 0.042-0.134 ms; 24 pipelines 24 libraries 162,048 B 0.638-0.943 ms;
+# painter 1 library 11,226 B 0.054-0.137 ms. Now: quad 2 libraries 9,344 B 0.050-0.113 ms; 24 pipelines
+# 48 libraries 163,968 B 0.678-1.003 ms; painter 2 libraries 11,322 B 0.050-0.123 ms. The split adds
+# 1,920 B and no time beyond the spread to the 24 pipelines, about 1 ms against a 65-75 ms cold launch,
+# so it is kept for every module rather than only for those with several vertex entries.
 
 frame	1	steady	21.16,22.71,23.27	21.16,22.71,23.27	0.54719,0.46737,0.76581	32.76955,28.35452,45.27079	35.48838,28.56207,57.26540	2.87174,0.13370,12.18744	59.35751,55.22666,71.43538	59.51000,55.37420,71.59122	0.19083,0.14754,0.34501
 frame	1	heavy	21.16,22.71,23.27	21.16,22.71,23.27	0.83494,0.80224,0.85158	215.25749,212.71250,225.38546	215.42311,212.87036,225.56077	0.17460,0.15698,0.22212	260.28563,253.29708,270.27295	260.44204,253.45619,270.44417	0.16517,0.14827,0.31042

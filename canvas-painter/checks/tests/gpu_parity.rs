@@ -20,7 +20,16 @@ fn simulator_bake_verifies() {
         MetalMathMode::Safe,
     )
     .unwrap();
-    assert!(!v.metallib.is_empty());
+    let held = v
+        .stages
+        .iter()
+        .map(|s| (s.entry_wgsl.as_str(), s.stage))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        held,
+        [("vs_main", Stages::Vertex), ("fs_main", Stages::Fragment)]
+    );
+    assert_eq!(v.libraries.len(), 2);
     v.verify(
         MetalTarget::IosSimulator,
         BUFFER_LIMIT,

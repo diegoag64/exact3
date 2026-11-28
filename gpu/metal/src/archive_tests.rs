@@ -114,10 +114,15 @@ fn stale_library_archive_is_ignored_and_rebuilt() {
     };
     let a = bake(false);
     let b = bake(true);
-    assert_ne!(
-        sha256(&a.metal_variants[0].metallib),
-        sha256(&b.metal_variants[0].metallib)
-    );
+    // The edited fragment entry's library changes.
+    let digests = |r: &exact_gpu_bake::RewrittenRecording| {
+        r.metal_variants[0]
+            .libraries
+            .iter()
+            .map(|l| sha256(l))
+            .collect::<Vec<_>>()
+    };
+    assert_ne!(digests(&a), digests(&b));
     let path = std::env::temp_dir().join(format!("exact-archive-stale-{}", std::process::id()));
     let start = |recording: &exact_gpu_bake::RewrittenRecording, from| {
         let mut d = MetalDevice::new(Default::default()).unwrap();
@@ -243,13 +248,13 @@ fn replaced_variant_drops_its_collecting_descriptors_and_cached_export() {
     let mut first = bake(setup);
     let original = first.metal_variants.pop().unwrap();
     let changed = bake(other).metal_variants.pop().unwrap();
-    assert_ne!(changed.metallib, original.metallib);
+    assert_ne!(changed.libraries, original.libraries);
     let replacement = BakedMetalVariant::new(
-        changed.vertex_layouts_hash,
+        changed.vertex_layouts,
         changed.abi,
         original.reflection.clone(),
         changed.stages,
-        changed.metallib,
+        changed.libraries,
     );
     assert_eq!(
         (replacement.key, replacement.vertex_layouts_hash),

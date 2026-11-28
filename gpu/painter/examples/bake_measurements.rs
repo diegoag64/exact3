@@ -12,7 +12,9 @@ use exact_gpu_manifest::{BakedMetalVariant, MetalMathMode, MetalTarget};
 use std::{fs, path::Path};
 
 fn write_variant(dir: &Path, name: &str, shader: BakedMetalVariant) {
-    fs::write(dir.join(format!("{name}.metallib")), shader.metallib).unwrap();
+    for (i, library) in shader.libraries.iter().enumerate() {
+        fs::write(dir.join(format!("{name}.{i}.metallib")), library).unwrap();
+    }
     fs::write(
         dir.join(format!("{name}.manifest-sha256")),
         shader.manifest_sha256,
@@ -35,7 +37,7 @@ fn main() {
     let [shader] = baked.metal_variants.try_into().unwrap();
     assert_eq!(
         quads::variant(
-            shader.metallib.clone(),
+            shader.libraries.clone(),
             shader.abi.compiler_version.clone(),
             shader.manifest_sha256
         ),
@@ -53,7 +55,7 @@ fn main() {
     .unwrap();
     assert_eq!(
         painter::variant(
-            shader.metallib.clone(),
+            shader.libraries.clone(),
             shader.abi.compiler_version.clone(),
             shader.manifest_sha256
         ),

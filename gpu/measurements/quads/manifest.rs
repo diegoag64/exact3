@@ -2,7 +2,7 @@
 use exact_gpu_device::*;
 use exact_gpu_manifest::*;
 pub fn variant(
-    metallib: Vec<u8>,
+    libraries: Vec<Vec<u8>>,
     compiler_version: String,
     manifest_sha256: [u8; 32],
 ) -> BakedMetalVariant {
@@ -38,6 +38,34 @@ pub fn variant(
             150, 61, 83, 122, 67, 85, 42, 192, 221, 108, 229, 167, 27, 109, 151, 215, 250, 138, 65,
             238, 161, 161, 134, 80, 85, 74, 147, 147, 203, 185, 220, 156,
         ],
+        vertex_layouts: [
+            (8, VertexStep::Vertex, &[(VertexFormat::Float32x2, 0)][..]),
+            (
+                32,
+                VertexStep::Instance,
+                &[(VertexFormat::Float32x4, 0), (VertexFormat::Float32x4, 16)],
+            ),
+        ]
+        .into_iter()
+        .scan(0, |location, (stride, step, attributes)| {
+            let attributes = attributes
+                .iter()
+                .map(|&(format, offset)| {
+                    *location += 1;
+                    VertexAttribute {
+                        format,
+                        offset,
+                        location: *location - 1,
+                    }
+                })
+                .collect();
+            Some(VertexLayout {
+                stride,
+                step,
+                attributes,
+            })
+        })
+        .collect(),
         abi: MetalAbi {
             manifest_version: MANIFEST_VERSION,
             target: MetalTarget::MacOs,
@@ -88,7 +116,7 @@ pub fn variant(
                 max_sampler_slot: 0,
             },
         ],
-        metallib,
+        libraries,
         manifest_sha256,
     }
 }

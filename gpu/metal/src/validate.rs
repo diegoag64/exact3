@@ -5,7 +5,8 @@ pub(super) type BindingSizes = BTreeMap<(u32, u32), u64>;
 pub(super) struct Checks<'a, F> {
     frame: &'a Frame,
     existing: &'a Map,
-    reflection: F,
+    /// A registered variant of a key: for these vertex layouts, or any when `None`.
+    variants: F,
     modules: BTreeMap<u32, ShaderKey>,
     pub minimums: BTreeMap<u32, BindingSizes>,
     pipeline: Option<u32>,
@@ -38,12 +39,12 @@ pub(super) fn texture_descriptor(d: &TextureDesc, levels: u32) -> Result<(), Str
     )
 }
 
-impl<'a, F: Fn(ShaderKey) -> Option<&'a ShaderReflection>> Checks<'a, F> {
-    pub fn new(frame: &'a Frame, existing: &'a Map, reflection: F) -> Self {
+impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> Checks<'a, F> {
+    pub fn new(frame: &'a Frame, existing: &'a Map, variants: F) -> Self {
         Self {
             frame,
             existing,
-            reflection,
+            variants,
             modules: BTreeMap::new(),
             minimums: BTreeMap::new(),
             pipeline: None,
@@ -65,7 +66,7 @@ impl<'a, F: Fn(ShaderKey) -> Option<&'a ShaderReflection>> Checks<'a, F> {
         match c {
             CreateBakedShaderModule(h, key, _) => {
                 require(
-                    (self.reflection)(*key).is_some(),
+                    (self.variants)(*key, None).is_some(),
                     "unknown baked shader key; fix: register_shaders before creating module",
                 )?;
                 self.modules.insert(h.index, *key);
@@ -81,14 +82,20 @@ impl<'a, F: Fn(ShaderKey) -> Option<&'a ShaderReflection>> Checks<'a, F> {
                     }
                 });
                 if let Some(key) = key {
-                    let refl = (self.reflection)(key).expect("registered shader");
+                    let layouts = vertex_layouts_digest(&d.vertices);
+                    let variant = (self.variants)(key, Some(&layouts)).ok_or_else(|| {
+                        format!(
+                            "missing Metal variant {:?}; fix: bake this vertex layout",
+                            (key, layouts)
+                        )
+                    })?;
                     let text = |r| -> Result<&str, String> {
                         std::str::from_utf8(arena(self.frame, r)?)
                             .map_err(|_| "invalid UTF-8; fix: supply WGSL text".into())
                     };
                     let vertex = text(d.vertex_entry)?;
                     let fragment = d.fragment_entry.map(text).transpose()?;
-                    let minimums = Self::reflect_pipeline(view, d, refl, vertex, fragment)?;
+                    let minimums = Self::reflect_pipeline(view, d, variant, vertex, fragment)?;
                     if !minimums.is_empty() {
                         self.minimums.insert(h.index, minimums);
                     }
@@ -227,24 +234,41 @@ impl<'a, F: Fn(ShaderKey) -> Option<&'a ShaderReflection>> Checks<'a, F> {
         Ok(())
     }
 
+    /// Resolves both stages in the variant the pipeline's layouts name, as the executor will
+    /// take them, before any command of the frame reaches the driver.
     fn reflect_pipeline(
         view: ValidationView<'_, '_>,
         desc: &PipelineDesc,
-        reflection: &ShaderReflection,
+        variant: &BakedMetalVariant,
         vertex: &str,
         fragment: Option<&str>,
     ) -> Result<BindingSizes, String> {
         let entry = |name: &str, stage| {
-            exact_gpu_manifest::metal_entry_index(reflection, name.as_bytes(), stage)
-                .map(|index| &reflection.entries[index])
+            variant
+                .stage(name.as_bytes(), stage)
+                .map(|held| held.entry)
+                .ok_or_else(|| {
+                    let reflected = variant
+                        .reflection
+                        .entries
+                        .iter()
+                        .any(|e| e.stage == stage && e.name == name);
+                    match (stage, reflected) {
+                        (Stages::Vertex, true) => format!(
+                            "Metal variant holds no vertex entry `{name}`: its vertex layouts do \
+                             not supply every location it reads; fix: supply each input location"
+                        ),
+                        (Stages::Vertex, _) => {
+                            "baked shader vertex entry; fix: choose a reflected vertex entry".into()
+                        }
+                        _ => "baked shader fragment entry; fix: choose a reflected fragment entry"
+                            .into(),
+                    }
+                })
         };
-        let vertex = entry(vertex, Stages::Vertex)
-            .ok_or("baked shader vertex entry; fix: choose a reflected vertex entry")?;
+        let vertex = entry(vertex, Stages::Vertex)?;
         let fragment = fragment
-            .map(|name| {
-                entry(name, Stages::Fragment)
-                    .ok_or("baked shader fragment entry; fix: choose a reflected fragment entry")
-            })
+            .map(|name| entry(name, Stages::Fragment))
             .transpose()?;
         let groups = view.layout(&desc.layout)?;
         let mut minimums = BindingSizes::new();
@@ -271,15 +295,6 @@ impl<'a, F: Fn(ShaderKey) -> Option<&'a ShaderReflection>> Checks<'a, F> {
                             || e.visibility == Stages::VertexFragment)
                 }),
                 reason,
-            )?;
-        }
-        for location in &vertex.vertex_inputs {
-            require(
-                desc.vertices
-                    .iter()
-                    .flat_map(|v| &v.attributes)
-                    .any(|a| a.location == *location),
-                "baked shader vertex input; fix: declare every reflected vertex location",
             )?;
         }
         Ok(minimums)
@@ -360,3 +375,7 @@ mod tests;
 #[cfg(all(test, target_os = "macos"))]
 #[path = "invalidation_tests.rs"]
 mod invalidation_tests;
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "serves_tests.rs"]
+mod serves_tests;

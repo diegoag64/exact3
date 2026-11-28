@@ -1,6 +1,7 @@
 #!/bin/sh
 # Runs the GPU runtime's checks: format, then lints and tests in the development
-# and the release profile, with every target, and the web lint of the executor.
+# and the release profile, with every target, the web lint of the executor, and the
+# lint of the standalone painter checks workspace, which builds on the GPU crates.
 set -u
 
 case "$#" in
@@ -32,5 +33,6 @@ run_step lint-development cargo clippy --manifest-path Cargo.toml --workspace --
 run_step lint-release cargo clippy --release --manifest-path Cargo.toml --workspace --all-targets -- -D warnings
 run_step lint-web-development cargo clippy --manifest-path Cargo.toml $web -- -D warnings
 run_step lint-web-release cargo clippy --release --manifest-path Cargo.toml $web -- -D warnings
+run_step lint-painter-checks cargo clippy --manifest-path ../canvas-painter/checks/Cargo.toml --all-targets -- -D warnings
 run_step test-development cargo test --manifest-path Cargo.toml --workspace
 run_step test-release cargo test --release --manifest-path Cargo.toml --workspace

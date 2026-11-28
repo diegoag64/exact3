@@ -3,7 +3,8 @@ use crate::{
     reflect::Shader,
 };
 use exact_gpu_device::{
-    BindingKind, ShaderEntryReflection, Stages, VertexFormat, VertexLayout, VertexStep,
+    BindingKind, ShaderEntryReflection, ShaderReflection, Stages, VertexFormat, VertexLayout,
+    VertexStep,
 };
 use exact_gpu_manifest::*;
 use naga::{
@@ -12,30 +13,52 @@ use naga::{
     proc::index::{BoundsCheckPolicies, BoundsCheckPolicy::Restrict},
 };
 
+/// Target-independent translation before the platform compiler produces a library: one
+/// source for each entry the library holds, parallel to `stages`.
+pub struct MetalTranslation {
+    pub sources: Vec<String>,
+    pub reflection: ShaderReflection,
+    pub stages: Vec<MetalStageSlots>,
+}
+
+pub fn translate_metal(wgsl: &str, layouts: &[VertexLayout]) -> Result<MetalTranslation, String> {
+    let shader = Shader::parse(wgsl)?;
+    let (sources, stages) = translate(&shader, layouts)?;
+    Ok(MetalTranslation {
+        sources,
+        reflection: shader.reflection,
+        stages,
+    })
+}
+
 pub fn bake_metal(
     wgsl: &str,
     vertex_layouts: &[VertexLayout],
     target: MetalTarget,
     math_mode: MetalMathMode,
 ) -> Result<BakedMetalVariant, String> {
-    let shader = Shader::parse(wgsl)?;
-    let (msl, stages) = translate(&shader, vertex_layouts)?;
-    let (abi, metallib) = compiler::compile(&msl, target, math_mode)?;
+    let translation = translate_metal(wgsl, vertex_layouts)?;
+    let (abi, libraries) = compiler::compile(&translation.sources, target, math_mode)?;
     let variant = BakedMetalVariant::new(
-        vertex_layouts_digest(vertex_layouts),
+        vertex_layouts.to_vec(),
         abi,
-        shader.reflection,
-        stages,
-        metallib,
+        translation.reflection,
+        translation.stages,
+        libraries,
     );
     variant.verify(target, BUFFER_LIMIT, TEXTURE_LIMIT, SAMPLER_LIMIT)?;
     Ok(variant)
 }
 
+/// Translates each entry the library holds on its own, as the reference executor's
+/// translator gives a driver: a translation of several vertex entries that pull vertices
+/// declares each pulled buffer's type once for each of them. A vertex entry is held only
+/// when the layouts serve it (`exact_gpu_manifest::serves`); no pipeline can pair any other
+/// with them, and a layout whose formats disagree with an input is refused as on Vulkan.
 pub(super) fn translate(
     shader: &Shader,
     layouts: &[VertexLayout],
-) -> Result<(String, Vec<MetalStageSlots>), String> {
+) -> Result<(Vec<String>, Vec<MetalStageSlots>), String> {
     if shader.reflection.entries.is_empty()
         || shader.reflection.entries.len() != shader.module.entry_points.len()
     {
@@ -46,7 +69,9 @@ pub(super) fn translate(
     if layouts.len() > usize::from(SIZES_BUFFER_SLOT) {
         return Err("vertex buffer slot overflow: reserve buffer 30 for sizes".into());
     }
+    crate::reflect::vertex_types(&shader.module, &[layouts])?;
     let mappings = vertex_mappings(layouts)?;
+    let entries = &shader.reflection.entries;
     let mut options = msl::Options {
         lang_version: MSL_VERSION,
         fake_missing_bindings: false,
@@ -62,25 +87,37 @@ pub(super) fn translate(
         ..Default::default()
     };
     let mut stages = Vec::new();
-    for (i, entry) in shader.reflection.entries.iter().enumerate() {
+    for (i, entry) in entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| serves(e, layouts))
+    {
         let (stage, resources) = stage_slots(shader, i, entry, &mappings)?;
         options
             .per_entry_point_map
             .insert(entry.name.clone(), resources);
         stages.push(stage);
     }
-    let pipeline = msl::PipelineOptions {
-        entry_point: None,
-        vertex_pulling_transform: !mappings.is_empty(),
-        vertex_buffer_mappings: mappings,
-        ..Default::default()
-    };
-    let (msl, info) = msl::write_string(&shader.module, &shader.info, &options, &pipeline)
-        .map_err(|e| e.to_string())?;
-    for (stage, name) in stages.iter_mut().zip(info.entry_point_names) {
+    let mut sources = Vec::with_capacity(stages.len());
+    for stage in &mut stages {
+        let selected = match stage.stage {
+            Stages::Vertex => naga::ShaderStage::Vertex,
+            _ => naga::ShaderStage::Fragment,
+        };
+        let pipeline = msl::PipelineOptions {
+            entry_point: Some((selected, stage.entry_wgsl.clone())),
+            vertex_pulling_transform: !mappings.is_empty(),
+            vertex_buffer_mappings: mappings.clone(),
+            ..Default::default()
+        };
+        let (msl, info) = msl::write_string(&shader.module, &shader.info, &options, &pipeline)
+            .map_err(|e| format!("{}: {e}", stage.entry_wgsl))?;
+        let [name] = <[_; 1]>::try_from(info.entry_point_names)
+            .map_err(|_| format!("{}: one translated entry", stage.entry_wgsl))?;
         stage.entry_msl = name.map_err(|e| format!("{}: {e}", stage.entry_wgsl))?;
+        sources.push(msl);
     }
-    Ok((msl, stages))
+    Ok((sources, stages))
 }
 
 fn take_slot(next: &mut u8, limit: u8, kind: &str) -> Result<u8, String> {

@@ -1,5 +1,7 @@
-use crate::reflect::Shader;
-use exact_gpu_device::{VertexFormat, VertexLayout};
+#[path = "coordinate_one.rs"]
+mod coordinate_one;
+use crate::reflect::{Shader, vertex_types};
+use exact_gpu_device::VertexLayout;
 use exact_gpu_manifest::{
     vertex_layouts_digest,
     vulkan::{BakedVulkanShader, ScalarKind, StageInterface, Varying},
@@ -9,7 +11,7 @@ use naga::{
     proc::{BoundsCheckPolicies, BoundsCheckPolicy},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -53,55 +55,6 @@ impl SpirvValidator {
         }
         write.map_err(|e| format!("cannot send SPIR-V to spirv-val: {e}"))
     }
-}
-
-/// Refuses a layout whose attribute at a location a vertex entry reads has another numeric
-/// type than that input, before the layout is sealed with the shader.
-fn vertex_types(module: &naga::Module, layouts: &[&[VertexLayout]]) -> Result<(), String> {
-    use naga::{Binding, ScalarKind, ShaderStage, TypeInner};
-    let kind = |ty: naga::Handle<naga::Type>| match module.types[ty].inner {
-        TypeInner::Scalar(s) | TypeInner::Vector { scalar: s, .. } => Some(s.kind),
-        _ => None,
-    };
-    let mut inputs = BTreeMap::new();
-    for ep in module
-        .entry_points
-        .iter()
-        .filter(|e| e.stage == ShaderStage::Vertex)
-    {
-        let mut add = |binding: &Option<Binding>, ty| {
-            if let Some(Binding::Location { location, .. }) = binding {
-                inputs.insert((ep.name.clone(), *location), kind(ty));
-            }
-        };
-        for arg in &ep.function.arguments {
-            add(&arg.binding, arg.ty);
-            if let TypeInner::Struct { members, .. } = &module.types[arg.ty].inner {
-                for member in members {
-                    add(&member.binding, member.ty);
-                }
-            }
-        }
-    }
-    for attribute in layouts
-        .iter()
-        .flat_map(|l| l.iter())
-        .flat_map(|v| &v.attributes)
-    {
-        let format = match attribute.format {
-            VertexFormat::Uint32 => ScalarKind::Uint,
-            _ => ScalarKind::Float,
-        };
-        for ((entry, location), input) in &inputs {
-            if *location == attribute.location && *input != Some(format) {
-                return Err(format!(
-                    "vertex attribute {:?} at location {location} disagrees with entry {entry}'s input {input:?}; fix: match the attribute format to the shader input",
-                    attribute.format
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Each entry point's user-defined inputs and outputs between stages, from its arguments and
@@ -229,9 +182,12 @@ pub fn bake_vulkan(
             shader_stage: entry.stage,
             entry_point: entry.name.clone(),
         };
-        let words = spv::write_vec(&shader.module, &shader.info, &options, Some(&pipeline))
+        let mut words = spv::write_vec(&shader.module, &shader.info, &options, Some(&pipeline))
             .map_err(|e| format!("Vulkan shader translation of {}: {e}", entry.name))?;
-        validator.validate(&words)?;
+        coordinate_one::match_coordinate_type(&mut words);
+        validator
+            .validate(&words)
+            .map_err(|e| format!("{}: {e}", entry.name))?;
         modules.push(words);
     }
     let mut artifact = BakedVulkanShader {
@@ -276,8 +232,77 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the pinned SPIR-V validator"]
+    fn unsigned_texture_coordinates_keep_their_bounds_check() {
+        let validator = SpirvValidator::open(
+            std::env::var_os("EXACT_SPIRV_VAL").unwrap_or_else(|| "spirv-val".into()),
+        )
+        .unwrap();
+        let source = "@group(0) @binding(0) var t: texture_2d<f32>;
+            @fragment fn f(@builtin(position) p: vec4f) -> @location(0) vec4f {
+                return textureLoad(t, vec2u(p.xy), 0);
+            }";
+        let shader = bake_vulkan(source, &[&[]], &validator).unwrap();
+        // The coordinate's composite holds the unsigned constant 1.
+        let words = &shader.modules[0];
+        let (mut unsigned, mut vector) = (0, 0);
+        let (mut ones, mut composites) = (Vec::new(), Vec::new());
+        let mut at = 5;
+        while at < words.len() {
+            let n = (words[at] >> 16) as usize;
+            let op = spirv::Op::from_u32(words[at] & 0xffff);
+            match (op, &words[at + 1..at + n]) {
+                (Some(spirv::Op::TypeInt), [id, 32, 0]) => unsigned = *id,
+                (Some(spirv::Op::TypeVector), [id, t, 2]) if *t == unsigned => vector = *id,
+                (Some(spirv::Op::Constant), [t, id, 1]) if *t == unsigned => ones.push(*id),
+                (Some(spirv::Op::ConstantComposite), [t, _, parts @ ..]) if *t == vector => {
+                    composites.push(parts.to_vec())
+                }
+                _ => (),
+            }
+            at += n;
+        }
+        assert_eq!(composites.len(), 1);
+        assert!(
+            composites[0].iter().all(|c| ones.contains(c)),
+            "{composites:?}"
+        );
+        // Recreate the writer's signed constituent in the same validated module.
+        let mut words = shader.modules[0].clone();
+        let (mut signed, mut unsigned, mut vector, mut signed_one) = (0, 0, 0, 0);
+        let mut changed = 0;
+        let mut at = 5;
+        while at < words.len() {
+            let n = (words[at] >> 16) as usize;
+            let op = spirv::Op::from_u32(words[at] & 0xffff);
+            match (op, &mut words[at + 1..at + n]) {
+                (Some(spirv::Op::TypeInt), [id, 32, 1]) => signed = *id,
+                (Some(spirv::Op::TypeInt), [id, 32, 0]) => unsigned = *id,
+                (Some(spirv::Op::TypeVector), [id, t, 2]) if *t == unsigned => vector = *id,
+                (Some(spirv::Op::Constant), [t, id, 1]) if *t == signed => signed_one = *id,
+                (Some(spirv::Op::ConstantComposite), [t, _, x, y])
+                    if *t == vector && signed_one != 0 =>
+                {
+                    *x = signed_one;
+                    *y = signed_one;
+                    changed += 1;
+                }
+                _ => (),
+            }
+            at += n;
+        }
+        assert_eq!(changed, 1);
+        assert!(
+            validator
+                .validate(&words)
+                .unwrap_err()
+                .contains("vector element type")
+        );
+    }
+
+    #[test]
     fn a_vertex_layout_whose_types_disagree_with_the_shader_is_refused() {
-        use exact_gpu_device::{VertexAttribute, VertexStep};
+        use exact_gpu_device::{VertexAttribute, VertexFormat, VertexStep};
         let wgsl = "@vertex fn vs(@location(0) i: u32, @location(1) p: vec2f) -> @builtin(position) vec4f { return vec4f(p, f32(i), 1.); }";
         let module = Shader::parse(wgsl).unwrap().module;
         let layout = |first| {

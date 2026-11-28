@@ -49,7 +49,7 @@ pub(super) fn variant() -> BakedMetalVariant {
     let key = ShaderKey([4; 32]);
     let stage = Stages::Vertex;
     let entry = "test";
-    let data = b"MTLBtest".to_vec();
+    let data = crate::library::tests::listing(&[("test_", 0)]);
     let binding = MetalBindingSlot {
         group: 0,
         binding: 1,
@@ -60,7 +60,7 @@ pub(super) fn variant() -> BakedMetalVariant {
         binding_array_size: None,
     };
     BakedMetalVariant::new(
-        vertex_layouts_digest(&[]),
+        vec![],
         MetalAbi {
             manifest_version: MANIFEST_VERSION,
             target: MetalTarget::MacOs,
@@ -101,7 +101,7 @@ pub(super) fn variant() -> BakedMetalVariant {
             max_texture_slot: 0,
             max_sampler_slot: 0,
         }],
-        data,
+        vec![data],
     )
 }
 fn verify(v: &BakedMetalVariant) -> Result<(), String> {
@@ -112,9 +112,9 @@ fn verify(v: &BakedMetalVariant) -> Result<(), String> {
 fn seeded_corrupted_metallib_digest_is_refused() {
     let mut v = variant();
     verify(&v).unwrap();
-    v.metallib[4] ^= 1;
+    v.libraries[0][4] ^= 1;
     assert!(verify(&v).unwrap_err().contains("SHA-256"));
-    v.metallib[0] = 0;
+    v.libraries[0][0] = 0;
     v.manifest_sha256 = v.digest();
     assert!(verify(&v).unwrap_err().contains("magic"));
 }
@@ -160,7 +160,7 @@ fn seeded_swapped_valid_size_fields_are_refused() {
 #[test]
 fn seeded_valid_metadata_edits_are_refused() {
     let edits: [fn(&mut BakedMetalVariant); 4] = [
-        |v| v.vertex_layouts_hash[0] ^= 1,
+        |v| v.abi.translator_version.push('_'),
         |v| v.abi.min_os.push_str(".1"),
         |v| v.reflection.entries[0].bindings[0].min_binding_size += 4,
         |v| v.stages[0].entry_msl.push('_'),
@@ -193,5 +193,139 @@ fn seeded_manifest_file_smoke() {
     assert_eq!(
         decode_metal_manifest(&flipped).unwrap_err(),
         "invalid Metal manifest entry: Metal manifest SHA-256 mismatch"
+    );
+}
+
+fn location(location: u32) -> VertexLayout {
+    VertexLayout {
+        stride: 4,
+        step: VertexStep::Vertex,
+        attributes: vec![VertexAttribute {
+            format: VertexFormat::Float32,
+            offset: 0,
+            location,
+        }],
+    }
+}
+
+/// Three reflected entries, all served by a layout supplying location 3: the fixture's
+/// vertex entry (no inputs), another vertex entry reading location 3 and a fragment entry,
+/// each with its slots and a library listing its function alone.
+fn three_entries() -> BakedMetalVariant {
+    let mut v = variant();
+    let mut other = v.reflection.entries[0].clone();
+    other.name = "other".into();
+    other.vertex_inputs = vec![3];
+    let mut fragment = other.clone();
+    fragment.name = "fragment".into();
+    fragment.stage = Stages::Fragment;
+    fragment.vertex_inputs.clear();
+    fragment.bindings[0].visibility = Stages::Fragment;
+    let mut other_slots = v.stages[0].clone();
+    other_slots.entry_wgsl = "other".into();
+    other_slots.entry_msl = "other_".into();
+    let mut fragment_slots = MetalStageSlots {
+        entry_wgsl: "fragment".into(),
+        entry_msl: "fragment_".into(),
+        stage: Stages::Fragment,
+        vertex_buffer_slots: vec![],
+        has_vertex_pulling: false,
+        sizes_buffer_fields: vec![Some(0)],
+        ..v.stages[0].clone()
+    };
+    fragment_slots.bindings[0].stage = Stages::Fragment;
+    v.reflection.entries.extend([other, fragment]);
+    v.stages.extend([other_slots, fragment_slots]);
+    v.libraries.extend([
+        crate::library::tests::listing(&[("other_", 0)]),
+        crate::library::tests::listing(&[("fragment_", 1)]),
+    ]);
+    reseal(v, vec![location(3)])
+}
+
+fn reseal(v: BakedMetalVariant, layouts: Vec<VertexLayout>) -> BakedMetalVariant {
+    BakedMetalVariant::new(layouts, v.abi, v.reflection, v.stages, v.libraries)
+}
+
+#[test]
+fn seeded_library_entry_maps_are_held_to_the_reflection() {
+    let full = three_entries();
+    verify(&full).unwrap();
+    let edited = |edit: fn(&mut BakedMetalVariant)| {
+        let mut v = three_entries();
+        edit(&mut v);
+        let layouts = v.vertex_layouts.clone();
+        verify(&reseal(v, layouts))
+    };
+    // A vertex entry the layouts do not serve is left out, with its library.
+    let mut unserved = three_entries();
+    unserved.stages.remove(1);
+    unserved.libraries.remove(1);
+    verify(&reseal(unserved.clone(), vec![location(2)])).unwrap();
+    assert_eq!(
+        verify(&reseal(unserved, vec![location(3)])).unwrap_err(),
+        r#"Metal entry map holds ["test", "fragment"] where its vertex layouts serve ["test", "other", "fragment"]"#
+    );
+    for (edit, refusal) in [
+        (
+            (|v| v.libraries.truncate(2)) as fn(&mut BakedMetalVariant),
+            "a Metal stage without its library",
+        ),
+        (
+            |v| drop((v.stages.remove(0), v.libraries.remove(0))),
+            r#"Metal entry map holds ["other", "fragment"] where its vertex layouts serve ["test", "other", "fragment"]"#,
+        ),
+        (
+            |v| drop((v.stages.remove(2), v.libraries.remove(2))),
+            r#"Metal entry map holds ["test", "other"] where its vertex layouts serve ["test", "other", "fragment"]"#,
+        ),
+        (
+            |v| v.stages.swap(0, 1),
+            r#"Metal entry map holds ["other", "test", "fragment"] where its vertex layouts serve ["test", "other", "fragment"]"#,
+        ),
+        (
+            |v| v.stages[1].entry_msl = "test_".into(),
+            "duplicate Metal function name",
+        ),
+        (
+            |v| v.libraries.swap(0, 1),
+            r#"the library of Metal entry `test` lists [("other_", Some(Vertex))], not its Vertex function `test_` alone"#,
+        ),
+        (
+            |v| v.libraries[1] = crate::library::tests::listing(&[("other_", 1)]),
+            r#"the library of Metal entry `other` lists [("other_", Some(Fragment))], not its Vertex function `other_` alone"#,
+        ),
+        (
+            |v| v.libraries[1] = crate::library::tests::listing(&[("other_", 0), ("test_", 0)]),
+            r#"the library of Metal entry `other` lists [("other_", Some(Vertex)), ("test_", Some(Vertex))], not its Vertex function `other_` alone"#,
+        ),
+        (
+            |v| v.libraries[1] = crate::library::tests::listing(&[]),
+            "the library of Metal entry `other` lists [], not its Vertex function `other_` alone",
+        ),
+        (
+            |v| {
+                let entry = v.reflection.entries[1].clone();
+                v.reflection.entries.push(entry);
+            },
+            "duplicate Metal shader entry",
+        ),
+        (
+            |v| {
+                v.reflection.entries.clear();
+                v.stages.clear();
+                v.libraries.clear();
+            },
+            "empty Metal shader reflection",
+        ),
+    ] {
+        assert_eq!(edited(edit).unwrap_err(), refusal);
+    }
+    let mut stale = three_entries();
+    stale.vertex_layouts[0].stride += 4;
+    stale.manifest_sha256 = stale.digest();
+    assert_eq!(
+        verify(&stale).unwrap_err(),
+        "Metal vertex layouts disagree with their digest"
     );
 }

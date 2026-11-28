@@ -1,9 +1,12 @@
 //! LLP 1187 D3. One field order serves the bake seal, the file and its decoder.
 use super::*;
-use exact_gpu_device::{BindingKind, ShaderBindingReflection, ShaderEntryReflection};
+use exact_gpu_device::{
+    BindingKind, ShaderBindingReflection, ShaderEntryReflection, VertexAttribute, VertexFormat,
+    VertexStep,
+};
 
 const MAGIC: [u8; 8] = *b"EXMTLMNF";
-const FILE_VERSION: u32 = 1;
+const FILE_VERSION: u32 = 3;
 type Read<T> = Result<T, &'static str>;
 
 #[derive(Default)]
@@ -59,14 +62,19 @@ impl<'a> Reader<'a> {
         self.take(len)
     }
     fn list<T: Field>(&mut self) -> Read<Vec<T>> {
+        self.list_of(T::MIN, T::get)
+    }
+    /// Each element is refused before it is decoded unless the bytes left can hold it and
+    /// every element after it at `min` bytes each.
+    fn list_of<T>(&mut self, min: usize, get: impl Fn(&mut Self) -> Read<T>) -> Read<Vec<T>> {
         let invalid = "invalid Metal manifest element count";
         let count = usize::try_from(u64::get(self)?).map_err(|_| invalid)?;
         let mut values = Vec::new();
         for left in (1..=count).rev() {
-            if left > self.0.len() / T::MIN {
+            if left > self.0.len() / min {
                 return Err(invalid);
             }
-            let value = T::get(self)?;
+            let value = get(self)?;
             values
                 .try_reserve(1)
                 .map_err(|_| "Metal manifest allocation failed")?;
@@ -190,6 +198,10 @@ tags!(MetalTarget, 0 => MetalTarget::MacOs, 1 => MetalTarget::Ios, 2 => MetalTar
     3 => MetalTarget::Tvos, 4 => MetalTarget::TvosSimulator, 5 => MetalTarget::VisionOs,
     6 => MetalTarget::VisionOsSimulator);
 tags!(Stages, 0 => Stages::Vertex, 1 => Stages::Fragment, 2 => Stages::VertexFragment);
+tags!(VertexStep, 0 => VertexStep::Vertex, 1 => VertexStep::Instance);
+tags!(VertexFormat, 0 => VertexFormat::Float32, 1 => VertexFormat::Float32x2,
+    2 => VertexFormat::Float32x3, 3 => VertexFormat::Float32x4, 4 => VertexFormat::Uint32,
+    5 => VertexFormat::Unorm8x4);
 tags!(BindingKind, 0 => BindingKind::Uniform, 1 => BindingKind::StorageRead, 2 => BindingKind::Texture,
     3 => BindingKind::Sampler, 4 => BindingKind::DepthTexture, 5 => BindingKind::ComparisonSampler,
     6 => BindingKind::TextureArray);
@@ -225,6 +237,16 @@ fields!(MetalAbi {
     compiler_version
 });
 fields!(ShaderReflection { key, entries });
+fields!(VertexLayout {
+    stride,
+    step,
+    attributes
+});
+fields!(VertexAttribute {
+    format,
+    offset,
+    location
+});
 fields!(ShaderEntryReflection {
     name,
     stage,
@@ -266,7 +288,7 @@ macro_rules! entry_fields {
     ($($field:ident),+) => {
         impl BakedMetalVariant {
             fn put_metadata(&self, w: &mut Writer) {
-                let Self { manifest_sha256: _, metallib: _, $($field),+ } = self;
+                let Self { manifest_sha256: _, libraries: _, $($field),+ } = self;
                 $($field.put(w);)+
             }
         }
@@ -275,36 +297,49 @@ macro_rules! entry_fields {
             fn put(&self, w: &mut Writer) {
                 self.manifest_sha256.put(w);
                 self.put_metadata(w);
-                w.blob(&self.metallib);
+                #[cfg(test)]
+                w.counts.push((w.bytes.len(), <u64 as Field>::MIN));
+                (self.libraries.len() as u64).put(w);
+                for library in &self.libraries {
+                    w.blob(library);
+                }
             }
             fn get(r: &mut Reader<'_>) -> Read<Self> {
                 Ok(Self {
                     manifest_sha256: Field::get(r)?,
                     $($field: Field::get(r)?,)+
-                    metallib: r.blob()?.to_vec(),
+                    libraries: r.list_of(<u64 as Field>::MIN, |r| Ok(r.blob()?.to_vec()))?,
                 })
             }
         }
     };
 }
-entry_fields!(key, vertex_layouts_hash, abi, reflection, stages);
+entry_fields!(
+    key,
+    vertex_layouts_hash,
+    vertex_layouts,
+    abi,
+    reflection,
+    stages
+);
 
 impl BakedMetalVariant {
     /// Records the compiled artifact and the metadata produced by its bake.
     pub fn new(
-        vertex_layouts_hash: [u8; 32],
+        vertex_layouts: Vec<VertexLayout>,
         abi: MetalAbi,
         reflection: ShaderReflection,
         stages: Vec<MetalStageSlots>,
-        metallib: Vec<u8>,
+        libraries: Vec<Vec<u8>>,
     ) -> Self {
         let mut entry = Self {
             key: reflection.key,
-            vertex_layouts_hash,
+            vertex_layouts_hash: vertex_layouts_digest(&vertex_layouts),
+            vertex_layouts,
             abi,
             reflection,
             stages,
-            metallib,
+            libraries,
             manifest_sha256: [0; 32],
         };
         entry.manifest_sha256 = entry.digest();
@@ -313,8 +348,9 @@ impl BakedMetalVariant {
 
     pub(crate) fn digest(&self) -> [u8; 32] {
         let mut w = Writer::default();
-        w.raw(b"exact-metal-manifest-v3\0");
-        sha256(&self.metallib).put(&mut w);
+        w.raw(b"exact-metal-manifest-v5\0");
+        let libraries = self.libraries.iter().map(|l| sha256(l)).collect::<Vec<_>>();
+        libraries.put(&mut w);
         self.put_metadata(&mut w);
         sha256(&w.bytes)
     }
@@ -370,3 +406,7 @@ pub fn decode_metal_manifest(bytes: &[u8]) -> Result<Vec<BakedMetalVariant>, Str
 #[cfg(test)]
 #[path = "file_tests.rs"]
 mod tests;
+
+#[path = "vulkan_file.rs"]
+mod vulkan_file;
+pub use vulkan_file::{decode_vulkan_manifest, encode_vulkan_manifest};

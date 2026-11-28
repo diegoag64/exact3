@@ -93,34 +93,37 @@ fn texture_array_sampler_and_runtime_sizes_bake() {
 
 #[cfg(target_os = "macos")]
 fn load_macos_functions(v: &BakedMetalVariant) {
-    use std::{
-        io::Write,
-        process::{Command, Stdio},
-    };
+    // Each stage's function is in its own library, written to a file of its own.
     let swift = r#"
         import Metal
         import Foundation
-        let data = FileHandle.standardInput.readDataToEndOfFile()
-        let library = try MTLCreateSystemDefaultDevice()!.makeLibrary(data: data.withUnsafeBytes { DispatchData(bytes: $0) })
-        for name in ProcessInfo.processInfo.environment["EXACT_METAL_ENTRIES"]!.components(separatedBy: ",") {
-            precondition(library.makeFunction(name: name) != nil, name)
+        let device = MTLCreateSystemDefaultDevice()!
+        for pair in ProcessInfo.processInfo.environment["EXACT_METAL_ENTRIES"]!.components(separatedBy: ",") {
+            let parts = pair.components(separatedBy: "=")
+            let data = FileManager.default.contents(atPath: parts[0])!
+            let library = try device.makeLibrary(data: data.withUnsafeBytes { DispatchData(bytes: $0) })
+            precondition(library.makeFunction(name: parts[1]) != nil, parts[1])
         }
     "#;
-    let mut child = Command::new("xcrun")
+    let seal = v.manifest_sha256.map(|b| format!("{b:02x}")).concat();
+    let dir = std::env::temp_dir().join(format!(
+        "exact-bake-functions-{}-{seal}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut pairs = Vec::new();
+    for (i, (stage, library)) in v.stages.iter().zip(&v.libraries).enumerate() {
+        let path = dir.join(format!("{}-{i}.metallib", stage.entry_wgsl));
+        std::fs::write(&path, library).unwrap();
+        pairs.push(format!("{}={}", path.display(), stage.entry_msl));
+    }
+    let status = std::process::Command::new("xcrun")
         .args(["--sdk", "macosx", "swift", "-e", swift])
-        .env(
-            "EXACT_METAL_ENTRIES",
-            v.stages
-                .iter()
-                .map(|s| s.entry_msl.as_str())
-                .collect::<Vec<_>>()
-                .join(","),
-        )
-        .stdin(Stdio::piped())
-        .spawn()
+        .env("EXACT_METAL_ENTRIES", pairs.join(","))
+        .status()
         .unwrap();
-    child.stdin.take().unwrap().write_all(&v.metallib).unwrap();
-    assert!(child.wait().unwrap().success());
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(status.success());
 }
 
 #[cfg(target_os = "macos")]
@@ -150,7 +153,7 @@ fn acceptance_library_for_both_targets_and_exact_oracle_pixels() {
         assert_eq!(recording.sources.len(), 1);
         let v = &recording.metal_variants[0];
         v.verify(target, 31, 31, 16).unwrap();
-        assert!(v.metallib.starts_with(b"MTLB"));
+        assert!(v.libraries.iter().all(|l| l.starts_with(b"MTLB")));
         assert_eq!(v.vertex_layouts_hash, vertex_layouts_digest(vertices));
         assert_eq!(v.stages[0].vertex_buffer_slots, [29, 28]);
         assert_eq!(
@@ -180,7 +183,8 @@ fn acceptance_library_for_both_targets_and_exact_oracle_pixels() {
             "metal_stdlib",
         ] {
             assert!(
-                !v.metallib
+                !v.libraries
+                    .concat()
                     .windows(marker.len())
                     .any(|s| s == marker.as_bytes()),
                 "{marker}"
@@ -235,7 +239,7 @@ fn seeded_corrupted_metallib_digest_is_refused() {
     )
     .unwrap();
     v.verify(MetalTarget::IosSimulator, 31, 31, 16).unwrap();
-    *v.metallib.last_mut().unwrap() ^= 1;
+    *v.libraries[0].last_mut().unwrap() ^= 1;
     assert!(
         v.verify(MetalTarget::IosSimulator, 31, 31, 16)
             .unwrap_err()
@@ -450,5 +454,167 @@ fn variants_follow_pipeline_layouts_across_frames() {
             .unwrap()
             .vertex_layouts_hash,
         vertex_layouts_digest(&[])
+    );
+}
+
+/// Two vertex entries pulling from one layout, a third reading a location it lacks.
+const ENTRIES: &str = "
+struct Out { @builtin(position) p: vec4f, @location(0) c: vec4f }
+@vertex fn near(@location(0) at: vec2f) -> Out { return Out(vec4f(at, 0., 1.), vec4f(1.)); }
+@vertex fn far(@location(0) at: vec2f) -> Out { return Out(vec4f(at, 1., 1.), vec4f(0.)); }
+@vertex fn lit(@location(0) at: vec2f, @location(1) normal: vec3f) -> Out {
+    return Out(vec4f(at, 0., 1.), vec4f(normal, 1.));
+}
+@fragment fn paint(i: Out) -> @location(0) vec4f { return i.c; }";
+
+fn at() -> VertexLayout {
+    VertexLayout {
+        stride: 8,
+        step: VertexStep::Vertex,
+        attributes: vec![VertexAttribute {
+            format: VertexFormat::Float32x2,
+            offset: 0,
+            location: 0,
+        }],
+    }
+}
+
+fn normals() -> VertexLayout {
+    VertexLayout {
+        stride: 12,
+        step: VertexStep::Vertex,
+        attributes: vec![VertexAttribute {
+            format: VertexFormat::Float32x3,
+            offset: 0,
+            location: 1,
+        }],
+    }
+}
+
+fn held(wgsl: &str, layouts: &[VertexLayout]) -> Result<Vec<String>, String> {
+    translate_metal(wgsl, layouts).map(|t| t.stages.into_iter().map(|s| s.entry_wgsl).collect())
+}
+
+/// The translation holds the entries `serves` names for the layouts, and refuses layouts
+/// whose formats disagree with an input's numeric kind, as the Vulkan bake does.
+#[test]
+fn translation_holds_the_entries_the_layouts_serve() {
+    assert_eq!(held(ENTRIES, &[at()]).unwrap(), ["near", "far", "paint"]);
+    assert_eq!(
+        held(ENTRIES, &[at(), normals()]).unwrap(),
+        ["near", "far", "lit", "paint"]
+    );
+    assert_eq!(held(ENTRIES, &[]).unwrap(), ["paint"]);
+    let kinds = "
+@vertex fn real(@location(0) x: f32) -> @builtin(position) vec4f { return vec4f(x); }
+@vertex fn whole(@location(0) x: u32) -> @builtin(position) vec4f { return vec4f(f32(x)); }
+@fragment fn f() -> @location(0) vec4f { return vec4f(1.); }";
+    for format in [VertexFormat::Float32, VertexFormat::Uint32] {
+        let layout = VertexLayout {
+            stride: 4,
+            step: VertexStep::Vertex,
+            attributes: vec![VertexAttribute {
+                format,
+                offset: 0,
+                location: 0,
+            }],
+        };
+        let refusal = held(kinds, &[layout]).unwrap_err();
+        assert!(refusal.contains("disagrees"), "{refusal}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn every_entry_a_layout_serves_compiles_alone() {
+    let v = bake_metal(
+        ENTRIES,
+        &[at()],
+        MetalTarget::MacOs,
+        MetalMathMode::DefaultFast,
+    )
+    .unwrap();
+    let held = v
+        .stages
+        .iter()
+        .map(|s| s.entry_wgsl.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(held, ["near", "far", "paint"]);
+    assert_eq!(v.libraries.len(), 3);
+    load_macos_functions(&v);
+    let v = bake_metal(
+        ENTRIES,
+        &[at(), normals()],
+        MetalTarget::MacOs,
+        MetalMathMode::DefaultFast,
+    )
+    .unwrap();
+    assert_eq!(v.stages.len(), 4);
+    load_macos_functions(&v);
+}
+
+/// A recording that creates and destroys a module no pipeline names registers its key
+/// even when its vertex entry reads an attribute; a recorded pipeline whose layouts do not
+/// serve its vertex entry is refused at the bake, by name.
+#[cfg(target_os = "macos")]
+#[test]
+fn rewrite_registers_unused_modules_and_refuses_unserved_pipelines() {
+    let wgsl = b"@fragment fn f() -> @location(0) vec4f { return vec4f(1.); }
+@vertex fn v(@location(3) p: vec4f) -> @builtin(position) vec4f { return p; }";
+    let h = Handle::new(0, 1);
+    let module = Command::CreateShaderModule(
+        h,
+        ByteRange {
+            offset: 0,
+            length: wgsl.len() as u32,
+        },
+        Capabilities::default(),
+    );
+    let unused = Frame {
+        commands: vec![
+            module.clone(),
+            Command::Destroy(Kind::ShaderModule, Handle::new(0, 1)),
+        ],
+        bytes: wgsl.to_vec(),
+    };
+    let r = rewrite_frames(&[unused], MetalTarget::MacOs, MetalMathMode::DefaultFast).unwrap();
+    let [variant] = r.metal_variants.as_slice() else {
+        panic!("one variant")
+    };
+    assert_eq!(variant.vertex_layouts_hash, vertex_layouts_digest(&[]));
+    assert_eq!(variant.stages.len(), 1);
+    assert_eq!(variant.stages[0].entry_wgsl, "f");
+
+    let fixture = common::scene(2);
+    let mut pipeline = fixture
+        .commands
+        .into_iter()
+        .find_map(|c| match c {
+            Command::CreateRenderPipeline(_, d) => Some(d),
+            _ => None,
+        })
+        .unwrap();
+    pipeline.shader = h;
+    pipeline.fragment_entry = None;
+    pipeline.vertex_entry = ByteRange {
+        offset: wgsl.len() as u32,
+        length: 1,
+    };
+    pipeline.vertices = vec![at()];
+    let mut bytes = wgsl.to_vec();
+    bytes.push(b'v');
+    let unserved = Frame {
+        commands: vec![
+            module,
+            Command::CreateRenderPipeline(Handle::new(0, 1), pipeline),
+        ],
+        bytes,
+    };
+    let refusal = rewrite_frames(&[unserved], MetalTarget::MacOs, MetalMathMode::DefaultFast)
+        .err()
+        .unwrap();
+    assert!(
+        refusal.starts_with("a recorded pipeline names Vertex entry `v`"),
+        "{refusal}"
     );
 }

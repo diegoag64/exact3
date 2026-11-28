@@ -126,6 +126,7 @@ pub fn rewrite_frames(
     let (frames, sources) = rewrite_frames_source_only(frames)?;
     let mut handles = BTreeMap::new();
     let mut layouts_by_shader = BTreeMap::new();
+    let mut requested = Vec::new();
     for frame in &frames {
         for cmd in &frame.commands {
             match cmd {
@@ -140,10 +141,16 @@ pub fn rewrite_frames(
                         .get(&desc.shader)
                         .ok_or("pipeline shader missing from recording")?;
                     let layouts = layouts_by_shader.entry(key).or_insert_with(BTreeMap::new);
-                    layouts.insert(
-                        vertex_layouts_digest(&desc.vertices),
-                        desc.vertices.as_slice(),
-                    );
+                    let digest = vertex_layouts_digest(&desc.vertices);
+                    layouts.insert(digest, desc.vertices.as_slice());
+                    let stages = [(Stages::Vertex, Some(desc.vertex_entry))]
+                        .into_iter()
+                        .chain([(Stages::Fragment, desc.fragment_entry)]);
+                    for (stage, range) in stages {
+                        if let Some(range) = range {
+                            requested.push((key, digest, stage, arena(frame, range)?));
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -151,6 +158,8 @@ pub fn rewrite_frames(
     }
     let mut metal_variants = Vec::new();
     for source in &sources {
+        // A module no pipeline names registers its key through the variant for no layouts,
+        // which holds what no layouts serve and refuses nothing.
         let mut layouts = layouts_by_shader.remove(&source.key).unwrap_or_default();
         if layouts.is_empty() {
             layouts.insert(vertex_layouts_digest(&[]), &[]);
@@ -161,6 +170,19 @@ pub fn rewrite_frames(
     }
     if !layouts_by_shader.is_empty() {
         return Err("pipeline references a baked shader with no source in this recording".into());
+    }
+    for (key, digest, stage, name) in requested {
+        let variant = metal_variants
+            .iter()
+            .find(|v| (v.key, v.vertex_layouts_hash) == (key, digest))
+            .expect("a variant for each recorded layout");
+        if variant.stage(name, stage).is_none() {
+            return Err(format!(
+                "a recorded pipeline names {stage:?} entry `{}`, which its vertex layouts do not \
+                 serve; fix: supply every location the entry reads",
+                String::from_utf8_lossy(name)
+            ));
+        }
     }
     Ok(RewrittenRecording {
         frames,

@@ -192,7 +192,7 @@ fn pixels(name: &str, actual: &[Reply], expected: &[Reply]) -> usize {
     compared
 }
 
-fn rewrite(frame: &Frame, shaders: &[(&str, BakedVulkanShader)]) -> Frame {
+pub(super) fn rewrite(frame: &Frame, shaders: &[(&str, BakedVulkanShader)]) -> Frame {
     let mut out = frame.clone();
     for command in &mut out.commands {
         if let Command::CreateShaderModule(h, source, caps) = command {

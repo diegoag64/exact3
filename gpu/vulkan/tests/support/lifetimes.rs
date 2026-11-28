@@ -330,3 +330,6 @@ fn seeded_completion_out_of_submission_order_is_refused() {
         order.check(id, &body);
     }
 }
+
+#[path = "second_frame.rs"]
+mod second_frame;

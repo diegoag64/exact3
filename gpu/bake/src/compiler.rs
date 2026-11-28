@@ -47,11 +47,12 @@ fn xcrun(dir: &Path, sdk: &str, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// Compiles each entry's source to a library of its own, in the sources' order.
 pub(crate) fn compile(
-    msl: &str,
+    sources: &[String],
     target: MetalTarget,
     math_mode: MetalMathMode,
-) -> Result<(MetalAbi, Vec<u8>), String> {
+) -> Result<(MetalAbi, Vec<Vec<u8>>), String> {
     let (sdk, deployment, min_os) = match target {
         MetalTarget::MacOs => ("macosx", "macosx", "14.0"),
         MetalTarget::Ios => ("iphoneos", "ios", "17.0"),
@@ -69,7 +70,12 @@ pub(crate) fn compile(
         .next()
         .ok_or("missing Metal compiler version")?
         .into();
-    fs::write(dir.join("shader.metal"), msl).map_err(|e| e.to_string())?;
+    let names = (0..sources.len())
+        .map(|i| format!("entry{i}"))
+        .collect::<Vec<_>>();
+    for (name, msl) in names.iter().zip(sources) {
+        fs::write(dir.join(format!("{name}.metal")), msl).map_err(|e| e.to_string())?;
+    }
     let platform = if target == MetalTarget::MacOs {
         "macos"
     } else {
@@ -85,14 +91,20 @@ pub(crate) fn compile(
     if math_mode == MetalMathMode::Safe {
         args.push("-fno-fast-math");
     }
-    args.extend(["-c", "shader.metal", "-o", "shader.air"]);
+    let metal = names
+        .iter()
+        .map(|n| format!("{n}.metal"))
+        .collect::<Vec<_>>();
+    let air = names.iter().map(|n| format!("{n}.air")).collect::<Vec<_>>();
+    args.push("-c");
+    args.extend(metal.iter().map(String::as_str));
     xcrun(dir, sdk, &args)?;
-    xcrun(
-        dir,
-        sdk,
-        &["metallib", "shader.air", "-o", "shader.metallib"],
-    )?;
-    let bytes = fs::read(dir.join("shader.metallib")).map_err(|e| e.to_string())?;
+    let mut libraries = Vec::with_capacity(sources.len());
+    for (name, air) in names.iter().zip(&air) {
+        let library = format!("{name}.metallib");
+        xcrun(dir, sdk, &["metallib", air, "-o", &library])?;
+        libraries.push(fs::read(dir.join(library)).map_err(|e| e.to_string())?);
+    }
     let abi = MetalAbi {
         manifest_version: MANIFEST_VERSION,
         target,
@@ -104,5 +116,5 @@ pub(crate) fn compile(
         translator_version: TRANSLATOR.into(),
         compiler_version,
     };
-    Ok((abi, bytes))
+    Ok((abi, libraries))
 }

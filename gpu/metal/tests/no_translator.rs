@@ -48,8 +48,9 @@ fn no_translator_shipped() {
         exact_gpu_bake::rewrite_frames(&[fixture], MetalTarget::MacOs, MetalMathMode::DefaultFast)
             .unwrap();
     assert_eq!(recording.metal_variants.len(), 1);
-    let library = &recording.metal_variants[0].metallib;
-    assert!(library.starts_with(b"MTLB") && !has_shader_source(library));
+    for library in &recording.metal_variants[0].libraries {
+        assert!(library.starts_with(b"MTLB") && !has_shader_source(library));
+    }
     let wire = encode(&recording.frames[0]);
     assert_eq!(decode(&wire).unwrap(), recording.frames[0]);
     assert!(!has_shader_source(&wire));
