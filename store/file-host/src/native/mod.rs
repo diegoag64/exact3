@@ -22,6 +22,7 @@ pub use handles::Seed as DescriptorSeed;
 mod log;
 mod names;
 mod open;
+mod retire;
 mod volume;
 mod witness;
 use log::STEP;
@@ -552,5 +553,7 @@ mod names_tests;
 mod open_work_tests;
 #[cfg(test)]
 mod opens_tests;
+#[cfg(test)]
+mod retire_tests;
 #[cfg(test)]
 mod spares_tests;

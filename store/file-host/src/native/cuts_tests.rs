@@ -692,7 +692,7 @@ pub(super) fn run_file(path: &Path) -> bool {
 /// A restart from `image` under `seed`, with `defect` seeded in its open: the reader in
 /// another process reads what the open wrote, the writer's first slice counts each run file
 /// at its length on the medium, it recovers `expected` and, once its maintenance has served
-/// the open's requests, leaves no run file its layout does not name.
+/// the open's requests, leaves no log or run file its root does not name.
 pub(super) fn restart(
     image: &BTreeMap<String, Vec<u8>>,
     expected: &[(Vec<u8>, Vec<u8>)],
@@ -766,12 +766,15 @@ pub(super) fn restart(
             !named.contains(n) && matches!(e.contents, super::volume::Contents::Run(_))
         })
         .count();
+    // A name a cut returned, of a retired log or run file, is swept with the rest.
+    let logs = v.borrow().root.logs;
     let active = host.active(root.path()).unwrap();
     for e in fs::read_dir(active).unwrap() {
         let name = e.unwrap().file_name().to_string_lossy().into_owned();
-        let number = name.strip_prefix('r').and_then(|n| n.parse().ok());
+        let number = name.strip_prefix(['l', 'r']).and_then(|n| n.parse().ok());
         let made = number.is_some_and(|n| v.borrow().files.contains_key(&n));
-        if number.is_some_and(|n| !named.contains(&n)) && !made {
+        let reached = |n: &u32| named.contains(n) || logs.contains(n);
+        if number.is_some_and(|n| !reached(&n)) && !made {
             return Err(format!("open left {name}, which no root reaches"));
         }
     }
