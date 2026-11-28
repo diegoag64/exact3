@@ -11,7 +11,7 @@ use exact_core::{
     vm::{text_opcode_table, PlanLoader, VmBudget},
     CoreFault, CoreSession, CoreVerdict, SlotId, Turn,
 };
-use exact_core_eval::{check_value, run, Scope, Step, Trap};
+use exact_core_eval::{check_value, Scope, Step, Trap};
 use exact_core_regions::mounted::{EventError, Sites};
 use exact_plan::{ActionsId, DerivesId, EventKind, Opcode, Plan, SlotsId, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,13 +46,14 @@ struct Derived {
 }
 enum Destination {
     Property(SlotId, Field),
+    Style(SlotId, Field, Box<dyn crate::BoundStyle>, u32),
     Derive(SlotsId, exact_plan::TypesId),
 }
 struct MountedRegion {
-    render: exact_core_regions::template::Render,
+    render: crate::RegionRender,
     live: Instances<Value>,
     position: RegionPosition,
-    program: exact_core_regions::template::Forest,
+    program: Box<dyn std::any::Any>,
     reads: BTreeSet<usize>,
 }
 #[derive(Default)]
@@ -61,6 +62,10 @@ struct State {
     evaluations: usize,
     region: Option<MountedRegion>,
     routes: Option<exact_core_eval::routes::Routes>,
+    /// The route link's check of a written router value, present with `routes`.
+    router: Option<fn(&exact_core_eval::routes::Routes, &Value) -> bool>,
+    /// The evaluator the product linked; boot refuses a stateful plan without one.
+    run: Option<crate::RunLink>,
     now_ms: f64,
     settled_ms: f64,
     graph: Bindings<Value, Vec<Step>, Destination>,
@@ -235,7 +240,15 @@ impl Session<'_> {
         });
         let (action, args) = self
             .mounted
-            .invocation(self.plan, target, site, kind, payload, &mut snapshot)
+            .invocation(
+                self.plan,
+                target,
+                site,
+                kind,
+                payload,
+                &mut snapshot,
+                state.run,
+            )
             .map_err(ActionError::Event)?;
         Ok((action, args, snapshot.context))
     }
@@ -295,7 +308,8 @@ impl Session<'_> {
             scope.context = context.clone();
             scope.params = params;
             scope.allowed = Some((plan, row.writes));
-            run(&state.actions[id.0 as usize], plan, &mut scope).map_err(ActionError::Trap)?;
+            eval(state.run, &state.actions[id.0 as usize], plan, &mut scope)
+                .map_err(ActionError::Trap)?;
             Ok((scope.writes, scope.journal))
         };
         self.settle(&context, writes, before_settlement)
@@ -332,11 +346,11 @@ impl Session<'_> {
             let mut locals = LocalWrites::new();
             for (id, value) in writes {
                 if Some(id) == self.plan.router
-                    && state
+                    && !state
                         .routes
                         .as_ref()
-                        .and_then(|r| r.router(&value))
-                        .is_none()
+                        .zip(state.router)
+                        .is_some_and(|(routes, valid)| valid(routes, &value))
                 {
                     return Err(CoreFault::InvalidPlan);
                 }
@@ -375,7 +389,7 @@ impl Session<'_> {
                     pc: binding.body.last().map_or(0, |s| s.pc),
                     op: Opcode::Return,
                 };
-                let outcome = run(&binding.body, self.plan, &mut scope);
+                let outcome = eval(state.run, &binding.body, self.plan, &mut scope);
                 let value = match outcome {
                     Err(e)
                         if e.refused()
@@ -395,6 +409,7 @@ impl Session<'_> {
                     Destination::Property(node, field) => {
                         crate::field::publish(field, turn, &mut names, node, value.as_ref())?
                     }
+                    Destination::Style(site, field, ref forms, view) => forms.publish(turn, site, field, value.as_ref().ok_or(CoreFault::TypeMismatch)?, &mut journal, view)?,
                     Destination::Derive(slot, ty) => {
                         let v = value.ok_or(CoreFault::TypeMismatch)?;
                         if !v.conforms(self.plan, ty) {
@@ -422,7 +437,7 @@ impl Session<'_> {
                 {
                     let mut image = Image::new(state, &candidate.changes);
                     let (rows, mut live) = (region.render)(
-                        &region.program,
+                        region.program.as_ref(),
                         self.plan,
                         &mut image,
                         &region.live,
@@ -596,6 +611,16 @@ impl Scope for Image<'_> {
     }
 }
 
+/// Evaluate through the product's linked evaluator, which boot required.
+fn eval(
+    run: Option<crate::RunLink>,
+    steps: &[Step],
+    plan: &Plan,
+    scope: &mut dyn Scope,
+) -> Result<Value, Trap> {
+    run.ok_or(Trap::Malformed { pc: 0 })?(steps, plan, scope)
+}
+
 /// Boot only with the evaluator and launch roots supplied by this product.
 pub fn boot_selected<'p>(
     p: &'p Plan,
@@ -619,13 +644,14 @@ pub fn boot_selected<'p>(
     let core = &mut session.core;
     let admission = links.admit(p)?;
     admission.require_supported()?;
-    let (order, marker) = translate::schedule(p);
+    let (order, marker) = translate::schedule(p, links.regions);
     let stateful = needs_session(p, &admission.used);
     let layout = translate::scene(
         p,
         space,
         support::lookup,
         &mut Default::default(),
+        links,
         stateful,
         &order,
     )?;
@@ -641,20 +667,25 @@ pub fn boot_selected<'p>(
         return Ok(session);
     }
     let (routes, router) = if p.router.is_some() {
-        let (routes, initial) = links.routes.ok_or("link the declared router")?(p, location)?;
-        (Some(routes), Some(initial))
+        let link = links.routes.ok_or("link the declared router")?;
+        let (routes, initial) = (link.launch)(p, location)?;
+        (Some((routes, link.router)), Some(initial))
     } else {
         (None, None)
     };
+    let (routes, check) = routes.unzip();
     let mut journal: Vec<String> = routes
         .iter()
         .filter_map(|r| r.launch_refusal().map(String::from))
         .collect();
     let lower = links.body;
+    let evaluator = links.run.ok_or("link the evaluator for a stateful plan")?;
     let mut state = State {
         settled_ms: now_ms,
         now_ms,
         routes,
+        router: check,
+        run: Some(evaluator),
         derives: vec![None; p.derives.len()],
         graph: Bindings::new(p.slots.len() + p.derives.len()),
         ..State::default()
@@ -677,7 +708,8 @@ pub fn boot_selected<'p>(
         let value = if Some(SlotsId(i as u32)) == p.router {
             router.clone().ok_or("missing route table")?
         } else {
-            run(&lower(p.code(row.init))?, p, &mut scope).map_err(|e| format!("slot {i}: {e:?}"))?
+            evaluator(&lower(p.code(row.init))?, p, &mut scope)
+                .map_err(|e| format!("slot {i}: {e:?}"))?
         };
         journal.append(&mut scope.journal);
         if !value.conforms(p, row.ty) {
@@ -710,7 +742,8 @@ pub fn boot_selected<'p>(
             let name = p.str(row.name);
             let body = lower(p.code(row.body))?;
             let mut image = Image::new(&state, &changes);
-            let value = run(&body, p, &mut image).map_err(|e| format!("derive {name}: {e:?}"))?;
+            let value =
+                evaluator(&body, p, &mut image).map_err(|e| format!("derive {name}: {e:?}"))?;
             if !value.conforms(p, row.ty) {
                 return Err(format!("derive {name} violates its declared type"));
             }
@@ -739,7 +772,7 @@ pub fn boot_selected<'p>(
         let program = (link.lower)(p, lower)?;
         let mut image = Image::new(&state, &changes);
         let (rows, live) = (link.render)(
-            &program,
+            program.as_ref(),
             p,
             &mut image,
             &Instances::default(),
@@ -766,12 +799,27 @@ pub fn boot_selected<'p>(
             };
             let body = lower(p.code(b.expr))?;
             let mut image = Image::new(&state, &changes);
-            let value = match run(&body, p, &mut image) {
+            let value = match evaluator(&body, p, &mut image) {
                 Err(e) if e.refused() && field.unsets_on_refusal() => None,
                 v => Some(v.map_err(|e| format!("binding {}: {e:?}", index.0))?),
             };
             journal.append(&mut image.journal);
-            bindings.push((field, value, body, image.reads));
+            let forms = if matches!(field, Field::Style(..))
+                && crate::code::Scan::default()
+                    .literal(p.code(b.expr))
+                    .is_err()
+            {
+                Some(
+                    links
+                        .styles
+                        .ok_or("link the computed style")?
+                        .prepare(p, &b)
+                        .ok_or("unrepresented style alternative")?,
+                )
+            } else {
+                None
+            };
+            bindings.push((field, value, body, image.reads, forms));
         }
         fields.push(bindings);
     }
@@ -784,11 +832,25 @@ pub fn boot_selected<'p>(
             let bindings = &mut fields[index];
             let control = crate::sites::literal_prop(p, &p.node(id), "type");
             mounted.mount(p, site, id, control)?;
-            for (field, value, body, reads) in bindings.drain(..) {
-                crate::field::publish(field, turn, &mut mounted.names, site, value.as_ref())?;
+            for (field, value, body, reads, forms) in bindings.drain(..) {
+                let target = if let Some(forms) = forms {
+                    let view = index as u32 + 1;
+                    forms.publish(
+                        turn,
+                        site,
+                        field,
+                        value.as_ref().ok_or(CoreFault::TypeMismatch)?,
+                        &mut journal,
+                        view,
+                    )?;
+                    Destination::Style(site, field, forms, view)
+                } else {
+                    crate::field::publish(field, turn, &mut mounted.names, site, value.as_ref())?;
+                    Destination::Property(site, field)
+                };
                 if !reads.is_empty() {
                     state.graph.subscribe(Binding {
-                        target: Destination::Property(site, field),
+                        target,
                         body,
                         reads,
                     });

@@ -1,4 +1,4 @@
-use exact_core_plan::{admit, boot};
+use exact_core_link::{admit, boot};
 use exact_plan::{ActionsId, Plan, SlotsId, Value};
 
 #[test]

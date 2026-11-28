@@ -2,134 +2,10 @@
 //! refuse, as a static value, a computed initial value and a computed edit.
 use super::generated::{outcome, Tally};
 
-/// A value form as written in source: a bare number or a quoted string.
-#[derive(Clone, Copy)]
-enum Form {
-    Num(&'static str),
-    Str(&'static str),
-}
-
-impl Form {
-    fn source(self) -> String {
-        match self {
-            Form::Num(n) => n.to_owned(),
-            Form::Str(s) => format!("{s:?}"),
-        }
-    }
-}
-
-use Form::{Num, Str};
-
-/// Every CSS colour name in the colour crate's own table.
-fn named_colours() -> Vec<&'static str> {
-    let table = include_str!("../../../../color/src/named.rs");
-    let names: Vec<_> = table
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("(\"")?.split_once('"'))
-        .map(|(name, _)| name)
-        .collect();
-    assert_eq!(names.len(), 148, "the colour table's row shape changed");
-    names
-}
-
-const COLOURS: &[&str] = &[
-    "#fff",
-    "#FfF",
-    "#ffff",
-    "#1234",
-    "#123456",
-    "#12345678",
-    "#AbCdEf",
-    "RED",
-    "transparent",
-    "currentcolor",
-    "rgb(1, 2, 3)",
-    "rgb(1 2 3 / 50%)",
-    "rgba(10,20,30,0.5)",
-    "hsl(120 50% 50%)",
-    "hwb(120 10% 10%)",
-    "oklch(0.5 0.1 120)",
-    "color(display-p3 1 0 0)",
-    "#12",
-    "#12345",
-    "#gggggg",
-    "notacolour",
-    "",
-    " #123456",
-];
-
-const SIZES: &[Form] = &[
-    Num("0"),
-    Num("12"),
-    Num("13.1"),
-    Num("13.125"),
-    Num("1000"),
-    Str("12"),
-    Str("12px"),
-    Str("13.1px"),
-    Str("0.8125em"),
-    Str("1.5em"),
-    Str("-1em"),
-    Str("120%"),
-    Str("1rem"),
-    Str("12pt"),
-    Str("large"),
-    Str("smaller"),
-    Str("-exact-body"),
-    Str("-exact-headline"),
-    Str("-apple-system-title1"),
-    Str("-exact-nothing"),
-    Str("-1px"),
-    Str("abc"),
-    Str(""),
-];
-
-const WEIGHTS: &[Form] = &[
-    Num("100"),
-    Num("400"),
-    Num("550"),
-    Num("650.5"),
-    Num("1000"),
-    Num("0"),
-    Num("1001"),
-    Str("bold"),
-    Str("normal"),
-    Str("bolder"),
-    Str("lighter"),
-    Str("550"),
-    Str("BOLD"),
-    Str("x"),
-    Str(""),
-];
-
-const ALIGNS: &[Form] = &[
-    Str("left"),
-    Str("center"),
-    Str("right"),
-    Str("justify"),
-    Str("start"),
-    Str("end"),
-    Str("CENTER"),
-    Str("match-parent"),
-    Str("middle"),
-    Str(""),
-];
-
-const DIRECTIONS: &[Form] = &[Str("ltr"), Str("rtl"), Str("RTL"), Str("auto"), Str("")];
-
-/// A property the census admits computed, a valid value of each type to edit from, and
-/// its forms.
-fn computed() -> Vec<(&'static str, [Form; 2], Vec<Form>)> {
-    let mut colours: Vec<Form> = COLOURS.iter().map(|&c| Str(c)).collect();
-    colours.extend(named_colours().into_iter().map(Str));
-    vec![
-        ("color", [Str("#123456"), Str("#123456")], colours),
-        ("font-size", [Num("12"), Str("12px")], SIZES.to_vec()),
-        ("font-weight", [Num("500"), Str("bold")], WEIGHTS.to_vec()),
-        ("text-align", [Str("left"), Str("left")], ALIGNS.to_vec()),
-        ("direction", [Str("ltr"), Str("ltr")], DIRECTIONS.to_vec()),
-    ]
-}
+#[path = "../../../core-plan/tests/fixtures/style_forms.rs"]
+mod style_forms;
+use style_forms::Form::{self, Num, Str};
+use style_forms::*;
 
 const LENGTHS: &[Form] = &[
     Num("0"),
@@ -243,6 +119,7 @@ fn generated_style_values_publish_the_same_scene_in_both_engines() {
             }
             let mut computed_tally = Tally::default();
             let mut computed_cases = 0;
+            let mut reached = 0;
             for (attribute, bases, forms) in computed() {
                 for form in forms {
                     let base = bases[usize::from(matches!(form, Str(_)))];
@@ -252,21 +129,23 @@ fn generated_style_values_publish_the_same_scene_in_both_engines() {
                     for (mode, initial, edit) in [("initial", form, base), ("edit", base, form)] {
                         let name = format!("{attribute}\t{mode}\t{}", form.source());
                         let source = computed_source(attribute, initial, edit);
-                        if contract::compile(&source).is_ok() {
+                        let run = outcome(&source, 2);
+                        if matches!(&run, super::generated::Outcome::Ran(_)) {
+                            reached += 1;
+                        }
+                        if !matches!(&run, super::generated::Outcome::Uncompiled) {
                             computed_cases += 1;
                         }
-                        computed_tally.note(&name, outcome(&source, 2));
+                        computed_tally.note(&name, run);
                     }
                 }
             }
             let mut failures = statics_tally.check("style-statics", 40);
             failures.extend(computed_tally.check("style-values", 15));
-            // A computed style value is refused at admission: the core has neither the
-            // current engine's parsers nor its clearing of an invalid value.
-            let computed_refusals = computed_tally.refused.get("style-binding.computed");
-            if computed_refusals != Some(&computed_cases) {
+            assert_eq!(computed_cases, 432);
+            if reached < 418 {
                 failures.push(format!(
-                    "{computed_cases} computed cases, {computed_refusals:?} refused as computed"
+                    "only {reached} computed cases reached both engines"
                 ));
             }
             assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -274,4 +153,42 @@ fn generated_style_values_publish_the_same_scene_in_both_engines() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn selected_style_alternatives_set_clear_and_refuse_a_foreign_value() {
+    let source = include_str!("../../../core-link/tests/fixtures/colour.contract");
+    let p = contract::compile(source).unwrap();
+    let links = include!(concat!(env!("OUT_DIR"), "/colour.links.rs"));
+    let mut session =
+        exact_core_plan::boot_selected(&p, 1, Default::default(), "/", 0., links).unwrap();
+    assert_eq!(
+        (links.styles.unwrap().parse)(
+            &p,
+            &p.bindings
+                .iter()
+                .find(|b| b.kind == exact_plan::BindingKind::Style
+                    && b.id == exact_kernel::StyleId::BoxShadow as u16)
+                .unwrap(),
+            &exact_plan::Value::str("none")
+        ),
+        Some(exact_core_plan::Declaration::EmptyShadow)
+    );
+    let initial = session.reader().node_at(0).unwrap().layout.unwrap();
+    assert_eq!(initial.color, 0xff0000ff);
+    session.action(exact_plan::ActionsId(0), &[]).unwrap();
+    assert!(session
+        .journal()
+        .iter()
+        .any(|n| n.contains("invalid text-color")));
+    assert_ne!(
+        session.reader().node_at(0).unwrap().layout.unwrap().color,
+        initial.color
+    );
+    let other = contract::compile(&source.replace("\"red\"", "\"blue\"")).unwrap();
+    assert!(links
+        .admit(&other)
+        .unwrap()
+        .missing
+        .contains_key("style-binding.computed"));
 }

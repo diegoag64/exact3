@@ -43,6 +43,16 @@ fn basis_points(s: &str) -> Option<i32> {
 }
 
 pub fn value(property: P, value: Literal<'_>) -> Option<V> {
+    if matches!(property, P::LEFT | P::RIGHT | P::TOP | P::BOTTOM) {
+        let n = match value {
+            Literal::Number(n) => n,
+            Literal::Str("auto") => return Some(V::Auto),
+            Literal::Str(s) => s.strip_suffix("px")?.parse().ok()?,
+            Literal::Bool(_) => return None,
+        };
+        let magnitude = fixed(n.abs(), 64.)?;
+        return Some(V::Length(if n < 0. { -magnitude } else { magnitude }));
+    }
     match (property, value) {
         (P::SHORTHAND, Literal::Bool(value)) => Some(V::Keyword(u16::from(value))),
         (P::WEIGHT, Literal::Str("-exact-heading-title-weight")) => Some(V::HeadingWeight),
@@ -85,7 +95,7 @@ pub fn value(property: P, value: Literal<'_>) -> Option<V> {
             Literal::Number(n),
         ) => fixed(n, 64.).map(V::Length),
         (P::WIDTH | P::HEIGHT, Literal::Str("auto")) => Some(V::Auto),
-        (P::WIDTH | P::HEIGHT, Literal::Str(s)) if s.ends_with('%') => {
+        (P::WIDTH | P::HEIGHT | P::PADDING, Literal::Str(s)) if s.ends_with('%') => {
             basis_points(s.strip_suffix('%')?).map(V::Percent)
         }
         (

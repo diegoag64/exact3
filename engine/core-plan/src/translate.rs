@@ -14,19 +14,59 @@ use exact_plan::{NodesId, Plan, StrId};
 
 pub(super) enum Binding {
     Text(StrId),
-    TestId,
+    NoLayout,
     Style(StylePropId, StyleValue),
 }
 
-pub(super) fn binding(plan: &Plan, rule: Lower, v: Value) -> Option<Binding> {
+pub(super) fn href(s: &str) -> bool {
+    s.is_empty()
+        || s.starts_with('/') && !s.starts_with("//")
+        || s.starts_with("https://")
+        || s.starts_with("http://")
+}
+
+pub(super) fn binding(
+    plan: &Plan,
+    binding: &exact_plan::BindingsRow,
+    rule: Lower,
+    v: Value,
+    styles: Option<crate::StyleLink>,
+    clips: Option<crate::ClipUnit>,
+) -> Option<Binding> {
     match (rule, v) {
         (Lower::Property(Field::Heading), Value::Number(n)) if crate::field::valid_level(n) => {
-            Some(Binding::TestId)
+            Some(Binding::NoLayout)
         }
+        (
+            Lower::Property(Field::String(exact_core::scene_delta::StringProperty::Href)),
+            Value::Str(s),
+        ) => href(plan.str(s)).then_some(Binding::NoLayout),
         (Lower::Property(Field::Role | Field::String(_)) | Lower::ControlType, Value::Str(_)) => {
-            Some(Binding::TestId)
+            Some(Binding::NoLayout)
         }
         (Lower::Property(Field::Text), Value::Str(s)) => Some(Binding::Text(s)),
+        (Lower::EmptyShadow | Lower::PlaceholderColour, Value::Str(s)) => {
+            let decl = styles?(plan, binding, &exact_plan::Value::str(plan.str(s)))?;
+            matches!(
+                (rule, decl),
+                (Lower::EmptyShadow, crate::Declaration::EmptyShadow)
+                    | (
+                        Lower::PlaceholderColour,
+                        crate::Declaration::PlaceholderColour(_)
+                    )
+            )
+            .then_some(Binding::NoLayout)
+        }
+        (Lower::Overflow, Value::Str(s)) => clips
+            .filter(|unit| (unit.name)(plan.str(s)))
+            .map(|_| Binding::NoLayout),
+        (Lower::BorderWidth, Value::Number(n)) if n >= 0. && (n as f32).is_finite() => {
+            Some(Binding::NoLayout)
+        }
+        (Lower::BorderWidth, Value::Str(s)) => {
+            styles::value(StylePropId::BORDER, styles::Literal::Str(plan.str(s)))
+                .map(|_| Binding::NoLayout)
+        }
         (Lower::Style(id) | Lower::Edge(id, _), v) => {
             let value = match v {
                 Value::Bool(b) => styles::Literal::Bool(b),
@@ -44,13 +84,22 @@ pub(super) fn with_support(
     space: Constraints,
     lookup: impl Fn(&str) -> Option<Lower>,
     scan: &mut code::Scan,
+    links: crate::Links,
 ) -> Result<Vec<u8>, String> {
-    let report = inspect(p, &lookup, scan, Some(crate::REGIONS.shape))?;
+    let report = inspect(p, &lookup, scan, links)?;
     report.require_supported()?;
     if crate::needs_session(p, &report.used) {
         return Err("stateful format-6 plan requires a Contract session; use boot".into());
     }
-    scene(p, space, lookup, scan, false, &mount_order(p))
+    scene(
+        p,
+        space,
+        lookup,
+        scan,
+        links,
+        false,
+        &mount_order(p, links.regions),
+    )
 }
 
 pub(super) fn scene(
@@ -58,6 +107,7 @@ pub(super) fn scene(
     space: Constraints,
     lookup: impl Fn(&str) -> Option<Lower>,
     scan: &mut code::Scan,
+    links: crate::Links,
     defer_properties: bool,
     nodes: &[NodesId],
 ) -> Result<Vec<u8>, String> {
@@ -84,10 +134,12 @@ pub(super) fn scene(
                 code::ExpressionError::Shape => format!("invalid literal expression for {key}"),
             })?;
             match lookup(&key)
-                .and_then(|rule| binding(p, rule, v))
+                .and_then(|rule| {
+                    binding(p, &b, rule, v, links.styles.map(|u| u.parse), links.clips)
+                })
                 .ok_or(key)?
             {
-                Binding::TestId => {}
+                Binding::NoLayout => {}
                 Binding::Text(s) => text = Some(s),
                 Binding::Style(property, value) => rules.push(StyleRule {
                     selector: Default::default(),
@@ -113,12 +165,17 @@ pub(super) fn scene(
 }
 
 /// Parents precede children, with siblings in declared order on the validated plan.
-pub fn mount_order(p: &Plan) -> Vec<NodesId> {
-    schedule(p).0
+pub fn mount_order(p: &Plan, regions: Option<crate::RegionLinks>) -> Vec<NodesId> {
+    schedule(p, regions).0
 }
 /// The marker follows the first `cut` static mounts, before any trailing sibling.
-pub(super) fn schedule(p: &Plan) -> (Vec<NodesId>, Option<(NodesId, usize)>) {
-    let span = exact_core_regions::template::interval(p);
+/// Only the region link computes an interval; admission has refused a plan with a
+/// region and none.
+pub(super) fn schedule(
+    p: &Plan,
+    regions: Option<crate::RegionLinks>,
+) -> (Vec<NodesId>, Option<(NodesId, usize)>) {
+    let span = regions.and_then(|r| (r.interval)(p));
     let nodes = p
         .nodes
         .iter()

@@ -25,6 +25,10 @@ impl StylePropId {
     pub const WEIGHT: Self = Self(16);
     pub const APPEARANCE: Self = Self(17);
     pub const SHORTHAND: Self = Self(18);
+    pub const TOP: Self = Self(19);
+    pub const RIGHT: Self = Self(20);
+    pub const BOTTOM: Self = Self(21);
+    pub const LEFT: Self = Self(22);
     pub fn admission_gap(
         self,
         value: StyleValue,
@@ -54,6 +58,7 @@ impl StylePropId {
             return factor.is_finite() && factor >= 0.;
         }
         match self {
+            Self::TOP | Self::RIGHT | Self::BOTTOM | Self::LEFT => matches!(v, Length(_) | Auto),
             Self::WIDTH | Self::HEIGHT => matches!(v, Length(_) | Percent(_) | Auto | Calc(_)),
             Self::FONT_SIZE if matches!(v, NamedFont(id) if named::valid(id)) => true,
             Self::GAP | Self::PADDING | Self::BORDER | Self::FONT_SIZE => {
@@ -190,7 +195,7 @@ impl StyleRule {
 }
 impl StylePropId {
     fn validate_operand(self, operand: StyleOperand) -> Result<(), CoreFault> {
-        if !(Self::WIDTH.0..=Self::SHORTHAND.0).contains(&self.0) && self.0 < 0x8000 {
+        if !(Self::WIDTH.0..=Self::LEFT.0).contains(&self.0) && self.0 < 0x8000 {
             return Err(MalformedStyle);
         }
         let value = match operand {
@@ -337,7 +342,7 @@ impl InlineStyle {
     ) -> Result<bool, CoreFault> {
         if let Some(v) = value {
             p.validate_operand(v)?;
-        } else if !(StylePropId::WIDTH.0..=StylePropId::BORDER.0).contains(&p.0) && p.0 < 0x8000 {
+        } else if !(StylePropId::WIDTH.0..=StylePropId::LEFT.0).contains(&p.0) && p.0 < 0x8000 {
             return Err(MalformedStyle);
         }
         match (self.0.binary_search_by_key(&p.0, |pair| pair.0), value) {
@@ -423,7 +428,7 @@ impl StyleSite {
             style.tokens.extend_from_slice(&p.tokens);
         }
         let rules = self.0.as_ref().map_or(&[][..], |ir| ir.rules.as_slice());
-        let mut winners = [None; StylePropId::SHORTHAND.0 as usize];
+        let mut winners = [None; StylePropId::LEFT.0 as usize];
         let mut custom = Vec::new();
         let cascade = rules
             .iter()
@@ -598,6 +603,7 @@ pub struct ComputedStyle {
     pub align: Align,
     pub border_box: bool,
     pub relative: bool,
+    insets: [Option<i32>; 4],
     pub(crate) shrink_bits: u32,
     written: u64,
     pub(crate) inherits: u8,
@@ -619,6 +625,7 @@ impl Default for ComputedStyle {
             align: Align::Stretch,
             border_box: true,
             relative: false,
+            insets: [None; 4],
             shrink_bits: 1f32.to_bits(),
             text: Default::default(),
             appearance: 0,
@@ -660,11 +667,31 @@ impl ComputedStyle {
             && self.display == other.display
             && self.font_size == other.font_size
             && self.text.precise_size == other.text.precise_size
+            && self.text.weight == other.text.weight
+            && self.text.start == other.text.start
+            && self.text.alignment == other.text.alignment
             && self.direction == other.direction
             && self.flex_direction == other.flex_direction
             && self.border_box == other.border_box
             && self.shrink_bits == other.shrink_bits
+            && self.relative == other.relative
+            && self.insets == other.insets
             && self.align == other.align
+    }
+    pub(crate) fn inset_shift(&self, direction: Direction) -> [i32; 2] {
+        let [top, right, bottom, left] = self.insets;
+        if !self.relative {
+            return [0, 0];
+        }
+        let x = if direction == Direction::Rtl {
+            right.map(|n| -n).or(left)
+        } else {
+            left.or_else(|| right.map(|n| -n))
+        };
+        [
+            x.unwrap_or(0),
+            top.or_else(|| bottom.map(|n| -n)).unwrap_or(0),
+        ]
     }
     pub fn token(&self, k: u16) -> Option<StyleValue> {
         self.tokens
@@ -694,7 +721,12 @@ impl ComputedStyle {
                     || self.text.start.leading_said != other.text.start.leading_said,
             ) << 6
     }
-    fn apply(&mut self, p: StylePropId, v: StyleValue, parent_font: i32) -> Result<(), CoreFault> {
+    pub(crate) fn apply(
+        &mut self,
+        p: StylePropId,
+        v: StyleValue,
+        parent_font: i32,
+    ) -> Result<(), CoreFault> {
         use StylePropId as P;
         match (p, v) {
             (P::COLOR, _) => {
@@ -716,6 +748,13 @@ impl ComputedStyle {
             (P::PADDING, v) => self.padding = v,
             (P::GAP, v) => self.gap = v,
             (P::BORDER, v) => self.border = v,
+            (P::TOP | P::RIGHT | P::BOTTOM | P::LEFT, value) => {
+                self.insets[usize::from(p.0 - P::TOP.0)] = match value {
+                    StyleValue::Auto => None,
+                    StyleValue::Length(n) if n != i32::MIN => Some(n),
+                    _ => return Err(MalformedStyle),
+                };
+            }
             (P::COLOR, StyleValue::Color(c)) => self.color = c,
             (P::TEXT_ALIGN, StyleValue::Keyword(k)) => self.text.alignment = k as u8,
             (P::WEIGHT, StyleValue::Keyword(k)) => {

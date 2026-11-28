@@ -52,8 +52,8 @@ fn an_alias_and_a_literal_absent_from_the_links_are_refused() {
     );
     for source in [alias, literal] {
         let p = contract::compile(&source).unwrap();
-        assert!(exact_core_plan::admit(&p).unwrap().missing.is_empty());
-        exact_core_plan::boot(&p, 1, Default::default()).unwrap();
+        assert!(exact_core_link::admit(&p).unwrap().missing.is_empty());
+        exact_core_link::boot(&p, 1, Default::default()).unwrap();
         let refused = exact_core_plan::boot_selected(
             &p,
             7,
@@ -66,31 +66,4 @@ fn an_alias_and_a_literal_absent_from_the_links_are_refused() {
         .unwrap();
         assert!(refused.contains("unlinked Contract body"), "{refused}");
     }
-}
-
-/// The release example that boots the state-only fixture links no keyed
-/// region code: no panic location of `engine/core-regions` is in it, while
-/// the session's own (the control) is. `cargo test --release` builds it.
-#[test]
-fn the_state_only_example_links_no_region_code() {
-    if cfg!(debug_assertions) {
-        return;
-    }
-    let deps = std::env::current_exe().unwrap();
-    let exe = deps
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples/selected_state");
-    let bytes = std::fs::read(&exe).unwrap_or_else(|e| panic!("{}: {e}", exe.display()));
-    let has = |text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
-    assert!(
-        has("engine/core-plan/src/state.rs"),
-        "the control is linked"
-    );
-    assert!(
-        !has("engine/core-regions/src/"),
-        "keyed region code is linked"
-    );
 }

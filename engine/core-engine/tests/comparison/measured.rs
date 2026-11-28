@@ -74,7 +74,7 @@ fn styled_pair(plan: &Plan, seed: bool) -> Result<(Host<CoreEngine<'_>>, Host<In
 
 fn styled(name: &str, plan: &Plan, seed: bool, tally: &mut Tally) {
     use super::generated::Outcome;
-    match exact_core_plan::admit(plan) {
+    match exact_core_link::admit(plan) {
         Ok(a) if a.missing.is_empty() => {}
         Ok(a) => {
             let keys: Vec<_> = a.missing.keys().cloned().collect();
@@ -96,7 +96,7 @@ fn admitted_text_measures_alike_under_a_measurer_that_sees_style() {
         .stack_size(16 << 20)
         .spawn(|| {
             let mut plans = Vec::new();
-            for (name, _) in census_plans() {
+            for (name, _) in super::ledger::census_plans() {
                 let (app, entry) = name.rsplit_once('/').unwrap();
                 let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("../../apps")
@@ -140,4 +140,47 @@ fn admitted_text_measures_alike_under_a_measurer_that_sees_style() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn a_computed_edit_remeasures_the_resolved_run_and_paragraph() {
+    struct ParagraphMeasure;
+    impl exact_scene::text::StyledPlatform for ParagraphMeasure {
+        fn measure(&self, r: &Measurement<'_>) -> Metrics {
+            let mut m = Styled.measure(r);
+            // Both inputs may change the host's line metrics. A missing invalidation
+            // therefore changes the published position of the following sibling.
+            m.height += r.paragraph.text_align as u8 as f32 + r.paragraph.direction as u8 as f32;
+            m
+        }
+    }
+    for (attr, old, new) in [
+        ("font-weight", "400", "700"),
+        ("font-size", "16", "24"),
+        ("text-align", "\"left\"", "\"center\""),
+        ("direction", "\"ltr\"", "\"rtl\""),
+    ] {
+        let source=format!("component App\n  state v = {old}\n  action edit\n    v = {new}\n  view\n    column width=96\n      view {attr}=v\n        text \"a long paragraph with several words that wrap\"\n        text \"following\"\n      button \"Edit\" press=edit testId=\"edit\"\n");
+        let p = contract::compile(&source).unwrap();
+        let mut h = measured();
+        h.platform = Box::new(ParagraphMeasure);
+        let mut a = Host::new(CoreEngine::new(&p, 7, h).unwrap(), &p);
+        let mut b = Host::new(
+            Interim::from_styled_plan(
+                &p.encode(),
+                7,
+                Box::new(ParagraphMeasure),
+                VIEWPORT,
+                Links::ALL,
+            )
+            .unwrap(),
+            &p,
+        );
+        let mut run = Run::default();
+        open(&mut run, &mut a, &mut b);
+        super::super::styles::press(&mut a, "edit");
+        super::super::styles::press(&mut b, "edit");
+        run.checkpoint("edit", &mut a, &mut b);
+        assert_eq!(run.class(), 0, "{attr}: {:?} {:?}", run.other, run.geometry);
+    }
 }

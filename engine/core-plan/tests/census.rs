@@ -2,7 +2,8 @@
 mod audit;
 
 use exact_core::layout_seam::Constraints;
-use exact_core_plan::{admit, boot, Admission, Counts};
+use exact_core_link::{admit, boot};
+use exact_core_plan::{Admission, Counts};
 use exact_plan::Plan;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -187,11 +188,7 @@ fn census() {
     for (apps, uses, key) in rank {
         writeln!(ledger, "missing\t{key}\t{}\t{}", apps.0, uses.0).unwrap();
     }
-    let catalogue = if exact_core_plan::IMAGE_NODES {
-        "census-images.tsv"
-    } else {
-        "census.tsv"
-    };
+    let catalogue = format!("census{}.tsv", exact_core_plan::CATALOGUE);
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join(catalogue);

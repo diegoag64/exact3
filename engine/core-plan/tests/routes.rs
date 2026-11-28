@@ -24,7 +24,7 @@ fn refused_launch_and_push_are_journaled_as_the_runner_journals_them() {
         "routes nav\n  tab home \"/\"\n\ncomponent App\n  state target = \"/nowhere\"\n  state empty = \"\"\n  state answer = push(nav, target)\n  action again\n    answer = push(nav, target)\n  action bad\n    answer = push(nav, target)\n    target = encodeRouteSegment(empty)\n  view\n    text \"home\"\n",
     )
     .unwrap();
-    let core = exact_core_plan::boot_at(&p, 1, Default::default(), "/missing", 0.).unwrap();
+    let core = exact_core_link::boot_at(&p, 1, Default::default(), "/missing", 0.).unwrap();
     let runner = exact_runner::Runner::boot(
         p.clone(),
         (),
@@ -52,7 +52,7 @@ fn refused_launch_and_push_are_journaled_as_the_runner_journals_them() {
         "{refused:?}"
     );
     assert_eq!(core.journal().len(), 3, "a refused turn journals nothing");
-    let home = exact_core_plan::boot_at(&p, 2, Default::default(), "/", 0.).unwrap();
+    let home = exact_core_link::boot_at(&p, 2, Default::default(), "/", 0.).unwrap();
     assert_eq!(core.slot(p.router.unwrap()), home.slot(p.router.unwrap()));
     assert_eq!(home.journal().len(), 1);
 }
@@ -60,8 +60,8 @@ fn refused_launch_and_push_are_journaled_as_the_runner_journals_them() {
 #[test]
 fn build_routes_select_deep_links_and_keep_the_session_router() {
     let p = contract::compile("routes nav\n  tab home \"/\" render=build\n    post \"/p/1\" render=build\n\ncomponent App\n  action home\n    nav = go(nav, \"/\")\n  view\n    text top(nav).url\n").unwrap();
-    assert!(exact_core_plan::admit(&p).unwrap().missing.is_empty());
-    let mut session = exact_core_plan::boot_at(&p, 1, Default::default(), "/p/1", 0.).unwrap();
+    assert!(exact_core_link::admit(&p).unwrap().missing.is_empty());
+    let mut session = exact_core_link::boot_at(&p, 1, Default::default(), "/p/1", 0.).unwrap();
     assert_eq!(session.reader().node_at(0).unwrap().text, "/p/1");
     session.action(exact_plan::ActionsId(0), &[]).unwrap();
     assert_eq!(session.reader().node_at(0).unwrap().text, "/");

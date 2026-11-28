@@ -1,4 +1,4 @@
-use exact_core_plan::{admit, boot};
+use exact_core_link::{admit, boot};
 use exact_plan::{ActionsId, Plan};
 const EACH: &str = include_str!("fixtures/each.contract");
 const WHEN: &str = include_str!("fixtures/when.contract");

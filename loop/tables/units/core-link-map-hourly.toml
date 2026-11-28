@@ -1,0 +1,8 @@
+check = "cargo test -p exact-core-link --test link_map -- --ignored"
+builds = "Link six release products of the core, each with an lld link map, and one seeded product."
+exclusive = ["build-directory"]
+gate = false
+platform = "linux"
+package = "exact-core-link"
+paths = ["engine/core", "engine/core-eval", "engine/core-link", "engine/core-plan", "engine/core-route", "engine/core-regions", "plan", "kernel", "runner", "color"]
+reason = "Read each plan's product link map by crate and module path, and refuse a family of symbols in a product whose plan does not use it."

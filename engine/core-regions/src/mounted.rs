@@ -1,6 +1,6 @@
 //! Mounted static sites, in publication order, and their format-6 event targets.
 use exact_core::SlotId;
-use exact_core_eval::{run, Scope, Step, Trap};
+use exact_core_eval::{Scope, Step, Trap};
 use exact_plan::{ActionsId, EventKind, NodesId, Plan, StrId, Value};
 use std::collections::BTreeMap;
 
@@ -72,6 +72,7 @@ impl Sites {
         kind: EventKind,
         payload: Option<Value>,
         scope: &mut dyn Scope,
+        run: Option<fn(&[Step], &Plan, &mut dyn Scope) -> Result<Value, Trap>>,
     ) -> Result<(ActionsId, Vec<Value>), EventError> {
         let handler = self.handler(p, target, occurrence, kind)?;
         if let Some(control) = self
@@ -82,6 +83,7 @@ impl Sites {
         {
             return Err(EventError::ControlPayload(p.str(control).into()));
         }
+        let run = run.ok_or(EventError::Argument(Trap::Malformed { pc: 0 }))?;
         let mut params = handler
             .args
             .iter()

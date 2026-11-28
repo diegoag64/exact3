@@ -8,6 +8,10 @@ pub struct TextRequest<'a> {
     pub text: &'a str,
     pub size: f32,
     pub weight: u16,
+    pub direction: Direction,
+    /// One plus the format-6 text alignment, or zero for the initial value.
+    pub alignment: u8,
+    pub field: bool,
     pub leading: Option<f32>,
     pub width: f32,
 }
@@ -54,6 +58,9 @@ impl PlatformText {
             text,
             size: size.points,
             weight: size.weight,
+            direction: size.direction,
+            alignment: size.alignment,
+            field: size.field,
             leading: size.leading,
             width: offer,
         });

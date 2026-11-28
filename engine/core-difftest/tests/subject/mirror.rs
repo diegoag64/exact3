@@ -132,10 +132,10 @@ impl Mirror {
             self.ids.remove(&slot);
             if raw & 0x80 != 0 {
                 let mask = u16::from_le_bytes(r.take(2)?.try_into().unwrap());
-                if mask & !0x1fff != 0 {
+                if mask & !0x7fff != 0 {
                     return Err(format!("unknown property mask {mask}"));
                 }
-                for bit in 0..13 {
+                for bit in 0..15 {
                     if mask & (1 << bit) == 0 {
                         continue;
                     }

@@ -172,3 +172,44 @@ pub fn record(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
 pub fn list(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     collect(f, s.pc, s.operand as usize, Value::list)
 }
+
+pub fn greater(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+    let right = f.pop(s.pc)?;
+    let left = f.pop(s.pc)?;
+    let greater = match (&left, &right) {
+        (Value::Number(a), Value::Number(b)) => a > b,
+        _ => strings::order(
+            left.as_str().ok_or(s.mismatch(Opcode::Gt))?,
+            right.as_str().ok_or(s.mismatch(Opcode::Gt))?,
+        )
+        .is_gt(),
+    };
+    f.stack.push(Value::Bool(greater));
+    Ok(())
+}
+pub fn not(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+    let Value::Bool(value) = f.pop(s.pc)? else {
+        return Err(s.mismatch(Opcode::Not));
+    };
+    f.stack.push(Value::Bool(!value));
+    Ok(())
+}
+pub fn if_none(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+    match f.stack.last().ok_or(Trap::StackUnderflow { pc: s.pc })? {
+        Value::Option(None) => jump(f, s),
+        Value::Option(Some(_)) => Ok(()),
+        _ => Err(s.mismatch(Opcode::JumpIfNone)),
+    }
+}
+pub fn pop(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+    f.pop(s.pc).map(drop)
+}
+pub fn unwrap(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+    let value = match f.pop(s.pc)? {
+        Value::Option(Some(value)) => (*value).clone(),
+        Value::Option(None) => return Err(Trap::UnwrapNone { pc: s.pc }),
+        _ => return Err(s.mismatch(Opcode::Unwrap)),
+    };
+    f.stack.push(value);
+    Ok(())
+}

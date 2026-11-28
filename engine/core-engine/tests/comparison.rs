@@ -370,6 +370,28 @@ fn hosts(plan: &Plan, selected: bool) -> Result<(Host<CoreEngine<'_>>, Host<Inte
     .map_err(|e| format!("core constructor: {e}"))?;
     let interim = Interim::from_plan(&plan.encode(), 7, Box::new(Measurer), VIEWPORT, Links::ALL)
         .map_err(|e| format!("interim constructor: {e}"))?;
+    #[cfg(exact_native)]
+    let interim = {
+        let mut interim = interim;
+        if plan.handlers.iter().any(|h| {
+            matches!(
+                h.event,
+                exact_plan::EventKind::Focus
+                    | exact_plan::EventKind::Blur
+                    | exact_plan::EventKind::Submit
+            )
+        }) {
+            interim.install_field_policy();
+        }
+        if plan
+            .handlers
+            .iter()
+            .any(|h| h.event == exact_plan::EventKind::Submit)
+        {
+            interim.install_field_submit();
+        }
+        interim
+    };
     Ok((Host::new(core, plan), Host::new(interim, plan)))
 }
 
@@ -688,167 +710,8 @@ fn host_publishes_authored_inherited_text_properties() {
     }
 }
 
-fn census_plans() -> Vec<(String, Run)> {
-    let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
-    let mut runs = Vec::new();
-    let catalogue = if exact_core_plan::IMAGE_NODES {
-        include_str!("../../core-plan/tests/census-images.tsv")
-    } else {
-        include_str!("../../core-plan/tests/census.tsv")
-    };
-    for row in catalogue.lines() {
-        let fields: Vec<_> = row.split('\t').collect();
-        if fields.first() != Some(&"plan") || fields[3] != "0" {
-            continue;
-        }
-        let (app, entry) = (fields[1], fields[2]);
-        let dir = apps.join(app);
-        let plan = if entry == "app" || entry.ends_with(".contract") {
-            let path = dir.join(if entry == "app" {
-                "app.contract"
-            } else {
-                entry
-            });
-            Plan::decode(&contract::compile_path(&path).unwrap().encode()).unwrap()
-        } else {
-            let manifest = contract::Manifest::read(&dir).unwrap();
-            let entries = contract::snapshot::compile_entries(&dir, &manifest).unwrap();
-            let plan = &entries.get(entry).unwrap().plan;
-            Plan::decode_snapshot(&plan.encode(), entry).unwrap()
-        };
-        let (mut core, mut interim) = pair(&plan, false).unwrap();
-        let mut run = Run::default();
-        open(&mut run, &mut core, &mut interim);
-        assert!(
-            !core.scene.tables().items.is_empty(),
-            "{app}/{entry} must publish"
-        );
-        assert!(run.other.is_none(), "{app}/{entry}: {:?}", run.other);
-        runs.push((format!("{app}/{entry}"), run));
-    }
-    assert!(runs.len() > 1);
-    runs
-}
-
-fn ledger() -> (String, [usize; 4]) {
-    let oracle = include_str!("../../core-difftest/tests/programs.tsv");
-    let expected: BTreeMap<_, _> = oracle
-        .lines()
-        .skip(1)
-        .take_while(|line| !line.starts_with("case\t"))
-        .filter_map(|line| {
-            let [family, equal, diff, unverified, _] =
-                line.split('\t').collect::<Vec<_>>().try_into().unwrap();
-            let admitted = equal.parse::<usize>().unwrap()
-                + diff.parse::<usize>().unwrap()
-                + unverified.parse::<usize>().unwrap();
-            (admitted != 0).then_some((family.to_owned(), admitted))
-        })
-        .collect();
-    assert!(
-        !expected.is_empty(),
-        "the oracle ledger must require admitted cases"
-    );
-
-    let (_project, cases) = oracle::oracle_programs();
-    let mut admitted = BTreeMap::<String, usize>::new();
-    let mut totals = [0; 4];
-    let mut details = String::new();
-    let mut note = |family: &str, case: &str, run: Run| {
-        let class = ["equal", "geometry", "other", "refused"][run.class()];
-        let detail = match (run.other, run.geometry) {
-            (Some(other), _) if run.differences > 1 => {
-                format!("{other} (and {} more)", run.differences - 1)
-            }
-            (Some(detail), _) | (None, Some(detail)) => detail,
-            (None, None) if run.refused => "both hosts refused the document at boot".into(),
-            (None, None) => "applied scenes agree".into(),
-        };
-        writeln!(details, "{family}\t{case}\t{class}\t{detail}").unwrap();
-    };
-    let h = hello();
-    let hello_class = h.class();
-    note("hello", "hello", h);
-    let mut census_totals = [0; 4];
-    for (name, run) in census_plans() {
-        census_totals[run.class()] += 1;
-        note("plan", &name, run);
-    }
-    for (family, case) in cases {
-        let compiled =
-            contract_difftest::compile(&case).unwrap_or_else(|e| panic!("{}: {e}", case.name));
-        let plan = Plan::decode(&compiled.encode()).unwrap();
-        if !exact_core_plan::admit(&plan).unwrap().missing.is_empty() {
-            continue;
-        }
-        *admitted.entry(family.clone()).or_default() += 1;
-        let run = program(&plan, &case);
-        totals[run.class()] += 1;
-        note(&family, &case.name, run);
-    }
-    assert_eq!(
-        admitted, expected,
-        "run every family and admitted case counted by the semantics ledger"
-    );
-    let mut hello_totals = [0; 4];
-    hello_totals[hello_class] = 1;
-    let row = |name: &str, counts: [usize; 4]| {
-        let [equal, geometry, other, refused] = counts;
-        format!("{name}\t{equal}\t{geometry}\t{other}\t{refused}\n")
-    };
-    let header = "script\tequal\tgeometry\tother\trefused\n";
-    let rows = row("hello", hello_totals) + &row("oracle", totals) + &row("plans", census_totals);
-    (format!("{header}{rows}{details}"), totals)
-}
-
-fn check_ledger(actual: &str, expected: &str) -> Result<(), String> {
-    let mut actual = actual.lines();
-    let mut expected = expected.lines();
-    for index in 1.. {
-        let (a, e) = (actual.next(), expected.next());
-        if a != e {
-            return Err(format!(
-                "ledger line {index}: observed {a:?}, recorded {e:?}"
-            ));
-        }
-        if a.is_none() {
-            return Ok(());
-        }
-    }
-    unreachable!()
-}
-
-#[test]
-fn host_comparison_matches_its_ledger() {
-    let (actual, counts) = std::thread::Builder::new()
-        .stack_size(16 << 20)
-        .spawn(ledger)
-        .unwrap()
-        .join()
-        .unwrap();
-    if let Some(path) = std::env::var_os("EXACT_CORE_HOST_LEDGER_OUTPUT") {
-        let name = if exact_core_plan::IMAGE_NODES {
-            "ledger-images.tsv"
-        } else {
-            "ledger.tsv"
-        };
-        let stored = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join(name);
-        assert_ne!(
-            Path::new(&path).canonicalize().ok(),
-            stored.canonicalize().ok()
-        );
-        std::fs::write(path, &actual).unwrap();
-    }
-    println!("applied scenes {counts:?}");
-    let expected = if exact_core_plan::IMAGE_NODES {
-        include_str!("ledger-images.tsv")
-    } else {
-        include_str!("ledger.tsv")
-    };
-    check_ledger(&actual, expected).unwrap();
-}
+#[path = "comparison/ledger.rs"]
+mod ledger;
 
 #[path = "comparison/styled_routes.rs"]
 mod styled_routes;

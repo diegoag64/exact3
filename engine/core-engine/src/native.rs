@@ -29,6 +29,7 @@ impl Navigation {
             Some(control),
             Some(&host.row),
             &[
+                (PropId::Href, StringProperty::Href),
                 (PropId::SemanticTag, StringProperty::SemanticTag),
                 (PropId::NavigationBar, StringProperty::NavigationBar),
                 (PropId::AccessibilityRole, StringProperty::RoleTokens),
@@ -90,10 +91,16 @@ impl Navigation {
         Ok(())
     }
 }
-pub(super) fn field(sides: &mut Sides, node: u32, kind: Kind, control: &str) -> Result<(), String> {
+pub(super) fn field(
+    sides: &mut Sides,
+    node: u32,
+    kind: Kind,
+    site: Site<'_>,
+    source: &exact_core::scene_delta::TextNode,
+) -> Result<(), String> {
     use exact_scene::{field_capitalization, field_content, field_keyboard, field_returnkey};
     if kind == Kind::Field {
-        let ty = control.to_ascii_lowercase();
+        let ty = site.control.unwrap_or("text").to_ascii_lowercase();
         let special = matches!(ty.as_str(), "email" | "url" | "password");
         let keyboard = if ty == "password" { "text" } else { &ty };
         let content = match ty.as_str() {
@@ -109,9 +116,17 @@ pub(super) fn field(sides: &mut Sides, node: u32, kind: Kind, control: &str) -> 
             content: field_content(content)?,
             correction_off: special.into(),
             secure: u32::from(ty == "password"),
+            coloured: site.placeholder_colour.is_some().into(),
+            light: site.placeholder_colour.unwrap_or_default()[0],
+            dark: site.placeholder_colour.unwrap_or_default()[1],
             ..FieldHints::default()
         };
-        side(sides, row);
+        let placeholder = source
+            .properties
+            .owned(StringProperty::Placeholder)
+            .map_err(|e| format!("{e:?}"))?
+            .unwrap_or_default();
+        insert(sides, row, placeholder);
     }
     Ok(())
 }

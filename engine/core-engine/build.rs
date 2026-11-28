@@ -11,6 +11,14 @@ fn main() {
         exact_core_link::emit(&plan).unwrap(),
     )
     .unwrap();
+    let style_source = "../core-link/tests/fixtures/colour.contract";
+    println!("cargo:rerun-if-changed={style_source}");
+    let style = contract::compile(&fs::read_to_string(style_source).unwrap()).unwrap();
+    fs::write(
+        output.join("colour.links.rs"),
+        exact_core_link::emit(&style).unwrap(),
+    )
+    .unwrap();
     let (visit, remove) = sides_visit();
     fs::write(output.join("sides_visit.rs"), visit).unwrap();
     fs::write(output.join("sides_remove.rs"), remove).unwrap();

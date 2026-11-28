@@ -4,7 +4,45 @@
 //! slots, the session journal, mounted rows, pending properties, the reader and the applied
 //! scene must be equal after the failure and after the next operation.
 use super::*;
-use crate::work_tests::test_host;
+/// The text, size and width a size-only measurer reads from a styled request.
+pub(crate) fn sized(r: &exact_scene::text::Measurement<'_>) -> (String, f32, f32) {
+    let width = match r.width {
+        exact_kernel::AxisOffer::Definite(w) => w,
+        exact_kernel::AxisOffer::MinContent => 0.,
+        exact_kernel::AxisOffer::MaxContent => f32::INFINITY,
+    };
+    let text = r.runs.iter().map(|run| run.text.as_ref()).collect();
+    (text, r.runs[0].style.font_size, width)
+}
+
+/// A grid measurer for the crate's own tests: half the size per character, one size a line.
+pub(crate) fn test_host(viewport: Viewport) -> HostInputs {
+    struct Grid;
+    impl exact_scene::text::StyledPlatform for Grid {
+        fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
+            let (text, size, width) = sized(r);
+            let advance = size / 2.;
+            let wrap = ((width / advance).floor() as usize).max(1);
+            let (mut widest, mut lines) = (0, 0);
+            for line in text.split('\n') {
+                let n = line.chars().count();
+                widest = widest.max(n.min(wrap));
+                lines += n.max(1).div_ceil(wrap);
+            }
+            Metrics::new(
+                (advance * widest as f32).min(width),
+                size * lines as f32,
+                size - size / 4.,
+            )
+        }
+    }
+    HostInputs {
+        viewport,
+        platform: Box::new(Grid),
+        column: exact_kernel::style::metrics::Column::Web,
+    }
+}
+
 use exact_scene::Snapshot;
 
 pub(crate) const FIXTURE: &str = r##"routes nav
@@ -416,6 +454,70 @@ fn a_failed_operation_leaves_nothing_a_later_operation_observes() {
         rows.len(),
         "every row's operation fails and is compared"
     );
+}
+
+#[test]
+fn an_invalid_colour_commits_after_a_dropped_input_and_can_be_restored() {
+    let plan = contract::compile(
+        r##"component App
+  state ink = "#123456"
+  action bad
+    ink = "notacolour"
+  action good
+    ink = "#123456"
+  view
+    view color="#abcdef"
+      text "field" color=ink testId="paint"
+      button "Change" press=bad testId="bad"
+      button "Restore" press=good testId="good"
+"##,
+    )
+    .unwrap();
+    let row = Row {
+        name: "invalid colour after stale capture".into(),
+        prefix: vec![Op::Open("/"), Op::Present],
+        failing: Op::ShownStale("paint"),
+        next: vec![
+            Op::Press("bad"),
+            Op::Present,
+            Op::Press("good"),
+            Op::Present,
+        ],
+        publish: true,
+    };
+    assert!(difference(&plan, &row).unwrap().contains("Dropped"));
+    let mut host = Host::new(&plan);
+    for op in &row.prefix {
+        host.apply(op);
+    }
+    let id = host.node("paint");
+    let colour = |h: &Host<'_>| h.scene.row::<exact_scene::TextColour>(id).unwrap().0;
+    let old = colour(&host);
+    let prior = host.engine.session.as_ref().unwrap().reader();
+    assert!(host.apply(&row.failing).contains("Dropped"));
+    assert!(host.engine.session.as_ref().unwrap().journal().is_empty());
+    for op in &row.next[..2] {
+        host.apply(op);
+    }
+    assert_eq!(host.turns().last().unwrap().verdict, Verdict::Accepted);
+    assert_eq!(
+        host.turns().last().unwrap().writes[0].value,
+        "\"notacolour\""
+    );
+    assert_ne!(colour(&host), old);
+    assert_eq!(prior.node_at(1).unwrap().layout.unwrap().color, 0x123456ff);
+    let session = host.engine.session.as_ref().unwrap();
+    assert_eq!(
+        session.reader().node_at(1).unwrap().layout.unwrap().color,
+        0xabcdefff
+    );
+    assert_eq!(session.journal().len(), 1);
+    assert!(session.journal()[0].contains("invalid text-color"));
+    for op in &row.next[2..] {
+        host.apply(op);
+    }
+    assert_eq!(colour(&host), old);
+    assert_eq!(host.engine.session.as_ref().unwrap().journal().len(), 1);
 }
 
 #[test]

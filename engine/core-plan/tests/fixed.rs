@@ -1,11 +1,11 @@
-use exact_core_plan::{admit, boot};
+use exact_core_link::{admit, boot};
 use exact_plan::{ActionsId, DerivesId, Value};
 
 #[test]
 fn immutable_derived_values_boot_in_order_and_idle_clock_preserves_the_last_settlement() {
     let fixed=contract::compile("component App\n  state label = \"😀\"\n  derive width = label.length\n  derive copy = width.toString()\n  derive clock = performanceNow()\n  view\n    text copy testId=\"width\"\n").unwrap();
     assert!(admit(&fixed).unwrap().missing.is_empty());
-    let mut s = exact_core_plan::boot_at(&fixed, 11, Default::default(), "/", 3.).unwrap();
+    let mut s = exact_core_link::boot_at(&fixed, 11, Default::default(), "/", 3.).unwrap();
     assert_eq!(s.derive(DerivesId(1)), Some(&Value::str("2")));
     assert_eq!(s.derive(DerivesId(2)), Some(&Value::Number(3.)));
     s.advance(9.).unwrap();
@@ -102,4 +102,136 @@ fn mutable_derived_chains_settle_before_readers_and_keep_the_old_projection() {
         Err(exact_core_plan::ActionError::ArgumentType { .. })
     ));
     assert_eq!(s.reader().get(target).unwrap().text, "new?!");
+}
+
+#[test]
+fn an_invalid_computed_colour_clears_and_commits_the_runners_note() {
+    let p = contract::compile(
+        r##"component App
+  state ink = "#123456"
+  action change
+    ink = "notacolour"
+  view
+    view color="#abcdef"
+      text "edit" color=ink
+      button "Change" press=change
+"##,
+    )
+    .unwrap();
+    let mut core = exact_core_link::boot(&p, 1, Default::default()).unwrap();
+    let mut runner = exact_runner::Runner::boot(
+        p.clone(),
+        (),
+        exact_kernel::Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let view = *runner.handlers().keys().next().unwrap();
+    let first = core.reader();
+    assert_eq!(first.node_at(1).unwrap().layout.unwrap().color, 0x123456ff);
+    runner.dispatch(view, exact_runner::Event::Press).unwrap();
+    core.action(exact_plan::ActionsId(0), &[]).unwrap();
+    assert_eq!(
+        core.reader().node_at(1).unwrap().layout.unwrap().color,
+        0xabcdefff
+    );
+    assert_eq!(first.node_at(1).unwrap().layout.unwrap().color, 0x123456ff);
+    let expected: Vec<_> = runner
+        .journal()
+        .filter_map(|s| s.strip_prefix("t=0 "))
+        .filter(|s| s.contains("invalid text-color"))
+        .collect();
+    assert_eq!(expected.len(), 1);
+    assert_eq!(core.journal(), expected);
+}
+
+#[path = "fixtures/style_forms.rs"]
+mod style_forms;
+
+/// The runner's journal lines that note a refused value, without their clock prefix.
+fn runner_notes(runner: &exact_runner::Runner<()>) -> Vec<String> {
+    runner
+        .journal()
+        .filter_map(|line| line.split_once(' ').map(|(_, rest)| rest))
+        .filter(|line| line.contains(": invalid "))
+        .map(String::from)
+        .collect()
+}
+
+/// Every computed form the census admits, stored, stored again and replaced by the next
+/// form: the core's journal is the runner's lines whole, view numbers included.
+#[test]
+fn every_admitted_computed_value_commits_the_runners_whole_note() {
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(|| {
+            let (mut compared, mut noted) = (0, 0);
+            let mut failures = Vec::new();
+            for (attribute, bases, forms) in style_forms::computed() {
+                for (i, form) in forms.iter().enumerate() {
+                    let base = bases[usize::from(matches!(form, style_forms::Form::Str(_)))];
+                    let string = |f: &style_forms::Form| matches!(f, style_forms::Form::Str(_));
+                    let Some(second) = (1..forms.len())
+                        .map(|k| forms[(i + k) % forms.len()])
+                        .find(|f| string(f) == string(form))
+                    else {
+                        continue;
+                    };
+                    let source = format!(
+                        "component App\n  state v = {}\n  action first\n    v = {}\n  action again\n    v = {}\n  action second\n    v = {}\n  view\n    view\n      view {attribute}=v\n        text \"label\"\n      button \"First\" press=first\n      button \"Again\" press=again\n      button \"Second\" press=second\n",
+                        base.source(),
+                        form.source(),
+                        form.source(),
+                        second.source()
+                    );
+                    let Ok(p) = contract::compile(&source) else {
+                        continue;
+                    };
+                    if !admit(&p).is_ok_and(|a| a.missing.is_empty()) {
+                        continue;
+                    }
+                    let mut core = boot(&p, 1, Default::default()).unwrap();
+                    let mut runner = exact_runner::Runner::boot(
+                        p.clone(),
+                        (),
+                        exact_kernel::Kernel::with_monospace(),
+                        Default::default(),
+                        "/",
+                    )
+                    .unwrap();
+                    let views: Vec<_> = runner.handlers().keys().copied().collect();
+                    assert_eq!(views.len(), 3, "{source}");
+                    for (action, view) in views.into_iter().enumerate() {
+                        runner.dispatch(view, exact_runner::Event::Press).unwrap();
+                        core.action(ActionsId(action as u32), &[]).unwrap();
+                    }
+                    compared += 1;
+                    let expected = runner_notes(&runner);
+                    noted += usize::from(!expected.is_empty());
+                    // Seed: a note naming another view, which a substring check passes.
+                    let seeded: Vec<_> = core
+                        .journal()
+                        .iter()
+                        .map(|line| line.replacen("view ", "view 9", 1))
+                        .collect();
+                    if !expected.is_empty() && seeded == expected {
+                        failures.push(format!("{attribute}: the seeded view number passed"));
+                    }
+                    if core.journal() != expected.as_slice() {
+                        failures.push(format!(
+                            "{attribute} {}: core {:?}, runner {expected:?}",
+                            form.source(),
+                            core.journal()
+                        ));
+                    }
+                }
+            }
+            println!("{compared} compared, {noted} with notes");
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+            assert!(compared >= 200 && noted >= 20, "{compared} compared, {noted} noted");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

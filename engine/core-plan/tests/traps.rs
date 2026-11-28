@@ -237,3 +237,57 @@ fn numeric_addition_uses_the_runner_value_and_operand_traps() {
         assert_eq!(failure, expected);
     }
 }
+
+#[test]
+fn ordering_conditions_and_option_branches_match_the_runner_at_the_faulting_byte() {
+    use Opcode::*;
+    let p = plan();
+    for (left, right, want) in [
+        (Value::str("😀"), Value::str("\u{e000}"), false),
+        (Value::str("ab"), Value::str("a"), true),
+        (Value::Number(f64::NAN), Value::Number(1.), false),
+        (Value::Number(5.), Value::Number(1.), true),
+    ] {
+        assert_eq!(
+            compare(&p, &[left, right], &[], |a| {
+                a.load_param(0).load_param(1).simple(Gt);
+            })
+            .unwrap(),
+            Value::Bool(want)
+        );
+    }
+    for op in [Not, Pop, Unwrap, Gt, JumpIfNone] {
+        for operands in [0, 2] {
+            let code = |a: &mut Asm| {
+                for _ in 0..operands {
+                    a.simple(Unit);
+                }
+                if op == JumpIfNone {
+                    let end = a.label();
+                    a.jump_if_none(end);
+                    a.place(end);
+                } else {
+                    a.simple(op);
+                }
+            };
+            let result = compare(&p, &[], &[], code);
+            if operands == 0 {
+                assert_eq!(result.unwrap_err(), "StackUnderflow { pc: 0 }");
+            } else if op == Pop {
+                assert_eq!(result.unwrap(), Value::Unit);
+            } else {
+                assert_eq!(
+                    result.unwrap_err(),
+                    format!("TypeMismatch {{ pc: 2, op: {op:?} }}")
+                );
+            }
+        }
+    }
+    assert_eq!(
+        compare(&p, &[], &[], |a| {
+            a.simple(None).simple(Unwrap);
+        })
+        .unwrap_err(),
+        "UnwrapNone { pc: 1 }"
+    );
+}

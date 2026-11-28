@@ -310,7 +310,7 @@ fn turns() -> Vec<(String, String, Disposition)> {
         .map(|(name, source, actions)| {
             let case = fixture(name, source);
             let plan = diff::compile(&case).unwrap();
-            let missing = exact_core_plan::admit(&plan).unwrap().missing;
+            let missing = exact_core_link::admit(&plan).unwrap().missing;
             assert!(missing.is_empty(), "{name}: {missing:?}");
             let lean = diff::prepare(&case, 0).unwrap().lean;
             let quoted: Vec<_> = actions.iter().map(|a| format!("\"{a}\"")).collect();
@@ -390,7 +390,7 @@ fn prepare(family: String, scripted: Scripted, index: usize) -> Result<Pending, 
     let case = &scripted.case;
     let compiled = diff::compile(case).unwrap_or_else(|e| panic!("{}: {e}", case.name));
     let plan = Plan::decode(&compiled.encode()).unwrap();
-    let admission = exact_core_plan::admit(&plan).unwrap();
+    let admission = exact_core_link::admit(&plan).unwrap();
     if family == "roster" {
         assert!(
             admission
@@ -674,7 +674,7 @@ fn a_direct_action_matches_lean_after_commit_and_after_refusal() {
     let p = diff::compile(&case).unwrap();
     let prepared = diff::prepare(&case, 0).unwrap().lean;
     let observe_action = |suffix: &str| {
-        let mut core = exact_core_plan::boot(&p, 1, Default::default()).unwrap();
+        let mut core = exact_core_link::boot(&p, 1, Default::default()).unwrap();
         let mut mirror = mirror::Mirror::default();
         observe::publish_now(&mut core, &mut mirror);
         let mut observed = Vec::new();
@@ -711,7 +711,7 @@ fn roster_probes_compile_the_named_calls() {
         match diff::compile(&case) {
             Err(e) => errors.push(format!("{}: {e}", case.name)),
             Ok(p)
-                if !exact_core_plan::admit(&p)
+                if !exact_core_link::admit(&p)
                     .unwrap()
                     .used
                     .contains_key(&format!("stdlib.{}", case.name)) =>
@@ -742,7 +742,7 @@ fn switching_arms_reordering_and_repeating_keys_match_lean_turns() {
         let case = fixture(name, source);
         let p = diff::compile(&case).unwrap();
         let lean = diff::prepare(&case, 0).unwrap().lean;
-        let mut core = exact_core_plan::boot(&p, 1, Default::default()).unwrap();
+        let mut core = exact_core_link::boot(&p, 1, Default::default()).unwrap();
         let mut mirror = mirror::Mirror::default();
         observe::publish_now(&mut core, &mut mirror);
         let mut observed = Vec::new();
@@ -772,7 +772,7 @@ fn encoded_relative_font_refuses_a_nonfinite_point_size() {
 "#,
     )
     .unwrap();
-    let mut session = exact_core_plan::boot(&plan, 1, Default::default()).unwrap();
+    let mut session = exact_core_link::boot(&plan, 1, Default::default()).unwrap();
     let mut bytes = session.take_revision().unwrap().delta.encode().unwrap();
     mirror::Mirror::default().apply(&bytes).unwrap();
     let expected = (13.125_f32 * 0.8125).to_le_bytes();
@@ -788,4 +788,69 @@ fn encoded_relative_font_refuses_a_nonfinite_point_size() {
         mirror::Mirror::default().apply(&bytes),
         Err("invalid point font size".into())
     );
+}
+
+#[cfg(exact_native)]
+#[test]
+fn native_field_handlers_and_missing_handlers_match_lean_dispatch() {
+    use exact_plan::EventKind;
+    let mut kinds = vec![EventKind::Submit];
+    if cfg!(exact_canvas_field_events) {
+        kinds.extend([EventKind::Focus, EventKind::Blur]);
+    }
+    for kind in kinds {
+        let name = kind.name();
+        let src = format!("component App\n  state count = 0\n  action change\n    count = count + 1\n  view\n    column\n      input {name}=change aria-label=\"Name\" testId=\"field\"\n      text count.toString() testId=\"counter\"\n");
+        let case = fixture(name, &src);
+        let p = diff::compile(&case).unwrap();
+        let program = diff::prepare(&case, 0).unwrap().lean.program;
+        let mut module = format!("import Contract.Observe\nopen Contract\n{program}\ndef main : IO Unit := do\n  let (c, _) := boot p0 {{}}\n");
+        let mut core = exact_core_link::boot(&p, 1, Default::default()).unwrap();
+        let mut mirror = mirror::Mirror::default();
+        observe::publish_now(&mut core, &mut mirror);
+        let mut subject = Vec::new();
+        for target in ["field", "counter", "field"] {
+            writeln!(module,"  let (c, o) := dispatch p0 {{}} c \"{target}\" \"{name}\" none\n  for line in Observe.lines p0 \"{name}\" c o 0 do IO.println line").unwrap();
+            let id = core.target(target).unwrap();
+            let result = core.dispatch(id, kind, None);
+            if target == "field" {
+                assert!(result.is_ok(), "{result:?}");
+            } else {
+                assert!(
+                    matches!(&result,Err(exact_core_plan::ActionError::Event(exact_core_regions::mounted::EventError::MissingHandler(event))) if *event==kind),
+                    "{result:?}"
+                );
+            }
+            subject.push(format!("== {name}"));
+            // The refusal is stated in the reference's words, so its reason is compared.
+            match result {
+                Ok(()) => subject.push("outcome ok".into()),
+                Err(exact_core_plan::ActionError::Event(
+                    exact_core_regions::mounted::EventError::MissingHandler(missing),
+                )) => subject.extend([
+                    "outcome refused".into(),
+                    format!("# refused: `{target}` has no {} handler", missing.name()),
+                ]),
+                Err(e) => subject.extend(["outcome refused".into(), format!("#! {e:?}")]),
+            }
+            observe::publish_now(&mut core, &mut mirror);
+            observe::state(&p, &core, &mirror, &mut 0, None, &mut subject).unwrap();
+        }
+        leanrun::build_targets(&["Contract.Observe"]).unwrap();
+        let expected =
+            leanrun::run_module(&module, &diff::work_dir(), &format!("core-field-{name}")).unwrap();
+        assert!(
+            expected
+                .iter()
+                .flat_map(|s| s.lines())
+                .any(|s| s.contains(&format!("has no {name} handler"))),
+            "{expected:?}"
+        );
+        let lines: Vec<&str> = expected.iter().flat_map(|s| s.lines()).collect();
+        assert_eq!(compare::walk(&subject, &lines), (None, None));
+        assert_eq!(
+            core.slot(exact_plan::SlotsId(0)),
+            Some(&exact_plan::Value::Number(2.))
+        );
+    }
 }

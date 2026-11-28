@@ -161,3 +161,67 @@ fn multiplication_and_negation_preserve_signed_zero_and_trap_at_the_operator() {
     .unwrap();
     assert_eq!(value.as_number().unwrap().to_bits(), (-0.0f64).to_bits());
 }
+
+#[test]
+fn conditions_and_options_preserve_operands_and_trap_at_the_failed_instruction() {
+    use Opcode::*;
+    let p = plan();
+    let eval = |mut bytes: Vec<u8>| {
+        bytes.push(Return as u8);
+        run(&lower(&bytes).unwrap(), &p, &mut Snapshot)
+    };
+    for op in [Gt, Not, JumpIfNone, Pop, Unwrap] {
+        let tail = if op == JumpIfNone {
+            vec![5, 0, 0, 0]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            eval([vec![op as u8], tail].concat()),
+            Err(Trap::StackUnderflow { pc: 0 })
+        );
+    }
+    for op in [Gt, Not, JumpIfNone, Unwrap] {
+        let tail = if op == JumpIfNone {
+            vec![7, 0, 0, 0]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            eval([vec![Unit as u8, Unit as u8, op as u8], tail].concat()),
+            Err(Trap::TypeMismatch { pc: 2, op })
+        );
+    }
+    assert_eq!(
+        eval(vec![None as u8, Unwrap as u8]),
+        Err(Trap::UnwrapNone { pc: 1 })
+    );
+    assert_eq!(
+        eval(vec![
+            Bool as u8,
+            1,
+            Some as u8,
+            JumpIfNone as u8,
+            9,
+            0,
+            0,
+            0,
+            Unwrap as u8,
+            Not as u8
+        ]),
+        Ok(Value::Bool(false))
+    );
+    assert_eq!(
+        eval(vec![
+            None as u8,
+            JumpIfNone as u8,
+            7,
+            0,
+            0,
+            0,
+            Unwrap as u8,
+            Pop as u8
+        ]),
+        Ok(Value::Unit)
+    );
+}

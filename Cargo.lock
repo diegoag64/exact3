@@ -919,6 +919,7 @@ dependencies = [
  "contract-difftest",
  "exact-core",
  "exact-core-eval",
+ "exact-core-link",
  "exact-core-plan",
  "exact-core-regions",
  "exact-plan",
@@ -975,9 +976,12 @@ name = "exact-core-link"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "exact-core",
  "exact-core-eval",
  "exact-core-plan",
+ "exact-kernel",
  "exact-plan",
+ "exact-runner",
 ]
 
 [[package]]
@@ -987,6 +991,7 @@ dependencies = [
  "contract",
  "exact-core",
  "exact-core-eval",
+ "exact-core-link",
  "exact-core-regions",
  "exact-kernel",
  "exact-plan",

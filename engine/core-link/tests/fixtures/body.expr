@@ -21,6 +21,9 @@ exact_core_plan::Links {
 ]).to_vec()),
         _ => Err("unlinked Contract body; regenerate the evaluator links".into()),
     },
+    run: Some(exact_core_eval::run),
     routes: None,
     regions: None,
+    clips: None,
+    styles: None,
 }

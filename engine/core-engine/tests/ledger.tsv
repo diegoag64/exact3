@@ -1,7 +1,7 @@
 script	equal	geometry	other	refused
 hello	1	0	0	0
-oracle	169	0	0	1
-plans	9	0	0	0
+oracle	203	0	0	1
+plans	10	0	0	0
 hello	hello	equal	applied scenes agree
 plan	hello/app	equal	applied scenes agree
 plan	web-fixture/back-hint/app	equal	applied scenes agree
@@ -12,6 +12,7 @@ plan	web-fixture/turn-shop/push-retained/app	equal	applied scenes agree
 plan	web-fixture/turn-startup/independent/app	equal	applied scenes agree
 plan	web-fixture/turn-startup/owned-visit/app	equal	applied scenes agree
 plan	web-fixture/turn-startup/slots/app	equal	applied scenes agree
+plan	web-fixture/wprops/navigation.contract	equal	applied scenes agree
 corpus/actions	corpus/actions/calls/chain.contract: chain	equal	applied scenes agree
 corpus/actions	corpus/actions/calls/sequence.contract: positions	equal	applied scenes agree
 corpus/actions	corpus/actions/calls/shadow.contract: shadow	equal	applied scenes agree
@@ -22,31 +23,61 @@ corpus/actions	corpus/actions/last-write-wins.contract: last write wins, reads s
 corpus/actions	corpus/actions/last-write-wins.contract: read after write sees old value	equal	applied scenes agree
 corpus/actions	corpus/actions/last-write-wins.contract: chain uses pre-state throughout	equal	applied scenes agree
 corpus/actions	corpus/actions/last-write-wins.contract: three writes	equal	applied scenes agree
+corpus/actions	corpus/actions/let.contract: local after write sees pre-state	equal	applied scenes agree
+corpus/actions	corpus/actions/let.contract: block scoping	equal	applied scenes agree
+corpus/actions	corpus/actions/let.contract: let chain	equal	applied scenes agree
+corpus/actions	corpus/actions/params.contract: curried args	equal	applied scenes agree
+corpus/actions	corpus/actions/params.contract: args track state	equal	applied scenes agree
+corpus/actions	corpus/actions/params.contract: bool arg	equal	applied scenes agree
 corpus/actions	corpus/actions/record-param.contract: record params	equal	applied scenes agree
+corpus/actions	corpus/actions/refused-taps.contract: missing testId	equal	applied scenes agree
+corpus/actions	corpus/actions/refused-taps.contract: element without handler	equal	applied scenes agree
+corpus/actions	corpus/actions/refused-taps.contract: type into a button	equal	applied scenes agree
+corpus/actions	corpus/actions/refused-taps.contract: conditional element	equal	applied scenes agree
 corpus/actions	corpus/actions/swap.contract: swap	equal	applied scenes agree
 corpus/actions	corpus/actions/swap.contract: derive read in action is pre-state	equal	applied scenes agree
 corpus/components	corpus/components/deep-derive.contract: deep	equal	applied scenes agree
+corpus/components	corpus/components/fn-binders.contract: binders preserve function calls and handlers still call the action	equal	applied scenes agree
+corpus/components	corpus/components/hidden-resets-state.contract: hide and show resets the count	equal	applied scenes agree
+corpus/components	corpus/components/prop-event-time.contract: a bound prop follows its argument; a handler reads at its event	equal	applied scenes agree
 corpus/components	corpus/components/prop-sharing-refused.contract: a shared prop refusal unsets only its display binding	equal	applied scenes agree
 corpus/components	corpus/components/props.contract: props follow	equal	applied scenes agree
 corpus/components	corpus/components/provide-inject.contract: provided values	equal	applied scenes agree
 corpus/counter.contract	corpus/counter.contract: increments	equal	applied scenes agree
+corpus/derives	corpus/derives/chain.contract: chain	equal	applied scenes agree
+corpus/derives	corpus/derives/chain.contract: propagates	equal	applied scenes agree
 corpus/edge	corpus/edge/action-body-now.contract: body reads the clock	equal	applied scenes agree
 corpus/edge	corpus/edge/handler-arg-now.contract: argument reads the clock	equal	applied scenes agree
 corpus/edge	corpus/edge/input-handler-not-change.contract: events	equal	applied scenes agree
 corpus/edge	corpus/edge/tostring-shortest-tie.contract: tie goes to even digit	equal	applied scenes agree
+corpus/fns	corpus/fns/records-options.contract: fn records	equal	applied scenes agree
 corpus/lists	corpus/lists/flat.contract: one level, in order	equal	applied scenes agree
 corpus/lists	corpus/lists/literals.contract: literals	equal	applied scenes agree
 corpus/lists	corpus/lists/range.contract: counts from zero	equal	applied scenes agree
 corpus/lists	corpus/lists/range.contract: a count that is not whole refuses the commit	equal	applied scenes agree
 corpus/lists	corpus/lists/range.contract: past the bound	equal	applied scenes agree
+corpus/logic	corpus/logic/bool-ops.contract: ff	equal	applied scenes agree
+corpus/logic	corpus/logic/bool-ops.contract: tf	equal	applied scenes agree
+corpus/logic	corpus/logic/bool-ops.contract: ft	equal	applied scenes agree
+corpus/logic	corpus/logic/bool-ops.contract: tt	equal	applied scenes agree
 corpus/logic	corpus/logic/compare-strings.contract: equal	equal	applied scenes agree
 corpus/logic	corpus/logic/compare-strings.contract: edits	equal	applied scenes agree
 corpus/numbers	corpus/numbers/print-stress.contract: printed as JavaScript prints	equal	applied scenes agree
 corpus/options	corpus/options/compare.contract: none none	equal	applied scenes agree
 corpus/options	corpus/options/compare.contract: some vs none	equal	applied scenes agree
+corpus/options	corpus/options/match-expr.contract: none	equal	applied scenes agree
+corpus/options	corpus/options/match-expr.contract: some	equal	applied scenes agree
+corpus/options	corpus/options/match-stmt.contract: save with nothing	equal	applied scenes agree
+corpus/options	corpus/options/match-stmt.contract: save a draft	equal	applied scenes agree
+corpus/options	corpus/options/match-stmt.contract: counter option	equal	applied scenes agree
+corpus/options	corpus/options/match-stmt.contract: nested none	equal	applied scenes agree
 corpus/properties	corpus/properties/false.contract: explored	equal	applied scenes agree
 corpus/properties	corpus/properties/holds.contract: add twice	equal	applied scenes agree
+corpus/properties	corpus/properties/stays-false.contract: explored	equal	applied scenes agree
 corpus/properties	corpus/properties/stays.contract: load twice	equal	applied scenes agree
+corpus/properties	corpus/properties/suggest-frame.contract: the search has not reached the extra write	equal	applied scenes agree
+corpus/properties	corpus/properties/suggest-parameter.contract: the observed button does not bound the input	equal	applied scenes agree
+corpus/properties	corpus/properties/suggest-stays.contract: a reset lies beyond the observed prefix	equal	applied scenes agree
 corpus/records	corpus/records/build-copy.contract: initial	equal	applied scenes agree
 corpus/records	corpus/records/build-copy.contract: copy with one field replaced	equal	applied scenes agree
 corpus/records	corpus/records/build-copy.contract: nested copy	equal	applied scenes agree
@@ -54,11 +85,15 @@ corpus/records	corpus/records/build-copy.contract: record argument	equal	applied
 corpus/records	corpus/records/equality.contract: equal records	equal	applied scenes agree
 corpus/records	corpus/records/equality.contract: after a change	equal	applied scenes agree
 corpus/records	corpus/records/nested-equality.contract: nested equality	equal	applied scenes agree
+corpus/records	corpus/records/option-fields.contract: options in records	equal	applied scenes agree
+corpus/records	corpus/records/option-fields.contract: option of record	equal	applied scenes agree
 corpus/routes	corpus/routes/location-values.contract: mixed case capture and text query names	equal	applied scenes agree
 corpus/routes	corpus/routes/location-values.contract: decoded path and query controls are text	equal	applied scenes agree
 corpus/routes	corpus/routes/location-values.contract: unmatched location keeps its path and query	equal	applied scenes agree
 corpus/routes	corpus/routes/location-values.contract: text values exceed the trial byte limit	equal	applied scenes agree
 corpus/text	corpus/text/combining.contract: combining	equal	applied scenes agree
+corpus/text	corpus/text/concat.contract: initial	equal	applied scenes agree
+corpus/text	corpus/text/concat.contract: after edits	equal	applied scenes agree
 corpus/text	corpus/text/controls-raw.contract: raw controls	equal	applied scenes agree
 corpus/text	corpus/text/controls.contract: escapes	equal	applied scenes agree
 corpus/text	corpus/text/encode.contract: reserved characters	equal	applied scenes agree

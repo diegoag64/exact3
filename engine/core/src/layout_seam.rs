@@ -65,6 +65,9 @@ pub struct FontSize {
     pub units: i32,
     pub points: f32,
     pub weight: u16,
+    pub direction: Direction,
+    pub alignment: u8,
+    pub field: bool,
     /// A named style's leading times the size; `None` is normal.
     pub leading: Option<f32>,
 }
@@ -245,6 +248,7 @@ impl LayoutOutput {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Available {
     assigned: [Option<i32>; 2],
+    definite_height_basis: bool,
     space: Constraints,
     flex_item: bool,
     fill_width: bool,
@@ -255,6 +259,7 @@ impl Available {
         Self {
             space,
             assigned: [None; 2],
+            definite_height_basis: true,
             flex_item: false,
             fill_width: true,
             fill_height: false,
@@ -281,6 +286,8 @@ pub(crate) struct LayoutRow {
     available: Available,
     measured: Measurement,
     precise: Option<PointFrame>,
+    /// The binary32 content height in points, where a child reported point geometry.
+    natural: Option<u32>,
     rect: Rect,
     baseline: i32,
     dirty: bool,
@@ -792,14 +799,26 @@ impl LayoutSeam {
             if let Some(size) = available.assigned[axis] {
                 return Ok(Some(size));
             }
-            Ok(match size.length(basis)? {
+            let length = if axis == 1
+                && !available.definite_height_basis
+                && matches!(size, StyleValue::Percent(_))
+            {
+                None
+            } else {
+                size.length(basis)?
+            };
+            Ok(match length {
                 Some(n) if style.border_box => Some(n.max(edges)),
                 Some(n) => Some(add(n.max(0), edges)?),
                 None => fill.then_some(basis),
             })
         };
-        let fill_width =
-            available.fill_width && (available.flex_item || row.kind != LayoutKind::Button);
+        let fill_width = available.fill_width
+            && (available.flex_item
+                || !matches!(
+                    row.kind,
+                    LayoutKind::Button | LayoutKind::Field | LayoutKind::TextArea
+                ));
         let width = outer(style.width, 0usize, space.width, fill_width)?;
         let height = outer(style.height, 1usize, space.height, available.fill_height)?;
         let content = Constraints::new(
@@ -832,6 +851,9 @@ impl LayoutSeam {
             let size = FontSize {
                 units: style.font_size,
                 points,
+                direction: style.direction,
+                alignment: style.text.alignment,
+                field: matches!(row.kind, LayoutKind::Field | LayoutKind::TextArea),
                 weight: match (style.text.weight, start.weight) {
                     (0, 0) => 400,
                     (0, start) => start,
@@ -915,7 +937,22 @@ impl LayoutSeam {
         } else {
             (points(edge) + natural_b).min(h)
         };
+        let x = if row.parent.is_none() {
+            if row.style.direction == Direction::Rtl && !hidden {
+                row.rect.x = space
+                    .width
+                    .checked_sub(row.rect.width)
+                    .ok_or(CoreFault::IntegerOverflow)?;
+                points(space.width) - w
+            } else {
+                row.rect.x = 0;
+                0.
+            }
+        } else {
+            x
+        };
         row.precise = PointFrame::pack([x, y, w, h, b], row.rect, row.baseline);
+        row.natural = precise.map(|p| p[1].to_bits());
         row.available = available;
         row.dirty = false;
         row.participates = !hidden;
@@ -933,6 +970,7 @@ impl LayoutSeam {
         let offer = Available {
             space: flow.content,
             assigned: [None; 2],
+            definite_height_basis: flow.definite_height,
             flex_item: flow.flex,
             fill_width: !flow.row && flow.align == Align::Stretch,
             fill_height: flow.row && flow.align == Align::Stretch && flow.definite_height,
@@ -971,7 +1009,11 @@ impl LayoutSeam {
                 self.counters.line_item_reads += children.len() as u64;
             }
             for (id, size) in &mut children {
-                if self.row(*id)?.style.height == StyleValue::Auto && size.height != line {
+                if matches!(
+                    self.row(*id)?.style.height,
+                    StyleValue::Auto | StyleValue::Percent(_)
+                ) && size.height != line
+                {
                     let mut offer = self.row(*id)?.available;
                     offer.assigned[1] = Some(line);
                     *size = self.solve(*id, offer, j, measurer, depth)?;
@@ -1048,12 +1090,17 @@ impl LayoutSeam {
             } else {
                 x
             };
-            let (x, y) = (add(flow.edge, x)?, add(flow.edge, y)?);
+            let [dx, dy] = row.style.inset_shift(if flow.rtl {
+                Direction::Rtl
+            } else {
+                Direction::Ltr
+            });
+            let (x, y) = (add(add(flow.edge, x)?, dx)?, add(add(flow.edge, y)?, dy)?);
             let packed = if precise {
                 let mut frame = row.points();
                 point_flow.observe(row.precise.is_some());
                 let pos = point_flow.place(frame, &flow, occupied, point_extent);
-                frame[..2].copy_from_slice(&pos);
+                frame[..2].copy_from_slice(&[pos[0] + points(dx), pos[1] + points(dy)]);
                 PointFrame::pack(frame, Rect { x, y, ..row.rect }, row.baseline)
             } else {
                 None

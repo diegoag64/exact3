@@ -23,7 +23,7 @@ fn a_trap_after_a_write_preserves_slot_derive_scene_and_the_next_action() {
     };
     p.code.to_mut().extend(wrong);
     let p = Plan::decode(&p.encode()).unwrap();
-    let mut s = exact_core_plan::boot(&p, 1, Default::default()).unwrap();
+    let mut s = exact_core_link::boot(&p, 1, Default::default()).unwrap();
     let old = s.take_revision().unwrap();
     s.acknowledge(old.epoch).unwrap();
     assert_eq!(
@@ -48,7 +48,7 @@ fn the_clock_limit_holds_with_and_without_state() {
         "component App\n  state n = 1\n  view\n    text \"x\"\n",
     ] {
         let p = contract::compile(source).unwrap();
-        let mut s = exact_core_plan::boot_at(&p, 1, Default::default(), "/", MAX - 1.).unwrap();
+        let mut s = exact_core_link::boot_at(&p, 1, Default::default(), "/", MAX - 1.).unwrap();
         s.advance(1.).unwrap();
         assert_eq!(
             s.advance(1.),

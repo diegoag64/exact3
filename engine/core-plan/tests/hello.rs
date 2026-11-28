@@ -1,4 +1,4 @@
-use exact_core_plan::{admit, boot};
+use exact_core_link::{admit, boot};
 use exact_plan::Plan;
 use std::path::Path;
 
@@ -61,7 +61,7 @@ fn compiled_layout_reaches_the_scene_and_asymmetric_edges_are_named() {
             .get("nonuniform.style.padding_left"),
         Some(&1)
     );
-    assert!(exact_core_plan::translate(&asymmetric, Constraints::default()).is_err());
+    assert!(exact_core_link::translate(&asymmetric, Constraints::default()).is_err());
 }
 
 fn compile(source: &str) -> Plan {
@@ -99,7 +99,7 @@ fn explicit_content_width_with_padding_requires_content_box() {
 #[test]
 fn a_line_that_can_shrink_is_refused_and_an_automatic_column_is_not() {
     let missing = |source: &str| {
-        exact_core_plan::admit(&compile(source))
+        exact_core_link::admit(&compile(source))
             .unwrap()
             .missing
             .contains_key("layout.flex-shrink")

@@ -7,6 +7,8 @@ use super::*;
 
 #[path = "lines.rs"]
 mod lines;
+#[path = "matrix.rs"]
+mod matrix;
 #[path = "measured.rs"]
 mod measured;
 #[path = "style_values.rs"]
@@ -22,10 +24,16 @@ pub enum Outcome {
 
 /// One generated source and the number of edits sent to the node `label`.
 pub fn outcome(source: &str, edits: usize) -> Outcome {
+    scrolled(source, edits, &[])
+}
+
+/// As [`outcome`], then each scroll container named in `ports` moved to its end and to
+/// an offset, so that both engines' scroll ranges reach the turn journal.
+pub fn scrolled(source: &str, edits: usize, ports: &[&str]) -> Outcome {
     let Ok(plan) = contract::compile(source) else {
         return Outcome::Uncompiled;
     };
-    match exact_core_plan::admit(&plan) {
+    match exact_core_link::admit(&plan) {
         Ok(a) if a.missing.is_empty() => {}
         Ok(a) => {
             let keys: Vec<_> = a.missing.keys().cloned().collect();
@@ -46,7 +54,10 @@ pub fn outcome(source: &str, edits: usize) -> Outcome {
         let step = format!("edit {i}");
         let found = [label(&mut core), label(&mut interim)];
         let [Some(a), Some(b)] = found else {
-            run.compare(&step, "label node", found[0].is_some(), found[1].is_some());
+            run.difference(
+                &step,
+                format!("edit requires a target in both scenes: {found:?}"),
+            );
             break;
         };
         let event = |node| Event::Text {
@@ -55,14 +66,44 @@ pub fn outcome(source: &str, edits: usize) -> Outcome {
         };
         let verdicts = (core.send(event(a)), interim.send(event(b)));
         run.compare(&step, "edit verdicts", verdicts.0, verdicts.1);
+        if verdicts.0 != (Verdict::Queued, Verdict::Accepted) {
+            run.difference(
+                &step,
+                format!("expected a committed edit, got {:?}", verdicts.0),
+            );
+        }
         run.checkpoint(&step, &mut core, &mut interim);
+    }
+    for port in ports {
+        let found = [find(&mut core, port), find(&mut interim, port)];
+        let [Some(a), Some(b)] = found else {
+            if found != [None, None] {
+                run.difference(port, format!("scroll target in one scene: {found:?}"));
+            }
+            continue;
+        };
+        for motion in [ScrollMotion::End, ScrollMotion::Offset(50.)] {
+            let event = |node| Event::Scroll {
+                node,
+                motion,
+                position: None,
+            };
+            let step = format!("{port} {motion:?}");
+            let verdicts = (core.send(event(a)), interim.send(event(b)));
+            run.compare(&step, "scroll verdicts", verdicts.0, verdicts.1);
+            run.checkpoint(&step, &mut core, &mut interim);
+        }
     }
     Outcome::Ran(run)
 }
 
 fn label(host: &mut Host<impl Engine + Deadlines>) -> Option<u32> {
+    find(host, "label")
+}
+
+fn find(host: &mut Host<impl Engine + Deadlines>, test_id: &str) -> Option<u32> {
     match host.engine.sync(Question::Find {
-        test_id: "label".into(),
+        test_id: test_id.into(),
     }) {
         Ok(Answered::Node(Some(node))) => Some(node),
         _ => None,
@@ -90,6 +131,12 @@ impl Tally {
             Outcome::Refused(keys) => {
                 *self.refused.entry(keys.clone()).or_default() += 1;
                 ("refused", keys)
+            }
+            Outcome::Ran(run) if run.refused => {
+                let detail =
+                    "both hosts refused a census-admitted generator input at boot".to_string();
+                self.differ.push(format!("{name}\t{detail}"));
+                ("differ", detail)
             }
             Outcome::Ran(run) => match (run.other, run.geometry) {
                 (None, None) => {

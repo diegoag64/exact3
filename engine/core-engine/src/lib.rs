@@ -7,6 +7,8 @@ mod journal;
 mod native;
 mod publication;
 mod routing;
+#[cfg(exact_native)]
+mod submit;
 
 use exact_core::layout_seam::{Constraints, SessionInputs};
 use exact_core_plan::{boot_selected, Links, Session};
@@ -18,6 +20,13 @@ use std::{collections::VecDeque, convert::Infallible};
 
 const QUEUE_BOUND: usize = 16;
 
+struct QueuedInput {
+    event: Event,
+    secure: bool,
+    #[cfg(exact_native)]
+    captured: bool,
+}
+
 pub struct CoreEngine<'p> {
     plan: &'p Plan,
     viewport: Constraints,
@@ -27,7 +36,9 @@ pub struct CoreEngine<'p> {
     column: usize,
     session: Option<Session<'p>>,
     url: String,
-    queue: VecDeque<Event>,
+    queue: VecDeque<QueuedInput>,
+    #[cfg(exact_native)]
+    receiver: submit::Receiver,
     turns: Vec<Turn>,
     clock: Option<Box<dyn FnMut() -> f64>>,
     scene: Producer,
@@ -53,6 +64,8 @@ pub(crate) enum Seed {
     FullProjection,
     /// Scroll resolution reads the target's subtree.
     ChildWalk,
+    #[cfg(all(exact_native, debug_assertions))]
+    RevisitComposition,
 }
 
 /// What a host supplies at construction: its viewport, the styled text measurement the
@@ -78,11 +91,27 @@ fn measure_points(
             line_height: r.leading,
             ..base
         };
+        let direction = match r.direction {
+            exact_core_plan::Direction::Ltr => exact_kernel::Direction::Ltr,
+            exact_core_plan::Direction::Rtl => exact_kernel::Direction::Rtl,
+        };
+        let alignment = r
+            .alignment
+            .checked_sub(1)
+            .and_then(exact_kernel::TextAlign::from_wire)
+            .unwrap_or(exact_kernel::TextAlign::Start);
         let runs = [TextRun::new(r.text, style)];
         let m = platform.measure(&TextMeasureRequest {
             runs: &runs,
             paragraph: Paragraph {
                 strut: style,
+                direction,
+                text_align: alignment.physical(direction),
+                white_space: if r.field {
+                    exact_kernel::WhiteSpace::PreWrap
+                } else {
+                    plain.white_space
+                },
                 ..plain
             },
             width: if r.width.is_finite() {
@@ -101,7 +130,7 @@ fn measure_points(
 impl<'p> CoreEngine<'p> {
     /// A delivered plan gets its evaluator and launch roots from the dynamic reader.
     pub fn new(plan: &'p Plan, id: u64, host: HostInputs) -> Result<Self, String> {
-        Self::selected(plan, id, host, Links::DYNAMIC)
+        Self::selected(plan, id, host, exact_core_link::DYNAMIC)
     }
 
     /// A built plan uses the evaluator and launch roots generated for it.
@@ -116,12 +145,12 @@ impl<'p> CoreEngine<'p> {
         admission.require_supported()?;
         // Each construction has its own document generation, so no receipt, observation or
         // wrapped input another construction issued is admitted here.
-        let generation = reply_authority::ReplyEpoch::default()
-            .construction(id)
-            .stamp
-            .scene_generation()?;
+        let mut epoch = reply_authority::ReplyEpoch::default();
+        let generation = epoch.construction(id).stamp.scene_generation()?;
         Ok(Self {
             plan,
+            #[cfg(exact_native)]
+            receiver: submit::Receiver::new(epoch),
             viewport: constraints(host.viewport)
                 .ok_or("use a representable viewport and 16-point body font")?,
             links,
@@ -134,7 +163,13 @@ impl<'p> CoreEngine<'p> {
             clock: None,
             scene: Producer::new(id, generation)?,
             generation,
-            sites: publication::Sites::new(plan, &admission.used)?,
+            sites: publication::Sites::new(
+                plan,
+                &admission.used,
+                links.styles.map(|unit| unit.parse),
+                links.clips,
+                links.regions,
+            )?,
             numbers: Default::default(),
             last: None,
             entries: Default::default(),
@@ -142,6 +177,21 @@ impl<'p> CoreEngine<'p> {
             #[cfg(test)]
             seed: Seed::None,
         })
+    }
+
+    fn enqueue(&mut self, event: Event, secure: bool, _captured: bool) -> Verdict {
+        if self.queue.len() == QUEUE_BOUND {
+            return Verdict::QueueFull;
+        }
+        #[cfg(exact_native)]
+        let secure = secure || self.secure(&event);
+        self.queue.push_back(QueuedInput {
+            event,
+            secure,
+            #[cfg(exact_native)]
+            captured: _captured,
+        });
+        Verdict::Queued
     }
 
     fn record(&mut self, cause: Cause, verdict: Verdict, writes: Vec<Write>) {
@@ -172,20 +222,37 @@ impl Engine for CoreEngine<'_> {
     }
 
     fn post(&mut self, event: Event) -> Verdict {
+        #[cfg(exact_native)]
+        if self.receiver.captured && matches!(&event, Event::Shown { .. } | Event::Native { .. }) {
+            return Verdict::WrongSession;
+        }
+        #[cfg(exact_native)]
+        if self.sites.submit {
+            if matches!(&event, Event::Submit { .. }) {
+                return Verdict::WrongSession;
+            }
+            if matches!(&event, Event::Shown{input,..} if matches!(input.as_ref(), Event::Submit{..}))
+            {
+                return self.enqueue(event, false, false);
+            }
+        }
         if let Some(refused) = input::refused_at_posting(&event) {
             return refused;
         }
-        if self.queue.len() == QUEUE_BOUND {
-            return Verdict::QueueFull;
-        }
-        self.queue.push_back(event);
-        Verdict::Queued
+        self.enqueue(event, false, false)
     }
 
     fn run(&mut self) -> Verdict {
-        let Some(mut event) = self.queue.pop_front() else {
+        let Some(queued) = self.queue.pop_front() else {
             return Verdict::Idle;
         };
+        #[cfg(exact_native)]
+        let mut event = match self.admit_shown_input(queued.event, queued.captured) {
+            Ok(event) => event,
+            Err(verdict) => return verdict,
+        };
+        #[cfg(not(exact_native))]
+        let mut event = queued.event;
         if self.session.is_none() && matches!(event, Event::Clock { .. }) {
             return Verdict::Ended;
         }
@@ -210,7 +277,7 @@ impl Engine for CoreEngine<'_> {
         } else {
             &mut event
         };
-        let secure = self.secure(input);
+        let secure = queued.secure || self.secure(input);
         let mut writes = Vec::new();
         let verdict = self.dispatch(input, &mut writes);
         if secure {
@@ -307,13 +374,26 @@ impl Engine for CoreEngine<'_> {
             }
             _ => self.sites.project(core, &self.entries, &mut numbers)?,
         };
-        let next = self.scene.walked(projection.tables.clone())?;
+        let tables = projection.tables.clone();
+        #[cfg(exact_native)]
+        let (tables, retired) = {
+            let mut tables = tables;
+            #[cfg(all(test, debug_assertions))]
+            if self.seed == Seed::RevisitComposition {
+                self.receiver.hold_text(&mut tables, &numbers, session);
+            }
+            let retired = self.receiver.hold_text(&mut tables, &numbers, session);
+            (tables, retired)
+        };
+        let next = self.scene.walked(tables)?;
         self.numbers = numbers;
         self.last = Some(projection);
         let revision = next.as_ref().map(|r| r.header.revision);
         session
             .taken(&mut self.publication, revision)
             .map_err(|e| format!("freeze published core epoch: {e:?}"))?;
+        #[cfg(exact_native)]
+        self.receiver.retire(retired);
         Ok(next)
     }
 

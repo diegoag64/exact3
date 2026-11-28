@@ -1,0 +1,4 @@
+component App
+  view
+    view width=120 height=40 padding=4
+      text "still"

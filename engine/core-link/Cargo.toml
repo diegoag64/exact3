@@ -6,6 +6,9 @@ license.workspace = true
 publish = false
 
 [dependencies]
+exact-core = { path = "../core" }
+exact-kernel = { path = "../../kernel" }
+exact-runner = { path = "../../runner" }
 exact-core-plan = { path = "../core-plan" }
 exact-core-eval = { path = "../core-eval" }
 exact-plan = { path = "../../plan" }

@@ -1,0 +1,6 @@
+component App
+  state ink = "red"
+  action edit
+    ink = "no-colour"
+  view
+    text "word" color=ink box-shadow="none"

@@ -59,7 +59,7 @@ fn image_sources_publish_and_replace_the_selected_image_row() {
     let plan =
         contract::compile_path(&root.join("../../apps/web-fixture/wprops/state.contract")).unwrap();
     if !exact_core_plan::IMAGE_NODES {
-        assert!(exact_core_plan::admit(&plan)
+        assert!(exact_core_link::admit(&plan)
             .unwrap()
             .missing
             .contains_key("node.Image"));

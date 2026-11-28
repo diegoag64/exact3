@@ -4,6 +4,8 @@ mod bounds;
 mod callback;
 pub mod calls;
 mod expressions;
+mod record;
+pub use record::untyped;
 #[path = "../../../runner/src/lists.rs"]
 mod lists;
 pub use exact_core_route as routes;
@@ -15,6 +17,7 @@ use exact_plan::{bytes::Reader, Opcode, Operand, Plan, SlotsId, Value};
 pub enum Trap {
     Malformed { pc: usize },
     StackUnderflow { pc: usize },
+    UnwrapNone { pc: usize },
     TypeMismatch { pc: usize, op: Opcode },
     WriteNotDeclared { pc: usize, slot: u32 },
     BadParam { pc: usize, index: u16 },
@@ -288,6 +291,7 @@ handlers! {
     Number => number, Str => string, LoadSlot => load_slot,
     LoadDerive => load_derive, StoreSlot => store_slot, Return => finish,
     Unit => unit, Bool => boolean, Add => add, Mul => mul, Neg => neg, Field => field, Concat => concat, Eq => equal, Ne => equal,
+    Gt => greater, Not => not, JumpIfNone => if_none, Pop => pop, Unwrap => unwrap,
     Jump => jump, JumpIfFalse => conditional, LoadItem => item, LoadIndex => index, LoadParam => param,
     BindLocal => bind, LoadLocal => local, DropLocal => drop_local, Map => map,
     Record => record, List => list, Some => some, None => none,
@@ -327,7 +331,10 @@ fn resolve(bytes: &[u8]) -> Result<Vec<(Step, &'static str)>, String> {
         } else {
             (select(op).ok_or_else(|| format!("opcode.{op:?}"))?, args[0])
         };
-        if matches!(op, Opcode::Jump | Opcode::JumpIfFalse | Opcode::Map) {
+        if matches!(
+            op,
+            Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone | Opcode::Map
+        ) {
             jumps.push(steps.len());
         }
         let operand = if op == Opcode::Ne { 1 } else { operand };

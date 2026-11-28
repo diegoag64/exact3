@@ -1,22 +1,47 @@
 //! Static publications in the same mount order as the session.
-use crate::{catalog, mount_order};
+use crate::catalog;
 use exact_plan::{BindingKind, EventKind, Opcode, Plan, StrId};
 
 #[derive(Copy, Clone, Default)]
 pub struct Site<'p> {
+    pub declaration: u32,
     pub node_type: u8,
     pub control: Option<&'p str>,
     pub root: bool,
+    pub clips: bool,
+    pub placeholder_colour: Option<[u32; 2]>,
     pub press: bool,
 }
-pub fn sites(p: &Plan) -> impl Iterator<Item = Site<'_>> {
-    mount_order(p).into_iter().map(move |id| Site::of(p, id))
-}
 impl<'p> Site<'p> {
-    pub fn of(p: &'p Plan, id: exact_plan::NodesId) -> Self {
+    /// The site with the product's style and clip links; admission through the same
+    /// links has refused a plan that needs one the product lacks.
+    pub fn with_styles(
+        p: &'p Plan,
+        id: exact_plan::NodesId,
+        styles: Option<crate::StyleLink>,
+        clips: Option<crate::ClipUnit>,
+    ) -> Self {
         let node = p.node(id);
         Self {
+            declaration: id.0,
             node_type: node.node_type,
+            clips: axes(clips, p, &node)[0],
+            placeholder_colour: node
+                .bindings
+                .iter()
+                .map(|id| p.binding(id))
+                .filter(|b| {
+                    b.kind == BindingKind::Style
+                        && b.id == exact_kernel::StyleId::PlaceholderColor as u16
+                })
+                .last()
+                .and_then(|b| {
+                    let id = crate::direct(p.code(b.expr), Opcode::Str)?;
+                    match styles?(p, &b, &exact_plan::Value::str(p.str(StrId(id))))? {
+                        crate::Declaration::PlaceholderColour(pair) => Some(pair),
+                        _ => None,
+                    }
+                }),
             root: node.parent.is_none() && node.arm.is_none(),
             press: node
                 .handlers
@@ -41,4 +66,58 @@ pub(super) fn literal_prop(p: &Plan, node: &exact_plan::NodesRow, name: &str) ->
 pub(super) fn button(p: &Plan, n: &exact_plan::NodesRow) -> bool {
     catalog::name(catalog::NODES, n.node_type.into()) == Some("Control")
         && literal_prop(p, n, "type").is_some_and(|id| p.str(id) == "button")
+}
+
+/// Whether the node's clipping needs the clip lowering: a scroll view, or an
+/// overflow declaration on any node.
+pub fn needs_clips(p: &Plan, n: &exact_plan::NodesRow) -> bool {
+    use exact_kernel::{NodeType, StyleId};
+    NodeType::ALL
+        .iter()
+        .any(|ty| *ty as u16 == u16::from(n.node_type) && ty.scrolls_by_default())
+        || n.bindings.iter().map(|id| p.binding(id)).any(|b| {
+            b.kind == BindingKind::Style
+                && (b.id == StyleId::OverflowX as u16 || b.id == StyleId::OverflowY as u16)
+        })
+}
+
+/// The clipped axes through the product's clip link; a node that needs none clips nothing.
+pub(super) fn axes(
+    clips: Option<crate::ClipUnit>,
+    p: &Plan,
+    n: &exact_plan::NodesRow,
+) -> [bool; 2] {
+    clips.map_or([false; 2], |unit| (unit.axes)(p, n))
+}
+
+/// Resolve the two authored axes with the kernel rule and the scroll node's default.
+pub(super) fn clip_axes(p: &Plan, n: &exact_plan::NodesRow) -> [bool; 2] {
+    use exact_kernel::{NodeType, Overflow, StyleId};
+    let scroll = NodeType::from_wire(n.node_type).is_some_and(|ty| ty.scrolls_by_default());
+    let mut axes = [
+        Overflow::Visible,
+        if scroll {
+            Overflow::Auto
+        } else {
+            Overflow::Visible
+        },
+    ];
+    for id in n.bindings.iter() {
+        let b = p.binding(id);
+        if b.kind != BindingKind::Style
+            || !(b.id == StyleId::OverflowX as u16 || b.id == StyleId::OverflowY as u16)
+        {
+            continue;
+        }
+        if let Some(v) = crate::direct(p.code(b.expr), Opcode::Str)
+            .and_then(|id| Overflow::from_name(p.str(StrId(id))))
+        {
+            axes[usize::from(b.id == StyleId::OverflowY as u16)] = v;
+        }
+    }
+    let [x, y] = axes;
+    [
+        x.computed(y) != Overflow::Visible,
+        y.computed(x) != Overflow::Visible,
+    ]
 }

@@ -1,44 +1,6 @@
 use super::*;
 
-/// The text, size and width a size-only measurer reads from a styled request.
-pub(crate) fn sized(r: &exact_scene::text::Measurement<'_>) -> (String, f32, f32) {
-    let width = match r.width {
-        exact_kernel::AxisOffer::Definite(w) => w,
-        exact_kernel::AxisOffer::MinContent => 0.,
-        exact_kernel::AxisOffer::MaxContent => f32::INFINITY,
-    };
-    let text = r.runs.iter().map(|run| run.text.as_ref()).collect();
-    (text, r.runs[0].style.font_size, width)
-}
-
-/// A grid measurer for the crate's own tests: half the size per character, one size a line.
-pub(crate) fn test_host(viewport: Viewport) -> HostInputs {
-    struct Grid;
-    impl exact_scene::text::StyledPlatform for Grid {
-        fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
-            let (text, size, width) = sized(r);
-            let advance = size / 2.;
-            let wrap = ((width / advance).floor() as usize).max(1);
-            let (mut widest, mut lines) = (0, 0);
-            for line in text.split('\n') {
-                let n = line.chars().count();
-                widest = widest.max(n.min(wrap));
-                lines += n.max(1).div_ceil(wrap);
-            }
-            Metrics::new(
-                (advance * widest as f32).min(width),
-                size * lines as f32,
-                size - size / 4.,
-            )
-        }
-    }
-    HostInputs {
-        viewport,
-        platform: Box::new(Grid),
-        column: exact_kernel::style::metrics::Column::Web,
-    }
-}
-
+use crate::failure_tests::{sized, test_host};
 use std::time::Instant;
 
 /// Rows the adapter reads from the core: the reader's and the pending delta's.
@@ -499,4 +461,132 @@ fn a_moved_row_republishes_only_the_rows_whose_published_frame_changes() {
             }
         }
     }
+}
+
+/// One visit per active composition per produced revision. Blocked and idle takes
+/// cost zero visits. Doubling the identical overlay leaves the bytes unchanged.
+#[cfg(exact_native)]
+#[test]
+fn publication_visits_only_the_compositions_held() {
+    use crate::failure_tests::{Host, Op};
+    use exact_scene::{Observed, Phase};
+    for n in [8, 64] {
+        let mut source = "component App\n  state count = 0\n  action change\n    count = count + 1\n  view\n    column\n      button \"Edit\" press=change testId=\"go\"\n      text count.toString()\n".to_owned();
+        for i in 0..n {
+            source.push_str(&format!(
+                "      input aria-label=\"Field {i}\" submit=change testId=\"f{i}\"\n"
+            ));
+        }
+        let plan = contract::compile(&source).unwrap();
+        for active in [0, 1, 2] {
+            for seed in [false, true] {
+                let mut h = Host::new(&plan);
+                h.apply(&Op::Open("/"));
+                h.apply(&Op::Present);
+                let identity = h.engine.shown_identity();
+                for i in 0..active {
+                    let Ok(Answered::Node(Some(node))) = h.engine.sync(Question::Find {
+                        test_id: format!("f{i}"),
+                    }) else {
+                        panic!("missing field {i}")
+                    };
+                    let header = h.scene.header;
+                    let gen = h.scene.item(node).unwrap().node.generation;
+                    let obs = Observation::new(
+                        header.session,
+                        header.revision,
+                        header.generation,
+                        node,
+                        gen,
+                        i as u32,
+                        Observed::Composition as u32,
+                        Phase::Began as u32,
+                    );
+                    assert_eq!(
+                        h.engine.post_shown(
+                            identity,
+                            header.revision,
+                            gen,
+                            ShownInput::observation(obs, vec![], false)
+                        ),
+                        Verdict::Queued
+                    );
+                    assert_eq!(h.engine.run(), Verdict::Accepted);
+                }
+                if seed {
+                    h.engine.seed = Seed::RevisitComposition;
+                }
+                let before = h.engine.receiver.held_visits;
+                let start = Instant::now();
+                assert!(h.apply(&Op::Press("go")).contains("Accepted"));
+                let rev = h.engine.take_revision().unwrap().unwrap();
+                h.scene.apply(&rev).unwrap();
+                assert!(h.engine.take_revision().unwrap().is_none());
+                let head = rev.header;
+                assert_eq!(
+                    h.engine.acknowledge(Acknowledgement::new(
+                        head.session,
+                        head.revision,
+                        head.generation
+                    )),
+                    Verdict::Accepted
+                );
+                assert!(h.engine.take_revision().unwrap().is_none());
+                let visits = h.engine.receiver.held_visits - before;
+                println!(
+                    "{n} fields, {active} composing, seed={seed}, {visits} visits in {:?}",
+                    start.elapsed()
+                );
+                assert_eq!(visits == active, !seed || active == 0);
+                assert_eq!(h.engine.turns(0).last().unwrap().writes[0].value, "1");
+            }
+        }
+    }
+}
+
+/// The receiver's refused revisions are bounded by their construction: one entry per
+/// refused publication of a submit plan, and a remount, which is a new construction,
+/// starts with none and refuses a Return carrying the earlier construction's identity
+/// before its list is read. No tighter bound holds: a target may name any revision at
+/// or below the held one (`styles::a_refused_revision_is_dropped_after_later_acknowledgements_and_a_remount`).
+#[cfg(exact_native)]
+#[test]
+fn refused_revisions_live_and_end_with_their_construction() {
+    use crate::failure_tests::{Host, Op};
+    let source = "component App\n  state count = 0\n  action send\n    count = count + 1\n  view\n    column\n      input submit=send aria-label=\"Name\" testId=\"owner\"\n      button \"Go\" press=send testId=\"go\"\n      text count.toString()\n";
+    let plan = contract::compile(source).unwrap();
+    let mut h = Host::new(&plan);
+    h.apply(&Op::Open("/"));
+    h.apply(&Op::Present);
+    let identity = h.engine.shown_identity();
+    let Ok(Answered::Node(Some(node))) = h.engine.sync(Question::Find {
+        test_id: "owner".into(),
+    }) else {
+        panic!("missing field")
+    };
+    let generation = h.scene.item(node).unwrap().node.generation;
+    let mut refused = Vec::new();
+    for _ in 0..3 {
+        assert!(h.apply(&Op::Press("go")).contains("Accepted"));
+        let taken = h.apply(&Op::Take);
+        let receipt = h.last.take().unwrap_or_else(|| panic!("{taken}"));
+        refused.push(receipt.revision);
+        assert_eq!(h.engine.refuse(receipt), Verdict::Accepted);
+        h.apply(&Op::Present);
+    }
+    assert_eq!(h.engine.receiver.refused, refused);
+    let lost = exact_scene::Target::new(refused[0], node, generation);
+    let submit = Event::Submit { target: lost };
+    let viewport = Viewport {
+        width: 320.,
+        height: 640.,
+        font: 16.,
+    };
+    let mut remounted = CoreEngine::new(&plan, 8, test_host(viewport)).unwrap();
+    remounted.open("/").unwrap();
+    assert!(remounted.receiver.refused.is_empty());
+    assert_eq!(
+        remounted.post_shown(identity, lost.revision, generation, submit),
+        Verdict::WrongSession
+    );
 }

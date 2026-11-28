@@ -80,3 +80,84 @@ pub(super) fn derive_order(p: &exact_plan::Plan) -> Result<Vec<usize>, &'static 
     }
     order.finish().ok_or("derives.cycle")
 }
+
+mod domain {
+    use super::Scan;
+    use crate::direct;
+    use exact_plan::{BindingsRow, Opcode, Plan, SlotsId, Value};
+    fn literal(p: &Plan, op: Opcode, arg: u64) -> Option<Value> {
+        match op {
+            Opcode::Number => Some(Value::Number(f64::from_bits(arg))),
+            Opcode::Str => Some(Value::str(p.str(exact_plan::StrId(arg as u32)))),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn closed_values(
+        p: &Plan,
+        b: &BindingsRow,
+        mut add: impl FnMut(Value) -> Option<()>,
+    ) -> Option<()> {
+        let Some(slot) = direct(p.code(b.expr), Opcode::LoadSlot).map(SlotsId) else {
+            let mut r = exact_plan::bytes::Reader::new(p.code(b.expr));
+            let mut steps = Vec::new();
+            while !r.is_empty() {
+                let pc = r.position() as u64;
+                let (op, args) = exact_core_eval::instruction(&mut r).ok()?;
+                steps.push((pc, op, args[0]));
+            }
+            let [(_, Opcode::LoadSlot, guard), (_, Opcode::JumpIfFalse, other), (_, a, x), (_, Opcode::Jump, end), (at, b, y), (ret, Opcode::Return, _)] =
+                steps[..]
+            else {
+                return None;
+            };
+            if other != at
+                || end != ret
+                || p.type_(p.slot(SlotsId(guard as u32)).ty).kind != exact_plan::TypeKind::Bool
+            {
+                return None;
+            }
+            let a = literal(p, a, x)?;
+            let b = literal(p, b, y)?;
+            // Guard changes between identical arms must not repeat a diagnostic.
+            if a == b {
+                return None;
+            }
+            add(a)?;
+            add(b)?;
+            return Some(());
+        };
+        if Some(slot) == p.router || p.slot(slot).owner.is_some() {
+            return None;
+        }
+        let initial = Scan::default().literal(p.code(p.slot(slot).init)).ok()?;
+        add(match initial {
+            crate::code::Value::Number(n) => Value::Number(n),
+            crate::code::Value::Str(s) => Value::str(p.str(s)),
+            _ => return None,
+        })?;
+        for action in p
+            .actions
+            .iter()
+            .filter(|r| r.writes.iter().any(|i| p.write(i).slot == slot))
+        {
+            let mut r = exact_plan::bytes::Reader::new(p.code(action.body));
+            let mut last = None;
+            while !r.is_empty() {
+                let (op, args) = exact_core_eval::instruction(&mut r).ok()?;
+                if matches!(
+                    op,
+                    Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone | Opcode::Map
+                ) {
+                    return None;
+                }
+                if op == Opcode::StoreSlot && args[0] == u64::from(slot.0) {
+                    add(last.take()?)?;
+                }
+                last = literal(p, op, args[0]);
+            }
+        }
+        Some(())
+    }
+}
+pub(super) use domain::closed_values;

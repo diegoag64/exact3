@@ -47,12 +47,16 @@ impl CoreSession {
         let border = dimension(r.style.border, width).ok()?;
         let pad = dimension(r.style.padding, width).ok()?;
         let inner = |v| (i64::from(v) - 2 * i64::from(border)).max(0);
-        let extent = i64::from(r.measured.height) + 2 * i64::from(pad);
+        // The current engine's range is its binary32 content height and both paddings,
+        // less the port, as the measured children reported it.
+        let content = r.natural.map_or(points(r.measured.height), f32::from_bits);
+        let extent = points(pad) + content + points(pad);
+        let height = inner(r.rect.height) as f32 / 64.;
         Some(ScrollPort {
             border: border as f32 / 64.,
             width: inner(r.rect.width) as f32 / 64.,
-            height: inner(r.rect.height) as f32 / 64.,
-            maximum: (extent - inner(r.rect.height)).max(0) as f64 / 64.,
+            height,
+            maximum: (f64::from(extent) - f64::from(height)).max(0.),
         })
     }
     pub fn layout_counters(&self) -> LayoutCounters {
@@ -127,6 +131,7 @@ impl Turn<'_> {
                 available: Available::root(space.validate()?),
                 measured: Measurement::default(),
                 precise: None,
+                natural: None,
                 rect: Rect::default(),
                 baseline: 0,
                 dirty: false,

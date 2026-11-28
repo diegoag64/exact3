@@ -320,6 +320,65 @@ fn property_publication_visits_only_the_changed_binding() {
     }
 }
 
+/// A colour edit on one leaf evaluates its sole reader, restyles that leaf, and
+/// publishes one row. Repeated takes and acknowledgement add no measurement or walk.
+#[test]
+fn one_computed_colour_edit_is_bounded_across_publication_attempts() {
+    for n in [8, 64] {
+        let mut src = String::from("component App\n");
+        for i in 0..n {
+            src.push_str(&format!("  state s{i} = \"#112233\"\n"));
+        }
+        src.push_str("  action change\n    s0 = \"red\"\n  view\n    view\n");
+        for i in 0..n {
+            src.push_str(&format!("      text \"cell\" color=s{i}\n"));
+        }
+        let plan = compile(&src);
+        for seed in [false, true] {
+            let mut session = crate::boot(&plan, 1, Default::default()).unwrap();
+            let first = session.take_revision().unwrap();
+            session.acknowledge(first.epoch).unwrap();
+            let held = session.reader();
+            let state = session.state.as_mut().unwrap();
+            if seed {
+                for (i, binding) in state.graph.bindings.iter().enumerate() {
+                    if matches!(binding.target, Destination::Style(..)) {
+                        state.graph.readers[0].insert(i);
+                    }
+                }
+            }
+            let evals = state.evaluations;
+            let rows = session.core().counters().settlement_row_visits;
+            let start = std::time::Instant::now();
+            session.action(ActionsId(0), &[]).unwrap();
+            let delta = session.take_revision().unwrap();
+            let records = delta.delta.records().count();
+            assert!(session.take_revision().is_none());
+            session.acknowledge(delta.epoch).unwrap();
+            assert!(session.take_revision().is_none());
+            let elapsed = start.elapsed();
+            let after = session.core().layout_counters();
+            let work = (
+                session.state.as_ref().unwrap().evaluations - evals,
+                after.restyle_visits,
+                session.core().counters().settlement_row_visits - rows,
+                after.nodes_measured,
+                after.child_visits,
+                records,
+            );
+            assert_eq!(held.node_at(1).unwrap().layout.unwrap().color, 0x112233ff);
+            assert_eq!(
+                session.reader().node_at(1).unwrap().layout.unwrap().color,
+                0xff0000ff
+            );
+            assert_eq!(records, 1);
+            println!("{n} leaves seed={seed} (evaluations, restyles, settled, measured, children, records) {work:?} in {elapsed:?}");
+            #[cfg(debug_assertions)]
+            assert_eq!(work == (1, 1, 1, 0, 0, 1), !seed);
+        }
+    }
+}
+
 struct Counting;
 thread_local! {
     static ALLOCATIONS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };

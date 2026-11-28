@@ -113,8 +113,10 @@ fn back_leaves_a_routed_detail_through_the_route_setter() {
     println!("completed navigation: {a:?}, URL {}", core.engine.url());
 }
 
+/// The core sizes no control mark, so a checkbox, with or without a switch role, is
+/// refused by key rather than published at another size than the current engine's.
 #[test]
-fn a_switch_role_on_a_checkbox_publishes_a_switch() {
+fn a_checkbox_control_is_refused_until_its_mark_is_sized() {
     let plan = without_styles(
         contract::compile(
             r#"component App
@@ -129,44 +131,16 @@ fn a_switch_role_on_a_checkbox_publishes_a_switch() {
         )
         .unwrap(),
     );
-    let (mut core, mut interim) = pair(&plan, false).unwrap();
-    let mut run = Run::default();
-    open(&mut run, &mut core, &mut interim);
-    fn kind(host: &mut Host<impl Engine + Deadlines>) -> (u32, f32) {
-        let Ok(Answered::Node(Some(node))) = host.engine.sync(Question::Find {
-            test_id: "toggle".into(),
-        }) else {
-            panic!("missing toggle")
-        };
-        let n = host.scene.item(node).unwrap().node;
-        (n.kind, n.width)
-    }
-    // The core sizes no control mark (`layout.control-metrics` in the awaited record), so
-    // the comparison reports the hit at the interim control's centre; the kind must agree.
-    let declared = |run: &Run| {
-        run.other
-            .as_deref()
-            .is_none_or(|d| d.contains("hit at interim control"))
-    };
-    let (switch, width) = kind(&mut core);
-    assert_eq!(switch, exact_scene::Kind::Switch as u32);
-    assert_eq!(switch, kind(&mut interim).0);
-    assert!(declared(&run), "{:?}", run.other);
-    println!(
-        "core checkbox width {width}, interim {}",
-        kind(&mut interim).1
+    let missing = exact_core_link::admit(&plan).unwrap().missing;
+    assert_eq!(
+        missing.get("layout.control-metrics"),
+        Some(&1),
+        "{missing:?}"
     );
-    let edit = contract_difftest::script::Event::Type("edit".into(), "checkbox".into());
-    for result in [
-        case_input(&mut core, &edit),
-        case_input(&mut interim, &edit),
-    ] {
-        assert_eq!(result, Ok((Verdict::Queued, Verdict::Accepted)));
+    match hosts(&plan, false) {
+        Ok(_) => panic!("the core booted a checkbox"),
+        Err(e) => assert!(e.contains("layout.control-metrics"), "{e}"),
     }
-    run.checkpoint("role", &mut core, &mut interim);
-    assert!(declared(&run), "{:?}", run.other);
-    assert_eq!(kind(&mut core).0, exact_scene::Kind::Checkbox as u32);
-    assert_eq!(kind(&mut core).0, kind(&mut interim).0);
 }
 
 #[cfg(exact_native)]
@@ -381,24 +355,31 @@ component App
     }
 }
 
-/// Border style is not carried, and without it the current engine neither paints nor sizes
-/// a border, so a border width is refused with the style.
+/// Each isolated width leaves the measured and painted box unchanged.
 #[test]
-fn a_border_width_without_its_style_is_refused() {
-    let plan = contract::compile(
-        "component App\n  view\n    view border-width=2 testId=\"box\"\n      text \"inside\"\n",
-    )
-    .unwrap();
-    let missing = exact_core_plan::admit(&plan).unwrap().missing;
-    assert_eq!(
-        missing.keys().collect::<Vec<_>>(),
-        ["layout.border-without-style"]
-    );
+fn a_border_width_without_its_style_has_no_frame_or_paint() {
+    for attribute in ["border-width", "border-left-width"] {
+        let source = format!("component App\n  view\n    view\n      view {attribute}=7 padding=3 testId=\"box\"\n        text \"inside\"\n      text \"after\"\n");
+        let plan = contract::compile(&source).unwrap();
+        let (mut core, mut interim) = hosts(&plan, false).unwrap();
+        let mut run = Run::default();
+        open(&mut run, &mut core, &mut interim);
+        assert_eq!(run.class(), 0, "{:?} {:?}", run.other, run.geometry);
+        let charged = contract::compile(&source.replace("padding=3", "padding=10")).unwrap();
+        let (mut seeded, _) = hosts(&charged, false).unwrap();
+        let (_, mut reference) = hosts(&plan, false).unwrap();
+        let mut wrong = Run::default();
+        open(&mut wrong, &mut seeded, &mut reference);
+        assert!(
+            wrong.geometry.is_some(),
+            "charging the absent border changes a frame"
+        );
+    }
     let styled = contract::compile(
         "component App\n  view\n    view border-width=2 border-style=\"solid\" border-color=\"#123456\"\n      text \"inside\"\n",
     )
     .unwrap();
-    assert!(!exact_core_plan::admit(&styled).unwrap().missing.is_empty());
+    assert!(!exact_core_link::admit(&styled).unwrap().missing.is_empty());
 }
 
 #[test]

@@ -3,55 +3,112 @@
 //! Pools count strings or bytes. A positive mapping can have a separate value
 //! or ownership restriction, so a partially supported binding is never lost.
 mod catalog;
+/// The suffix of the census and ledger recorded for the selected admission catalogue.
+pub use catalog::CATALOGUE;
 /// Whether the selected scene catalogue publishes image nodes.
 pub use catalog::IMAGE_NODES;
 mod code;
+mod computed;
+pub use computed::{bind_style, forms, BoundStyle, Declaration, StyleLink, StyleUnit};
+pub use exact_core::style_ir::{Direction, StyleValue};
+pub use exact_core_eval::untyped;
 mod field;
 mod regions;
 mod sites;
 mod state;
-pub use sites::{sites, Site};
+pub use sites::{needs_clips, Site};
 pub use state::{boot_selected, direct, needs_session, ActionError, Session};
 #[derive(Clone, Copy)]
 pub struct Links {
     pub body: BodyLink,
-    pub routes: Option<LaunchRoute>,
+    /// Present exactly when the plan needs a session.
+    pub run: Option<RunLink>,
+    pub styles: Option<StyleUnit>,
+    /// Present exactly when the plan has a router.
+    pub routes: Option<RouteLinks>,
     /// Present exactly when the plan has a keyed region.
     pub regions: Option<RegionLinks>,
+    /// Present exactly when the plan has a scroll view or an overflow declaration.
+    pub clips: Option<ClipUnit>,
 }
 pub type LaunchRoute =
     fn(&Plan, &str) -> Result<(exact_core_eval::routes::Routes, exact_plan::Value), String>;
+/// The router's launch and its check of a written router value; a product without a
+/// router names neither.
+#[derive(Clone, Copy)]
+pub struct RouteLinks {
+    pub launch: LaunchRoute,
+    pub router: fn(&exact_core_eval::routes::Routes, &exact_plan::Value) -> bool,
+}
+pub const ROUTES: RouteLinks = RouteLinks {
+    launch: exact_core_eval::routes::Routes::from_launch,
+    router: |routes, value| routes.router(value).is_some(),
+};
+/// The scroll view's clip lowering: the kernel's overflow names and its rule for two
+/// axes. A product whose plan has neither a scroll view nor an overflow names none.
+#[derive(Clone, Copy)]
+pub struct ClipUnit {
+    pub name: fn(&str) -> bool,
+    pub axes: fn(&Plan, &exact_plan::NodesRow) -> [bool; 2],
+}
+pub const CLIPS: ClipUnit = ClipUnit {
+    name: |name| exact_kernel::Overflow::from_name(name).is_some(),
+    axes: sites::clip_axes,
+};
 pub type BodyLink = fn(&[u8]) -> Result<Vec<exact_core_eval::Step>, String>;
+/// The evaluator entry; a product whose plan needs no session names none.
+pub type RunLink = fn(
+    &[exact_core_eval::Step],
+    &Plan,
+    &mut dyn exact_core_eval::Scope,
+) -> Result<exact_plan::Value, exact_core_eval::Trap>;
 pub type RegionShape = fn(&Plan) -> Result<(), &'static str>;
 /// The keyed region operations; a product without a region names none.
 #[derive(Clone, Copy)]
 pub struct RegionLinks {
     pub shape: RegionShape,
-    pub lower: fn(&Plan, BodyLink) -> Result<exact_core_regions::template::Forest, String>,
-    pub render: exact_core_regions::template::Render,
+    /// The child interval the plan's outer regions share, which places the marker.
+    pub interval: fn(&Plan) -> Option<exact_core::keyed::schedule::Interval<exact_plan::NodesId>>,
+    /// The lowered program, erased so that a product without a region instantiates
+    /// none of its drop or render code.
+    pub lower: fn(&Plan, BodyLink) -> Result<Box<dyn std::any::Any>, String>,
+    pub render: RegionRender,
 }
+pub type RegionRender = fn(
+    &dyn std::any::Any,
+    &Plan,
+    &mut dyn exact_core_eval::Scope,
+    &exact_core::keyed::instances::Instances<exact_plan::Value>,
+    &exact_core::keyed::instances::LocalWrites<exact_plan::Value>,
+) -> Result<
+    (
+        Vec<exact_core::keyed::tree::Node<exact_plan::Value>>,
+        exact_core::keyed::instances::Instances<exact_plan::Value>,
+    ),
+    exact_core_eval::Trap,
+>;
 pub const REGIONS: RegionLinks = RegionLinks {
     shape: |p| regions::shape(p).map(drop),
-    lower: |p, body| regions::shape(p)?.lower_forest(p, body),
-    render: exact_core_regions::template::Forest::render,
+    interval: exact_core_regions::template::interval,
+    lower: |p, body| Ok(Box::new(regions::shape(p)?.lower_forest(p, body)?)),
+    render: |program, p, scope, live, locals| {
+        let forest: &exact_core_regions::template::Forest = program
+            .downcast_ref()
+            .ok_or(exact_core_eval::Trap::Malformed { pc: 0 })?;
+        forest.render(p, scope, live, locals)
+    },
 };
 
 impl Links {
     pub fn admit(self, p: &Plan) -> Result<Admission, String> {
-        let shape = self.regions.map(|r| r.shape);
-        inspect(p, support::lookup, &mut code::Scan::default(), shape)
+        inspect(p, support::lookup, &mut code::Scan::default(), self)
     }
-    pub const DYNAMIC: Self = Self {
-        body: exact_core_eval::lower,
-        routes: Some(exact_core_eval::routes::Routes::from_launch),
-        regions: Some(REGIONS),
-    };
 }
 mod support;
 mod translate;
 pub use translate::mount_order;
 
-use exact_core::layout_seam::Constraints;
+use exact_core::{layout_seam::Constraints, style_ir::StylePropId};
 use exact_plan::{BindingKind, BindingsRow, Opcode, Plan, SlotsId};
 use std::collections::BTreeMap;
 use support::Lower;
@@ -73,16 +130,13 @@ fn ordinal(kind: &str, rows: &[(u16, &'static str)], id: u16) -> String {
     }
 }
 
-/// Inspect table rows and referenced bodies, without issuing work or booting.
-pub fn admit(plan: &Plan) -> Result<Admission, String> {
-    Links::DYNAMIC.admit(plan)
-}
 fn inspect(
     p: &Plan,
     lookup: impl Fn(&str) -> Option<Lower>,
     scan: &mut code::Scan,
-    shape: Option<RegionShape>,
+    links: Links,
 ) -> Result<Admission, String> {
+    let (shape, styles, clips) = (links.regions.map(|r| r.shape), links.styles, links.clips);
     p.validate()
         .map_err(|e| format!("invalid format-6 plan: {e}"))?;
     if p.kernel_schema_digest != catalog::KERNEL_DIGEST {
@@ -178,6 +232,14 @@ fn inspect(
             );
         }
     }
+    let fields_selected = p.handlers.iter().any(|h| {
+        matches!(
+            h.event,
+            exact_plan::EventKind::Submit
+                | exact_plan::EventKind::Focus
+                | exact_plan::EventKind::Blur
+        ) && lookup(&format!("handlers.event.{}", h.event.name())).is_some()
+    });
     let nodes = p.nodes.len();
     let limit = exact_core::vm::VmBudget::default().mount_limit();
     mapped("nodes.empty-revision".into(), usize::from(nodes == 0));
@@ -213,44 +275,240 @@ fn inspect(
         }
         let rule = lookup(&key);
         let mut constant = None;
+        let mut computed_style = false;
         if let Some(rule) = rule {
             match scan.literal(p.code(b.expr)) {
                 Ok(value) => {
-                    constant = translate::binding(p, rule, value);
+                    constant = translate::binding(
+                        p,
+                        &b,
+                        rule,
+                        value,
+                        styles.map(|unit| unit.parse),
+                        clips,
+                    );
                     if constant.is_none() {
                         mapped(format!("value.{key}"), 1);
                     }
                 }
                 Err(code::ExpressionError::Shape) => mapped("expression.literal-shape".into(), 1),
                 Err(code::ExpressionError::Opcode(op)) => {
-                    // A computed style value would need the current engine's parsers and
-                    // its clearing of an invalid value; the core has neither.
-                    let computed = matches!(rule, Lower::Property(_));
-                    if !computed && exact_core_eval::supported_opcode(op) {
+                    if matches!(
+                        rule,
+                        Lower::Property(support::Field::String(
+                            exact_core::scene_delta::StringProperty::Href
+                        ))
+                    ) && code::closed_values(p, &b, |v| {
+                        translate::href(v.as_str()?).then_some(())
+                    })
+                    .is_none()
+                    {
+                        mapped("value.prop.href".into(), 1);
+                    }
+                    computed_style = rule.style().is_some()
+                        && styles.and_then(|unit| unit.prepare(p, &b)).is_some();
+                    if matches!(rule, Lower::EmptyShadow) {
+                        mapped("value.style.box_shadow".into(), 1);
+                    }
+                    if !computed_style
+                        && !matches!(rule, Lower::Property(_))
+                        && !matches!(rule, Lower::EmptyShadow)
+                        && exact_core_eval::supported_opcode(op)
+                    {
                         mapped("style-binding.computed".into(), 1);
                     }
                 }
             }
         }
-        bindings.push((key, rule, constant));
+        bindings.push((key, rule, constant, computed_style));
     }
     use exact_core::layout_seam::eligibility::{tree_gaps, BindingUse, BoxKind, BoxStyle};
     let mut boxes = Vec::with_capacity(p.nodes.len());
+    let mut children = vec![0usize; p.nodes.len()];
     for n in p.nodes.iter() {
+        if let Some(parent) = n.parent {
+            children[parent.0 as usize] += 1;
+        }
+    }
+    // Native controls can restart inherited text metrics and alignment. A computed
+    // declaration above one cannot use the ordinary text inheritance path.
+    let mut control_ancestors = std::collections::BTreeSet::new();
+    for (i, node) in p.nodes.iter().enumerate() {
+        if matches!(
+            catalog::name(catalog::NODES, node.node_type.into()),
+            Some("Control" | "TextInput" | "Pressable")
+        ) {
+            let mut at = Some(exact_plan::NodesId(i as u32));
+            while let Some(id) = at {
+                if !control_ancestors.insert(id.0) {
+                    break;
+                }
+                at = exact_core_regions::template::layout_parent(p, &p.node(id));
+            }
+        }
+    }
+    for (i, n) in p.nodes.iter().enumerate() {
+        if control_ancestors.contains(&(i as u32))
+            && n.bindings.iter().any(|id| bindings[id.0 as usize].3)
+        {
+            mapped("style-binding.control-inheritance".into(), 1);
+        }
         let key = ordinal("node", catalog::NODES, n.node_type.into());
         let text = matches!(lookup(&key), Some(Lower::Node(k)) if k.is_text());
         let name = catalog::name(catalog::NODES, n.node_type.into());
         mapped(key, 1);
         mapped("nodes.arm".into(), usize::from(n.arm.is_some()));
         mapped("nodes.surface".into(), usize::from(n.surface.is_some()));
+        if clips.is_none() && sites::needs_clips(p, &n) {
+            mapped("layout.clips-unlinked".into(), 1);
+        }
+        if name == Some("ScrollView") {
+            let [x, y] = sites::axes(clips, p, &n);
+            if x != y {
+                mapped("layout.overflow-axis".into(), 1);
+            }
+        }
+        // The core sizes no control mark; only a native button has its fixed face.
+        if name == Some("Control") && !sites::button(p, &n) {
+            mapped("layout.control-metrics".into(), 1);
+        }
+        // The kernel lays a pressable without a destination out as a button box: an
+        // automatic width shrinks to fit and a fixed height centres its content. The
+        // core lays out the linked block, which agrees only with a fixed width and an
+        // automatic height.
+        // The winning declaration of a kernel style row: absent, or its literal value
+        // (`None` inside when computed).
+        let last = |row: exact_kernel::StyleId| {
+            n.bindings
+                .iter()
+                .filter(|id| {
+                    let b = p.binding(*id);
+                    b.kind == BindingKind::Style && b.id == row as u16
+                })
+                .last()
+                .map(|id| match bindings[id.0 as usize].2 {
+                    Some(translate::Binding::Style(_, v)) => Some(v),
+                    _ => None,
+                })
+        };
+        if name == Some("Pressable")
+            && sites::literal_prop(p, &n, "href").is_none()
+            && !(matches!(
+                last(exact_kernel::StyleId::Width),
+                Some(Some(StyleValue::Length(_)))
+            ) && matches!(
+                last(exact_kernel::StyleId::Height),
+                None | Some(Some(StyleValue::Auto))
+            ))
+        {
+            mapped("layout.button-table-item".into(), 1);
+        }
+        // The typography scene publishes a text node's first baseline as measured; the
+        // core publishes its frame baseline, which a fixed height clips.
+        if catalog::TYPOGRAPHY
+            && matches!(name, Some("Text" | "TextInput"))
+            && matches!(last(exact_kernel::StyleId::Height), Some(v) if v != Some(StyleValue::Auto))
+        {
+            mapped("layout.typography-text-height".into(), 1);
+        }
+        // The current engine's scroll range includes a shifted descendant and the
+        // overflow of a box whose height is fixed and which does not clip.
+        let mut under_scroll = false;
+        let mut at = n.parent;
+        while let Some(id) = at.filter(|_| !under_scroll) {
+            let ancestor = p.node(id);
+            under_scroll =
+                catalog::name(catalog::NODES, ancestor.node_type.into()) == Some("ScrollView");
+            at = ancestor.parent;
+        }
+        let style = |id: exact_plan::BindingsId| match bindings[id.0 as usize].2 {
+            Some(translate::Binding::Style(p, v)) => Some((p, v)),
+            _ => None,
+        };
+        if under_scroll {
+            if n.bindings.iter().filter_map(style).any(|(p, v)| {
+                matches!(
+                    p,
+                    StylePropId::TOP | StylePropId::BOTTOM | StylePropId::LEFT | StylePropId::RIGHT
+                ) && !matches!(v, StyleValue::Auto | StyleValue::Length(0))
+            }) {
+                mapped("layout.scroll-inset".into(), 1);
+            }
+            let clips = name == Some("ScrollView") && sites::axes(clips, p, &n)[1];
+            let fixed = n.bindings.iter().any(|id| {
+                p.binding(id).kind == BindingKind::Style
+                    && p.binding(id).id == exact_kernel::StyleId::Height as u16
+                    && !matches!(style(id), Some((_, StyleValue::Auto)))
+            });
+            let content = children[i] > 0 || text || name == Some("TextInput");
+            if fixed && !clips && content {
+                mapped("layout.scroll-overflow".into(), 1);
+            }
+        }
+        if name == Some("Pressable")
+            && n.parent.is_none()
+            && n.bindings.iter().any(|b| {
+                matches!(bindings[b.0 as usize].2, Some(translate::Binding::NoLayout))
+                    && matches!(bindings[b.0 as usize].1, Some(Lower::EmptyShadow))
+            })
+            && !n.bindings.iter().any(|b| {
+                matches!(
+                    bindings[b.0 as usize].2,
+                    Some(translate::Binding::Style(
+                        StylePropId::WIDTH,
+                        StyleValue::Length(_)
+                    ))
+                )
+            })
+        {
+            mapped("layout.button-intrinsics".into(), 1);
+        }
+        for h in n.handlers.iter().map(|id| p.handler(id)) {
+            if fields_selected
+                && name == Some("TextInput")
+                && h.event == exact_plan::EventKind::Change
+            {
+                mapped("handlers.field-completion".into(), 1);
+            }
+            if matches!(
+                h.event,
+                exact_plan::EventKind::Submit
+                    | exact_plan::EventKind::Focus
+                    | exact_plan::EventKind::Blur
+            ) && lookup(&format!("handlers.event.{}", h.event.name())).is_some()
+                && (name != Some("TextInput")
+                    || h.event == exact_plan::EventKind::Submit
+                        && n.bindings.iter().map(|id| p.binding(id)).any(|b| {
+                            b.kind == BindingKind::Prop
+                                && catalog::name(catalog::PROPS, b.id) == Some("semanticTag")
+                                && direct(p.code(b.expr), Opcode::Str)
+                                    .is_none_or(|id| p.str(exact_plan::StrId(id)) == "textarea")
+                        }))
+            {
+                mapped(format!("handlers.{}-target", h.event.name()), 1);
+            }
+        }
         let kind = BoxKind {
             text,
             button: sites::button(p, &n),
             control: name == Some("Control"),
             image: name == Some("Image"),
         };
+        if n.parent.is_none() && n.arm.is_none() {
+            for id in n.bindings.iter() {
+                if let Some(translate::Binding::Style(
+                    StylePropId::TOP | StylePropId::BOTTOM | StylePropId::LEFT | StylePropId::RIGHT,
+                    v,
+                )) = bindings[id.0 as usize].2
+                {
+                    if !matches!(v, StyleValue::Auto | StyleValue::Length(0)) {
+                        mapped("layout.root-inset".into(), 1);
+                    }
+                }
+            }
+        }
         let declarations = n.bindings.iter().map(|id| {
-            let (key, rule, literal) = &bindings[id.0 as usize];
+            let (key, rule, literal, _) = &bindings[id.0 as usize];
             let value = match literal {
                 Some(translate::Binding::Style(_, v)) => Some(*v),
                 _ => None,
@@ -265,6 +523,25 @@ fn inspect(
         let parent = exact_core_regions::template::layout_parent;
         let direct_child = parent(p, &n).is_none_or(|id| parent(p, &p.node(id)).is_none());
         boxes.push(BoxStyle::inspect(kind, direct_child, declarations, |key| {
+            // A positioned descendant can escape its parent. Along a chain of
+            // only children this cannot isolate or reorder a sibling.
+            if key == "layout.positioned-paint-order" && p.regions.is_empty() {
+                let mut at = n.parent;
+                let mut depth = 0;
+                while let Some(parent) = at {
+                    at = p.node(parent).parent;
+                    if at.is_some_and(|id| children[id.0 as usize] != 1) {
+                        break;
+                    }
+                    if at.is_none() {
+                        return;
+                    }
+                    depth += 1;
+                    if depth >= exact_core::layout_seam::MAX_LAYOUT_DEPTH {
+                        break;
+                    }
+                }
+            }
             mapped(key, 1)
         }));
     }
@@ -307,27 +584,41 @@ impl<'a> Sources<'a> {
     }
 }
 
-/// Compile a complete admitted plan to the core wire format. Root constraints
-/// are supplied by the host in 1/64 px.
-pub fn translate(plan: &Plan, space: Constraints) -> Result<Vec<u8>, String> {
-    translate::with_support(plan, space, support::lookup, &mut code::Scan::default())
-}
-
-/// Boot under a fresh host-issued session identity.
-pub fn boot(plan: &Plan, session_id: u64, space: Constraints) -> Result<Session<'_>, String> {
-    boot_at(plan, session_id, space, "/", 0.0)
+/// Compile a complete admitted stateless plan to the core wire format with the
+/// product's links. Root constraints are supplied by the host in 1/64 px.
+pub fn translate(plan: &Plan, space: Constraints, links: Links) -> Result<Vec<u8>, String> {
+    translate::with_support(
+        plan,
+        space,
+        support::lookup,
+        &mut code::Scan::default(),
+        links,
+    )
 }
 
 #[cfg(test)]
-mod tests;
-
-/// Boot with the location and monotonic clock supplied for this session.
-pub fn boot_at<'p>(
-    plan: &'p Plan,
-    session_id: u64,
-    space: Constraints,
-    location: &str,
-    now: f64,
-) -> Result<Session<'p>, String> {
-    boot_selected(plan, session_id, space, location, now, Links::DYNAMIC)
+#[path = "../../core-link/src/style.rs"]
+mod dynamic_style;
+/// The dynamic loader's links, for this crate's own tests.
+#[cfg(test)]
+const DYNAMIC: Links = Links {
+    body: exact_core_eval::lower,
+    run: Some(exact_core_eval::run),
+    styles: Some(StyleUnit {
+        parse: dynamic_style::parse,
+        bind: Some(bind_style),
+    }),
+    routes: Some(ROUTES),
+    regions: Some(REGIONS),
+    clips: Some(CLIPS),
+};
+#[cfg(test)]
+fn admit(plan: &Plan) -> Result<Admission, String> {
+    DYNAMIC.admit(plan)
 }
+#[cfg(test)]
+fn boot(plan: &Plan, session_id: u64, space: Constraints) -> Result<Session<'_>, String> {
+    boot_selected(plan, session_id, space, "/", 0.0, DYNAMIC)
+}
+#[cfg(test)]
+mod tests;

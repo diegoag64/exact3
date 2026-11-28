@@ -30,6 +30,11 @@ pub(super) fn mask(event: &mut Event, writes: &mut [Write]) {
     match event {
         Event::Text { text, .. } => text.clear(),
         Event::Shown { input, .. } => mask(input, &mut []),
+        Event::Observed { record, value } => {
+            record.value_offset = 0;
+            record.value_count = 0;
+            value.clear();
+        }
         #[cfg(exact_native)]
         Event::Native { value, .. } => value.clear(),
         _ => {}
@@ -46,7 +51,27 @@ impl CoreEngine<'_> {
             Event::Text { node, .. } => *node,
             Event::Shown { input, .. } => return self.secure(input),
             #[cfg(exact_native)]
-            Event::Native { target, .. } => target.node,
+            Event::Native {
+                target,
+                kind: exact_scene::NativeEvent::Key,
+                ..
+            } => target.node,
+            #[cfg(exact_native)]
+            Event::Observed { record, .. }
+                if matches!(
+                    exact_scene::Observed::of(record.kind),
+                    Some(exact_scene::Observed::Value | exact_scene::Observed::Composition)
+                ) =>
+            {
+                let mounted = self.session.as_ref().and_then(|s| {
+                    self.numbers
+                        .target(&s.reader(), record.node, record.node_generation)
+                });
+                if mounted.is_none() {
+                    return true;
+                }
+                record.node
+            }
             _ => return false,
         };
         let Some(session) = &self.session else {
@@ -147,7 +172,17 @@ impl CoreEngine<'_> {
                     return Verdict::CommitRefused;
                 };
                 let (kind, payload) = if let Event::Text { text, .. } = event {
-                    (Input, Some(Value::str(text)))
+                    let kind = Input;
+                    #[cfg(exact_native)]
+                    let kind = if self.sites.field_policy
+                        && session.handler(id, Input).is_none()
+                        && session.handler(id, exact_plan::EventKind::Change).is_some()
+                    {
+                        exact_plan::EventKind::Change
+                    } else {
+                        kind
+                    };
+                    (kind, Some(Value::str(text)))
                 } else {
                     (Press, None)
                 };
@@ -191,6 +226,37 @@ impl CoreEngine<'_> {
                 }
                 self.go(value, writes)
             }
+            #[cfg(all(exact_native, exact_canvas_field_events))]
+            Event::Native {
+                target,
+                kind: kind @ (exact_scene::NativeEvent::Focus | exact_scene::NativeEvent::Blur),
+                ..
+            } => {
+                let Some(id) =
+                    self.numbers
+                        .target(&session.reader(), target.node, target.generation)
+                else {
+                    return Verdict::Dropped;
+                };
+                if !self
+                    .sites
+                    .site(session.core(), id)
+                    .is_some_and(|(_, site)| {
+                        site.node_type == exact_kernel::NodeType::TextInput as u8
+                    })
+                {
+                    return Verdict::Dropped;
+                }
+                let kind = if *kind == exact_scene::NativeEvent::Focus {
+                    exact_plan::EventKind::Focus
+                } else {
+                    exact_plan::EventKind::Blur
+                };
+                if session.handler(id, kind).is_none() {
+                    return Verdict::Accepted;
+                }
+                self.deliver_action(id, kind, None, writes)
+            }
             #[cfg(exact_native)]
             Event::Native { .. } => Verdict::Dropped,
             #[cfg(exact_native)]
@@ -198,7 +264,7 @@ impl CoreEngine<'_> {
         }
     }
 
-    fn deliver_action(
+    pub(super) fn deliver_action(
         &mut self,
         id: exact_core::SlotId,
         kind: exact_plan::EventKind,
@@ -266,6 +332,12 @@ impl CoreEngine<'_> {
             return Verdict::Dropped;
         };
         match (Observed::of(record.kind), Phase::of(record.phase)) {
+            #[cfg(exact_native)]
+            (Some(Observed::Composition | Observed::Value), Some(phase))
+                if self.receiver.captured || self.sites.field_policy =>
+            {
+                self.field_observation(record, phase, text, writes)
+            }
             (Some(Observed::Focus), Some(_))
             | (Some(Observed::Navigation | Observed::Scroll), Some(Phase::Cancelled)) => {
                 Verdict::Accepted

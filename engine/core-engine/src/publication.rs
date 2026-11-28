@@ -8,10 +8,16 @@ use exact_scene::{ClipRect, Font, Item, Kind, Node, Tables, Text, TextColour, Te
 
 pub(super) struct Sites<'p> {
     authored: Vec<(Kind, Site<'p>)>,
+    styles: Option<exact_core_plan::StyleLink>,
+    clips: Option<exact_core_plan::ClipUnit>,
     pub roots: Vec<SlotId>,
     plan: &'p Plan,
     #[cfg(exact_native)]
     navigation: bool,
+    #[cfg(exact_native)]
+    pub submit: bool,
+    #[cfg(exact_native)]
+    pub field_policy: bool,
 }
 
 pub(super) fn side<R: exact_scene::Side>(sides: &mut exact_scene::Sides, row: R) {
@@ -41,10 +47,17 @@ pub(super) fn properties(
 }
 
 impl<'p> Sites<'p> {
-    pub fn new(plan: &'p Plan, _uses: &exact_core_plan::Counts) -> Result<Self, String> {
+    pub fn new(
+        plan: &'p Plan,
+        _uses: &exact_core_plan::Counts,
+        styles: Option<exact_core_plan::StyleLink>,
+        clips: Option<exact_core_plan::ClipUnit>,
+        regions: Option<exact_core_plan::RegionLinks>,
+    ) -> Result<Self, String> {
         let mut authored = Vec::new();
         let mut roots = Vec::new();
-        for s in exact_core_plan::sites(plan) {
+        for id in exact_core_plan::mount_order(plan, regions) {
+            let s = Site::with_styles(plan, id, styles, clips);
             if s.root {
                 roots.push(SlotId::initial(authored.len() as u32));
             }
@@ -57,11 +70,23 @@ impl<'p> Sites<'p> {
             "prop.navigationScroll",
         ];
         Ok(Self {
+            styles,
+            clips,
             authored,
             roots,
             plan,
             #[cfg(exact_native)]
             navigation: chrome.iter().any(|key| _uses.contains_key(*key)),
+            #[cfg(exact_native)]
+            submit: _uses.contains_key("handlers.event.submit"),
+            #[cfg(exact_native)]
+            field_policy: [
+                "handlers.event.submit",
+                "handlers.event.focus",
+                "handlers.event.blur",
+            ]
+            .iter()
+            .any(|key| _uses.contains_key(*key)),
         })
     }
     fn kind(
@@ -91,7 +116,11 @@ impl<'p> Sites<'p> {
     ) -> Option<(Kind, Site<'p>)> {
         self.authored.get(id.slot as usize).copied().or_else(|| {
             let declared = exact_plan::NodesId(core.declaration(id)?);
-            Self::kind(Site::of(self.plan, declared), None).ok()
+            Self::kind(
+                Site::with_styles(self.plan, declared, self.styles, self.clips),
+                None,
+            )
+            .ok()
         })
     }
 
@@ -185,7 +214,7 @@ impl<'p> Sites<'p> {
         };
         let (row, node) = (&host.row, host.node);
         #[cfg(exact_native)]
-        crate::native::field(sides, node, kind, site.control.unwrap_or("text"))?;
+        crate::native::field(sides, node, kind, site, row)?;
         let [x, y, width, height] = core.host_frame(row);
         if let Some((positioned, policy)) = row.paint_position() {
             use exact_kernel::paint_order::{rank, Own};
@@ -201,7 +230,33 @@ impl<'p> Sites<'p> {
             );
         }
         let flags = kind.flags();
-        if flags & exact_scene::flag::SCROLLS != 0 && !host.children.is_empty() {
+        #[cfg(exact_native)]
+        let flags = if self.field_policy && flags & exact_scene::flag::EDITABLE != 0 {
+            flags | crate::submit::field_flags(self.plan, site)
+        } else {
+            flags
+        };
+        #[cfg(exact_native)]
+        let (flags, link_role) = match row
+            .properties
+            .owned(StringProperty::Href)
+            .map_err(fault)?
+            .filter(|s| !s.is_empty())
+        {
+            Some(href) => {
+                insert(
+                    sides,
+                    exact_scene::Href::new(node, u32::from(!href.starts_with('/'))),
+                    href,
+                );
+                (
+                    flags | exact_scene::flag::PRESSABLE | exact_scene::flag::FOCUSABLE,
+                    Some(exact_scene::Role::Link as u32),
+                )
+            }
+            None => (flags, None),
+        };
+        if flags & exact_scene::flag::SCROLLS != 0 && site.clips && !host.children.is_empty() {
             let p = core
                 .scroll_port(row.id)
                 .ok_or("missing scrollport layout")?;
@@ -236,6 +291,12 @@ impl<'p> Sites<'p> {
                 }
             }
         }
+        #[cfg(exact_native)]
+        let fields = {
+            let mut fields = fields;
+            fields.role = fields.role.or(link_role);
+            fields
+        };
         if let Some(role) = fields.authored_role(
             kind.role() as u32,
             kind.decorative_when_unnamed(),
@@ -324,6 +385,10 @@ impl CoreEngine<'_> {
         }
         if !present {
             self.scene.refused();
+            #[cfg(exact_native)]
+            if self.sites.submit {
+                self.receiver.refused.push(shown.revision);
+            }
         } else if self.scene.acknowledge(&shown).is_err() {
             return Verdict::OutOfOrder;
         }

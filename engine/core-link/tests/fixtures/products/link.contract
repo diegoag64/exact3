@@ -1,0 +1,4 @@
+component App
+  view
+    view href="/article" testId="link"
+      text "article"

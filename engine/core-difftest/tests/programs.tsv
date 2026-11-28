@@ -1,33 +1,33 @@
 family	equal	differ	unverified	refused
 arithmetic	2	0	0	0
 controls	4	0	0	0
-corpus/actions	12	0	1	32
-corpus/components	4	0	0	44
+corpus/actions	23	0	0	22
+corpus/components	7	0	0	41
 corpus/counter.contract	1	0	0	0
-corpus/derives	0	0	0	5
+corpus/derives	2	0	0	3
 corpus/edge	4	0	0	51
-corpus/fns	0	0	0	5
+corpus/fns	1	0	0	4
 corpus/format	0	0	0	13
 corpus/lists	4	0	1	11
 corpus/localized	0	0	0	1
 corpus/localized-formats	0	0	0	1
 corpus/localized-formats-at	0	0	0	1
-corpus/logic	2	0	0	9
+corpus/logic	6	0	0	5
 corpus/mutations	0	0	0	17
 corpus/numbers	1	0	0	28
-corpus/options	2	0	0	9
+corpus/options	8	0	0	3
 corpus/persist	0	0	0	4
-corpus/properties	3	0	0	18
-corpus/records	7	0	0	5
+corpus/properties	7	0	0	14
+corpus/records	9	0	0	3
 corpus/resources	0	0	0	16
 corpus/routes	4	0	0	28
 corpus/rows	0	0	0	18
 corpus/shell	0	0	0	4
-corpus/text	24	0	0	11
+corpus/text	26	0	0	9
 corpus/timers	4	0	0	32
 corpus/trace	0	0	0	4
 corpus/typescript	0	0	0	206
-corpus/views	2	0	2	12
+corpus/views	4	0	0	12
 departures	2	2	1	0
 events	2	0	0	0
 expression	2	0	0	0
@@ -46,32 +46,32 @@ case	corpus/actions	"corpus/actions/calls/trap.contract: nothing lands"	refused	
 case	corpus/actions	"corpus/actions/commands.contract: commands in order"	refused	command.blur
 case	corpus/actions	"corpus/actions/commands.contract: linked commands are observed in order"	refused	command.blur
 case	corpus/actions	"corpus/actions/commands.contract: refused action issues no command"	refused	command.blur
-case	corpus/actions	"corpus/actions/else-if.contract: chain"	refused	opcode.Gt
-case	corpus/actions	"corpus/actions/if-else.contract: classify"	refused	opcode.Gt
-case	corpus/actions	"corpus/actions/if-else.contract: one-armed if"	refused	opcode.Gt
-case	corpus/actions	"corpus/actions/if-else.contract: statements after an if"	refused	opcode.Gt
+case	corpus/actions	"corpus/actions/else-if.contract: chain"	refused	opcode.Lt
+case	corpus/actions	"corpus/actions/if-else.contract: classify"	refused	opcode.Lt
+case	corpus/actions	"corpus/actions/if-else.contract: one-armed if"	refused	opcode.Lt
+case	corpus/actions	"corpus/actions/if-else.contract: statements after an if"	refused	opcode.Lt
 case	corpus/actions	"corpus/actions/input-change.contract: typing"	equal
 case	corpus/actions	"corpus/actions/input-change.contract: retype replaces"	equal
-case	corpus/actions	"corpus/actions/input-change.contract: tap an input does nothing"	unverified	refusal-reason: core `Event(MissingHandler(Press))`, reference `refused: `first` has no press handler`
+case	corpus/actions	"corpus/actions/input-change.contract: tap an input does nothing"	equal
 case	corpus/actions	"corpus/actions/last-write-wins.contract: last write wins, reads see pre-state"	equal
 case	corpus/actions	"corpus/actions/last-write-wins.contract: read after write sees old value"	equal
 case	corpus/actions	"corpus/actions/last-write-wins.contract: chain uses pre-state throughout"	equal
 case	corpus/actions	"corpus/actions/last-write-wins.contract: three writes"	equal
-case	corpus/actions	"corpus/actions/let.contract: local after write sees pre-state"	refused	opcode.Gt
-case	corpus/actions	"corpus/actions/let.contract: block scoping"	refused	opcode.Gt
-case	corpus/actions	"corpus/actions/let.contract: let chain"	refused	opcode.Gt
+case	corpus/actions	"corpus/actions/let.contract: local after write sees pre-state"	equal
+case	corpus/actions	"corpus/actions/let.contract: block scoping"	equal
+case	corpus/actions	"corpus/actions/let.contract: let chain"	equal
 case	corpus/actions	"corpus/actions/match-first.contract: scan"	refused	completion.sources
-case	corpus/actions	"corpus/actions/params.contract: curried args"	refused	opcode.Gt
-case	corpus/actions	"corpus/actions/params.contract: args track state"	refused	opcode.Gt
-case	corpus/actions	"corpus/actions/params.contract: bool arg"	refused	opcode.Gt
+case	corpus/actions	"corpus/actions/params.contract: curried args"	equal
+case	corpus/actions	"corpus/actions/params.contract: args track state"	equal
+case	corpus/actions	"corpus/actions/params.contract: bool arg"	equal
 case	corpus/actions	"corpus/actions/play-sound.contract: sounds are commands, in order"	refused	command.playSound
 case	corpus/actions	"corpus/actions/play-sound.contract: a refused action issues no sound"	refused	command.playSound
 case	corpus/actions	"corpus/actions/record-param.contract: record params"	equal
 case	corpus/actions	"corpus/actions/refused-atomic.contract: nothing lands"	refused	command.copyText
-case	corpus/actions	"corpus/actions/refused-taps.contract: missing testId"	refused	opcode.Gt
-case	corpus/actions	"corpus/actions/refused-taps.contract: element without handler"	refused	opcode.Gt
-case	corpus/actions	"corpus/actions/refused-taps.contract: type into a button"	refused	opcode.Gt
-case	corpus/actions	"corpus/actions/refused-taps.contract: conditional element"	refused	opcode.Gt
+case	corpus/actions	"corpus/actions/refused-taps.contract: missing testId"	equal
+case	corpus/actions	"corpus/actions/refused-taps.contract: element without handler"	equal
+case	corpus/actions	"corpus/actions/refused-taps.contract: type into a button"	equal
+case	corpus/actions	"corpus/actions/refused-taps.contract: conditional element"	equal
 case	corpus/actions	"corpus/actions/scroll-into-view.contract: a list row scroll is consumed by the runner"	refused	command.copyText
 case	corpus/actions	"corpus/actions/scroll-into-view.contract: an element scroll reaches the host"	refused	command.copyText
 case	corpus/actions	"corpus/actions/scroll-into-view.contract: host commands around row scrolls keep their order"	refused	command.copyText
@@ -89,17 +89,17 @@ case	corpus/components	"corpus/components/derive-fn.contract: derive values leav
 case	corpus/components	"corpus/components/derive-view-shadow.contract: a child derive keeps its defining scope under view binders"	refused	opcode.LoadBound
 case	corpus/components	"corpus/components/device-facts.contract: child device facts share declarations and preserve function calls"	refused	completion.exactPage
 case	corpus/components	"corpus/components/fill-per-row.contract: each row's fill counts alone"	refused	completion.sources
-case	corpus/components	"corpus/components/fill-state-when.contract: hiding the slot's arm resets the fill's child"	refused	opcode.Not
+case	corpus/components	"corpus/components/fill-state-when.contract: hiding the slot's arm resets the fill's child"	refused	slots.late
 case	corpus/components	"corpus/components/fill-twice.contract: each children is its own instance"	refused	layout.flex-shrink
-case	corpus/components	"corpus/components/fn-binders.contract: binders preserve function calls and handlers still call the action"	refused	opcode.JumpIfNone
-case	corpus/components	"corpus/components/hidden-resets-state.contract: hide and show resets the count"	refused	opcode.Not
+case	corpus/components	"corpus/components/fn-binders.contract: binders preserve function calls and handlers still call the action"	equal
+case	corpus/components	"corpus/components/hidden-resets-state.contract: hide and show resets the count"	equal
 case	corpus/components	"corpus/components/init-order.contract: init"	refused	slots.late
 case	corpus/components	"corpus/components/init-order.contract: initializers run once"	refused	slots.late
-case	corpus/components	"corpus/components/nested.contract: slot and nesting"	refused	opcode.Not
+case	corpus/components	"corpus/components/nested.contract: slot and nesting"	refused	slots.late
 case	corpus/components	"corpus/components/nonfinite-prop-action.contract: a non-finite prop refuses no action"	refused	opcode.Div
 case	corpus/components	"corpus/components/own-state.contract: independent"	refused	layout.flex-min-content
 case	corpus/components	"corpus/components/own-state.contract: report to parent"	refused	layout.flex-min-content
-case	corpus/components	"corpus/components/prop-event-time.contract: a bound prop follows its argument; a handler reads at its event"	refused	opcode.Gt
+case	corpus/components	"corpus/components/prop-event-time.contract: a bound prop follows its argument; a handler reads at its event"	equal
 case	corpus/components	"corpus/components/prop-guarded.contract: an arm not shown evaluates nothing"	refused	opcode.Ge
 case	corpus/components	"corpus/components/prop-sharing-forwarded.contract: forwarded arguments share their reads and keep their timing"	refused	layout.flex-min-content
 case	corpus/components	"corpus/components/prop-sharing-refused.contract: a shared prop refusal unsets only its display binding"	equal
@@ -128,35 +128,35 @@ case	corpus/components	"corpus/components/tab-rows.contract: selected rows initi
 case	corpus/components	"corpus/components/tail-call.contract: tail"	refused	slots.late
 case	corpus/components	"corpus/components/value-prop-fn.contract: value props leave function calls intact"	refused	slots.late
 case	corpus/components	"corpus/components/view-surface-names.contract: explored"	refused	node.Canvas
-case	corpus/components	"corpus/components/view-syntax-names.contract: style names and positional words keep their syntax meaning"	refused	layout.positioned-paint-order
+case	corpus/components	"corpus/components/view-syntax-names.contract: style names and positional words keep their syntax meaning"	refused	layout.control-metrics
 case	corpus/counter.contract	"corpus/counter.contract: increments"	equal
-case	corpus/derives	"corpus/derives/chain.contract: chain"	refused	opcode.Gt
-case	corpus/derives	"corpus/derives/chain.contract: propagates"	refused	opcode.Gt
+case	corpus/derives	"corpus/derives/chain.contract: chain"	equal
+case	corpus/derives	"corpus/derives/chain.contract: propagates"	equal
 case	corpus/derives	"corpus/derives/reads-mutation.contract: mutation derives"	refused	completion.sources
 case	corpus/derives	"corpus/derives/root-derive-nonfinite.contract: root derive refuses"	refused	opcode.Div
-case	corpus/derives	"corpus/derives/types.contract: types"	refused	opcode.Gt
+case	corpus/derives	"corpus/derives/types.contract: types"	refused	opcode.Rem
 case	corpus/edge	"corpus/edge/action-body-now.contract: body reads the clock"	equal
 case	corpus/edge	"corpus/edge/argument-nonfinite.contract: non-finite arguments are refused"	refused	opcode.Div
 case	corpus/edge	"corpus/edge/body-reads-clock-derive.contract: the body reads the pre-state"	refused	completion.sources
 case	corpus/edge	"corpus/edge/boot-refused-with-source.contract: boot refused"	refused	completion.sources
-case	corpus/edge	"corpus/edge/date-invalid.contract: valid date"	refused	prop.max
-case	corpus/edge	"corpus/edge/date-invalid.contract: not a date"	refused	prop.max
-case	corpus/edge	"corpus/edge/date-invalid.contract: after max"	refused	prop.max
-case	corpus/edge	"corpus/edge/disabled-button.contract: disabled press is delivered by dispatch"	refused	opcode.Not
+case	corpus/edge	"corpus/edge/date-invalid.contract: valid date"	refused	layout.control-metrics
+case	corpus/edge	"corpus/edge/date-invalid.contract: not a date"	refused	layout.control-metrics
+case	corpus/edge	"corpus/edge/date-invalid.contract: after max"	refused	layout.control-metrics
+case	corpus/edge	"corpus/edge/disabled-button.contract: disabled press is delivered by dispatch"	refused	prop.disabled
 case	corpus/edge	"corpus/edge/handler-arg-now.contract: argument reads the clock"	equal
-case	corpus/edge	"corpus/edge/input-attrs.contract: plain"	refused	opcode.Not
-case	corpus/edge	"corpus/edge/input-attrs.contract: readonly"	refused	opcode.Not
-case	corpus/edge	"corpus/edge/input-attrs.contract: disabled"	refused	opcode.Not
-case	corpus/edge	"corpus/edge/input-attrs.contract: number"	refused	opcode.Not
+case	corpus/edge	"corpus/edge/input-attrs.contract: plain"	refused	prop.disabled
+case	corpus/edge	"corpus/edge/input-attrs.contract: readonly"	refused	prop.disabled
+case	corpus/edge	"corpus/edge/input-attrs.contract: disabled"	refused	prop.disabled
+case	corpus/edge	"corpus/edge/input-attrs.contract: number"	refused	prop.disabled
 case	corpus/edge	"corpus/edge/input-handler-not-change.contract: events"	equal
 case	corpus/edge	"corpus/edge/key-infinity.contract: infinite keys"	refused	completion.sources
 case	corpus/edge	"corpus/edge/key-nan.contract: nan keys"	refused	completion.sources
 case	corpus/edge	"corpus/edge/key-signed-zero.contract: signed zero keys"	refused	completion.sources
 case	corpus/edge	"corpus/edge/open-list-slot.contract: list slot"	refused	completion.sources
-case	corpus/edge	"corpus/edge/radio-own-value.contract: its own value"	refused	prop.accessibilityChecked
-case	corpus/edge	"corpus/edge/radio-own-value.contract: on without a value"	refused	prop.accessibilityChecked
-case	corpus/edge	"corpus/edge/radio-own-value.contract: another value"	refused	prop.accessibilityChecked
-case	corpus/edge	"corpus/edge/range-input-text.contract: range gets text"	refused	layout.percentage
+case	corpus/edge	"corpus/edge/radio-own-value.contract: its own value"	refused	layout.control-metrics
+case	corpus/edge	"corpus/edge/radio-own-value.contract: on without a value"	refused	layout.control-metrics
+case	corpus/edge	"corpus/edge/radio-own-value.contract: another value"	refused	layout.control-metrics
+case	corpus/edge	"corpus/edge/range-input-text.contract: range gets text"	refused	layout.control-metrics
 case	corpus/edge	"corpus/edge/resource-arg-signed-zero.contract: negate the argument"	refused	completion.sources
 case	corpus/edge	"corpus/edge/resource-chain.contract: chain settles"	refused	completion.sources
 case	corpus/edge	"corpus/edge/row-action-root-write.contract: row and root"	refused	completion.sources
@@ -167,20 +167,20 @@ case	corpus/edge	"corpus/edge/row-keys-before-init.contract: the last key can re
 case	corpus/edge	"corpus/edge/row-refusal-keeps-siblings.contract: a later list's invalid key preserves every earlier binding and row"	refused	opcode.Div
 case	corpus/edge	"corpus/edge/row-refusal-keeps-siblings.contract: a retiring list does not validate the keys it would have had"	refused	opcode.Div
 case	corpus/edge	"corpus/edge/row-refusal-keeps-siblings.contract: a later initializer refusal discards every newly prepared row"	refused	opcode.Div
-case	corpus/edge	"corpus/edge/select-option-whitespace.contract: a padded label"	refused	style.max_width
-case	corpus/edge	"corpus/edge/select-option-whitespace.contract: tabs and newlines"	refused	style.max_width
-case	corpus/edge	"corpus/edge/select-option-whitespace.contract: an inner run"	refused	style.max_width
-case	corpus/edge	"corpus/edge/select-option-whitespace.contract: a nonbreaking space stays"	refused	style.max_width
-case	corpus/edge	"corpus/edge/select-option-whitespace.contract: a nonbreaking space is no whitespace"	refused	style.max_width
-case	corpus/edge	"corpus/edge/select-unknown-option.contract: unknown option"	refused	prop.disabled
-case	corpus/edge	"corpus/edge/select-unknown-option.contract: disabled option"	refused	prop.disabled
-case	corpus/edge	"corpus/edge/tap-child-of-button.contract: tap the button"	refused	layout.flex-min-content
-case	corpus/edge	"corpus/edge/tap-child-of-button.contract: tap a child text"	refused	layout.flex-min-content
-case	corpus/edge	"corpus/edge/time-bounds.contract: seconds at the maximum"	refused	prop.max
-case	corpus/edge	"corpus/edge/time-bounds.contract: a reversed range wraps"	refused	prop.max
-case	corpus/edge	"corpus/edge/time-bounds.contract: a later year"	refused	prop.max
-case	corpus/edge	"corpus/edge/time-bounds.contract: no such day"	refused	prop.max
-case	corpus/edge	"corpus/edge/time-bounds.contract: a datetime split on a space"	refused	prop.max
+case	corpus/edge	"corpus/edge/select-option-whitespace.contract: a padded label"	refused	layout.control-metrics
+case	corpus/edge	"corpus/edge/select-option-whitespace.contract: tabs and newlines"	refused	layout.control-metrics
+case	corpus/edge	"corpus/edge/select-option-whitespace.contract: an inner run"	refused	layout.control-metrics
+case	corpus/edge	"corpus/edge/select-option-whitespace.contract: a nonbreaking space stays"	refused	layout.control-metrics
+case	corpus/edge	"corpus/edge/select-option-whitespace.contract: a nonbreaking space is no whitespace"	refused	layout.control-metrics
+case	corpus/edge	"corpus/edge/select-unknown-option.contract: unknown option"	refused	layout.control-metrics
+case	corpus/edge	"corpus/edge/select-unknown-option.contract: disabled option"	refused	layout.control-metrics
+case	corpus/edge	"corpus/edge/tap-child-of-button.contract: tap the button"	refused	layout.button-table-item
+case	corpus/edge	"corpus/edge/tap-child-of-button.contract: tap a child text"	refused	layout.button-table-item
+case	corpus/edge	"corpus/edge/time-bounds.contract: seconds at the maximum"	refused	layout.control-metrics
+case	corpus/edge	"corpus/edge/time-bounds.contract: a reversed range wraps"	refused	layout.control-metrics
+case	corpus/edge	"corpus/edge/time-bounds.contract: a later year"	refused	layout.control-metrics
+case	corpus/edge	"corpus/edge/time-bounds.contract: no such day"	refused	layout.control-metrics
+case	corpus/edge	"corpus/edge/time-bounds.contract: a datetime split on a space"	refused	layout.control-metrics
 case	corpus/edge	"corpus/edge/timer-fire-limit.contract: exactly the limit"	refused	completion.timers.interval_ms
 case	corpus/edge	"corpus/edge/timer-fire-limit.contract: one over the limit"	refused	completion.timers.interval_ms
 case	corpus/edge	"corpus/edge/timer-fractional.contract: fractions"	refused	completion.timers.interval_ms
@@ -188,13 +188,13 @@ case	corpus/edge	"corpus/edge/timer-refused-midway.contract: refused tick"	refus
 case	corpus/edge	"corpus/edge/timer-refused-midway.contract: refusal state"	refused	completion.timers.interval_ms
 case	corpus/edge	"corpus/edge/timer-writes-row-slot.contract: rows across ticks"	refused	completion.sources
 case	corpus/edge	"corpus/edge/tostring-shortest-tie.contract: tie goes to even digit"	equal
-case	corpus/edge	"corpus/edge/typed-controls.contract: checkbox gets text"	refused	layout.percentage
-case	corpus/edge	"corpus/edge/typed-controls.contract: textarea"	refused	layout.percentage
-case	corpus/fns	"corpus/fns/basic.contract: fns"	refused	opcode.Gt
-case	corpus/fns	"corpus/fns/basic.contract: neg"	refused	opcode.Gt
-case	corpus/fns	"corpus/fns/basic.contract: big and zero"	refused	opcode.Gt
+case	corpus/edge	"corpus/edge/typed-controls.contract: checkbox gets text"	refused	layout.control-metrics
+case	corpus/edge	"corpus/edge/typed-controls.contract: textarea"	refused	layout.control-metrics
+case	corpus/fns	"corpus/fns/basic.contract: fns"	refused	opcode.Lt
+case	corpus/fns	"corpus/fns/basic.contract: neg"	refused	opcode.Lt
+case	corpus/fns	"corpus/fns/basic.contract: big and zero"	refused	opcode.Lt
 case	corpus/fns	"corpus/fns/in-actions.contract: fn in action"	refused	opcode.Lt
-case	corpus/fns	"corpus/fns/records-options.contract: fn records"	refused	opcode.JumpIfNone
+case	corpus/fns	"corpus/fns/records-options.contract: fn records"	equal
 case	corpus/format	"corpus/format/date-iso.contract: offsets"	refused	opcode.Div
 case	corpus/format	"corpus/format/date-key.contract: picked days keep their calendar date across offsets"	refused	opcode.Div
 case	corpus/format	"corpus/format/format-day.contract: the year turns at midnight"	refused	opcode.Div
@@ -228,10 +228,10 @@ case	corpus/localized	"corpus/localized/texts.contract: texts"	refused	header.lo
 case	corpus/localized-formats	"corpus/localized-formats/formats.contract: formats"	refused	header.format
 case	corpus/localized-formats-at	"corpus/localized-formats-at/formats.contract: Austrian money"	refused	header.format
 case	corpus/logic	"corpus/logic/bool-equality.contract: bool equality"	refused	opcode.Lt
-case	corpus/logic	"corpus/logic/bool-ops.contract: ff"	refused	opcode.Not
-case	corpus/logic	"corpus/logic/bool-ops.contract: tf"	refused	opcode.Not
-case	corpus/logic	"corpus/logic/bool-ops.contract: ft"	refused	opcode.Not
-case	corpus/logic	"corpus/logic/bool-ops.contract: tt"	refused	opcode.Not
+case	corpus/logic	"corpus/logic/bool-ops.contract: ff"	equal
+case	corpus/logic	"corpus/logic/bool-ops.contract: tf"	equal
+case	corpus/logic	"corpus/logic/bool-ops.contract: ft"	equal
+case	corpus/logic	"corpus/logic/bool-ops.contract: tt"	equal
 case	corpus/logic	"corpus/logic/compare-numbers.contract: decimal"	refused	opcode.Ge
 case	corpus/logic	"corpus/logic/compare-numbers.contract: swap reads pre-state"	refused	opcode.Ge
 case	corpus/logic	"corpus/logic/compare-strings.contract: equal"	equal
@@ -287,12 +287,12 @@ case	corpus/numbers	"corpus/numbers/sin-cos-sum.contract: argument reduction and
 case	corpus/options	"corpus/options/compare.contract: none none"	equal
 case	corpus/options	"corpus/options/compare.contract: some vs none"	equal
 case	corpus/options	"corpus/options/first-match.contract: first"	refused	completion.sources
-case	corpus/options	"corpus/options/match-expr.contract: none"	refused	opcode.JumpIfNone
-case	corpus/options	"corpus/options/match-expr.contract: some"	refused	opcode.JumpIfNone
-case	corpus/options	"corpus/options/match-stmt.contract: save with nothing"	refused	opcode.JumpIfNone
-case	corpus/options	"corpus/options/match-stmt.contract: save a draft"	refused	opcode.JumpIfNone
-case	corpus/options	"corpus/options/match-stmt.contract: counter option"	refused	opcode.JumpIfNone
-case	corpus/options	"corpus/options/match-stmt.contract: nested none"	refused	opcode.JumpIfNone
+case	corpus/options	"corpus/options/match-expr.contract: none"	equal
+case	corpus/options	"corpus/options/match-expr.contract: some"	equal
+case	corpus/options	"corpus/options/match-stmt.contract: save with nothing"	equal
+case	corpus/options	"corpus/options/match-stmt.contract: save a draft"	equal
+case	corpus/options	"corpus/options/match-stmt.contract: counter option"	equal
+case	corpus/options	"corpus/options/match-stmt.contract: nested none"	equal
 case	corpus/options	"corpus/options/match-view.contract: none arm"	refused	opcode.LoadBound
 case	corpus/options	"corpus/options/match-view.contract: some arm"	refused	opcode.LoadBound
 case	corpus/persist	"corpus/persist/settings.contract: the store follows the state"	refused	opcode.Div
@@ -310,11 +310,11 @@ case	corpus/properties	"corpus/properties/land.contract: inputs land their conti
 case	corpus/properties	"corpus/properties/land.contract: settle follows the mutation clock"	refused	completion.sources
 case	corpus/properties	"corpus/properties/never-then.contract: the continuation refuses"	refused	completion.sources
 case	corpus/properties	"corpus/properties/settle.contract: settle reads the task armed by the input"	refused	completion.timers.interval_ms
-case	corpus/properties	"corpus/properties/stays-false.contract: explored"	refused	opcode.Not
+case	corpus/properties	"corpus/properties/stays-false.contract: explored"	equal
 case	corpus/properties	"corpus/properties/stays.contract: load twice"	equal
-case	corpus/properties	"corpus/properties/suggest-frame.contract: the search has not reached the extra write"	refused	opcode.Gt
-case	corpus/properties	"corpus/properties/suggest-parameter.contract: the observed button does not bound the input"	refused	opcode.Gt
-case	corpus/properties	"corpus/properties/suggest-stays.contract: a reset lies beyond the observed prefix"	refused	opcode.Gt
+case	corpus/properties	"corpus/properties/suggest-frame.contract: the search has not reached the extra write"	equal
+case	corpus/properties	"corpus/properties/suggest-parameter.contract: the observed button does not bound the input"	equal
+case	corpus/properties	"corpus/properties/suggest-stays.contract: a reset lies beyond the observed prefix"	equal
 case	corpus/properties	"corpus/properties/suggest-then.contract: a later answer has another literal"	refused	completion.sources
 case	corpus/properties	"corpus/properties/suggest-whole.contract: whole observations do not bound the clock"	refused	opcode.Div
 case	corpus/properties	"corpus/properties/value-refusals.contract: a non-finite write rolls back"	refused	opcode.Div
@@ -330,8 +330,8 @@ case	corpus/records	"corpus/records/length-field.contract: a field named length 
 case	corpus/records	"corpus/records/nested-equality.contract: nested equality"	equal
 case	corpus/records	"corpus/records/observation-paths.contract: field expectations"	refused	completion.sources
 case	corpus/records	"corpus/records/observation-paths.contract: field waits after a continuation"	refused	completion.sources
-case	corpus/records	"corpus/records/option-fields.contract: options in records"	refused	opcode.JumpIfNone
-case	corpus/records	"corpus/records/option-fields.contract: option of record"	refused	opcode.JumpIfNone
+case	corpus/records	"corpus/records/option-fields.contract: options in records"	equal
+case	corpus/records	"corpus/records/option-fields.contract: option of record"	equal
 case	corpus/resources	"corpus/resources/current.contract: current after each ask"	refused	completion.sources
 case	corpus/resources	"corpus/resources/each.contract: each element"	refused	completion.sources
 case	corpus/resources	"corpus/resources/gate-status-count-first.contract: status dependency settles at boot"	refused	completion.sources
@@ -402,12 +402,12 @@ case	corpus/shell	"corpus/shell/assigned-send.contract: an assignment supersedes
 case	corpus/shell	"corpus/shell/boot-answer.contract: a synchronous source supplies the boot observation"	refused	completion.sources
 case	corpus/shell	"corpus/shell/queue.contract: queued sends wait for their own commit"	refused	completion.sources
 case	corpus/shell	"corpus/shell/refused-answer.contract: an answer that creates an invalid row key is refused and the app goes on"	refused	completion.sources
-case	corpus/text	"corpus/text/calendar-diff.contract: values"	refused	opcode.JumpIfNone
+case	corpus/text	"corpus/text/calendar-diff.contract: values"	refused	stdlib.calendarDiff
 case	corpus/text	"corpus/text/combining.contract: combining"	equal
 case	corpus/text	"corpus/text/compare.contract: initial"	refused	opcode.Ge
 case	corpus/text	"corpus/text/compare.contract: after an edit"	refused	opcode.Ge
-case	corpus/text	"corpus/text/concat.contract: initial"	refused	opcode.Not
-case	corpus/text	"corpus/text/concat.contract: after edits"	refused	opcode.Not
+case	corpus/text	"corpus/text/concat.contract: initial"	equal
+case	corpus/text	"corpus/text/concat.contract: after edits"	equal
 case	corpus/text	"corpus/text/controls-raw.contract: raw controls"	equal
 case	corpus/text	"corpus/text/controls.contract: escapes"	equal
 case	corpus/text	"corpus/text/encode.contract: reserved characters"	equal
@@ -683,22 +683,22 @@ case	corpus/typescript	"corpus/typescript/uppercase.contract: 'ŉ'.toUpperCase()
 case	corpus/typescript	"corpus/typescript/uppercase.contract: 'ᾳ'.toUpperCase()"	refused	stdlib.toUpperCase
 case	corpus/typescript	"corpus/typescript/uppercase.contract: 'ὀδυσσεύς'.toUpperCase()"	refused	stdlib.toUpperCase
 case	corpus/typescript	"corpus/typescript/uppercase.contract: 'i̇'.toUpperCase()"	refused	stdlib.toUpperCase
-case	corpus/views	"corpus/views/button-without-press.contract: a button without a press handler refuses and the next press runs"	unverified	refusal-reason: core `Event(MissingHandler(Press))`, reference `refused: `plain` has no press handler`
-case	corpus/views	"corpus/views/delete-row-components.contract: component props preserve list admission and the generated action"	refused	layout.flex-min-content
-case	corpus/views	"corpus/views/delete-row-components.contract: an enum argument is admitted as its string is"	refused	layout.flex-min-content
-case	corpus/views	"corpus/views/delete-row-contexts.contract: delete expands through regions in grouped and cell lists"	refused	layout.flex-min-content
-case	corpus/views	"corpus/views/delete-row-contexts.contract: authored attributes override a class's admission and nested lists start their own context"	refused	layout.flex-min-content
-case	corpus/views	"corpus/views/delete-row-contexts.contract: an authored grouped swipe takes precedence and a cell still expands delete"	refused	layout.flex-min-content
-case	corpus/views	"corpus/views/delete-row-contexts.contract: authored and class attributes override a grouped row's layout"	refused	layout.flex-min-content
-case	corpus/views	"corpus/views/delete-row-contexts.contract: delete outside an admitted row generates no button"	refused	layout.flex-min-content
-case	corpus/views	"corpus/views/delete-rows.contract: a row's delete button runs its action and respects its lock"	refused	layout.flex-min-content
+case	corpus/views	"corpus/views/button-without-press.contract: a button without a press handler refuses and the next press runs"	equal
+case	corpus/views	"corpus/views/delete-row-components.contract: component props preserve list admission and the generated action"	refused	layout.button-table-item
+case	corpus/views	"corpus/views/delete-row-components.contract: an enum argument is admitted as its string is"	refused	layout.button-table-item
+case	corpus/views	"corpus/views/delete-row-contexts.contract: delete expands through regions in grouped and cell lists"	refused	layout.button-table-item
+case	corpus/views	"corpus/views/delete-row-contexts.contract: authored attributes override a class's admission and nested lists start their own context"	refused	layout.button-table-item
+case	corpus/views	"corpus/views/delete-row-contexts.contract: an authored grouped swipe takes precedence and a cell still expands delete"	refused	layout.button-table-item
+case	corpus/views	"corpus/views/delete-row-contexts.contract: authored and class attributes override a grouped row's layout"	refused	layout.button-table-item
+case	corpus/views	"corpus/views/delete-row-contexts.contract: delete outside an admitted row generates no button"	refused	layout.button-table-item
+case	corpus/views	"corpus/views/delete-rows.contract: a row's delete button runs its action and respects its lock"	refused	layout.button-table-item
 case	corpus/views	"corpus/views/each-empty.contract: empty each"	refused	mutations.mode.newest
-case	corpus/views	"corpus/views/nested-regions.contract: regions"	refused	opcode.Gt
-case	corpus/views	"corpus/views/press-on-child.contract: direct dispatch to a label has no press handler"	unverified	refusal-reason: core `Event(MissingHandler(Press))`, reference `refused: `label` has no press handler`
+case	corpus/views	"corpus/views/nested-regions.contract: regions"	refused	opcode.LoadBound
+case	corpus/views	"corpus/views/press-on-child.contract: direct dispatch to a label has no press handler"	equal
 case	corpus/views	"corpus/views/testid-dynamic.contract: duplicate testId goes to the first"	equal
 case	corpus/views	"corpus/views/testid-dynamic.contract: after flip"	equal
-case	corpus/views	"corpus/views/text-positional.contract: positional texts"	refused	node.Svg
-case	corpus/views	"corpus/views/when-else.contract: branches"	refused	opcode.Gt
+case	corpus/views	"corpus/views/text-positional.contract: positional texts"	refused	layout.control-metrics
+case	corpus/views	"corpus/views/when-else.contract: branches"	refused	opcode.Rem
 case	generated	"gen-0"	refused	completion.sources
 case	generated	"gen-1"	refused	command.sendMIDI
 case	generated	"gen-2"	refused	command.setSounds

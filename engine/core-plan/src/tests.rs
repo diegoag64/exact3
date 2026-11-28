@@ -13,33 +13,43 @@ fn seeded_opcode_claim_is_refused_by_translation() {
     let start = p.code.len();
     p.code
         .to_mut()
-        .extend([Opcode::Not as u8, Opcode::Return as u8]);
+        .extend([Opcode::Sub as u8, Opcode::Return as u8]);
     p.bindings.to_mut()[0].expr = Code {
         offset: start as u32,
         len: 2,
     };
     let plan = Plan::decode(&p.encode()).unwrap();
     let report = admit(&plan).unwrap();
-    assert_eq!(report.missing, Counts::from([("opcode.Not".into(), 1)]));
+    assert_eq!(report.missing, Counts::from([("opcode.Sub".into(), 1)]));
     let claimed = |key: &str| {
-        if key == "opcode.Not" {
+        if key == "opcode.Sub" {
             Some(Lower::Literal)
         } else {
             support::lookup(key)
         }
     };
-    assert!(inspect(&plan, claimed, &mut code::Scan::default(), None)
-        .unwrap()
-        .missing
-        .is_empty());
+    assert!(inspect(
+        &plan,
+        claimed,
+        &mut code::Scan::default(),
+        Links {
+            styles: None,
+            regions: None,
+            ..DYNAMIC
+        }
+    )
+    .unwrap()
+    .missing
+    .is_empty());
     let reason = translate::with_support(
         &plan,
         Constraints::new(640, 640),
         claimed,
         &mut code::Scan::default(),
+        DYNAMIC,
     )
     .unwrap_err();
-    assert_eq!(reason, "translation lacks opcode.Not");
+    assert_eq!(reason, "translation lacks opcode.Sub");
     println!("{reason}");
 }
 
@@ -134,7 +144,7 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
         // Translation adds the N instructions attached to emitted nodes.
         let mut scan = code::Scan::default();
         let start = std::time::Instant::now();
-        let usage = inspect(&p, support::lookup, &mut scan, Some(crate::REGIONS.shape))
+        let usage = inspect(&p, support::lookup, &mut scan, DYNAMIC)
             .unwrap()
             .used;
         assert_eq!(usage["opcode.Str"] + usage["opcode.Return"], 2 * n);
@@ -153,8 +163,14 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
         );
         let mut scan = code::Scan::default();
         let start = std::time::Instant::now();
-        translate::with_support(&p, Constraints::new(640, 640), support::lookup, &mut scan)
-            .unwrap();
+        translate::with_support(
+            &p,
+            Constraints::new(640, 640),
+            support::lookup,
+            &mut scan,
+            DYNAMIC,
+        )
+        .unwrap();
         assert_eq!(scan.instructions, 6 * n);
         println!(
             "{n} shared bindings, {} census and lowering decodes after validation, {:?}",
@@ -194,7 +210,7 @@ fn shared_text_uses_one_wire_constant() {
         }
         let candidate = Plan::decode(&candidate.encode()).unwrap();
         let start = std::time::Instant::now();
-        let bytes = translate(&candidate, Constraints::new(640, 640)).unwrap();
+        let bytes = translate(&candidate, Constraints::new(640, 640), DYNAMIC).unwrap();
         let pool = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         assert_eq!(pool, text.len() + 5, "one constant for {n} references");
         assert_eq!(
@@ -280,19 +296,15 @@ fn each_schema_property_reaches_its_wire_disposition() {
     let mut p = hello();
     let check = |plan: &Plan, id, name: &str, lookup: fn(&str) -> Option<Lower>| {
         let key = format!("prop.{name}");
-        let report = inspect(
-            plan,
-            lookup,
-            &mut code::Scan::default(),
-            Some(crate::REGIONS.shape),
-        )
-        .unwrap();
+        let report = inspect(plan, lookup, &mut code::Scan::default(), DYNAMIC).unwrap();
         let supported = matches!(
             name,
             "text"
                 | "type"
                 | "testId"
                 | "accessibilityRole"
+                | "href"
+                | "placeholder"
                 | "semanticTag"
                 | "navigationKey"
                 | "navigationBack"

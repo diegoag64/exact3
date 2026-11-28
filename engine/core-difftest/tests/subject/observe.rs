@@ -74,7 +74,7 @@ fn a_nonfinite_argument_and_write_with_the_same_name_have_distinct_evidence() {
 "#,
     )
     .unwrap();
-    let mut session = exact_core_plan::boot(&plan, 1, Default::default()).unwrap();
+    let mut session = exact_core_link::boot(&plan, 1, Default::default()).unwrap();
     let mut run = |action, n| {
         let before = session.core().outcomes().len();
         let error = session
@@ -102,7 +102,7 @@ pub fn observe(plan: &Plan, case: &Case, seed: Seed) -> Observation {
     }
     let booted = match seed.boot {
         Some(cause) => Err(cause.to_string()),
-        None => exact_core_plan::boot_at(
+        None => exact_core_link::boot_at(
             plan,
             1,
             Default::default(),
@@ -174,9 +174,12 @@ pub fn observe(plan: &Plan, case: &Case, seed: Seed) -> Observation {
                         if argument_refusal || !matches!(result, Err(ActionError::Event(_))) {
                             handler = session.handler(id, kind);
                         }
-                        result
-                            .map(drop)
-                            .map_err(|e| refusal(e, &session.core().outcomes()[before..]))
+                        result.map(drop).map_err(|e| match e {
+                            ActionError::Event(EventError::MissingHandler(missing)) => {
+                                format!("# refused: `{name}` has no {} handler", missing.name())
+                            }
+                            other => refusal(other, &session.core().outcomes()[before..]),
+                        })
                     })
             }
             Event::Land | Event::InputLand if plan.mutations.is_empty() => Ok(()),
@@ -322,7 +325,7 @@ pub fn publish_now(session: &mut exact_core_plan::Session<'_>, mirror: &mut Mirr
 
 /// Boot, then run each named action through the session's action entry point.
 pub fn turns(plan: &Plan, actions: &[&str]) -> Observation {
-    let mut session = exact_core_plan::boot(plan, 1, Default::default()).unwrap();
+    let mut session = exact_core_link::boot(plan, 1, Default::default()).unwrap();
     let mut mirror = Mirror::default();
     let mut lines = vec!["== boot".into(), "outcome ok".into()];
     publish_now(&mut session, &mut mirror);

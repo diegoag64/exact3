@@ -18,7 +18,13 @@ pub fn shape(p: &Plan) -> Result<Template, &'static str> {
             }
         },
         |b| match lookup(&binding_name(b)) {
-            Some(Lower::ControlType) => Ok(None),
+            Some(
+                Lower::ControlType
+                | Lower::BorderWidth
+                | Lower::Overflow
+                | Lower::PlaceholderColour
+                | Lower::EmptyShadow,
+            ) => Ok(None),
             Some(rule) => {
                 let f = rule.field(b.written).ok_or("regions.arm-bindings")?;
                 if matches!(f, Field::Style(..))

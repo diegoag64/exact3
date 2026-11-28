@@ -92,7 +92,24 @@ fn generated_flex_lines_lay_out_the_same_frames_in_both_engines() {
                 let name = format!("{seed}\t{}", source.replace('\n', "|"));
                 tally.note(&name, outcome(&source, 0));
             }
-            let failures = tally.check("lines", 200);
+            let mut percentages = Tally::default();
+            for direction in ["row", "column"] {
+                for axis in ["width", "height"] {
+                    for (basis, size) in [("explicit", 200), ("automatic", 0)] {
+                        let dimension = if size == 0 {String::new()} else {format!(" {axis}={size}")};
+                        let line_width = if direction == "row" && axis == "height" { " width=120" } else { "" };
+                        for percent in ["25%", "33.33%", "100%"] {
+                            let other = if axis == "width" {"height=12"} else {"width=12"};
+                            let source = format!("component App\n  view\n    {direction}{dimension}{line_width}\n      view {axis}=\"{percent}\" {other}\n        text \"one\"\n");
+                            percentages.note(&format!("{direction} {axis} {basis} {percent}"), outcome(&source, 0));
+                        }
+                    }
+                }
+            }
+            // An automatic column with padding and measured items is refused
+            // (`layout.flex-shrink`): its binary32 sum can shrink them.
+            let mut failures = tally.check("lines", 170);
+            failures.extend(percentages.check("percentage-lines", 12));
             assert!(failures.is_empty(), "{}", failures.join("\n"));
         })
         .unwrap()

@@ -5,8 +5,8 @@ use serde_json::Value;
 use std::{env, fmt::Write, fs, path::PathBuf};
 
 macro_rules! admission {
-    (lowered { $($prop:ident => $rule:expr,)* } refused { $($no:ident,)* } constructs { $(($key:literal, $lower:expr),)* }) => {
-        fn admission(image_nodes: bool) -> String {
+    (lowered { $($prop:ident => $rule:expr,)* } refused { $($no:ident,)* } constructs { $(($key:literal, $lower:expr),)* } native { $($native:literal,)* } field_events { $($field:literal,)* }) => {
+        fn admission(image_nodes: bool, native: bool, field_events: bool) -> String {
             let mut out = String::from("pub(crate) const SUPPORT: &[(&str, Lower)] = &[\n");
             for prop in PropId::ALL {
                 if prop == PropId::ImageSource && !image_nodes {continue;}
@@ -19,6 +19,8 @@ macro_rules! admission {
             $(if image_nodes || $key != "node.Image" {
                 writeln!(out, "({:?}, {}),", $key, stringify!($lower)).unwrap();
             })*
+            if native { $(writeln!(out,"({:?}, Metadata),",$native).unwrap();)* }
+            if field_events { $(writeln!(out,"({:?}, Metadata),",$field).unwrap();)* }
             out.push_str("];\n");
             out
         }
@@ -45,12 +47,32 @@ fn main() {
     let level = rows(&heading["fields"]).find(|f| f[0] == "level").unwrap();
     let bounds = &level[2];
     writeln!(out, "pub const HEADING_LEVEL: [u32; 2] = {bounds};").unwrap();
+    let native = env::var_os("CARGO_CFG_EXACT_NATIVE").is_some();
+    let field_events = native && env::var_os("CARGO_CFG_EXACT_CANVAS_FIELD_EVENTS").is_some();
     let images = env::var_os("CARGO_CFG_EXACT_CANVAS_IMAGES").is_some();
     let image_nodes = images
         && (env::var_os("CARGO_CFG_EXACT_VECTORS").is_none()
             || env::var_os("CARGO_CFG_EXACT_VECTOR_IMAGES").is_some());
-    fs::write(output.join("admission.rs"), admission(image_nodes)).unwrap();
+    fs::write(
+        output.join("admission.rs"),
+        admission(image_nodes, native, field_events),
+    )
+    .unwrap();
     writeln!(out, "pub const IMAGE_NODES: bool = {image_nodes};").unwrap();
+    // The typography scene publishes a text node's own first baseline.
+    let typography = env::var_os("CARGO_CFG_EXACT_TYPOGRAPHY").is_some();
+    writeln!(out, "pub const TYPOGRAPHY: bool = {typography};").unwrap();
+    // Each selection that changes what is admitted records its own census and ledger.
+    let catalogue = if image_nodes {
+        "-images"
+    } else if field_events {
+        "-fields"
+    } else if native {
+        "-native"
+    } else {
+        ""
+    };
+    writeln!(out, "pub const CATALOGUE: &str = {catalogue:?};").unwrap();
     out.push_str("pub const ROLES: &[(&str, u32)] = &[");
     let selected = |role: &&Value| images || role["feature"] != "images";
     for (i, role) in rows(&table["roles"]).filter(selected).enumerate() {

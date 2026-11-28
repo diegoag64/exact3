@@ -1,0 +1,10 @@
+exact_core_plan::Links {
+    body: |wire| match wire {
+        _ => Err("unlinked Contract body; regenerate the evaluator links".into()),
+    },
+    run: None,
+    routes: None,
+    regions: None,
+    clips: None,
+    styles: None,
+}

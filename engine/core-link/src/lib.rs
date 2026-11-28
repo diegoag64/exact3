@@ -1,15 +1,70 @@
-//! Emit the selected evaluator roots at build time.
+//! The build-time and dynamic side of the core: emit a plan's selected links at build
+//! time, and admit and boot any plan with every link. The runner and the kernel's
+//! style parser are dependencies of this crate only, so a generated product, which
+//! names only `exact-core-plan` and its own links, compiles neither.
 #![forbid(unsafe_code)]
-use exact_plan::Plan;
+use exact_core::layout_seam::Constraints;
+use exact_core_plan::{
+    Admission, Declaration, Direction, Links, Session, StyleUnit, StyleValue, CLIPS, REGIONS,
+    ROUTES,
+};
+use exact_plan::{Opcode, Plan, Value};
 use std::{collections::BTreeSet, fmt::Write};
+
+mod style;
+/// The current engine's rule for a binding written as a literal: a field's value policy.
+pub use exact_runner::vm::is_literal;
+/// The current engine's style parser for one declaration.
+pub use style::parse as parse_style;
+
+/// Every link, each answering at run time: the dynamic loader's.
+pub const DYNAMIC: Links = Links {
+    body: exact_core_eval::lower,
+    run: Some(exact_core_eval::run),
+    styles: Some(StyleUnit {
+        parse: style::parse,
+        bind: Some(exact_core_plan::bind_style),
+    }),
+    routes: Some(ROUTES),
+    regions: Some(REGIONS),
+    clips: Some(CLIPS),
+};
+
+/// Inspect table rows and referenced bodies, without issuing work or booting.
+pub fn admit(plan: &Plan) -> Result<Admission, String> {
+    DYNAMIC.admit(plan)
+}
+
+/// Compile a complete admitted stateless plan to the core wire format. Root
+/// constraints are supplied by the host in 1/64 px.
+pub fn translate(plan: &Plan, space: Constraints) -> Result<Vec<u8>, String> {
+    exact_core_plan::translate(plan, space, DYNAMIC)
+}
+
+/// Boot under a fresh host-issued session identity.
+pub fn boot(plan: &Plan, session_id: u64, space: Constraints) -> Result<Session<'_>, String> {
+    boot_at(plan, session_id, space, "/", 0.0)
+}
+
+/// Boot with the location and monotonic clock supplied for this session.
+pub fn boot_at<'p>(
+    plan: &'p Plan,
+    session_id: u64,
+    space: Constraints,
+    location: &str,
+    now: f64,
+) -> Result<Session<'p>, String> {
+    exact_core_plan::boot_selected(plan, session_id, space, location, now, DYNAMIC)
+}
 
 /// A Rust expression for the plan's runtime links. Matching the complete
 /// wire body prevents a different plan's operand from selecting stale code.
 pub fn emit(p: &Plan) -> Result<String, String> {
-    let admission = exact_core_plan::admit(p)?;
+    let admission = admit(p)?;
     admission.require_supported()?;
+    let session = exact_core_plan::needs_session(p, &admission.used);
     let mut out = String::from("exact_core_plan::Links {\n    body: |wire| match wire {\n");
-    if exact_core_plan::needs_session(p, &admission.used) {
+    if session {
         let mut bodies = BTreeSet::new();
         p.each_code(&mut |row| {
             if row.len > 0 {
@@ -28,7 +83,17 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     }
     out.push_str("        _ => Err(\"unlinked Contract body; regenerate the evaluator links\".into()),\n    },\n");
     let routes = if p.router.is_some() {
-        "Some(exact_core_eval::routes::Routes::from_launch)"
+        "Some(exact_core_plan::ROUTES)"
+    } else {
+        "None"
+    };
+    let run = if session {
+        "Some(exact_core_eval::run)"
+    } else {
+        "None"
+    };
+    let clips = if p.nodes.iter().any(|n| exact_core_plan::needs_clips(p, &n)) {
+        "Some(exact_core_plan::CLIPS)"
     } else {
         "None"
     };
@@ -37,6 +102,79 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     } else {
         "Some(exact_core_plan::REGIONS)"
     };
-    writeln!(out, "    routes: {routes},\n    regions: {regions},\n}}").unwrap();
+    let styles = linked_styles(p).unwrap_or_else(|| "None".into());
+    writeln!(
+        out,
+        "    run: {run},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n}}"
+    )
+    .unwrap();
     Ok(out)
+}
+
+/// The styles reached by the plan's computed bindings, lowered before product link.
+pub fn linked_styles(p: &Plan) -> Option<String> {
+    use std::fmt::Write;
+    let mut arms = std::collections::BTreeSet::new();
+    let mut computed = false;
+    for b in p.bindings.iter() {
+        if b.kind != exact_plan::BindingKind::Style {
+            continue;
+        }
+        let mut arm = |guard: String, d: Declaration| {
+            let expr = match d {
+                Declaration::Set(StyleValue::Direction(d)) => format!("Set(Direction(Dir::{d:?}))"),
+                Declaration::Set(v) => format!("Set({v:?})"),
+                Declaration::Clear => "Clear".into(),
+                Declaration::EmptyShadow => "EmptyShadow".into(),
+                Declaration::PlaceholderColour(pair) => format!("PlaceholderColour({pair:?})"),
+                Declaration::Invalid(s) => format!("Invalid({s:?}.into())"),
+            };
+            arms.insert(format!(
+                "{} if b.written == {} && {guard} => Some({expr}),",
+                b.id, b.written
+            ));
+        };
+        if matches!(
+            exact_kernel::StyleId::from_bit(u32::from(b.id)),
+            Some(exact_kernel::StyleId::BoxShadow | exact_kernel::StyleId::PlaceholderColor)
+        ) {
+            if let Some(id) = exact_core_plan::direct(p.code(b.expr), Opcode::Str) {
+                let s = p.str(exact_plan::StrId(id));
+                arm(
+                    format!("v.as_str() == Some({s:?})"),
+                    parse_style(p, &b, &Value::str(s))?,
+                );
+            }
+            continue;
+        }
+        let Some(forms) = exact_core_plan::forms(p, &b, parse_style) else {
+            continue;
+        };
+        computed = true;
+        for (v, d) in forms {
+            let guard = match v {
+                Value::Number(n) => format!(
+                    "matches!(v, exact_plan::Value::Number(n) if n.to_bits() == {})",
+                    n.to_bits()
+                ),
+                v => format!("v.as_str() == Some({:?})", v.as_str()?),
+            };
+            arm(guard, d);
+        }
+    }
+    if arms.is_empty() {
+        return None;
+    }
+    let mut out = String::from("Some(exact_core_plan::StyleUnit { parse: |_, b, v| { #[allow(unused_imports)] use exact_core_plan::{Declaration::*, StyleValue::*, Direction as Dir}; match b.id {\n");
+    for arm in arms {
+        writeln!(out, "        {arm}").unwrap();
+    }
+    out.push_str("        _ => None, } }, bind: ");
+    out.push_str(if computed {
+        "Some(exact_core_plan::bind_style)"
+    } else {
+        "None"
+    });
+    out.push_str(" })");
+    Some(out)
 }

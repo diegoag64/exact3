@@ -16,13 +16,15 @@ pub enum StringProperty {
     NavigationScroll,
     Id,
     ImageSource,
+    Href,
+    Placeholder,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 struct Fields {
     role: Option<u32>,
     level: Option<u32>,
-    strings: [Option<Text>; 11],
+    strings: [Option<Text>; 13],
 }
 
 #[derive(Clone, Default)]

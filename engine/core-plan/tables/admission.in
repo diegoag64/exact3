@@ -16,12 +16,13 @@ admission! {
         NavigationKey => Property(StrField(S::NavigationKey)),
         NavigationBack => Property(StrField(S::NavigationBack)),
         AccessibilityLabel => Property(StrField(S::Label)),
+        Href => Property(StrField(S::Href)),
+        Placeholder => Property(StrField(S::Placeholder)),
         Value => Property(StrField(S::Value)),
     }
     refused {
         Loading,
         Fetchpriority,
-        Placeholder,
         Checked,
         Disabled,
         ShowsScrollIndicator,
@@ -31,7 +32,6 @@ admission! {
         Focusable,
         NativeId,
         TabIndex,
-        Href,
         Editable,
         ScrollLocked,
         Inert,
@@ -347,7 +347,15 @@ admission! {
         ("style.appearance", Style(P::APPEARANCE)),
         ("style.box_sizing", Style(P::BOX_SIZING)),
         ("style.flex_shrink", Style(P::SHRINK)),
+        ("style.box_shadow", EmptyShadow),
+        ("style.placeholder_color", PlaceholderColour),
+        ("style.overflow_x", Overflow),
+        ("style.overflow_y", Overflow),
         ("style.position_type", Style(P::POSITION)),
+        ("style.top", Style(P::TOP)),
+        ("style.right", Style(P::RIGHT)),
+        ("style.bottom", Style(P::BOTTOM)),
+        ("style.left", Style(P::LEFT)),
         ("style.width", Style(P::WIDTH)),
         ("style.height", Style(P::HEIGHT)),
         ("style.font_size", Style(P::FONT_SIZE)),
@@ -360,10 +368,10 @@ admission! {
         ("style.padding_right", Edge(P::PADDING, 1)),
         ("style.padding_bottom", Edge(P::PADDING, 2)),
         ("style.padding_left", Edge(P::PADDING, 3)),
-        ("style.border_width_top", Edge(P::BORDER, 0)),
-        ("style.border_width_right", Edge(P::BORDER, 1)),
-        ("style.border_width_bottom", Edge(P::BORDER, 2)),
-        ("style.border_width_left", Edge(P::BORDER, 3)),
+        ("style.border_width_top", BorderWidth),
+        ("style.border_width_right", BorderWidth),
+        ("style.border_width_bottom", BorderWidth),
+        ("style.border_width_left", BorderWidth),
         ("style.row_gap", Edge(P::GAP, 0)),
         ("style.column_gap", Edge(P::GAP, 1)),
         ("routes.pattern.root", Metadata),
@@ -385,5 +393,12 @@ admission! {
         ("routes.navigation-effect", Metadata),
         ("handlers.event.input", Metadata),
         ("handlers.event.change", Metadata),
+    }
+    native {
+        "handlers.event.submit",
+    }
+    field_events {
+        "handlers.event.focus",
+        "handlers.event.blur",
     }
 }
