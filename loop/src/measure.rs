@@ -1,5 +1,5 @@
 //! Processor readings and byte-preserving row updates.
-use crate::gate::build_command;
+use crate::gate::{build_command, prepare_part_only_builds};
 use crate::process::{command_output, shell, Output};
 use crate::units::{file_unit, Unit, Units};
 
@@ -19,7 +19,11 @@ pub(crate) fn reading(
     for (step, building, last) in unit
         .prepare
         .as_deref()
-        .map(|s| (s, s.split(" && ").any(|p| build_command(p).is_some()), false))
+        .map(|s| {
+            let building =
+                s.split(" && ").any(|p| build_command(p).is_some() || prepare_part_only_builds(p));
+            (s, building, false)
+        })
         .into_iter()
         .chain(build.as_deref().map(|s| (s, true, s == unit.check)))
         .chain((build.as_deref() != Some(&unit.check)).then_some(check))

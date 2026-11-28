@@ -53,6 +53,108 @@ fn a_slow_build_is_outside_the_fast_test_budget() {
 }
 
 #[test]
+fn compile_only_prepare_uses_the_shared_build_allowance() {
+    let prepare = "env RUSTFLAGS='--cfg exact_native --cfg exact_typography --cfg exact_canvas_draw' cargo test -p exact-engine-interim -p exact-engine-api --lib --test field_input --test completions --no-run";
+    for (build_limit_ms, should_pass) in [(180_000, true), (120_000, false)] {
+        let repo = Repo::new();
+        repo.write_units(&format!(
+            "---\nprepare = {prepare:?}\ncheck = 'true'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n"
+        ));
+        repo.commit();
+        repo.write("leaf/edit.txt", "edit\n");
+        let mut options = repo.options();
+        options.budget = Duration::from_secs(180);
+        options.build_budget = Duration::from_millis(build_limit_ms);
+        let mut steps = Vec::new();
+        let verdict = crate::gate::gate_with(&options, |_, command, allowance| {
+            steps.push((command.to_owned(), allowance));
+            Ok(match command {
+                command if command == prepare => {
+                    process::Output { cpu_ms: 396_844, ..charged(true, false, 120_001) }
+                }
+                "true" => charged(true, false, 1),
+                _ => panic!("unexpected command: {command}"),
+            })
+        });
+        assert_eq!(verdict.passed, should_pass, "{:?}", verdict.failures);
+        assert_eq!(verdict.build_budget_exceeded, !should_pass);
+        assert_eq!(verdict.cost.build_seconds, 120.001);
+        assert_eq!(verdict.unit_times[0].prerequisite_steps_ms, 120_001);
+        assert_eq!(steps[0], (prepare.into(), options.build_budget));
+        assert_eq!(repo.receipts(), usize::from(should_pass));
+        if should_pass {
+            assert_eq!(steps[1..], [("true".into(), Duration::from_secs(120))]);
+            assert_eq!(verdict.cost.test_seconds, 0.001);
+            assert_eq!(verdict.unit_times[0].measured_ms, 1);
+        } else {
+            assert_eq!(steps.len(), 1);
+            assert_eq!(verdict.cost.test_seconds, 0.0);
+            assert_eq!(verdict.unit_times[0].measured_ms, 0);
+            assert_eq!(verdict.failures.len(), 1);
+            assert_eq!(verdict.failures[0].command, prepare);
+            assert!(verdict.failures[0].reason.starts_with(
+                "budget-exceeded: shared build budget of 120000 ms exhausted after 120001 ms of build time"
+            ));
+        }
+    }
+}
+
+#[test]
+fn prepare_command_classification() {
+    let mut unit = crate::units::Unit::default();
+    unit.check = "true".into();
+    for (prepare, only_builds) in [
+        ("cargo build -p x", true),
+        ("cargo test -p x --no-run", true),
+        ("env RUSTFLAGS='--cfg a --cfg b' cargo test -p x --lib --no-run", true),
+        ("env A=1 B=2 cargo build -p x", true),
+        ("cargo test -p x -- --no-run", false),
+        ("env RUSTFLAGS='--cfg a' cargo test -p x --lib -- --no-run", false),
+        ("env RUSTFLAGS='--cfg a' cargo test -p x --lib", false),
+        ("sh scripts/prepare-fixture", false),
+        ("env A=1 cargo test -p x || echo --no-run", false),
+        ("cargo build -p x && sh scripts/prepare-fixture", true),
+    ] {
+        assert_eq!(
+            prepare.split(" && ").any(crate::gate::prepare_part_only_builds),
+            only_builds,
+            "{prepare}"
+        );
+        // Plain Cargo tests also qualify through the existing build derivation.
+        let charges_build = only_builds || prepare == "cargo test -p x -- --no-run";
+        unit.prepare = Some(prepare.into());
+        let mut steps = Vec::new();
+        crate::measure::reading(&unit, |command, building, _| {
+            steps.push((command.to_owned(), building));
+            Ok(charged(true, false, 1))
+        })
+        .unwrap();
+        assert_eq!(steps, [(prepare.into(), charges_build), ("true".into(), false)], "{prepare}");
+    }
+}
+
+#[test]
+fn compile_only_prepare_runs_unchanged_with_real_cargo() {
+    let repo = Repo::new();
+    repo.write(
+        "leaf/src/lib.rs",
+        "#[cfg(not(fixture_prepare))] compile_error!(\"missing prepare flags\");\n\
+         #[cfg(not(test))] compile_error!(\"expected a test build\");\n\
+         #[test] fn must_not_run() { panic!(\"prepare ran tests\"); }\n",
+    );
+    repo.write_units(
+        "---\nprepare = \"env RUSTFLAGS='--cfg fixture_prepare' cargo test -p leaf --lib --no-run\"\ncheck = 'true'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n",
+    );
+    repo.commit();
+    repo.write("leaf/edit.txt", "edit\n");
+    let verdict = repo.gate();
+    assert!(verdict.passed, "{verdict:?}");
+    assert_eq!(verdict.cost.units_run, 1);
+    assert!(verdict.unit_times[0].prerequisite_steps_ms > 0);
+    assert_eq!(repo.receipts(), 1);
+}
+
+#[test]
 fn a_slow_test_still_exceeds_the_test_budget() {
     let repo = Repo::new();
     repo.write("leaf/edit.txt", "edit\n");

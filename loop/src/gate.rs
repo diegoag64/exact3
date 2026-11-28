@@ -1053,6 +1053,28 @@ pub(crate) fn build_command(check: &str) -> Option<String> {
     Some(words.join(" ") + " --no-run")
 }
 
+pub(crate) fn prepare_part_only_builds(part: &str) -> bool {
+    let Some(words) = shlex::split(part) else { return false };
+    // A word of shell control joins another command, whose flags are not Cargo's.
+    if words.iter().any(|word| matches!(word.as_str(), "||" | "|" | ";" | "&")) {
+        return false;
+    }
+    let mut words = words.iter().map(String::as_str);
+    let command = match words.next() {
+        Some("env") => {
+            words.find(|word| word.split_once('=').is_none_or(|(name, _)| name.is_empty()))
+        }
+        command => command,
+    };
+    match (command, words.next()) {
+        (Some("cargo"), Some("build")) => true,
+        (Some("cargo"), Some("test")) => {
+            words.take_while(|word| *word != "--").any(|word| word == "--no-run")
+        }
+        _ => false,
+    }
+}
+
 pub(crate) fn text(unit: &Unit) -> String {
     match &unit.prepare {
         Some(prepare) => format!("prepare: {prepare}\ncheck: {}", unit.check),
