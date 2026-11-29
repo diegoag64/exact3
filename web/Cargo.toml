@@ -52,6 +52,9 @@ name = "wprops"
 path = "tests/support/wprops-test.rs"
 
 [dev-dependencies]
+oxc_allocator = "=0.154.0"
+oxc_parser = "=0.154.0"
+oxc_span = "=0.154.0"
 exact-scene = { path = "../scene" }
 brotli = "8"
 exact-engine-api = { path = "../engine/api" }

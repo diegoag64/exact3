@@ -193,6 +193,19 @@ pub(crate) fn children(
     view(plan, parent, arm, census, false)
 }
 
+pub(crate) fn repeat_keys_qualified(plan: &Plan, instances: bool) -> bool {
+    let joined = crate::routes::joined(plan);
+    if joined && !crate::expr::indexed(plan) {
+        instances
+    } else {
+        crate::bindings::scoped(plan)
+            || plan
+                .slots
+                .iter()
+                .any(|s| s.owner.is_some() && (joined || sources::delayed(plan, s)))
+    }
+}
+
 pub(crate) fn view(
     plan: &Plan,
     parent: Option<NodesId>,
@@ -205,7 +218,7 @@ pub(crate) fn view(
     scope.guarded_resource = !scope.turns && crate::expr::dataset::guarded_dataset_resources(plan);
     scope.flat = plan.facts.flat_view.get();
     scope.instances = scope.flat && instances;
-    scope.parent_keys = instances;
+    scope.qualified_keys = repeat_keys_qualified(plan, instances);
     let split = census.fragment.is_none() && crate::routes::split::selected(plan);
     nested(plan, parent, arm, census, &scope, split)
 }
@@ -1130,11 +1143,7 @@ fn nested(
                     "...({subject}?((items)=>{a})([undefined,...items]):((items)=>{b})([undefined,...items]))"
                 ),
                 (RegionKind::When, [a, b]) => format!("...({subject}?{a}:{b})"),
-                (RegionKind::Each, [a])
-                    if indexed
-                        && (crate::bindings::scoped(plan)
-                            || plan.slots.iter().any(|s| s.owner.is_some())) =>
-                {
+                (RegionKind::Each, [a]) if indexed && scope.qualified_keys => {
                     format!(
                         "...each({subject},([v,x])=>((items,indices)=>{})([v,...items],[x,...indices]),([v,x],key)=>((items,indices,parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);return {a}}})([v,...items],[x,...indices],k))",
                         key()?
@@ -1144,7 +1153,7 @@ fn nested(
                     "...each({subject},([v,x])=>((items,indices)=>{})([v,...items],[x,...indices]),([v,x],key)=>((items,indices)=>{{const k='r{id}:'+key;return {a}}})([v,...items],[x,...indices]))",
                     key()?
                 ),
-                (RegionKind::Each, [a]) if joined && scope.parent_keys => format!(
+                (RegionKind::Each, [a]) if joined && scope.qualified_keys => format!(
                     "...each({subject},v=>((items)=>{})([v,...items]),(v,key)=>((items,parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);return {a}}})([v,...items],k))",
                     key()?
                 ),
@@ -1152,13 +1161,7 @@ fn nested(
                     "...each({subject},v=>((items)=>{})([v,...items]),(v,key)=>((items)=>{{const k='r{id}:'+key;return {a}}})([v,...items]))",
                     key()?
                 ),
-                (RegionKind::Each, [a])
-                    if crate::bindings::scoped(plan)
-                        || plan
-                            .slots
-                            .iter()
-                            .any(|s| s.owner.is_some() && sources::delayed(plan, s)) =>
-                {
+                (RegionKind::Each, [a]) if scope.qualified_keys => {
                     format!(
                         "...each({subject},{}=>{},({row},key)=>((parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);return {a}}})(k))",
                         if index.is_some() {

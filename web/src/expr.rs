@@ -165,7 +165,7 @@ pub(crate) struct Scope {
     pub(crate) root_background: bool,
     pub(crate) flat: bool,
     pub(crate) instances: bool,
-    pub(crate) parent_keys: bool,
+    pub(crate) qualified_keys: bool,
     pub alternatives: bool,
     pub(crate) dimension_strings: bool,
     pub(crate) finite_items: bool,

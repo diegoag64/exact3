@@ -23,10 +23,10 @@ fn seeded_plain_heading_hooks_refuse_missing_and_duplicate_anchors() {
         contract::compile(include_str!("../../apps/web-fixture/routes/app.contract")).unwrap();
     let plan = Plan::new(&plan);
     let retained = crate::route_scroll::enabled(&plan);
-    let focus = include_str!("route-focus.js");
     let kinds = scroll_kinds(&plan);
-    let source = scroll_session(&plan, &kinds, retained, true, false, false, focus).unwrap();
-    let emitted = session(&plan, false, false, false).unwrap();
+    let source =
+        scroll_session(&plan, &kinds, retained, true, false, false, (false, false)).unwrap();
+    let emitted = session(&plan, false, false, false, (false, false)).unwrap();
     assert!(emitted.contains("function routeHeading(node)"));
     for &(anchor, _) in PLAIN_HEADING {
         assert_route_hook_seeds(&source, anchor, PLAIN_HEADING);
@@ -169,7 +169,7 @@ component App
     .unwrap();
     let plan = Plan::new(&plan);
     assert!(!plan.nodes.iter().any(|node| entry_frame(&plan, &node)));
-    let script = session(&plan, false, false, false).unwrap();
+    let script = session(&plan, false, false, false, (false, false)).unwrap();
     assert!(
         script.contains("function routeHeading(node)"),
         "plain heading walk"
@@ -187,7 +187,7 @@ fn visit_params_follow_the_published_continuation() {
     let mut plan = Plan::new(&compiled);
     assert!(crate::regions::eligible(&plan) && crate::regions::can_defer(&plan));
     fn emits_params(plan: &Plan<'_>, deferred: bool, continuation: bool) -> bool {
-        session(plan, deferred, continuation, false)
+        session(plan, deferred, continuation, false, (false, false))
             .unwrap()
             .contains("const mint=(row,url,params")
     }
@@ -219,7 +219,11 @@ fn a_live_single_stack_uses_the_open_branch_only_for_open() {
     .unwrap();
     let mut plan = Plan::new(&compiled);
     let guard = "op==='open'||!stack.length";
-    assert!(!session(&plan, false, false, false).unwrap().contains(guard));
+    assert!(!session(&plan, false, false, false, (false, false))
+        .unwrap()
+        .contains(guard));
     plan.facts.development = true;
-    assert!(session(&plan, false, false, false).unwrap().contains(guard));
+    assert!(session(&plan, false, false, false, (false, false))
+        .unwrap()
+        .contains(guard));
 }

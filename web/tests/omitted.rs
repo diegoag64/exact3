@@ -8,6 +8,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "support/window_keys.rs"]
+mod window_keys;
+
 #[allow(dead_code)]
 #[path = "support/records.rs"]
 mod recorded;
@@ -166,7 +169,9 @@ fn publication_fixtures_without_omissions() {
             include_str!("../../apps/hello/app.json"),
         )
         .unwrap();
-        let mut source = String::from("component App\n  state shown = false\n  action toggle\n    shown = not shown\n  view\n    column\n      button press=toggle testId=\"toggle\"\n        text \"Toggle\"\n      if shown\n        select value=\"one\" testId=\"child\" aria-label=\"Choice\"\n          option \"One\" value=\"one\"\n");
+        let mut source = String::from(
+            "component App\n  state shown = false\n  action toggle\n    shown = not shown\n  view\n    column\n      button press=toggle testId=\"toggle\"\n        text \"Toggle\"\n      if shown\n        select value=\"one\" testId=\"child\" aria-label=\"Choice\"\n          option \"One\" value=\"one\"\n",
+        );
         for i in 0..count {
             source.push_str(&format!("      text \"Retained {i}\"\n"));
         }
@@ -416,13 +421,18 @@ fn release_publications_keep_every_byte() {
     let mut offered = Vec::new();
     apps(&repo.join("apps"), &mut offered);
     let mut actual = ReleaseRows::new();
+    let mut documents = 0;
+    let mut key_failures = Vec::new();
     for app in &offered {
         let temp = tempfile::tempdir().unwrap();
         let relative = app.strip_prefix(&repo).unwrap();
+        let name = relative.to_str().unwrap();
         if let Some(row) = publish_release(app, &temp.path().join("site"), || {
             release_input_digest(&repo, relative)
         }) {
-            actual.insert(relative.to_str().unwrap().into(), row);
+            documents +=
+                window_keys::check_tree(&temp.path().join("site"), name, &mut key_failures);
+            actual.insert(name.into(), row);
         }
     }
     eprintln!(
@@ -430,6 +440,8 @@ fn release_publications_keep_every_byte() {
         actual.len(),
         offered.len()
     );
+    eprintln!("release window key selection: {documents} documents");
+    assert!(key_failures.is_empty(), "{}", key_failures.join("\n"));
     let expected = if let Some(path) = control {
         serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
     } else {
@@ -607,8 +619,7 @@ fn design_app(design: &str) -> tempfile::TempDir {
     temp
 }
 
-const TWO_HOP: &str =
-    "forma test\n\ndials\n  accent: color = inherit\n\ntheme\n  brand = accent\n  control.accent = brand\n";
+const TWO_HOP: &str = "forma test\n\ndials\n  accent: color = inherit\n\ntheme\n  brand = accent\n  control.accent = brand\n";
 
 fn shared_style_app(design: &str) -> tempfile::TempDir {
     let app = design_app(design);

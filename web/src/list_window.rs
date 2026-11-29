@@ -415,6 +415,118 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
     !windows(plan).is_empty()
 }
 
+fn has_enclosing_repeat(plan: &Plan, node: &NodesRow) -> bool {
+    let (mut parent, mut arm) = (node.parent, node.arm);
+    loop {
+        if let Some(id) = parent {
+            let node = plan.node(id);
+            (parent, arm) = (node.parent, node.arm);
+        } else if let Some(id) = arm {
+            let region = plan.region(plan.arm(id).region);
+            if region.kind == RegionKind::Each {
+                return true;
+            }
+            (parent, arm) = (region.parent, region.arm);
+        } else {
+            return false;
+        }
+    }
+}
+
+enum Retention {
+    Pruned,
+    Dead,
+    Shell,
+    ShortRepeat,
+    Kept,
+}
+
+pub(crate) fn kept_ports(plan: &Plan, qualified_keys: bool) -> Option<(bool, bool)> {
+    let mut ports = (false, false);
+    for (&site, window) in windows(plan).iter().filter(|(_, window)| window.measured) {
+        let id = NodesId(site as u32);
+        let node = plan.node(id);
+        let retention = match () {
+            _ if !crate::regions::included(plan, node.parent, node.arm) => Retention::Pruned,
+            _ if crate::bindings::dead_length_site(plan, &node) => Retention::Dead,
+            _ if crate::resource::outlet_key(plan).is_some()
+                && crate::resource::navigation_shell(plan, id) =>
+            {
+                Retention::Shell
+            }
+            _ if !qualified_keys && has_enclosing_repeat(plan, &node) => Retention::ShortRepeat,
+            _ => Retention::Kept,
+        };
+        match retention {
+            Retention::Pruned | Retention::Dead | Retention::Shell => {}
+            // A short enclosing key disables kept heights for every measured window in the document's one runtime.
+            Retention::ShortRepeat => return None,
+            Retention::Kept => ports = (true, ports.1 || window.document),
+        }
+    }
+    Some(ports)
+}
+
+pub(crate) fn route_restore(
+    runtime: &str,
+    keep_rows: bool,
+    document_window: bool,
+    split: bool,
+    task: bool,
+) -> Result<String, String> {
+    let entry_key = "/*native-pop{*/entry.key/*}else{*/key/*}native-pop*/";
+    let wait_at = if split {
+        "waitAt(path)"
+    } else {
+        "waiting=true"
+    };
+    let element_target = format!("if(next===undefined){wait_at};else y=next;");
+    let restore_row = if document_window {
+        format!(
+            "const list=windowLists.get(node);if(list?.port===node){{const next=windowRestore(list,{entry_key},y);{element_target}}}else if(top===recorded)top=windowRestore(list,{entry_key},top);"
+        )
+    } else if keep_rows {
+        format!("const next=windowRestore(windowLists.get(node),{entry_key},y);{element_target}")
+    } else {
+        String::new()
+    };
+    let (before, after, reached) = if document_window {
+        let pending = if split {
+            "if(top===undefined){top=recorded;waiting=outside=true;}"
+        } else {
+            "if(top===undefined){top=recorded;waiting=true;}"
+        };
+        (
+            "const [left,recorded]=saved?.window||[0,0];let top=recorded;",
+            pending,
+            "left||Math.abs(scrollY-top)>=1",
+        )
+    } else {
+        let reached = if task {
+            "left||scrollY!==top"
+        } else {
+            "saved.window[0]||scrollY!==saved.window[1]"
+        };
+        ("", "const [left,top]=saved?.window||[0,0];", reached)
+    };
+    let (binding, element_reached) = if keep_rows {
+        ("let", "Math.abs(node.scrollTop-y)>=1")
+    } else {
+        ("const", "node.scrollTop!==y")
+    };
+    crate::control_emission::parts(
+        runtime,
+        &[
+            ("scroll-binding", binding),
+            ("restore-row", &restore_row),
+            ("element-reached", element_reached),
+            ("window-before", before),
+            ("window-after", after),
+            ("window-reached", reached),
+        ],
+    )
+}
+
 pub(crate) fn containment(plan: &Plan) -> bool {
     plan.nodes.iter().enumerate().any(|(i, node)| {
         !windows(plan).contains_key(&i)
@@ -438,6 +550,8 @@ pub(crate) struct Selection {
     element: bool,
     proven: bool,
     estimated: bool,
+    measured_document: bool,
+    measured_element: bool,
     pins: bool,
     unpinned: bool,
     pub reach: bool,
@@ -461,6 +575,8 @@ impl Selection {
         self.element |= !window.document;
         self.proven |= !window.measured;
         self.estimated |= window.measured;
+        self.measured_document |= window.measured && window.document;
+        self.measured_element |= window.measured && !window.document;
         self.pins |= window.pins;
         self.unpinned |= !window.pins;
         if window.start || window.end {
@@ -497,7 +613,7 @@ impl Selection {
 
 pub(crate) fn runtime(
     development: bool,
-    record_scroll: bool,
+    (record_scroll, keep_heights): (bool, bool),
     route_links: bool,
     selection: Selection,
     baked: bool,
@@ -515,6 +631,10 @@ pub(crate) fn runtime(
     let focus = |body| if selection.pins { body } else { "" };
     let margin = |body| if selection.edge_margin { body } else { "" };
     let measured = |body| if selection.estimated { body } else { "" };
+    let kept = keep_heights && selection.estimated;
+    let keep = |body| if kept { body } else { "" };
+    let fresh = kept && selection.measured_reach;
+    let fresh_only = |body| if fresh { body } else { "" };
     let approach = |body| if selection.measured_end { body } else { "" };
     let cold = |body| if baked { body } else { "" };
     let reached = |body| if selection.reach { body } else { "" };
@@ -554,6 +674,12 @@ pub(crate) fn runtime(
             element
         }
     };
+    let kept_port =
+        |element, document, both| match (selection.measured_element, selection.measured_document) {
+            (true, true) => both,
+            (false, true) => document,
+            _ => element,
+        };
     let extent = |publish: &str, proven: &str| {
         if mixed_extent {
             format!("if(state.publish){publish}else {proven}")
@@ -564,6 +690,10 @@ pub(crate) fn runtime(
         }
     };
     let measured_port = port_part("port", "rail", "port===node?port:rail");
+    let direct_width = kept && !either_port;
+    let width_argument = (!direct_width)
+        .then(|| format!("{measured_port},"))
+        .unwrap_or_default();
     let listen_pins = "node.addEventListener('focusout',queue,{signal});document.addEventListener('selectionchange',queue,{signal});";
     // Start each gesture against the published rail, including a rail
     // that an accepted append has published before mounting its rows.
@@ -647,6 +777,23 @@ pub(crate) fn runtime(
     let mut source = crate::control_emission::parts(
         include_str!("list-window.js"),
         &[
+            ("height-holder", keep("const windowHeights=new Map();")),
+            ("reuse-heights", keep("if(state.reuse){state.reuse=0;state.revise(rows);}")),
+            ("keep-leading", &if kept {
+                let guard = if mixed_extent { "if(state.heights)" } else { "" };
+                format!("{guard}for(const key of state.heights.keys())if(!state.keys.has(key))state.heights.delete(key);")
+            } else { String::new() }),
+            ("retry-before", keep("const i=state.indexed;")),
+            ("retry-after", &if kept {
+                let identity = crate::route_scroll::RETRY_IDENTITY;
+                format!("i!==state.indexed&&{identity}&&routeScrollRestore(true);")
+            } else { String::new() }),
+            ("leading", &if kept {
+                let guard = if mixed_extent { "if(state.heights)" } else { "" };
+                let document = kept_port("", ",scrollY+offset-actual", ",port===node?undefined:scrollY+offset-actual");
+                let scrolled = kept_port("", "&&scrollY>0", "&&(port===node||scrollY>0)");
+                format!("// The last band records the row before route placement can clamp the port.\n  {guard}state.leading=offset>0{scrolled}&&rows[start]?[rows[start].key,offset-offsetAt(start),offset{document}]:null;\n  ")
+            } else { String::new() }),
             ("cold-rail", cold("node.firstElementChild||")),
             ("cold-style", cold("if(!rail.style.position)")),
             ("port", port_part("node", "document.scrollingElement", "row.windowDocument?document.scrollingElement:node")),
@@ -692,7 +839,7 @@ pub(crate) fn runtime(
                         ""
                     };
                     format!(
-                        "{guard}measuredWindowExtent(state,observer,{measured_port},signal,scrollTarget);"
+                        "{guard}measuredWindowExtent(state,observer,{width_argument}signal,scrollTarget);"
                     )
                 } else {
                     String::new()
@@ -748,7 +895,9 @@ pub(crate) fn runtime(
             // CSS Scroll Anchoring suppresses adjustments at a scroller's zero offset.
             // https://drafts.csswg.org/css-scroll-anchoring/#suppression-triggers
             ("anchor-active", anchor_active),
-            ("key-offset", if record_scroll {
+            ("key-offset", if kept {
+                "offset=windowOffset(state,key,offset-top)??offset;"
+            } else if record_scroll {
                 "offset=windowOffset(state,key,offset-top,rows)??offset;"
             } else {
                 "const i=state.keys.get(key)??-1;\nif(i>=0)offset+=offsetAt(i)-top;"
@@ -874,10 +1023,23 @@ pub(crate) fn runtime(
         }
     }
     if record_scroll {
-        source.push_str(&crate::control_emission::parts(
+        let anchor = crate::routes::select_template(
             include_str!("list-window-anchor.js"),
-            &[("offset-read", read_offset)],
-        )?);
+            "window-kept",
+            kept,
+        );
+        let parts: &[(&str, &str)] = if kept {
+            &[
+                ("recorded-offset", kept_port("a[3]", "a[4]", "(a[4]??a[3])")),
+                (
+                    "restored-offset",
+                    kept_port("next", "y+(next-a[3])", "y+(next-a[3])"),
+                ),
+            ]
+        } else {
+            &[("offset-read", read_offset)]
+        };
+        source.push_str(&crate::control_emission::parts(&anchor, parts)?);
     }
     if selection.edge_margin {
         let uniform_margin = selection.margin.and_then(EdgeMargin::uniform);
@@ -965,6 +1127,45 @@ pub(crate) fn runtime(
         let extent = crate::control_emission::parts(
             include_str!("list-window-measured.js"),
             &[
+                (
+                    "height-table",
+                    keep(concat!(
+                        "const key=JSON.stringify([routeTop()[0],node.dataset.k]),",
+                        "heights=windowHeights.get(key)??new Map();\n",
+                        "windowHeights.delete(key);\n",
+                        "if(windowHeights.size===32)windowHeights.delete(windowHeights.keys().next().value);\n",
+                        "windowHeights.set(key,heights);\n",
+                    )),
+                ),
+                ("heights", if kept { "" } else { "heights=new Map()," }),
+                (
+                    "height-reuse",
+                    keep("state.reuse=(state.heights=heights).size;"),
+                ),
+                ("width-parameter", if direct_width { "" } else { "widthTarget," }),
+                ("width-target", if direct_width { measured_port } else { "widthTarget" }),
+                ("width-local", if kept { "" } else { "width," }),
+                (
+                    "width-observed",
+                    if kept {
+                        "if((heights.width??next)!==next)reset();\n        heights.width=next;"
+                    } else {
+                        "if(width!==undefined&&width!==next)reset();\n        width=next;"
+                    },
+                ),
+                ("indexed-rows", keep("state.indexed=")),
+                ("fresh-heights", fresh_only("const fresh=new Set();")),
+                ("clear-fresh", fresh_only("fresh.clear();")),
+                (
+                    "forget-height",
+                    if fresh {
+                        "{heights.delete(oldKey);fresh.delete(oldKey);}"
+                    } else {
+                        "heights.delete(oldKey);"
+                    },
+                ),
+                ("record-fresh", fresh_only("fresh.add(key);")),
+                ("measured-keys", if fresh { "fresh" } else { "heights" }),
                 ("work-add", work),
                 ("work-sum", work),
                 ("work-search", work),
@@ -1042,4 +1243,117 @@ pub(crate) fn runtime(
         }
     }
     Ok(release)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOLDER: &str = "const windowHeights=new Map();";
+
+    fn release(routed: bool, selection: Selection) -> String {
+        runtime(
+            false,
+            (routed, routed),
+            routed,
+            selection,
+            false,
+            false,
+            false,
+        )
+        .unwrap()
+    }
+
+    fn selection(measured: bool) -> Selection {
+        Selection {
+            element: true,
+            estimated: measured,
+            proven: !measured,
+            ..Selection::default()
+        }
+    }
+
+    fn has_holder(source: &str, selected: bool) -> bool {
+        source.contains(HOLDER) == selected
+    }
+
+    #[test]
+    fn kept_ports_follows_the_published_measured_lists() {
+        let fixture = include_str!("../../apps/web-fixture/list-window/app.contract");
+        let measured = fixture.replace("row height=96", "row height=(position == 0 ? 100 : 96)");
+        let element = measured.replace("max-height=\"none\"", "height=480 overflow-y=\"auto\"");
+        let list = element.find("          list virtualized=").unwrap();
+        let pruned = format!(
+            "{}          if false\n{}          else\n            view\n",
+            &element[..list],
+            element[list..]
+                .lines()
+                .map(|line| format!("  {line}\n"))
+                .collect::<String>()
+        );
+        for (name, source, ports) in [
+            ("fixed", fixture, (false, false)),
+            ("pruned", &pruned, (false, false)),
+            ("element", &element, (true, false)),
+            ("document", &measured, (true, true)),
+        ] {
+            let compiled = contract::compile(source).unwrap();
+            let mut plan = Plan::new(&compiled);
+            if name == "pruned" {
+                let (&site, _) = windows(&plan).first_key_value().unwrap();
+                let arm = plan.node(NodesId(site as u32)).arm.unwrap();
+                let region = plan.arm(arm).region;
+                let other = plan
+                    .region(region)
+                    .arms
+                    .iter()
+                    .position(|id| id != arm)
+                    .unwrap();
+                plan.facts.route_arms = Some(BTreeMap::from([(region.0, other)]));
+            }
+            assert_eq!(kept_ports(&plan, false), Some(ports), "{name}");
+        }
+    }
+
+    #[test]
+    fn seeded_short_enclosing_repeat_excludes_measured_window() {
+        let compiled = contract::compile(include_str!(
+            "../tests/fixtures/list-window/nested.contract"
+        ))
+        .unwrap();
+        let plan = Plan::new(&compiled);
+        assert_eq!(windows(&plan).len(), 1);
+        let qualified = |instances| crate::resource::repeat_keys_qualified(&plan, instances);
+        assert!(qualified(true));
+        assert!(!qualified(false));
+        assert_eq!(kept_ports(&plan, qualified(true)), Some((true, false)));
+        assert_eq!(
+            kept_ports(&plan, qualified(false)),
+            None,
+            "a measured window under a short repeat cannot use the holder"
+        );
+    }
+
+    #[test]
+    fn kept_height_selection_follows_routing_and_estimates() {
+        for (routed, list, expected) in [
+            (true, selection(true), true),
+            (true, selection(false), false),
+            (true, Selection::default(), false),
+            (false, selection(true), false),
+        ] {
+            assert!(
+                has_holder(&release(routed, list), expected),
+                "routed={routed}, measured={}: expected holder={expected}",
+                list.estimated
+            );
+        }
+    }
+
+    #[test]
+    fn seeded_kept_height_selection_refuses_missing_and_extra_holders() {
+        let measured = selection(true);
+        assert!(!has_holder(&release(false, measured), true));
+        assert!(!has_holder(&release(true, measured), false));
+    }
 }

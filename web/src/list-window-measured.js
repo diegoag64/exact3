@@ -1,16 +1,15 @@
 // The index holds measured deviations from the estimate.
-function measuredWindowExtent(state,observer,widthTarget,signal,scrollTarget){
+function measuredWindowExtent(state,observer,/*control.width-parameter*/signal,scrollTarget){
   const {rail,pitch,queue,port,node}=state;
-  let rows=[],width,invalid=false,anchor;
-  const tree=new Map(),heights=new Map(),pending=new Map(),dirty=new Set();
+  let rows=[],/*control.width-local*/invalid=false,anchor;
+  /*control.height-table*/const tree=new Map(),/*control.heights*/pending=new Map(),dirty=new Set();/*control.height-reuse*//*control.fresh-heights*/
   state.markKeys=positions=>{/*control.retire-approach*/for(const i of positions)dirty.add(i);};
   const reset=()=>{invalid=true;pending.clear();/*control.reset-approach*/queue();};
   state.resize=entries=>{
     for(const entry of entries){
-      if(entry.target===widthTarget){
+      if(entry.target===/*control.width-target*/){
         const next=entry.contentRect.width;
-        if(width!==undefined&&width!==next)reset();
-        width=next;
+        /*control.width-observed*/
       }else if(entry.target.parentElement===rail){
         const key=entry.target.firstElementChild?.dataset.k;
         const height=entry.contentRect.height;
@@ -63,7 +62,7 @@ function measuredWindowExtent(state,observer,widthTarget,signal,scrollTarget){
     if(invalid){
       if(actual>=0&&y>0&&state.keys.has(key))anchor??={k:key,d,y};
       invalid=false;
-      heights.clear();
+      heights.clear();/*control.clear-fresh*/
       tree.clear();/*control.reset-rail*/
       for(const slot of state.slots.values()){observer.unobserve(slot);observer.observe(slot);}
     }
@@ -82,16 +81,16 @@ function measuredWindowExtent(state,observer,widthTarget,signal,scrollTarget){
       const oldKey=rows[i]?.key,newKey=next[i]?.key;
       if(oldKey===newKey)continue;
       adjust(i,heights.get(oldKey),heights.get(newKey));
-      if(!state.keys.has(oldKey))heights.delete(oldKey);
+      if(!state.keys.has(oldKey))/*control.forget-height*/
     }
-    rows=next;
+    /*control.indexed-rows*/rows=next;
     dirty.clear();
     for(const [key,height] of pending){
       const i=state.keys.get(key);
       if(i===undefined)continue;
       /*control.work-measure*/
       changed=adjust(i,heights.get(key),height)||changed;
-      heights.set(key,height);
+      heights.set(key,height);/*control.record-fresh*/
     }
     pending.clear();
     return changed;
@@ -112,7 +111,7 @@ function measuredWindowExtent(state,observer,widthTarget,signal,scrollTarget){
     // Use the accepted position because the browser can clamp or round the write.
     /*control.save-travel*/
   };
-  state.measured=key=>heights.has(key);
+  state.measured=key=>/*control.measured-keys*/.has(key);
   /*control.approached*/state.observer=observer;
   const options={passive:true,signal};
   scrollTarget.addEventListener('scrollend',()=>{state.scrolling=false;queue();},options);

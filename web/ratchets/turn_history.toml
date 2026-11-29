@@ -11,4 +11,5 @@ raw = 88
 # Synchronous band placement and retirement change that compressed delta.
 # The measured reset changes the compression of the same history guard.
 # Staged values change compression around the unchanged history guard.
-brotli = 30
+# Capturing the sample in the scroller walk changes the compressed history margin.
+brotli = 35

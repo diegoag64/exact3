@@ -9,10 +9,16 @@ import { once, rejectionMessage } from './support/differential.mjs';
 import { fragmentLanding, fragmentCost } from './support/list-window-fragments.mjs';
 import { registerFirstMeasuredPaint } from './support/list-window-paint.mjs';
 import { measuredSelections, measuredSource, registerMeasuredCases } from './support/list-window-measured.mjs';
+import { keptHeightSelections, keptHeightSource, registerKeptHeights } from './support/list-window-kept-heights.mjs';
+import { capturePorts, captureSource } from './support/list-window-capture-fixtures.mjs';
+import { registerCaptureCases } from './support/list-window-capture.mjs';
+import { journeys, journeySource, registerCaptureJourneys } from './support/list-window-capture-journeys.mjs';
+import { routeReadings, routeReadingSource, registerRouteReadings } from './support/list-window-route-readings.mjs';
 import { registerMountedControls } from './support/list-window-controls.mjs';
 import { brotliCompressSync, constants } from 'node:zlib';
 const root = resolve(import.meta.dir, '../..');
 const engine = process.env.EXACT_WINDOW_BROWSER ?? 'chromium';
+const captureOnly = process.env.EXACT_WINDOW_CAPTURE_ONLY === '1';
 const fixture = join(root, 'apps/web-fixture/list-window');
 const cli = process.env.EXACT_LIST_WINDOW_CLI ?? tool(root, 'exact', ['-p', 'exact-cli', '--bin', 'exact']);
 const sizes = [24, 84, 840];
@@ -25,8 +31,13 @@ const documents = new Map();
 beforeAll(async () => {
   work = mkdtempSync(join(tmpdir(), 'list-window-'));
   const source = readFileSync(join(fixture, 'app.contract'), 'utf8');
-  for (const selection of ['', '-platform', '-network', '-baked', '-tabs', '-estimate', '-variable', '-variable-baked', '-plain-rows', '-row-input', '-unsupported', '-anchor', '-constrained', '-zero', '-tall', '-tall-baked', '-shape-baked', '-new-shape-baked', '-fragment-baked', '-fragment-cold-baked', '-no-ids', ...measuredSelections]) for (const port of ['document', 'element']) {
-    if (selection === '-tabs' && port === 'document') continue;
+  for (const selection of ['', '-platform', '-network', '-baked', '-tabs', '-estimate', '-variable', '-variable-baked', '-plain-rows', '-row-input', '-unsupported', '-anchor', '-constrained', '-zero', '-tall', '-tall-baked', '-shape-baked', '-new-shape-baked', '-fragment-baked', '-fragment-cold-baked', '-no-ids', ...measuredSelections, ...keptHeightSelections, ...capturePorts.keys(), ...journeys.keys(), ...routeReadings.keys()]) for (const port of ['document', 'element']) {
+    if (captureOnly && !journeys.has(selection) && !routeReadings.has(selection) && selection !== '-kept-write-sequence') continue;
+    if (routeReadings.has(selection) && routeReadings.get(selection) !== port) continue;
+    const tabs = selection === '-tabs' || selection === '-kept-tab';
+    if (tabs && port === 'document') continue;
+    if (journeys.has(selection) && !journeys.get(selection).includes(port)) continue;
+    if (capturePorts.has(selection) && !capturePorts.get(selection).includes(port)) continue;
     if (selection === '-constrained' && port === 'element') continue;
     const app = join(work, port + selection);
     mkdirSync(app);
@@ -37,7 +48,7 @@ beforeAll(async () => {
       authored = once(authored, 'component App\n', 'shape Port\n  width: number\ncomponent App\n  resource port = exactViewport() as shape Port\n');
       authored = once(authored, 'text `${edges}` testId="edges"', 'text `${edges}` testId="edges"\n            text `${port.width}` display="none" testId="observed"');
     }
-    if (selection === '-network' || selection === '-tabs') {
+    if (selection === '-network' || tabs) {
       authored = once(authored, 'component App\n', [
         'shape Page', '  rows: number', 'source nextPage() as shape Page', '  url "' + replyUrl + '"',
         'component App', '  state requested = false',
@@ -114,7 +125,7 @@ beforeAll(async () => {
     if (selection === '-unsupported') authored = once(authored,'row height=96 gap=8','row height=96 max-height=120 gap=8');
     if (selection.endsWith('-baked')) authored = once(authored, 'state count = 0',
       'state count = ' + (selection.startsWith('-fragment-') ? 840 : 84));
-    if (selection === '-tabs') {
+    if (tabs) {
       authored = once(authored, '  list "/"\n  detail "/detail"', '  tab list "/"\n    detail "/detail"\n  tab other "/other"');
       const start = '      if top(nav).name == "detail"';
       const at = authored.indexOf(start);
@@ -142,7 +153,9 @@ beforeAll(async () => {
         authored.slice(body).split('\n').map(line=>line.slice(2)).join('\n');
       authored=once(authored,'href="/detail"','href="#row-0"');
     }
-    writeFileSync(join(app, 'app.contract'), measuredSource(authored, selection, port));
+    authored = keptHeightSource(measuredSource(authored, selection, port), selection);
+    authored = journeySource(captureSource(authored, selection), selection, port);
+    writeFileSync(join(app, 'app.contract'), routeReadingSource(authored, selection));
     for (const mode of ['release', 'development']) {
       const out = join(work, port + '-' + mode + selection);
       const args = [cli, '--static-web', 'build', app, '--out', out, '--json'];
@@ -152,10 +165,11 @@ beforeAll(async () => {
       documents.set(port + '-' + mode + selection, [
         readFileSync(join(out, 'index.html'), 'utf8'),
         selection==='-fragment-cold-baked' ? '' : readFileSync(join(out, 'detail/index.html'), 'utf8'),
+        ['-capture-shared', '-shared-heights'].includes(selection) ? readFileSync(join(out, 'again/index.html'), 'utf8') : undefined,
       ]);
     }
   }
-  for(const mode of ['release','development'])for(const port of ['document','element'])publishVisibilityFixture(mode,port);
+  if (!captureOnly) for(const mode of ['release','development'])for(const port of ['document','element'])publishVisibilityFixture(mode,port);
   browser = await suiteBrowser(engine);
   server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(req) {
     const { pathname, searchParams } = new URL(req.url);
@@ -163,7 +177,7 @@ beforeAll(async () => {
       return new Response(Bun.file(join(root,'host/web-js/testdata/InterVariable.ttf')));
     }
     const fixture = searchParams.get('case') ?? req.headers.get('cookie')?.match(/(?:^|; )fixture=([^;]+)/)?.[1];
-    const html = documents.get(fixture)?.[Number(pathname === '/detail')];
+    const html = documents.get(fixture)?.[pathname === '/again' ? 2 : Number(pathname === '/detail')];
     return new Response(html, { headers: { 'content-type': 'text/html' } });
   } });
 }, 120000);
@@ -198,12 +212,12 @@ test('a uniform measured element window observes its port and rows together', ()
     };
   }));
 function changeDocument(key, name, change) {
-  const [home, detail] = documents.get(key);
-  documents.set(key + name, [change(home), detail]);
+  const [home, ...pages] = documents.get(key);
+  documents.set(key + name, [change(home), ...pages]);
 }
-async function withPage(port, mode, run, suffix = '', setup, hash = '') {
+async function withPage(port, mode, run, suffix = '', setup, hash = '', deviceScaleFactor = 1) {
   if (!browser.browser.isConnected()) browser = await suiteBrowser(engine);
-  const page = await browser.newPage({ viewport: { width: 420, height } });
+  const page = await browser.newPage({ viewport: { width: 420, height }, deviceScaleFactor });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   try {
@@ -651,7 +665,7 @@ for (const port of ['document', 'element']) for (const mode of ['release', 'deve
 }
 
 test('discarding prefix correction fails the visible-anchor acceptance', async () => {
-  measuredSeed('element', 'release', 'moving-anchor', 'offset=windowOffset(state,key,offset-top,rows)??offset;', '');
+  measuredSeed('element', 'release', 'moving-anchor', 'offset=windowOffset(state,key,offset-top)??offset;', '');
   expect(await rejectionMessage(withPage('element', 'release', page => variableAnchor(page, 'element', 'release', [24]),
     '-moving-anchor'))).toMatch(/anchor frame|settled correction/);
 });
@@ -721,7 +735,7 @@ for (const kind of ['width','font']) for (const port of ['document','element']) 
 }
 
 for (const [kind,anchor] of [
-  ['width','if(width!==undefined&&width!==next)reset();'],
+  ['width', /if\((?:\(heights\.width\?\?next\)!==next|width!==undefined&&width!==next)\)reset\(\);/],
   ['font',"fonts.addEventListener('loading',settle,{signal});"],
 ]) test('retaining stale ' + kind + ' extents fails the invalidation acceptance',async () => {
   measuredSeed('element','release','stale-'+kind,anchor,'');
@@ -863,13 +877,13 @@ for (const mode of ['release', 'development']) {
 
 function exposeAnchors(html) {
   return once(html, 'function windowRows(node,row){',
-    'globalThis.readWindowAnchor=(...args)=>typeof windowAnchor==="function"?windowAnchor(...args):null;' +
-    'globalThis.readWindowOffset=(node,[key,within,i])=>{const state=windowLists.get(node);if(state) return windowOffset(state,key,within,state.rows,i);};' +
+    'globalThis.readWindowBand=node=>{const s=windowLists.get(node);if(s?.leading)return [...s.leading.slice(0,3),s.start];};' +
+    'globalThis.readWindowOffset=(node,[key,within])=>{const state=windowLists.get(node);if(state)return windowOffset(state,key,within);};' +
     'function windowRows(node,row){');
 }
 async function anchorRecord(page, port) {
   const list = page.getByTestId('list');
-  const read = () => list.evaluate(node => window.readWindowAnchor(node));
+  const read = () => list.evaluate(node => window.readWindowBand(node));
   const restore = anchor => list.evaluate((node, record) => window.readWindowOffset(node, record), anchor);
   expect(await read(), 'empty capture has no anchor').toBeUndefined();
   expect(await restore(['missing', 12, 6]), 'restore waits until an empty list has rows').toBeUndefined();
@@ -877,7 +891,7 @@ async function anchorRecord(page, port) {
   await scroll(page, port, 6 * pitch + 12);
   await frames(page);
   const anchor = await read();
-  expect(anchor, 'route anchor reads key, within and index').toEqual([expect.any(String), 12, 6]);
+  expect(anchor, 'the band records its key, inset, offset and index').toEqual([expect.any(String), 12, 6 * pitch + 12, 6]);
   expect(await restore(anchor)).toBe(6 * pitch + 12);
   await click(page, 'prepend');
   await frames(page);
@@ -888,18 +902,21 @@ async function anchorRecord(page, port) {
   });
   await frames(page);
   expect(await restore(anchor), 'restore includes a measured prefix correction').toBe(18 * pitch + 32);
-  const pending = await list.evaluate((node, record) => {
+  const pending = await list.evaluate(node => {
     document.querySelector('[data-testid=prepend]').click();
-    return window.readWindowOffset(node, record);
-  }, anchor);
-  expect(pending, 'restore reads the published band during a prepared prepend').toBe(18 * pitch + 32);
+    return window.readWindowBand(node);
+  });
+  expect(pending, 'a prepared prepend leaves the published band record in place')
+    .toEqual([anchor[0], 12, 18 * pitch + 32, 18]);
+  await frames(page);
+  expect(await restore(anchor), 'the settled prefix includes both inserts at the authored height').toBe(30 * pitch + 12);
   await click(page, 'fill-0');
   await frames(page);
   expect(await restore(anchor), 'restore falls back when the key disappeared').toBeUndefined();
 }
 
 for (const port of ['document', 'element']) for (const mode of ['release', 'development']) {
-  test('' + port + ' ' + mode + ' exports the route scroll anchor', () => {
+  test('' + port + ' ' + mode + ' records the band anchor for route placement', () => {
     changeDocument(port + '-' + mode + '-anchor', '-probe', exposeAnchors);
     return withPage(port, mode, page => anchorRecord(page, port), '-anchor-probe');
   });
@@ -914,8 +931,7 @@ test('seed refuses a keyless rail', async () => {
 
 test('seed refuses a pixel-only restore after a prepend', async () => {
   changeDocument('element-release-anchor', '-pixel-only', html => exposeAnchors(
-    once(html, 'function windowOffset({next,keys,offsetAt},key,within,rows,i){',
-      'function windowOffset({next,keys,offsetAt},key,within,rows,i){if(i!==undefined&&rows?.length)return offsetAt(i)+within;')));
+    once(html, 'const i=keys.get(key);', 'const i=keys.get(key);if(i>=18)return offsetAt(i-12)+within;')));
   expect(await rejectionMessage(withPage('element', 'release', page => anchorRecord(page, 'element'),
     '-anchor-pixel-only'))).toMatch('restore follows the inserted prefix');
 });
@@ -1186,39 +1202,10 @@ test('seed catches a full key walk during a band', async () => {
     .toMatch('one band never walks the retained source');
 });
 
-for(const transition of ['Back','reload'])test('awaited '+transition+' must restore measured rows by key',async()=>{
-  expect(await rejectionMessage(withPage('element','release',async page=>{
-    // A biased estimate and authored heights reproduce the drift without changing the row on revisit.
-    for(let i=0;i<=30;i+=3){
-      await scroll(page,'element',i*132+12);
-      await frames(page);
-    }
-    const leading=()=>page.getByTestId('list').evaluate(node=>{
-      const port=node.getBoundingClientRect();
-      return [...node.querySelectorAll('[data-testid^=row-]')].find(row=>{
-        const bounds=row.getBoundingClientRect();
-        return bounds.bottom>port.top&&bounds.top<port.bottom;
-      })?.id;
-    });
-    const before=await leading();
-    expect(before,'the departure has a real measured row').toMatch(/^row-[0-9]+$/);
-    await click(page,'detail-'+before.slice(4));
-    await page.getByTestId('detail').waitFor();
-    await page.goBack();
-    await page.getByTestId('list').waitFor();
-    if(transition==='reload'){
-      const saved=await page.evaluate(()=>navigation.currentEntry.getState()?.scroll?.nodes.some(([, , y])=>y>0));
-      expect(saved,'the entry has a saved pixel before reloading').toBe(true);
-      await page.reload();
-      await page.getByTestId('list').waitFor();
-    }
-    await frames(page);
-    const after=await leading();
-    expect(after,'the arrival also has a real measured row').toMatch(/^row-[0-9]+$/);
-    console.log(JSON.stringify({awaited:transition,departure:before,arrival:after}));
-    expect(after,'the route restores the same measured item').toBe(before);
-  },'-tall-baked'))).toMatch('the route restores the same measured item');
-});
+registerKeptHeights({ withPage, changeDocument, click, frames, scroll, engine });
+registerCaptureCases({ withPage, changeDocument, engine });
+registerCaptureJourneys({ withPage, changeDocument, engine });
+registerRouteReadings({ withPage, changeDocument, engine });
 
 test('seed refuses a document window in a constrained column', async () => {
   // Recreate a wrongly admitted publication by constraining the same window's owner.

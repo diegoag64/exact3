@@ -1,4 +1,4 @@
-const windowLists=new WeakMap();
+const windowLists=new WeakMap();/*control.height-holder*/
 function windowRows(node,row){
   const rows=row.children,pitch=row.windowPitch;
   let state=windowLists.get(node);
@@ -12,12 +12,12 @@ function windowRows(node,row){
     const scrollTarget=/*control.scroll-target*/;
     const queue=()=>{if(!state.frame)state.frame=requestAnimationFrame(()=>{
       state.frame=0;
-      windowBand(node,state);
+      /*control.retry-before*/windowBand(node,state);/*control.retry-after*/
       /*control.queue-edge*//*control.report-scroll*/
     });};
     state={rail,node,port,pitch,slots:new Map(),keys:new Map(),first:0,end:0,offset:0,lead:1,queue,/*control.item-selection*/
       /*control.make-extent*//*control.scroll-record*//*control.edge-margin*/
-      close(){abort.abort();observer.disconnect();cancelAnimationFrame(state.frame);/*control.fragment-close*/}
+      close(){/*control.keep-leading*/abort.abort();observer.disconnect();cancelAnimationFrame(state.frame);/*control.fragment-close*/}
     };
     const observer=new ResizeObserver(/*control.resize*/);
     /*control.measured-port*/
@@ -39,7 +39,7 @@ function windowRows(node,row){
   for(const i of changed)if(i<before.length)keys.delete(before[i].key);
   for(const i of changed)if(i<rows.length)keys.set(rows[i].key,i);
   state.next=rows;
-  /*control.mark-keys*/
+  /*control.mark-keys*//*control.reuse-heights*/
   state.shorter||=rows.length<before.length;
   /*control.mounted-items*/
   if(rows.length>=before.length){
@@ -92,7 +92,7 @@ function windowBand(node,state/*control.fragment-argument*//*control.placement-a
   const end=Math.min(rows.length,Math.max(first,last+(offsetAt(last)<bottom)+1+(state.lead>0)));
   state.offset=offset;
   state.start=start;
-  /*control.read-pins*/
+  /*control.leading*//*control.read-pins*/
   /*control.publish-extent*/
   if(!changed&&first===state.first&&end===state.end/*control.same-pins*//*control.same-offset*/)return;
   const leave=i=>{

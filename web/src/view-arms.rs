@@ -3,7 +3,6 @@ use crate::{
     census::Census,
     expr::Scope,
     plan::Plan,
-    resource::sources,
     shapes::{capture, environment},
 };
 use exact_plan::{ArmsId, RegionKind, RegionsId};
@@ -122,16 +121,7 @@ pub(super) fn emit(
                 &format!("{pattern},[k{layout}]"),
                 &format!("{frames}return {key_expr}"),
             );
-            let qualified = if joined && index.is_none() {
-                scope.instances
-            } else {
-                crate::bindings::scoped(plan)
-                    || plan
-                        .slots
-                        .iter()
-                        .any(|s| s.owner.is_some() && (joined || sources::delayed(plan, s)))
-            };
-            let instance = if qualified {
+            let instance = if scope.qualified_keys {
                 format!("JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]])")
             } else {
                 format!("'r{id}:'+key")

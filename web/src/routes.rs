@@ -983,6 +983,7 @@ pub(crate) fn session(
     deferred_local: bool,
     has_continuation: bool,
     startup: bool,
+    kept_windows: (bool, bool),
 ) -> Result<String, String> {
     use exact_kernel::PropId;
     use exact_plan::{BindingKind, EventKind, Opcode, RoutesRow, Stdlib};
@@ -1074,7 +1075,7 @@ pub(crate) fn session(
         place_scroll_in_task,
         routed_input || router_store && authored_shorten,
         private,
-        include_str!("route-focus.js"),
+        kept_windows,
     )?;
     if !plan.nodes.iter().any(|node| entry_frame(plan, &node)) {
         source = checked_route_hooks(source, PLAIN_HEADING)?;

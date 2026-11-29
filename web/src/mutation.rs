@@ -133,6 +133,14 @@ pub(crate) fn script(
     let routed = plan.router.is_some()
         && (development || crate::routes::enabled(plan))
         && plan.facts.cold_region.is_none();
+    let kept_windows = if routed {
+        crate::list_window::kept_ports(
+            plan,
+            crate::resource::repeat_keys_qualified(plan, instances),
+        )
+    } else {
+        None
+    };
     // Count the authored view before launch sharing and mode-specific lowering.
     let shell = authored.unwrap_or(plan);
     let startup = routed
@@ -224,9 +232,21 @@ pub(crate) fn script(
         if !launch {
             js.push_str(&crate::routes::prelude(plan, true));
         }
-        let session = crate::routes::session(plan, deferred_local, false, startup)?;
+        let session = crate::routes::session(
+            plan,
+            deferred_local,
+            false,
+            startup,
+            kept_windows.unwrap_or_default(),
+        )?;
         if census.split_regions {
-            let continuation = crate::routes::session(plan, deferred_local, true, false)?;
+            let continuation = crate::routes::session(
+                plan,
+                deferred_local,
+                true,
+                false,
+                kept_windows.unwrap_or_default(),
+            )?;
             page.region_edits
                 .push(Edit::at(js.len(), &session, Some(continuation)));
         }
@@ -771,7 +791,7 @@ pub(crate) fn script(
     if census.list_windows.enabled() {
         js.push_str(&crate::list_window::runtime(
             development,
-            routed,
+            (routed, routed && kept_windows.is_some()),
             routed
                 && authored.is_some_and(|plan| {
                     crate::routes::input(plan) && plan.facts.cold_region.is_none()

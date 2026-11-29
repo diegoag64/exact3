@@ -1,4 +1,7 @@
 //! Independently selected emitter mechanisms, their selection sites and minimal inputs.
+#[path = "support/window_keys.rs"]
+mod window_keys;
+
 use serde_json::json;
 use std::{fs, path::Path, time::Instant};
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -155,6 +158,7 @@ fn every_mechanism_and_pair_publishes() {
     let mut results = vec![];
     let mut failures = vec![];
     let mut accepted = 0;
+    let mut documents = 0;
     let output = std::env::var_os("EXACT_MATRIX_OUTPUT").map(std::path::PathBuf::from);
     for ids in &inputs {
         let name = ids
@@ -172,6 +176,7 @@ fn every_mechanism_and_pair_publishes() {
             && !UNSUPPORTED.contains(&name.as_str())
         {
             accepted += 1;
+            documents += window_keys::check_tree(&out, &name, &mut failures);
             if let Some(dest) = &output {
                 fs::create_dir_all(dest).unwrap();
                 let dest = dest.join(&name);
@@ -187,7 +192,7 @@ fn every_mechanism_and_pair_publishes() {
     }
     let receipt = json!({"mechanisms":rows.iter().enumerate().map(|(i,r)|json!({"id":format!("m{i}"),"name":r.name,"selection":r.selection,"value":r.value,"read":r.read})).collect::<Vec<_>>(),"pairs":rows.len()*(rows.len()-1)/2,"accepted":accepted,"wall_ms":start.elapsed().as_millis(),"cases":results});
     println!(
-        "MATRIX mechanisms={} pairs={} accepted={accepted}/{} wall_ms={}",
+        "MATRIX mechanisms={} pairs={} accepted={accepted}/{} documents={documents} wall_ms={}",
         rows.len(),
         rows.len() * (rows.len() - 1) / 2,
         inputs.len(),
@@ -340,4 +345,175 @@ fn repaired_scalar_visit_handlers_match_the_copied_runner() {
         )
         .unwrap();
     }
+}
+
+#[test]
+fn seeded_short_repeat_in_a_holder_document_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let (app, out) = (temp.path().join("app"), temp.path().join("site"));
+    fs::create_dir(&app).unwrap();
+    fs::write(
+        app.join("app.json"),
+        include_str!("../../apps/web-fixture/list-window/app.json"),
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.contract"),
+        include_str!("fixtures/list-window/nested.contract"),
+    )
+    .unwrap();
+    let result = exact_static_web::build(&exact_static_web::Build {
+        app,
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = fs::read_to_string(out.join("index.html")).unwrap();
+    assert_eq!(html.matches(HOLDER).count(), 1);
+    check_inline(&html).unwrap();
+    let keys = "const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[";
+    // The outer board repeat is printed after the view functions it calls.
+    let (_, rest) = html.rsplit_once(keys).expect("qualified enclosing repeat");
+    let (region, _) = rest
+        .split_once(",key]]);")
+        .expect("qualified repeat callback");
+    assert!(region.parse::<u32>().is_ok(), "{region}");
+    let anchor = format!("{keys}{region},key]]);");
+    assert_eq!(html.matches(&anchor).count(), 1);
+    let short_key = format!("const k='r{region}:'+key;");
+    let quoted = serde_json::to_string(&short_key).unwrap();
+    check_inline(&html.replace(&anchor, &format!("{quoted};{anchor}"))).unwrap();
+    let seeded = html.replace(&anchor, &short_key);
+    assert_eq!(
+        check_inline(&seeded),
+        Err(window_keys::SHORT_KEY_REFUSAL.into())
+    );
+}
+
+const HOLDER: &str = "const windowHeights=new Map();";
+const SHORT_KEY: &str = "const k='r7:'+key;";
+
+#[test]
+fn seeded_short_repeat_after_an_apostrophe_in_a_comment_is_refused() {
+    for comment in [
+        "// don't lose the next token\n",
+        "/* don't lose the next token */",
+    ] {
+        let html = format!("<script>{}{comment}{SHORT_KEY}</script>", HOLDER);
+        assert_eq!(
+            check_inline(&html),
+            Err(window_keys::SHORT_KEY_REFUSAL.into()),
+            "{comment}"
+        );
+    }
+}
+
+#[test]
+fn seeded_short_repeat_after_the_url_encoder_is_refused() {
+    let encoder = include_str!("../src/route-url-encode.js");
+    assert_eq!(encoder.matches("/[!'()*]/g").count(), 1);
+    let html = format!("<script>{}{encoder}{SHORT_KEY}</script>", HOLDER);
+    assert_eq!(
+        check_inline(&html),
+        Err(window_keys::SHORT_KEY_REFUSAL.into())
+    );
+}
+
+#[test]
+fn seeded_short_repeat_in_a_deferred_view_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let site = temp.path();
+    let continuation = format!("/regions/{}.js", "a".repeat(64));
+    let view = format!("/regions/{}.js", "b".repeat(64));
+    fs::create_dir(site.join("regions")).unwrap();
+    fs::write(
+        site.join("index.html"),
+        format!(r#"<script>read("{continuation}",signal);</script>"#),
+    )
+    .unwrap();
+    fs::write(
+        site.join(&continuation[1..]),
+        format!(r#"{}const regionPaths={{"view":"{view}"}};"#, HOLDER),
+    )
+    .unwrap();
+    fs::write(
+        site.join("unrelated.html"),
+        format!(r#"<script>{HOLDER}const text="{view}";</script>"#),
+    )
+    .unwrap();
+    let qualified = "const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[7,key]]);";
+    let path = site.join(&view[1..]);
+    fs::write(&path, qualified).unwrap();
+    let mut failures = Vec::new();
+    assert_eq!(
+        window_keys::check_tree(site, "deferred view", &mut failures),
+        2
+    );
+    assert!(failures.is_empty(), "{failures:?}");
+
+    let original = fs::read_to_string(&path).unwrap();
+    assert_eq!(original.matches(qualified).count(), 1);
+    fs::write(path, original.replace(qualified, SHORT_KEY)).unwrap();
+    assert_eq!(
+        window_keys::check_tree(site, "deferred view", &mut failures),
+        2
+    );
+    assert_eq!(
+        failures,
+        [format!(
+            "deferred view/index.html: {}",
+            window_keys::SHORT_KEY_REFUSAL
+        )]
+    );
+}
+
+fn check_inline(html: &str) -> Result<(), String> {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("index.html"), html).unwrap();
+    let mut failures = Vec::new();
+    assert_eq!(
+        window_keys::check_tree(temp.path(), "inline", &mut failures),
+        1
+    );
+    match failures.as_slice() {
+        [] => Ok(()),
+        [failure] => Err(failure.strip_prefix("inline/index.html: ").unwrap().into()),
+        _ => panic!("{failures:?}"),
+    }
+}
+
+#[test]
+fn seeded_an_empty_publication_names_its_case() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("asset.js"), HOLDER).unwrap();
+    let mut failures = Vec::new();
+    assert_eq!(
+        window_keys::check_tree(temp.path(), "empty case", &mut failures),
+        0
+    );
+    assert_eq!(
+        failures,
+        ["empty case: publication has no checked HTML documents"]
+    );
+}
+
+#[test]
+fn an_inert_key_or_holder_does_not_count_as_a_declaration() {
+    for inert in [
+        format!("// {SHORT_KEY}\n"),
+        format!("/* {SHORT_KEY} */"),
+        format!("const text = `outer ${{`inner {SHORT_KEY}`}}`;"),
+        format!("if (visible) {{}} /{SHORT_KEY}/.test(value);"),
+        serde_json::to_string(SHORT_KEY).unwrap(),
+    ] {
+        check_inline(&format!("<script>{HOLDER}{inert}</script>")).unwrap();
+    }
+    check_inline(&format!("<script>/* {HOLDER} */{SHORT_KEY}</script>")).unwrap();
+    assert_eq!(
+        check_inline(&format!(
+            "<script>{HOLDER}let ratio=(10)/2;</script><script>{SHORT_KEY}</script>"
+        )),
+        Err(window_keys::SHORT_KEY_REFUSAL.into()),
+    );
 }

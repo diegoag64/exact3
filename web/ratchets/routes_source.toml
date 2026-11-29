@@ -70,4 +70,7 @@
 # Walk every payload receiver, include delegated range limits and cap each credential expansion.
 # Report each credential and mutation source once across actions.
 # Literal precommit prepares the selected view and recovers by document (+26 lines).
-lines = 4247
+# Measured list placement uses the same translated offsets for writes and reach checks (+40 lines).
+# Scroll capture writes the kept sample in its scroller walk and shares the retry key test.
+# Four source lines carry the selected measured-window ports into the route session.
+lines = 4277
