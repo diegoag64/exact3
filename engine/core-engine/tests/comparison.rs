@@ -506,10 +506,18 @@ fn open(
     interim: &mut Host<impl Engine + Deadlines>,
 ) {
     let (a, b) = (core.engine.open("/"), interim.engine.open("/"));
-    // Refusal diagnostics may contain the engine's own compatible repair advice.
+    // Refusal diagnostics may contain the engine's own compatible repair advice; the
+    // core's detail is kept where only the core refused, so a table can name its fault.
+    let detail = a.as_ref().err().map(|e| e.detail.clone());
     let (a, b) = (a.map_err(|e| e.reason), b.map_err(|e| e.reason));
     run.refused = a.is_err() && a == b;
     run.compare("open", "canonical URL or refusal reason", &a, &b);
+    if let (Some(detail), Ok(_)) = (detail, &b) {
+        run.other = run
+            .other
+            .take()
+            .map(|d| format!("{d}\tcore detail {detail}"));
+    }
     run.checkpoint("open", core, interim);
     for (name, opened, revision) in [
         ("core", a.is_ok(), core.scene.header.revision),

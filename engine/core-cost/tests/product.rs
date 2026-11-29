@@ -1,18 +1,26 @@
 //! What a product weighs and costs to launch on arm64 macOS: Hello as a release executable
 //! on each engine by one recipe, its stripped bytes, its bytes by crate from the link map,
 //! and launch to the first acknowledged frame in retired instructions, microseconds and
-//! peak footprint; and the text-free container products' bytes.
+//! peak footprint; the text-free container products' bytes; and Notes as a product on
+//! each engine, with the placement families linked only into the core's Notes.
+#[cfg(target_os = "macos")]
 use std::collections::BTreeMap;
+#[cfg(target_os = "macos")]
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
+#[cfg(target_os = "macos")]
 const WARMUPS: usize = 2;
+#[cfg(target_os = "macos")]
 const READINGS: usize = 5;
 
+#[cfg(target_os = "macos")]
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+#[cfg(target_os = "macos")]
 /// Relink one release example with an ld64 link map and return the map's path.
 fn linked(package: &str, example: &str, dir: &Path) -> PathBuf {
     let map = dir.join(format!("{example}.map"));
@@ -56,6 +64,7 @@ fn crate_of(symbol: &str) -> Option<String> {
     t.get(..len).map(str::to_owned)
 }
 
+#[cfg(target_os = "macos")]
 /// Symbol bytes by crate: by the crate of the object that holds the symbol, which for a
 /// generic is the crate that instantiated it; in the example's own object, by the symbol's
 /// mangled crate root; outside Rust, by the library's file.
@@ -113,6 +122,7 @@ fn object_crate(path: &str) -> Option<String> {
     (!name.contains('.') && after.contains(".rcgu.o")).then(|| name.to_owned())
 }
 
+#[cfg(target_os = "macos")]
 /// The platform's `time -l` report of one run: instructions retired by the whole process
 /// and its peak footprint, with what the launcher printed.
 fn timed(exe: &Path, args: &[&str]) -> (u64, u64, String) {
@@ -137,6 +147,7 @@ fn timed(exe: &Path, args: &[&str]) -> (u64, u64, String) {
     )
 }
 
+#[cfg(target_os = "macos")]
 /// Launch readings after warm-ups: `main` to the acknowledged first frame with the engine
 /// alive, and the whole process (which destroys nothing) above a run that returns at
 /// once, in instructions and peak footprint.
@@ -177,6 +188,11 @@ fn launch(exe: &Path) -> serde_json::Value {
     })
 }
 
+#[cfg(target_os = "macos")]
+/// The placement families as mangled path segments, which v0 and legacy names share.
+const PLACEMENT: [&str; 2] = ["11layout_seam8absolute", "11layout_seam10button_box"];
+
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "builds and runs release products on arm64 macOS"]
 fn hello_and_text_free_products_on_both_engines() {
@@ -205,6 +221,8 @@ fn hello_and_text_free_products_on_both_engines() {
         ("exact-core-cost", "hello_interim", Some("launch_interim")),
         ("exact-core-link", "product_flex", None),
         ("exact-core-link", "product_scroll", None),
+        ("exact-core-cost", "notes_core", None),
+        ("exact-core-cost", "notes_interim", None),
     ] {
         let map = std::fs::read(linked(package, example, &dir)).unwrap();
         // A map can hold symbol names that are not UTF-8; their bytes still count.
@@ -216,6 +234,14 @@ fn hello_and_text_free_products_on_both_engines() {
         let line = serde_json::json!({"product": example, "stripped_bytes": bytes,
             "families": by, "launch": launch});
         println!("PRODUCT {line}");
+        // The out-of-flow pass and a button box's centring link only where a plan has
+        // such a node: Notes has both, Hello and the text-free products neither.
+        if example.ends_with("core") || example.starts_with("product_") {
+            let notes = example == "notes_core";
+            for family in PLACEMENT {
+                assert_eq!(map.contains(family), notes, "{example}: {family}");
+            }
+        }
         if example == "hello_core" {
             assert!(
                 bytes <= 2_000_000,

@@ -147,6 +147,7 @@ pub(super) fn scene(
         let kind = match kind {
             LayoutKind::Text if text.is_none() => LayoutKind::AbsentText,
             _ if crate::sites::button(p, &n) => LayoutKind::Button,
+            _ if crate::sites::button_box(p, &n) => LayoutKind::ButtonBox,
             _ => kind,
         };
         program

@@ -35,6 +35,12 @@ type Scene = Producer;
 #[cfg(not(exact_native))]
 type Scene = publisher::Publisher;
 
+/// Whether a product's plan, by its links, can create, remove or move nodes after boot or
+/// change its route: the engine's `EDITS` selection.
+pub const fn edits(links: &Links) -> bool {
+    links.regions.is_some() || links.routes.is_some()
+}
+
 /// The core's scene, layout and demand work counters.
 pub type Counters = (
     exact_core::scene_delta::CoreCounters,
@@ -50,8 +56,12 @@ struct QueuedInput {
 }
 
 /// `DATA` is the product's source selection, fixed at compile time: a product without
-/// sources instantiates no source, fetch or reply code through any entry.
-pub struct CoreEngine<'p, const DATA: bool = true> {
+/// sources instantiates no source, fetch or reply code through any entry. `EDITS` is
+/// whether the plan can create, remove or move a node after boot or change its route (it
+/// has a region or a router, [`edits`]): a product without links no structural revision
+/// builder and no index of keyed rows, and publishes rows updated in place alone from the
+/// delta.
+pub struct CoreEngine<'p, const DATA: bool = true, const EDITS: bool = true> {
     plan: &'p Plan,
     viewport: Constraints,
     links: Links,
@@ -99,7 +109,8 @@ pub(crate) enum Seed {
     ChildWalk,
     #[cfg(all(exact_native, debug_assertions))]
     RevisitComposition,
-    /// A revision built from a delta's rows carries its rows out of the comparison's order.
+    /// A revision built from a delta's rows carries its removals, and a structural one its
+    /// records, out of the comparison's order.
     #[cfg(not(exact_native))]
     Unordered,
     /// A revision built from a delta's rows leaves out its last side row.
@@ -185,7 +196,7 @@ impl<'p> CoreEngine<'p> {
     }
 }
 
-impl<'p, const DATA: bool> CoreEngine<'p, DATA>
+impl<'p, const DATA: bool, const EDITS: bool> CoreEngine<'p, DATA, EDITS>
 where
     Self: DataPath,
 {
@@ -292,7 +303,7 @@ fn constraints(v: Viewport) -> Option<Constraints> {
     Constraints::from_points(v.width, v.height)
 }
 
-impl<const DATA: bool> Engine for CoreEngine<'_, DATA>
+impl<const DATA: bool, const EDITS: bool> Engine for CoreEngine<'_, DATA, EDITS>
 where
     Self: DataPath,
 {
@@ -434,7 +445,7 @@ where
                 let mut numbers = self.numbers.clone();
                 let _ = self
                     .sites
-                    .project(session.core(), &self.entries, &mut numbers);
+                    .project::<EDITS>(session.core(), &self.entries, &mut numbers);
             }
             return Ok(None);
         }
@@ -516,7 +527,7 @@ where
     }
 }
 
-impl<const DATA: bool> Deadlines for CoreEngine<'_, DATA>
+impl<const DATA: bool, const EDITS: bool> Deadlines for CoreEngine<'_, DATA, EDITS>
 where
     Self: DataPath,
 {
@@ -542,15 +553,17 @@ where
     }
 }
 
-impl<const DATA: bool> CoreEngine<'_, DATA>
+impl<const DATA: bool, const EDITS: bool> CoreEngine<'_, DATA, EDITS>
 where
     Self: DataPath,
 {
-    /// Whether the pending delta alone can build the revision.
+    /// Whether the pending delta alone can build the revision. Outside a native catalogue
+    /// a route change publishes the router's entries beside the delta's rows.
     fn delta_allowed(&self, allowed: bool) -> bool {
         #[cfg(test)]
         let allowed = allowed && self.seed != Seed::FullProjection;
-        allowed && !self.publication.routed() && !self.publication.recovering()
+        let routed = cfg!(exact_native) && self.publication.routed();
+        allowed && !routed && !self.publication.recovering()
     }
 
     /// A revision from the whole projection, compared against the producer's tables.
@@ -569,7 +582,9 @@ where
                 self.sites
                     .update(core, &mut numbers, last, updates, frame)?
             }
-            _ => self.sites.project(core, &self.entries, &mut numbers)?,
+            _ => self
+                .sites
+                .project::<EDITS>(core, &self.entries, &mut numbers)?,
         };
         let tables = projection.tables.clone();
         let (entries, bytes) = publication::extent(&tables);
@@ -600,22 +615,78 @@ where
         Ok(next)
     }
 
-    /// A revision built from the rows the pending delta updates when it only updates rows in
-    /// place, and from a diff of the whole projection otherwise.
+    /// A revision built from the pending delta's rows: from the rows it updates when it only
+    /// updates rows in place, from its records and child lists when it creates, removes or
+    /// moves nodes or the route changes, and from a diff of the whole projection where only
+    /// a walk can publish it.
     #[cfg(not(exact_native))]
     fn delta(&mut self, allowed: bool) -> Result<Option<Revision>, String> {
         let allowed = self.delta_allowed(allowed);
         let session = self.session.as_ref().expect("a booted session");
         let core = session.core();
-        let updates = allowed
-            .then(|| core.pending_updates())
-            .flatten()
-            .filter(|_| self.scene.based() && self.last.is_some());
+        let based = allowed && self.scene.based() && self.last.is_some();
+        let change = based.then(|| match EDITS {
+            true => core.pending_change(),
+            false => core
+                .pending_updates()
+                .map(|updated| exact_core::scene_delta::PendingChange {
+                    updated,
+                    ..Default::default()
+                }),
+        });
+        let change = change.flatten();
+        // A row that has, or is held as having, a key or back action is the structural
+        // builder's, which updates the keyed index: one whose key is cleared included.
+        let keyed = |row: &exact_core::scene_delta::TextNode| {
+            let held = self.numbers.held(row.id);
+            let last = self.last.as_ref();
+            publication::navigates(row)
+                || held.is_some_and(|n| last.is_some_and(|l| l.keyed.holds(n)))
+        };
+        let structural = EDITS
+            && change.as_ref().is_some_and(|c| {
+                !(c.created.is_empty() && c.removed.is_empty() && c.parents.is_empty())
+                    || self.publication.routed()
+                    || c.updated.iter().any(keyed)
+            });
+        let (change, last) = match (change, &self.last) {
+            (Some(change), Some(last)) if structural => {
+                let rows = &self.entries.rows;
+                let built = (self.sites).structure(core, &self.numbers, last, change, rows)?;
+                (None, built.map(|b| (b, last)))
+            }
+            (change, _) => (change, None),
+        };
+        if let Some((mut built, last)) = last {
+            {
+                #[allow(unused_mut)]
+                let mut change = built.change();
+                #[cfg(test)]
+                if self.seed == Seed::Unordered {
+                    change.items.reverse();
+                }
+                let next = self.scene.change(&last.tables.roots, change)?;
+                #[cfg(test)]
+                let held =
+                    (self.check.is_some()).then(|| (last.tables.clone(), self.numbers.clone()));
+                let last = self.last.as_mut().expect("the last projection");
+                built.install(core, &mut self.numbers, last)?;
+                #[cfg(test)]
+                if let Some((held, before)) = held {
+                    let updated = self.last.as_ref().unwrap().tables.clone();
+                    self.compare_publication(&held, before, next.as_ref(), &updated);
+                }
+                return Ok(next);
+            }
+        }
+        let updates = change.filter(|_| !structural).map(|c| c.updated);
         if let (Some(updates), Some(last)) = (updates, &self.last) {
+            #[cfg(test)]
+            let before = self.numbers.clone();
             let frame = |row: &_| core.host_frame(row);
             let staged =
                 self.sites
-                    .update_in_place(core, &mut self.numbers, last, updates, frame)?;
+                    .update_in_place(core, &mut self.numbers, last, updates, frame, EDITS)?;
             if let Some(mut staged) = staged {
                 #[cfg(test)]
                 match self.seed {
@@ -630,24 +701,27 @@ where
                 };
                 let next = self.scene.change(&last.tables.roots, change)?;
                 #[cfg(test)]
-                let held = self.check.is_some().then(|| last.tables.clone());
+                let held = (self.check.is_some()).then(|| (last.tables.clone(), before.clone()));
                 let last = self.last.as_mut().expect("the last projection");
                 staged.install(last);
                 #[cfg(test)]
-                if let Some(held) = held {
+                if let Some((held, before)) = held {
                     let updated = self.last.as_ref().unwrap().tables.clone();
-                    self.compare_publication(&held, next.as_ref(), &updated);
+                    self.compare_publication(&held, before, next.as_ref(), &updated);
                 }
                 return Ok(next);
             }
         }
         // Number a staged copy: a refused publication leaves the host numbers.
         let mut numbers = self.numbers.clone();
-        let projection = self.sites.project(core, &self.entries, &mut numbers)?;
+        let projection = self
+            .sites
+            .project::<EDITS>(core, &self.entries, &mut numbers)?;
         let (entries, _) = publication::extent(&projection.tables);
         let held = self.last.as_ref().map(|l| &l.tables);
         core.table_work().count(|c| {
             c.entries_compared += entries + held.map_or(0, |t| publication::extent(t).0);
+            c.whole_projections += u64::from(self.scene.based() && held.is_some());
         });
         let next = self.scene.make(held, &projection.tables)?;
         self.numbers = numbers;
@@ -657,36 +731,39 @@ where
 }
 
 #[cfg(test)]
-impl<const DATA: bool> CoreEngine<'_, DATA>
+impl<const DATA: bool, const EDITS: bool> CoreEngine<'_, DATA, EDITS>
 where
     Self: DataPath,
 {
     /// Compare a revision built from a delta's rows with the one the comparison of a whole
-    /// projection with the acknowledged tables builds for the same turn, byte for byte, and
-    /// the tables updated in place with the projection.
+    /// projection with the acknowledged tables builds for the same turn, byte for byte, the
+    /// tables updated in place with the projection, and the host numbers installed with the
+    /// ones the projection issues from `before`, the numbers held before the take.
     #[cfg(not(exact_native))]
     fn compare_publication(
         &mut self,
         held: &exact_scene::Tables,
+        before: exact_core::scene_names::NodeNumbers,
         built: Option<&Revision>,
         updated: &exact_scene::Tables,
     ) {
         let session = self.session.as_ref().expect("a booted session");
-        let mut numbers = self.numbers.clone();
-        let projection = match self
-            .sites
-            .project(session.core(), &self.entries, &mut numbers)
-        {
-            Ok(p) => p,
-            Err(e) => {
-                return self
-                    .check
-                    .as_mut()
-                    .unwrap()
-                    .1
-                    .push(format!("projection: {e}"))
-            }
-        };
+        let mut numbers = before;
+        let projection =
+            match self
+                .sites
+                .project::<EDITS>(session.core(), &self.entries, &mut numbers)
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    return self
+                        .check
+                        .as_mut()
+                        .unwrap()
+                        .1
+                        .push(format!("projection: {e}"))
+                }
+            };
         let header = built.map_or_else(Default::default, |r| r.header);
         let compared = publisher::Publisher::compared(header, held, &projection.tables);
         let bytes = |r: Option<&Revision>| r.map(|r| serde_json::to_vec(r).unwrap());
@@ -704,6 +781,12 @@ where
             found.push(format!(
                 "revision {}: in place differs from rebuild",
                 header.revision
+            ));
+        }
+        if numbers != self.numbers {
+            found.push(format!(
+                "revision {}: host numbers built from rows {:?}, projected {numbers:?}",
+                header.revision, self.numbers
             ));
         }
     }

@@ -5,6 +5,9 @@
 //! applying host and the reply bodies. The platform's `time -l` reads the child's peak; a
 //! baseline child does everything but construct the engine, and the cell's figure is the
 //! peak above that baseline's.
+//!
+//! The counter these readings take exists only on macOS, so the file compiles only there.
+#![cfg(target_os = "macos")]
 use exact_core_cost::drive::{self, repeat, type_repeatedly, Op};
 use exact_core_cost::*;
 
@@ -12,18 +15,18 @@ const READINGS: usize = 5;
 const CELLS: [(&str, usize); 4] = [
     ("rows", 10),
     ("rows", 10_000),
-    ("notes-cut", 10),
-    ("notes-cut", 10_000),
+    ("notes", 10),
+    ("notes", 10_000),
 ];
 
-/// One cell in this process: Rows boots and takes a reply changing one row; cut Notes
+/// One cell in this process: Rows boots and takes a reply changing one row; Notes
 /// boots, opens the first note and takes one typed character.
 fn child(cell: &str) {
     let parts: Vec<&str> = cell.split(':').collect();
     let (family, subject, n) = (parts[0], parts[1], parts[2].parse().unwrap());
     let bytes = match family {
         "rows" => product::rows::BYTES,
-        _ => product::notes_cut::BYTES,
+        _ => product::notes::BYTES,
     };
     let plan = decode(bytes);
     let done = match (family, subject) {
@@ -35,7 +38,7 @@ fn child(cell: &str) {
         ("rows", "interim") => repeat(interim(bytes), n, Op::One(0), 1, u64::MAX),
         ("rows", "core") => repeat(product::rows::core(&plan), n, Op::One(0), 1, u64::MAX),
         (_, "interim") => type_repeatedly(interim(bytes), n, 1, u64::MAX),
-        (_, "core") => type_repeatedly(product::notes_cut::core(&plan), n, 1, u64::MAX),
+        (_, "core") => type_repeatedly(product::notes::core(&plan), n, 1, u64::MAX),
         _ => panic!("name baseline, interim or core"),
     };
     assert_eq!(done, 1);

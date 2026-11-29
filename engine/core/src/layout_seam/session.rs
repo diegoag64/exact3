@@ -22,11 +22,22 @@ impl core::ops::Deref for TextSource {
     }
 }
 
-/// The text source and optional container link occupy the session's two host words.
-#[derive(Default)]
+/// The text source, the optional container link and the placement a plan links: one
+/// pointer to the product's static placement, so that only a product whose plan names
+/// a rule links its code.
 pub(crate) struct LayoutLinks {
     pub(super) text: TextSource,
     pub(super) solver: Option<ContainerSolver>,
+    pub(super) placement: &'static Placement,
+}
+impl Default for LayoutLinks {
+    fn default() -> Self {
+        Self {
+            text: TextSource::default(),
+            solver: None,
+            placement: &Placement::NONE,
+        }
+    }
 }
 
 /// Inputs consumed when booting a fresh layout session.
@@ -64,6 +75,9 @@ impl SessionInputs {
 impl CoreSession {
     pub fn set_container_solver(&mut self, solver: Option<ContainerSolver>) {
         self.layout_links.solver = solver;
+    }
+    pub fn set_placement(&mut self, placement: &'static Placement) {
+        self.layout_links.placement = placement;
     }
     pub fn with_text_measurer(session_id: u64, measurer: Box<dyn TextMeasurer>) -> Self {
         let mut s = Self::new(session_id);
@@ -142,6 +156,10 @@ impl Turn<'_> {
     ) -> Result<SlotId, CoreFault> {
         let id = self.create_text(text)?;
         self.stage(|s| {
+            // A button box is laid out only by the placement link a plan with one links.
+            if kind == LayoutKind::ButtonBox && s.layout_links.placement.button_boxes.is_none() {
+                return Err(CoreFault::InvalidPlan);
+            }
             let Some(Write::Create(_, text)) = s.scratch.writes.last() else {
                 return Err(CoreFault::StaleSlot);
             };

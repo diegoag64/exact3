@@ -304,6 +304,10 @@ impl PendingSplices {
         let records = n.retains + 1 - u32::from(head) - u32::from(tail);
         records as usize * 21 + n.inserted as usize * 8
     }
+    /// The parent whose child order these splices change.
+    pub(crate) fn parent(&self) -> SlotId {
+        self.parent
+    }
     pub fn records(&self) -> Vec<D2Splice> {
         let mut out = Vec::new();
         let (mut old, mut pos, mut kept) = (0, 0, 0);

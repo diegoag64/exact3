@@ -1,6 +1,6 @@
 //! Each measured plan compiled, with the core links its product would generate, as
 //! `engine/core-engine`'s product example builds Hello's: Hello, the E18 Rows plan, that
-//! plan in a scroll container, and Notes' cut copy.
+//! plan in a scroll container, and Notes.
 use std::{env, fs, path::PathBuf};
 
 #[path = "src/sources.rs"]
@@ -23,12 +23,8 @@ fn main() {
             contract::compile(&sources::scroll(&read(rows))).unwrap(),
         ),
         (
-            "notes_cut",
-            contract::compile_path_source(
-                std::path::Path::new(notes),
-                &sources::notes_cut(&read(notes)),
-            )
-            .unwrap(),
+            "notes",
+            contract::compile_path(std::path::Path::new(notes)).unwrap(),
         ),
     ];
     for (name, plan) in plans {

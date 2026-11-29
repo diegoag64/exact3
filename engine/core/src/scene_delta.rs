@@ -572,6 +572,15 @@ impl Pending {
     }
 }
 
+/// What [`crate::CoreSession::pending_change`] reads of the pending delta.
+#[derive(Default)]
+pub struct PendingChange {
+    pub updated: Vec<TextNode>,
+    pub created: Vec<SlotId>,
+    pub removed: Vec<SlotId>,
+    pub parents: Vec<SlotId>,
+}
+
 /// Each record and its root-child splice apply in ascending slot order.
 #[derive(Clone)]
 pub struct SceneDelta {
@@ -833,6 +842,47 @@ impl crate::CoreSession {
             }
         }
         Some(updates)
+    }
+    /// The pending delta's records, each read once: the nodes it updates, creates and
+    /// removes, and the parents whose child order it changes, each alive in the head.
+    /// `None` when a node joins or leaves the root list, or loses its parent and stays,
+    /// which only a walk of the head can publish.
+    pub fn pending_change(&self) -> Option<PendingChange> {
+        let pending = &self.scene.pending;
+        let mut change = PendingChange::default();
+        for i in 0..pending.edits.len() {
+            let EditRecord {
+                edit,
+                directed,
+                promoted,
+            } = pending.edits.select(i)?;
+            match edit {
+                _ if promoted => return None,
+                NodeEdit::Updated(node) => change.updated.push(node),
+                NodeEdit::Created(node) if directed => change.created.push(node.id),
+                NodeEdit::Removed(id) if directed => change.removed.push(id),
+                NodeEdit::Created(_) | NodeEdit::Removed(_) => return None,
+            }
+        }
+        let created = |id: SlotId| {
+            let edit = pending.edits.get(id.slot);
+            matches!(
+                edit,
+                Some(EditRecord {
+                    edit: NodeEdit::Created(_),
+                    ..
+                })
+            )
+        };
+        for t in pending.children.iter() {
+            for i in 0..t.len() {
+                let parent = t.select(i)?.parent();
+                if self.scene.reader.get(parent).is_some() && !created(parent) {
+                    change.parents.push(parent);
+                }
+            }
+        }
+        Some(change)
     }
     /// Abandon an external publisher's frozen epoch and reserve the current head for
     /// a whole publication. The acknowledged reader and slot quarantine stay held.

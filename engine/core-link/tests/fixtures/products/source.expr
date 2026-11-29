@@ -19,4 +19,5 @@ exact_core_plan::Links {
     data: Some(exact_core_plan::SOURCES),
     fetches: None,
     theme: None,
+    placement: &exact_core::layout_seam::Placement { absolute: None, button_boxes: None },
 }

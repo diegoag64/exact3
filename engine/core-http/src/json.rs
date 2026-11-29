@@ -96,15 +96,40 @@ impl<I: Iterator<Item = u8>> Json<I> {
         };
         char::from_u32(cp).ok_or(Bad)
     }
-    /// One string token, validated and unescaped, handed to `emit` in pieces.
+    /// One string token, validated and unescaped, handed to `emit` in pieces: each run of
+    /// plain ASCII as one piece, each escape and each multibyte character as its own. A
+    /// failure is reported after the run before it is emitted, so `emit`'s own refusal of
+    /// an earlier byte comes first, as when every character was a piece.
     pub fn string(
         &mut self,
         mut emit: impl FnMut(&str) -> Result<(), CoreFault>,
     ) -> Result<(), CoreFault> {
         self.expect(b'"')?;
         let mut left = self.token_limit - 1;
+        let mut run = [0u8; 64];
+        let mut held = 0;
+        let flush = |run: &[u8], emit: &mut dyn FnMut(&str) -> Result<(), CoreFault>| match run
+            .is_empty()
+        {
+            true => Ok(()),
+            false => emit(core::str::from_utf8(run).map_err(|_| Bad)?),
+        };
         loop {
-            let first = self.token_byte(&mut left)?;
+            let first = match self.token_byte(&mut left) {
+                Ok(b) => b,
+                Err(e) => return flush(&run[..held], &mut emit).and(Err(e)),
+            };
+            if (32..=127).contains(&first) && first != b'"' && first != b'\\' {
+                run[held] = first;
+                held += 1;
+                if held == run.len() {
+                    flush(&run[..held], &mut emit)?;
+                    held = 0;
+                }
+                continue;
+            }
+            flush(&run[..held], &mut emit)?;
+            held = 0;
             let mut bytes = [0; 4];
             match first {
                 b'"' => return Ok(()),
@@ -124,7 +149,6 @@ impl<I: Iterator<Item = u8>> Json<I> {
                 0..=31 => return Err(Bad),
                 _ => {
                     let width = match first {
-                        32..=127 => 1,
                         0xc2..=0xdf => 2,
                         0xe0..=0xef => 3,
                         0xf0..=0xf4 => 4,
@@ -139,22 +163,35 @@ impl<I: Iterator<Item = u8>> Json<I> {
             }
         }
     }
+    /// Which of `names` the member name at the cursor is; a name longer than `max` is none.
     pub fn name(&mut self, names: &[&str], max: usize) -> Result<Option<usize>, CoreFault> {
+        let mut short = [0u8; 32];
         let mut name = String::new();
-        let mut fits = true;
+        let (mut len, mut fits) = (0, true);
         let result = self.string(|part| {
-            fits &= part.len() <= max - name.len();
-            if fits {
+            fits &= part.len() <= max - len;
+            if !fits {
+                return Ok(());
+            }
+            if max <= short.len() {
+                short[len..len + part.len()].copy_from_slice(part.as_bytes());
+            } else {
                 name.try_reserve(part.len())?;
                 name.push_str(part);
             }
+            len += part.len();
             Ok(())
         });
         #[cfg(test)]
         self.observe_token_capacity(name.capacity());
         result?;
+        let read = if max <= short.len() {
+            &short[..len]
+        } else {
+            name.as_bytes()
+        };
         Ok(if fits {
-            names.iter().position(|&n| n == name)
+            names.iter().position(|&n| n.as_bytes() == read)
         } else {
             None
         })

@@ -4,6 +4,9 @@
 //! `engine/cost` declares), and a bulk one at most 12 times per tenfold. Every law is read
 //! and every failure reported. The current engine's press is the control leg: the same
 //! reading of it must hold the flat law, or the instrument is refused.
+//!
+//! The counter these readings take exists only on macOS, so the file compiles only there.
+#![cfg(target_os = "macos")]
 #[path = "../../cost/src/resident.rs"]
 mod resident;
 

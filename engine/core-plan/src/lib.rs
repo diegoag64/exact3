@@ -44,6 +44,8 @@ pub struct Links {
     pub fetches: Option<exact_core_data::FetchLink>,
     /// Present exactly when the plan has a theme.
     pub theme: Option<ThemeLink>,
+    /// Each present exactly when the plan has an absolutely positioned box or a button box.
+    pub placement: &'static exact_core::layout_seam::Placement,
 }
 /// A theme's fixed colour entry by name; a product whose plan has no theme names none.
 #[derive(Clone, Copy)]
@@ -63,6 +65,26 @@ pub fn needs_layout(p: &Plan) -> bool {
 }
 /// Whether a node can hold text: a text, a field, a control or an image's alternative.
 /// A plan with none lays out no text, so its block flow needs no inline phase.
+/// Whether a node's winning `position` declaration, its last, is or can be `absolute`.
+pub fn has_absolute(p: &Plan) -> bool {
+    p.nodes.iter().any(|n| {
+        n.bindings
+            .iter()
+            .map(|id| p.binding(id))
+            .filter(|b| {
+                b.kind == BindingKind::Style && b.id == exact_kernel::StyleId::PositionType as u16
+            })
+            .last()
+            .is_some_and(|b| {
+                direct(p.code(b.expr), Opcode::Str)
+                    .is_none_or(|s| p.str(exact_plan::StrId(s)) == "absolute")
+            })
+    })
+}
+/// Whether a node is a pressable without a destination.
+pub fn has_button_box(p: &Plan) -> bool {
+    p.nodes.iter().any(|n| sites::button_box(p, &n))
+}
 pub fn lays_out_text(p: &Plan) -> bool {
     p.nodes
         .iter()
@@ -593,36 +615,29 @@ fn inspect_selected<const DATA: bool>(
         if name == Some("Control") && !sites::button(p, &n) {
             mapped("layout.control-metrics".into(), 1);
         }
-        // The kernel lays a pressable without a destination out as a button box: an
-        // automatic width shrinks to fit and a fixed height centres its content. The
-        // core lays out the linked block, which agrees only with a fixed width and an
-        // automatic height.
-        // The winning declaration of a kernel style row: absent, or its literal value
-        // (`None` inside when computed).
-        let last = |row: exact_kernel::StyleId| {
-            n.bindings
-                .iter()
-                .filter(|id| {
-                    let b = p.binding(*id);
-                    b.kind == BindingKind::Style && b.id == row as u16
-                })
-                .last()
-                .map(|id| match bindings[id.0 as usize].2 {
-                    Some(translate::Binding::Style(_, v)) => Some(v),
-                    _ => None,
-                })
-        };
-        if name == Some("Pressable")
-            && sites::literal_prop(p, &n, "href").is_none()
-            && !(matches!(
-                last(exact_kernel::StyleId::Width),
-                Some(Some(StyleValue::Length(_)))
-            ) && matches!(
-                last(exact_kernel::StyleId::Height),
-                None | Some(Some(StyleValue::Auto))
-            ))
+        // The kernel lays a pressable without a destination out as a button box, and so
+        // does the core (`LayoutKind::ButtonBox`); one whose destination is computed is a
+        // button or a link only at run time.
+        let button_box = sites::button_box(p, &n);
+        if name == Some("Pressable") && !button_box && sites::literal_prop(p, &n, "href").is_none()
         {
             mapped("layout.button-table-item".into(), 1);
+        }
+        if button_box && links.placement.button_boxes.is_none() {
+            mapped("layout.button-box-unlinked".into(), 1);
+        }
+        // The winning declaration, the last, decides whether the box is positioned.
+        if links.placement.absolute.is_none()
+            && n.bindings
+                .iter()
+                .filter_map(|b| match bindings[b.0 as usize].2 {
+                    Some(translate::Binding::Style(StylePropId::POSITION, v)) => Some(v),
+                    _ => None,
+                })
+                .last()
+                == Some(StyleValue::Keyword(2))
+        {
+            mapped("layout.absolute-unlinked".into(), 1);
         }
         // The current engine's scroll range includes a shifted descendant and the
         // overflow of a box whose height is fixed and which does not clip.
@@ -711,6 +726,8 @@ fn inspect_selected<const DATA: bool>(
             control: name == Some("Control"),
             field: name == Some("TextInput"),
             image: name == Some("Image"),
+            scroll: name == Some("ScrollView"),
+            button_box: sites::button_box(p, &n),
         };
         if n.parent.is_none() && n.arm.is_none() {
             for id in n.bindings.iter() {
@@ -735,6 +752,7 @@ fn inspect_selected<const DATA: bool>(
                 name: key,
                 style: rule.and_then(|r| r.style()).map(|p| (p, value)),
                 text: matches!(rule, Some(Lower::Property(support::Field::Text))),
+                written: p.binding(id).written,
             }
         });
         let parent = exact_core_regions::template::layout_parent;
@@ -774,6 +792,16 @@ fn inspect_selected<const DATA: bool>(
         p.regions
             .iter()
             .filter_map(|r| r.parent.map(|n| n.0 as usize)),
+        // Each region root, with the node its region fills.
+        p.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.arm.is_some() && n.parent.is_none())
+            .filter_map(|(i, n)| {
+                let at = exact_core_regions::template::layout_parent(p, &n)?;
+                Some((at.0 as usize, i))
+            }),
+        &links.placement.checks(),
         |key| mapped(key.into(), 1),
     );
     Ok(a)
@@ -839,6 +867,10 @@ const DYNAMIC: Links = Links {
     data: Some(SOURCES),
     fetches: None,
     theme: Some(THEME),
+    placement: &exact_core::layout_seam::Placement {
+        absolute: Some(exact_core::layout_seam::ABSOLUTE),
+        button_boxes: Some(exact_core::layout_seam::BUTTON_BOXES),
+    },
 };
 #[cfg(test)]
 fn admit(plan: &Plan) -> Result<Admission, String> {

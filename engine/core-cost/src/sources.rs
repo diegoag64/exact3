@@ -1,28 +1,6 @@
 //! The measured plans' sources derived from the repository's own, shared by the build
 //! script, which compiles each and emits its product links, and the library.
 
-/// Notes with the constructs the core does not admit taken out, and nothing else changed:
-/// each cut names the admission key it removes.
-pub const NOTES_CUTS: [(&str, &str, &str); 3] = [
-    (
-        " position=\"absolute\" inset=0",
-        "",
-        "value.style.position_type",
-    ),
-    (" appearance=\"none\"", "", "layout.button-table-item"),
-    (" gap=8", "", "layout.flex-shrink"),
-];
-
-/// Notes' source with every cut made; a cut whose text is absent refuses.
-pub fn notes_cut(notes: &str) -> String {
-    let mut src = notes.to_string();
-    for (from, to, _) in NOTES_CUTS {
-        assert!(src.contains(from), "{from} is not in Notes");
-        src = src.replace(from, to);
-    }
-    src
-}
-
 /// The E18 Rows plan with its rows in a 96 px scroll container, for the offset change;
 /// nothing else in the plan changes. The row loop must occur exactly once.
 pub fn scroll(rows: &str) -> String {
@@ -43,6 +21,29 @@ pub fn parent(rows: &str) -> String {
         (
             "      button press=refresh testId=\"refresh\"\n",
             "      button press=relabel testId=\"relabel\"\n        text \"Relabel\"\n      button press=refresh testId=\"refresh\"\n",
+        ),
+    ];
+    let mut src = rows.to_string();
+    for (from, to) in edits {
+        assert_eq!(src.matches(from).count(), 1, "{from:?} is the anchor");
+        src = src.replace(from, to);
+    }
+    src
+}
+
+/// The E18 Rows plan routed, with every row carrying a navigation key: an insert, removal
+/// or move then creates, removes or moves a node with one while route entries are held.
+/// Each anchor must occur exactly once.
+#[allow(dead_code)] // The build script shares this file and compiles no such plan.
+pub fn keyed(rows: &str) -> String {
+    let edits = [
+        (
+            "shape Row\n  id",
+            "routes nav\n  home \"/\"\nshape Row\n  id",
+        ),
+        (
+            "    button press=increment testId=`row-${item.id}`\n",
+            "    button press=increment navigationKey=`${item.id}` testId=`row-${item.id}`\n",
         ),
     ];
     let mut src = rows.to_string();

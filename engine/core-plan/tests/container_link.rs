@@ -388,9 +388,10 @@ fn one_item_edit_in_a_line_asks_the_host_within_the_law() {
         })
     }
     let law = |n: u64, c: exact_core::layout_seam::LayoutCounters| {
-        // Each item's unwrapped and minimum-content sizes and at most two receipts,
-        // and the edited item's own receipt: 4n + 1.
-        c.host_measurements <= 4 * n + 1 && c.solver_questions <= 3 * n && c.solver_work <= 16 * n
+        // Each item's unwrapped and minimum-content sizes and at most one receipt (a
+        // text asked at its own width keeps its unwrapped lines unasked), and the edited
+        // item's own receipt: 3n + 1.
+        c.host_measurements <= 3 * n + 1 && c.solver_questions <= 3 * n && c.solver_work <= 16 * n
     };
     for (seeded, solver) in [
         (

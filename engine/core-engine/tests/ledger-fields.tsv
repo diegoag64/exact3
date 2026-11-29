@@ -1,13 +1,16 @@
 script	equal	unit	differs	joint_refusal	key_refusal
 hello	1	0	0	0	0
-oracle	255	0	0	2	532
-plans	16	0	0	0	74
+oracle	255	2	0	2	530
+plans	19	0	0	0	71
 hello	hello	equal	applied scenes agree
 plan	hello/app	equal	applied scenes agree
+plan	notes/app	equal	applied scenes agree
 plan	web-fixture/back-hint/app	equal	applied scenes agree
 plan	web-fixture/counter/app	equal	applied scenes agree
 plan	web-fixture/draft/app	equal	applied scenes agree
 plan	web-fixture/form/items/app	equal	applied scenes agree
+plan	web-fixture/pages/app	equal	applied scenes agree
+plan	web-fixture/requests/joined-index.contract	equal	applied scenes agree
 plan	web-fixture/requests/resource.contract	equal	applied scenes agree
 plan	web-fixture/requests/reuse.contract	equal	applied scenes agree
 plan	web-fixture/routes/gates/app	equal	applied scenes agree
@@ -66,6 +69,8 @@ corpus/edge	corpus/edge/open-list-slot.contract: list slot	equal	applied scenes 
 corpus/edge	corpus/edge/resource-arg-signed-zero.contract: negate the argument	equal	applied scenes agree
 corpus/edge	corpus/edge/resource-chain.contract: chain settles	equal	applied scenes agree
 corpus/edge	corpus/edge/row-key-signed-zero.contract: a retained position changing to negative zero rechecks its key	equal	applied scenes agree
+corpus/edge	corpus/edge/tap-child-of-button.contract: tap the button	unit	open	node 5 width: core 38.40625, interim 38.400001525878906
+corpus/edge	corpus/edge/tap-child-of-button.contract: tap a child text	unit	open	node 5 width: core 38.40625, interim 38.400001525878906
 corpus/edge	corpus/edge/tostring-shortest-tie.contract: tie goes to even digit	equal	applied scenes agree
 corpus/fns	corpus/fns/records-options.contract: fn records	equal	applied scenes agree
 corpus/format	corpus/format/to-fixed.contract: values	equal	applied scenes agree

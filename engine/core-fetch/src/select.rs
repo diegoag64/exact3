@@ -5,6 +5,11 @@
 //! number lexeme and a frame per open container. Each number lexeme is converted once,
 //! by the parser the current engine uses, so ranges and rounding agree; a document
 //! that parser refuses anywhere, selected or not, is refused here.
+//!
+//! A reply is decoded against the value its target holds: a string, record or list the
+//! reply leaves equal, in the evaluator's sign-preserving sense, is the held one, so an
+//! unchanged row of a list reply allocates nothing that outlives its decoding and a
+//! later comparison of it with the held row is one pointer comparison.
 use exact_core::CoreFault::{self, DepthBudgetExceeded, MalformedRecord as Bad};
 use exact_core_http::Tokens;
 use exact_js_value::Shape;
@@ -19,12 +24,19 @@ pub struct Counts {
     pub bytes: u64,
     pub numbers: u64,
     pub values: u64,
+    /// Strings, records and lists built anew: what the reply changed against the held.
+    pub built: u64,
+    /// String bytes and list elements written into a new value: what was built anew holds,
+    /// and nothing an equal value reads.
+    pub copied: u64,
 }
 
 pub(crate) struct Selection<'a> {
     pub pointer: &'a [String],
     pub shape: &'a Shape,
     pub errors: bool,
+    /// The value the target holds at the pointer.
+    pub held: Option<&'a Value>,
     /// Seeds a second traversal inside the decode, which the byte law refuses.
     #[cfg(test)]
     pub repeat: bool,
@@ -53,6 +65,7 @@ pub(crate) fn select(body: &[u8], selection: &Selection<'_>) -> (Option<Value>, 
                 pointer: selection.pointer,
                 shape: selection.shape,
                 errors: false,
+                held: selection.held,
                 #[cfg(test)]
                 repeat: false,
             })
@@ -80,6 +93,8 @@ fn read<T>(body: &[u8], counts: &mut Counts, f: impl FnOnce(&mut Reader<'_>) -> 
         counts.bytes += reader.json.bytes;
         counts.numbers += reader.counts.numbers;
         counts.values += reader.counts.values;
+        counts.built += reader.counts.built;
+        counts.copied += reader.counts.copied;
     }
     let _ = counts;
     result
@@ -175,7 +190,7 @@ impl<'b> Reader<'b> {
         depth: usize,
     ) -> Result<Got, CoreFault> {
         let Some(token) = selection.pointer.get(level) else {
-            return self.project(selection.shape, depth);
+            return self.project(selection.shape, depth, selection.held);
         };
         self.json.space();
         match self.json.peek().ok_or(Bad)? {
@@ -218,12 +233,26 @@ impl<'b> Reader<'b> {
         }
     }
 
-    /// The value at the cursor as `shape` selects it, as the current engine projects it.
-    fn project(&mut self, shape: &Shape, depth: usize) -> Result<Got, CoreFault> {
+    /// The value at the cursor as `shape` selects it, as the current engine projects it;
+    /// where it is identical to `held`, `held` itself.
+    fn project(
+        &mut self,
+        shape: &Shape,
+        depth: usize,
+        held: Option<&Value>,
+    ) -> Result<Got, CoreFault> {
         self.json.space();
         let next = self.json.peek().ok_or(Bad)?;
         if let (Shape::Option(inner), false) = (shape, next == b'n') {
-            return Ok(self.project(inner, depth)?.map(Value::some));
+            let kept = match held {
+                Some(Value::Option(Some(v))) => Some(&**v),
+                _ => None,
+            };
+            let value = self.project(inner, depth, kept)?;
+            return Ok(match (value, held) {
+                (Some(v), Some(h @ Value::Option(Some(k)))) if identical(&v, k) => Some(h.clone()),
+                (v, _) => v.map(Value::some),
+            });
         }
         let value = match (shape, next) {
             (_, b'n') => {
@@ -239,7 +268,10 @@ impl<'b> Reader<'b> {
                 self.json.literal(if truth { b"true" } else { b"false" })?;
                 matches!(shape, Shape::Bool).then_some(Value::Bool(truth))
             }
-            (Shape::String, b'"') => Some(Value::str(&self.json.string_bounded(self.limit)?)),
+            (Shape::String, b'"') => match self.text(held.and_then(Value::as_str))? {
+                None => held.cloned(),
+                Some(text) => Some(self.built(Value::str(&text))),
+            },
             (_, b'"') => {
                 self.json.string(|_| Ok(()))?;
                 None
@@ -250,47 +282,126 @@ impl<'b> Reader<'b> {
             }
             (Shape::List(inner), b'[') => {
                 self.open(depth)?;
-                let mut items = Some(Vec::new());
-                self.elements(|reader, _| {
-                    if items.is_none() {
+                let kept = match held {
+                    Some(Value::List(items)) => &items[..],
+                    _ => &[],
+                };
+                // While every element is the held one at its place, nothing is copied: the
+                // list is built from the first element that differs, with the held prefix.
+                let (mut list, mut count, mut failed) = (None::<Vec<Value>>, 0, false);
+                let mut copied = 0;
+                self.elements(|reader, i| {
+                    if failed {
                         return reader.skip(depth + 1);
                     }
-                    match reader.project(inner, depth + 1)? {
-                        Some(v) => {
-                            let list = items.as_mut().unwrap();
-                            list.try_reserve(1)?;
-                            list.push(v);
-                        }
-                        None => items = None,
+                    let Some(v) = reader.project(inner, depth + 1, kept.get(i))? else {
+                        failed = true;
+                        return Ok(());
+                    };
+                    count = i + 1;
+                    if list.is_none() && kept.get(i).is_some_and(|k| identical(&v, k)) {
+                        return Ok(());
                     }
+                    let list = match &mut list {
+                        Some(list) => list,
+                        None => {
+                            let mut prefix = Vec::new();
+                            prefix.try_reserve(i + 1)?;
+                            prefix.extend(kept[..i].iter().cloned());
+                            copied += i as u64;
+                            list.insert(prefix)
+                        }
+                    };
+                    list.try_reserve(1)?;
+                    list.push(v);
+                    copied += 1;
                     Ok(())
                 })?;
-                items.map(Value::list)
+                #[cfg(debug_assertions)]
+                {
+                    self.counts.copied += copied;
+                }
+                let _ = copied;
+                let is_list = matches!(held, Some(Value::List(_)));
+                match (failed, list) {
+                    (true, _) => None,
+                    (false, Some(list)) => Some(self.built(Value::list(list))),
+                    (false, None) if is_list && count == kept.len() => held.cloned(),
+                    (false, None) => {
+                        let mut prefix = Vec::new();
+                        prefix.try_reserve(count)?;
+                        prefix.extend(kept[..count].iter().cloned());
+                        #[cfg(debug_assertions)]
+                        {
+                            self.counts.copied += count as u64;
+                        }
+                        Some(self.built(Value::list(prefix)))
+                    }
+                }
             }
             (Shape::Record(fields), b'{') => {
                 self.open(depth)?;
-                let names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
-                let mut found: Vec<Option<Got>> = vec![None; fields.len()];
+                // A record of up to eight fields reads its names and values in place.
+                let mut names: Vec<&str> = Vec::new();
+                let mut short = [""; 8];
+                let names: &[&str] = if fields.len() <= short.len() {
+                    for (slot, (name, _)) in short.iter_mut().zip(fields) {
+                        *slot = name.as_str();
+                    }
+                    &short[..fields.len()]
+                } else {
+                    names.extend(fields.iter().map(|(name, _)| name.as_str()));
+                    &names
+                };
+                let kept = match held {
+                    Some(Value::Record(items)) if items.len() == fields.len() => Some(&items[..]),
+                    _ => None,
+                };
+                let mut wide: Vec<Option<Got>> = Vec::new();
+                let mut slots: [Option<Got>; 8] = Default::default();
+                let found: &mut [Option<Got>] = if fields.len() <= slots.len() {
+                    &mut slots[..fields.len()]
+                } else {
+                    wide.resize(fields.len(), None);
+                    &mut wide
+                };
                 self.members(
                     |reader, index| match index {
                         Some(i) => {
-                            found[i] = Some(reader.project(&fields[i].1, depth + 1)?);
+                            let k = kept.and_then(|k| k.get(i));
+                            let v = reader.project(&fields[i].1, depth + 1, k)?;
+                            found[i] = Some(v);
                             Ok(())
                         }
                         None => reader.skip(depth + 1),
                     },
-                    &names,
+                    names,
                 )?;
-                let mut values = Vec::new();
-                values.try_reserve(fields.len())?;
-                for ((_, shape), found) in fields.iter().zip(found) {
-                    match (found, shape) {
-                        (Some(Some(v)), _) => values.push(v),
-                        (None, Shape::Option(_)) => values.push(Value::NONE),
-                        _ => return Ok(None),
+                let field = |found: &Option<Got>, shape: &Shape| match (found, shape) {
+                    (Some(Some(v)), _) => Some(v.clone()),
+                    (None, Shape::Option(_)) => Some(Value::NONE),
+                    _ => None,
+                };
+                // Only a held record of these fields is kept, the empty record included.
+                let same = kept.is_some_and(|kept| {
+                    (found.iter().zip(fields).zip(kept)).all(|((f, (_, shape)), k)| {
+                        field(f, shape).is_some_and(|v| identical(&v, k))
+                    })
+                });
+                if same {
+                    held.cloned()
+                } else {
+                    let mut values = Vec::new();
+                    values.try_reserve(fields.len())?;
+                    for (found, (_, shape)) in found.iter_mut().zip(fields) {
+                        match (found.take(), shape) {
+                            (Some(Some(v)), _) => values.push(v),
+                            (None, Shape::Option(_)) => values.push(Value::NONE),
+                            _ => return Ok(None),
+                        }
                     }
+                    Some(self.built(Value::record(values)))
                 }
-                Some(Value::record(values))
             }
             _ => {
                 self.skip(depth)?;
@@ -302,6 +413,56 @@ impl<'b> Reader<'b> {
             self.counts.values += u64::from(value.is_some());
         }
         Ok(value)
+    }
+
+    /// The string at the cursor: `None` where it is `held`, compared part by part as it is
+    /// read and copied only from the first part that differs, with the held prefix.
+    fn text(&mut self, held: Option<&str>) -> Result<Option<String>, CoreFault> {
+        let limit = self.limit;
+        let (mut len, mut out) = (0usize, None::<String>);
+        self.json.string(|part| {
+            if part.len() > limit - len {
+                return Err(Bad);
+            }
+            let prefix = held.and_then(|h| h.get(..len));
+            let same = held.and_then(|h| h.as_bytes().get(len..len + part.len()));
+            if out.is_none() && same == Some(part.as_bytes()) {
+                len += part.len();
+                return Ok(());
+            }
+            let o = match &mut out {
+                Some(o) => o,
+                None => {
+                    let mut o = String::new();
+                    o.try_reserve(len + part.len())?;
+                    o.push_str(prefix.unwrap_or_default());
+                    out.insert(o)
+                }
+            };
+            o.try_reserve(part.len())?;
+            o.push_str(part);
+            len += part.len();
+            Ok(())
+        })?;
+        let text = match (out, held) {
+            (None, Some(h)) if h.len() == len => return Ok(None),
+            (Some(o), _) => o,
+            (None, h) => h.and_then(|h| h.get(..len)).unwrap_or_default().to_owned(),
+        };
+        #[cfg(debug_assertions)]
+        {
+            self.counts.copied += text.len() as u64;
+        }
+        Ok(Some(text))
+    }
+
+    /// A value the reply built anew, counted.
+    fn built(&mut self, v: Value) -> Value {
+        #[cfg(debug_assertions)]
+        {
+            self.counts.built += 1;
+        }
+        v
     }
 
     fn open(&mut self, depth: usize) -> Result<(), CoreFault> {
@@ -411,6 +572,19 @@ impl<'b> Reader<'b> {
         {
             self.counts.numbers += 1;
         }
+        // A plain integer of at most 15 digits is exact in binary64, as the parser gives it;
+        // a negative zero and every other lexeme go to the parser.
+        let digits = self.lexeme.strip_prefix('-').unwrap_or(&self.lexeme);
+        if digits.len() <= 15 && digits.bytes().all(|b| b.is_ascii_digit()) && digits != "0" {
+            let n = digits
+                .bytes()
+                .fold(0u64, |n, b| n * 10 + u64::from(b - b'0')) as f64;
+            return Ok(if digits.len() < self.lexeme.len() {
+                -n
+            } else {
+                n
+            });
+        }
         let number: serde_json::Number = self.lexeme.parse().map_err(|_| Bad)?;
         number.as_f64().ok_or(Bad)
     }
@@ -429,6 +603,22 @@ impl<'b> Reader<'b> {
             self.push()?;
         }
         Ok(())
+    }
+}
+
+/// Whether `a` is `b` as the evaluator's sign-preserving equivalence sees it, read without
+/// descending: one allocation for a string, record or list, equal bits for a number.
+pub(crate) fn identical(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::List(a), Value::List(b)) | (Value::Record(a), Value::Record(b)) => {
+            exact_plan::Items::ptr_eq(a, b)
+        }
+        (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::Unit, Value::Unit) => true,
+        (Value::Option(None), Value::Option(None)) => true,
+        (Value::Option(Some(a)), Value::Option(Some(b))) => std::rc::Rc::ptr_eq(a, b),
+        _ => Value::same_str(a, b),
     }
 }
 

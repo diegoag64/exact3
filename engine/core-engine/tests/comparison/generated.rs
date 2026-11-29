@@ -5,6 +5,14 @@
 //! census mostly refuses checks nothing, so each table asserts how many it admitted.
 use super::*;
 
+#[path = "absolute.rs"]
+mod absolute;
+#[path = "buttons.rs"]
+mod buttons;
+#[path = "columns.rs"]
+mod columns;
+#[path = "differences.rs"]
+mod differences;
 #[path = "edits.rs"]
 mod edits;
 #[path = "fit.rs"]
@@ -137,7 +145,15 @@ pub struct Tally {
     /// Each admitted program the engines disagree on, with the first difference.
     pub differ: Vec<String>,
     pub lines: String,
+    /// Programs the core refused at open while the current engine opened them: a
+    /// difference, unless the table permits such a refusal and pins its count.
+    pub open_refused: usize,
+    /// The one fault a table permits the core to refuse an open with, by name.
+    pub permit_open_refusal: Option<&'static str>,
 }
+
+/// The first difference of a run the core refused at open and the current engine did not.
+const OPEN_REFUSAL: &str = "open\tcanonical URL or refusal reason: core Err(";
 
 impl Tally {
     pub fn note(&mut self, name: &str, outcome: Outcome) {
@@ -165,6 +181,15 @@ impl Tally {
                     self.unit += 1;
                     ("unit", detail)
                 }
+                (Some(d), _)
+                    if d.starts_with(OPEN_REFUSAL)
+                        && self
+                            .permit_open_refusal
+                            .is_some_and(|f| d.ends_with(&format!("Refused(Fault({f}))"))) =>
+                {
+                    self.open_refused += 1;
+                    ("open-refused", d)
+                }
                 (Some(d), _) => {
                     self.differ.push(format!("{name}\t{d}"));
                     ("differs", d)
@@ -186,10 +211,11 @@ impl Tally {
             std::fs::write(Path::new(&dir).join(format!("{table}.tsv")), &self.lines).unwrap();
         }
         println!(
-            "{table}: {} equal, {} unit, {} differs, {} uncompiled, refused {:?}",
+            "{table}: {} equal, {} unit, {} differs, {} refused at open, {} uncompiled, refused {:?}",
             self.equal,
             self.unit,
             self.differ.len(),
+            self.open_refused,
             self.uncompiled,
             self.refused
         );
@@ -222,6 +248,67 @@ impl Tally {
     }
 }
 
+impl Tally {
+    /// A failure for each named case whose class is not the one stated: `equal`, `unit`,
+    /// or a refusal that carries the stated key.
+    pub fn expect(&self, table: &str, cases: &[(&str, &str)]) -> Vec<String> {
+        let mut failures = vec![];
+        for &(case, want) in cases {
+            let found = self.lines.lines().find_map(|l| {
+                let (class, detail) = l.strip_prefix(case)?.strip_prefix('\t')?.split_once('\t')?;
+                (!class.contains('\t')).then_some((class, detail))
+            });
+            let met = match found {
+                Some(("equal", _)) => want == "equal",
+                Some(("unit", _)) => want == "unit",
+                Some(("open-refused", _)) => want == "open-refused",
+                Some(("refused", keys)) => keys.split(' ').any(|k| k == want),
+                _ => false,
+            };
+            if !met {
+                failures.push(format!("{table}\t{case}\twants {want}, was {found:?}"));
+            }
+        }
+        failures
+    }
+
+    /// A failure unless the table admitted exactly the count pinned for this build's
+    /// catalogue (`None` where no row runs the table on that catalogue).
+    pub fn pinned(&self, table: &str, counts: [Option<usize>; 5]) -> Vec<String> {
+        let want = counts[catalogue_column()];
+        if want.is_some_and(|n| n == self.admitted()) {
+            return vec![];
+        }
+        vec![format!(
+            "{table}: admitted {} programs, pinned at {want:?} for this catalogue",
+            self.admitted()
+        )]
+    }
+}
+
+/// Seed: a pinned count one over what was admitted, a named case wanted equal that was
+/// refused and a refusal wanted under another key each fail.
+#[test]
+fn a_pinned_count_or_a_named_case_that_moved_is_refused() {
+    let mut tally = Tally::default();
+    tally.note("a\tb", Outcome::Refused("layout.flex-shrink".into()));
+    tally.equal += 1;
+    writeln!(tally.lines, "c\tequal\t").unwrap();
+    assert!(tally
+        .expect("t", &[("a\tb", "layout.flex-shrink"), ("c", "equal")])
+        .is_empty());
+    assert_eq!(tally.expect("t", &[("a\tb", "equal")]).len(), 1);
+    assert_eq!(
+        tally
+            .expect("t", &[("a\tb", "layout.absolute-geometry")])
+            .len(),
+        1
+    );
+    assert_eq!(tally.expect("t", &[("missing", "equal")]).len(), 1);
+    assert!(tally.pinned("t", [Some(1); 5]).is_empty());
+    assert_eq!(tally.pinned("t", [Some(2); 5]).len(), 1);
+}
+
 /// Seed: a case equal on main noted as one unit off is refused by name.
 #[test]
 fn a_case_equal_on_main_and_unit_now_is_refused() {
@@ -243,4 +330,13 @@ fn a_case_equal_on_main_and_unit_now_is_refused() {
         failures.iter().any(|f| f.contains("was equal on main")),
         "{failures:?}"
     );
+}
+
+#[test]
+#[ignore = "prints the outcome of the source in EXACT_FIT_PROBE"]
+fn outcome_probe() {
+    let source = std::env::var("EXACT_FIT_PROBE").unwrap().replace('|', "\n");
+    let mut tally = Tally::default();
+    tally.note("probe", outcome(&source, 2));
+    print!("{}", tally.lines);
 }

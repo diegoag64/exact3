@@ -253,6 +253,7 @@ grow = [
   [249, "The iOS Simulator row reserves the simulator, so it runs in the chain the other Simulator rows share, and the browser check's reading is measured."],
   [14, "The core cost rows add the two engines' Rows and Notes readings, their peak footprints and release products to the macOS path."],
   [60, "The measured interior-edge, mesh sweep and mesh save row extends the measured cold replay."],
+  [98, "The field-event catalogue row runs the three placement families and lengthens the measured critical path."],
   [226, "The windowed Metal pacing row runs 600-frame readings on both paths at two rates and a thousand cycles of five events in the GPU workspace's build directory chain."],
   [1744, "The native parts row carries its measured reading into the measured-only cold replay at 9,303 seconds rounded up."],
   [23, "The native parts and instrument readings meet the measured heap admission and swept physics rows at 9376.630 seconds in the merged cold replay."],
@@ -269,4 +270,5 @@ grow = [
   [3, "The native parts reading and the keyed shader catalogue meet at 9694.336 seconds in the merged measured cold replay."],
   [2, "The native host's Metal window row, which now also checks a refused start, a read before attachment and the window server's colours, and its link row, which builds the Metal example without the wgpu feature, extend the build directory's chain in the measured cold replay."],
   [20, "the Metal window, link and pacing rows of the native game host"],
+  [84, "the incremental core's Notes plan, structural revisions from the change and replies decoded against the held value"],
 ]

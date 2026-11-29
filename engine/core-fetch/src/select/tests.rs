@@ -33,12 +33,16 @@ fn a_reply_is_read_converted_and_projected_once() {
             bytes: bytes.len() as u64,
             numbers: numbers as u64,
             values: 3 * k as u64 + 1,
+            built: 2 * k as u64 + 1,
+            // Each record into the list, and each name's bytes into its string.
+            copied: (k + (0..k).map(|i| format!("row {i}").len()).sum::<usize>()) as u64,
         };
         for repeat in [false, true] {
             let selection = Selection {
                 pointer: &pointer,
                 shape: &shape,
                 errors: false,
+                held: None,
                 repeat,
             };
             let start = std::time::Instant::now();
@@ -63,4 +67,125 @@ fn a_reply_is_read_converted_and_projected_once() {
             );
         }
     }
+}
+
+/// A reply decoded against the list it replaces builds only what it changes: one changed
+/// record's string, the record and the list, at sizes eightfold apart, every other record
+/// the held one's allocation; an equal reply is the held list itself. The seed decodes
+/// without the held list and builds every record again, which the same bound refuses.
+#[test]
+fn a_reply_decoded_against_the_held_list_builds_only_what_changed() {
+    let shape = Shape::List(Box::new(Shape::Record(vec![
+        ("name".into(), Shape::String),
+        ("n".into(), Shape::Number),
+    ])));
+    let pointer = vec!["items".to_owned()];
+    let decode = |bytes: &[u8], held: Option<&Value>| {
+        let selection = Selection {
+            pointer: &pointer,
+            shape: &shape,
+            errors: false,
+            held,
+            repeat: false,
+        };
+        select(bytes, &selection)
+    };
+    for k in [16, 128] {
+        let (bytes, _) = body(k);
+        let held = decode(&bytes, None).0.unwrap();
+        let changed =
+            String::from_utf8(bytes.clone())
+                .unwrap()
+                .replacen("\"row 0\"", "\"row zero\"", 1);
+        for (seed, against) in [(false, Some(&held)), (true, None)] {
+            let (value, counts) = decode(changed.as_bytes(), against);
+            let (Some(Value::List(items)), Value::List(kept)) = (&value, &held) else {
+                panic!("a projected list")
+            };
+            let Value::Record(first) = &items[0] else {
+                panic!("a record")
+            };
+            assert_eq!(first[0].as_str(), Some("row zero"));
+            let shared = (1..k).filter(|&i| identical(&items[i], &kept[i])).count();
+            println!("{k} records, seed={seed}: {counts:?}, {shared} shared");
+            if seed {
+                assert!(counts.built > 3, "the seed exceeds the bound: {counts:?}");
+            } else {
+                assert!(counts.built <= 3, "{counts:?}");
+                assert_eq!(shared, k - 1);
+            }
+        }
+        let (equal, counts) = decode(&bytes, Some(&held));
+        assert!(
+            identical(equal.as_ref().unwrap(), &held),
+            "the held list itself"
+        );
+        assert_eq!(counts.built, 0);
+        // Nothing is copied to find it equal: no list of the held records, no titles.
+        assert_eq!(counts.copied, 0, "{counts:?}");
+    }
+}
+
+/// Whether the equal reply's decode copied anything, with the list built eagerly: the seed
+/// the equal-reply check refuses.
+#[test]
+fn an_equal_reply_copies_nothing() {
+    let shape = Shape::List(Box::new(Shape::Record(vec![(
+        "name".into(),
+        Shape::String,
+    )])));
+    let pointer = vec!["items".to_owned()];
+    for k in [16, 128] {
+        let (bytes, _) = body(k);
+        let decode = |held: Option<&Value>| {
+            let selection = Selection {
+                pointer: &pointer,
+                shape: &shape,
+                errors: false,
+                held,
+                repeat: false,
+            };
+            select(&bytes, &selection)
+        };
+        let held = decode(None).0.unwrap();
+        let (equal, counts) = decode(Some(&held));
+        assert!(identical(equal.as_ref().unwrap(), &held));
+        assert_eq!((counts.built, counts.copied), (0, 0), "{counts:?}");
+    }
+}
+
+/// An empty record or list is a value of its shape whatever the held value is: a record
+/// with no fields where nothing was held, and an empty list or record where the held value
+/// has another shape, are built, not taken from the held value.
+#[test]
+fn an_empty_record_or_list_is_built_against_a_held_value_of_another_shape() {
+    let pointer: Vec<String> = vec![];
+    let decode = |bytes: &[u8], shape: &Shape, held: Option<&Value>| {
+        let selection = Selection {
+            pointer: &pointer,
+            shape,
+            errors: false,
+            held,
+            repeat: false,
+        };
+        select(bytes, &selection).0
+    };
+    let empty = Shape::Record(vec![]);
+    let records = Shape::List(Box::new(empty.clone()));
+    let held = Value::list(vec![]);
+    let Some(Value::List(items)) = decode(b"[{}]", &records, Some(&held)) else {
+        panic!("a list of one empty record")
+    };
+    assert!(matches!(&items[..], [Value::Record(r)] if r.is_empty()));
+    let number = Value::Number(1.0);
+    let list = decode(b"[]", &records, Some(&number));
+    assert!(
+        matches!(&list, Some(Value::List(l)) if l.is_empty()),
+        "{list:?}"
+    );
+    let record = decode(b"{}", &empty, Some(&number));
+    assert!(
+        matches!(&record, Some(Value::Record(r)) if r.is_empty()),
+        "{record:?}"
+    );
 }

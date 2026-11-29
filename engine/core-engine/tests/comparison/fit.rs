@@ -29,14 +29,35 @@ const DIRECTION: [&str; 2] = ["", " direction=\"rtl\""];
 /// The wrapper between the parent and the target in the nested half.
 const WRAPPER: &str = "column align-items=\"center\"";
 
+/// The target's children: two fixed boxes, or two texts the host measures.
+const CHILDREN: [[&str; 2]; 2] = [
+    ["view width=40 height=10", "view width=40 height=10"],
+    ["text \"one\"", "text \"two words\""],
+];
+
 /// Every generated case: its name and source.
 pub fn cases() -> Vec<(String, String)> {
     let mut out = Vec::new();
+    for measured in [false, true] {
+        out.extend(sized(measured));
+    }
+    out
+}
+
+fn sized(measured: bool) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let [first, second] = CHILDREN[usize::from(measured)];
+    // Measured content is read where the target's width is its content's.
+    let sizes: &[&str] = if measured { &SIZES[..1] } else { &SIZES };
     for nested in [false, true] {
         for parent in PARENTS {
             for (t, target) in TARGETS.iter().enumerate() {
-                let justify: &[&str] = if t == 3 { &JUSTIFY[..1] } else { &JUSTIFY };
-                for size in SIZES {
+                let justify: &[&str] = if t == 3 || measured {
+                    &JUSTIFY[..1]
+                } else {
+                    &JUSTIFY
+                };
+                for size in sizes {
                     for j in justify {
                         for item in SELF {
                             for direction in DIRECTION {
@@ -48,11 +69,12 @@ pub fn cases() -> Vec<(String, String)> {
                                 }
                                 let p = " ".repeat(pad);
                                 s += &format!("{p}{target}{size}{j}{direction}\n");
-                                s += &format!("{p}  view width=40 height=10{item}\n");
-                                s += &format!("{p}  view width=40 height=10\n");
+                                s += &format!("{p}  {first}{item}\n");
+                                s += &format!("{p}  {second}\n");
                                 let name = format!(
-                                    "{}\t{parent}\t{target}{size}{j}{item}{direction}",
-                                    if nested { "nested" } else { "direct" }
+                                    "{}{}\t{parent}\t{target}{size}{j}{item}{direction}",
+                                    if nested { "nested" } else { "direct" },
+                                    if measured { "\tmeasured" } else { "" }
                                 );
                                 out.push((name, s));
                             }
@@ -93,14 +115,63 @@ pub fn run(cases: &[(String, String)], edits: usize) -> Vec<Outcome> {
     results.into_iter().map(|r| r.1).collect()
 }
 
+/// Named members: a box an automatic one it stretches holds, whose width a sized view or
+/// image gives, is refused; a definite width around measured text stops the search, and
+/// a sized view directly in the box is laid out.
+fn members() -> Vec<(String, String, &'static str)> {
+    let page = |inner: &str| {
+        let mut s =
+            String::from("component App\n  view\n    column width=200 align-items=\"start\"\n");
+        for line in inner.lines() {
+            s += &format!("      {line}\n");
+        }
+        s
+    };
+    let image = "image \"/first.svg\" alt=\"Picture\" width=40 height=10";
+    vec![
+        (
+            "image-through-a-block".into(),
+            page(&format!("column\n  view\n    {image}")),
+            "layout.fit-content",
+        ),
+        (
+            "sized-view-through-a-block".into(),
+            page("column\n  view\n    view width=40 height=10"),
+            "layout.fit-content",
+        ),
+        (
+            "fixed-block-holding-text".into(),
+            page("column\n  view width=40\n    text \"t\""),
+            "equal",
+        ),
+        (
+            "sized-view-directly".into(),
+            page("view\n  view width=40 height=10"),
+            "equal",
+        ),
+    ]
+}
+
 #[test]
 fn containers_that_size_to_their_content_lay_out_alike_in_both_engines() {
-    let all = cases();
+    let mut all = cases();
+    let named = members();
+    all.extend(
+        named
+            .iter()
+            .map(|(n, s, _)| (format!("member\t{n}"), s.clone())),
+    );
     let mut tally = Tally::default();
     for ((name, _), outcome) in all.iter().zip(run(&all, 0)) {
         tally.note(name, outcome);
     }
-    let failures = tally.check("fit-content", 1000);
+    let mut failures = tally.check("fit-content", 1000);
+    let wanted: Vec<_> = named
+        .iter()
+        .map(|(n, _, want)| (format!("member\t{n}"), *want))
+        .collect();
+    let wanted: Vec<_> = wanted.iter().map(|(n, w)| (n.as_str(), *w)).collect();
+    failures.extend(tally.expect("fit-content", &wanted));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

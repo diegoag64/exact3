@@ -31,4 +31,5 @@ exact_core_plan::Links {
     data: None,
     fetches: None,
     theme: None,
+    placement: &exact_core::layout_seam::Placement { absolute: None, button_boxes: None },
 }

@@ -59,6 +59,9 @@ pub enum CoreFault {
     StaleBase,
     BudgetExceeded,
     StaleScope,
+    /// A column's items overflow the height its insets give it and one of them can
+    /// shrink: the current engine would shrink it, and the core does not.
+    ShrinkUnsupported,
 }
 impl From<TryReserveError> for CoreFault {
     fn from(_: TryReserveError) -> Self {

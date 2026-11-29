@@ -15,7 +15,7 @@ fn in_place_equals_rebuild(engine: &mut CoreEngine<'_>) {
     let mut numbers = engine.numbers.clone();
     let cold = engine
         .sites
-        .project(session.core(), &engine.entries, &mut numbers)
+        .project::<true>(session.core(), &engine.entries, &mut numbers)
         .unwrap();
     assert_eq!(engine.last.as_ref().unwrap().tables, cold.tables);
 }
@@ -589,4 +589,92 @@ fn refused_revisions_live_and_end_with_their_construction() {
         remounted.post_shown(identity, lost.revision, generation, submit),
         Verdict::WrongSession
     );
+}
+
+/// A product that can neither edit nodes nor change its route has no visit a row decides:
+/// a property update on its back action's node projects that one site, at 8 and 64 static
+/// rows, and builds nothing from the whole projection.
+#[cfg(not(exact_native))]
+#[test]
+fn a_property_update_without_edits_projects_only_its_site() {
+    let mut taken = vec![];
+    for rows in [8, 64] {
+        let source = format!(
+            "component App\n  state label = \"a\"\n  action go(v: string)\n    label = v\n  view\n    main navigationBack=\"back\" aria-label=label\n      text \"go\" input=go testId=\"go\"\n{}",
+            "      text \"static\"\n".repeat(rows)
+        );
+        let plan = contract::compile(&source).unwrap();
+        let viewport = Viewport {
+            width: 320.,
+            height: 640.,
+            font: 16.,
+        };
+        let links = exact_core_link::DYNAMIC;
+        let mut engine =
+            CoreEngine::<'_, true, false>::product(&plan, 7, test_host(viewport), links).unwrap();
+        engine.open("/").unwrap();
+        let settle = |e: &mut CoreEngine<'_, true, false>| {
+            while let Some(r) = e.take_revision().unwrap() {
+                let h = r.header;
+                let a = Acknowledgement::new(h.session, h.revision, h.generation);
+                assert_eq!(e.acknowledge(a), Verdict::Accepted);
+            }
+        };
+        settle(&mut engine);
+        let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find {
+            test_id: "go".into(),
+        }) else {
+            panic!("the input")
+        };
+        let before = engine.table_work().unwrap();
+        engine.post(Event::Text {
+            node,
+            text: "b".into(),
+        });
+        engine.run();
+        settle(&mut engine);
+        let after = engine.table_work().unwrap();
+        let whole = after.whole_projections - before.whole_projections;
+        let sites = after.sites_projected - before.sites_projected;
+        println!("{rows} static rows: {sites} sites, {whole} whole projections");
+        taken.push((whole, sites));
+    }
+    assert_eq!(taken[0], taken[1], "the same work at both sizes");
+    assert_eq!(taken[0].0, 0, "no whole projection");
+}
+
+/// A routed plan with `visits` visits, each with its own keyed column, all relabelled in one
+/// turn: the entries' recomputation compares and inspects in proportion to the visits, at 4
+/// and 32 visits, not their square.
+#[cfg(not(exact_native))]
+#[test]
+fn relabelling_every_visit_recomputes_entries_in_proportion() {
+    let source = "routes nav\n  home \"/\"\n    item \"/i/:id\"\n  notfound\ncomponent App\n  state n = 0\n  state mark = \"m\"\n  action deeper\n    let next = n + 1\n    n = next\n    nav = push(nav, path(\"item\", `${next}`))\n  action remark\n    mark = `${mark}!`\n  view\n    main navigationKey=`${top(nav).id}` width=\"100%\" height=\"100%\"\n      for e in stack(nav) key=e.id\n        column navigationKey=`${e.id}` position=\"absolute\" inset=0 aria-label=mark\n          button press=deeper testId=\"deeper\"\n            text \"Deeper\"\n          button press=remark testId=\"remark\"\n            text \"Remark\"\n";
+    let plan = contract::compile(source).unwrap();
+    let mut per = vec![];
+    for visits in [4u64, 32] {
+        let mut host = crate::failure_tests::Host::new(&plan);
+        let settle = |host: &mut crate::failure_tests::Host<'_>| {
+            use crate::failure_tests::Op;
+            while host.apply(&Op::Present).starts_with("taken") {}
+        };
+        use crate::failure_tests::Op;
+        assert_eq!(host.apply(&Op::Open("/")), "Ok(\"/\")");
+        settle(&mut host);
+        for _ in 1..visits {
+            assert!(host.apply(&Op::Press("deeper")).contains("Accepted"));
+            settle(&mut host);
+        }
+        let before = host.engine.table_work().unwrap();
+        assert!(host.apply(&Op::Press("remark")).contains("Accepted"));
+        settle(&mut host);
+        let after = host.engine.table_work().unwrap();
+        assert_eq!(after.whole_projections, before.whole_projections);
+        let compared = (after.entries_compared - before.entries_compared)
+            + (after.keys_compared - before.keys_compared);
+        println!("{visits} visits: {compared} entries compared and candidates inspected");
+        per.push(compared);
+    }
+    // Linear: the work at 32 visits is at most eight times the work at 4, and a little.
+    assert!(per[1] <= 8 * per[0] + 8, "{per:?}");
 }

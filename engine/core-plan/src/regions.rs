@@ -12,6 +12,9 @@ pub fn shape(p: &Plan) -> Result<Template, &'static str> {
             if crate::sites::button(p, n) {
                 return Some(LayoutKind::Button);
             }
+            if crate::sites::button_box(p, n) {
+                return Some(LayoutKind::ButtonBox);
+            }
             match lookup(&super::ordinal("node", catalog::NODES, n.node_type.into())) {
                 Some(Lower::Node(kind)) => Some(kind),
                 _ => None,

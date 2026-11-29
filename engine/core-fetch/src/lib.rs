@@ -119,16 +119,25 @@ fn encode_json(json: &Json, out: &mut String) {
     }
 }
 
-fn reply(plan: &Plan, row: &FetchesRow, ty: TypesId, body: &[u8]) -> Option<Value> {
-    decode(plan, row, ty, body).0
+fn reply(
+    plan: &Plan,
+    row: &FetchesRow,
+    ty: TypesId,
+    body: &[u8],
+    held: Option<&Value>,
+) -> Option<Value> {
+    decode(plan, row, ty, body, held).0
 }
 
-/// The reply projected against the destination type, with the work it took.
+/// The reply projected against the destination type, with the work it took. What it
+/// leaves equal to `held` is `held`'s own allocation; a value shared with `held` already
+/// conforms.
 pub fn decode(
     plan: &Plan,
     row: &FetchesRow,
     ty: TypesId,
     body: &[u8],
+    held: Option<&Value>,
 ) -> (Option<Value>, select::Counts) {
     let refused = (None, select::Counts::default());
     let Ok(shape) = Shape::from_plan(plan, ty) else {
@@ -150,9 +159,26 @@ pub fn decode(
         pointer: &pointer,
         shape: &shape,
         errors: plan.str(row.body) == "graphql",
+        held,
         #[cfg(test)]
         repeat: false,
     };
     let (value, counts) = select::select(body, &selection);
-    (value.filter(|value| value.conforms(plan, ty)), counts)
+    (value.filter(|v| conforms(plan, ty, v, held)), counts)
+}
+
+/// Whether `v` conforms to `ty`; what it shares with `held`, which conforms, is not read.
+fn conforms(plan: &Plan, ty: TypesId, v: &Value, held: Option<&Value>) -> bool {
+    if held.is_some_and(|h| select::identical(v, h)) {
+        return true;
+    }
+    let row = plan.type_(ty);
+    match (row.kind, v, held) {
+        (exact_plan::TypeKind::List, Value::List(items), Some(Value::List(kept))) => {
+            let Some(elem) = row.elem else { return false };
+            plan.list_length_violation(ty, items.len()).is_none()
+                && (items.iter().enumerate()).all(|(i, x)| conforms(plan, elem, x, kept.get(i)))
+        }
+        _ => v.conforms(plan, ty),
+    }
 }

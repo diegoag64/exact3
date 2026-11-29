@@ -11,6 +11,9 @@ pub(super) enum Kind {
     CatalogueFetch,
     CatalogueRoute,
     CatalogueMutation,
+    /// Notes and the plans shaped like it: a list at `/`, a note at `/notes/:id`.
+    CatalogueNotes,
+    CatalogueNotesMutation,
 }
 
 impl Kind {
@@ -229,7 +232,15 @@ pub(super) fn catalogue() -> Vec<Fixture> {
             if plan.fetches.is_empty() {
                 return None;
             }
-            let kind = if !plan.mutations.is_empty() {
+            let notes = plan
+                .routes
+                .iter()
+                .any(|r| plan.str(r.pattern) == "/notes/:id");
+            let kind = if notes && plan.mutations.is_empty() {
+                Kind::CatalogueNotes
+            } else if notes {
+                Kind::CatalogueNotesMutation
+            } else if !plan.mutations.is_empty() {
                 Kind::CatalogueMutation
             } else if plan.routes.is_empty() {
                 Kind::CatalogueFetch

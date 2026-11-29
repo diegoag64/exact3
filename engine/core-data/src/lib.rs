@@ -20,7 +20,9 @@ pub type DataLink = fn(&Plan, Lower, Option<FetchLink>) -> Result<Box<dyn Book>,
 pub const SOURCES: DataLink = lower;
 
 pub type FetchRequest = fn(&Plan, &FetchesRow, &[Value]) -> Option<HttpRequest>;
-pub type FetchReply = fn(&Plan, &FetchesRow, TypesId, &[u8]) -> Option<Value>;
+/// A reply decoded against the value its target holds: what the reply leaves equal is the
+/// held value's own allocation.
+pub type FetchReply = fn(&Plan, &FetchesRow, TypesId, &[u8], Option<&Value>) -> Option<Value>;
 
 #[derive(Clone, Copy)]
 pub struct FetchLink {
@@ -147,9 +149,9 @@ impl Resource {
         self.fetch.is_some()
     }
 
-    pub fn decode(&self, plan: &Plan, body: &[u8]) -> Option<Value> {
+    pub fn decode(&self, plan: &Plan, body: &[u8], held: Option<&Value>) -> Option<Value> {
         let (row, fetch) = self.fetch.as_ref()?;
-        (fetch.reply)(plan, row, self.ty, body)
+        (fetch.reply)(plan, row, self.ty, body, held)
     }
 }
 
@@ -487,7 +489,8 @@ impl Data {
         fetch: usize,
         body: &[u8],
     ) -> Option<Value> {
-        (self.fetch_link?.reply)(plan, &plan.fetches[fetch], plan.mutations[index].ty, body)
+        let row = &plan.fetches[fetch];
+        (self.fetch_link?.reply)(plan, row, plan.mutations[index].ty, body, None)
     }
 
     pub fn take_calls(&mut self) -> Vec<Issued> {

@@ -11,7 +11,8 @@ pub struct TableCounters {
     pub rows_reconciled: u64,
     /// Binding bodies evaluated: the demand graph's and every rendered node's fields.
     pub bindings_run: u64,
-    /// Keys read or compared to match a collection's rows with a render's.
+    /// Keys read or compared to match a collection's rows with a render's, and the keyed
+    /// nodes a structural revision's navigation entries inspect.
     pub keys_compared: u64,
     /// Scene nodes a publication built from the session's rows.
     pub sites_projected: u64,
@@ -21,6 +22,14 @@ pub struct TableCounters {
     pub acknowledgement_visits: u64,
     /// Bytes of retained scene copied to build or keep a revision.
     pub bytes_copied: u64,
+    /// Retained nodes whose place in the kept projection an edit before them moved.
+    pub positions_shifted: u64,
+    /// Places in the kept projection a structural revision's installation visits: each
+    /// row of a changed parent's run, and each row after a run that changes the length.
+    pub positions_visited: u64,
+    /// Revisions against an acknowledged one built from the whole projection: a change only
+    /// a walk can publish.
+    pub whole_projections: u64,
 }
 
 /// The counters a session keeps, written through a shared reference so that a publisher

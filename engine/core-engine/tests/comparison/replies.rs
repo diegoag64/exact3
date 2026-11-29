@@ -461,6 +461,40 @@ fn schedules(kind: plans::Kind) -> Vec<(&'static str, Vec<Input>)> {
             ("never", vec![Observe]),
         ];
     }
+    if matches!(
+        kind,
+        plans::Kind::CatalogueNotes | plans::Kind::CatalogueNotesMutation
+    ) {
+        let list = Bytes(br#"[{"id":1,"title":"one"},{"id":2,"title":"two"}]"#);
+        let one = Bytes(br#"{"id":1,"title":"one"}"#);
+        let mut out = vec![
+            ("list", vec![Reply(0, list)]),
+            (
+                "deep-link-reversed",
+                vec![Open("/notes/1"), Reply(1, one), Reply(0, list)],
+            ),
+            (
+                "late-detail",
+                vec![Reply(0, list), Press("row-1"), Open("/"), Reply(1, one)],
+            ),
+            ("missing", vec![Reply(0, Missing)]),
+            ("never", vec![Observe]),
+        ];
+        if kind == plans::Kind::CatalogueNotesMutation {
+            out.push((
+                "save-and-refresh",
+                vec![
+                    Reply(0, list),
+                    Press("row-1"),
+                    Reply(1, one),
+                    Press("save"),
+                    Reply(2, one),
+                    Drain(false, list),
+                ],
+            ));
+        }
+        return out;
+    }
     if kind == plans::Kind::CatalogueMutation {
         let value = Bytes(br#"{"title":"fetched"}"#);
         return vec![

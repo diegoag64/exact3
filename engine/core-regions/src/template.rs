@@ -147,7 +147,7 @@ impl Template {
         if root.arm.is_some()
             || !matches!(
                 kind(&root),
-                Some(LayoutKind::Container | LayoutKind::Scroll)
+                Some(LayoutKind::Container | LayoutKind::Scroll | LayoutKind::ButtonBox)
             )
         {
             return Err("regions.container");

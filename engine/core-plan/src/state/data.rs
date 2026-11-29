@@ -198,13 +198,18 @@ impl Session<'_> {
             .is_some_and(|(data, target)| data.is_http(target))
     }
 
+    /// A reply decoded against the value its resource holds.
     pub fn decode_http(&self, cap: Capability, body: &[u8]) -> Option<Value> {
         let target = self.work_target(cap)?;
+        let held = match target {
+            exact_core_data::Target::Resource(index) => self.resource_value(index),
+            _ => None,
+        };
         self.state
             .as_ref()?
             .data
             .as_ref()?
-            .decode(self.plan, target, body)
+            .decode(self.plan, target, body, held)
     }
 
     pub fn take_cancelled(&mut self) -> Vec<u64> {

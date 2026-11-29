@@ -25,7 +25,7 @@ pub trait DataPath {
     fn work_events(&mut self) -> exact_core_plan::WorkEvents;
 }
 
-impl DataPath for CoreEngine<'_, false> {
+impl<const EDITS: bool> DataPath for CoreEngine<'_, false, EDITS> {
     fn deliver_reply(&mut self, _: &Capability, _: Reply) -> Verdict {
         Verdict::UnknownCapability
     }
@@ -40,7 +40,7 @@ impl DataPath for CoreEngine<'_, false> {
     }
 }
 
-impl DataPath for CoreEngine<'_, true> {
+impl<const EDITS: bool> DataPath for CoreEngine<'_, true, EDITS> {
     fn deliver_reply(&mut self, cap: &Capability, reply: Reply) -> Verdict {
         CoreEngine::deliver_reply(self, cap, reply)
     }
@@ -59,7 +59,7 @@ impl DataPath for CoreEngine<'_, true> {
     }
 }
 
-impl CoreEngine<'_> {
+impl<const EDITS: bool> CoreEngine<'_, true, EDITS> {
     pub(super) fn capability(&mut self, record: WorkCapability) -> Capability {
         let (info, stamp) = self
             .reply_epoch
@@ -203,7 +203,7 @@ impl CoreEngine<'_> {
     }
 }
 
-impl Calls for CoreEngine<'_> {
+impl<const EDITS: bool> Calls for CoreEngine<'_, true, EDITS> {
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
         let calls = self
             .session

@@ -107,20 +107,39 @@ const FAMILIES: &[Family] = &[
         users: &["source", "fetch"],
         bound: Some(24_576),
     },
+    // 61,304 B read on Linux with replies decoded against the held value, plus the 1,344 B
+    // that comparing each string with the held text as it is read and building a list from
+    // its first differing element add in the arm64 macOS Notes product (45,576 against
+    // 46,920): the sum is not yet read on Linux.
     Family {
         path: &["exact_core_fetch"],
         users: &["fetch"],
-        bound: Some(60_000),
+        bound: Some(61_304 + 1_384),
     },
     Family {
         path: &["exact_core_http"],
         users: &["fetch"],
         bound: Some(16_000),
     },
+    // 10,832 B read on Linux before a text kept its lines only at its own rounded width,
+    // plus the 3,132 B that rule adds to this family in the arm64 macOS style product
+    // (16,916 against 13,784): the sum is not yet read on Linux.
     Family {
         path: &["exact_core", "layout_seam", "container"],
         users: &["style", "scroll", "link", "flex", "branch", "keyed"],
-        bound: Some(10_823),
+        bound: Some(10_832 + 3_132),
+    },
+    // The out-of-flow pass and a button box's centring link only into a product whose
+    // plan has an absolutely positioned box or a pressable without a destination.
+    Family {
+        path: &["exact_core", "layout_seam", "absolute"],
+        users: &[],
+        bound: None,
+    },
+    Family {
+        path: &["exact_core", "layout_seam", "button_box"],
+        users: &[],
+        bound: None,
     },
     Family {
         path: &["exact_core_layout"],
@@ -658,7 +677,7 @@ fn a_family_over_its_bound_is_refused() {
         ("source", "exact_core_data", 112_000),
         ("source", "exact_core_data::lower", 32_768),
         ("source", "exact_core_plan::state::data", 24_576),
-        ("fetch", "exact_core_fetch", 60_000),
+        ("fetch", "exact_core_fetch", 61_304 + 1_384),
         ("fetch", "exact_core_http", 16_000),
     ] {
         let map = Map {

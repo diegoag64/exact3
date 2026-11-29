@@ -627,3 +627,47 @@ fn inherited_font_changes_within_one_grid_unit_remeasure_and_rollback() {
     assert!(refused.is_err());
     assert_eq!(observed(&s, text), after);
 }
+
+/// A mini-plan whose node is a button box, or an absolutely positioned box, boots only
+/// on a session that links the placement laying it out: without it the boot is refused
+/// before anything is published, and with it the same plan boots.
+#[test]
+fn placement_a_session_does_not_link_is_refused_before_publication() {
+    let plain = StyleIr::compile(&[]).unwrap();
+    let absolute =
+        StyleIr::compile(&[property(StylePropId::POSITION, StyleValue::Keyword(2))]).unwrap();
+    for (kind, style, name) in [
+        (LayoutKind::ButtonBox, &plain, "button box"),
+        (LayoutKind::Container, &absolute, "absolute box"),
+    ] {
+        let bytes = compile_layout_plan(
+            INTERIM_TEXT_PLAN,
+            &text_opcode_table(),
+            &[LayoutDescriptor {
+                kind,
+                parent: None,
+                space: Constraints::new(12800, 6400),
+                style,
+            }],
+        )
+        .unwrap();
+        for linked in [false, true] {
+            let mut s = CoreSession::new(9);
+            if linked {
+                s.set_placement(&Placement {
+                    absolute: Some(ABSOLUTE),
+                    button_boxes: Some(BUTTON_BOXES),
+                });
+            }
+            let booted = s.boot_plan(&bytes);
+            assert_eq!(
+                booted.is_ok(),
+                linked,
+                "{name}, linked {linked}: {booted:?}"
+            );
+            if !linked {
+                assert!(s.take_revision().is_none(), "{name}: nothing is published");
+            }
+        }
+    }
+}

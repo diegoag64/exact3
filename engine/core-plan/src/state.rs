@@ -1098,6 +1098,7 @@ pub fn boot_product<'p, const DATA: bool>(
     };
     let core = &mut session.core;
     core.set_container_solver(links.layout);
+    core.set_placement(links.placement);
     let admission =
         crate::inspect_selected::<DATA>(p, support::lookup, &mut Default::default(), links)?;
     admission.require_supported()?;

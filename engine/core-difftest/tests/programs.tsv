@@ -5,7 +5,7 @@ corpus/actions	26	0	0	0	19
 corpus/components	8	0	0	0	40
 corpus/counter.contract	1	0	0	0	0
 corpus/derives	3	0	0	0	2
-corpus/edge	9	0	0	1	45
+corpus/edge	11	0	0	1	43
 corpus/fns	1	0	0	0	4
 corpus/format	2	0	0	0	11
 corpus/lists	9	0	0	1	6
@@ -174,8 +174,8 @@ case	corpus/edge	"corpus/edge/select-option-whitespace.contract: a nonbreaking s
 case	corpus/edge	"corpus/edge/select-option-whitespace.contract: a nonbreaking space is no whitespace"	refused	layout.control-metrics
 case	corpus/edge	"corpus/edge/select-unknown-option.contract: unknown option"	refused	layout.control-metrics
 case	corpus/edge	"corpus/edge/select-unknown-option.contract: disabled option"	refused	layout.control-metrics
-case	corpus/edge	"corpus/edge/tap-child-of-button.contract: tap the button"	refused	layout.button-table-item
-case	corpus/edge	"corpus/edge/tap-child-of-button.contract: tap a child text"	refused	layout.button-table-item
+case	corpus/edge	"corpus/edge/tap-child-of-button.contract: tap the button"	equal
+case	corpus/edge	"corpus/edge/tap-child-of-button.contract: tap a child text"	equal
 case	corpus/edge	"corpus/edge/time-bounds.contract: seconds at the maximum"	refused	layout.control-metrics
 case	corpus/edge	"corpus/edge/time-bounds.contract: a reversed range wraps"	refused	layout.control-metrics
 case	corpus/edge	"corpus/edge/time-bounds.contract: a later year"	refused	layout.control-metrics
@@ -684,14 +684,14 @@ case	corpus/typescript	"corpus/typescript/uppercase.contract: 'ᾳ'.toUpperCase(
 case	corpus/typescript	"corpus/typescript/uppercase.contract: 'ὀδυσσεύς'.toUpperCase()"	refused	stdlib.toUpperCase
 case	corpus/typescript	"corpus/typescript/uppercase.contract: 'i̇'.toUpperCase()"	refused	stdlib.toUpperCase
 case	corpus/views	"corpus/views/button-without-press.contract: a button without a press handler refuses and the next press runs"	equal
-case	corpus/views	"corpus/views/delete-row-components.contract: component props preserve list admission and the generated action"	refused	layout.button-table-item
-case	corpus/views	"corpus/views/delete-row-components.contract: an enum argument is admitted as its string is"	refused	layout.button-table-item
-case	corpus/views	"corpus/views/delete-row-contexts.contract: delete expands through regions in grouped and cell lists"	refused	layout.button-table-item
-case	corpus/views	"corpus/views/delete-row-contexts.contract: authored attributes override a class's admission and nested lists start their own context"	refused	layout.button-table-item
-case	corpus/views	"corpus/views/delete-row-contexts.contract: an authored grouped swipe takes precedence and a cell still expands delete"	refused	layout.button-table-item
-case	corpus/views	"corpus/views/delete-row-contexts.contract: authored and class attributes override a grouped row's layout"	refused	layout.button-table-item
-case	corpus/views	"corpus/views/delete-row-contexts.contract: delete outside an admitted row generates no button"	refused	layout.button-table-item
-case	corpus/views	"corpus/views/delete-rows.contract: a row's delete button runs its action and respects its lock"	refused	layout.button-table-item
+case	corpus/views	"corpus/views/delete-row-components.contract: component props preserve list admission and the generated action"	refused	layout.button-box-fit
+case	corpus/views	"corpus/views/delete-row-components.contract: an enum argument is admitted as its string is"	refused	layout.button-box-fit
+case	corpus/views	"corpus/views/delete-row-contexts.contract: delete expands through regions in grouped and cell lists"	refused	layout.button-box-fit
+case	corpus/views	"corpus/views/delete-row-contexts.contract: authored attributes override a class's admission and nested lists start their own context"	refused	layout.button-box-fit
+case	corpus/views	"corpus/views/delete-row-contexts.contract: an authored grouped swipe takes precedence and a cell still expands delete"	refused	layout.button-box-fit
+case	corpus/views	"corpus/views/delete-row-contexts.contract: authored and class attributes override a grouped row's layout"	refused	layout.button-box-fit
+case	corpus/views	"corpus/views/delete-row-contexts.contract: delete outside an admitted row generates no button"	refused	layout.button-box-fit
+case	corpus/views	"corpus/views/delete-rows.contract: a row's delete button runs its action and respects its lock"	refused	layout.button-box-fit
 case	corpus/views	"corpus/views/each-empty.contract: empty each"	equal
 case	corpus/views	"corpus/views/nested-regions.contract: regions"	refused	opcode.LoadBound
 case	corpus/views	"corpus/views/press-on-child.contract: direct dispatch to a label has no press handler"	equal

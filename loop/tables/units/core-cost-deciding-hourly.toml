@@ -1,4 +1,4 @@
-check = "cargo test --release -p exact-core-cost --test deciding -- --ignored --exact rows_on_both_engines cost_rows_turns_on_both_engines notes_on_both_engines consecutive_turns_on_both_engines --test-threads=1 --nocapture"
+check = "cargo test --release -p exact-core-cost --test deciding -- --ignored --exact rows_on_both_engines cost_rows_turns_on_both_engines notes_on_both_engines consecutive_turns_on_both_engines notes_consecutive_turns_on_both_engines --test-threads=1 --nocapture"
 
 requires = ["test $(uname -s) = Darwin"]
 

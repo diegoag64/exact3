@@ -4,7 +4,9 @@
 #![forbid(unsafe_code)]
 pub mod classes;
 pub mod drive;
+pub mod notes;
 mod sources;
+pub use sources::keyed as keyed_source;
 pub use sources::parent as parent_source;
 pub use sources::scroll as scroll_source;
 
@@ -101,7 +103,8 @@ pub mod product {
                 pub const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), $plan));
                 pub const LINKS: exact_core_plan::Links =
                     include!(concat!(env!("OUT_DIR"), $links));
-                pub type Core<'p> = CoreEngine<'p, { LINKS.data.is_some() }>;
+                pub type Core<'p> =
+                    CoreEngine<'p, { LINKS.data.is_some() }, { exact_core_engine::edits(&LINKS) }>;
                 pub fn core(plan: &Plan) -> Core<'_> {
                     Core::product(plan, 7, host(), LINKS).unwrap()
                 }
@@ -110,25 +113,12 @@ pub mod product {
     }
     product!(rows, "/rows.plan", "/rows.links.rs");
     product!(scroll, "/scroll.plan", "/scroll.links.rs");
-    product!(notes_cut, "/notes_cut.plan", "/notes_cut.links.rs");
+    product!(notes, "/notes.plan", "/notes.links.rs");
 }
 
 /// The plan the current engine's Notes measurements compile, from the same source.
 pub fn notes_plan() -> Vec<u8> {
     compiled("apps/notes/app.contract")
-}
-pub use sources::NOTES_CUTS;
-pub fn notes_cut_source() -> String {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    sources::notes_cut(&std::fs::read_to_string(root.join("apps/notes/app.contract")).unwrap())
-}
-/// The cut copy compiled in Notes' place, so that it reads Notes' theme.
-pub fn notes_cut_plan() -> Vec<u8> {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let path = root.join("apps/notes/app.contract");
-    contract::compile_path_source(&path, &notes_cut_source())
-        .unwrap()
-        .encode()
 }
 pub fn hello_plan() -> Vec<u8> {
     compiled("apps/hello/app.contract")

@@ -33,6 +33,10 @@ pub const DYNAMIC: Links = Links {
     data: Some(exact_core_plan::SOURCES),
     fetches: Some(exact_core_fetch::FETCHES),
     theme: Some(exact_core_plan::THEME),
+    placement: &exact_core::layout_seam::Placement {
+        absolute: Some(exact_core::layout_seam::ABSOLUTE),
+        button_boxes: Some(exact_core::layout_seam::BUTTON_BOXES),
+    },
 };
 
 /// Inspect table rows and referenced bodies, without issuing work or booting.
@@ -144,9 +148,19 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     } else {
         "Some(exact_core_plan::THEME)"
     };
+    let absolute = if exact_core_plan::has_absolute(p) {
+        "Some(exact_core::layout_seam::ABSOLUTE)"
+    } else {
+        "None"
+    };
+    let button_boxes = if exact_core_plan::has_button_box(p) {
+        "Some(exact_core::layout_seam::BUTTON_BOXES)"
+    } else {
+        "None"
+    };
     writeln!(
         out,
-        "    run: {run},\n    layout: {layout},\n    inline: {inline},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n}}"
+        "    run: {run},\n    layout: {layout},\n    inline: {inline},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    placement: &exact_core::layout_seam::Placement {{ absolute: {absolute}, button_boxes: {button_boxes} }},\n}}"
     )
     .unwrap();
     Ok(out)

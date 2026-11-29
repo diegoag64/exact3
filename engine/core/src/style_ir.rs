@@ -150,7 +150,8 @@ impl StylePropId {
             Self::WEIGHT => matches!(v, Keyword(1..=1000) | HeadingWeight),
             Self::TEXT_ALIGN => matches!(v, Keyword(1..=6)),
             Self::APPEARANCE => matches!(v, Keyword(1..=2)),
-            Self::BOX_SIZING | Self::POSITION | Self::SHORTHAND => matches!(v, Keyword(0 | 1)),
+            Self::POSITION => matches!(v, Keyword(0..=2)),
+            Self::BOX_SIZING | Self::SHORTHAND => matches!(v, Keyword(0 | 1)),
             Self(id) => id >= 0x8000,
         }
     }
@@ -692,6 +693,8 @@ pub struct ComputedStyle {
     pub wrap: u16,
     pub border_box: bool,
     pub relative: bool,
+    /// Out of flow, placed at its insets in its parent's box.
+    pub absolute: bool,
     insets: [Option<i32>; 4],
     pub(crate) shrink_bits: u32,
     written: u64,
@@ -722,6 +725,7 @@ impl Default for ComputedStyle {
             wrap: 0,
             border_box: true,
             relative: false,
+            absolute: false,
             insets: [None; 4],
             shrink_bits: 1f32.to_bits(),
             text: Default::default(),
@@ -788,9 +792,14 @@ impl ComputedStyle {
             && self.border_box == other.border_box
             && self.shrink_bits == other.shrink_bits
             && self.relative == other.relative
+            && self.absolute == other.absolute
             && self.insets == other.insets
             && self.wrap == other.wrap
             && self.align == other.align
+    }
+    /// Top, right, bottom and left, each a length or automatic.
+    pub(crate) fn insets(&self) -> [Option<i32>; 4] {
+        self.insets
     }
     pub(crate) fn inset_shift(&self, direction: Direction) -> [i32; 2] {
         let [top, right, bottom, left] = self.insets;
@@ -856,7 +865,10 @@ impl ComputedStyle {
         }
         match (p, v) {
             (P::BOX_SIZING, StyleValue::Keyword(k)) => self.border_box = k == 1,
-            (P::POSITION, StyleValue::Keyword(k)) => self.relative = k == 1,
+            (P::POSITION, StyleValue::Keyword(k)) => {
+                self.relative = k == 1;
+                self.absolute = k == 2;
+            }
             (P::SHRINK, StyleValue::Factor(bits)) => self.shrink_bits = bits,
             (P::WIDTH, v) => self.width = v,
             (P::HEIGHT, v) => self.height = v,

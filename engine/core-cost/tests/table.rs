@@ -2,7 +2,7 @@
 //! can grow with a table, counted in a development build at sizes tenfold and more apart,
 //! each operation against the bound it must obey. Every failure is reported in one run.
 use exact_core::table_work::TableCounters;
-use exact_core_cost::drive::{notes_reply, notes_type, rows_op, Op};
+use exact_core_cost::drive::{notes_reply, notes_turn, rows_op, NotesStep, Op};
 use exact_core_cost::*;
 
 /// The bound one counter obeys for one operation.
@@ -14,10 +14,12 @@ pub enum Bound {
     PerRow { per_row: u64, fixed: u64 },
     /// At each larger size at most 1.25 times its reading at the smallest size.
     Flat,
+    /// At most `per` for each node the operation's revisions change, plus `fixed`.
+    Changed { per: u64, fixed: u64 },
 }
 
 /// The counters in the order the laws name them.
-pub const NAMES: [&str; 8] = [
+pub const NAMES: [&str; 11] = [
     "rows_rendered",
     "rows_reconciled",
     "bindings_run",
@@ -26,6 +28,9 @@ pub const NAMES: [&str; 8] = [
     "entries_compared",
     "acknowledgement_visits",
     "bytes_copied",
+    "positions_shifted",
+    "positions_visited",
+    "whole_projections",
 ];
 fn field(c: &TableCounters, name: &str) -> u64 {
     match name {
@@ -37,6 +42,9 @@ fn field(c: &TableCounters, name: &str) -> u64 {
         "entries_compared" => c.entries_compared,
         "acknowledgement_visits" => c.acknowledgement_visits,
         "bytes_copied" => c.bytes_copied,
+        "positions_shifted" => c.positions_shifted,
+        "positions_visited" => c.positions_visited,
+        "whole_projections" => c.whole_projections,
         _ => unreachable!("{name}"),
     }
 }
@@ -50,6 +58,9 @@ fn minus(a: TableCounters, b: TableCounters) -> TableCounters {
         entries_compared: a.entries_compared - b.entries_compared,
         acknowledgement_visits: a.acknowledgement_visits - b.acknowledgement_visits,
         bytes_copied: a.bytes_copied - b.bytes_copied,
+        positions_shifted: a.positions_shifted - b.positions_shifted,
+        positions_visited: a.positions_visited - b.positions_visited,
+        whole_projections: a.whole_projections - b.whole_projections,
     }
 }
 
@@ -66,6 +77,10 @@ pub fn laws(op: &str) -> Vec<(&'static str, Bound)> {
             ("entries_compared", Flat),
             ("acknowledgement_visits", Flat),
             ("bytes_copied", Flat),
+            ("positions_shifted", AtMost(0)),
+            // A created column's own places, and nothing between or after.
+            ("positions_visited", AtMost(projected)),
+            ("whole_projections", AtMost(0)),
         ]
     };
     let ingest = PerRow {
@@ -85,13 +100,20 @@ pub fn laws(op: &str) -> Vec<(&'static str, Bound)> {
             v.push(("keys_compared", Flat));
             v
         }
+        // The detail is pushed: its column is created beside the list's, and the stack's
+        // navigation key changes. Back removes the column. Neither visits the list.
+        "notes-press" | "notes-back" => {
+            let mut v = selective(1, 1, 8);
+            v.push(("keys_compared", Flat));
+            v
+        }
         "reply-equal" => {
             let mut v = selective(0, 0, 0);
             v.push(("keys_compared", ingest));
             v
         }
         // One row's title changes; matching the reply with the rows reads each key. In
-        // cut Notes the list is kept inside the navigation stack's occurrence.
+        // Notes the list is kept inside the navigation stack's occurrence.
         "reply-one-head" | "reply-one-middle" | "reply-one-tail" | "notes-reply-one" => {
             let mut v = selective(1, 1, 2);
             v.push(("keys_compared", ingest));
@@ -105,12 +127,17 @@ pub fn laws(op: &str) -> Vec<(&'static str, Bound)> {
             v
         }
         // A row is added, removed or moved: the region touches that row alone, and the
-        // revision is still built from the whole projection, held at its linear figure.
+        // revision is built from the nodes it changes: the row, its parent's child list and
+        // the rows whose place or frame the edit moves. A routed plan whose rows carry a
+        // navigation key obeys the same laws.
         "insert-head" | "insert-middle" | "insert-tail" => structural(1, 1),
         "remove-head" | "remove-middle" | "remove-tail" => structural(0, 1),
         // The moved row is taken out of the run and placed again: two order edits.
         "move-head-to-tail" => structural(0, 2),
-        _ => vec![],
+        _ => match op.strip_prefix("keyed-") {
+            Some(op) => laws(op),
+            None => vec![],
+        },
     }
 }
 
@@ -127,81 +154,71 @@ fn structural(rendered: u64, reconciled: u64) -> Vec<(&'static str, Bound)> {
                 fixed: 16,
             },
         ),
-        (
-            "sites_projected",
-            PerRow {
-                per_row: 2,
-                fixed: 5,
-            },
-        ),
-        (
-            "entries_compared",
-            PerRow {
-                per_row: 6,
-                fixed: 11,
-            },
-        ),
+        // Each rebuilt node compares its record and its 13 side tables; a created one is
+        // published without comparison; the entries are compared once each.
+        ("sites_projected", Changed { per: 1, fixed: 2 }),
+        ("entries_compared", Changed { per: 14, fixed: 32 }),
         ("acknowledgement_visits", Flat),
-        ("bytes_copied", Flat),
+        // The parent's child list is published whole, as the wire carries it, and each
+        // republished row with its own child.
+        (
+            "bytes_copied",
+            PerRow {
+                per_row: 8,
+                fixed: 64,
+            },
+        ),
+        // The items after the edit take new places: a row's two nodes, the row a changed
+        // node since the edit moves it.
+        ("positions_shifted", Changed { per: 2, fixed: 2 }),
+        // The installation reads each run's places and those the length change moves.
+        ("positions_visited", Changed { per: 2, fixed: 2 }),
+        ("whole_projections", AtMost(0)),
     ]
 }
 
-/// The laws an insert, removal or move is to obey once its revision is built from its order
-/// edits, given the nodes its revision changes (the rows it adds, removes or moves, and
-/// those whose position shifts): reported beside the run, and not yet asserted.
-pub fn awaited(op: &str, changed: u64) -> Vec<(&'static str, Bound)> {
-    use Bound::*;
-    match op.split('-').next() {
-        Some("insert" | "remove" | "move") => vec![
-            ("sites_projected", AtMost(changed + 2)),
-            ("entries_compared", AtMost(4 * changed + 8)),
-        ],
-        _ => vec![],
-    }
-}
+/// One reading: the size, the counters and the nodes the operation's revisions changed.
+pub type Reading = (usize, TableCounters, u64);
 
 /// Every failure of `op`'s laws over its readings by size, smallest first.
-pub fn refusals(op: &str, readings: &[(usize, TableCounters)]) -> Vec<String> {
-    check(op, laws(op), readings)
-}
-fn check(op: &str, laws: Vec<(&str, Bound)>, readings: &[(usize, TableCounters)]) -> Vec<String> {
+pub fn refusals(op: &str, readings: &[Reading]) -> Vec<String> {
     let mut out = vec![];
-    let (_, base) = readings[0];
-    for (name, bound) in laws {
-        for &(n, c) in readings {
+    let (_, base, _) = readings[0];
+    for (name, bound) in laws(op) {
+        for &(n, c, changed) in readings {
             let v = field(&c, name);
             let ok = match bound {
                 Bound::AtMost(k) => v <= k,
                 Bound::PerRow { per_row, fixed } => v <= per_row * n as u64 + fixed,
                 Bound::Flat => 4 * v <= 5 * field(&base, name).max(4),
+                Bound::Changed { per, fixed } => v <= per * changed + fixed,
             };
             if !ok {
-                out.push(format!("{op} at {n}: {name} = {v} breaks {bound:?}"));
+                let what = format!("{name} = {v} breaks {bound:?} ({changed} nodes changed)");
+                out.push(format!("{op} at {n}: {what}"));
             }
         }
     }
     out
 }
 
-/// The counted work of `op` at `n` rows, and the nodes its revisions change.
-fn counted_rows(n: usize, op: Op) -> (TableCounters, u64) {
-    let plan = exact_engine_cost::rows_plan();
-    let decoded = decode(&plan);
+/// The counted work of `op` at `n` rows on `plan`, and the nodes its revisions change.
+fn counted_rows(plan: &[u8], n: usize, op: Op) -> Reading {
+    let decoded = decode(plan);
     let mut readings = vec![];
     let observe = |e: &exact_core_engine::CoreEngine<'_>| readings.push(e.table_work());
     let sample = rows_op(core(&decoded).unwrap(), n, op, observe);
-    (work(&readings), sample.changed as u64)
+    (n, work(&readings), sample.changed as u64)
 }
-fn counted_notes(n: usize, reply: bool) -> TableCounters {
-    let decoded = decode(&notes_cut_plan());
+fn counted_notes(n: usize, step: Option<NotesStep>) -> Reading {
+    let decoded = decode(&notes_plan());
     let mut readings = vec![];
     let observe = |e: &exact_core_engine::CoreEngine<'_>| readings.push(e.table_work());
-    if reply {
-        notes_reply(core(&decoded).unwrap(), n, observe);
-    } else {
-        notes_type(core(&decoded).unwrap(), n, observe);
-    }
-    work(&readings)
+    let sample = match step {
+        Some(step) => notes_turn(core(&decoded).unwrap(), n, step, observe),
+        None => notes_reply(core(&decoded).unwrap(), n, observe),
+    };
+    (n, work(&readings), sample.changed as u64)
 }
 fn work(readings: &[Option<TableCounters>]) -> TableCounters {
     let before = readings[0].unwrap_or_default();
@@ -214,55 +231,60 @@ fn sizes() -> Vec<usize> {
         .unwrap_or(vec![10, 1_000, 10_000])
 }
 
-/// Each Rows operation and a typed character in cut Notes at 10, 1,000 and 10,000 rows,
-/// every counter printed and every law checked.
+/// Each Rows operation, on the Rows plan and, for the structural ones, on its routed
+/// variant whose rows carry navigation keys, and Notes' press to the detail, typed character,
+/// Back and one-row reply, at 10, 1,000 and 10,000 rows, every counter printed and every law
+/// checked.
 #[test]
 #[ignore = "development counters over the table's operations at 10, 1,000 and 10,000 rows"]
 fn table_work_obeys_its_laws() {
     assert!(cfg!(debug_assertions), "counting is development-only");
     let sizes = sizes();
     let mut failures = vec![];
-    let names: Vec<String> = Op::matrix(10).iter().map(|op| op.name(10)).collect();
-    for (i, name) in names.iter().enumerate() {
-        let mut readings = vec![];
-        for &n in &sizes {
-            let op = Op::matrix(n)[i];
-            let (c, changed) = counted_rows(n, op);
-            println!("TABLE {}", line(n, name, &c));
-            for f in check(name, awaited(name, changed), &[(n, c)]) {
-                println!("AWAITED {f} ({changed} nodes changed)");
-            }
-            readings.push((n, c));
+    let src = include_str!("../../cost/src/rows.contract");
+    let rows = exact_engine_cost::rows_plan();
+    let keyed = contract::compile(&keyed_source(src)).unwrap().encode();
+    let parent = contract::compile(&parent_source(src)).unwrap().encode();
+    let mut ops: Vec<(String, &[u8], usize)> = vec![];
+    for (i, op) in Op::matrix(10).iter().enumerate() {
+        let name = op.name(10);
+        if matches!(op, Op::Insert(_) | Op::Remove(_) | Op::Move) {
+            ops.push((format!("keyed-{name}"), &keyed, i));
         }
-        failures.extend(refusals(name, &readings));
+        ops.push((name, &rows, i));
     }
-    let parent = contract::compile(&parent_source(include_str!("../../cost/src/rows.contract")))
-        .unwrap()
-        .encode();
-    let decoded = decode(&parent);
-    let mut readings = vec![];
-    for &n in &sizes {
-        let mut seen = vec![];
-        let observe = |e: &exact_core_engine::CoreEngine<'_>| seen.push(e.table_work());
-        rows_op(core(&decoded).unwrap(), n, Op::Parent, observe);
-        let c = work(&seen);
-        println!("TABLE {}", line(n, "parent-property", &c));
-        readings.push((n, c));
+    for (name, plan, i) in &ops {
+        let readings: Vec<Reading> = (sizes.iter())
+            .map(|&n| counted_rows(plan, n, Op::matrix(n)[*i]))
+            .collect();
+        failures.extend(report(name, &readings));
     }
-    failures.extend(refusals("parent-property", &readings));
-    for (op, reply) in [("notes-type", false), ("notes-reply-one", true)] {
-        let mut readings = vec![];
-        for &n in &sizes {
-            let c = counted_notes(n, reply);
-            println!("TABLE {}", line(n, op, &c));
-            readings.push((n, c));
-        }
-        failures.extend(refusals(op, &readings));
+    let readings: Vec<Reading> = (sizes.iter())
+        .map(|&n| counted_rows(&parent, n, Op::Parent))
+        .collect();
+    failures.extend(report("parent-property", &readings));
+    let notes = [
+        ("notes-press", Some(NotesStep::Press)),
+        ("notes-type", Some(NotesStep::Type)),
+        ("notes-back", Some(NotesStep::Back)),
+        ("notes-reply-one", None),
+    ];
+    for (op, step) in notes {
+        let readings: Vec<Reading> = sizes.iter().map(|&n| counted_notes(n, step)).collect();
+        failures.extend(report(op, &readings));
     }
     for f in &failures {
         println!("LAW {f}");
     }
     assert!(failures.is_empty(), "{} laws fail", failures.len());
+}
+
+/// Print each reading of `op` and return its laws' failures.
+fn report(op: &str, readings: &[Reading]) -> Vec<String> {
+    for &(n, c, changed) in readings {
+        println!("TABLE {} changed {changed}", line(n, op, &c));
+    }
+    refusals(op, readings)
 }
 
 fn line(n: usize, op: &str, c: &TableCounters) -> serde_json::Value {
@@ -288,8 +310,11 @@ fn the_laws_refuse_each_seeded_excess() {
         entries_compared: 9,
         acknowledgement_visits: 9,
         bytes_copied: 900,
+        positions_shifted: 0,
+        positions_visited: 0,
+        whole_projections: 0,
     };
-    let readings = |large: TableCounters| vec![(10, small), (10_000, large)];
+    let readings = |large: TableCounters| vec![(10, small, 2), (10_000, large, 2)];
     assert!(refusals("press-head", &readings(small)).is_empty());
     let seeds = [
         (
@@ -348,6 +373,27 @@ fn the_laws_refuse_each_seeded_excess() {
                 ..small
             },
         ),
+        (
+            "positions_shifted",
+            TableCounters {
+                positions_shifted: 1,
+                ..small
+            },
+        ),
+        (
+            "positions_visited",
+            TableCounters {
+                positions_visited: 10_000,
+                ..small
+            },
+        ),
+        (
+            "whole_projections",
+            TableCounters {
+                whole_projections: 1,
+                ..small
+            },
+        ),
     ];
     for (name, large) in seeds {
         let refused = refusals("press-head", &readings(large));
@@ -362,6 +408,44 @@ fn the_laws_refuse_each_seeded_excess() {
     assert_eq!(
         refusals("reply-one-head", &readings(reply(30_000))).len(),
         1
+    );
+    // A structural revision built from the whole projection: a tail insert at 10,000 rows
+    // that changes six nodes and projects and compares every site.
+    let edit = |c: TableCounters| {
+        let small = TableCounters {
+            bytes_copied: 4 * 11,
+            ..c
+        };
+        vec![(10, small, 6), (10_000, c, 6)]
+    };
+    let insert = TableCounters {
+        sites_projected: 6,
+        entries_compared: 24,
+        bytes_copied: 4 * 10_001,
+        ..small
+    };
+    assert!(refusals("insert-tail", &edit(insert)).is_empty());
+    let whole = TableCounters {
+        sites_projected: 20_005,
+        entries_compared: 60_011,
+        ..insert
+    };
+    let refused = refusals("keyed-insert-tail", &edit(whole));
+    assert_eq!(refused.len(), 4, "{refused:?}");
+    // The press to the detail rebuilt from the whole projection.
+    let press = TableCounters {
+        sites_projected: 20_006,
+        entries_compared: 100_016,
+        ..small
+    };
+    let refused = refusals("notes-press", &readings(press));
+    assert!(
+        refused.iter().any(|r| r.contains("sites_projected")),
+        "{refused:?}"
+    );
+    assert!(
+        refused.iter().any(|r| r.contains("entries_compared")),
+        "{refused:?}"
     );
 }
 
@@ -388,7 +472,7 @@ fn the_laws_refuse_a_region_rendered_whole() {
         let mut seen = vec![];
         let observe = |e: &exact_core_engine::CoreEngine<'_>| seen.push(e.table_work());
         rows_op(core(&decoded).unwrap(), n, Op::Press(0), observe);
-        readings.push((n, work(&seen)));
+        readings.push((n, work(&seen), 0));
     }
     let refused = refusals("press-head", &readings);
     println!("SEED {refused:?}");

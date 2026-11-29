@@ -44,7 +44,7 @@ pub(super) fn mask(event: &mut Event, writes: &mut [Write]) {
     }
 }
 
-impl<const DATA: bool> CoreEngine<'_, DATA>
+impl<const DATA: bool, const EDITS: bool> CoreEngine<'_, DATA, EDITS>
 where
     Self: DataPath,
 {
@@ -136,9 +136,9 @@ where
             return None;
         }
         if self.publication.dirty() && self.plan.router.is_some() {
-            let tables = self
-                .sites
-                .project(s.core(), &self.entries, &mut self.numbers.clone());
+            let tables =
+                self.sites
+                    .project::<EDITS>(s.core(), &self.entries, &mut self.numbers.clone());
             #[cfg(exact_native)]
             {
                 let mut producer = Producer::new(self.scene.session(), self.generation).ok()?;

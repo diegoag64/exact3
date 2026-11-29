@@ -307,6 +307,28 @@ impl TurnScratch {
         self.journal.records.truncate(w.records);
         self.journal.cells.truncate(w.cells);
         self.journal.layout_rows.truncate(w.layout_rows);
+        // An emptied scratch list keeps what an ordinary turn uses, so a recurring turn
+        // reuses it. What a bulk turn grew it to beyond that (a layout preimage is 816
+        // bytes, 26.7 MB for a 10,000-row reply) nothing reads again, so it is given back;
+        // the next turn reserves fallibly.
+        let j = &mut self.journal;
+        trim(&mut j.records);
+        trim(&mut j.cells);
+        trim(&mut j.layout_rows);
+        trim(&mut self.touched);
+        trim(&mut self.writes);
+        trim(&mut self.text_memos);
+        trim(&mut self.effects);
+        trim(&mut self.splices);
+    }
+}
+
+/// The bytes of capacity an emptied scratch list keeps: 80 layout preimages.
+const RETAINED: usize = 64 * 1024;
+fn trim<T>(v: &mut Vec<T>) {
+    let keep = RETAINED / core::mem::size_of::<T>().max(1);
+    if v.is_empty() && v.capacity() > keep {
+        v.shrink_to(keep);
     }
 }
 
@@ -419,6 +441,30 @@ impl PreAdmissionReserve {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A turn that journals 65 layout preimages leaves the capacity for the next such
+    /// turn, which then grows nothing; a bulk turn's capacity is given back to 64 KiB.
+    #[test]
+    fn an_emptied_scratch_list_keeps_a_recurring_turns_capacity() {
+        let mut rows: Vec<[u8; 816]> = Vec::new();
+        for _ in 0..2 {
+            let before = rows.capacity();
+            rows.extend((0..65).map(|_| [0; 816]));
+            rows.clear();
+            trim(&mut rows);
+            assert!(rows.capacity() >= 65, "kept {}", rows.capacity());
+            if before > 0 {
+                assert_eq!(rows.capacity(), before, "the second turn grows nothing");
+            }
+        }
+        rows.extend((0..10_000).map(|_| [0; 816]));
+        rows.clear();
+        trim(&mut rows);
+        assert!(
+            rows.capacity() * 816 <= RETAINED,
+            "kept {}",
+            rows.capacity()
+        );
+    }
     #[test]
     fn failed_first_touch_and_replay_can_record_again_in_the_same_turn() {
         let mut s = crate::CoreSession::new(1);

@@ -45,7 +45,7 @@ pub(super) fn projection<const DATA: bool>(session: &Session<'_, DATA>) -> (Stri
     (url, entries)
 }
 
-impl<const DATA: bool> CoreEngine<'_, DATA>
+impl<const DATA: bool, const EDITS: bool> CoreEngine<'_, DATA, EDITS>
 where
     Self: DataPath,
 {

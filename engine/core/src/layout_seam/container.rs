@@ -20,6 +20,8 @@ pub struct Container {
 pub struct LeafSource {
     pub minimum: Measurement,
     pub natural: Measurement,
+    /// Where it is a text's, the widths at which it keeps its unwrapped lines.
+    pub keeps: Option<Keeps>,
     pub at_width: alloc::boxed::Box<dyn Fn(i32) -> Result<Measurement, CoreFault>>,
 }
 pub struct ContainerItem {
@@ -38,10 +40,12 @@ pub struct ContainerItem {
 pub(super) struct ChildPlacement {
     pub(super) node: SlotId,
     pub(super) rect: Rect,
+    pub(super) unwrapped: bool,
     pub(super) install: fn(
         &mut LayoutSeam,
         SlotId,
         Rect,
+        bool,
         &Flow,
         &mut TxnJournal,
         &LayoutLinks,
@@ -97,6 +101,7 @@ impl LayoutSeam {
         &mut self,
         id: SlotId,
         rect: Rect,
+        unwrapped: bool,
         flow: &Flow,
         j: &mut TxnJournal,
         links: &LayoutLinks,
@@ -107,6 +112,7 @@ impl LayoutSeam {
             Available {
                 space: flow.content,
                 assigned: [Some(rect.width), Some(rect.height)],
+                unwrapped,
                 definite_height_basis: flow.definite_height,
                 flex_item: false,
                 fill_width: true,
@@ -177,6 +183,7 @@ impl LayoutSeam {
                 Some(alloc::rc::Rc::new(LeafSource {
                     natural: m,
                     minimum: m,
+                    keeps: None,
                     at_width: alloc::boxed::Box::new(move |_| Ok(m)),
                 }))
             } else if row.kind.is_text() && row.kind != LayoutKind::AbsentText {
@@ -190,13 +197,23 @@ impl LayoutSeam {
                     row.text.try_string()?
                 };
                 // A field is sized by the call the retained path makes.
-                let natural = if field {
-                    measure
+                let (natural, unwrapped) = if field {
+                    let m = measure
                         .field_receipt(multiline, font, flow.content.width)?
-                        .0
+                        .0;
+                    (m, None)
                 } else {
-                    measure.unwrapped(&sample, font, flow.content.width)?.0
+                    let (m, precise) = measure.unwrapped(&sample, font, flow.content.width)?;
+                    (m, precise.map(|p| p[0]))
                 };
+                let keeps = (!field).then(|| Keeps {
+                    unwrapped,
+                    grid: natural.width,
+                    definite: flow.definite_width,
+                    room: flow.content.width,
+                    shrinks: style.shrink() != 0.,
+                    full: Default::default(),
+                });
                 let minimum = if field {
                     natural
                 } else {
@@ -212,8 +229,9 @@ impl LayoutSeam {
                 Some(alloc::rc::Rc::new(LeafSource {
                     natural,
                     minimum,
+                    keeps: keeps.clone(),
                     at_width: alloc::boxed::Box::new(move |width| {
-                        if field {
+                        if keeps.as_ref().is_none_or(|k| k.at(width)) {
                             return Ok(natural);
                         }
                         if let Some((_, m)) = last.get().filter(|(w, _)| *w == width) {
@@ -310,7 +328,45 @@ impl LayoutSeam {
             justify: flow.justify,
             align_content: flow.align_content,
         };
-        let receipts = solver(&container, &items)?;
+        let mut receipts = solver(&container, &items)?;
+        if flow.flex && flow.row && flow.wrap == 0 && flow.definite_width {
+            // Texts that keep their lines at their rounded widths can overflow the line
+            // in points, where the current engine shrinks them below their own widths.
+            let mut line = 0f32;
+            let mut kept = Vec::new();
+            for (n, (placed, item)) in receipts.frames.iter().zip(&items).enumerate() {
+                if n > 0 {
+                    line += points(flow.gap);
+                }
+                let mut width = points(placed.rect.width);
+                let leaves = [
+                    item.leaf.as_ref().map(|l| (l, placed.rect.width)),
+                    item.child
+                        .as_ref()
+                        .zip(placed.child)
+                        .and_then(|(c, (_, r))| c.leaf.as_ref().map(|l| (l, r.width))),
+                ];
+                for (leaf, grid) in leaves.into_iter().flatten() {
+                    let Some(k) = leaf.keeps.as_ref().filter(|k| k.at(grid)) else {
+                        continue;
+                    };
+                    if let Some(p) = k.unwrapped.filter(|_| grid == k.grid) {
+                        width += p - points(grid);
+                        if k.shrinks {
+                            kept.try_reserve(1)?;
+                            kept.push(k.full.clone());
+                        }
+                    }
+                }
+                line += width;
+            }
+            if !kept.is_empty() && line > points(flow.content.width) {
+                for full in kept {
+                    full.set(true);
+                }
+                receipts = solver(&container, &items)?;
+            }
+        }
         if let Some(parent) = self.row(first)?.parent {
             if !self.row(parent)?.job {
                 self.edit(parent, j)?.job = true;
@@ -351,9 +407,14 @@ impl LayoutSeam {
             if id != item.node {
                 return Err(CoreFault::StaleSlot);
             }
+            let kept = |leaf: Option<&alloc::rc::Rc<LeafSource>>, width| {
+                leaf.and_then(|l| l.keeps.as_ref())
+                    .is_some_and(|k| k.at(width))
+            };
             let offer = Available {
                 space: flow.content,
                 assigned: [Some(rect.width), Some(rect.height)],
+                unwrapped: kept(item.leaf.as_ref(), rect.width),
                 definite_height_basis: flow.definite_height,
                 flex_item: flow.flex,
                 fill_width: false,
@@ -362,6 +423,10 @@ impl LayoutSeam {
             let nested = child.map(|(node, rect)| ChildPlacement {
                 node,
                 rect,
+                unwrapped: kept(
+                    item.child.as_ref().and_then(|c| c.leaf.as_ref()),
+                    rect.width,
+                ),
                 install: LayoutSeam::placed_child,
             });
             let size = self.solve_placed(id, offer, j, links, depth, nested)?;
@@ -450,5 +515,67 @@ impl LayoutSeam {
             ]
         });
         Ok(Some((content, precise)))
+    }
+}
+
+/// The widths, in 1/64 units, at which a text keeps its unwrapped lines without asking
+/// again, as the current engine's measurer decides it: that engine measures a text at its
+/// own unrounded width, or at a constraint below it. The grid holds that width rounded,
+/// so an offer equal to the grid width is the text's own width where the container's
+/// width is its content's or holds the unrounded width, and otherwise a constraint just
+/// under it; a grid width equal to the unrounded one is asked. A text that can shrink, in
+/// a line its unrounded widths overflow, is asked at its grid width.
+#[derive(Clone)]
+pub struct Keeps {
+    unwrapped: Option<f32>,
+    grid: i32,
+    definite: bool,
+    room: i32,
+    shrinks: bool,
+    full: alloc::rc::Rc<core::cell::Cell<bool>>,
+}
+impl Keeps {
+    pub fn at(&self, width: i32) -> bool {
+        match self.unwrapped {
+            // A width on the grid is asked as the current engine asks it.
+            Some(p) if width == self.grid => {
+                p != points(width)
+                    && !(self.full.get() && self.shrinks)
+                    && (!self.definite || points(self.room) >= p)
+            }
+            _ => width >= self.grid,
+        }
+    }
+}
+
+#[cfg(test)]
+mod band {
+    use super::Keeps;
+
+    fn keeps(unwrapped: f32, definite: bool, room: i32) -> Keeps {
+        Keeps {
+            unwrapped: Some(unwrapped),
+            grid: super::super::point_units(unwrapped).unwrap(),
+            definite,
+            room,
+            shrinks: true,
+            full: Default::default(),
+        }
+    }
+
+    /// A text 28.8 points wide holds 1843/64 on the grid: it keeps its line there only
+    /// where that width is its own, and is asked again where a container 1843/64 wide
+    /// constrains it, or where its unrounded width is on the grid.
+    #[test]
+    fn a_text_keeps_its_lines_at_its_rounded_width_only_where_it_is_its_own() {
+        assert!(keeps(28.8, false, 1843).at(1843));
+        assert!(keeps(28.8, true, 12800).at(1843));
+        assert!(!keeps(28.8, true, 1843).at(1843));
+        assert!(!keeps(28.8, true, 12800).at(1842));
+        assert!(keeps(28.8, true, 1843).at(1844));
+        assert!(!keeps(33., false, 2112).at(2112));
+        let full = keeps(28.8, true, 12800);
+        full.full.set(true);
+        assert!(!full.at(1843));
     }
 }

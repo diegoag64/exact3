@@ -6,20 +6,32 @@ use crate::style_ir::{
 
 #[derive(Default)]
 pub struct BoxStyle {
-    style: ComputedStyle,
+    pub(super) style: ComputedStyle,
     inset: bool,
     pub text: bool,
     pub button: bool,
     field: bool,
+    pub(super) scroll: bool,
+    pub(super) button_box: bool,
+    /// Top, right, bottom and left as declared; `None` is automatic.
+    pub(super) insets: [Option<V>; 4],
     plain_text: bool,
-    leaf: bool,
+    pub(super) leaf: bool,
     literal_colour: Option<bool>,
+    /// Whether the box declares a direction that is, or a run can make, right to left.
+    pub(super) rtl: Option<bool>,
+    /// The author declares the box's text alignment.
+    aligned: bool,
+    /// The box declares `appearance: none`.
+    plain: bool,
 }
 
 pub struct BindingUse<'a> {
     pub name: &'a str,
     pub style: Option<(P, Option<V>)>,
     pub text: bool,
+    /// The author wrote it; a binding translation implies is not.
+    pub written: bool,
 }
 pub struct BoxKind {
     pub plain_text: bool,
@@ -29,6 +41,10 @@ pub struct BoxKind {
     /// A text input: a hit target whose height the host measures in points.
     pub field: bool,
     pub image: bool,
+    /// A scroll view: its automatic minimum is zero, so it can shrink.
+    pub scroll: bool,
+    /// A pressable without a destination, laid out as a button box.
+    pub button_box: bool,
 }
 impl BoxStyle {
     /// Check declarations in wire order, before constructing the retained layout.
@@ -44,6 +60,8 @@ impl BoxStyle {
             plain_text: kind.plain_text,
             button: kind.button,
             field: kind.field,
+            scroll: kind.scroll,
+            button_box: kind.button_box,
             ..Self::default()
         };
         // A node starts from the rule translation installs before its declarations.
@@ -56,6 +74,14 @@ impl BoxStyle {
             if let Some((p, v)) = b.style {
                 if p == P::COLOR {
                     result.literal_colour = Some(matches!(v, Some(V::Color(_))));
+                }
+                result.aligned |= p == P::TEXT_ALIGN && b.written;
+                if p == P::APPEARANCE {
+                    result.plain = v == Some(V::Keyword(2));
+                }
+                if p == P::DIRECTION {
+                    result.rtl =
+                        Some(v.is_none_or(|v| v == V::Direction(crate::style_ir::Direction::Rtl)));
                 }
                 // A dynamic duplicate needs the last declaration to keep precedence
                 // even on turns when only the earlier declaration is invalidated.
@@ -102,10 +128,25 @@ impl BoxStyle {
 }
 impl BoxStyle {
     pub fn apply(&mut self, property: P, value: V) {
+        if matches!(property, P::TOP | P::RIGHT | P::BOTTOM | P::LEFT) {
+            self.insets[usize::from(property.0 - P::TOP.0)] = (value != V::Auto).then_some(value);
+        }
         self.inset |= (matches!(property, P::PADDING | P::BORDER)
             || property.padding_side().is_some())
             && value != V::Length(0);
         self.style.apply_box(property, value);
+    }
+
+    /// An absolutely positioned box whose size on the axis follows from its two insets:
+    /// definite, though it declares none.
+    fn inset_definite(&self, horizontal: bool) -> bool {
+        let [top, right, bottom, left] = self.insets;
+        let (a, b) = if horizontal {
+            (left, right)
+        } else {
+            (top, bottom)
+        };
+        self.style.absolute && a.is_some() && b.is_some() && self.axis(horizontal) == V::Auto
     }
 
     fn axis(&self, horizontal: bool) -> V {
@@ -168,10 +209,31 @@ impl BoxStyle {
     }
 }
 
+impl BoxStyle {
+    /// Whether a flex item of a column can be shrunk below its hypothetical height. An
+    /// item whose height is automatic, whose overflow is visible and which has neither a
+    /// minimum nor a maximum height has its content height as its automatic minimum
+    /// (CSS Flexbox §4.5), which is its base size, so no free space moves it; nor does an
+    /// item whose shrink factor is zero.
+    fn column_item_shrinks(&self) -> bool {
+        let style = &self.style;
+        style.display != Display::None
+            && style.shrink() != 0.
+            && (style.height != V::Auto
+                || self.button
+                || self.scroll
+                || style.overflow != [0; 2]
+                || style.limits[0][1] != V::Auto
+                || style.limits[1][1] != V::Auto)
+    }
+}
+
 #[derive(Default)]
 pub struct Children {
     visible: i64,
     size: i64,
+    /// Some item of a column, or an item a region repeats in it, can shrink.
+    shrinks: bool,
     unknown: bool,
     intrinsic_min: bool,
     needs_subtree: bool,
@@ -180,11 +242,12 @@ pub struct Children {
 
 impl Children {
     pub fn add(&mut self, parent: &BoxStyle, child: &BoxStyle) {
-        if child.style.display == Display::None {
+        if child.style.display == Display::None || child.style.absolute {
             return;
         }
 
         self.visible += 1;
+        self.shrinks |= child.column_item_shrinks();
         let horizontal = parent.style.flex_direction == FlexDirection::Row;
         let main = match child.axis(horizontal) {
             V::Percent(p) if !child.inset => parent
@@ -205,15 +268,21 @@ impl BoxStyle {
         let style = &self.style;
         // A line whose main size is automatic and not stretched takes its content's size
         // and never shrinks.
+        // A column whose height its insets give is definite, but admission cannot
+        // read it: placement keeps its items while they fit and refuses the layout
+        // where they overflow it and one of them can shrink.
         let indefinite =
             style.flex_direction == FlexDirection::Column && style.height == V::Auto && !in_row;
-        // An automatic column adds its padding and gaps to its items' measured sizes and
-        // takes them off again in binary32; a rounding loss shrinks the items there.
+        // An automatic column is its items' sum, then its gaps' total, then its padding
+        // and border, in binary32, and its items are laid out in that size less the
+        // padding and border; a rounding loss in that subtraction shrinks the items that
+        // can shrink. Without padding and border the line is exactly its sum.
         if !self.button
             && indefinite
             && style.display == Display::Flex
-            && (self.inset || style.gap[0] != V::Length(0))
+            && self.inset
             && (kids.unknown || repeated)
+            && kids.shrinks
         {
             gap("layout.flex-shrink");
         }
@@ -232,7 +301,10 @@ impl BoxStyle {
                     }
                     _ => false,
                 };
-            if !fits {
+            // A column none of whose items can shrink overflows its definite height
+            // with every item at its base size: free space moves nothing.
+            let rigid = style.flex_direction == FlexDirection::Column && !kids.shrinks;
+            if !fits && !rigid {
                 gap("layout.flex-shrink");
                 if style.flex_direction == FlexDirection::Row && (kids.intrinsic_min || repeated) {
                     gap("layout.flex-min-content");
@@ -289,6 +361,113 @@ pub(super) fn job_item(
                 && bounded_text_block(style)
                 && content.is_some_and(|c| c.plain_text && intrinsic_text_child(c.style)))
 }
+/// The tree a placement link's admission reads: each box's plan parent, whether it is a
+/// document root, and each region root with the node its region fills.
+pub struct Tree<'a> {
+    parent: &'a dyn Fn(usize) -> Option<usize>,
+    root: &'a dyn Fn(usize) -> bool,
+    items: &'a [(usize, usize)],
+}
+impl Tree<'_> {
+    /// The node whose layout holds `node`: its parent, or the node its region fills.
+    pub(super) fn layout_parent(&self, node: usize) -> Option<usize> {
+        (self.parent)(node).or_else(|| {
+            self.items
+                .iter()
+                .find(|&&(_, item)| item == node)
+                .map(|&(p, _)| p)
+        })
+    }
+    pub(super) fn parent(&self, node: usize) -> Option<usize> {
+        (self.parent)(node)
+    }
+    pub(super) fn document_root(&self, node: usize) -> bool {
+        (self.root)(node)
+    }
+}
+/// A box whose automatic width a flex column does not stretch takes its content's
+/// fit-content width in the current engine. The core lays out such a box whose items
+/// have fixed widths: a definite width, or a leaf sized by its own declarations. It
+/// gives a box holding a text, field or image the available width, and so a box an
+/// automatic one it stretches, so both are refused; a definite width stops the search.
+fn fit_content(boxes: &[BoxStyle], tree: &Tree<'_>, gap: &mut impl FnMut(&str)) {
+    use alloc::vec;
+    // Which boxes' widths take an intrinsic contribution, followed from each leaf that
+    // has one up through boxes of automatic width and stopped at a definite width: a
+    // measured one from a text, field or image, a fixed one from a definite width.
+    let (mut measured, mut fixed) = (vec![false; boxes.len()], vec![false; boxes.len()]);
+    for (node, b) in boxes.iter().enumerate() {
+        let marks = if b.style.width != V::Auto {
+            &mut fixed
+        } else if b.leaf || b.field {
+            &mut measured
+        } else {
+            continue;
+        };
+        let mut at = Some(node);
+        for _ in 0..=super::MAX_LAYOUT_DEPTH {
+            let Some(j) = at.filter(|&j| !marks[j]) else {
+                break;
+            };
+            marks[j] = true;
+            at = tree
+                .layout_parent(j)
+                .filter(|&p| boxes[p].style.width == V::Auto);
+        }
+    }
+    let stretches = |parent: &BoxStyle, child: &BoxStyle| {
+        let s = &parent.style;
+        s.display == Display::Block
+            || s.display == Display::Flex
+                && s.flex_direction == FlexDirection::Column
+                && s.align == crate::style_ir::Align::Stretch
+                && matches!(child.style.align_self, 0 | 1 | 7)
+    };
+    for (node, b) in boxes.iter().enumerate() {
+        let style = &b.style;
+        if b.leaf
+            || b.field
+            || b.button
+            || b.button_box
+            || style.absolute
+            || style.width != V::Auto
+            || style.display == Display::None
+        {
+            continue;
+        }
+        let shrunk = tree.layout_parent(node).is_some_and(|p| {
+            let s = &boxes[p].style;
+            s.display == Display::Flex
+                && s.flex_direction == FlexDirection::Column
+                && !(s.align == crate::style_ir::Align::Stretch
+                    && matches!(style.align_self, 0 | 1 | 7))
+        });
+        if !shrunk {
+            continue;
+        }
+        // The core sizes such a box from its items' fixed widths: refused where a
+        // measured width reaches it, or where it stretches an automatic box whose own
+        // width an intrinsic contribution gives.
+        let refused = (0..boxes.len())
+            .filter(|&c| tree.layout_parent(c) == Some(node))
+            .filter(|&c| !boxes[c].style.absolute && boxes[c].style.display != Display::None)
+            .any(|c| {
+                let child = &boxes[c];
+                measured[c]
+                    || child.style.width == V::Auto
+                        && !child.leaf
+                        && fixed[c]
+                        && stretches(b, child)
+            });
+        if refused {
+            gap("layout.fit-content");
+        }
+    }
+}
+
+/// The admission a placement link adds: the forms of its nodes the core lays out.
+pub type PlacementCheck = fn(&[BoxStyle], &Tree<'_>, &mut dyn FnMut(&str));
+
 /// Check a validated acyclic tree, including parents with repeated children.
 pub fn tree_gaps(
     boxes: &[BoxStyle],
@@ -296,6 +475,8 @@ pub fn tree_gaps(
     parent: impl Fn(usize) -> Option<usize>,
     document_root: impl Fn(usize) -> bool,
     repeated_parents: impl Iterator<Item = usize>,
+    repeated_items: impl Iterator<Item = (usize, usize)>,
+    placement: &[PlacementCheck],
     mut gap: impl FnMut(&str),
 ) {
     use super::MAX_LAYOUT_DEPTH;
@@ -315,6 +496,11 @@ pub fn tree_gaps(
         if boxes[id].leaf {
             gap("regions.container");
         }
+    }
+    // A region's roots are items of the node the region fills.
+    let repeated_items: Vec<(usize, usize)> = repeated_items.collect();
+    for &(p, item) in &repeated_items {
+        children[p].shrinks |= boxes[item].column_item_shrinks();
     }
     let mut text_child = vec![false; boxes.len()];
     for (id, child) in boxes.iter().enumerate() {
@@ -375,6 +561,7 @@ pub fn tree_gaps(
                         // parent can stretch it. The child's percentage then behaves as auto.
                         !horizontal
                             && container.style.height == V::Auto
+                            && !container.inset_definite(false)
                             && !container.button
                             && parent(i).is_none_or(|g| {
                                 boxes[g].style.display != Display::Flex
@@ -430,6 +617,38 @@ pub fn tree_gaps(
                 children[i].intrinsic_min |=
                     !child.button && (child.text || contains[node] || repeated[node]);
             }
+        }
+    }
+    let tree = Tree {
+        parent: &parent,
+        root: &document_root,
+        items: &repeated_items,
+    };
+    for check in placement {
+        check(boxes, &tree, &mut |key| gap(key));
+    }
+    fit_content(boxes, &tree, &mut gap);
+    // The current engine centres a button's caption unless the button declares its own
+    // direction or alignment; the core resolves a direction the button inherits to its
+    // start. Such a button holding text is refused.
+    for (id, b) in boxes.iter().enumerate() {
+        if !(b.button || b.button_box && !b.plain) || b.rtl.is_some() || b.aligned {
+            continue;
+        }
+        let holds_text = boxes
+            .iter()
+            .enumerate()
+            .any(|(t, c)| c.text && tree.layout_parent(t) == Some(id));
+        let mut at = tree.layout_parent(id);
+        for _ in 0..=MAX_LAYOUT_DEPTH {
+            let Some(j) = at else { break };
+            if boxes[j].rtl.is_some() {
+                if holds_text {
+                    gap("layout.button-text-direction");
+                }
+                break;
+            }
+            at = tree.layout_parent(j);
         }
     }
     // Only a selected parent job applies item bounds. A root or an item in the
@@ -598,6 +817,8 @@ mod tests {
             control: false,
             field: false,
             image: false,
+            scroll: false,
+            button_box: false,
         };
         BoxStyle::inspect(kind, true, core::iter::empty(), |_| {}).style
     }
@@ -671,6 +892,99 @@ mod tests {
             true,
             None
         ));
+    }
+
+    fn kind(text: bool, button: bool, field: bool) -> BoxKind {
+        BoxKind {
+            plain_text: text,
+            text,
+            button,
+            control: button,
+            field,
+            image: false,
+            scroll: false,
+            button_box: false,
+        }
+    }
+    fn styled(kind: BoxKind, styles: &[(P, V)]) -> BoxStyle {
+        let uses = styles.iter().map(|&(p, v)| BindingUse {
+            name: "",
+            style: Some((p, Some(v))),
+            text: false,
+            written: true,
+        });
+        BoxStyle::inspect(kind, true, uses, |_| {})
+    }
+    /// The keys a chain of boxes, each the only child of the one before, is refused by.
+    fn chain(boxes: &[BoxStyle]) -> alloc::vec::Vec<alloc::string::String> {
+        let mut keys = alloc::vec::Vec::new();
+        tree_gaps(
+            boxes,
+            true,
+            |i| i.checked_sub(1),
+            |i| i == 0,
+            core::iter::empty(),
+            core::iter::empty(),
+            &[],
+            |k| keys.push(k.into()),
+        );
+        keys
+    }
+    fn column(align: crate::style_ir::Align) -> [(P, V); 4] {
+        [
+            (P::DISPLAY, V::Display(Display::Flex)),
+            (P::FLEX_DIRECTION, V::FlexDirection(FlexDirection::Column)),
+            (P::ALIGN, V::Align(align)),
+            (P::WIDTH, V::Length(200 * 64)),
+        ]
+    }
+
+    /// A column holding measured text in a column that does not stretch it is refused;
+    /// the seed, the same column stretched, is not.
+    #[test]
+    fn a_fit_content_box_holding_measured_text_is_refused() {
+        use crate::style_ir::Align;
+        let inner = || styled(kind(false, false, false), &column(Align::Stretch)[..2]);
+        let text = || styled(kind(true, false, false), &[]);
+        let refused = chain(&[
+            styled(kind(false, false, false), &column(Align::Start)),
+            inner(),
+            text(),
+        ]);
+        assert!(
+            refused.iter().any(|k| k == "layout.fit-content"),
+            "{refused:?}"
+        );
+        let stretched = chain(&[
+            styled(kind(false, false, false), &column(Align::Stretch)),
+            inner(),
+            text(),
+        ]);
+        assert!(
+            !stretched.iter().any(|k| k == "layout.fit-content"),
+            "{stretched:?}"
+        );
+    }
+
+    /// A button holding text under a declared direction it inherits is refused; the seeds,
+    /// the same button declaring its own direction and a field in its place, are not.
+    #[test]
+    fn a_button_inheriting_a_declared_direction_is_refused() {
+        use crate::style_ir::{Align, Direction};
+        let rtl = (P::DIRECTION, V::Direction(Direction::Rtl));
+        let mut root = column(Align::Stretch).to_vec();
+        root.push(rtl);
+        let keys = |own: &[(P, V)], button: bool| {
+            chain(&[
+                styled(kind(false, false, false), &root),
+                styled(kind(false, button, !button), own),
+                styled(kind(true, false, false), &[]),
+            ])
+        };
+        let key = "layout.button-text-direction";
+        assert!(keys(&[], true).iter().any(|k| k == key));
+        assert!(!keys(&[rtl], true).iter().any(|k| k == key));
+        assert!(!keys(&[], false).iter().any(|k| k == key));
     }
 
     #[test]

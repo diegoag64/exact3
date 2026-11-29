@@ -6,9 +6,12 @@ use core::mem::size_of;
 #[test]
 fn release_sampler_storage_is_absent() {
     // These 64-bit release sizes include the owners and independently
-    // allocated containers that embed the development samplers.
+    // allocated containers that embed the development samplers. The session's last
+    // eight bytes point to its plan's static placement links: every session carries the
+    // pointer so that only a product whose plan has an absolute box or a button box links
+    // their code.
     let sizes = [
-        ("CoreSession", size_of::<CoreSession>(), 1528),
+        ("CoreSession", size_of::<CoreSession>(), 1536),
         ("CompletionDoor", size_of::<CompletionDoor>(), 104),
         ("LayoutSeam", size_of::<layout_seam::LayoutSeam>(), 64),
         ("DemandGraph", size_of::<demand::DemandGraph>(), 48),

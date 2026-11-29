@@ -6,6 +6,9 @@ use exact_core_plan::Site;
 use exact_kernel::{ControlKind, NodeType, PropId, PropList};
 use exact_scene::{ClipRect, Font, Item, Kind, Node, Tables, Text, TextColour, TextStyle};
 
+#[cfg(not(exact_native))]
+mod structure;
+
 pub(super) struct Sites<'p> {
     authored: Vec<(Kind, Site<'p>)>,
     styles: Option<exact_core_plan::StyleLink>,
@@ -129,7 +132,9 @@ impl<'p> Sites<'p> {
         })
     }
 
-    pub(super) fn project(
+    /// The whole projection; with `KEYED`, the index of keyed rows a structural revision
+    /// reads is kept beside it.
+    pub(super) fn project<const KEYED: bool>(
         &self,
         core: &exact_core::CoreSession,
         entries: &routing::Entries,
@@ -141,11 +146,15 @@ impl<'p> Sites<'p> {
             ..Tables::default()
         };
         let mut rows = exact_core::scene_names::PublishedRows::default();
+        let mut keyed = Keyed::default();
         tables.sides.entries.clone_from(&entries.rows);
         #[cfg(exact_native)]
         let mut navigation = self.navigation.then(crate::native::Navigation::default);
         for record in numbers.walk(&reader, &self.roots, !entries.rows.is_empty()) {
             let host = record.map_err(fault)?;
+            if KEYED {
+                keyed.walked(&host);
+            }
             rows.insert(&host.row, tables.items.len(), core.host_frame(&host.row));
             if let Some((outlet, (entry, _))) = host
                 .outlet
@@ -171,7 +180,11 @@ impl<'p> Sites<'p> {
         if tables.items.len() != reader.len() as usize {
             return Err("publish every core node in a rooted scene tree".into());
         }
-        Ok(Projection { tables, rows })
+        Ok(Projection {
+            tables,
+            rows,
+            keyed,
+        })
     }
 
     /// Whether a revision can be built from the pending delta alone: no route, entry or
@@ -212,8 +225,10 @@ impl<'p> Sites<'p> {
 
     /// The rows the pending delta updates, rebuilt beside the last projection without
     /// changing it: each node's record and side rows that differ, ordered as the comparison
-    /// of whole projections orders them. `None` where a changed row decides a visit's
-    /// node or outlet, whose entry only the whole projection recomputes.
+    /// of whole projections orders them. `None` for a row that decides or decided a visit's
+    /// node or outlet: an entry's node or outlet, and where the product can edit nodes or
+    /// change its route (`navigation`), a row with or held as having a key or back action.
+    /// A product that can do neither has no visit a row can decide.
     #[cfg(not(exact_native))]
     pub(super) fn update_in_place(
         &self,
@@ -222,12 +237,12 @@ impl<'p> Sites<'p> {
         last: &Projection,
         updates: Vec<exact_core::scene_delta::TextNode>,
         frame: impl Fn(&exact_core::scene_delta::TextNode) -> [f32; 4],
+        navigation: bool,
     ) -> Result<Option<Staged>, String> {
         let (changes, origins) = last
             .rows
-            .staged(&core.reader(), updates, frame)
+            .staged(&core.reader(), updates, frame, |_| false)
             .map_err(fault)?;
-        let entries = &last.tables.sides.entries;
         let mut staged = Staged {
             origins,
             rebuilt: Vec::new(),
@@ -237,22 +252,14 @@ impl<'p> Sites<'p> {
         };
         for (at, row) in changes {
             let node = numbers.number(row.id).map_err(fault)?;
-            if !entries.is_empty() {
-                let navigation = row
-                    .properties
-                    .owned(StringProperty::NavigationKey)
-                    .map_err(fault)?
-                    .is_some()
-                    || row
-                        .properties
-                        .string(StringProperty::NavigationBack)
-                        .is_some()
-                    || entries
-                        .values()
-                        .any(|(e, _)| e.node == node || e.outlet == node);
-                if navigation {
-                    return Ok(None);
-                }
+            // A keyed row, a back action or an entry's node is the structural builder's.
+            let entries = &last.tables.sides.entries;
+            if navigation && (navigates(&row) || last.keyed.holds(node))
+                || entries
+                    .values()
+                    .any(|(e, _)| e.node == node || e.outlet == node)
+            {
+                return Ok(None);
             }
             let held = &last.tables.items[at];
             // The record reads only whether the node has children; its children stay.
@@ -550,11 +557,70 @@ impl exact_scene::Visit for Changed<'_> {
     }
 }
 
-/// The last projection: its tables and each host node's place among their items.
+/// The last projection: its tables, each host node's place among their items, and the
+/// rows that decide its navigation entries.
 #[derive(Clone)]
 pub(super) struct Projection {
     pub(super) rows: exact_core::scene_names::PublishedRows,
     pub tables: Tables,
+    pub keyed: Keyed,
+}
+
+/// The rows a navigation entry is read from: each node with a back action, and each node
+/// with a navigation key below one, with its key and outlet, by node and by key. A visit's
+/// entry names the first such node in preorder whose key is the visit's, and its outlet.
+#[derive(Clone, Default)]
+pub(super) struct Keyed {
+    pub backs: std::collections::BTreeSet<u32>,
+    pub nodes: std::collections::BTreeMap<u32, (u64, u32)>,
+    pub by_key: std::collections::BTreeMap<u64, std::collections::BTreeSet<u32>>,
+}
+impl Keyed {
+    /// Whether the node is held as keyed below an outlet or as having a back action.
+    #[cfg(not(exact_native))]
+    pub fn holds(&self, node: u32) -> bool {
+        self.nodes.contains_key(&node) || self.backs.contains(&node)
+    }
+    fn walked(&mut self, host: &HostRow) {
+        if host
+            .row
+            .properties
+            .string(StringProperty::NavigationBack)
+            .is_some()
+        {
+            self.backs.insert(host.node);
+        }
+        if let (Some(key), Some(outlet)) = (host.key, host.outlet) {
+            self.put(host.node, Some((key, outlet)));
+        }
+    }
+    /// Make `node` a keyed node below an outlet, or no longer one.
+    pub fn put(&mut self, node: u32, keyed: Option<(u64, u32)>) {
+        if let Some((key, _)) = self.nodes.remove(&node) {
+            let set = self
+                .by_key
+                .get_mut(&key)
+                .expect("a keyed node is listed by key");
+            set.remove(&node);
+            if set.is_empty() {
+                self.by_key.remove(&key);
+            }
+        }
+        if let Some((key, outlet)) = keyed {
+            self.nodes.insert(node, (key, outlet));
+            self.by_key.entry(key).or_default().insert(node);
+        }
+    }
+}
+
+/// Whether a row carries a navigation key or a back action.
+pub(super) fn navigates(row: &exact_core::scene_delta::TextNode) -> bool {
+    [
+        StringProperty::NavigationKey,
+        StringProperty::NavigationBack,
+    ]
+    .iter()
+    .any(|&p| row.properties.string(p).is_some())
 }
 
 /// A scene's node items and side rows, and the bytes they hold: what comparing or copying
@@ -592,7 +658,7 @@ fn remove_rows(sides: &mut exact_scene::Sides, node: u32) {
     include!(concat!(env!("OUT_DIR"), "/sides_remove.rs"));
 }
 
-impl<const DATA: bool> CoreEngine<'_, DATA>
+impl<const DATA: bool, const EDITS: bool> CoreEngine<'_, DATA, EDITS>
 where
     Self: DataPath,
 {

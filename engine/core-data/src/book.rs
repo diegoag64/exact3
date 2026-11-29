@@ -31,7 +31,14 @@ pub trait Book {
     fn is_http(&self, target: Target) -> bool;
     /// The type a reply to this target settles: the resource's or the mutation's.
     fn reply_type(&self, plan: &Plan, target: Target) -> TypesId;
-    fn decode(&self, plan: &Plan, target: Target, body: &[u8]) -> Option<Value>;
+    /// The reply to `target`, decoded against `held`, the value a resource holds.
+    fn decode(
+        &self,
+        plan: &Plan,
+        target: Target,
+        body: &[u8],
+        held: Option<&Value>,
+    ) -> Option<Value>;
     fn take_calls(&mut self) -> Vec<Issued>;
     fn take_http(&mut self) -> Vec<IssuedHttp>;
     fn take_cancelled(&mut self) -> Vec<u64>;
@@ -110,9 +117,15 @@ impl Book for Data {
         }
     }
 
-    fn decode(&self, plan: &Plan, target: Target, body: &[u8]) -> Option<Value> {
+    fn decode(
+        &self,
+        plan: &Plan,
+        target: Target,
+        body: &[u8],
+        held: Option<&Value>,
+    ) -> Option<Value> {
         match target {
-            Target::Resource(index) => self.resources[index].decode(plan, body),
+            Target::Resource(index) => self.resources[index].decode(plan, body, held),
             Target::Mutation { index, fetch } => self.decode_mutation(plan, index, fetch, body),
         }
     }

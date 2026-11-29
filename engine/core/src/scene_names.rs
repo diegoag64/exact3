@@ -193,6 +193,60 @@ impl NodeNumbers {
         self.issued = issued;
         Ok(number)
     }
+    /// The number already issued to `id`, without issuing one.
+    pub fn held(&self, id: SlotId) -> Option<u32> {
+        if id.generation == 0 {
+            return Some(id.slot + 1);
+        }
+        let (held, number) = self.rebound.get(&id.slot)?;
+        (*held == id).then_some(*number)
+    }
+    /// The identity a host number was issued to, mounted or not.
+    pub fn id(&self, number: u32) -> Option<SlotId> {
+        if number <= crate::slot::SLOT_LIMIT {
+            return Some(SlotId {
+                slot: number.checked_sub(1)?,
+                generation: 0,
+            });
+        }
+        self.by_number.get(&number).copied()
+    }
+    /// The number [`Self::number`] gives `id` after the numbers already `staged`, without
+    /// recording it: [`Self::install`] records the staged numbers once their revision is
+    /// published, and a refused publication leaves the numbers as they were.
+    pub fn stage(&self, staged: &mut StagedNumbers, id: SlotId) -> Result<u32, crate::CoreFault> {
+        if id.generation == 0 {
+            return Ok(id.slot + 1);
+        }
+        if let Some(&number) = staged.by_id.get(&id) {
+            return Ok(number);
+        }
+        if let Some((held, number)) = self.rebound.get(&id.slot) {
+            if *held == id {
+                return Ok(*number);
+            }
+            if held.generation > id.generation {
+                return Err(crate::CoreFault::StaleSlot);
+            }
+        }
+        let issued = (self.issued.checked_add(staged.order.len() as u32))
+            .and_then(|n| n.checked_add(1))
+            .ok_or(crate::CoreFault::IntegerOverflow)?;
+        let number = crate::slot::SLOT_LIMIT
+            .checked_add(issued)
+            .ok_or(crate::CoreFault::IntegerOverflow)?;
+        staged.by_id.insert(id, number);
+        staged.order.push(id);
+        Ok(number)
+    }
+    /// Record the numbers [`Self::stage`] issued, in the order it issued them.
+    pub fn install(&mut self, staged: StagedNumbers) -> Result<(), crate::CoreFault> {
+        for id in staged.order {
+            let number = self.number(id)?;
+            debug_assert_eq!(Some(&number), staged.by_id.get(&id));
+        }
+        Ok(())
+    }
     pub fn resolve(
         &self,
         reader: &crate::scene_delta::ReaderProjection,
@@ -208,6 +262,13 @@ impl NodeNumbers {
         };
         (reader.current(id.slot) == Some(id)).then_some(id)
     }
+}
+
+/// Host numbers issued for a publication and not yet recorded.
+#[derive(Default)]
+pub struct StagedNumbers {
+    by_id: BTreeMap<SlotId, u32>,
+    order: Vec<SlotId>,
 }
 
 /// A row in host numbering, including the closest enclosing navigation outlet.
@@ -328,6 +389,23 @@ impl PublishedRows {
         self.0
             .put(row.id.bits(), (index, Self::origins(row, frame)));
     }
+    /// Where the row is among the published items.
+    pub fn index(&self, id: SlotId) -> Option<usize> {
+        self.0.get(id.bits()).map(|r| r.0)
+    }
+    /// Move a published row to `index`, keeping its origins.
+    pub fn place(&mut self, id: SlotId, index: usize) -> Result<(), crate::CoreFault> {
+        let row = self
+            .0
+            .get_mut(id.bits())
+            .ok_or(crate::CoreFault::StaleSlot)?;
+        row.0 = index;
+        Ok(())
+    }
+    /// Forget a row no longer published.
+    pub fn remove(&mut self, id: SlotId) {
+        self.0.remove(id.bits());
+    }
     /// `frame` is the host frame the adapter publishes for a row.
     pub fn changes(
         &mut self,
@@ -335,18 +413,19 @@ impl PublishedRows {
         updates: Vec<crate::scene_delta::TextNode>,
         frame: impl Fn(&crate::scene_delta::TextNode) -> [f32; 4],
     ) -> Result<Vec<(usize, crate::scene_delta::TextNode)>, crate::CoreFault> {
-        let (rows, staged) = self.staged(reader, updates, frame)?;
+        let (rows, staged) = self.staged(reader, updates, frame, |_| false)?;
         self.install(staged);
         Ok(rows)
     }
     /// The rows [`Self::changes`] returns, with the origins it would record held apart
     /// until [`Self::install`]: a publication refused after this leaves the rows as they
-    /// were.
+    /// were. A descendant `fresh` names is published whole by its caller and skipped.
     pub fn staged(
         &self,
         reader: &crate::scene_delta::ReaderProjection,
         mut updates: Vec<crate::scene_delta::TextNode>,
         frame: impl Fn(&crate::scene_delta::TextNode) -> [f32; 4],
+        fresh: impl Fn(SlotId) -> bool,
     ) -> Result<(Vec<(usize, crate::scene_delta::TextNode)>, StagedOrigins), crate::CoreFault> {
         let mut puts = Vec::new();
         let mut moved = Vec::new();
@@ -372,6 +451,9 @@ impl PublishedRows {
                 children.clear();
                 order.children(0, order.len(), &mut children);
                 for &child in &children {
+                    if fresh(child) {
+                        continue;
+                    }
                     stack.push(child);
                     if seen.contains(&child) {
                         continue;
@@ -412,4 +494,5 @@ impl PublishedRows {
 }
 
 /// Origins a staged change records once its publication succeeds.
+#[derive(Default)]
 pub struct StagedOrigins(Vec<(u64, (usize, [[u32; 2]; 2]))>, usize);

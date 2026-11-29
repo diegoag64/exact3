@@ -1,5 +1,7 @@
 //! Candidate layout in slot pages. Geometry is relative to the parent content
 //! node's border-box origin. Each root has independent available space.
+mod absolute;
+mod button_box;
 pub mod eligibility;
 mod points;
 use points::{points, PointFlow};
@@ -15,6 +17,52 @@ pub use container::{
     LeafSource, PlacedItem,
 };
 pub(crate) use session::LayoutLinks;
+
+type AbsolutePass = fn(
+    &mut LayoutSeam,
+    SlotId,
+    [i32; 2],
+    &mut TxnJournal,
+    &LayoutLinks,
+    u16,
+) -> Result<(), CoreFault>;
+type CentrePass = fn(
+    &mut LayoutSeam,
+    SlotId,
+    Option<i32>,
+    Measurement,
+    Option<[f32; 3]>,
+    &mut TxnJournal,
+) -> Result<(Measurement, Option<[f32; 3]>), CoreFault>;
+/// The out-of-flow placement of absolutely positioned boxes, linked by a plan that has one.
+#[derive(Clone, Copy)]
+pub struct Absolute(AbsolutePass, eligibility::PlacementCheck);
+/// A block button box's safe centring, linked by a plan that has a button box.
+#[derive(Clone, Copy)]
+pub struct ButtonBoxes(CentrePass, eligibility::PlacementCheck);
+pub const ABSOLUTE: Absolute = Absolute(absolute::place, absolute::admit);
+pub const BUTTON_BOXES: ButtonBoxes = ButtonBoxes(button_box::centre, button_box::admit);
+/// Layout a product links by use; a plan with neither kind of node links neither.
+#[derive(Clone, Copy, Default)]
+pub struct Placement {
+    pub absolute: Option<Absolute>,
+    pub button_boxes: Option<ButtonBoxes>,
+}
+impl Placement {
+    /// No placement: what a session lays out before its plan links any.
+    pub const NONE: Self = Self {
+        absolute: None,
+        button_boxes: None,
+    };
+    /// The admission checks the linked placement adds; a plan whose nodes need an unlinked
+    /// one is refused as unlinked instead.
+    pub fn checks(&self) -> alloc::vec::Vec<eligibility::PlacementCheck> {
+        [self.absolute.map(|a| a.1), self.button_boxes.map(|b| b.1)]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+}
 pub use session::SessionInputs;
 /// Number of layout levels, including the root, supported by the solver.
 pub const MAX_LAYOUT_DEPTH: u16 = 128;
@@ -194,6 +242,10 @@ pub enum LayoutKind {
     AbsentText,
     TextArea,
     Scroll,
+    /// A pressable without a destination: the current engine's button box. In block flow
+    /// an automatic width is its fit-content width, and a block button's content is
+    /// centred safely in the block axis.
+    ButtonBox,
 }
 impl LayoutKind {
     pub fn is_text(self) -> bool {
@@ -211,6 +263,7 @@ impl LayoutKind {
             Self::AbsentText,
             Self::TextArea,
             Self::Scroll,
+            Self::ButtonBox,
         ]
         .get(n as usize)
         .copied()
@@ -246,6 +299,7 @@ pub struct LayoutOutput {
     pub(crate) content_baseline: u32,
     pub text: crate::style_ir::TextPresentation,
     pub appearance: u8,
+    /// The box is positioned, relatively or absolutely.
     pub relative: bool,
     pub parent: Option<SlotId>,
     pub rect: Rect,
@@ -268,6 +322,8 @@ impl LayoutOutput {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Available {
     assigned: [Option<i32>; 2],
+    /// A job kept this text's unwrapped lines at its assigned width.
+    unwrapped: bool,
     definite_height_basis: bool,
     space: Constraints,
     flex_item: bool,
@@ -279,6 +335,7 @@ impl Available {
         Self {
             space,
             assigned: [None; 2],
+            unwrapped: false,
             definite_height_basis: true,
             flex_item: false,
             fill_width: true,
@@ -339,7 +396,9 @@ impl LayoutRow {
                 | (u8::from(
                     self.style.appearance != 0 && self.style.written(StylePropId::APPEARANCE),
                 ) << 3),
-            relative: self.style.relative,
+            // Relative and absolute boxes are both positioned: they paint in the
+            // positioned layer.
+            relative: self.style.relative || self.style.absolute,
             parent: self.parent,
             rect: self.rect,
             baseline: self.baseline,
@@ -531,12 +590,14 @@ impl LayoutSeam {
         }
         // In a settled vertical flow a permutation preserves the total extent.
         // Reposition only the intersected rows. A changed first baseline, an
-        // unsettled extent or a horizontal flow goes through the regular solver.
+        // unsettled extent, a horizontal flow or a box out of flow goes through the
+        // regular solver.
         let container = self.row(parent)?;
         let patch = if let Some(forward) = forward.filter(|_| {
             !container.dirty
                 && !container.job
                 && row.participates
+                && !row.style.absolute
                 && container.participates
                 && container.style.wrap == 0
                 && container.style.justify == 0
@@ -616,7 +677,10 @@ impl LayoutSeam {
                 }
                 let row = self.row(h)?;
                 cursor = row.next;
-                if row.participates {
+                if row.style.absolute {
+                    // Out of flow: a box beside it keeps its insets.
+                    self.invalidate(parent, j)?;
+                } else if row.participates {
                     let height = row.rect.height;
                     let mut frame = row.points();
                     if row.rect.y != y || frame[1] != point_y {
@@ -860,6 +924,10 @@ impl LayoutSeam {
         }
         let row = self.row(id)?;
         let style = &row.style;
+        // An absolutely positioned box is laid out only by the link a plan with one links.
+        if style.absolute && links.placement.absolute.is_none() {
+            return Err(CoreFault::InvalidPlan);
+        }
         let space = available.space;
         let edge = box_edges(style, space.width)?;
         let edges = [add(edge[1], edge[3])?, add(edge[0], edge[2])?];
@@ -885,7 +953,10 @@ impl LayoutSeam {
             && (available.flex_item
                 || !matches!(
                     row.kind,
-                    LayoutKind::Button | LayoutKind::Field | LayoutKind::TextArea
+                    LayoutKind::Button
+                        | LayoutKind::Field
+                        | LayoutKind::TextArea
+                        | LayoutKind::ButtonBox
                 ));
         let width = outer(style.width, 0usize, space.width, fill_width)?;
         let height = outer(style.height, 1usize, space.height, available.fill_height)?;
@@ -923,6 +994,7 @@ impl LayoutSeam {
             let (result, precise) = match row.kind {
                 LayoutKind::Field => links.text.field_receipt(false, size, content.width)?,
                 LayoutKind::TextArea => links.text.field_receipt(true, size, content.width)?,
+                _ if available.unwrapped => links.text.unwrapped(&text, size, space.width)?,
                 _ => links.text.receipt(&text, size, content.width)?,
             };
             if result.width < 0
@@ -971,6 +1043,7 @@ impl LayoutSeam {
                     self,
                     placement.node,
                     placement.rect,
+                    placement.unwrapped,
                     &flow,
                     j,
                     links,
@@ -979,6 +1052,27 @@ impl LayoutSeam {
             } else {
                 self.flow(row.first, flow, j, links, depth + 1)?
             }
+        };
+        let kind = self.row(id)?.kind;
+        if let Some(Absolute(place, _)) = links.placement.absolute {
+            if !hidden && !kind.is_text() && kind != LayoutKind::Button {
+                if let (Some(w), Some(h)) = (width, height) {
+                    place(self, id, [w, h], j, links, depth)?;
+                }
+            }
+        }
+        let row = self.row(id)?;
+        let centre = links.placement.button_boxes;
+        let (measured, precise) = match centre {
+            Some(ButtonBoxes(centre, _))
+                if row.kind == LayoutKind::ButtonBox
+                    && row.style.display == Display::Block
+                    && !hidden =>
+            {
+                let inner = height.map(|_| content.height);
+                centre(self, id, inner, measured, precise, j)?
+            }
+            _ => (measured, precise),
         };
         let row = self.edit(id, j)?;
         let [x, y, ..] = row.points();
@@ -1060,6 +1154,7 @@ impl LayoutSeam {
         let offer = Available {
             space: flow.content,
             assigned: [None; 2],
+            unwrapped: false,
             definite_height_basis: flow.definite_height,
             flex_item: flow.flex,
             fill_width: !flow.row && flow.align == Align::Stretch,
@@ -1072,6 +1167,13 @@ impl LayoutSeam {
             #[cfg(debug_assertions)]
             {
                 self.counters.child_visits += 1;
+            }
+            if self.row(id)?.style.absolute {
+                if links.placement.absolute.is_none() {
+                    return Err(CoreFault::InvalidPlan);
+                }
+                child = self.row(id)?.next;
+                continue;
             }
             let size = self.solve(id, offer, j, links, depth)?;
             let row = self.row(id)?;

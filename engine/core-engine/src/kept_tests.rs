@@ -9,6 +9,8 @@ use crate::failure_tests::{Host, Op};
 use exact_scene::{Side, Tables};
 use std::collections::BTreeMap;
 
+mod generated;
+
 /// A scene as lines two engines of the same state agree on: nodes numbered in preorder,
 /// with their generations and raw identities left out.
 fn normal(t: &Tables) -> Vec<String> {
@@ -90,12 +92,17 @@ fn renumber(debug: &str, id: &dyn Fn(u32) -> u32) -> String {
 /// a step marked refused is one the engine must refuse, leaving the state it had.
 pub(crate) struct Schedule {
     pub name: &'static str,
-    pub source: fn(&str) -> String,
+    pub source: Box<dyn Fn(&str) -> String>,
     pub steps: Vec<(&'static str, bool)>,
     /// The row a following press reads a retained handler context through.
     pub press: &'static str,
-    /// The fewest revisions built from a delta's rows the schedule must compare.
+    /// The fewest revisions built from a delta's rows the schedule must compare: every
+    /// accepted step's and press's, structural ones included.
     pub rows_only: usize,
+    /// The steps whose first take the scene's change refuses after the revision's numbers
+    /// and rows were staged; the retry publishes the step.
+    #[cfg_attr(exact_native, allow(dead_code))]
+    pub refused_takes: Vec<usize>,
 }
 
 /// Everything a host and a later turn can see of an engine: its applied scene, what the
@@ -171,6 +178,24 @@ pub(crate) fn run(s: &Schedule) -> Vec<String> {
 
 /// [`run`] with the live engine seeded, and with or without the comparison of revisions.
 fn run_seeded(s: &Schedule, seed: Seed, compare: bool) -> Vec<String> {
+    let (checked, mut failures) = run_inner(s, seed, compare);
+    // A native catalogue builds every revision from the whole projection.
+    if cfg!(not(exact_native)) && checked < s.rows_only {
+        let at_least = s.rows_only;
+        failures.push(format!(
+            "{}\t{checked} revisions built from rows, at least {at_least}",
+            s.name
+        ));
+    }
+    failures
+}
+
+/// [`run_seeded`] with the comparison, and how many revisions built from rows it compared.
+fn run_counted(s: &Schedule, seed: Seed) -> (usize, Vec<String>) {
+    run_inner(s, seed, true)
+}
+
+fn run_inner(s: &Schedule, seed: Seed, compare: bool) -> (usize, Vec<String>) {
     let mut failures = vec![];
     let first = s.steps.first().map_or("0", |s| s.0);
     let plan = contract::compile(&(s.source)(first)).unwrap();
@@ -198,6 +223,20 @@ fn run_seeded(s: &Schedule, seed: Seed, compare: bool) -> Vec<String> {
         }
         if !refused {
             state = value;
+        }
+        // A take that publishes without the scene's change (nothing pending, or a whole
+        // projection) is applied as any other. A native catalogue's producer takes whole
+        // tables and has no change to refuse.
+        #[cfg(not(exact_native))]
+        if s.refused_takes.contains(&step) {
+            live.engine.scene.refuse = true;
+            if let Ok(Some(r)) = live.engine.take_revision() {
+                live.scene.apply(&r).unwrap();
+                let h = r.header;
+                let a = Acknowledgement::new(h.session, h.revision, h.generation);
+                assert_eq!(live.engine.acknowledge(a), Verdict::Accepted);
+            }
+            live.engine.scene.refuse = false;
         }
         if let Err(e) = settle(&mut live) {
             fail(&mut failures, format!("publication {e}"));
@@ -245,16 +284,7 @@ fn run_seeded(s: &Schedule, seed: Seed, compare: bool) -> Vec<String> {
     if !compare {
         failures.retain(|f| !f.contains("built from rows") && !f.contains("in place"));
     }
-    let checked = live.engine.check.as_ref().unwrap().0;
-    // A native catalogue builds every revision from the whole projection.
-    if cfg!(not(exact_native)) && checked < s.rows_only {
-        let at_least = s.rows_only;
-        failures.push(format!(
-            "{}\t{checked} revisions built from rows, at least {at_least}",
-            s.name
-        ));
-    }
-    failures
+    (live.engine.check.as_ref().unwrap().0, failures)
 }
 
 /// A list chosen by step: `lists[i]` while `step` is `i`.
@@ -306,64 +336,68 @@ pub(crate) fn schedules() -> Vec<Schedule> {
     vec![
         Schedule {
             name: "rows",
-            source: |initial| {
+            source: Box::new(|initial| {
                 head(initial)
                     + &format!(
                         "      view\n        for item in {} key=item\n          button press=pick(item) testId=`row-${{item}}` aria-label=`${{item}} row`\n            text `${{item}}!`\n",
                         chosen(&ROWS)
                     )
-            },
+            }),
             steps: walk(&[0, 1, 2, 3, 4, 5, 6, 0, 7, 3, 1, 4, 2, 6, 7, 0, 5, 4, 1]),
             press: "row-b",
-            rows_only: 4,
+            rows_only: 32,
+            refused_takes: vec![],
         },
         // A parent and its nested list edited in one action: both set, both cleared.
         Schedule {
             name: "nested",
-            source: |initial| {
+            source: Box::new(|initial| {
                 head(initial)
                     + &format!(
                         "      view\n        for g in {} key=g\n          view\n            for item in {} key=item\n              button press=pick(`${{g}}:${{item}}`) testId=`row-${{g}}-${{item}}`\n                text `${{g}}:${{item}}`\n",
                         chosen(&GROUPS),
                         chosen(&ROWS)
                     )
-            },
+            }),
             steps: walk(&[0, 1, 2, 3, 4, 5, 6, 7, 0, 5, 1, 2, 7, 3, 6, 4, 0]),
             press: "row-g1-b",
-            rows_only: 4,
+            rows_only: 23,
+            refused_takes: vec![],
         },
         // An `if` and an `else` of equal width flipped inside a kept occurrence.
         Schedule {
             name: "branch",
-            source: |initial| {
+            source: Box::new(|initial| {
                 head(initial)
                     + "      view\n        for item in [\"a\", \"b\", \"c\"] key=item\n          if step == \"1\" or item == \"c\"\n            button press=pick(item) testId=`row-${item}`\n              text `${item} on`\n          else\n            button press=pick(item) testId=`row-${item}`\n              text `${item} off`\n"
-            },
+            }),
             steps: walk(&[0, 1, 0, 2, 1, 1, 0]),
             press: "row-b",
-            rows_only: 4,
+            rows_only: 12,
+            refused_takes: vec![],
         },
         // A field changed from +0 to -0 under a binding that divides by it.
         Schedule {
             name: "signed-zero",
-            source: |initial| {
+            source: Box::new(|initial| {
                 head(initial)
                     + "      view\n        for n in (step == \"1\" ? [0 * -1, 1] : [0, 1]) key=n\n          button press=pick(`${1 / n > 0}`) testId=`row-${n}`\n            text (1 / n > 0 ? \"plus\" : \"minus\")\n"
-            },
+            }),
             steps: walk(&[0, 1, 0, 1]),
             press: "row-0",
-            rows_only: 4,
+            rows_only: 6,
+            refused_takes: vec![],
         },
         // Traps inside nested rendering: an infinite key and one that is not a number
         // refuse the turn and leave the rows as they were.
         Schedule {
             name: "nested-refusal",
-            source: |initial| {
+            source: Box::new(|initial| {
                 head(initial)
                     + &format!(
                         "      view\n        for g in [\"g1\", \"g2\"] key=g\n          view\n            for n in (step == \"1\" ? [3, 1, 2] : step == \"2\" ? [2] : [1, 2, 3]) key=(step == \"8\" and n == 2 ? n / 0 : step == \"9\" and n == 3 ? 0 / 0 : n)\n              button press=pick(`${{g}}:${{n}}`) testId=`row-${{g}}-${{n}}`\n                text `${{g}}:${{n}}`\n",
                     )
-            },
+            }),
             steps: vec![
                 ("0", false),
                 ("8", true),
@@ -374,55 +408,60 @@ pub(crate) fn schedules() -> Vec<Schedule> {
                 ("0", false),
             ],
             press: "row-g1-2",
-            rows_only: 4,
+            rows_only: 7,
+            refused_takes: vec![],
         },
         // Two keyed rows moved, then both changed in one turn.
         Schedule {
             name: "moved-then-changed",
-            source: |initial| {
+            source: Box::new(|initial| {
                 let gone = "(step == \"2\" and (item == \"a\" or item == \"d\") or step == \"5\" and (item == \"e\" or item == \"d\"))";
                 head(initial)
                     + &format!("      view width=80\n        for item in (step == \"0\" ? [\"a\", \"b\", \"c\", \"d\"] : step == \"3\" ? [\"b\", \"c\", \"d\"] : step == \"4\" or step == \"5\" ? [\"e\", \"b\", \"c\", \"d\"] : [\"d\", \"b\", \"c\", \"a\"]) key=item\n          view\n            button press=pick(item) testId=`row-${{item}}`\n              text item\n            text ({gone} ? \"\" : item)\n            text ({gone} ? \"\" : `${{item}}.`)\n")
-            },
+            }),
             steps: walk(&[0, 1, 2, 1, 3, 4, 5, 4, 5, 0]),
             press: "row-a",
-            rows_only: 4,
+            rows_only: 13,
+            refused_takes: vec![],
         },
         // Rows moved, then two of them widened in one turn, in a column that sizes each
         // row to its content: two changed records out of slot order.
         Schedule {
             name: "moved-and-widened",
-            source: |initial| {
+            source: Box::new(|initial| {
                 let wide = "(step == \"2\" and (item == \"a\" or item == \"d\"))";
                 head(initial)
                     + &format!("      column align-items=\"start\"\n        for item in (step == \"0\" ? [\"a\", \"b\", \"c\", \"d\"] : [\"d\", \"b\", \"c\", \"a\"]) key=item\n          button press=pick(item) testId=`row-${{item}}`\n            text ({wide} ? `${{item}}${{item}}${{item}}` : item)\n")
-            },
+            }),
             steps: walk(&[0, 1, 2, 1, 2, 0]),
             press: "row-a",
-            rows_only: 2,
+            rows_only: 10,
+            refused_takes: vec![],
         },
         // A routed plan whose navigation key is bound to ordinary state under an outlet;
         // it has no region, since a region refuses a positioned outlet.
         Schedule {
             name: "routed",
-            source: |initial| {
+            source: Box::new(|initial| {
                 format!("routes nav\n  home \"/\"\ncomponent App\n  state step = \"{initial}\"\n  action go(v: string)\n    step = v\n  view\n    view navigationBack=\"back\"\n      view navigationKey=(step == \"1\" ? \"0\" : \"7\")\n        text \"go\" input=go testId=\"go\"\n        text step testId=\"row-a\"\n")
-            },
+            }),
             steps: walk(&[0, 1, 2, 3, 2, 1, 0]),
             press: "row-a",
             rows_only: 2,
+            refused_takes: vec![],
         },
         // A kept row whose text wraps to another line inside a scroll port: later rows'
         // frames and hit targets, the scroll maximum and the accessibility rows.
         Schedule {
             name: "wrap",
-            source: |initial| {
+            source: Box::new(|initial| {
                 head(initial)
                     + "      scroll height=60 width=80 testId=\"port\"\n        for item in [\"a\", \"b\", \"c\", \"d\"] key=item\n          button press=pick(item) testId=`row-${item}` aria-label=(step == \"1\" and item == \"b\" ? \"b, now a long label\" : item)\n            text (step == \"1\" and item == \"b\" ? \"b grows until it wraps\" : item)\n"
-            },
+            }),
             steps: walk(&[0, 1, 0, 1, 2, 1]),
             press: "row-c",
-            rows_only: 4,
+            rows_only: 10,
+            refused_takes: vec![],
         },
     ]
 }
@@ -446,9 +485,9 @@ pub(crate) fn panic_text(e: &Box<dyn std::any::Any + Send>) -> String {
         .unwrap_or_default()
 }
 
-/// A rows-only publication refused after its first rebuilt row, or by the scene's change,
-/// leaves everything a retry reads: the retry's revision and every later frame equal a
-/// clean control's.
+/// A rows-only publication refused after its first rebuilt row, or a rows-only or
+/// structural one refused by the scene's change, leaves everything a retry reads: the
+/// retry's revision and every later frame equal a clean control's.
 #[cfg(not(exact_native))]
 #[test]
 fn a_refused_rows_only_publication_retries_as_a_clean_control() {
@@ -456,12 +495,18 @@ fn a_refused_rows_only_publication_retries_as_a_clean_control() {
         .into_iter()
         .find(|s| s.name == "moved-then-changed")
         .unwrap();
-    let plan = contract::compile(&(schedule.source)("1")).unwrap();
     let mut failures = vec![];
-    for seed in ["after the first row", "in the change"] {
+    // Steps 1 to 2 update rows in place; 0 to 1 moves two rows.
+    let seeds = [
+        ("after the first row", "1", "2"),
+        ("in the change", "1", "2"),
+        ("in a structural change", "0", "1"),
+    ];
+    for (seed, from, to) in seeds {
+        let plan = contract::compile(&(schedule.source)(from)).unwrap();
         let (mut control, mut seeded) = (booted(&plan), booted(&plan));
         for h in [&mut control, &mut seeded] {
-            assert!(h.apply(&Op::Type("go", "2".into())).contains("Accepted"));
+            assert!(h.apply(&Op::Type("go", to.into())).contains("Accepted"));
         }
         match seed {
             "after the first row" => seeded.engine.sites.refuse_after_row = true,
@@ -495,7 +540,7 @@ fn a_refused_rows_only_publication_retries_as_a_clean_control() {
             failures.push(format!("{seed}: retry {b}\ncontrol {a}"));
         }
         for h in [&mut control, &mut seeded] {
-            assert!(h.apply(&Op::Type("go", "1".into())).contains("Accepted"));
+            assert!(h.apply(&Op::Type("go", from.into())).contains("Accepted"));
             settle(h).unwrap();
         }
         if let Some(d) = first_difference(&seen(&mut seeded), &seen(&mut control)) {
@@ -525,4 +570,69 @@ fn the_instruments_refuse_their_seeds() {
         dropped.iter().any(|f| f.contains("cold build")),
         "{dropped:#?}"
     );
+    // A structural revision built from the whole projection falls below the floor.
+    let whole = run_seeded(&schedule, Seed::FullProjection, true);
+    assert!(
+        whole
+            .iter()
+            .any(|f| f.contains("revisions built from rows, at least")),
+        "{whole:#?}"
+    );
+}
+
+/// The real Notes plan, whose navigation root is an outlet and whose every visit's column
+/// carries its key: each revision a press to the detail, a typed character, Back and a press
+/// to another note build from the delta is the whole comparison's, byte for byte, and the
+/// tables they update in place are the rebuild's. A press and Back create and remove the
+/// detail's column and change the root's key and the entries.
+#[cfg(not(exact_native))]
+#[test]
+fn notes_revisions_built_from_the_delta_equal_the_comparison() {
+    let (checked, found) = notes_checked(Seed::None);
+    assert!(found.is_empty(), "{found:#?}");
+    assert!(checked >= 7, "{checked} revisions built from the delta");
+    // Each press and Back published from the whole projection leaves only the replies'
+    // and the typed character's revisions built from the delta.
+    let (checked, _) = notes_checked(Seed::FullProjection);
+    assert_eq!(
+        checked, 0,
+        "the seed publishes every revision from the projection"
+    );
+}
+
+/// The revisions of Notes' press, type, Back, press and Back built from the delta and
+/// compared, and each difference, on an engine with `seed`.
+#[cfg(not(exact_native))]
+fn notes_checked(seed: Seed) -> (usize, Vec<String>) {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/notes/app.contract");
+    let plan = contract::compile_path(std::path::Path::new(path)).unwrap();
+    let mut host = booted(&plan);
+    host.engine.check = Some((0, vec![]));
+    host.engine.seed = seed;
+    let reply = |host: &mut Host<'_>, suffix: &str, body: &str| {
+        let work = host.engine.take_work();
+        let w = work.iter().find(|w| w.url.ends_with(suffix)).expect(suffix);
+        let reply = Reply::Response {
+            status: 200,
+            headers: vec![],
+            body: body.as_bytes().to_vec(),
+        };
+        assert_eq!(host.engine.deliver(&w.capability, reply), Verdict::Accepted);
+        settle(host).unwrap();
+    };
+    let list = r#"[{"id":1,"title":"Note 1"},{"id":2,"title":"Note 2"},{"id":3,"title":"Note 3"}]"#;
+    reply(&mut host, "/notes", list);
+    let step = |host: &mut Host<'_>, op: Op| {
+        assert!(host.apply(&op).contains("Accepted"), "{op:?}");
+        settle(host).unwrap();
+        assert_eq!(shown_agrees(host), None, "{op:?}");
+    };
+    step(&mut host, Op::Press("row-1"));
+    reply(&mut host, "/notes/1", r#"{"id":1,"title":"Note 1"}"#);
+    step(&mut host, Op::Type("title", "Note 1x".into()));
+    step(&mut host, Op::Back);
+    step(&mut host, Op::Press("row-2"));
+    reply(&mut host, "/notes/2", r#"{"id":2,"title":"Note 2"}"#);
+    step(&mut host, Op::Back);
+    host.engine.check.take().unwrap()
 }

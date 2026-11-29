@@ -54,7 +54,7 @@ fn decode(plan: &Plan, body: &[u8]) -> (Option<Value>, usize) {
     let ty = plan.resources[0].ty;
     PEAK.store(LIVE.load(Relaxed), Relaxed);
     let start = LIVE.load(Relaxed);
-    let value = (exact_core_fetch::FETCHES.reply)(plan, row, ty, body);
+    let value = (exact_core_fetch::FETCHES.reply)(plan, row, ty, body, None);
     (value, PEAK.load(Relaxed) - start)
 }
 

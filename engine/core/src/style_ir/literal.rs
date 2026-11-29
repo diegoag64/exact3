@@ -104,6 +104,7 @@ pub fn value(property: P, value: Literal<'_>) -> Option<V> {
         (P::BOX_SIZING, Literal::Str("border-box")) | (P::POSITION, Literal::Str("relative")) => {
             Some(V::Keyword(1))
         }
+        (P::POSITION, Literal::Str("absolute")) => Some(V::Keyword(2)),
         (P::SHRINK, Literal::Number(n)) if n == 0. || (1. / 1048576. ..=1048576.).contains(&n) => {
             Some(V::Factor((n as f32).to_bits()))
         }
