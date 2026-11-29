@@ -7,7 +7,7 @@ builds = "The shell and its fixture hooks retain Cargo build ownership."
 exclusive = ["browser"]
 
 gate = false
-platform = "macos"
+platform = "linux"
 
 package = "exact-static-web"
 
