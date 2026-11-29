@@ -168,7 +168,7 @@ impl Realm {
                 // A frame's count includes its receiver; the helper is only
                 // called from the function whose count it reads.
                 let frame = self.frames.last().ok_or_else(type_error)?;
-                Ok(V::number(frame.argc.saturating_sub(1) as f64))
+                Ok(V::number(frame.argc().saturating_sub(1) as f64))
             }
             Group::Global
                 if matches!(

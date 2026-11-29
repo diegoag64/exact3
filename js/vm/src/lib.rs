@@ -24,6 +24,7 @@ mod conversions;
 mod core_builtin;
 mod heap;
 mod heap_image;
+mod liveness;
 mod normalize;
 mod object;
 mod reduction;
@@ -159,14 +160,50 @@ struct State {
     threshold: u64,
     fuel: u64,
 }
+/// A call's record, 32 bytes. Its registers are the window `base..base +
+/// registers` of the realm's one register file; its return truncates the
+/// file to `top`, the file's length before the call.
 struct Frame {
-    argc: usize,
+    closure: V,
     func: u32,
     pc: u32,
-    base: usize,
-    closure: V,
+    base: u32,
+    top: u32,
+    /// The arguments passed, the receiver included, and in the top bit
+    /// whether the return delivers an iterator result.
+    argc_flags: u32,
     dest: u32,
-    iterator_result: bool,
+}
+const ITERATOR_RESULT: u32 = 1 << 31;
+impl Frame {
+    fn new(func: u32, closure: V, base: usize, top: usize, argc: usize, dest: u32) -> Run<Self> {
+        let narrow = |n: usize| u32::try_from(n).ok().filter(|&n| n < ITERATOR_RESULT);
+        let (Some(base), Some(top), Some(argc)) = (narrow(base), narrow(top), narrow(argc)) else {
+            return Err(heap::oom());
+        };
+        Ok(Self {
+            closure,
+            func,
+            pc: 0,
+            base,
+            top,
+            argc_flags: argc,
+            dest,
+        })
+    }
+    fn base(&self) -> usize {
+        self.base as usize
+    }
+    fn argc(&self) -> usize {
+        (self.argc_flags & !ITERATOR_RESULT) as usize
+    }
+    fn iterator_result(&self) -> bool {
+        self.argc_flags & ITERATOR_RESULT != 0
+    }
+    fn set_iterator_result(&mut self, on: bool) {
+        self.argc_flags =
+            (self.argc_flags & !ITERATOR_RESULT) | if on { ITERATOR_RESULT } else { 0 };
+    }
 }
 struct Construction {
     depth: usize,
@@ -644,6 +681,8 @@ mod admission_tests;
 mod annex_b_tests;
 #[cfg(test)]
 mod cap_tests;
+#[cfg(test)]
+mod frame_tests;
 #[cfg(test)]
 mod hardening_tests;
 #[cfg(test)]

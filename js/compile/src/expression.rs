@@ -7,7 +7,10 @@ pub(super) enum Place {
     Private(Reg, Reg),
 }
 impl<'a> Compiler<'a> {
-    fn place(&mut self, x: &'a Expr) -> Result<Place> {
+    /// The reference `x` names. `pure` says that nothing evaluated while the
+    /// place is held can write a local, so its object and key may be the
+    /// locals' own registers.
+    fn place(&mut self, x: &'a Expr, pure: bool) -> Result<Place> {
         match &x.kind {
             ExprKind::Local(i) => Ok(Place::Binding(*i)),
             ExprKind::Global(n) => {
@@ -15,23 +18,32 @@ impl<'a> Compiler<'a> {
                 Ok(Place::Global(object, n.clone()))
             }
             ExprKind::Member(obj, k) => {
-                let obj = self.expr(obj)?;
-                self.member_place(obj, k)
+                let key_pure = match k {
+                    Key::Computed(key) => Self::writes_nothing(key),
+                    _ => true,
+                };
+                let obj = if pure && key_pure {
+                    self.operand(obj)?
+                } else {
+                    self.expr(obj)?
+                };
+                self.member_place(obj, k, pure)
             }
             _ => self.err(x.span, "Expected a writable reference"),
         }
     }
-    fn member_place(&mut self, object: Reg, key: &'a Key) -> Result<Place> {
+    fn member_place(&mut self, object: Reg, key: &'a Key, pure: bool) -> Result<Place> {
         Ok(match key {
             Key::Named(name) => Place::Named(object, name.clone()),
+            Key::Computed(key) if pure => Place::Index(object, self.operand(key)?),
             Key::Computed(key) => Place::Index(object, self.expr(key)?),
             Key::Private(id) => Place::Private(object, self.read(*id)),
         })
     }
-    pub(super) fn assignment_place(&mut self, x: &'a Expr) -> Result<Place> {
+    pub(super) fn assignment_place(&mut self, x: &'a Expr, pure: bool) -> Result<Place> {
         let literal = matches!(&x.kind, ExprKind::Member(_, Key::Computed(key))
             if matches!(key.kind, ExprKind::Number(_) | ExprKind::String(_)));
-        Ok(match self.place(x)? {
+        Ok(match self.place(x, pure)? {
             #[cfg(test)]
             Place::Index(object, key) if self.eager_key_conversion => {
                 Place::Index(object, self.call_core(b"\0propertyKey", &[key]))
@@ -54,7 +66,7 @@ impl<'a> Compiler<'a> {
         out
     }
     pub(super) fn assign_existing(&mut self, reference: &'a Expr, value: Reg) -> Result<()> {
-        let place = self.assignment_place(reference)?;
+        let place = self.assignment_place(reference, true)?;
         self.store(&place, value);
         Ok(())
     }
@@ -74,7 +86,7 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::Throw, &[err])
             }
             Place::Binding(id) => {
-                if self.m.symbols[*id].lexical {
+                if self.m.symbols[*id].lexical && !self.proven(*id) {
                     self.read(*id);
                 }
                 self.write(*id, v)
@@ -95,7 +107,7 @@ impl<'a> Compiler<'a> {
             }
         }
     }
-    fn binary(&mut self, op: &str, a: Reg, b: Reg, span: Span) -> Result<Reg> {
+    pub(super) fn binary(&mut self, op: &str, a: Reg, b: Reg, span: Span) -> Result<Reg> {
         use Op::*;
         if op == "**" {
             return Ok(self.call_core(b"\0power", &[a, b]));
@@ -148,8 +160,8 @@ impl<'a> Compiler<'a> {
             self.emit(Op::Move, &[base + i as u32, r]);
         }
         for (i, x) in args.iter().enumerate() {
-            let r = self.expr(x)?;
-            self.emit(Op::Move, &[base + (prefix.len() + i) as u32, r]);
+            let r = self.operand(x)?;
+            self.into(r, base + (prefix.len() + i) as u32);
         }
         Ok((base, n))
     }
@@ -168,7 +180,7 @@ impl<'a> Compiler<'a> {
             let value = self.expr(value)?;
             self.call_core(b"\0appendIterable", &[array, value]);
         } else {
-            let value = self.expr(element)?;
+            let value = self.operand(element)?;
             self.emit(Op::ArrayPush, &[array, value]);
         }
         Ok(())
@@ -203,7 +215,7 @@ impl<'a> Compiler<'a> {
         };
         Ok((self.value(Op::GetSuper, &[proto, key, receiver]), receiver))
     }
-    fn call_target(&mut self, callee: &'a Expr) -> Result<(Reg, Reg)> {
+    fn call_target(&mut self, callee: &'a Expr, args: &'a [Expr]) -> Result<(Reg, Reg)> {
         if let ExprKind::Chain(expression) = &callee.kind {
             return self.chain(expression, false);
         }
@@ -211,14 +223,21 @@ impl<'a> Compiler<'a> {
             return self.super_member(base, receiver, key);
         }
         if let ExprKind::Member(..) = &callee.kind {
-            let place = self.place(callee)?;
+            let pure = args.iter().all(Self::writes_nothing);
+            let place = self.place(callee, pure)?;
             let receiver = match place {
                 Place::Named(r, _) | Place::Index(r, _) | Place::Private(r, _) => r,
                 _ => unreachable!(),
             };
             Ok((self.read_place(&place), receiver))
         } else {
-            Ok((self.expr(callee)?, self.value(Op::LoadUndef, &[])))
+            let pure = args.iter().all(Self::writes_nothing);
+            let target = if pure {
+                self.operand(callee)?
+            } else {
+                self.expr(callee)?
+            };
+            Ok((target, self.value(Op::LoadUndef, &[])))
         }
     }
 
@@ -233,13 +252,23 @@ impl<'a> Compiler<'a> {
             let args = self.spread_arguments(prefix, args)?;
             Ok(self.call_core(b"\0callArray", &[target, receiver, args]))
         } else {
+            // The receiver and the arguments are consecutive registers above
+            // every live one, so the callee's window can begin at the
+            // receiver (LLP 1189 §12.3, frames).
+            let window = self.reg();
+            self.into(receiver, window);
             let (base, n) = self.arguments(prefix, args)?;
-            Ok(self.value(Op::CallMethod, &[target, receiver, base, n]))
+            debug_assert_eq!(base, window + 1);
+            // The arguments' temporaries are dead once the call is made.
+            if !self.seeded(|s| s.copy_operands) {
+                self.frame().next = window;
+            }
+            Ok(self.value(Op::CallMethod, &[target, window, base, n]))
         }
     }
 
     fn call(&mut self, callee: &'a Expr, args: &'a [Expr], new: bool) -> Result<Reg> {
-        let (target, receiver) = self.call_target(callee)?;
+        let (target, receiver) = self.call_target(callee, args)?;
         if new {
             self.construct(target, target, args)
         } else {
@@ -277,7 +306,7 @@ impl<'a> Compiler<'a> {
                 if matches!(expression.kind, ExprKind::OptionalMember(..)) {
                     short.push(self.jump_if_nullish(object));
                 }
-                let place = self.member_place(object, key)?;
+                let place = self.member_place(object, key, false)?;
                 if delete {
                     Ok((self.delete_place(&place, expression.span)?, None))
                 } else {
@@ -426,7 +455,7 @@ impl<'a> Compiler<'a> {
                     }
                 }
                 ObjectEntry::Property(Key::Named(key), value, None) => {
-                    let value = self.expr(value)?;
+                    let value = self.operand(value)?;
                     self.set(object, key, value);
                 }
                 ObjectEntry::Spread(source) => {
@@ -484,7 +513,7 @@ impl<'a> Compiler<'a> {
             }
             ExprKind::Spread(_) => return self.err(x.span, "Spread needs an argument or literal"),
             ExprKind::TaggedTemplate(tag, parts, values) => {
-                let (tag, receiver) = self.call_target(tag)?;
+                let (tag, receiver) = self.call_target(tag, values)?;
                 let strings = self.template_strings(parts);
                 self.call_value(tag, receiver, &[strings], values)?
             }
@@ -492,7 +521,7 @@ impl<'a> Compiler<'a> {
                 let mut parts = parts.iter();
                 let mut val = self.expr(parts.next().unwrap())?;
                 for part in parts {
-                    let r = self.expr(part)?;
+                    let r = self.operand(part)?;
                     val = self.value(Op::StrConcat, &[val, r]);
                 }
                 val
@@ -504,7 +533,7 @@ impl<'a> Compiler<'a> {
                     self.lazy_argument_count(*id)
                 }
                 _ => {
-                    let p = self.place(x)?;
+                    let p = self.place(x, true)?;
                     self.read_place(&p)
                 }
             },
@@ -561,27 +590,28 @@ impl<'a> Compiler<'a> {
                 options,
             } => self.dynamic_import(*root, *request, options.as_deref(), x.span)?,
             ExprKind::Conditional(c, a, b) => {
-                let c = self.expr(c)?;
+                let c = self.operand(c)?;
                 let alt = self.jump(Op::JumpIfFalse, &[c]);
-                let a = self.expr(a)?;
-                let r = self.value(Op::Move, &[a]);
+                let r = self.reg();
+                let a = self.operand(a)?;
+                self.into(a, r);
                 let end = self.jump(Op::Jump, &[]);
                 self.here(alt);
-                let b = self.expr(b)?;
-                self.emit(Op::Move, &[r, b]);
+                let b = self.operand(b)?;
+                self.into(b, r);
                 self.here(end);
                 r
             }
             ExprKind::Sequence(xs) => {
-                let mut r = 0;
-                for x in xs {
-                    r = self.expr(x)?
+                let (last, init) = xs.split_last().unwrap();
+                for x in init {
+                    self.effect(x)?
                 }
-                r
+                self.expr(last)?
             }
             ExprKind::Unary(op, arg) if op == "delete" => match &arg.kind {
                 ExprKind::Member(..) => {
-                    let place = self.place(arg)?;
+                    let place = self.place(arg, true)?;
                     self.delete_place(&place, arg.span)?
                 }
                 ExprKind::Chain(expression) => self.chain(expression, true)?.0,
@@ -593,7 +623,7 @@ impl<'a> Compiler<'a> {
             ExprKind::Unary(op, arg) => {
                 let r = match (&arg.kind, op.as_str()) {
                     (ExprKind::Global(n), "typeof") => self.global(n, true),
-                    _ => self.expr(arg)?,
+                    _ => self.operand(arg)?,
                 };
                 match op.as_str() {
                     "!" => self.value(Op::Not, &[r]),
@@ -605,17 +635,25 @@ impl<'a> Compiler<'a> {
                     _ => return self.err(x.span, "Unsupported unary operator"),
                 }
             }
-            ExprKind::Binary(op, a, b) => {
+            ExprKind::Binary(op, a, b) if matches!(op.as_str(), "&&" | "||" | "??") => {
                 let a = self.expr(a)?;
-                if let Some(skip) = self.short(op, a) {
-                    let b = self.expr(b)?;
-                    self.emit(Op::Move, &[a, b]);
-                    self.here(skip);
-                    a
-                } else {
-                    let b = self.expr(b)?;
-                    self.binary(op, a, b, x.span)?
+                let skip = self.short(op, a).unwrap();
+                let b = self.operand(b)?;
+                self.emit(Op::Move, &[a, b]);
+                self.here(skip);
+                a
+            }
+            ExprKind::Binary(op, a, b) => {
+                let mark = self.frame().next;
+                let a = self.held(a, &[b])?;
+                let b = self.operand(b)?;
+                // The operands' temporaries are dead once the operator reads
+                // them, in its one instruction (`**` is a call, whose callee
+                // register must not take an operand's place).
+                if op != "**" && !self.seeded(|s| s.copy_operands) {
+                    self.frame().next = mark;
                 }
+                self.binary(op, a, b, x.span)?
             }
             ExprKind::Destructure(pattern, rhs) => {
                 let value = self.expr(rhs)?;
@@ -623,7 +661,7 @@ impl<'a> Compiler<'a> {
                 value
             }
             ExprKind::Assign(op, lhs, rhs) => {
-                let p = self.assignment_place(lhs)?;
+                let p = self.assignment_place(lhs, Self::writes_nothing(rhs))?;
                 if op == "=" {
                     let r = self.expr(rhs)?;
                     self.store(&p, r);
@@ -645,26 +683,7 @@ impl<'a> Compiler<'a> {
                     }
                 }
             }
-            ExprKind::Update(op, x, prefix) => {
-                let p = self.assignment_place(x)?;
-                let old = self.read_place(&p);
-                // ToNumeric keeps a BigInt, and the step is taken in the
-                // operand's type (ECMA-262 13.4.2.1).
-                let old = self.value(Op::ToNumeric, &[old]);
-                let one = self.number(1.);
-                let step = if op == "++" {
-                    Op::Increment
-                } else {
-                    Op::Decrement
-                };
-                let new = self.value(step, &[old, one]);
-                self.store(&p, new);
-                if *prefix {
-                    new
-                } else {
-                    old
-                }
-            }
+            ExprKind::Update(op, x, prefix) => self.update(op, x, *prefix)?,
         })
     }
 }
@@ -719,5 +738,54 @@ fn seeded_primitive_computed_keys_need_no_helper_call() {
             );
             assert_eq!(calls, if eager { n } else { 0 });
         }
+    }
+}
+
+impl<'a> Compiler<'a> {
+    /// An update expression. ToNumeric keeps a BigInt and the step is taken
+    /// in the operand's type (ECMA-262 13.4.2.1); `Increment` and `Decrement`
+    /// convert their operand once themselves, so only a postfix form, whose
+    /// value is the converted operand, converts it separately.
+    pub(super) fn update(&mut self, op: &str, x: &'a Expr, prefix: bool) -> Result<Reg> {
+        let step = if op == "++" {
+            Op::Increment
+        } else {
+            Op::Decrement
+        };
+        let p = self.assignment_place(x, true)?;
+        if self.seeded(|s| s.update_temporaries) {
+            let old = self.read_place(&p);
+            let old = self.value(Op::ToNumeric, &[old]);
+            let one = self.number(1.);
+            let new = self.value(step, &[old, one]);
+            self.store(&p, new);
+            return Ok(if prefix { new } else { old });
+        }
+        if let Place::Binding(id) = p {
+            if !self.m.symbols[id].immutable {
+                if let Some(r) = self.direct(id) {
+                    let one = self.number(1.);
+                    return Ok(if prefix {
+                        let new = self.value(step, &[r, one]);
+                        self.emit(Op::Move, &[r, new]);
+                        new
+                    } else {
+                        let old = self.value(Op::ToNumeric, &[r]);
+                        self.emit(step, &[r, old, one]);
+                        old
+                    });
+                }
+            }
+        }
+        let old = self.read_place(&p);
+        let old = if prefix {
+            old
+        } else {
+            self.value(Op::ToNumeric, &[old])
+        };
+        let one = self.number(1.);
+        let new = self.value(step, &[old, one]);
+        self.store(&p, new);
+        Ok(if prefix { new } else { old })
     }
 }

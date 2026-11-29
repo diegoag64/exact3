@@ -35,6 +35,15 @@ fn warm_counts(source: &str, size: usize, seed: Option<Seed>) -> (Counts, std::t
 /// One call of `main(size)` on a warm realm: its development counts, its
 /// time and its answer.
 fn warm_call(source: &str, size: usize, seed: Option<Seed>) -> (Counts, std::time::Duration, f64) {
+    warm_call_seeded(source, size, seed.as_slice())
+}
+
+/// The same under several seeds.
+fn warm_call_seeded(
+    source: &str,
+    size: usize,
+    seeds: &[Seed],
+) -> (Counts, std::time::Duration, f64) {
     let limits = Limits {
         call_fuel: 1 << 32,
         ..Default::default()
@@ -42,7 +51,7 @@ fn warm_call(source: &str, size: usize, seed: Option<Seed>) -> (Counts, std::tim
     let (_, code) = compile_and_verify::<Realm>(source, Mode::Module, &Default::default()).unwrap();
     let mut realm = Realm::new(limits, Default::default());
     realm.load(code).unwrap();
-    if let Some(seed) = seed {
+    for &seed in seeds {
         realm.seed(seed);
     }
     let n = Value::Number(size as f64);
@@ -161,7 +170,7 @@ for (let i = 0; i < 2000; i++) kept.push({i});
 export function main(n) {
     let k = 0;
     for (let i = 0; i < n; i++) {
-        const o = {a: i, b: [i, i]};
+        const o = {a: i, b: [i, i, i]};
         k += o.b.length;
     }
     return k + kept.length;
@@ -267,6 +276,49 @@ fn records(c: &Counts) -> u64 {
 }
 
 /// A counted law: what it measures at a size, and its bound there.
+/// Calls a compiled module makes through windows: of 0, 3 and 8 arguments,
+/// with fewer and more arguments than parameters, a method and a tail call.
+const WINDOWS: &str = "const f0 = function () { return 1; };
+const f3 = function (a, b, c) { return c; };
+const f8 = function (a, b, c, d, e, g, h, j) { return j; };
+const o = { m(a) { return a; } };
+function tail(a) { return f3(0, 0, a); }
+export function main(n) {
+    let s = 0;
+    for (let i = 0; i < n; i++) {
+        s += f0() + f3(0, 0, 1) + f8(0, 0, 0, 0, 0, 0, 0, 1) + (f3(1) === undefined ? 1 : 0)
+            + f3(1, 2, 3, 4, 5) + o.m(1) + tail(1);
+    }
+    return s;
+}";
+
+/// Recursion `n` frames deep.
+const RECURSION: &str = "function r(k) { return k ? 1 + r(k - 1) : 0; }
+export function main(n) { return r(n); }";
+
+/// Calls that enter script from elsewhere: a bound function, a getter, a
+/// native callback and a constructor.
+const ENTRIES: &str = "const f3 = function (a, b, c) { return c; };
+const b = f3.bind(null, 0, 0);
+const g = { get p() { return 1; } };
+class K { constructor(v) { this.v = v; } }
+export function main(n) {
+    let s = 0;
+    for (let i = 0; i < n; i++) s += b(1) + g.p + [1, 2, 3].map(f3).length + new K(1).v;
+    return s;
+}";
+
+/// A reading of `f` on a warm call of `main(n)`, checking the answer.
+fn checked(source: &str, n: usize, seed: Option<Seed>, answer: f64, f: fn(&Counts) -> u64) -> u64 {
+    let (counts, time, got) = warm_call(source, n, seed);
+    assert_eq!(got, answer, "{seed:?} {n}");
+    let reading = f(&counts);
+    if seed.is_none() || std::env::var_os("COUNTED_PROBE").is_some() {
+        eprintln!("  {seed:?} {n}: {reading} in {time:?}");
+    }
+    reading
+}
+
 struct Law {
     name: &'static str,
     sizes: [usize; 2],
@@ -333,6 +385,59 @@ export function main(n) {
 }";
 
 const LAWS: &[Law] = &[
+    // From fuel schedule 8 a method call begins its callee's window at its
+    // receiver: seven calls an iteration (0, 3 and 8 arguments, fewer and
+    // more than the parameters, a method, a tail call) copy no register; the
+    // host's entry into `main` copies its own two. Copying takes 29 an
+    // iteration.
+    Law {
+        name: "registers calls through windows copy",
+        sizes: [64, 512],
+        read: |n, seed| {
+            let copied = checked(WINDOWS, n, seed, 9.0 * n as f64, |c| {
+                c.copied_registers.get()
+            });
+            (copied, 16)
+        },
+        seeds: &[Seed::FrameCopy],
+    },
+    // The same calls make no record and no argument vector (a window needs
+    // neither; the copying route's vector is the short-call law's below).
+    Law {
+        name: "records and vectors calls through windows make",
+        sizes: [64, 512],
+        read: |n, seed| {
+            let made = checked(WINDOWS, n, seed, 9.0 * n as f64, |c| {
+                records(c) + c.argument_vectors.get()
+            });
+            (made, 16)
+        },
+        seeds: &[],
+    },
+    // Recursion copies no register a frame, at 64 and 512 frames deep.
+    Law {
+        name: "registers recursion copies",
+        sizes: [64, 512],
+        read: |n, seed| {
+            let copied = checked(RECURSION, n, seed, n as f64, |c| c.copied_registers.get());
+            (copied, 16)
+        },
+        seeds: &[Seed::FrameCopy],
+    },
+    // A bound function, a getter, a native callback and a constructor still
+    // copy what they pass into a window at the file's end: 4, 1, 3 times 4
+    // and 2 registers an iteration.
+    Law {
+        name: "registers calls from elsewhere copy",
+        sizes: [64, 512],
+        read: |n, seed| {
+            let copied = checked(ENTRIES, n, seed, 6.0 * n as f64, |c| {
+                c.copied_registers.get()
+            });
+            (copied, 19 * n as u64 + 16)
+        },
+        seeds: &[],
+    },
     // An ordinary object's own storage is itself and its default prototype
     // takes one attribute probe: an iteration that creates an object, reads
     // its prototype and lists its keys probes the table at most twice.
@@ -492,6 +597,7 @@ const LAWS: &[Law] = &[
 /// matcher's text seed needs the RegExp unit, so its law is the regexp
 /// crate's `ascii_input` test.
 const SEEDS: &[Seed] = &[
+    Seed::FrameCopy,
     Seed::ClosureRead,
     Seed::OrdinaryStorage,
     Seed::InstanceRead,
@@ -603,7 +709,14 @@ fn seeded_short_calls_use_no_vector_and_helpers_need_no_name_search() {
     ] {
         for n in [64, 512] {
             for mutation in [None, Some(seed)] {
-                let (counts, elapsed) = warm_counts(source, n, mutation);
+                // From fuel schedule 8 a call through a window copies into no
+                // vector at all: the copying route's vector is read with
+                // windows seeded off.
+                let seeds: Vec<Seed> = [Some(Seed::FrameCopy), mutation]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                let (counts, elapsed, _) = warm_call_seeded(source, n, &seeds);
                 let work = read(&counts);
                 eprintln!("{mutation:?} {seed:?} {n}: {work} in {elapsed:?}");
                 assert_eq!(work == 0, mutation.is_none());

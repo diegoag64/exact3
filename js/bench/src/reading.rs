@@ -136,7 +136,7 @@ fn compile_job(job: &str) {
     write(&format!("{job}.exbc"), bytes);
 }
 
-fn package_realm(units: u32) -> Realm {
+pub(super) fn package_realm(units: u32) -> Realm {
     use exact_js_bigint::{BigIntTypedArrays, BigInts};
     let has = |u: BuiltinUnit| units & u as u32 != 0;
     let inputs = SessionInputs::default();

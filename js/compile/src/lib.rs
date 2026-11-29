@@ -9,14 +9,20 @@ use exact_js_vm_api::{
 use std::collections::BTreeMap;
 #[cfg(all(test, debug_assertions))]
 mod arguments_tests;
+#[cfg(all(test, debug_assertions))]
+mod binding_tests;
 mod classes;
 mod expression;
 mod intrinsics;
 mod modules;
+mod operands;
 mod provenance;
 mod statement;
 mod suspension;
+#[cfg(all(test, debug_assertions))]
+mod temporaries_tests;
 pub use modules::compile_graph;
+pub use operands::Seeds;
 pub use provenance::{compile_graph_with_provenance, Provenance};
 
 /// The same verifier is used at build and by the release realm at load.
@@ -32,6 +38,16 @@ pub fn compile_and_verify<R: JsRealm>(
 pub fn compile_artifact(module: &Module) -> Result<BytecodeArtifact> {
     unlinked_platform(module.analysis.required_units, &[])?;
     Compiler::new(module).module()
+}
+
+/// Development only: the artifact as the compiler emits it with `seeds`,
+/// each restoring a general form a counted law refuses.
+#[cfg(debug_assertions)]
+pub fn compile_artifact_seeded(module: &Module, seeds: Seeds) -> Result<BytecodeArtifact> {
+    unlinked_platform(module.analysis.required_units, &[])?;
+    let mut compiler = Compiler::new(module);
+    compiler.seeds = seeds;
+    compiler.module()
 }
 
 /// Refuses a required platform unit whose module is not among `embedded`.
@@ -77,6 +93,8 @@ struct Compiler<'a> {
     /// Development only: every function that names `arguments` makes it at entry.
     #[cfg(test)]
     eager_arguments: bool,
+    #[cfg(debug_assertions)]
+    seeds: operands::Seeds,
     m: &'a Module,
     p: BytecodeArtifact,
     globals: BTreeMap<Id, u32>,
@@ -127,6 +145,22 @@ struct Frame {
     /// The `arguments` binding this function makes at its first use, not at entry.
     lazy_arguments: Option<Id>,
     positions: Vec<Option<(usize, Span)>>,
+    /// Bindings proven initialised where the compiler stands, and the order
+    /// they were proven in, so a scope's end forgets its own.
+    proven: std::collections::BTreeSet<Id>,
+    proven_order: Vec<Id>,
+    /// Bindings declared in this function's blocks outside a `switch`'s
+    /// cases, and those of them a fresh scope has made without a marker.
+    declared: std::collections::BTreeSet<Id>,
+    unmarked: std::collections::BTreeSet<Id>,
+    /// Set while a `switch` makes its cases' bindings.
+    in_switch: bool,
+    /// The offset of the last instruction emitted, when it wrote a fresh
+    /// register no jump lands after, and that register.
+    last: Option<(usize, Reg)>,
+    /// The registers below this one hold the function's locals: entry code
+    /// writes them, so no later store may move that write elsewhere.
+    locals_end: Reg,
 }
 impl Frame {
     fn new(name: &str, args: u32) -> Self {
@@ -143,6 +177,13 @@ impl Frame {
             async_generator: false,
             lazy_arguments: None,
             positions: vec![],
+            proven: Default::default(),
+            proven_order: vec![],
+            declared: Default::default(),
+            unmarked: Default::default(),
+            in_switch: false,
+            last: None,
+            locals_end: 0,
         }
     }
 }
@@ -164,6 +205,8 @@ impl<'a> Compiler<'a> {
             eager_key_conversion: false,
             #[cfg(test)]
             eager_arguments: false,
+            #[cfg(debug_assertions)]
+            seeds: Default::default(),
             m,
             p,
             globals,
@@ -189,8 +232,11 @@ impl<'a> Compiler<'a> {
     fn frame(&mut self) -> &mut Frame {
         self.frames.last_mut().unwrap()
     }
+    /// The offset of the next instruction, which a jump or handler may name.
     fn pc(&mut self) -> u32 {
-        self.frame().body.code.len() as u32
+        let f = self.frame();
+        f.last = None;
+        f.body.code.len() as u32
     }
     fn regs(&mut self, n: u32) -> Reg {
         let f = self.frame();
@@ -203,9 +249,14 @@ impl<'a> Compiler<'a> {
         self.regs(1)
     }
     fn emit(&mut self, op: Op, args: &[u32]) {
+        self.emit_at(op, args);
+    }
+    /// Emits an instruction and answers its offset.
+    fn emit_at(&mut self, op: Op, args: &[u32]) -> usize {
         let position = self.position.map(|span| (self.part, span));
         let trace = self.provenance.is_some();
         let f = self.frame();
+        f.last = None;
         if f.since_check >= 1023 && op != Op::CheckFuel {
             f.body.emit(Op::CheckFuel, &[]);
             if trace {
@@ -213,7 +264,7 @@ impl<'a> Compiler<'a> {
             }
             f.since_check = 0
         }
-        f.body.emit(op, args);
+        let at = f.body.emit(op, args) as usize;
         if trace {
             f.positions.push(position);
         }
@@ -222,18 +273,21 @@ impl<'a> Compiler<'a> {
         } else {
             f.since_check += 1
         }
+        at
     }
     fn value(&mut self, op: Op, args: &[u32]) -> Reg {
         let r = self.reg();
         let mut operands = vec![r];
         operands.extend(args);
-        self.emit(op, &operands);
+        let at = self.emit_at(op, &operands);
+        self.frame().last = Some((at, r));
         r
     }
     fn jump(&mut self, op: Op, args: &[u32]) -> Patch {
         let position = self.position.map(|span| (self.part, span));
         let trace = self.provenance.is_some();
         let f = self.frame();
+        f.last = None;
         if f.since_check >= 1023 {
             f.body.emit(Op::CheckFuel, &[]);
             if trace {
@@ -251,7 +305,9 @@ impl<'a> Compiler<'a> {
         f.body.code.len() - 4
     }
     fn patch(&mut self, p: Patch, target: u32) {
-        self.frame().body.code[p..p + 4].copy_from_slice(&target.to_le_bytes())
+        let f = self.frame();
+        f.last = None;
+        f.body.code[p..p + 4].copy_from_slice(&target.to_le_bytes())
     }
     fn here(&mut self, p: Patch) {
         let pc = self.pc();
@@ -332,10 +388,7 @@ impl<'a> Compiler<'a> {
             return self.lazy_arguments(id);
         }
         let r = self.raw_read(id);
-        if self.m.symbols[id].lexical {
-            let class = self.error_slot("ReferenceError");
-            self.emit(Op::CheckBinding, &[r, SYMBOL_REGISTRY, class]);
-        }
+        self.check(id, r);
         r
     }
     /// The function's arguments object, made here if no use has made it.
@@ -397,19 +450,59 @@ impl<'a> Compiler<'a> {
             &[r, v],
         );
     }
-    fn prepare(&mut self, owner: Id) {
-        let undef = self.value(Op::LoadUndef, &[]);
+    /// Registers for the bindings `owner` holds, each with its first value:
+    /// a marker for a lexical binding that needs one, `undefined` otherwise.
+    /// `body` is the function's statements, whose block declarations a fresh
+    /// scope makes.
+    fn prepare(&mut self, owner: Id, body: &[Stmt]) {
+        let mut declared = Default::default();
+        if !self.seeded(|s| s.check_bindings) {
+            Self::declared_in(body, &mut declared);
+        }
+        // The general form loads `undefined` once and copies it into each
+        // local; a local no closure shares is loaded in place, and the shared
+        // `undefined` and marker are loaded only if a cell needs them.
+        let general = self.seeded(|s| s.copy_operands);
+        let mut undef = general.then(|| self.value(Op::LoadUndef, &[]));
+        let mut marker = None;
         for (i, s) in self.m.symbols.iter().enumerate() {
-            if !s.global && s.owner == owner {
-                let initial = if s.lexical {
-                    self.value(Op::LoadGlobal, &[SYMBOL_REGISTRY])
-                } else {
-                    undef
+            if !s.global && s.owner == owner && !self.frame().locals.contains_key(&i) {
+                if !general && !s.lexical && !s.captured {
+                    let r = self.value(Op::LoadUndef, &[]);
+                    self.frame().locals.insert(i, r);
+                    continue;
+                }
+                if s.lexical && !s.captured && declared.contains(&i) {
+                    // No marker, here or at its scope: a use not proven is
+                    // in its dead zone (a loop's head reads it before the
+                    // scope that declares it is made).
+                    let r = self.reg();
+                    let f = self.frame();
+                    f.locals.insert(i, r);
+                    f.unmarked.insert(i);
+                    continue;
+                }
+                let initial = match (s.lexical, undef, marker) {
+                    (true, _, Some(m)) if !general => m,
+                    (true, _, _) => {
+                        let m = self.value(Op::LoadGlobal, &[SYMBOL_REGISTRY]);
+                        marker = Some(m);
+                        m
+                    }
+                    (false, Some(u), _) => u,
+                    (false, None, _) => {
+                        let u = self.value(Op::LoadUndef, &[]);
+                        undef = Some(u);
+                        u
+                    }
                 };
                 let r = self.value(if s.captured { Op::NewCell } else { Op::Move }, &[initial]);
                 self.frame().locals.insert(i, r);
             }
         }
+        let f = self.frame();
+        f.declared = declared;
+        f.locals_end = f.next;
     }
     fn finish(&mut self) -> Result<(u32, Vec<Id>)> {
         let f = self.frames.pop().unwrap();
@@ -451,9 +544,26 @@ impl<'a> Compiler<'a> {
         if fun.asynchronous && !fun.generator {
             self.call_core(b"\0asyncStart", &[]);
         }
-        self.prepare(fun.scope);
+        // A parameter no closure shares and with no dead zone is its argument's register.
+        for (i, p) in fun.params.iter().enumerate() {
+            if let PatternKind::Id(id) = p.kind {
+                let s = &self.m.symbols[id];
+                if !s.captured && !s.lexical && !s.global && !self.seeded(|s| s.copy_operands) {
+                    self.frame().locals.insert(id, i as u32 + 1);
+                }
+            }
+        }
         if let Some(id) = fun.receiver {
-            self.write(id, 0)
+            let s = &self.m.symbols[id];
+            if !s.captured && !s.lexical && !s.global && !self.seeded(|s| s.copy_operands) {
+                self.frame().locals.insert(id, 0);
+            }
+        }
+        self.prepare(fun.scope, &fun.body);
+        if let Some(id) = fun.receiver {
+            if self.frame().locals.get(&id) != Some(&0) {
+                self.write(id, 0)
+            }
         }
         if let Some(id) = fun.name {
             if self.frame().locals.contains_key(&id) {
@@ -518,20 +628,26 @@ impl<'a> Compiler<'a> {
         self.wrap_closure(fun, idx, &free)
     }
     fn wrap_closure(&mut self, fun: &Function, idx: u32, free: &[Id]) -> Result<Reg> {
+        let length = fun
+            .params
+            .iter()
+            .take_while(|p| !matches!(p.kind, PatternKind::Default(..)))
+            .count() as f64;
+        // Each argument of the helper is made in its place in the call's window.
+        let key = self.string(b"\0function");
+        let target = self.value(Op::CoreGlobal, &[key]);
+        let base = self.regs(5);
         let closure = self.make_closure(idx, free);
+        self.into(closure, base);
         let name = self.text(fun.display_name.as_bytes());
+        self.into(name, base + 1);
+        let length = self.number(length);
+        self.into(length, base + 2);
         let source = self.text(fun.source.as_bytes());
-        let length = self.number(
-            fun.params
-                .iter()
-                .take_while(|p| !matches!(p.kind, PatternKind::Default(..)))
-                .count() as f64,
-        );
+        self.into(source, base + 3);
         let constructable = self.value(Op::LoadBool, &[u32::from(fun.constructable)]);
-        let function = self.call_core(
-            b"\0function",
-            &[closure, name, length, source, constructable],
-        );
+        self.into(constructable, base + 4);
+        let function = self.value(Op::Call, &[target, base, 5]);
         Ok(if fun.generator {
             let asynchronous = self.value(Op::LoadBool, &[u32::from(fun.asynchronous)]);
             self.call_core(b"\0generatorFunction", &[function, asynchronous])
@@ -546,7 +662,7 @@ impl<'a> Compiler<'a> {
     }
     fn module_here(mut self) -> Result<BytecodeArtifact> {
         self.frames.push(Frame::new("", 0));
-        self.prepare(0);
+        self.prepare(0, &[]);
         self.block(&self.m.body)?;
         let u = self.value(Op::LoadUndef, &[]);
         self.emit(Op::Return, &[u]);

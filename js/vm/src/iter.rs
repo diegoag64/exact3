@@ -289,7 +289,7 @@ impl Realm {
                 match self.dispatch_call(method, iterator, vec![value], false, dest, host)? {
                     Some(result) => iterator_object(result).map(Some),
                     None => {
-                        self.frames.last_mut().unwrap().iterator_result = true;
+                        self.frames.last_mut().unwrap().set_iterator_result(true);
                         Ok(None)
                     }
                 }

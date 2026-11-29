@@ -107,19 +107,63 @@ impl Realm {
         self.regs.resize(base + count, V::UNDEFINED);
         let n = args.len().min(count);
         self.regs[base..base + n].copy_from_slice(&args[..n]);
+        #[cfg(debug_assertions)]
+        counts::bump(
+            &self.state.counts.copied_registers,
+            (n + if keep { args.len() } else { 0 }) as u64,
+        );
         if keep {
             self.regs.extend_from_slice(args)
         }
-        self.frames.push(Frame {
-            func,
-            closure,
-            base,
-            argc: args.len(),
-            pc: 0,
-            dest,
-            iterator_result: false,
-        });
+        self.frames
+            .push(Frame::new(func, closure, base, base, args.len(), dest)?);
         Ok(())
+    }
+    /// From fuel schedule 8 a call whose receiver and arguments are the
+    /// consecutive registers `at..at + argc` of the caller's window starts
+    /// the callee's window at `at`, so no argument is copied. The verifier
+    /// has proven every caller register from `at` up dead after the call
+    /// (`liveness`). Those registers past the arguments are cleared before
+    /// anything else, as the copying route clears them, so a collection sees
+    /// the same values either way; a function that keeps its original
+    /// arguments (for `arguments` or a rest parameter) copies them past its
+    /// window, where `frame` puts them. The file grows only past its present
+    /// end, and the return truncates it to its length before the call and
+    /// clears what the window left below that length.
+    pub(super) fn frame_in_place(
+        &mut self,
+        func: u32,
+        closure: V,
+        at: usize,
+        argc: usize,
+        dest: u32,
+    ) -> Run<()> {
+        let top = self.regs.len();
+        self.regs[at + argc..top].fill(V::UNDEFINED);
+        self.check_frame_limit()?;
+        #[cfg(debug_assertions)]
+        counts::bump(&self.state.counts.frames, 1);
+        let body = &self.program_ref()?.functions[func as usize];
+        let (count, keep) = (body.registers as usize, body.preserve_args);
+        let saved = if keep { argc } else { 0 };
+        self.spend((count / 4096) as u64)?;
+        let end = (at + count + saved).max(top);
+        self.ensure_roots(&[], Some(closure), |_| (end - top) * 8 + 48)?;
+        self.regs.resize(end, V::UNDEFINED);
+        if keep && !self.seeded(counts::Seed::WindowDropsArguments) {
+            self.regs.copy_within(at..at + argc, at + count);
+            #[cfg(debug_assertions)]
+            counts::bump(&self.state.counts.copied_registers, argc as u64);
+        }
+        self.frames
+            .push(Frame::new(func, closure, at, top, argc, dest)?);
+        Ok(())
+    }
+    /// Whether the running frame's windowed calls may begin their callee's
+    /// window at the receiver (`verify::Body::windows`).
+    fn windows(&self) -> Run<bool> {
+        let func = self.frames.last().unwrap().func;
+        Ok(self.program_ref()?.functions[func as usize].windows)
     }
     pub(crate) fn function(&self, closure: V) -> Run<u32> {
         if self.seeded(counts::Seed::ClosureRead) {
@@ -149,7 +193,13 @@ impl Realm {
             self.resumptions.pop();
         }
         let frame = self.frames.pop().unwrap();
-        self.regs.truncate(frame.base);
+        let (base, top) = (frame.base(), frame.top as usize);
+        self.regs.truncate(top);
+        // A window begun inside the caller's leaves its values there; the
+        // caller reads none of those registers again.
+        if base < top && !self.seeded(counts::Seed::WindowKeepsValues) {
+            self.regs[base..top].fill(V::UNDEFINED);
+        }
         frame
     }
     pub(crate) fn run(&mut self, func: u32, closure: V, args: &[V], host: &mut dyn Host) -> Run<V> {
@@ -180,7 +230,7 @@ impl Realm {
         let p = self.program()?;
         loop {
             let f = self.frames.last().unwrap();
-            let (func, base, closure) = (f.func, f.base, f.closure);
+            let (func, base, closure) = (f.func, f.base(), f.closure);
             let body = &p.functions[func as usize];
             #[cfg(debug_assertions)]
             let seeded = self.general_dispatch();
@@ -341,7 +391,7 @@ impl Realm {
                 .derived_fields
                 .last()
                 .is_some_and(|entry| entry.depth == depth)
-            || self.frames.last().unwrap().iterator_result
+            || self.frames.last().unwrap().iterator_result()
     }
 
     fn constructor_result(&self, value: V) -> V {
@@ -389,7 +439,10 @@ impl Realm {
                 let result = (|| {
                     let args = self.materialize(arguments)?;
                     self.constructor_frame(ctor, target, receiver, &args, frame.dest)?;
-                    self.frames.last_mut().unwrap().iterator_result = frame.iterator_result;
+                    self.frames
+                        .last_mut()
+                        .unwrap()
+                        .set_iterator_result(frame.iterator_result());
                     Ok(None)
                 })();
                 result
@@ -404,11 +457,14 @@ impl Realm {
         let result =
             result.and_then(|value| self.continue_derived_fields(fields, value, frame.dest));
         if matches!(result, Ok(None)) {
-            self.frames.last_mut().unwrap().iterator_result = frame.iterator_result;
+            self.frames
+                .last_mut()
+                .unwrap()
+                .set_iterator_result(frame.iterator_result());
         }
         self.roots.truncate(scratch);
         let value = result?;
-        let value = if frame.iterator_result {
+        let value = if frame.iterator_result() {
             value.map(iter::iterator_object).transpose()?
         } else {
             value
@@ -436,7 +492,7 @@ impl Realm {
             {
                 let frame = self.frames.last_mut().unwrap();
                 frame.pc = handler.handler_pc;
-                self.regs[frame.base + handler.catch_reg as usize] = thrown;
+                self.regs[frame.base() + handler.catch_reg as usize] = thrown;
                 return Ok(None);
             }
             match self.take_delivery() {
@@ -471,7 +527,10 @@ impl Realm {
                         }
                         self.store_call(frame.dest, Some(value))?;
                     } else {
-                        self.frames.last_mut().unwrap().iterator_result = frame.iterator_result;
+                        self.frames
+                            .last_mut()
+                            .unwrap()
+                            .set_iterator_result(frame.iterator_result());
                     }
                     return Ok(None);
                 }
@@ -611,7 +670,7 @@ impl Realm {
         use Op::*;
         let [a, b, c, d, e] = inst.args;
         let f = self.frames.last().unwrap();
-        let base = f.base;
+        let base = f.base();
         let closure = f.closure;
         // Read only operands the verifier classified as registers.
         let reg = |i: u32| self.regs[base + i as usize];
@@ -784,6 +843,16 @@ impl Realm {
                 let func = self.function(target)?;
                 let receiver = usize::from(op != Call);
                 let argc = receiver + len as usize;
+                // From fuel schedule 8 a method call whose receiver register
+                // is just below its arguments starts the callee's window at
+                // the receiver, nothing copied, in a function the verifier
+                // proved safe for it (`liveness`).
+                let window = op == CallMethod && c + 1 == start && self.windows()?;
+                if window && !self.seeded(counts::Seed::FrameCopy) {
+                    self.count_call(counts::ORDINARY);
+                    self.frame_in_place(func, target, base + c as usize, argc, a)?;
+                    return Ok(Control::Next);
+                }
                 let mut stack = [V::UNDEFINED; 9];
                 let mut heap = Vec::new();
                 let args = if argc <= stack.len() && !self.seeded(counts::Seed::ArgumentVector) {
@@ -799,6 +868,11 @@ impl Realm {
                 }
                 let from = base + start as usize;
                 args[receiver..].copy_from_slice(&self.regs[from..from + len as usize]);
+                if window {
+                    // As a window would, the copying route leaves the dead
+                    // registers from the receiver up cleared.
+                    self.regs[base + c as usize..].fill(V::UNDEFINED);
+                }
                 self.count_call(counts::ORDINARY);
                 self.frame(func, target, args, a)?;
                 return Ok(Control::Next);
@@ -834,8 +908,8 @@ impl Realm {
             LoadClosure => closure,
             RestArgs => {
                 let saved = base + self.program()?.functions[f.func as usize].registers as usize;
-                let end = saved + f.argc;
-                let start = saved + (b as usize).min(f.argc);
+                let end = saved + f.argc();
+                let start = saved + (b as usize).min(f.argc());
                 self.spend((end - start) as u64)?;
                 self.reserve((end - start) * 8)?;
                 let words = self.regs[start..end].to_vec();
@@ -845,7 +919,7 @@ impl Realm {
                 let target = reg(b);
                 let func = self.function(target)?;
                 let saved = base + self.program()?.functions[f.func as usize].registers as usize;
-                let n = f.argc;
+                let n = f.argc();
                 self.reserve((n + 1) * 8)?;
                 let mut args = vec![V::UNDEFINED];
                 args.extend_from_slice(&self.regs[saved..saved + n]);

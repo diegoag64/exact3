@@ -42,6 +42,9 @@ pub struct Counts {
     pub frames: Cell<u64>,
     /// Argument vectors allocated by ordinary calls and compiler helpers looked up by name.
     pub argument_vectors: Cell<u64>,
+    /// Register words copied into a callee's window or past it, its kept
+    /// arguments.
+    pub copied_registers: Cell<u64>,
     pub helper_searches: Cell<u64>,
     /// Shared program handles cloned by the interpreter.
     pub program_clones: Cell<u64>,
@@ -105,6 +108,7 @@ impl Default for Counts {
             calls: Default::default(),
             frames: Cell::new(0),
             argument_vectors: Cell::new(0),
+            copied_registers: Cell::new(0),
             helper_searches: Cell::new(0),
             program_clones: Cell::new(0),
             allocations: vec![Cell::new(0); KINDS],
@@ -291,6 +295,15 @@ impl Realm {
 pub enum Seed {
     /// All ordinary calls copy nonempty arguments into a vector.
     ArgumentVector,
+    /// A method call copies its arguments into a fresh window from fuel
+    /// schedule 8 too.
+    FrameCopy,
+    /// Unsound, for the family that must refuse it: a window begun at the
+    /// receiver does not keep its original arguments past it.
+    WindowDropsArguments,
+    /// Unsound, for the scene that must refuse it: a window begun inside the
+    /// caller's leaves its values there when it returns.
+    WindowKeepsValues,
     /// Clone the program separately for each of a frame's metadata reads.
     FrameProgram,
     /// Resolve the compiler helper by name when its instruction executes.

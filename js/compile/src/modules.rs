@@ -339,7 +339,7 @@ impl<'a> Compiler<'a> {
             self.emit(Op::Throw, &[value]);
             return Ok(self.finish()?.0);
         }
-        self.prepare(part.root);
+        self.prepare(part.root, &[]);
         let start = self.pc();
         if asynchronous {
             let count = self.value(Op::ArrayLen, &[waits]);

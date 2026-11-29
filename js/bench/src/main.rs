@@ -5,6 +5,8 @@ use exact_js_typed_arrays::TypedArrays;
 use exact_js_vm::{Realm, VerifiedBytecode};
 use exact_js_vm_api::*;
 use std::time::Instant;
+#[cfg(all(test, debug_assertions))]
+mod laws;
 mod micro;
 mod reading;
 mod seam;

@@ -71,7 +71,7 @@ pub(super) enum Pause {
 impl Realm {
     pub(super) fn suspend(&mut self, resume_dest: V) -> Run<V> {
         let frame = self.frames.last().ok_or_else(type_error)?;
-        let (base, pc, argc) = (frame.base, frame.pc, frame.argc);
+        let (base, pc, argc, func) = (frame.base(), frame.pc, frame.argc(), frame.func);
         let closure = if frame.closure == V::UNDEFINED {
             // A host export enters by function index. Its first suspension
             // materializes the closure that a continuation can name.
@@ -83,7 +83,13 @@ impl Realm {
             self.kind(frame.closure, K::Closure)?;
             frame.closure
         };
-        let terms = self.regs.len() - base;
+        // The frame's own registers, and its kept arguments: the file may
+        // run past them when the frame's window began at its caller's
+        // arguments (fuel schedule 8).
+        let body = &self.program_ref()?.functions[func as usize];
+        let saved = if body.preserve_args { argc } else { 0 };
+        let end = (base + body.registers as usize + saved).min(self.regs.len());
+        let terms = end - base;
         #[cfg(debug_assertions)]
         counts::bump(&self.state.counts.suspended_words[0], terms as u64);
         let mut words = vec![
@@ -94,7 +100,7 @@ impl Realm {
         ];
         self.spend(terms as u64)?;
         self.reserve(terms * 8)?;
-        words.extend_from_slice(&self.regs[base..]);
+        words.extend_from_slice(&self.regs[base..end]);
         self.record(K::Suspended, &words, None)
     }
 
@@ -149,15 +155,9 @@ impl Realm {
             self.regs[base + dest] = value;
         }
         let boundary = self.frames.len();
-        self.frames.push(Frame {
-            argc,
-            func,
-            pc: pc as u32,
-            base,
-            closure,
-            dest: caller_dest,
-            iterator_result: false,
-        });
+        let mut frame = Frame::new(func, closure, base, base, argc, caller_dest)?;
+        frame.pc = pc as u32;
+        self.frames.push(frame);
         self.resumptions.push((boundary + 1, mode));
         Ok(())
     }

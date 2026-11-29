@@ -1,10 +1,15 @@
 //! A verified counted loop can sum an immutable view slice in one dispatch.
 //! The scalar words remain available at every entry, bailout and fuel edge.
+//! Two forms are recognised: the 27 words the compiler emitted before it
+//! read locals in place (a checkpoint's program keeps them), and the 8 it
+//! emits now, with no binding check and no temporary copies.
 use crate::{dispatch::Word, verify::Instruction, Realm, K, V};
 use exact_js_vm_api::bytecode::Op::{self, *};
 
 const STEPS: usize = 27;
 const TEMPS: usize = 14;
+/// The words of the loop that reads its locals in place.
+const DIRECT_STEPS: usize = 8;
 
 pub(super) struct Reduction {
     pub original: Word,
@@ -14,6 +19,9 @@ pub(super) struct Reduction {
     view: u32,
     pub(super) sentinel: u32,
     temps: [u32; TEMPS],
+    /// Whether this is the in-place form, whose temporaries are the test,
+    /// the element and the step's constant (the first three of `temps`).
+    direct: bool,
 }
 
 impl Reduction {
@@ -24,10 +32,16 @@ impl Reduction {
                 continue;
             }
             let head = inst.args[0] as usize;
-            if head.checked_add(STEPS - 1) != Some(tail) {
-                continue;
-            }
-            if let Some(reduction) = Self::recognize(&code[head..=tail], words[head], tail + 1) {
+            let found = match tail.checked_sub(head) {
+                Some(n) if n == STEPS - 1 => {
+                    Self::recognize(&code[head..=tail], words[head], tail + 1)
+                }
+                Some(n) if n == DIRECT_STEPS - 1 => {
+                    Self::recognize_direct(&code[head..=tail], words[head], tail + 1)
+                }
+                _ => None,
+            };
+            if let Some(reduction) = found {
                 words[head] = Word::reduction(reductions.len());
                 reductions.push(reduction);
             }
@@ -105,6 +119,52 @@ impl Reduction {
             view,
             sentinel: pattern.sentinel?,
             temps,
+            direct: false,
+        })
+    }
+
+    /// `i < n`, its branch, `sum += view[i]` into the sum's register, `i++`
+    /// in place, the fuel check and the back edge.
+    fn recognize_direct(code: &[Instruction], original: Word, exit: usize) -> Option<Self> {
+        let mut pattern = Pattern {
+            code,
+            sentinel: None,
+        };
+        let [test, index, end] = pattern.take(Lt)?;
+        if pattern.take(JumpIfFalse)? != [test, exit as u32] {
+            return None;
+        }
+        let [element, view, index_again] = pattern.take(GetElem)?;
+        let [sum, sum_again, element_again] = pattern.take(Add)?;
+        let [one, imm] = pattern.take(LoadInt)?;
+        let [next, from, step] = pattern.take(Increment)?;
+        let [] = pattern.take(CheckFuel)?;
+        if index_again != index
+            || sum_again != sum
+            || element_again != element
+            || imm != 1
+            || next != index
+            || from != index
+            || step != one
+        {
+            return None;
+        }
+        let mut registers = [test, element, one, index, end, sum, view];
+        registers.sort_unstable();
+        if registers.windows(2).any(|pair| pair[0] == pair[1]) {
+            return None;
+        }
+        let mut temps = [0; TEMPS];
+        temps[..3].copy_from_slice(&[test, element, one]);
+        Some(Self {
+            original,
+            index,
+            end,
+            sum,
+            view,
+            sentinel: u32::MAX,
+            temps,
+            direct: true,
         })
     }
 }
@@ -147,13 +207,16 @@ impl Realm {
         let sum = regs[loop_.sum as usize];
         let view = regs[loop_.view as usize];
         view.handle_id(K::TypedArray)?;
-        let sentinel = self.state.globals[loop_.sentinel as usize];
-        if sentinel == view || sentinel.as_number().is_some() {
-            return None;
+        if !loop_.direct {
+            let sentinel = self.state.globals[loop_.sentinel as usize];
+            if sentinel == view || sentinel.as_number().is_some() {
+                return None;
+            }
         }
+        let steps = if loop_.direct { DIRECT_STEPS } else { STEPS };
         let start = Self::index(index)?;
         let limit = Self::index(end)?;
-        let fuel = usize::try_from(self.remaining / STEPS as u64).unwrap_or(usize::MAX);
+        let fuel = usize::try_from(self.remaining / steps as u64).unwrap_or(usize::MAX);
         if start >= limit || fuel == 0 {
             return None;
         }
@@ -195,14 +258,21 @@ impl Realm {
             prior_index,
         ];
         let regs = &mut self.regs[base..];
-        for (&reg, value) in loop_.temps.iter().zip(values) {
-            regs[reg as usize] = value;
+        if loop_.direct {
+            let values = [V::bool(true), V::number(f64::from(last)), V::int(1)];
+            for (&reg, value) in loop_.temps.iter().zip(values) {
+                regs[reg as usize] = value;
+            }
+        } else {
+            for (&reg, value) in loop_.temps.iter().zip(values) {
+                regs[reg as usize] = value;
+            }
         }
         regs[loop_.sum as usize] = after_last;
         regs[loop_.index as usize] = final_index;
         // Count was limited by the fuel for whole iterations. The original
         // instructions handle the remaining prefix and the exact failing PC.
-        let used = count as u64 * STEPS as u64;
+        let used = count as u64 * steps as u64;
         self.remaining -= used;
         self.state.fuel = self.state.fuel.saturating_add(used);
         Some(())

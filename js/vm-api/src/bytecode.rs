@@ -28,7 +28,11 @@ pub const VERSION: u32 = 1;
 /// version keeps that version's charges, allocations and intrinsic inventory.
 /// Version 7 keeps an object's symbol-keyed properties in its shape, so the
 /// first one no longer makes the object a dictionary.
-pub const FUEL_VERSION: u32 = 7;
+/// Version 8 begins a method call's frame at its receiver register, so its
+/// arguments are not copied: the register file is shorter and a collection
+/// reads other roots, so collections, and the fuel they are charged, come at
+/// other points.
+pub const FUEL_VERSION: u32 = 8;
 pub const WIDE: u8 = 255;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

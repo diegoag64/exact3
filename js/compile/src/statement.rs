@@ -2,7 +2,17 @@ use super::*;
 impl<'a> Compiler<'a> {
     pub(super) fn bind(&mut self, p: &'a Pattern, v: Reg) -> Result<()> {
         match &p.kind {
-            PatternKind::Id(id) => self.write(*id, v),
+            PatternKind::Id(id) => {
+                // A binding's own pattern declares it: its value is computed
+                // into its register and it is initialised from here on.
+                let local = self.frame().locals.get(id).copied();
+                let symbol = &self.m.symbols[*id];
+                match local {
+                    Some(r) if !symbol.captured && !symbol.global => self.into(v, r),
+                    _ => self.write(*id, v),
+                }
+                self.prove(*id)
+            }
             PatternKind::Object(fields, rest) => {
                 self.bind_properties(fields, rest.as_deref(), v)?
             }
@@ -60,7 +70,7 @@ impl<'a> Compiler<'a> {
             _ => pattern,
         };
         match &part.kind {
-            PatternKind::Reference(reference) => self.assignment_place(reference).map(Some),
+            PatternKind::Reference(reference) => self.assignment_place(reference, false).map(Some),
             _ => Ok(None),
         }
     }
@@ -92,7 +102,7 @@ impl<'a> Compiler<'a> {
             };
             let r = self.frame().locals[&id];
             self.emit(Op::NewCell, &[r, value]);
-        } else if !copy && self.m.symbols[id].lexical {
+        } else if !copy && self.m.symbols[id].lexical && self.marked(id) {
             let empty = self.value(Op::LoadGlobal, &[SYMBOL_REGISTRY]);
             self.write(id, empty);
         }
@@ -137,15 +147,19 @@ impl<'a> Compiler<'a> {
                     self.closure(f)?
                 };
                 self.write(*i, r);
+                self.prove(*i);
             }
         }
         Ok(())
     }
     pub(super) fn block(&mut self, ss: &'a [Stmt]) -> Result<()> {
         let base = self.frame().next;
+        let proofs = self.proofs();
         self.scope(ss.iter())?;
         self.frame().next = base;
-        self.eval_statements(ss)
+        self.eval_statements(ss)?;
+        self.forget(proofs);
+        Ok(())
     }
     pub(super) fn eval_statements(&mut self, ss: &'a [Stmt]) -> Result<()> {
         let base = self.frame().next;
@@ -244,16 +258,18 @@ impl<'a> Compiler<'a> {
         match &s.kind {
             StmtKind::Empty | StmtKind::Function(..) => {}
             StmtKind::Block(ss) => self.block(ss)?,
-            StmtKind::Expr(x) => {
-                self.expr(x)?;
-            }
+            StmtKind::Expr(x) => self.effect(x)?,
             StmtKind::Decl(ds, var) => {
                 for (p, x) in ds {
                     if *var && x.is_none() {
                         continue;
                     }
                     let v = if let Some(x) = x {
-                        self.expr(x)?
+                        if matches!(p.kind, PatternKind::Id(_)) {
+                            self.operand(x)?
+                        } else {
+                            self.expr(x)?
+                        }
                     } else {
                         self.value(Op::LoadUndef, &[])
                     };
@@ -262,7 +278,7 @@ impl<'a> Compiler<'a> {
             }
             StmtKind::Return(x) => {
                 let v = if let Some(x) = x {
-                    let v = self.expr(x)?;
+                    let v = self.operand(x)?;
                     // §15.6.2 ReturnStatement: an async generator awaits the
                     // operand before it completes, inside any try around it.
                     if self.frame().async_generator {
@@ -276,11 +292,11 @@ impl<'a> Compiler<'a> {
                 self.exit(Exit::Return(v))
             }
             StmtKind::Throw(x) => {
-                let r = self.expr(x)?;
+                let r = self.operand(x)?;
                 self.emit(Op::Throw, &[r]);
             }
             StmtKind::If(c, yes, no) => {
-                let r = self.expr(c)?;
+                let r = self.operand(c)?;
                 let alt = self.jump(Op::JumpIfFalse, &[r]);
                 self.stmt(yes, vec![])?;
                 if let Some(no) = no {
@@ -320,6 +336,7 @@ impl<'a> Compiler<'a> {
                 post,
             } => {
                 self.target(labels, true, true);
+                let proofs = self.proofs();
                 if let Some(init) = init {
                     if let StmtKind::Decl(ds, false) = &init.kind {
                         for (p, _) in ds {
@@ -332,7 +349,7 @@ impl<'a> Compiler<'a> {
                 let mut end = None;
                 if !post {
                     if let Some(c) = test {
-                        let c = self.expr(c)?;
+                        let c = self.operand(c)?;
                         end = Some(self.jump(Op::JumpIfFalse, &[c]))
                     }
                 }
@@ -346,11 +363,11 @@ impl<'a> Compiler<'a> {
                     }
                 }
                 if let Some(u) = update {
-                    self.expr(u)?;
+                    self.effect(u)?;
                 }
                 if *post {
                     if let Some(c) = test {
-                        let c = self.expr(c)?;
+                        let c = self.operand(c)?;
                         end = Some(self.jump(Op::JumpIfFalse, &[c]))
                     }
                 }
@@ -358,10 +375,12 @@ impl<'a> Compiler<'a> {
                 if let Some(p) = end {
                     self.here(p)
                 }
+                self.forget(proofs);
                 self.close();
             }
             StmtKind::ForIn(target, source, body) => {
                 self.target(labels, true, true);
+                let proofs = self.proofs();
                 let source = self.expr(source)?;
                 let iterator = self.call_core(b"\0forIn", &[source]);
                 let cursor = self.number(0.);
@@ -385,6 +404,7 @@ impl<'a> Compiler<'a> {
                 self.continues();
                 self.back(head);
                 self.here(end);
+                self.forget(proofs);
                 self.close();
             }
             StmtKind::ForOf(p, x, body, fresh, true) => {
@@ -392,6 +412,7 @@ impl<'a> Compiler<'a> {
             }
             StmtKind::ForOf(p, x, body, fresh, false) => {
                 self.target(labels, true, true);
+                let proofs = self.proofs();
                 let obj = self.expr(x)?;
                 let registry = self.value(Op::LoadGlobal, &[WELL_KNOWN]);
                 let name = self.text(b"iterator");
@@ -450,12 +471,20 @@ impl<'a> Compiler<'a> {
                 }
                 self.here(end);
                 self.here(stop);
+                self.forget(proofs);
                 self.close();
             }
             StmtKind::Switch(x, cases) => {
                 self.target(labels, false, true);
                 let disc = self.expr(x)?;
-                self.scope(cases.iter().flat_map(|(_, ss)| ss.iter()))?;
+                let proofs = self.proofs();
+                self.frame().in_switch = true;
+                let made = self.scope(cases.iter().flat_map(|(_, ss)| ss.iter()));
+                self.frame().in_switch = false;
+                made?;
+                // A case is entered from the discriminant: what one case
+                // proves, another case does not know.
+                let entry = self.proofs();
                 // Each test and each case statement releases its temporaries,
                 // as a block's statements do.
                 let base = self.frame().next;
@@ -480,6 +509,7 @@ impl<'a> Compiler<'a> {
                         default = true;
                         self.here(fallback)
                     }
+                    self.forget(entry);
                     for s in ss {
                         self.stmt(s, vec![])?;
                         self.frame().next = base;
@@ -488,6 +518,7 @@ impl<'a> Compiler<'a> {
                 if !default {
                     self.here(fallback)
                 }
+                self.forget(proofs);
                 self.close();
             }
             StmtKind::Try(body, catch, finally) => {
@@ -518,6 +549,7 @@ impl<'a> Compiler<'a> {
         labels: Vec<String>,
     ) -> Result<()> {
         self.target(labels, true, true);
+        let proofs = self.proofs();
         let source = self.expr(source)?;
         let iterator = self.call_core(b"\0asyncIteratorRecord", &[source]);
         let wrap = self.value(Op::LoadBool, &[1]);
@@ -557,6 +589,7 @@ impl<'a> Compiler<'a> {
             self.exit(exit);
         }
         self.here(end);
+        self.forget(proofs);
         self.close();
         Ok(())
     }
@@ -600,11 +633,13 @@ impl<'a> Compiler<'a> {
         if let Some((pat, ss)) = catch {
             let normal = self.jump(Op::Jump, &[]);
             self.handler(start, end, error);
+            let proofs = self.proofs();
             if let Some(pat) = pat {
                 self.fresh(pat, false);
                 self.bind(pat, error)?
             }
             self.block(ss)?;
+            self.forget(proofs);
             self.here(normal);
         }
         if let Some(cleanup) = finally {

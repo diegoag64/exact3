@@ -14,6 +14,10 @@ pub(crate) const LINKED: u32 = BuiltinUnit::Core as u32
     | exact_js_vm_api::platform::UNITS;
 const SUPPORTED: u32 =
     LINKED | BuiltinUnit::BigInt as u32 | BuiltinUnit::Normalize as u32 | BuiltinUnit::Intl as u32;
+/// The oldest fuel schedule a program is admitted under outside a
+/// checkpoint. A program compiled for schedule 7 loads and runs with that
+/// schedule's answers and prices; its calls all copy.
+const PROGRAM_SCHEDULES: u32 = 7;
 #[derive(Clone, Copy)]
 pub(crate) struct Instruction {
     pub op: Op,
@@ -30,6 +34,10 @@ pub(crate) struct Body {
     pub site_row: u32,
     pub registers: u32,
     pub preserve_args: bool,
+    /// Whether its windowed calls may begin their callee's window at the
+    /// receiver: it keeps no original arguments past its window, and each
+    /// such call is proven to leave dead the registers the window covers.
+    pub windows: bool,
     pub captures: u32,
     pub code: Vec<Word>,
     pub wide: Vec<Instruction>,
@@ -84,7 +92,8 @@ fn verify(bytes: &[u8], linked: u32, checkpoint: bool) -> Checked<VerifiedByteco
     require(r.word()? == VERSION, "bytecode version")?;
     let fuel_version = r.word()?;
     require(
-        fuel_version == FUEL_VERSION || (checkpoint && (3..FUEL_VERSION).contains(&fuel_version)),
+        (PROGRAM_SCHEDULES..=FUEL_VERSION).contains(&fuel_version)
+            || (checkpoint && (3..FUEL_VERSION).contains(&fuel_version)),
         "fuel table version",
     )?;
     let units = r.word()?;
@@ -388,6 +397,9 @@ fn verify(bytes: &[u8], linked: u32, checkpoint: bool) -> Checked<VerifiedByteco
         let preserve_args = code
             .iter()
             .any(|i| matches!(i.op, Op::RestArgs | Op::CallExport));
+        let windows = !preserve_args
+            && fuel_version >= 8
+            && crate::liveness::windows_proven(&code, &handlers, registers);
         let mut wide = Vec::new();
         let mut words: Vec<_> = code
             .iter()
@@ -400,6 +412,7 @@ fn verify(bytes: &[u8], linked: u32, checkpoint: bool) -> Checked<VerifiedByteco
             sites,
             site_row,
             preserve_args,
+            windows,
             registers,
             captures,
             code: words,

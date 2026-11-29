@@ -423,12 +423,23 @@ fn seeded_verifier_rejects_every_malformed_operand_and_wire_prefix() {
     }
 }
 
+/// A program of fuel schedule 7 loads and answers as it did; one of an
+/// older schedule is refused before loading.
 #[test]
 fn seeded_an_old_fuel_table_is_refused_before_loading() {
-    let fun = body("run", 1, &[(Return, &[0])]);
+    let fun = body("run", 1, &[(LoadInt, &[0, 7]), (Return, &[0])]);
     let mut artifact = BytecodeArtifact::new(vec![fun]).encode();
     assert!(Realm::verify_bytecode(&artifact).is_ok());
-    artifact[8..12].copy_from_slice(&(FUEL_VERSION - 1).to_le_bytes());
+    artifact[8..12].copy_from_slice(&7u32.to_le_bytes());
+    let mut realm = Realm::new(Limits::default(), Default::default());
+    realm
+        .load(Realm::verify_bytecode(&artifact).unwrap())
+        .unwrap();
+    assert!(matches!(
+        realm.start_call("run", &[], &[], &Shape::Number, &mut Door::default()),
+        CallOutcome::Settled(Ok(Value::Number(n))) if n == 7.0
+    ));
+    artifact[8..12].copy_from_slice(&6u32.to_le_bytes());
     assert!(matches!(
         Realm::verify_bytecode(&artifact),
         Err(error) if error.message.contains("fuel table version")
@@ -448,7 +459,7 @@ fn seeded_snapshot_digest_and_rehashed_corruption() {
     );
     assert_eq!(
         format!("{:x}", Sha256::digest(&encoded.bytes)),
-        "a34d3b218c7d55e0e34f7587cf64ac18c0e4e51a6a674510ccae3841e684f8ec"
+        "a98d25cc2a1483ddcb367fc576c73fd436137abcd4f9a098d99f8779739fcd4e"
     );
     // Version 2 ends after the weak table. This fixture has no views or
     // intrinsic roots.
@@ -457,7 +468,7 @@ fn seeded_snapshot_digest_and_rehashed_corruption() {
     previous.truncate(previous.len() - 28);
     assert_eq!(
         format!("{:x}", Sha256::digest(&previous)),
-        "686f107900741ddfb7a50c58e8f1936a55c04cc27e769e62a88a6c62ed1e2364"
+        "b5ce36812d9c9110d4576b0840500a7f2605a6880ece38274143a65ff0142e16"
     );
     let old = EncodedSnapshot {
         digest: Sha256::digest(&previous).into(),
