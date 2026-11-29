@@ -95,11 +95,12 @@ pub(crate) fn compile_in(
     env: Env,
 ) -> Result<(MetalAbi, Vec<Vec<u8>>), String> {
     let (sdk, deployment, min_os) = match target {
-        MetalTarget::MacOs => ("macosx", "macosx", "14.0"),
-        MetalTarget::Ios => ("iphoneos", "ios", "17.0"),
-        MetalTarget::IosSimulator => ("iphonesimulator", "ios-simulator", "17.0"),
-        MetalTarget::Tvos => ("appletvos", "tvos", "17.0"),
-        MetalTarget::TvosSimulator => ("appletvsimulator", "tvos-simulator", "17.0"),
+        // The executor's admitted minimum systems (LLP 1187 Summary).
+        MetalTarget::MacOs => ("macosx", "macosx", "13.0"),
+        MetalTarget::Ios => ("iphoneos", "ios", "16.0"),
+        MetalTarget::IosSimulator => ("iphonesimulator", "ios-simulator", "16.0"),
+        MetalTarget::Tvos => ("appletvos", "tvos", "16.0"),
+        MetalTarget::TvosSimulator => ("appletvsimulator", "tvos-simulator", "16.0"),
         MetalTarget::VisionOs => ("xros", "xros", "1.0"),
         MetalTarget::VisionOsSimulator => ("xrsimulator", "xros-simulator", "1.0"),
     };

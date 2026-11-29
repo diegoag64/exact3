@@ -478,7 +478,7 @@ impl Transfers {
         }
         blit.end();
         for (id, drawable) in drawables {
-            device.layers[&id].present(scope.cmd, &drawable);
+            device.layers[&id].present(scope.cmd, &drawable, device.submitting);
             device.count.presents(1);
         }
         Ok(())

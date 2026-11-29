@@ -194,6 +194,7 @@ grow = [
   [1, "The reference executor's suite runs hourly as its own row on the shared GPU build directory."],
   [1, "The core product row relinks Hello and two container products in the shared build directory."],
   [1, "The hourly interior-edge, mesh sweep and mesh save row adds a shared writer of the game build directory."],
+  [1, "The windowed Metal pacing row builds its check in both profiles in the GPU workspace's build directory."],
   [1, "The tuning session's, the page build's and Plant Life's rows add writers that each build in their own workspace's build directory."],
   [3, "The shader census's keys, keyed bundles and frames rows each build in the shared GPU build directory."],
   [1, "The shader selections row builds in the shared GPU build directory."],
@@ -245,6 +246,7 @@ grow = [
   [249, "The iOS Simulator row reserves the simulator, so it runs in the chain the other Simulator rows share, and the browser check's reading is measured."],
   [14, "The core cost rows add the two engines' Rows and Notes readings, their peak footprints and release products to the macOS path."],
   [60, "The measured interior-edge, mesh sweep and mesh save row extends the measured cold replay."],
+  [226, "The windowed Metal pacing row runs 600-frame readings on both paths at two rates and a thousand cycles of five events in the GPU workspace's build directory chain."],
   [1744, "The native parts row carries its measured reading into the measured-only cold replay at 9,303 seconds rounded up."],
   [23, "The native parts and instrument readings meet the measured heap admission and swept physics rows at 9376.630 seconds in the merged cold replay."],
   [217, "The shader census's keys, keyed bundles and frames rows extend the measured cold replay on the GPU build directory's chain."],
@@ -254,5 +256,6 @@ grow = [
   [5, "The measured contact load and plate surface checks extend the cold replay."],
   [65, "The measured loaded columns and spatial solver checks bring the cold replay to 7679.542 seconds."],
   [32, "The shader census rows on the GPU build directory's chain and the sprite arrival and swept contact rows that joined the replay beside them extend the measured cold replay."],
+  [27, "The windowed Metal pacing row and the shader census's keys, keyed bundles and frames rows share the GPU build directory's chain, which extends the measured cold replay."],
   [3, "The native parts reading and the keyed shader catalogue meet at 9694.336 seconds in the merged measured cold replay."],
 ]

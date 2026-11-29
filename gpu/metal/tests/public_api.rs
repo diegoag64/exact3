@@ -17,8 +17,17 @@ fn forbidden(src: &str, ffi: bool) -> Option<&'static str> {
             "d,colorAttachments]",
             "&*colors.ok_or(\"Metalcolorattachmentarrayunavailable\")?,objectAtIndexedSubscript:i]",
             "d,depthAttachment]",
+            "super(delegate),init]",
         ] {
             compact = compact.replace(&format!("msg_send![{sdk_call}"), "");
+        }
+        // The layer's claim: one key of the executor's own, in CALayer's
+        // documented storage for arbitrary keys, read and set only here.
+        for claim in [
+            "layer.valueForKey(claim_key())",
+            "layer.setValue_forKey(claim.map(|c|c.as_ref()),claim_key())",
+        ] {
+            compact = compact.replace(claim, "");
         }
     }
     [
@@ -57,7 +66,7 @@ fn scan(dir: &Path) {
             assert_eq!(
                 forbidden(
                     &fs::read_to_string(&path).unwrap(),
-                    path.ends_with("ffi.rs")
+                    path.ends_with("ffi.rs") || path.parent().is_some_and(|p| p.ends_with("ffi"))
                 ),
                 None,
                 "{}",
@@ -79,6 +88,8 @@ fn seeded_private_class_or_selector_is_caught() {
         "NSClassFromString(name)",
         "CAMetalLayerPrivate",
         "msg_send![drawable, frame]",
+        "layer.valueForKey(ns_string!(\"contentsScale\"))",
+        "unsafe { layer.setValue_forKey(Some(&value), claim_key()) }",
     ] {
         assert!(forbidden(src, true).is_some(), "{src}");
     }

@@ -387,7 +387,7 @@ fn a_refused_frame_leaves_the_discarded_record() {
 
 #[allow(dead_code)]
 #[path = "../../wgpu/tests/fixtures/render_modes.rs"]
-mod modes;
+pub(super) mod modes;
 
 const VALIDATED: &str = "EXACT_METAL_VALIDATED_CHILD";
 

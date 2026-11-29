@@ -12,6 +12,71 @@ pub(super) fn native<T>(operation: &str, run: impl FnOnce() -> T) -> Result<T, S
     })
 }
 
+mod link;
+pub(super) use link::{LinkThread, SendDrawable};
+
+unsafe extern "C" {
+    /// The shim's weak import of `CAMetalDisplayLink` (`availability.c`).
+    safe fn exact_gpu_metal_display_link_class() -> bool;
+}
+/// Whether `CAMetalDisplayLink` exists here: the weak import is bound only
+/// on a system that has the class, with no version lookup.
+pub(super) fn display_link_class_available() -> bool {
+    exact_gpu_metal_display_link_class()
+}
+
+/// The key a surface's token sits under on the layer it holds. A layer
+/// stores a value for any key (CALayer is a key-value coding container).
+fn claim_key() -> &'static NSString {
+    objc2_foundation::ns_string!("exact.gpu.metal.surface")
+}
+pub(super) fn layer_claimed(layer: &CAMetalLayer) -> bool {
+    use objc2_foundation::NSObjectNSKeyValueCoding;
+    layer.valueForKey(claim_key()).is_some()
+}
+fn set_claim(layer: &CAMetalLayer, claim: Option<&objc2::runtime::NSObject>) {
+    use objc2_foundation::NSObjectNSKeyValueCoding;
+    // SAFETY: CALayer stores an object, or nil, for an arbitrary key; the token is an NSObject.
+    unsafe { layer.setValue_forKey(claim.map(|c| c.as_ref()), claim_key()) }
+}
+/// A weak reference to a drawable, which a test's callback on the pacing thread loads.
+#[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+pub(super) struct WatchDrawable(objc2::rc::Weak<ProtocolObject<dyn CAMetalDrawable>>);
+// SAFETY: loading a weak reference is atomic in the Objective-C runtime.
+#[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+unsafe impl Send for WatchDrawable {}
+#[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+impl WatchDrawable {
+    pub fn new(drawable: &Retained<ProtocolObject<dyn CAMetalDrawable>>) -> Self {
+        Self(objc2::rc::Weak::from_retained(drawable))
+    }
+    pub fn alive(&self) -> bool {
+        self.0.load().is_some()
+    }
+}
+
+/// The token a surface sets on its layer while it holds it.
+pub(super) struct Claim(Retained<objc2::runtime::NSObject>);
+// SAFETY: the token is a stateless NSObject compared only by address, and
+// retain and release are atomic.
+unsafe impl Send for Claim {}
+
+/// Sets a fresh token on the layer, which its surface holds.
+pub(super) fn claim_layer(layer: &CAMetalLayer) -> Claim {
+    let claim = objc2::runtime::NSObject::new();
+    set_claim(layer, Some(&claim));
+    Claim(claim)
+}
+/// Clears the layer's token if it is still `claim`.
+pub(super) fn release_layer(layer: &CAMetalLayer, claim: &Claim) {
+    use objc2_foundation::NSObjectNSKeyValueCoding;
+    let current = layer.valueForKey(claim_key());
+    let ours = current
+        .is_some_and(|c| std::ptr::addr_eq(Retained::as_ptr(&c), Retained::as_ptr(&claim.0)));
+    if ours {
+        set_claim(layer, None);
+    }
+}
 use objc2::{AnyThread, ClassType, msg_send};
 use objc2_foundation::{NSError, NSString};
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
@@ -598,6 +663,55 @@ pub(super) fn on_presented(
     // SAFETY: D2 keeps executor tables on the GPU thread. Metal copies the live block,
     // whose only capture is an owned, thread-safe first-picture flag.
     unsafe { drawable.addPresentedHandler(block2::RcBlock::as_ptr(&block)) }
+}
+/// Append the drawable's id and presented time to `log` once it leaves the screen queue.
+pub(super) fn record_presented(
+    drawable: &ProtocolObject<dyn MTLDrawable>,
+    log: super::surface::Presentations,
+    submission: SubmissionId,
+) {
+    if !objc2::runtime::NSObjectProtocol::respondsToSelector(
+        drawable,
+        objc2::sel!(addPresentedHandler:),
+    ) {
+        return;
+    }
+    let block = presented_handler(
+        log,
+        submission,
+        #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+        false,
+    );
+    // SAFETY: Metal copies the live block, whose only capture is the shared log.
+    unsafe { drawable.addPresentedHandler(block2::RcBlock::as_ptr(&block)) }
+}
+pub(super) type PresentedHandler =
+    block2::RcBlock<dyn Fn(NonNull<ProtocolObject<dyn MTLDrawable>>)>;
+/// A presented handler that records `submission`'s drawable in `log`.
+pub(super) fn presented_handler(
+    log: super::surface::Presentations,
+    submission: SubmissionId,
+    #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))] throw: bool,
+) -> PresentedHandler {
+    block2::RcBlock::new(move |shown: NonNull<ProtocolObject<dyn MTLDrawable>>| {
+        // SAFETY: Metal calls the handler with the live drawable it was added to.
+        let shown = unsafe { shown.as_ref() };
+        // The handler runs after submit's boundary has returned, on a thread
+        // of Metal's: it has its own, and nothing unwinds out of it.
+        let read = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            native("read presented drawable", || {
+                #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+                if throw {
+                    objc2_quartz_core::CAMetalLayer::new().setMaximumDrawableCount(1);
+                }
+                (shown.drawableID(), shown.presentedTime())
+            })
+        }));
+        let shown = read.unwrap_or_else(|_| Err("Metal presented handler panicked".into()));
+        if let Ok(mut log) = log.lock() {
+            log.push(crate::Presented { submission, shown });
+        }
+    })
 }
 /// A command buffer's completed handler.
 pub(super) type CompletedHandler =

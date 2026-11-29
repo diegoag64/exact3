@@ -6,6 +6,13 @@ mod archive;
 mod ffi;
 #[cfg(debug_assertions)]
 mod memory;
+#[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+mod oldest_tests;
+mod pacing;
+#[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+mod pacing_fault_tests;
+#[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+mod pacing_tests;
 #[cfg(all(test, any(target_os = "macos", target_env = "sim")))]
 #[path = "../tests/support/poll_fault.rs"]
 mod poll_fault;
@@ -25,6 +32,9 @@ use objc2::{
     runtime::ProtocolObject,
 };
 use objc2_metal::*;
+#[cfg(debug_assertions)]
+pub use pacing::PacingProbe;
+pub use pacing::{DisplayUpdate, Pacing, Presented};
 use resources::*;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -105,6 +115,8 @@ pub struct MetalDevice {
     shaders: Libraries,
     archive: Option<archive::Archive>,
     layers: BTreeMap<SurfaceId, MetalSurface>,
+    /// The submission being encoded, which a presented handler records.
+    submitting: SubmissionId,
     serial: u64,
     flight: VecDeque<InFlight>,
     retired: VecDeque<(u64, Object)>,
@@ -129,14 +141,18 @@ pub struct MetalDevice {
     staged_probe: Option<objc2::rc::Weak<ProtocolObject<dyn MTLBuffer>>>,
     #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
     seed: tests::Seed,
+    #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+    pacing_seed: pacing_tests::PacingSeed,
     // Encoding and release belong to the session's GPU thread.
     _thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 impl MetalDevice {
     pub fn new(requested: Capabilities) -> Result<Self, String> {
         ffi::native("create device", || {
-            if !objc2::available!(macos = 14.0, ios = 17.0, tvos = 17.0, visionos = 1.0, ..) {
-                return Err("Metal executor requires GPU family and shared event support".into());
+            // Every symbol the executor calls is in these releases but
+            // CAMetalDisplayLink, which pacing checks for itself.
+            if !objc2::available!(macos = 13.0, ios = 16.0, tvos = 16.0, visionos = 1.0, ..) {
+                return Err("Metal executor requires macOS 13, iOS 16 or tvOS 16".into());
             }
             let raw = MTLCreateSystemDefaultDevice().ok_or("no default Metal device")?;
             if !raw.supportsTextureSampleCount(4) {
@@ -203,6 +219,7 @@ impl MetalDevice {
                 shaders: Libraries::new(),
                 archive: None,
                 layers: BTreeMap::new(),
+                submitting: SubmissionId(0),
                 serial: 0,
                 flight: VecDeque::new(),
                 retired: VecDeque::new(),
@@ -222,6 +239,8 @@ impl MetalDevice {
                 staged_probe: None,
                 #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
                 seed: tests::Seed::None,
+                #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+                pacing_seed: Default::default(),
                 _thread: Default::default(),
             })
         })?
@@ -515,6 +534,7 @@ impl MetalDevice {
             objects: staged,
             archive: descriptors,
         } = self.stage(frame, minimums)?;
+        self.submitting = id;
         let work = frame.commands.iter().any(|c| match c {
             Command::CreateTexture(_, d) | Command::CreateMipTexture(_, d, _) => {
                 !d.usage.contains(TextureUsage::TRANSIENT)

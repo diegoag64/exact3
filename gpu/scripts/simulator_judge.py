@@ -221,8 +221,10 @@ def run(device, record_path, logs):
     os.makedirs(logs)
     executables = {}
     for label, args in BUILDS:
+        # Built for the executor's admitted minimum system.
         out = subprocess.run(["cargo", "test", "--no-run", "--message-format=json"] + SIM + args,
-                             capture_output=True, text=True)
+                             capture_output=True, text=True,
+                             env=dict(os.environ, IPHONEOS_DEPLOYMENT_TARGET="16.0"))
         if out.returncode != 0:
             print(f"FAIL build {label}\n{out.stderr[-4000:]}")
             return 1

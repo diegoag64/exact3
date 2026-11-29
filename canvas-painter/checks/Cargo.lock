@@ -237,6 +237,7 @@ name = "exact-gpu-metal"
 version = "0.1.0"
 dependencies = [
  "block2",
+ "cc",
  "dispatch2",
  "exact-gpu-device",
  "exact-gpu-manifest",
@@ -537,6 +538,7 @@ dependencies = [
  "block2",
  "dispatch2",
  "objc2",
+ "objc2-core-foundation",
  "objc2-foundation",
 ]
 

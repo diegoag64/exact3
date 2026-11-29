@@ -264,13 +264,13 @@ fn save(
 impl MetalDevice {
     fn archive_key(&self) -> Result<[u8; 32], String> {
         let build = ffi::os_build()?;
+        // MTLGPUFamilyMetal4 exists from macOS 26, iOS 26 and tvOS 26; before
+        // them its bit stays zero and the value is never passed.
+        let metal4 = objc2::available!(macos = 26.0, ios = 26.0, tvos = 26.0, visionos = 26.0, ..);
         let families = (1001..=1010)
             .map(MTLGPUFamily)
-            .chain([
-                MTLGPUFamily::Mac2,
-                MTLGPUFamily::Metal3,
-                MTLGPUFamily::Metal4,
-            ])
+            .chain([MTLGPUFamily::Mac2, MTLGPUFamily::Metal3])
+            .chain(metal4.then_some(MTLGPUFamily::Metal4))
             .enumerate()
             .fold(0, |bits, (i, family)| {
                 bits | (u16::from(self.raw.supportsFamily(family)) << i)

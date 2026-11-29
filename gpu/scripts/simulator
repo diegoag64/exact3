@@ -9,9 +9,12 @@
 set -u
 
 case "$*" in
-    "" | --self-test) ;;
-    *) echo "usage: gpu/scripts/simulator [--self-test]" >&2; exit 2 ;;
+    "" | --self-test | --oldest) ;;
+    *) echo "usage: gpu/scripts/simulator [--self-test | --oldest]" >&2; exit 2 ;;
 esac
+# --oldest runs on the oldest runtime that makes a device, not the newest.
+order=newest
+[ "${1:-}" = --oldest ] && order=oldest
 
 cd "$(dirname "$0")/../.."
 judge="gpu/scripts/simulator_judge.py"
@@ -34,12 +37,13 @@ metal="$(xcrun --sdk iphonesimulator -f metal 2>/dev/null)" ||
 sdk="$(xcrun --sdk iphonesimulator --show-sdk-path 2>/dev/null)" ||
     refuse "the iOS Simulator SDK is missing; fix: install Xcode's iOS platform"
 
-# Each available iOS runtime, newest first, with an iPhone it supports.
-candidates="$(xcrun simctl list runtimes -j | /usr/bin/python3 -c '
-import json, sys
+# Each available iOS runtime, newest first (or oldest), with an iPhone it supports.
+candidates="$(xcrun simctl list runtimes -j | ORDER="$order" /usr/bin/python3 -c '
+import json, os, sys
 runtimes = [r for r in json.load(sys.stdin)["runtimes"]
             if r.get("isAvailable") and r.get("platform") == "iOS"]
-for r in sorted(runtimes, key=lambda r: [int(p) for p in r["version"].split(".")], reverse=True):
+newest = os.environ["ORDER"] == "newest"
+for r in sorted(runtimes, key=lambda r: [int(p) for p in r["version"].split(".")], reverse=newest):
     phones = [t["identifier"] for t in r.get("supportedDeviceTypes", [])
               if t.get("productFamily") == "iPhone"]
     if phones:
