@@ -11,7 +11,11 @@ use exact_layout::*;
 pub fn configure_button_content(style: &mut BoxStyle) -> Result<(), &'static str> {
     match style.display {
         Display::Block | Display::InlineBlock => style.align_content = AlignContent::Center,
-        Display::Flex | Display::Grid | Display::InlineFlex | Display::InlineGrid => (),
+        Display::None
+        | Display::Flex
+        | Display::Grid
+        | Display::InlineFlex
+        | Display::InlineGrid => (),
         _ => return Err("button-content-layout"),
     }
     Ok(())
@@ -73,6 +77,7 @@ impl ButtonFrame {
         let measure = match kind {
             QuestionKind::Layout(space) | QuestionKind::Measure(space)
                 if fits
+                    && space.fragmentainer.is_none()
                     && space.fixed[0].is_none()
                     && matches!(space.available[0], Available::Definite(_)) =>
             {

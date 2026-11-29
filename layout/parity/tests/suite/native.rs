@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 #[derive(Default, serde::Deserialize)]
 pub struct Native {
+    pub host_block: Option<String>,
     pub intrinsic: Option<[f32; 2]>,
     #[serde(default)]
     props: Vec<String>,

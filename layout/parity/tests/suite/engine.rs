@@ -16,7 +16,7 @@ pub fn missing_kind(kind: &str) -> Option<&'static str> {
 }
 
 pub fn context(case: &Case) -> &'static str {
-    if case.extra == "paint-order" {
+    if case.paint.is_some() {
         return "other";
     }
     if case
@@ -66,6 +66,7 @@ struct Face {
 struct Metrics {
     faces: Rc<Vec<Face>>,
     kernel_publication: bool,
+    fractional_font_metrics: bool,
 }
 
 impl Shaper for Metrics {
@@ -75,6 +76,16 @@ impl Shaper for Metrics {
         if self.kernel_publication {
             // The kernel publishes the measured height as one value. Splitting
             // it into independently rounded fractions adds a layout unit.
+            let metric = |value: f32| {
+                if self.fractional_font_metrics {
+                    value
+                } else {
+                    value.round()
+                }
+            };
+            let ascent = metric(face.size * 0.8);
+            let descent = metric(face.size * 0.2);
+            metrics.ascent = ascent + ((face.height - ascent - descent) * 0.5).floor();
             metrics.descent = face.height - metrics.ascent;
             metrics.ideographic_baseline = -metrics.descent;
         }
@@ -190,6 +201,8 @@ pub(super) struct Frames {
     /// The boxes whose computed overflow makes them scroll containers.
     scrollers: HashSet<u32>,
     columns: super::columns::Observations,
+    paint: Vec<(u32, LayoutRect)>,
+    host_sizes: HashMap<u32, [f64; 2]>,
     sticky: HashMap<u32, (Option<u32>, StickyConstraint)>,
 }
 
@@ -325,8 +338,21 @@ pub fn evaluate(case: &super::corpus::RecordedCase, shift: f64) -> Outcome {
         |r| r,
         |expected, frames| match &case.columns {
             Some(capture) => capture.compare(&frames.columns, case.rule),
+            None if case.paint.is_some() => case.paint.as_ref().unwrap().compare(&frames.paint),
             None if case.sticky.is_some() => case.sticky.as_ref().unwrap().compare(&frames.sticky),
-            None => compare(case, expected, &frames, shift),
+            None => {
+                for (id, size) in &case.hosts.used {
+                    let actual = frames.host_sizes.get(id);
+                    if !actual
+                        .is_some_and(|actual| (0..2).all(|a| (actual[a] - size[a]).abs() < 0.01))
+                    {
+                        return Outcome::Differs(format!(
+                            "host block #{id} used {actual:?}, expected {size:?}"
+                        ));
+                    }
+                }
+                compare(case, expected, &frames, shift)
+            }
         },
     )
 }
@@ -417,17 +443,25 @@ fn layout(
     let mut host = super::corpus::native::Host::default();
     let mut keys = HashMap::new();
     let mut anonymous = HashMap::new();
+    let mut clamped = HashSet::new();
     let mut computed = HashMap::new();
     let mut fonts = HashMap::new();
     let mut faces = Vec::new();
     let mut root = None;
     let mut viewport_shift = 0.;
     let mut root_solver = Solver::Block;
+    let mut surfaces = Vec::new();
+    let mut surface_margins = HashMap::new();
     for node in &case.nodes {
         let family = missing_kind(&node.kind);
         let parent = node.parent.map(|p| keys[&p]);
+        let css = if case.hosts.blocks.is_empty() {
+            std::borrow::Cow::Borrowed(node.css.as_str())
+        } else {
+            super::host::viewport_lengths(&node.css, case.offer)
+        };
         let mut computed_style = match compute_for_node_with_columns(
-            &node.css,
+            &css,
             node.parent.map(|p| &computed[&p]),
             &mut tree.calc,
             super::style::default_overflow(&node.kind),
@@ -536,25 +570,48 @@ fn layout(
                 s.margin[0] = LengthValue::Px(0.);
             }
         }
-        // The recording measures a Text node as a paragraph, including when
-        // its declared display would otherwise establish flex or grid.
-        if computed_style.paragraph_limit.is_some() && !matches!(s.display, Display::None) {
-            if s.establishes_columns() {
-                return Err(Outcome::unsupported("line-clamp"));
-            }
-            if case.kernel_publication && node.kind == "Text" {
+        if computed_style.paragraph_limit.is_some() && s.display != Display::None {
+            let flex_text =
+                case.kernel_publication && node.kind == "Text" && solver(s) == Solver::Flex;
+            if case.kernel_publication && node.kind == "Text" && !flex_text {
                 s.display = Display::Block;
             }
-            if !matches!(s.display, Display::Block | Display::InlineBlock) {
+            if s.establishes_columns()
+                || !(matches!(s.display, Display::Block | Display::InlineBlock) || flex_text)
+            {
                 return Err(Outcome::unsupported("line-clamp"));
             }
         }
+        let parent = if let Some(&block) = case.hosts.blocks.get(&node.id) {
+            *s = if case.hosts.top_layer.contains_key(&node.id) {
+                HostBlock::top_layer_style(s)
+            } else {
+                block
+                    .root_style(s, &tree.calc)
+                    .map_err(|_| Outcome::unsupported("host-block-size"))?
+            };
+            let [Available::Definite(w), Available::Definite(h)] = block.offer() else {
+                unreachable!()
+            };
+            let margin = resolve_lengths([s.margin[1], s.margin[2]], [Some(w); 2], &tree.calc)
+                .map_err(|_| Outcome::unsupported("host-block-margin"))?
+                .map(Option::unwrap_or_default);
+            surface_margins.insert(node.id, margin);
+            let viewport = tree.insert(
+                None,
+                BoxStyle {
+                    display: Display::Block,
+                    position: Position::Relative,
+                    size: [w, h].map(|v| LengthValue::Px(v.to_f64() as f32)),
+                    ..Default::default()
+                },
+            );
+            surfaces.push((node.id, viewport, block.offer()));
+            Some(viewport)
+        } else {
+            parent
+        };
         let key = tree.insert(parent, s.clone());
-        if computed_style.paragraph_limit.is_some()
-            && case.disabled_paragraph_limit != Some(node.id)
-        {
-            tree.set_paragraph_limit(key, computed_style.paragraph_limit);
-        }
         if root.is_none() {
             root = Some(key);
             root_solver = solver(s);
@@ -582,14 +639,16 @@ fn layout(
             };
             tree.set_text(owner, node.text.clone());
         }
+        if let Some(limit) = computed_style.paragraph_limit {
+            let owner = anonymous.get(&node.id).copied().unwrap_or(key);
+            clamped.insert(owner);
+            if case.disabled_paragraph_limit != Some(node.id) {
+                tree.set_paragraph_limit(owner, Some(limit));
+            }
+        }
         assert!(keys.insert(node.id, key).is_none());
         computed.insert(node.id, computed_style);
     }
-    let clamped: HashSet<_> = keys
-        .iter()
-        .filter(|(id, _)| computed[id].paragraph_limit.is_some())
-        .map(|(_, &key)| key)
-        .collect();
     if clamped.iter().any(|&key| !tree.children(key).is_empty()) {
         return Err(Outcome::unsupported("line-clamp"));
     }
@@ -614,28 +673,7 @@ fn layout(
             (keys[&n.id], (n.id, border))
         })
         .collect();
-    // A button gives its content its own control font, which the case's
-    // faces do not model: a button whose content forms lines is refused
-    // until they do.
-    let mut in_button = HashSet::new();
-    for n in &case.nodes {
-        let button = n.kind == "Pressable"
-            && inputs
-                .get(&n.id)
-                .is_none_or(|data| data.properties().str(exact_kernel::PropId::Href).is_none());
-        let inside = n.parent.is_some_and(|p| in_button.contains(&p));
-        if !hidden.contains(&n.id) && (button || inside) {
-            in_button.insert(n.id);
-            // Text, and the strut of any line box, take the control font.
-            let inline = matches!(
-                computed[&n.id].style.display,
-                Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid
-            );
-            if !n.text.is_empty() || inside && inline {
-                return Err(Outcome::unsupported("button-text-font"));
-            }
-        }
-    }
+    super::buttons::admit_contents(case, inputs, &computed, &hidden)?;
     let result = catch_unwind(AssertUnwindSafe(|| {
         let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
         registry.register_measured_leaves();
@@ -646,17 +684,14 @@ fn layout(
         let faces = Rc::new(faces);
         let metrics = faces.clone();
         let kernel_publication = case.kernel_publication;
+        let fractional_font_metrics = case.fractional_font_metrics;
         // A button's frame, and whether its automatic inline size fits its
         // content, by the rule the corpus uses.
         let buttons: HashMap<NodeKey, bool> = case
             .nodes
             .iter()
             .filter(|n| n.kind == "Pressable" && !hidden.contains(&n.id))
-            .filter(|n| {
-                inputs
-                    .get(&n.id)
-                    .is_none_or(|data| data.properties().str(exact_kernel::PropId::Href).is_none())
-            })
+            .filter(|n| inputs.get(&n.id).is_none_or(|data| !data.is_link()))
             .map(|n| {
                 let style = &computed[&n.id].style;
                 let parent = n.parent.map(|p| computed[&p].style.display);
@@ -685,10 +720,14 @@ fn layout(
                 Box::new(frame.with_font_services(Box::new(Metrics {
                     faces: metrics.clone(),
                     kernel_publication,
+                    fractional_font_metrics,
                 })))
             };
             let node = question.node;
             let frame: Box<dyn SolverFrame> = match (question.solver, buttons.get(&node)) {
+                (Solver::Columns, Some(true)) => {
+                    return Some(exact_layout_columns::fitted_button(node, &question.kind))
+                }
                 (Solver::Block, Some(&fits)) => Box::new(exact_layout_block::ButtonFrame::new(
                     &question.kind,
                     fits,
@@ -728,24 +767,59 @@ fn layout(
         } else {
             None
         };
-        case.layout_starts.set(case.layout_starts.get() + 1);
-        job.start(root, space, root_solver)?;
-        let fragment = loop {
-            match job.step(&mut Budget::new(4096)) {
-                Poll::Done(accepted) => break accepted.root,
-                Poll::NeedsShaping(batch) => {
-                    for (ticket, input) in batch.requests {
-                        let mut shaper = DeterministicShaper {
-                            em: faces[input.font.0 as usize].advance,
-                        };
-                        job.deliver_shaping(ticket, Ok(shaper.shape(&input.request())))
-                            .unwrap();
+        let mut layers = case
+            .paint
+            .as_ref()
+            .map(|_| super::paint::Layers::new(case, &keys))
+            .transpose()?;
+        let mut solve =
+            |root, space, root_solver, surface: Option<u32>| -> Result<FragmentId, LayoutRefusal> {
+                case.layout_starts.set(case.layout_starts.get() + 1);
+                job.start(root, space, root_solver)?;
+                loop {
+                    match job.step(&mut Budget::new(4096)) {
+                        Poll::Done(accepted) => {
+                            if let Some(layers) = &mut layers {
+                                let rank = surface
+                                    .map(|id| {
+                                        case.hosts.top_layer.get(&id).copied().ok_or(
+                                            LayoutRefusal::UnlinkedSolver("paint-host-embedding"),
+                                        )
+                                    })
+                                    .transpose()?;
+                                layers.snapshot(&job, rank)?;
+                            }
+                            if surface.is_some() {
+                                job.arena().retain(accepted.root);
+                            }
+                            break Ok(accepted.root);
+                        }
+                        Poll::NeedsShaping(batch) => {
+                            for (ticket, input) in batch.requests {
+                                let mut shaper = DeterministicShaper {
+                                    em: faces[input.font.0 as usize].advance,
+                                };
+                                job.deliver_shaping(ticket, Ok(shaper.shape(&input.request())))
+                                    .unwrap();
+                            }
+                        }
+                        Poll::Yielded => (),
+                        Poll::Refused(reason) => return Err(reason),
                     }
                 }
-                Poll::Yielded => (),
-                Poll::Refused(reason) => return Err(reason),
+            };
+        let mut extra = Vec::new();
+        for (id, surface, offer) in surfaces {
+            if !hidden.contains(&id) {
+                extra.push(solve(
+                    surface,
+                    ConstraintSpace::root(offer, EnvRevision(1)),
+                    Solver::Block,
+                    Some(id),
+                )?);
             }
-        };
+        }
+        let fragment = solve(root, space, root_solver, None)?;
         let line_nodes: HashSet<_> = case
             .anonymous
             .iter()
@@ -764,6 +838,7 @@ fn layout(
             m.origin(job.arena().get(fragment).size.width)
         });
         let mut stack = vec![(fragment, x, y)];
+        stack.extend(extra.iter().map(|id| (*id, 0., 0.)));
         while let Some((id, x, y)) = stack.pop() {
             let f = job.arena().get(id);
             let mut frame = geometry(job.arena(), &f, x, y, line_nodes.contains(&f.node));
@@ -795,7 +870,14 @@ fn layout(
                 }
             }
             if let Some(id) = column_ids.as_ref().and_then(|ids| ids.get(&f.node)) {
-                columns.add(*id, job.arena(), &f, frame.edges);
+                columns.add(
+                    *id,
+                    job.arena(),
+                    job.tree(),
+                    &f,
+                    frame.edges,
+                    case.columns.as_ref().unwrap().raw_scroll,
+                );
             }
             // A box the columns divide has a fragment a column; a recording
             // without a column capture holds one frame a box.
@@ -835,12 +917,43 @@ fn layout(
         if case.kernel_publication {
             publish_hidden_rows(case, &computed, &keys, &mut placed);
         }
+        for (&id, owner) in &anonymous {
+            if let Some(lines) = placed.get(owner).and_then(|f| f.lines) {
+                if let Some(f) = placed.get_mut(&keys[&id]) {
+                    f.lines = Some(lines);
+                }
+            }
+        }
         let collect = |keys: HashMap<_, _>| {
             keys.into_iter()
                 .filter_map(|(id, key)| placed.get(&key).map(|r| (id, *r)))
                 .collect()
         };
+        for held in extra {
+            job.arena().release(held);
+        }
+        let mut host_sizes = HashMap::new();
+        for (&id, &block) in &case.hosts.blocks {
+            if let Some(frame) = placed.get(&keys[&id]) {
+                let [x, y, w, h, _, _] = frame.edges;
+                let unit = |v: f64| LayoutUnit::from_f64(v, Rounding::Trunc).unwrap();
+                let rect = LayoutRect {
+                    x: unit(x),
+                    y: unit(y),
+                    width: unit(w),
+                    height: unit(h),
+                };
+                host_sizes.insert(
+                    id,
+                    block
+                        .used(rect, surface_margins[&id])
+                        .map(LayoutUnit::to_f64),
+                );
+            }
+        }
         Ok::<_, LayoutRefusal>(Frames {
+            paint: layers.map_or_else(Vec::new, super::paint::Layers::finish),
+            host_sizes,
             sticky,
             nodes: collect(keys),
             anonymous: collect(anonymous),
@@ -852,7 +965,14 @@ fn layout(
     match result {
         Ok(Ok(frames)) => Ok(frames),
         Ok(Err(LayoutRefusal::UnlinkedSolver(
-            reason @ ("sticky-columns" | "sticky-nested-or-inline" | "sticky-table"),
+            reason @ ("paint-value"
+            | "paint-host-embedding"
+            | "paint-anonymous-fragment"
+            | "paint-inline-or-float"
+            | "top-layer-activation-order"
+            | "sticky-columns"
+            | "sticky-nested-or-inline"
+            | "sticky-table"),
         ))) => Err(Outcome::unsupported(reason)),
         Ok(Err(LayoutRefusal::UnsupportedWritingMode)) => {
             Err(Outcome::unsupported("UnsupportedWritingMode"))
@@ -1197,6 +1317,7 @@ mod tests {
             let metrics = Metrics {
                 faces: Rc::new(faces),
                 kernel_publication: false,
+                fractional_font_metrics: false,
             }
             .metrics(FontId(0));
             assert_eq!(Some(metrics.x_height), trimmed.first_baseline);

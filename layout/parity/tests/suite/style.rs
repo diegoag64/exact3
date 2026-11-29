@@ -481,7 +481,8 @@ pub fn compute_for_node_with_columns(
                 s.column_style_mut().fill = keyword!(v,ColumnFill,"auto"=>Auto,"balance"=>Balance);
             }
             "column-fill" => (),
-            "background-color" | "z-index" | "opacity" | "isolation" => (),
+            "transition" if matches!(v, "opacity 1s" | "color 1s") => (),
+            "background" | "background-color" | "z-index" | "opacity" | "isolation" => (),
             "translate" | "transform" | "scale" | "filter" | "backdrop-filter" | "rotate" => {
                 effects::Effect::parse(&mut effects, name, v)?;
             }

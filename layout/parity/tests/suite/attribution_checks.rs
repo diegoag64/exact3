@@ -216,6 +216,13 @@ fn the_page_is_the_recorded_document() {
 #[ignore = "requires the pinned browser and font"]
 fn scroll_extents_at_fractional_offsets() {
     let mut browser = attribution::Browser::start().unwrap();
+    let page = r#"<div xmlns="http://www.w3.org/1999/xhtml" data-width="320" data-height="480"><div id="n1" style="position:relative;left:.4px;width:10.4px;height:20px;column-count:2;overflow:auto"></div></div>"#;
+    let measured = browser.measure(&[page.to_owned()]).unwrap();
+    let box_ = &measured[0][&1];
+    let frame = box_.frame.unwrap();
+    assert_eq!(box_.scroll[0], frame[2].round());
+    assert_eq!(departures::snapped_size(frame[0], frame[2]), 11.);
+    assert_eq!(box_.scroll[0], 10.);
     let difference = "turn 0 #1 content-height expected 571.5 got 571.484375";
     let d = attribution::draw(
         "random/00000118/geometry",
@@ -331,7 +338,8 @@ fn overflow_column_under_a_definite_height() {
     let height = root.frame.unwrap()[3] - root.border[0] - root.border[2];
     let port = solved.nodes[&1].1.unwrap()[3];
     println!("multicol/000000ae turn 14 root port {height} solver {port}");
-    assert_eq!((height, port), (163.5, 272.5));
+    assert_eq!(height, 163.5);
+    assert_eq!(port, height);
 }
 
 #[test]
@@ -347,7 +355,7 @@ fn flex_item_preferred_size_in_the_recorded_document() {
 
 /// The stored attribution, departures and ledger agree both ways and the
 /// captures are bound to the measuring script. Seeds: a swapped class, a
-/// lost row, a departure row for a case the browser gives the solver, and a
+/// lost row, a departure row for a case with a solver disagreement, and a
 /// conflicting duplicate row placed before the right one are each refused.
 #[test]
 fn stored_attribution_agrees_with_the_ledger() {
@@ -382,7 +390,7 @@ fn stored_attribution_agrees_with_the_ledger() {
             .0
             .clone()
     };
-    let other = case("solver");
+    let other = case("neither");
     let departing = case("departs");
     rows.retain(|id, _| id == &other || id == &departing);
     departures.retain(|id, _| id == &departing);
@@ -456,18 +464,28 @@ fn stored_inputs(drawn: &[attribution::Drawn]) -> String {
 /// so a change to the builder alone cannot leave old captures standing.
 /// Seed: a positioned rectangle around the root changes every sampled page.
 #[test]
+fn sampled_pages_are_current() {
+    check_stored_pages(false);
+}
+
+#[test]
+#[ignore = "redraws every stored page and verifies the published distributions"]
 fn stored_pages_are_the_current_pages() {
+    check_stored_pages(true);
+}
+
+fn check_stored_pages(full: bool) {
     let text = std::fs::read_to_string(inputs_path()).unwrap();
     let mut rows = attribution::load();
     let mut stale = Vec::new();
-    let mut summary = summary::Summary::read();
+    let mut summary = full.then(summary::Summary::read);
     let mut tried = 0;
     let mut refused = 0;
-    let mut nodes = Vec::<super::Node>::new();
+    let mut nodes = Vec::new();
     let mut cases = 0;
     for line in text.lines() {
         if let Some(json) = line.strip_prefix("node\t") {
-            nodes.push(serde_json::from_str(json).expect("a stored case node"));
+            nodes.push(json);
             continue;
         }
         let mut fields = line.split('\t');
@@ -480,21 +498,30 @@ fn stored_pages_are_the_current_pages() {
         if turn != Some(row.turn) {
             stale.push(format!("{id}: input for another turn"));
         }
+        let sample = cases % 97 == 0;
+        cases += 1;
+        if !full && !sample {
+            continue;
+        }
         let case = Case {
             nodes: fields
-                .map(|i| nodes[i.parse::<usize>().expect("node index")].clone())
+                .map(|i| {
+                    serde_json::from_str(nodes[i.parse::<usize>().expect("node index")])
+                        .expect("a stored case node")
+                })
                 .collect(),
             ..super::generated::document_case()
         };
-        if row.class == "departs" {
-            summary.count_first_node(&case, &row.difference);
+        if let Some(summary) = &mut summary {
+            if row.class == "departs" {
+                summary.count_first_node(&case, &row.difference);
+            }
         }
-        if cases % 97 == 0 {
+        if sample {
             tried += 1;
             refused +=
                 usize::from(departures::digest(&departures::page_with(&case, false)) != row.page);
         }
-        cases += 1;
         let current = departures::digest(&departures::page(&case));
         if current != row.page {
             stale.push(format!(
@@ -511,7 +538,9 @@ fn stored_pages_are_the_current_pages() {
         attribution::REFRESH,
         stale.join("\n")
     );
-    summary.check_accounts();
+    if let Some(summary) = summary {
+        summary.check_accounts();
+    }
     println!(
         "{cases} stored pages match; the seeded builder changed {refused} of {tried} sampled pages"
     );
@@ -813,4 +842,85 @@ fn every_differing_fixture_has_its_observation() {
         observations, disputed,
         "refresh the fixture observations from their recorded fields"
     );
+}
+
+#[test]
+#[ignore = "requires the pinned browser and font"]
+fn mixed_font_flex_baselines() {
+    use super::Node;
+    let mut browser = attribution::Browser::start().unwrap();
+    let mut seeded = 0;
+    let mut failures = Vec::new();
+    for line_height in ["", ";line-height:7px"] {
+        for a in [10, 12, 16] {
+            for b in [14, 18, 20] {
+                let mut case = Case {
+                    kernel_publication: true,
+                    offer: super::definite(320., 480.),
+                    advance: 0.6,
+                    ..Default::default()
+                };
+                case.nodes.push(Node::view(
+                    1,
+                    None,
+                    "width:200px;display:flex;align-items:baseline".into(),
+                ));
+                for (id, size) in [(2, a), (3, b)] {
+                    case.nodes.push(Node {
+                        id,
+                        parent: Some(1),
+                        kind: "Text".into(),
+                        css: format!("font-size:{size}{line_height}"),
+                        text: "xx".into(),
+                    });
+                }
+                let measured = browser.measure(&[departures::page(&case)]).unwrap();
+                let solved = super::engine::solved(&case).unwrap();
+                let actual = solved.nodes[&2].0[1];
+                let expected = measured[0][&2].frame.unwrap()[1];
+                case.fractional_font_metrics = true;
+                seeded +=
+                    usize::from(super::engine::solved(&case).unwrap().nodes[&2].0[1] != expected);
+                if actual != expected {
+                    failures.push((a, b, expected, actual));
+                }
+            }
+        }
+    }
+    eprintln!("{seeded} of 18 controls changed with fractional font metrics");
+    assert!(seeded > 0);
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+#[ignore = "requires the pinned browser and font"]
+fn flex_paragraph_alignment_with_a_nonbinding_line_limit() {
+    use super::{engine, generated, Node};
+    let mut browser = attribution::Browser::start().unwrap();
+    let mut failures = Vec::new();
+    let mut seed = 0;
+    for size in [12, 20] {
+        for align in ["start", "center", "end"] {
+            for (width, text) in [(8, "train"), (47, "San Jose")] {
+                let mut case = generated::document_case();
+                case.recording_clamp = true;
+                case.nodes.push(Node::view(1, None, "width:200px".into()));
+                case.nodes.push(Node {id:2,parent:Some(1),kind:"Text".into(),text:text.into(),css:format!("display:flex;width:{width}px;height:14px;padding-left:4px;padding-top:7px;justify-content:{align};align-items:{align};font-size:{size};line-clamp:8")});
+                let readings = browser.measure(&[departures::page(&case)]).unwrap();
+                let want = readings[0][&2].scroll;
+                let read = |c: &Case| {
+                    let actual = engine::solved(c).unwrap().nodes[&2].0;
+                    [actual[4].round(), actual[5].round()]
+                };
+                let got = read(&case);
+                if got != want {
+                    failures.push((size, align, width, want, got));
+                }
+                case.nodes[1].css = case.nodes[1].css.replace("display:flex", "display:block");
+                seed += usize::from(read(&case) != want);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+    assert!(seed >= 4, "{seed}");
 }

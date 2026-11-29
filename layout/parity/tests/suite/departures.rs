@@ -88,7 +88,12 @@ pub fn page_with(case: &Case, relative_root: bool) -> String {
         };
         let font = format!(
             "font-size:{size}px;letter-spacing:{:.4}px;line-height:{:.4}px;",
-            -0.4 * size,
+            (if case.inherit_button_font {
+                f64::from(case.advance)
+            } else {
+                0.6
+            } - 1.)
+                * size,
             1.2 * size
         );
         let mut style = format!("{base}scrollbar-width:none;{font}{style}");

@@ -309,5 +309,7 @@ pub struct Control {
 
 pub use families::all;
 
+mod column_context;
+mod column_row_height;
 #[cfg(test)]
 mod style_support;

@@ -216,7 +216,8 @@ async function measure(chrome, font) {
             }
             return response.result.value;
         };
-        const [width, height] = process.argv.includes("--scroll-controls") ? [800, 600] : [320, 480];
+        const fixtureViewport = ["--scroll-controls", "--fixture-viewport"].some(flag => process.argv.includes(flag));
+        const [width, height] = fixtureViewport ? [800, 600] : [320, 480];
         await cdp.call("Emulation.setDeviceMetricsOverride", {
             width, height, deviceScaleFactor: 1, mobile: false,
         });
@@ -236,7 +237,14 @@ async function measure(chrome, font) {
         const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
         for await (const line of lines) {
             const { pages, intervals, fullAdvance, sticky } = JSON.parse(line);
-            const value = sticky ? await evaluate(stickyPositions, sticky) : intervals ? await evaluate(scrollIntervals, intervals) : await evaluate(measurePages, { pages, fullAdvance });
+            let value;
+            try {
+                if (sticky) value = await evaluate(stickyPositions, sticky);
+                else if (intervals) value = await evaluate(scrollIntervals, intervals);
+                else value = await evaluate(measurePages, { pages, fullAdvance });
+            } catch (error) {
+                value = { error: error.message };
+            }
             await new Promise((resolve, reject) => {
                 process.stdout.write(JSON.stringify(value) + "\n", error => error ? reject(error) : resolve());
             });
@@ -257,5 +265,5 @@ try {
     else await measure(chrome, font);
 } catch (error) {
     console.error(error);
-    process.exitCode = 1;
+    process.exit(1);
 }

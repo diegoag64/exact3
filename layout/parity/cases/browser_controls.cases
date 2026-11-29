@@ -1,6 +1,6 @@
 # source-fnv1a ab081fe1ab5293e9
 # kernel/tests/it/browser_controls.rs:858 a_block_button_clamps_its_preferred_width_to_the_available_line
-["858/1",[[1,null,"View","width:400px",""],[2,1,"Pressable","display:block","",{"props":["accessibilityRole=Str(\"button\")"]}],[3,2,"Text","","word word word word word word word word word word word word"]],[[2,[null,null,400,null]]],""]
+["858/1",[[1,null,"View","width:400px",""],[2,1,"Pressable","display:block","",{"props":["accessibilityRole=Str(\"button\")"]}],[3,2,"Text","","word word word word word word word word word word word word"]],[[2,[null,null,400,null]]],"",{"button_advance_em":0.6}]
 # kernel/tests/it/browser_controls.rs:420 a_determinate_progress_as_lowered_is_full_width_in_every_placement
 ["420/progress `width:100%` block auto",[[1,null,"View","width:400px",""],[2,1,"Control","width:100%","",{"props":["type=Str(\"progress\")","value=Str(\"0.5\")"],"intrinsic":[300.0,4.0]}]],[[2,[0.0,0.0,400.0,16.0]]],""]
 ["420/progress `width:100%` block width",[[1,null,"View","width:400px",""],[2,1,"Control","width:300px","",{"props":["type=Str(\"progress\")","value=Str(\"0.5\")"],"intrinsic":[300.0,4.0]}]],[[2,[0.0,0.0,300.0,16.0]]],""]

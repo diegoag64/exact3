@@ -1,9 +1,13 @@
 //! Geometry ledger for recorded browser cases and generated layout worlds.
 //! The first line of the ledger gives the totals of the full comparison.
+#[path = "suite/admission.rs"]
+mod admission;
 #[path = "suite/attribution.rs"]
 mod attribution;
 #[path = "suite/attribution_checks.rs"]
 mod attribution_checks;
+#[path = "suite/buttons.rs"]
+mod buttons;
 #[path = "suite/census.rs"]
 mod census;
 #[path = "suite/clamp_evidence.rs"]
@@ -26,6 +30,10 @@ mod engine;
 mod floor;
 #[path = "suite/generated.rs"]
 mod generated;
+#[path = "suite/host.rs"]
+mod host;
+#[path = "suite/paint.rs"]
+mod paint;
 #[path = "suite/sticky.rs"]
 mod sticky;
 #[path = "suite/style.rs"]
@@ -87,12 +95,16 @@ struct Case {
     relative_pair: Option<(u32, u32)>,
     root_margins: bool,
     kernel_publication: bool,
+    fractional_font_metrics: bool,
+    inherit_button_font: bool,
     recording_clamp: bool,
     disabled_paragraph_limit: Option<u32>,
     scroll_sizes: bool,
     flex_root_in_viewport: bool,
     columns: Option<columns::Capture>,
     sticky: Option<sticky::Capture>,
+    paint: Option<paint::Capture>,
+    hosts: host::Hosts,
 }
 fn definite(w: f32, h: f32) -> [Available; 2] {
     [w, h].map(|n| Available::Definite(style::unit(n)))
@@ -111,12 +123,16 @@ impl Default for Case {
             relative_pair: None,
             root_margins: false,
             kernel_publication: false,
+            fractional_font_metrics: false,
+            inherit_button_font: false,
             recording_clamp: false,
             disabled_paragraph_limit: None,
             scroll_sizes: false,
             flex_root_in_viewport: false,
             columns: None,
             sticky: None,
+            paint: None,
+            hosts: Default::default(),
         }
     }
 }
@@ -251,7 +267,8 @@ fn adapter_rules(case: &Case) -> Vec<&'static str> {
 
 fn matched_id(line: &str) -> Option<&str> {
     let (id, fields) = line.split_once('\t')?;
-    fields.starts_with("matched\t").then_some(id)
+    (fields.starts_with("matched\t") || fields.starts_with("partial\tpaint hit stacks agree"))
+        .then_some(id)
 }
 
 /// The unit floor: a case recorded as unit stays unit or becomes matched.
@@ -363,7 +380,18 @@ fn check(stride: usize, refresh: bool) {
                     }
                     _ => unreachable!(),
                 };
-                let recorded = engine::evaluate(&c, 0.);
+                let recorded = match engine::evaluate(&c, 0.) {
+                    Outcome::Matched if c.paint.is_some() => Outcome::Partial(format!(
+                        "paint hit stacks agree; 0/{} frame edges compared; unrecorded {}",
+                        c.nodes.len() * 4,
+                        c.nodes
+                            .iter()
+                            .map(|n| format!("#{} (all edges)", n.id))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                    outcome => outcome,
+                };
                 if stride == 1 {
                     let uses = style_census::Uses::read(&c, |id| {
                         c.native.get(&id).is_some_and(|native| native.is_link())
@@ -408,7 +436,9 @@ fn check(stride: usize, refresh: bool) {
             }
         };
         let (_, _, k) = outcome.fields();
-        if outcome == Outcome::Matched {
+        if outcome == Outcome::Matched
+            || matches!(&outcome, Outcome::Partial(detail) if detail.starts_with("paint hit stacks agree"))
+        {
             current.push(entry.id.as_str());
         }
         if matches!(outcome, Outcome::Matched | Outcome::Unit(_)) {
@@ -478,7 +508,7 @@ fn check(stride: usize, refresh: bool) {
         unattributed.len(),
         unattributed.join("\n")
     );
-    let acceptance_floor = if stride == 1 { 11_768 } else { 509 };
+    let acceptance_floor = if stride == 1 { 75_451 } else { 3_631 };
     assert!(
         accepted >= acceptance_floor,
         "generated input acceptance fell: {accepted} < {acceptance_floor}"

@@ -363,6 +363,9 @@ fn lay_out(
         };
         let frame: Result<Box<dyn SolverFrame>, LayoutRefusal> =
             match (question.solver, buttons.get(&node)) {
+                (Solver::Columns, Some(true)) => {
+                    exact_layout_columns::fitted_button(node, &question.kind)
+                }
                 (Solver::Block, _) if panicking => Ok(Box::new(Panicking)),
                 (Solver::Block, Some(&fits)) => Ok(Box::new(exact_layout_block::ButtonFrame::new(
                     &question.kind,
@@ -1113,9 +1116,13 @@ fn project(
                 });
             } else {
                 let f = frame.as_mut().unwrap();
-                let [mut left, mut top, w, h] = list[0];
+                // The browser joins nonempty border rectangles. With only
+                // empty pieces, it reports the last piece in column order.
+                let mut visible = list.iter().filter(|r| r[2] > 0 && r[3] > 0);
+                let &[mut left, mut top, w, h] =
+                    visible.next().unwrap_or_else(|| list.last().unwrap());
                 let (mut right, mut bottom) = (left + w, top + h);
-                for &[x, y, w, h] in &list[1..] {
+                for &[x, y, w, h] in visible {
                     left = left.min(x);
                     top = top.min(y);
                     right = right.max(x + w);

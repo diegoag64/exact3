@@ -234,18 +234,14 @@ fn columns_match_the_browser_captures() {
     let nested = "a nested multi-column container across a column boundary";
     let balanced = "a nested multi-column container in a balanced row";
     let rows = "side-by-side flex or grid items across a column boundary";
-    let awaited: [(&str, &str); 13] = [
+    let awaited: [(&str, &str); 9] = [
         ("column-placed Ltr float 0 90", float),
         ("column-placed Rtl float 0 90", float),
         ("column-composed nested-short None", balanced),
         ("column-composed nested-tall None", balanced),
         ("column-composed nested-tall Some(70)", nested),
-        ("column-side-by-side Ltr flex 20 false", rows),
-        ("column-side-by-side Ltr flex 45 false", rows),
         ("column-side-by-side Ltr flex 20 true", rows),
         ("column-side-by-side Ltr grid 20 true", rows),
-        ("column-side-by-side Rtl flex 20 false", rows),
-        ("column-side-by-side Rtl flex 45 false", rows),
         ("column-side-by-side Rtl flex 20 true", rows),
         ("column-side-by-side Rtl grid 20 true", rows),
     ];

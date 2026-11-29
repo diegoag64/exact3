@@ -193,7 +193,7 @@ impl LayoutJob {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     struct Children;
@@ -225,7 +225,7 @@ mod tests {
         }
     }
 
-    fn scene(n: usize, display: Display) -> (LayoutJob, NodeKey) {
+    pub(crate) fn scene(n: usize, display: Display) -> (LayoutJob, NodeKey) {
         let mut tree = SimpleTree::default();
         let root = tree.insert(
             None,

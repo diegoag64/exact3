@@ -60,6 +60,9 @@ pub struct LayoutWork {
     pub column_answers: u32,
     pub column_placements: u32,
     pub column_overflow_tracks: u32,
+    pub column_static_probes: u32,
+    pub column_position_probes: u32,
+    pub column_position_pieces: u32,
     /// Pieces of columns taken back from the container's column record.
     pub column_retained: u32,
 }

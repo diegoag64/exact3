@@ -334,6 +334,7 @@ reading on the solvers of the capture.
 | Sizing | 500 / 0 / 0 / 0 / 0 | 500 / 0 / 0 / 0 / 0 / 0 | 500 / 127 / 88 |
 | Replaced | 500 / 0 / 0 / 0 / 0 | 500 / 0 / 0 / 0 / 0 / 0 | 500 / 445 / 87 |
 | Deeper trees | 497 / 3 / 0 / 0 / 0 | 498 / 2 / 0 / 0 / 0 / 0 | 500 / 500 / 500 |
+| Columns | 354 / 20 / 126 / 0 / 0 | 359 / 29 / 112 / 0 / 0 / 0 | 500 / 308 / 276 |
 
 The five threshold strata of the scroll family put their decided axis at
 these offsets from the scrollport, development / held out: 64 under 62 /

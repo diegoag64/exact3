@@ -55,20 +55,31 @@ fn browser_column_short_content_matches_its_capture() {
     browser_matches_capture_for(corpus(), FAMILY, &cases());
 }
 
-fn differing(cases: &[(String, Node)], seed: impl Fn(&mut Frames)) -> Vec<String> {
-    let path = data_path(&format!("controls-{FAMILY}.tsv"));
+pub(super) fn differing(
+    family: &str,
+    cases: &[(String, Node)],
+    seed: impl Fn(&mut Frames),
+) -> Vec<String> {
+    compare_as(corpus(), family, cases, |n| n.clone(), seed)
+}
+
+pub(super) fn compare_as(
+    corpus: Corpus,
+    family: &str,
+    cases: &[(String, Node)],
+    transform: impl Fn(&Node) -> Node,
+    seed: impl Fn(&mut Frames),
+) -> Vec<String> {
+    let path = data_path(&format!("controls-{family}.tsv"));
     let stored = std::fs::read_to_string(path).unwrap();
     assert_eq!(stored.lines().count(), cases.len());
     let mut out = Vec::new();
     for ((name, node), row) in cases.iter().zip(stored.lines()) {
         let mut fields = row.split('\t');
         assert_eq!(fields.next(), Some(name.as_str()));
-        assert_eq!(
-            fields.next(),
-            Some(document_digest(corpus(), node).as_str())
-        );
+        assert_eq!(fields.next(), Some(document_digest(corpus, node).as_str()));
         let expected = parse_frames(0, fields).unwrap();
-        match read_for(corpus(), node).unwrap() {
+        match read_for(corpus, &transform(node)).unwrap() {
             Reading::Frames(mut actual) => {
                 seed(&mut actual);
                 let result = compare_all(&expected, &actual);
@@ -87,9 +98,9 @@ fn differing(cases: &[(String, Node)], seed: impl Fn(&mut Frames)) -> Vec<String
 #[test]
 fn column_short_content_matches_the_browser() {
     let cases = cases();
-    let differences = differing(&cases, |_| ());
+    let differences = differing(FAMILY, &cases, |_| ());
     assert!(differences.is_empty(), "{differences:#?}");
-    let floored = differing(&cases, |frames| {
+    let floored = differing(FAMILY, &cases, |frames| {
         let content = frames[1].as_ref().unwrap().rect[3];
         let container = frames[0].as_mut().unwrap();
         container.rect[3] += (64 - content).max(0);

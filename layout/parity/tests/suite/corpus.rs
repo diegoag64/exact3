@@ -266,6 +266,7 @@ struct Port(
 );
 #[derive(Default, Deserialize)]
 struct Options {
+    button_advance_em: Option<f32>,
     offer: Option<[String; 2]>,
     relative: Option<(u32, u32)>,
     #[serde(default)]
@@ -297,7 +298,7 @@ impl std::ops::DerefMut for RecordedCase {
 }
 
 pub fn rust_case(line: &str) -> RecordedCase {
-    let Port(_id, nodes, expected, extra, options) = serde_json::from_str(line).unwrap();
+    let Port(name, nodes, expected, extra, options) = serde_json::from_str(line).unwrap();
     let mut native = BTreeMap::new();
     let mut c = Case {
         nodes: nodes
@@ -325,12 +326,42 @@ pub fn rust_case(line: &str) -> RecordedCase {
         rule: options.rule,
         ..Default::default()
     };
+    if let Some(advance) = options.button_advance_em {
+        assert!(
+            advance.is_finite() && advance > 0.,
+            "invalid recorded control advance"
+        );
+        c.advance = advance;
+        c.inherit_button_font = true;
+    }
     if let Some(offer) = options.offer {
         c.offer = offer.map(|v| match v.as_str() {
             "min" => Available::MinContent,
             "max" => Available::MaxContent,
             _ => Available::Definite(style::unit(v.parse().unwrap())),
         });
+    }
+    if c.extra == "top-layer" && c.expected.is_empty() {
+        c.expected.extend(super::host::observed_top_layer(&name));
+    }
+    if matches!(c.extra.as_str(), "host-block" | "top-layer") {
+        for (&id, n) in &native {
+            if n.properties().str(exact_kernel::PropId::Popover).is_some() {
+                c.hosts.top_layer.insert(id, 0);
+            }
+        }
+        let result = native
+            .iter()
+            .filter_map(|(id, n)| Some((*id, n.host_block.as_deref()?)))
+            .try_for_each(|(id, data)| c.hosts.native(id, data));
+        if !c.hosts.blocks.is_empty() || result.is_err() {
+            c.extra = if c.hosts.top_layer.len() > 1 {
+                "top-layer-activation-order"
+            } else {
+                result.err().unwrap_or_default()
+            }
+            .into();
+        }
     }
     c.relative_pair = options.relative;
     RecordedCase { case: c, native }
@@ -399,11 +430,17 @@ pub fn fixture(file: &str, line: &str, variant: Variant) -> RecordedCase {
         "browser_columns.tsv" | "browser_columns_aligned.tsv" => {
             case.columns = Some(super::columns::Capture::parse(&f[3..6]));
         }
-        "browser_paint_order.tsv" => case.extra = "paint-order".into(),
+        "paint-family.tsv" => {
+            case.paint = Some(super::paint::Capture::from_fields(
+                f[3],
+                f[4..].iter().copied(),
+            ))
+        }
+        "browser_paint_order.tsv" => case.paint = Some(super::paint::Capture::read(f[0], f[3])),
         "browser_sticky.tsv" => case.sticky = Some(super::sticky::Capture::parse(f[3], f[4])),
         "browser_host_block.tsv" => {
             if f[3] != "-" {
-                case.extra = "host-block".into();
+                case.hosts.fixture(f[3], f[5]);
             }
             case.expected = frames(f[4]);
         }

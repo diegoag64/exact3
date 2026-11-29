@@ -304,6 +304,7 @@ pub(super) fn document_case() -> Case {
         advance: exact_kernel::MonospaceMeasurer::default().advance_em,
         root_margins: true,
         kernel_publication: true,
+        inherit_button_font: true,
         flex_root_in_viewport: true,
         // The source compares the incremental and reference publications
         // bit for bit; any difference is a difference here too.

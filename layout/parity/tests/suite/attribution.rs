@@ -114,6 +114,9 @@ impl Browser {
         writeln!(input, "{request}").map_err(|e| format!("write browser request: {e}"))?;
         let reply: Value = serde_json::from_str(&self.line()?)
             .map_err(|e| format!("invalid browser response: {e}"))?;
+        if let Some(reason) = reply.get("error").and_then(Value::as_str) {
+            return Err(reason.to_owned());
+        }
         let pages_out = reply.as_array().ok_or("browser returned no page list")?;
         if pages_out.len() != pages.len() {
             return Err(format!(
@@ -669,6 +672,7 @@ pub fn clone_case(case: &Case) -> Case {
         advance: case.advance,
         root_margins: case.root_margins,
         kernel_publication: case.kernel_publication,
+        inherit_button_font: case.inherit_button_font,
         flex_root_in_viewport: case.flex_root_in_viewport,
         rule: case.rule,
         ..Default::default()

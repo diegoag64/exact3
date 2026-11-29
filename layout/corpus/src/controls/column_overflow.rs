@@ -96,3 +96,68 @@ fn overflow_column_tracks_match() {
         .as_ref()
         .is_some_and(|d| d.node == 0 && d.actual < d.expected)));
 }
+
+fn empty_boxes() -> Vec<(String, Node)> {
+    let mut cases = Vec::new();
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for columns in [false, true] {
+            for height in [0, 1] {
+                for end_padding in [0, 9] {
+                    let mut scroller = Node::default()
+                        .with(P::Width(Size::Px(64)))
+                        .with(P::PaddingLeft(Extent::Px(7)))
+                        .with(P::Overflow(Overflow::Hidden))
+                        .with(P::Direction(direction));
+                    if columns {
+                        scroller.set(P::ColumnCount(ColumnCount(1.try_into().unwrap())));
+                    }
+                    scroller.set(P::PaddingRight(Extent::Px(end_padding)));
+                    scroller.set(P::PaddingBottom(Extent::Px(end_padding)));
+                    scroller.children = vec![
+                        Node::default()
+                            .with(P::Width(Size::Px(117)))
+                            .with(P::Height(Size::Px(height))),
+                        Node::default().with(P::Height(Size::Px(13))),
+                    ];
+                    cases.push((
+                        format!(
+                            "{direction:?} columns {columns} height {height} padding {end_padding}"
+                        ),
+                        scroller,
+                    ));
+                }
+            }
+        }
+    }
+    cases
+}
+#[test]
+#[ignore = "requires the pinned browser and font"]
+fn browser_scroll_width_of_empty_boxes() {
+    browser_matches_capture("scroll-empty-box", &empty_boxes());
+}
+#[test]
+fn scroll_width_of_empty_boxes() {
+    let cases = empty_boxes();
+    matches_browser("scroll-empty-box", &cases);
+    // Charging the margin and end padding of each zero-area piece to the
+    // column scroller raises its scroll width to an ordinary block's.
+    let charged = super::column_short::compare_as(
+        super::inline::harness(),
+        "scroll-empty-box",
+        &cases,
+        |n| {
+            let mut n = n.clone();
+            n.properties.retain(|p| !matches!(p, P::ColumnCount(_)));
+            n
+        },
+        |_| {},
+    );
+    assert_eq!(
+        charged
+            .iter()
+            .filter(|name| name.contains("columns true height 0"))
+            .count(),
+        4
+    );
+}

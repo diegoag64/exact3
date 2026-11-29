@@ -61,7 +61,7 @@ impl LeafMetrics {
         }
     }
 
-    fn valid(&self, known: [Option<U>; 2]) -> bool {
+    pub(crate) fn valid(&self, known: [Option<U>; 2]) -> bool {
         self.ratio.is_none_or(|r| r.is_finite() && r > 0.)
             && (0..2).all(|a| {
                 let pair = self.contributions[a];
