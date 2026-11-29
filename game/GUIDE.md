@@ -5,7 +5,7 @@ Every Rust block below is the exact text between a named marker in `game/guide/s
 ## Pinned Bun
 
 - Install the version in the root `package.json` with `curl -fsSL https://bun.com/install | BUN_INSTALL="$HOME/.bun-<version>" bash -s "bun-v<version>"`, replacing both `<version>`s.
-- Run commands with `$HOME/.bun-<version>/bin/bun`.
+- Run commands with `$HOME/.bun-<version>/bin/bun`, after `bun install --frozen-lockfile` at the repository root: a page build refuses a bundler other than the `rolldown` that `package.json` pins.
 
 ## 1. The shape of a game
 

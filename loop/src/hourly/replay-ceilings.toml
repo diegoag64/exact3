@@ -207,6 +207,7 @@ grow = [
   [3, "The loaded-column, scalar continuation and scalar pile checks each build in the shared game directory."],
   [7, "The development commands' rows add writers that each build in their own workspace's build directory."],
   [3, "The socket attachments' rows add writers that each build in their own workspace's build directory."],
+  [1, "The bundler pin's rows add writers that each build in their own workspace's build directory."],
 ]
 
 [measured_seconds]

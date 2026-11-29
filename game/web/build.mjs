@@ -13,7 +13,7 @@ import { publication } from './plain.mjs';
 import { assertNoDevelopment } from './development-scan.mjs';
 
 assertBunVersion();
-const { rolldown } = await import('rolldown');
+const { rolldown } = await import('./bundler-pin.mjs');
 const { parseAst } = await import('rolldown/parseAst');
 const { minifySync } = await import('rolldown/utils');
 const pages = await import('./pages.mjs');
@@ -412,7 +412,7 @@ export async function build(argv = process.argv) {
     else if (file === 'pages.mjs') assert(lines <= 112, `page description reader ceiling with the Bun pin: ${lines}/112 lines`);
     else if (file === 'plain.mjs') { assert(lines <= 50, `plain conversion ceiling: ${lines}/50`); shippedJsLines += lines; }
     else if (file === 'head.mjs') assert(lines <= 100, `the head's reader ceiling: ${lines}/${100} lines`);
-    else if (file === 'bun-pin.mjs') assert(lines <= 15, `the Bun pin's guard ceiling: ${lines}/15 lines`);
+    else if (file === 'bun-pin.mjs' || file === 'bundler-pin.mjs') assert(lines <= 15, `a pin guard's ceiling: ${file} ${lines}/15 lines`);
     else if (file === 'development-scan.mjs') assert(lines <= 21, `artifact scan source ceiling: ${lines}/21`);
     else if (file === 'build.mjs') buildJsLines += lines;
     else shippedJsLines += lines;

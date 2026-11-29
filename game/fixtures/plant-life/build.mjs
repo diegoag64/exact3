@@ -9,9 +9,10 @@ import assert from 'node:assert/strict';
 import { make } from './art/pin.mjs';
 
 assertBunVersion();
+const contract = process.argv.includes('--contract'), native = process.argv.includes('--window') || contract;
+if (!native) await import('../../web/bundler-pin.mjs'); // a page build refuses its bundler before the art is rewritten
 make(join(import.meta.dir, 'assets/art'));
 const root = join(import.meta.dir, '../../..');
-const contract = process.argv.includes('--contract'), native = process.argv.includes('--window') || contract;
 if (native) {
   const nativeProfile = process.argv.includes('--release') ? ['--release'] : [];
   const art = Bun.spawnSync(['sh', 'game/fixtures/plant-life/scripts/art', ...nativeProfile], { cwd: root, stdio: ['inherit', 'inherit', 'inherit'] });
