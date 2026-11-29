@@ -57,6 +57,15 @@ impl Row {
         }
     }
 
+    /// A row whose value is always `len` bytes.
+    pub fn sized(id: u32, len: usize) -> Self {
+        Self {
+            id,
+            len,
+            fill_stamp: None,
+        }
+    }
+
     pub fn stamped_fill(self, stamp: u32) -> Self {
         Self {
             fill_stamp: Some(stamp),

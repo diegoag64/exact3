@@ -80,7 +80,8 @@ impl Grown {
     }
     fn on(host: NativeDirectory, cap: usize, seed: Seed) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let host = host.with_descriptors(cap);
+        // The laws count the run files a read reaches, so the block cache holds nothing.
+        let host = host.with_descriptors(cap).with_blocks(1);
         let h = host.create(root.path(), 11, 1).unwrap();
         volume(&h).borrow_mut().handles.seed = seed;
         let barriers = h.take_io().sync_calls;
@@ -418,6 +419,7 @@ fn seeded_cap_of_one_adds_opens_to_the_warm_path() {
 fn replaced(seed: Seed) -> Result<String, String> {
     let mut g = Grown::new(2, seed);
     g.grow(19)?;
+    g.host = g.host.with_blocks(0);
     g.reopen()?;
     let first = g.scan()?;
     let again = g.scan()?;
@@ -530,4 +532,432 @@ fn a_gather_or_range_touches_fewer_run_files_than_the_cap() {
             most.join(", ")
         );
     }
+}
+
+#[test]
+fn advice_failure_leaves_range_and_gather_readable() {
+    for failure in [None, Some(io::ErrorKind::InvalidInput)] {
+        let root = tempfile::tempdir().unwrap();
+        let host = NativeDirectory::new(
+            7,
+            Options {
+                freeze_bytes: 1,
+                ..Options::default()
+            },
+        );
+        let mut h = host.create(root.path(), 11, 1).unwrap();
+        let expected = [(vec![1], vec![11; 1024]), (vec![2], vec![22; 1024])];
+        let batch =
+            Batch::new(expected.iter().cloned().map(|(k, v)| Operation::Put(k, v))).unwrap();
+        h.commit(&batch, Durability::Strict).unwrap();
+        while h.maintain().unwrap() {}
+        volume(&h).borrow_mut().names.advice_failure = failure;
+
+        let mut range = Vec::new();
+        h.range(all(), &mut |k, v| {
+            range.push((k.to_vec(), v.to_vec()));
+            true
+        })
+        .expect("advice must not refuse a range");
+        assert_eq!(range, expected);
+        assert_eq!(h.take_io().advised, 2);
+
+        let keys = [&[1][..], &[2][..]];
+        let gathered = h.get_many(&keys).expect("advice must not refuse a gather");
+        assert_eq!(gathered, expected.map(|(_, v)| Some(v)));
+        assert_eq!(h.take_io().advised, 2);
+    }
+}
+
+#[test]
+fn a_range_refuses_a_damaged_value_only_when_the_visitor_reaches_it() {
+    use std::os::unix::fs::FileExt;
+
+    const VALUE: usize = 4096;
+    for rows in [2u8, 64] {
+        let root = tempfile::tempdir().unwrap();
+        let host = NativeDirectory::new(
+            7,
+            Options {
+                freeze_bytes: 1,
+                ..Options::default()
+            },
+        );
+        let mut h = host.create(root.path(), 11, 1).unwrap();
+        let batch =
+            Batch::new((1..=rows).map(|n| Operation::Put(vec![n], vec![n; VALUE]))).unwrap();
+        h.commit(&batch, Durability::Strict).unwrap();
+        while h.maintain().unwrap() {}
+        let values = volume(&h)
+            .borrow()
+            .layout
+            .files
+            .iter()
+            .find(|f| f.values)
+            .unwrap()
+            .number;
+        drop(h);
+        let h = host.open(root.path(), 1).unwrap();
+        for _ in 0..2 {
+            h.take_io();
+            let before = h.layout_counts().reads[2];
+            let mut visited = 0;
+            h.range(all(), &mut |k, v| {
+                assert_eq!(k, [1]);
+                assert_eq!(v, [1; VALUE]);
+                visited += 1;
+                false
+            })
+            .unwrap();
+            let reads = h.take_io().read_calls;
+            let values = h.layout_counts().reads[2] - before;
+            assert_eq!((visited, values), (1, 1));
+            println!("{rows} intact rows: {reads} positioned reads, {values} values");
+        }
+        let path = volume(&h).borrow().files[&values].path.clone();
+        OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .write_all_at(&[0], UNIT as u64 + VALUE as u64)
+            .unwrap();
+
+        for stop in [true, false] {
+            h.record_reads();
+            let mut seen = Vec::new();
+            let reply = h.range(all(), &mut |k, v| {
+                seen.push(k[0]);
+                assert_eq!(v, [k[0]; VALUE]);
+                !stop
+            });
+            let positioned = h
+                .take_reads()
+                .extents
+                .iter()
+                .filter(|&&(advice, n, at, _)| !advice && n == values && at >= UNIT as u64)
+                .count();
+            println!("{rows} rows, stop {stop}, saw {seen:?}, {positioned} value reads, {reply:?}");
+            assert_eq!(seen, [1]);
+            if stop {
+                assert_eq!(reply, Ok(()));
+                assert_eq!(positioned, 1);
+            } else {
+                assert!(
+                    matches!(reply, Err(Refusal::CannotRecover(message)) if message.contains("pointer's checksum"))
+                );
+                assert_eq!(positioned, 2);
+            }
+        }
+    }
+}
+
+#[test]
+fn range_and_gather_bound_each_window_before_the_next_value() {
+    let mut oversized = Vec::new();
+    for (count, small) in [(1u8, 1024), (63, 16 * 1024)] {
+        let root = tempfile::tempdir().unwrap();
+        let host = NativeDirectory::new(
+            7,
+            Options {
+                freeze_bytes: 1,
+                ..Options::default()
+            },
+        );
+        let mut h = host.create(root.path(), 11, 1).unwrap();
+        let batch = Batch::new((0..=count).map(|n| {
+            let len = if n == count { 2 << 20 } else { small };
+            Operation::Put(vec![n], vec![n; len])
+        }))
+        .unwrap();
+        h.commit(&batch, Durability::Strict).unwrap();
+        while h.maintain().unwrap() {}
+        for gather in [false, true] {
+            h.record_reads();
+            if gather {
+                let keys: Vec<_> = (0..=count).map(|n| [n]).collect();
+                let keys: Vec<_> = keys.iter().map(|k| k.as_slice()).collect();
+                let rows = h.get_many(&keys).unwrap();
+                for ((_, expected), row) in batch.entries().zip(&rows) {
+                    assert_eq!(row.as_deref(), expected);
+                }
+            } else {
+                let mut expected = batch.entries();
+                h.range(all(), &mut |k, v| {
+                    assert_eq!(expected.next(), Some((k, Some(v))));
+                    true
+                })
+                .unwrap();
+                assert_eq!(expected.next(), None);
+            }
+            let trace = h.take_reads();
+            let advised: usize = trace.advice.iter().map(|&(extents, _)| extents).sum();
+            assert_eq!(
+                advised,
+                usize::from(count) + 1,
+                "gather {gather}: missing advice"
+            );
+            for &(extents, bytes) in &trace.advice {
+                if extents > 1 && bytes > 1 << 20 {
+                    oversized.push((gather, extents, bytes));
+                }
+            }
+        }
+    }
+    assert!(
+        oversized.is_empty(),
+        "windows over 1 MiB (gather, extents, bytes): {oversized:?}"
+    );
+}
+
+#[test]
+fn a_cached_part_refuses_missing_and_replaced_files_after_its_descriptor_closes() {
+    for replace in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let host = NativeDirectory::new(
+            7,
+            Options {
+                freeze_bytes: 1,
+                ..Options::default()
+            },
+        )
+        .with_descriptors(1);
+        let mut h = host.create(root.path(), 11, 1).unwrap();
+        let batch = Batch::new([
+            Operation::Put(b"a".to_vec(), vec![13; 100]),
+            Operation::Put(b"b".to_vec(), vec![27; 1024]),
+        ])
+        .unwrap();
+        h.commit(&batch, Durability::Strict).unwrap();
+        while h.maintain().unwrap() {}
+        let part = h.layout_tables().unwrap()[0][0].file;
+        drop(h);
+        let h = host.open(root.path(), 1).unwrap();
+        assert_eq!(h.get(b"a").unwrap(), Some(vec![13; 100]));
+        assert!(h.layout_counts().block_peak > 0);
+        assert_eq!(h.get(b"b").unwrap(), Some(vec![27; 1024]));
+        let path = {
+            let v = volume(&h).borrow();
+            let part = &v.files[&part];
+            assert!(part.file.is_closed());
+            part.path.clone()
+        };
+        if replace {
+            let copy = path.with_extension("copy");
+            fs::copy(&path, &copy).unwrap();
+            fs::rename(copy, &path).unwrap();
+        } else {
+            fs::remove_file(&path).unwrap();
+        }
+        let answer = h.get(b"a");
+        assert!(
+            matches!(answer, Err(Refusal::CannotRecover(_))),
+            "cache served a part whose closed file was {}: {answer:?}",
+            if replace { "replaced" } else { "removed" }
+        );
+    }
+}
+
+#[test]
+fn a_merge_probing_older_parts_leaves_the_query_block_cache_alone() {
+    for rows in [1800u32, 14_400] {
+        let root = tempfile::tempdir().unwrap();
+        let options = Options {
+            freeze_bytes: 1,
+            level_bytes: 128 << 10,
+            ..Options::default()
+        };
+        let host = NativeDirectory::new(7, options).with_blocks(8 << 10);
+        let mut h = host.create(root.path(), 11, 1).unwrap();
+        let key = |n: u32| {
+            let mut key = [0; 144];
+            key[..4].copy_from_slice(&n.to_be_bytes());
+            key
+        };
+        let old =
+            Batch::new((0..rows).map(|n| Operation::Put(key(n).to_vec(), vec![7; 120]))).unwrap();
+        h.commit(&old, Durability::Strict).unwrap();
+        while h.maintain().unwrap() {}
+        let middle = rows / 2;
+        for operations in [
+            vec![Operation::Delete(key(middle).to_vec())],
+            vec![
+                Operation::Put(key(middle - 2).to_vec(), vec![8]),
+                Operation::Put(key(middle + 2).to_vec(), vec![9]),
+            ],
+        ] {
+            h.commit(&Batch::new(operations).unwrap(), Durability::Strict)
+                .unwrap();
+            while h.maintain().unwrap() {}
+        }
+        drop(h);
+        let mut h = host.open(root.path(), 1).unwrap();
+        let before = h.layout_counts();
+        h.commit(
+            &Batch::new([Operation::Put(key(rows + 1).to_vec(), vec![10])]).unwrap(),
+            Durability::Strict,
+        )
+        .unwrap();
+        while h.maintain().unwrap() {}
+        let after = h.layout_counts();
+        assert!(after.jobs[1] > before.jobs[1], "{rows} rows: no merge ran");
+        let probes = after.delete_probes - before.delete_probes;
+        assert!(probes > 0, "{rows} rows: no merge delete probe");
+        let [inserted, evicted] =
+            std::array::from_fn(|n| after.block_changes[n] - before.block_changes[n]);
+        println!(
+            "{rows} rows: {probes} delete probes, {inserted} insertions and {evicted} evictions"
+        );
+        assert_eq!([inserted, evicted], [0, 0], "a job changed the query cache");
+        assert_eq!(h.get(&key(rows / 2)).unwrap(), None);
+        assert_eq!(h.get(&key(rows / 2 + 1)).unwrap(), Some(vec![7; 120]));
+    }
+}
+
+#[test]
+fn run_space_counts_the_value_files_reserved_tail_in_a_warm_and_reopened_store() {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut differences = Vec::new();
+    for length in [1024usize, 4096] {
+        let root = tempfile::tempdir().unwrap();
+        let host = NativeDirectory::new(
+            7,
+            Options {
+                freeze_bytes: 1,
+                ..Options::default()
+            },
+        );
+        let mut h = host.create(root.path(), 11, 1).unwrap();
+        let batch = Batch::new([Operation::Put(b"key".to_vec(), vec![1; length])]).unwrap();
+        h.commit(&batch, Durability::Strict).unwrap();
+        while h.maintain().unwrap() {}
+        for reopened in [false, true] {
+            let (reserved, published) = {
+                let v = volume(&h).borrow();
+                let f = v.layout.files.iter().find(|f| f.values).unwrap();
+                let meta = fs::metadata(&v.files[&f.number].path).unwrap();
+                (meta.blocks() * 512, f.end)
+            };
+            let (_, used, referenced, _) = h.value_files()[0];
+            assert_eq!(referenced, length as u64);
+            assert!(
+                reserved >= published,
+                "the platform did not reserve the append"
+            );
+            let counted = used + UNIT as u64;
+            println!("{length} B, reopened {reopened}: {published} B published, {reserved} B reserved, {counted} B counted");
+            if counted != reserved {
+                differences.push((length, reopened, reserved, counted));
+            }
+            if !reopened {
+                drop(h);
+                h = host.open(root.path(), 1).unwrap();
+                while h.maintain().unwrap() {}
+            }
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "reserved bytes missing (length, reopen, reserved, counted): {differences:?}"
+    );
+}
+
+#[test]
+fn strict_single_row_commits_stay_inside_the_run_space_bound() {
+    let root = tempfile::tempdir().unwrap();
+    let host = NativeDirectory::new(7, Options::default());
+    let mut h = host.create(root.path(), 11, 1).unwrap();
+    let mut most_over = i64::MIN;
+    for n in 0..2000u32 {
+        let batch = Batch::new([Operation::Put(
+            n.to_be_bytes().to_vec(),
+            vec![n as u8; 1024],
+        )])
+        .unwrap();
+        h.commit(&batch, Durability::Strict).unwrap();
+        while h.maintain().unwrap() {}
+        let (runs, _) = h.store.run_space().unwrap();
+        let live = u64::from(n + 1) * (4 + 1024);
+        most_over = most_over.max(runs as i64 - (2 * live + (16 << 20)) as i64);
+    }
+    let (runs, referenced) = h.store.run_space().unwrap();
+    assert!(referenced > 0, "no run reached the default watermark");
+    let live = 2000 * (4 + 1024);
+    let mut rows = 0;
+    h.range(all(), &mut |k, v| {
+        assert_eq!(k, (rows as u32).to_be_bytes());
+        assert_eq!(v, [rows as u8; 1024]);
+        rows += 1;
+        true
+    })
+    .unwrap();
+    assert_eq!(rows, 2000);
+    let [values, parts, ..] = h.layout_counts().values;
+    println!("{runs} B runs over {live} B live; peak excess {most_over} B; relocation {:.3} B values and {:.3} B parts a commit", values as f64 / 2000.0, parts as f64 / 2000.0);
+    assert!(
+        most_over <= 0,
+        "run space exceeded the bound by {most_over} B"
+    );
+}
+
+#[test]
+fn advice_accounts_for_singletons_across_the_query() {
+    let options = Options {
+        freeze_bytes: 1,
+        ..Options::default()
+    };
+    let host = NativeDirectory::new(7, options);
+    let root = tempfile::tempdir().unwrap();
+    let mut h = host.create(root.path(), 11, 1).unwrap();
+    for n in [0, 1] {
+        let batch = Batch::new([Operation::Put(vec![n], vec![n; 1024])]).unwrap();
+        h.commit(&batch, Durability::Strict).unwrap();
+        while h.maintain().unwrap() {}
+    }
+    assert_eq!(h.layout_tables().unwrap().len(), 2);
+    h.record_reads();
+    assert_eq!(
+        h.get_many(&[&[1], &[0]]).unwrap(),
+        [Some(vec![1; 1024]), Some(vec![0; 1024])]
+    );
+    let gather = h.take_reads().advice;
+
+    let other = tempfile::tempdir().unwrap();
+    let mut h = host.create(other.path(), 11, 1).unwrap();
+    let batch = Batch::new((0..67u8).map(|n| Operation::Put(vec![n], vec![n; 1024]))).unwrap();
+    h.commit(&batch, Durability::Strict).unwrap();
+    while h.maintain().unwrap() {}
+    let mut ranges = Vec::new();
+    for limit in [1, 65, 67] {
+        h.record_reads();
+        let mut seen = 0;
+        h.range(Range { limit, ..all() }, &mut |key, value| {
+            assert_eq!(key, [seen as u8]);
+            assert_eq!(value, [seen as u8; 1024]);
+            seen += 1;
+            true
+        })
+        .unwrap();
+        assert_eq!(seen, limit);
+        ranges.push(h.take_reads().advice);
+    }
+    h.record_reads();
+    assert_eq!(h.get_many(&[&[0]]).unwrap(), [Some(vec![0; 1024])]);
+    assert!(
+        h.take_reads().advice.is_empty(),
+        "a gather of one value advised"
+    );
+    assert_eq!(
+        gather,
+        [(2, 2048)],
+        "the two-run gather's advice: {gather:?}; ranges: {ranges:?}"
+    );
+    assert_eq!(
+        ranges,
+        [
+            vec![],
+            vec![(2, 2048), (63, 63 * 1024)],
+            vec![(2, 2048), (64, 64 * 1024), (1, 1024)]
+        ]
+    );
 }

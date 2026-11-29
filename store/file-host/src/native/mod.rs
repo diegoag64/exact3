@@ -283,6 +283,13 @@ impl NativeDirectory {
         self
     }
 
+    /// Bounds the block cache at `bytes`, for a check's reading of other sizes.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn with_blocks(mut self, bytes: usize) -> Self {
+        self.parts.blocks = bytes;
+        self
+    }
+
     /// Seals run files at `bytes`, for a check's short history.
     #[cfg(any(test, feature = "observe"))]
     pub fn with_seal(mut self, bytes: u64) -> Self {

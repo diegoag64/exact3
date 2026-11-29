@@ -106,20 +106,20 @@ fn bases(keep: &dyn Fn(&str) -> bool) -> Vec<Base> {
             "parts",
             layered,
             vec![
-                Strict(1, 1500),
+                Strict(1, 1000),
                 Drain,
-                Strict(2, 1500),
+                Strict(2, 1000),
                 Drain,
-                Strict(3, 1500),
+                Strict(3, 1000),
                 Drain,
-                Strict(4, 1500),
+                Strict(4, 1000),
                 Drain,
                 Strict(5, 20),
                 Drain,
             ],
         ),
-        // Flushes write values of 4 KiB and more apart into a value file, and merges move
-        // their pointers.
+        // Flushes write values of 1 KiB and more apart into a value file, one at the
+        // threshold, and merges move their pointers.
         (
             "values",
             layered,
@@ -128,7 +128,7 @@ fn bases(keep: &dyn Fn(&str) -> bool) -> Vec<Base> {
                 Drain,
                 Strict(2, 20),
                 Drain,
-                Strict(3, 4096),
+                Strict(3, 1024),
                 Drain,
                 Strict(4, 6000),
                 Drain,

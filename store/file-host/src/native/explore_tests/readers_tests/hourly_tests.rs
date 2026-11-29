@@ -90,6 +90,12 @@ fn hourly_readers_layout() {
 }
 
 #[test]
+#[ignore = "hourly: store-native-readers-hourly"]
+fn hourly_readers_short_values_apart() {
+    whole("short values apart");
+}
+
+#[test]
 #[ignore = "hourly: second cuts at the first flush"]
 fn the_first_flush_keeps_the_advertised_commit_through_a_second_cut() {
     let bounds = Bounds {

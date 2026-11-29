@@ -97,7 +97,7 @@ fn filled(
 /// Every get, gather and range agrees with the map, each large value it returns read once.
 fn reads(rows: u32, seed: Seed) -> Result<String, String> {
     let (_dir, h, map) = filled(rows, seed);
-    let large = |v: &Vec<u8>| v.len() >= 4096;
+    let large = |v: &Vec<u8>| v.len() >= 1024;
     let value_reads = || h.layout_counts().reads[2];
     let before = value_reads();
     let mut got = 0;

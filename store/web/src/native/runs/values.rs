@@ -9,14 +9,27 @@
 //! pointer subtracts it when it publishes the drop: a merge stopped at a slice boundary
 //! counts only the keys at or before the boundary that root publishes.
 use super::write::{Appends, Cause};
-use super::{Parts, RunFiles};
+use super::{Parts, RunFile, RunFiles};
 use crate::format::{checksum, damage, file_error, UNIT};
 use exact_store_api::Refusal;
 use exact_store_files::FileLayer;
+use std::collections::BTreeMap;
 
-/// A value at least this long goes to a value file at flush: format 1's block size. It is a
-/// constant of the writer, not of the format: a reader reads each row's kind.
-pub(crate) const APART: usize = 4096;
+/// A value at least this long goes to a value file at flush: inline, every merge that meets
+/// it rewrites it, and below it a value shares its block with three or more neighbours. It
+/// is a constant of the writer, not of the format: a reader reads each row's kind.
+pub(crate) const APART: usize = 1024;
+
+/// The most rows a range holds to read their values apart together, and the most bytes of
+/// values and inline rows: a value longer than that is read alone (LLP 1172.026.004.002.004
+/// §6). A gather reads its values the same number at a time.
+pub(crate) const WINDOW_ROWS: usize = 64;
+pub(crate) const WINDOW_BYTES: u64 = 1 << 20;
+
+/// The bytes a pointer adds to the window. A malformed pointer is refused at its row.
+pub(crate) fn value_bytes(pointer: &[u8]) -> u64 {
+    Pointer::decode(pointer).map_or(0, |p| u64::from(p.length))
+}
 
 /// Where a value kept apart lies: its value file, offset and length, and its CRC-32C.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +105,11 @@ impl Parts {
         let never = self.seed == super::Seed::NeverApart;
         #[cfg(not(any(test, feature = "observe")))]
         let never = false;
-        if form != Form::Log || value.len() < APART || never {
+        #[cfg(any(test, feature = "observe"))]
+        let apart = [APART, 4096][usize::from(self.seed == super::Seed::ApartAt4096)];
+        #[cfg(not(any(test, feature = "observe")))]
+        let apart = APART;
+        if form != Form::Log || value.len() < apart || never {
             return Ok((Some(value), form == Form::Pointer));
         }
         let apart = out.apart.as_mut().expect("a flush writes values apart");
@@ -134,6 +151,59 @@ impl Parts {
         Ok(())
     }
 
+    /// The values `pointers` name, in order, each read as `value` reads it after the host
+    /// was asked to read them all ahead where there are two or more. A pointer that does not
+    /// decode is advised nothing and left to its read to refuse.
+    pub(crate) fn values(
+        &self,
+        files: &mut (impl FileLayer + RunFiles),
+        pointers: &[&[u8]],
+        multiple: bool,
+    ) -> Result<Vec<Vec<u8>>, Refusal> {
+        let late = self.advice_late();
+        if !late {
+            self.advise(files, pointers, multiple);
+        }
+        let values = pointers.iter().map(|p| self.value(files, p));
+        let values = values.collect::<Result<Vec<_>, _>>()?;
+        if late {
+            self.advise(files, pointers, multiple);
+        }
+        Ok(values)
+    }
+
+    pub(crate) fn advice_late(&self) -> bool {
+        #[cfg(any(test, feature = "observe"))]
+        {
+            self.seed == super::Seed::ReadsBeforeAdvising
+        }
+        #[cfg(not(any(test, feature = "observe")))]
+        false
+    }
+
+    pub(crate) fn advise(
+        &self,
+        files: &mut (impl FileLayer + RunFiles),
+        pointers: &[&[u8]],
+        multiple: bool,
+    ) {
+        if !multiple {
+            return;
+        }
+        let extents = advice_extents(&self.files, pointers);
+        if extents.is_empty() {
+            return;
+        }
+        let _ = files.advise(&extents);
+        #[cfg(any(test, feature = "observe"))]
+        {
+            let mut counts = self.counts.get();
+            counts.advised[0] += 1;
+            counts.advised[1] += extents.len() as u64;
+            self.counts.set(counts);
+        }
+    }
+
     /// The value `pointer` names: one positioned read of its length, its checksum compared
     /// before it is returned. The file is a listed value file, checked at its first read,
     /// and the range lies past its header unit and within its published end.
@@ -152,19 +222,15 @@ impl Parts {
         self.read.set(self.read.get() + u64::from(p.length));
         self.count_read(2);
         self.check_value(&value, p.checksum)?;
+        #[cfg(any(test, feature = "observe"))]
+        if self.seed == super::Seed::ChangesReadValue {
+            value[0] ^= 1;
+        }
         Ok(value)
     }
 
     pub(crate) fn check_value_range(&self, p: Pointer) -> Result<(), Refusal> {
-        let named = self.files.get(&p.file).filter(|f| f.values);
-        let named = named.ok_or_else(|| damage("a pointer names no listed value file"))?;
-        let end = p.offset.checked_add(p.length.into());
-        if p.offset < UNIT || end.is_none_or(|end| end > named.end) {
-            return Err(damage(
-                "a pointer names bytes past its value file's published end",
-            ));
-        }
-        Ok(())
+        check_value_range(&self.files, p)
     }
 
     pub(crate) fn check_value(&self, value: &[u8], expected: u32) -> Result<(), Refusal> {
@@ -178,3 +244,31 @@ impl Parts {
         Ok(())
     }
 }
+
+fn advice_extents(files: &BTreeMap<u32, RunFile>, pointers: &[&[u8]]) -> Vec<(u32, u64, u64)> {
+    pointers
+        .iter()
+        .filter_map(|pointer| Pointer::decode(pointer).ok())
+        .filter(|&p| check_value_range(files, p).is_ok())
+        .map(|p| (p.file, p.offset, u64::from(p.length)))
+        .collect()
+}
+
+fn check_value_range(files: &BTreeMap<u32, RunFile>, p: Pointer) -> Result<(), Refusal> {
+    let named = files.get(&p.file).filter(|f| f.values);
+    let named = named.ok_or_else(|| damage("a pointer names no listed value file"))?;
+    if p.length == 0 {
+        return Err(damage("a pointer names an empty value"));
+    }
+    let end = p.offset.checked_add(p.length.into());
+    if p.offset < UNIT || end.is_none_or(|end| end > named.end) {
+        return Err(damage(
+            "a pointer names bytes past its value file's published end",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "../../../tests/native_parts/advice.rs"]
+mod advice_tests;

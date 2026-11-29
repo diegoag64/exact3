@@ -888,6 +888,7 @@ impl Parts {
             self.pages
                 .borrow_mut()
                 .retain(|place, _| place.0 != *number);
+            self.blocks.borrow_mut().retire(*number);
         }
         self.prepared = Some(super::hold::Publication {
             synced,

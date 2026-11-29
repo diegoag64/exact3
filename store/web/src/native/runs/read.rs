@@ -10,7 +10,7 @@ use crate::rows::Rows;
 use crate::run::{Cursor, Run as Image, HELD, POINTED};
 use exact_store_api::{Bound, Range, Refusal, Value};
 use exact_store_files::{FileLayer, FileNumber, Refusal as FileRefusal};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::ops::RangeBounds;
 use std::rc::Rc;
@@ -19,6 +19,7 @@ use super::super::parts::table::{
     groups, starting_part, Decoded, Pages, Ref, Sums, Table, Walk, PAGE,
 };
 use super::super::parts::Part;
+use super::values::{value_bytes, WINDOW_BYTES, WINDOW_ROWS};
 use super::{Parts, Run};
 
 /// The bytes of index pages each opened part keeps, and the parts kept open.
@@ -114,12 +115,16 @@ pub(crate) struct Window<'a, F> {
     pub(crate) file: u32,
     pub(crate) offset: u64,
     pub(crate) length: u64,
-    /// The layout's count of bytes read from the run files.
-    pub(crate) read: &'a Cell<u64>,
+    pub(crate) parts: &'a Parts,
+    /// Where the part's index begins, once it is open: a read below it is a row block.
+    /// Zero while the part is being opened.
+    pub(crate) index_at: u64,
+    /// Whether a read goes through the store's block cache: a query's, not a job's.
+    pub(crate) cached: bool,
     resident: Option<&'a [u8]>,
 }
 
-impl<F: FileLayer> FileLayer for Window<'_, F> {
+impl<F: FileLayer + super::RunFiles> FileLayer for Window<'_, F> {
     fn len(&mut self, _: FileNumber) -> Result<u64, FileRefusal> {
         Ok(self.length)
     }
@@ -132,8 +137,28 @@ impl<F: FileLayer> FileLayer for Window<'_, F> {
             out.copy_from_slice(&bytes[at as usize..at as usize + out.len()]);
             return Ok(());
         }
-        self.read.set(self.read.get() + out.len() as u64);
-        self.files.read(self.file, self.offset + at, out)
+        let place = (self.file, self.offset + at);
+        let blocks = (self.cached && self.index_at != 0).then_some(&self.parts.blocks);
+        if let Some(blocks) = blocks {
+            if blocks
+                .borrow_mut()
+                .get(place, out, || self.files.check_run(self.file))?
+            {
+                self.parts.count_read(5);
+                return Ok(());
+            }
+        }
+        let read = &self.parts.read;
+        read.set(read.get() + out.len() as u64);
+        if self.index_at != 0 {
+            self.parts
+                .count_read(if at < self.index_at { 4 } else { 3 });
+        }
+        self.files.read(place.0, place.1, out)?;
+        if let Some(blocks) = blocks {
+            blocks.borrow_mut().insert(place, out);
+        }
+        Ok(())
     }
 
     fn write(&mut self, _: FileNumber, _: u64, _: &[u8]) -> Result<(), FileRefusal> {
@@ -146,6 +171,22 @@ impl<F: FileLayer> FileLayer for Window<'_, F> {
 
     fn flush(&mut self, _: FileNumber) -> Result<(), FileRefusal> {
         Ok(())
+    }
+}
+
+impl<F> Window<'_, F> {
+    /// Answers `result`, and where it is a refusal drops every block of the part the cache
+    /// holds, so no block a refused read put there outlives it.
+    fn settle<T>(&self, result: Result<T, Refusal>) -> Result<T, Refusal> {
+        #[cfg(any(test, feature = "observe"))]
+        let keep = self.parts.seed == super::Seed::KeepsRefusedBlocks;
+        #[cfg(not(any(test, feature = "observe")))]
+        let keep = false;
+        if result.is_err() && self.cached && !keep {
+            let within = self.offset..self.offset + self.length;
+            self.parts.blocks.borrow_mut().forget(self.file, within);
+        }
+        result
     }
 }
 
@@ -331,7 +372,7 @@ impl Parts {
         }
         self.count_read(1);
         self.check(files, part.file, Some(false))?;
-        let mut window = window(files, part, &self.read);
+        let mut window = window(files, part, self, None, false);
         window.resident = resident;
         let file = crate::run::File {
             number: part.file,
@@ -374,14 +415,16 @@ impl Parts {
             let run = self.open(files, &part)?;
             let mut requests = [(key, 0)];
             let mut answer = [None];
-            run.points(
-                &mut window(files, &part, &self.read),
+            let mut read = window(files, &part, self, Some(&run), true);
+            let answered = run.points(
+                &mut read,
                 &mut requests,
                 &mut answer,
                 Some(self.wide.clone()),
                 #[cfg(test)]
                 Defect::None,
-            )?;
+            );
+            read.settle(answered)?;
             let [answer] = answer;
             match requests[0].1 {
                 HELD => return Ok(answer),
@@ -402,20 +445,25 @@ impl Parts {
         requests: &mut Vec<(&[u8], usize)>,
         answers: &mut [Option<Value>],
     ) -> Result<(), Refusal> {
+        let mut pending = Vec::new();
+        let mut bytes = 0;
+        let mut multiple = false;
         for run in &self.list {
             if requests.is_empty() {
                 break;
             }
             let mut point = |files: &mut _, part: &Part, group: &mut [(&[u8], usize)]| {
                 let image = self.open(files, part)?;
-                image.points(
-                    &mut window(files, part, &self.read),
+                let mut read = window(files, part, self, Some(&image), true);
+                let answered = image.points(
+                    &mut read,
                     group,
                     answers,
                     Some(self.wide.clone()),
                     #[cfg(test)]
                     Defect::None,
-                )
+                );
+                read.settle(answered)
             };
             if let Some(parts) = &*run.held.borrow() {
                 groups(parts, requests, |part, group| point(files, part, group))?;
@@ -429,17 +477,47 @@ impl Parts {
                     point(io.files, part, group)
                 })?;
             }
-            // A key a part held as a pointer is answered by the value it names.
-            for request in requests.iter_mut() {
-                if request.1 != HELD && request.1 > HELD / 2 {
-                    let position = POINTED - request.1;
-                    let pointer = answers[position].take();
-                    let pointer = pointer.ok_or_else(|| damage("a pointer is missing"))?;
-                    answers[position] = Some(self.value(files, &pointer)?);
-                    request.1 = HELD;
+            // Keep the window across runs, so one pointer in each of two runs is advised.
+            let pointed = requests
+                .iter_mut()
+                .filter(|(_, position)| *position != HELD && *position > HELD / 2);
+            for (_, position) in pointed {
+                let at = POINTED - std::mem::replace(position, HELD);
+                let next = answers[at].as_deref().map_or(0, value_bytes);
+                if !pending.is_empty() {
+                    multiple = true;
+                    if pending.len() == WINDOW_ROWS || bytes + next > WINDOW_BYTES {
+                        self.gather_window(files, answers, &pending, multiple)?;
+                        pending.clear();
+                        bytes = 0;
+                    }
                 }
+                pending.push(at);
+                bytes += next;
             }
             requests.retain(|&(_, position)| position != HELD);
+        }
+        self.gather_window(files, answers, &pending, multiple)
+    }
+
+    fn gather_window(
+        &self,
+        files: &mut (impl FileLayer + super::RunFiles),
+        answers: &mut [Option<Value>],
+        window: &[usize],
+        multiple: bool,
+    ) -> Result<(), Refusal> {
+        if window.is_empty() {
+            return Ok(());
+        }
+        let pointers = window
+            .iter()
+            .map(|&at| answers[at].take())
+            .collect::<Option<Vec<_>>>();
+        let pointers = pointers.ok_or_else(|| damage("a pointer is missing"))?;
+        let pointers: Vec<&[u8]> = pointers.iter().map(Vec::as_slice).collect();
+        for (&at, value) in window.iter().zip(self.values(files, &pointers, multiple)?) {
+            answers[at] = Some(value);
         }
         Ok(())
     }
@@ -465,14 +543,22 @@ impl Parts {
             if !self.admits_read(run.index_read_bound()) {
                 return Ok(None);
             }
+            #[cfg(any(test, feature = "observe"))]
+            {
+                let mut counts = self.counts.get();
+                counts.delete_probes += 1;
+                self.counts.set(counts);
+            }
             let mut path = crate::run::Path::default();
-            if run.may_hold(
-                &mut window(files, &part, &self.read),
+            let mut read = window(files, &part, self, Some(&run), false);
+            let held = run.may_hold(
+                &mut read,
                 &mut path,
                 key,
                 #[cfg(test)]
                 Defect::None,
-            )? {
+            );
+            if read.settle(held)? {
                 return Ok(Some(true));
             }
             *at += 1;
@@ -506,12 +592,22 @@ impl Parts {
         }
         let mut live = edits(memory[0], range).peekable();
         let mut frozen = edits(memory[1], range).peekable();
+        let mut held = Held::default();
+        let mut first_window = true;
+        let mut pointed = 0;
         while range.limit > 0 {
-            {
+            let filled = {
                 let mut files = files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
-                for chain in &mut sources {
-                    chain.fill(self, &mut *files, bounds)?;
-                }
+                sources
+                    .iter_mut()
+                    .try_for_each(|chain| chain.fill(self, &mut *files, bounds))
+            };
+            if let Err(refusal) = filled {
+                return if self.visit_held(files, &mut held, pointed > 1, visit)? {
+                    Err(refusal)
+                } else {
+                    Ok(())
+                };
             }
             let mut entries = [None; 2 + FORMAT_RUNS];
             (entries[0], entries[1]) = (live.peek().copied(), frozen.peek().copied());
@@ -545,20 +641,39 @@ impl Parts {
             }
             let Some((key, value)) = winner else { break };
             if let Some(value) = value {
-                // A row of a part that holds a pointer returns the value it names.
-                let named;
-                let value = match won.checked_sub(2).is_some_and(|at| sources[at].pointer()) {
-                    true => {
-                        let mut files = files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
-                        named = self.value(&mut *files, value)?;
-                        &named[..]
-                    }
-                    false => value,
+                // A row of a part that holds a pointer returns the value it names: from the
+                // first such row, rows are held and their values read a window at a time.
+                let pointer = won.checked_sub(2).is_some_and(|at| sources[at].pointer());
+                pointed += usize::from(pointer);
+                let bytes = if pointer {
+                    value_bytes(value)
+                } else {
+                    value.len() as u64
                 };
-                if !visit(key, value) {
-                    break;
+                if !held.rows.is_empty() && held.bytes + bytes > WINDOW_BYTES {
+                    if !self.visit_held(files, &mut held, pointed > 1, visit)? {
+                        return Ok(());
+                    }
+                    first_window = false;
                 }
-                range.limit -= 1;
+                if pointer || !held.rows.is_empty() {
+                    held.hold(key, value, pointer, bytes);
+                    range.limit -= 1;
+                    let two_values = first_window && pointed == 2;
+                    let full = held.rows.len() == WINDOW_ROWS
+                        || (!first_window && held.bytes >= WINDOW_BYTES);
+                    if two_values || full {
+                        if !self.visit_held(files, &mut held, pointed > 1, visit)? {
+                            return Ok(());
+                        }
+                        first_window = false;
+                    }
+                } else {
+                    if !visit(key, value) {
+                        break;
+                    }
+                    range.limit -= 1;
+                }
             }
             if same & 1 != 0 {
                 live.next();
@@ -572,7 +687,74 @@ impl Parts {
                 }
             }
         }
+        self.visit_held(files, &mut held, pointed > 1, visit)?;
         Ok(())
+    }
+
+    /// Visits the rows a range holds, in key order, each pointer's value read after the host
+    /// was asked to read them all ahead. Answers whether the visitor goes on.
+    fn visit_held(
+        &self,
+        files: &RefCell<impl FileLayer + super::RunFiles>,
+        held: &mut Held,
+        multiple: bool,
+        visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> Result<bool, Refusal> {
+        if held.rows.is_empty() {
+            return Ok(true);
+        }
+        let advise = |rows: &[(Vec<u8>, Vec<u8>, bool)]| {
+            if !multiple {
+                return;
+            }
+            if let Ok(mut files) = files.try_borrow_mut() {
+                let pointers: Vec<_> = rows
+                    .iter()
+                    .filter(|row| row.2)
+                    .map(|row| row.1.as_slice())
+                    .collect();
+                self.advise(&mut *files, &pointers, multiple);
+            }
+        };
+        let mut late = self.advice_late();
+        if !late {
+            advise(&held.rows);
+        }
+        held.bytes = 0;
+        for (key, bytes, pointer) in &held.rows {
+            let value;
+            let bytes = if *pointer {
+                let mut files = files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
+                value = self.value(&mut *files, bytes)?;
+                &value
+            } else {
+                bytes
+            };
+            if late && *pointer {
+                advise(&held.rows);
+                late = false;
+            }
+            if !visit(key, bytes) {
+                return Ok(false);
+            }
+        }
+        held.rows.clear();
+        Ok(true)
+    }
+}
+
+/// The rows a range holds from its first value apart until a window fills: each key, its
+/// inline value or pointer, and whether a pointer; and the bytes of values they hold.
+#[derive(Default)]
+struct Held {
+    rows: Vec<(Vec<u8>, Vec<u8>, bool)>,
+    bytes: u64,
+}
+
+impl Held {
+    fn hold(&mut self, key: &[u8], value: &[u8], pointer: bool, bytes: u64) {
+        self.bytes += bytes;
+        self.rows.push((key.to_vec(), value.to_vec(), pointer));
     }
 }
 
@@ -616,13 +798,23 @@ fn below(lo: Bound<&[u8]>, key: &[u8]) -> bool {
     }
 }
 
-pub(crate) fn window<'a, F>(files: &'a mut F, part: &Part, read: &'a Cell<u64>) -> Window<'a, F> {
+/// `part`'s bytes in its run file, for opening it (`None`) or for reading its `image`,
+/// through the block cache where `cached`.
+pub(crate) fn window<'a, F>(
+    files: &'a mut F,
+    part: &Part,
+    parts: &'a Parts,
+    image: Option<&Image>,
+    cached: bool,
+) -> Window<'a, F> {
     Window {
         files,
         file: part.file,
         offset: part.offset,
         length: part.length.into(),
-        read,
+        parts,
+        index_at: image.map_or(0, |image| crate::run::HEADER + image.data_bytes()),
+        cached,
         resident: None,
     }
 }
@@ -800,27 +992,26 @@ impl Chain {
             // part whose lower rows its output already holds.
             let within = clamp(bounds, part);
             if cursor.lacks() {
-                let mut window = window(files, part, &parts.read);
-                window.resident = (!self.resident.is_empty()).then_some(&self.resident[..]);
-                if bounded && window.resident.is_none() {
-                    if !cursor.load_forward(
-                        run,
-                        &mut window,
-                        within,
-                        &mut self.positioned,
-                        || parts.read_room(),
-                    )? {
+                let mut read = window(files, part, parts, Some(run), self.cached);
+                read.resident = (!self.resident.is_empty()).then_some(&self.resident[..]);
+                if bounded && read.resident.is_none() {
+                    let loaded =
+                        cursor.load_forward(run, &mut read, within, &mut self.positioned, || {
+                            parts.read_room()
+                        });
+                    if !read.settle(loaded)? {
                         parts.read_stalled.set(true);
                         return Ok(false);
                     }
                 } else {
-                    cursor.load(
+                    let loaded = cursor.load(
                         run,
-                        &mut window,
+                        &mut read,
                         within,
                         #[cfg(test)]
                         Defect::None,
-                    )?;
+                    );
+                    read.settle(loaded)?;
                 }
                 continue;
             }

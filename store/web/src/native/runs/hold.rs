@@ -26,7 +26,7 @@ use super::relocate::Relocating;
 use super::slice::Merging;
 use super::spare::Stream;
 use super::{Layout, Parts, Run, RunFile, RunFiles};
-use crate::format::file_error;
+use crate::format::{file_error, UNIT};
 use crate::maintenance::Job;
 use crate::{advance, manifest, required_writer, Manifest, WebStore};
 use exact_store_api::Refusal;
@@ -578,7 +578,19 @@ impl Parts {
             }
             planned += take;
         }
-        files.reserve_runs(&ends).map_err(file_error)?;
+        let reserved = files.reserve_runs(&ends);
+        for (file, end) in ends {
+            let allocated = if reserved.is_ok() {
+                end.next_multiple_of(UNIT)
+            } else if let Ok((written, allocated)) = files.run_extent(file) {
+                written.max(allocated)
+            } else {
+                continue;
+            };
+            let known = self.allocations.get_mut().entry(file).or_default();
+            *known = (*known).max(allocated);
+        }
+        reserved.map_err(file_error)?;
         let mut wrote = 0;
         while wrote < planned {
             if !self.read_copy(files)? {
@@ -681,6 +693,7 @@ impl Parts {
                     let _ = stream.take(file);
                 }
                 self.lengths.get_mut().remove(&file);
+                self.allocations.get_mut().remove(&file);
                 unnamed.push(file);
                 continue;
             }
@@ -769,6 +782,12 @@ impl Parts {
         if p.job.frozen {
             s.frozen = Default::default();
             (s.frozen_extent, s.frozen_records) = (0, 0);
+        }
+        // A read between the job's preparation and here may have read the dead files'
+        // blocks again: the publication that retires them drops them.
+        for &file in &p.dead {
+            self.blocks.borrow_mut().retire(file);
+            self.allocations.get_mut().remove(&file);
         }
         // A retired file frees space a refused staging may now find.
         self.unstaged &= retired.is_none() && p.dead.is_empty();

@@ -98,6 +98,8 @@ impl<'a, S> Metered<'a, S> {
         let Io {
             read_calls,
             read_bytes,
+            // Advice reads and writes nothing.
+            advised: _,
             write_calls,
             write_bytes,
             idle_log_bytes,

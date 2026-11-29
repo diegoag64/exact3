@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 /// The most bytes of a block of several entries, and of a page of the index.
 pub(crate) const BLOCK_BYTES: usize = 4096;
-const HEADER: u64 = 16;
+pub(crate) const HEADER: u64 = 16;
 const FOOTER: usize = 40;
 const CHECKSUM: usize = 4;
 /// A run with no entry: the header, a root that is its checksum, and the footer.

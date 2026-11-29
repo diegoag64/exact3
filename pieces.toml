@@ -2423,6 +2423,8 @@ grow = [
     [181, "Replace a log owed by admission or at idle, reserve each run append slice before its first write, and count the work of idle replacement. 3378 to 3559 counted lines."],
     [4, "Select the native replay bound alongside the native freeze watermark while preserving explicit options. 2,878 to 2,882 counted lines."],
     [1, "Observe the frozen end named by a synced replacement root. 3563 to 3564 counted lines."],
+    [57, "The host advises run-file extents before a range's or a gather's values are read, posix_fadvise through rustix on Linux and Android, F_RDADVISE through nix on Apple and nothing elsewhere, with a check's block-cache bound and the reads and advice recorded in order in development (LLP 1172.026.004.002.004 §6). 3,564 to 3,621 counted lines."],
+    [42, "Skip failed run advice, validate files on cache hits, and measure held run allocation alongside written length. 3,621 to 3,663 counted lines."],
 ]
 
 [[piece]]
@@ -2455,8 +2457,10 @@ grow = [
     [37, "Plan each held append slice's reservation and hand a fresh file number to a physical log replacement. 5206 to 5243 counted lines."],
     [6, "Expose the flush record watermark and the existing append ceiling for the worker's proportional charge. 5,206 to 5,212 counted lines."],
     [5, "Expose the filled table and derive the flush charge from the holder publication steps. 5247 to 5252 counted lines."],
+    [265, "Values of 1,024 bytes and up kept apart, read from a block cache and advised (LLP 1172.026.004.002.004 §6): the threshold with the seed of 4,096, a 4 MiB cache of verified part blocks by file and offset that a retirement or a refused read of their part empties, a range's window of 64 rows and 1 MiB from its first value apart and a gather's of 64 values, each advised before its values are read, part windows that count index-page and row-block reads, and the five seeds its checks refuse. 5,252 to 5,517 counted lines."],
     [552, "Admit maintenance reads within 512 KiB, carry the cutter and its input reads across calls, and keep eight-byte pointer summaries with published parts. Charge a read-only continuation to its job. 5254 to 5806 counted lines."],
     [25, "Reserve only the append prefix whose source copies fit the current read allowance. 5806 to 5831 counted lines."],
+    [172, "Validate advised extents, bound query windows and visit before later value reads, check cached file identity, charge cache allocations, and count reserved run tails. 6,096 to 6,268 counted lines."],
 ]
 
 # Seeded refusals are kept as tests.

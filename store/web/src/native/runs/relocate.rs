@@ -106,6 +106,17 @@ impl Parts {
         })
     }
 
+    /// The file's allocation, including its reserved tail and header unit.
+    pub(crate) fn allocated(&self, f: &super::RunFile) -> u64 {
+        let known = self
+            .allocations
+            .borrow()
+            .get(&f.number)
+            .copied()
+            .unwrap_or(0);
+        known.max((self.used(f) + UNIT).next_multiple_of(UNIT))
+    }
+
     /// The space bound's figures: every run file at its physical length, and the bytes
     /// listed parts, table pages, list pages and pointers name (LLP 1172.026.004.002.002
     /// §3.2).
@@ -113,7 +124,7 @@ impl Parts {
         self.files
             .values()
             .fold((0, 0), |(physical, referenced), f| {
-                (physical + self.used(f) + UNIT, referenced + self.live(f))
+                (physical + self.allocated(f), referenced + self.live(f))
             })
     }
 

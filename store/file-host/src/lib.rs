@@ -69,6 +69,8 @@ pub struct Retired {
 pub struct Io {
     pub read_calls: u64,
     pub read_bytes: u64,
+    /// Extents of run files advised before the reads that follow.
+    pub advised: u64,
     pub write_calls: u64,
     pub write_bytes: u64,
     /// Bytes written when idle copies a live segment and publishes its replacement.
@@ -230,12 +232,40 @@ pub struct Handle {
     peak_size: u64,
 }
 
+/// One query's positioned reads and advisory calls.
+#[cfg(any(test, feature = "observe"))]
+#[derive(Default)]
+pub struct ReadTrace {
+    /// Whether advisory, the file, offset and length, in the order issued.
+    pub extents: Vec<(bool, u32, u64, u64)>,
+    /// The number of extents and their total bytes at each advisory call.
+    pub advice: Vec<(usize, u64)>,
+}
+
 impl Handle {
     #[cfg(any(test, feature = "observe"))]
     pub fn take_io(&self) -> Io {
         let mut io = self.disk.take_io();
         io.maintenance_slices = self.slices.replace(0);
         io
+    }
+
+    /// Records the run files' positioned reads and advice, in order, until taken.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn record_reads(&self) {
+        if let Disk::Two(v) = &self.disk {
+            v.borrow_mut().record_reads(true);
+        }
+    }
+
+    /// The reads and advice recorded since `record_reads`: whether advice, the file, the
+    /// offset and the length. Recording stops.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn take_reads(&self) -> ReadTrace {
+        match &self.disk {
+            Disk::Two(v) => v.borrow_mut().record_reads(false),
+            Disk::One(_) => ReadTrace::default(),
+        }
     }
 
     /// Whether a native bulk request waits: for the slices owed before the next bulk

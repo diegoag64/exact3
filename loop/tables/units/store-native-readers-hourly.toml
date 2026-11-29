@@ -13,4 +13,4 @@ paths = ["store/file-host/src/native", "store/faults/src/native.rs", "store/web/
 
 package = "exact-store-file-host"
 
-reason = "Six histories, one of jobs appended over calls with a holder discarded after Full, cut at every operation, each image judged by the reader in another process, the independent reader and a writer's open and first slice, with one unit nothing needs damaged; second cuts by cell, each cell a history meets listed in cells.txt and judged at least its floor, a quota of legs run through their first job; no finding, and each of nine seeds refused on an image it names."
+reason = "Seven histories, one of jobs appended over calls with a holder discarded after Full and one of values apart from 1,024 to 4,095 bytes, cut at every operation, each image judged by the reader in another process, the independent reader and a writer's open and first slice, with one unit nothing needs damaged; second cuts by cell, each cell a history meets listed in cells.txt and judged at least its floor, a quota of legs run through their first job; no finding, and each of nine seeds refused on an image it names."

@@ -111,7 +111,7 @@ impl Parts {
     /// remaining range fits, and consumes the bytes only when the range is complete.
     pub(crate) fn read_chunk(
         &self,
-        files: &mut impl FileLayer,
+        files: &mut (impl FileLayer + super::RunFiles),
         (file, offset, length): (u32, u64, u64),
         bytes: &mut Vec<u8>,
         values: bool,

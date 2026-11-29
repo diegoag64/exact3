@@ -9,6 +9,10 @@ mod apart;
 #[path = "clean.rs"]
 mod clean;
 
+#[cfg(feature = "observe")]
+#[path = "threshold.rs"]
+mod threshold;
+
 fn page_needing_empty_logs() -> (Batch, usize) {
     let key = b"page";
     let value_len =
@@ -198,6 +202,13 @@ fn agrees_paced(
             if h.layout_counts().table_retired != 0 {
                 return Err(format!(
                     "batch {batch}: a retired file's table pages are still held"
+                ));
+            }
+            // The gets above went through the block cache, which holds no retired file's
+            // block: each get after a retirement read the file that now holds its row.
+            if h.layout_counts().block_retired != 0 {
+                return Err(format!(
+                    "batch {batch}: a retired file's blocks are still held"
                 ));
             }
             let probe = format!("k{:08}x", probes.below(20_000)).into_bytes();
@@ -536,6 +547,17 @@ fn bare_fills() {
             println!("{}", reading.3);
         }
     }
+}
+
+#[test]
+#[ignore = "a seed refused after a published file retirement, hourly"]
+fn seeded_blocks_kept_after_retirement_are_refused() {
+    let refusal = agrees(exact_store_web::native::runs::Seed::RetainedRetiredBlocks).unwrap_err();
+    assert!(
+        refusal.contains("a retired file's blocks are still held"),
+        "{refusal}"
+    );
+    println!("{refusal}");
 }
 
 #[test]

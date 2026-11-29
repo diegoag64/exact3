@@ -496,6 +496,24 @@ impl exact_store_web::native::runs::RunFiles for Disk {
             Self::Two(v) => v.borrow_mut().reserve_runs(ends).map_err(file_error),
         }
     }
+    fn run_extent(&mut self, file: FileNumber) -> Result<(u64, u64), FileError> {
+        match self {
+            Self::One(_) => Err(FileError::NotFound),
+            Self::Two(v) => v.borrow_mut().run_extent(file),
+        }
+    }
+    fn check_run(&mut self, file: FileNumber) -> Result<(), FileError> {
+        match self {
+            Self::One(_) => Err(FileError::NotFound),
+            Self::Two(v) => v.borrow_mut().check_run(file),
+        }
+    }
+    fn advise(&mut self, extents: &[(FileNumber, u64, u64)]) -> Result<(), FileError> {
+        if let Self::Two(v) = self {
+            v.borrow_mut().advise(extents);
+        }
+        Ok(())
+    }
 }
 
 impl Disk {

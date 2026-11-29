@@ -32,6 +32,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+mod blocks;
 mod budget;
 mod clean;
 mod hold;
@@ -161,6 +162,18 @@ pub trait RunFiles {
         &mut self,
         ends: &[(FileNumber, u64)],
     ) -> Result<(), exact_store_files::Refusal>;
+    /// Measures a run file's written length and allocated bytes with one length call.
+    fn run_extent(&mut self, file: FileNumber) -> Result<(u64, u64), exact_store_files::Refusal>;
+    /// Holds a run file for a cache hit. If its descriptor closed, the host checks the
+    /// file's identity on reopening, as it does on a positioned read.
+    fn check_run(&mut self, file: FileNumber) -> Result<(), exact_store_files::Refusal>;
+    /// Asks the system to read each extent, a run file, an offset and a length, ahead of
+    /// the reads of it that follow. A host without advice does nothing, and a failed
+    /// hint leaves the following read to establish whether the file is usable.
+    fn advise(
+        &mut self,
+        extents: &[(FileNumber, u64, u64)],
+    ) -> Result<(), exact_store_files::Refusal>;
 }
 
 /// A listed run: its parts in key order, its table's root and sums, and its figure of
@@ -183,6 +196,8 @@ pub(crate) struct Parts {
     /// Each run file's physical length as last seen: its length on the medium at its first
     /// use or the session's count of tails, raised by what this session appended.
     lengths: RefCell<BTreeMap<u32, u64>>,
+    /// Allocation already held by the file, including reservations beyond a written end.
+    allocations: RefCell<BTreeMap<u32, u64>>,
     /// The first run file whose tail the session's count has not reached; `None` once
     /// every file is counted (LLP 1172.026.004.002.002 §2.7). A file's first use asks its
     /// length once the open has read the table roots, which the root's sums certify.
@@ -239,6 +254,8 @@ pub(crate) struct Parts {
     wide: Rc<crate::format::Wide>,
     /// The decoded pages read from the part tables, held within the index budget.
     pages: RefCell<read::PageCache>,
+    /// The part blocks reads went to the files for, held within `blocks::BLOCK_CACHE`.
+    blocks: RefCell<blocks::Blocks>,
     #[cfg(any(test, feature = "observe"))]
     pub(crate) counts: Cell<Counts>,
     #[cfg(feature = "observe")]
@@ -313,11 +330,23 @@ pub struct Counts {
     pub written: [u64; 6],
     /// Parts written, and parts moved.
     pub parts: [u64; 2],
-    /// Table pages read, parts opened for reading, and values read apart.
-    pub reads: [u64; 3],
+    /// Table pages read, parts opened for reading (three reads each), values read apart,
+    /// through an open part's window the index pages and row blocks read from the files,
+    /// and those the block cache served.
+    pub reads: [u64; 6],
     pub table_visits: u64,
     pub table_peak: usize,
     pub table_retired: usize,
+    /// Advice a range or a gather gave the host before reading values apart, and the
+    /// extents it named.
+    pub advised: [u64; 2],
+    /// The block cache's most bytes, and the blocks it holds of files no root lists.
+    pub block_peak: usize,
+    pub block_retired: usize,
+    /// Query block cache insertions and capacity evictions.
+    pub block_changes: [u64; 2],
+    /// Index probes in older runs to decide whether a delete must be kept.
+    pub delete_probes: u64,
     /// Jobs by kind, as `written`.
     pub jobs: [u64; 4],
     /// The most one publication appended, and the most one of each kind of job's did.
@@ -477,8 +506,20 @@ pub enum Seed {
     EagerRangeTable,
     /// No value goes apart: the threshold set to never.
     NeverApart,
+    /// Values go apart at 4,096 bytes, the threshold before values of 1 KiB went apart.
+    ApartAt4096,
+    /// The block cache keeps a retired file's blocks.
+    RetainedRetiredBlocks,
+    /// The block cache has no bound.
+    UnboundedBlocks,
+    /// A range or a gather reads its values apart before it advises them.
+    ReadsBeforeAdvising,
+    /// A refused read leaves the blocks it read in the block cache.
+    KeepsRefusedBlocks,
     /// A read returns a value without comparing its checksum.
     UncheckedValues,
+    /// Returns a changed value after checking it, in get, gather and range alike.
+    ChangesReadValue,
     /// The root is written before the value files a flush appended to are synced.
     RootBeforeValues,
     /// A relocation's root is published before its value file is synced.
@@ -564,6 +605,9 @@ pub struct Config {
     /// MiB files takes the list's path at a few files; zero for 138.
     #[cfg(any(test, feature = "observe"))]
     pub slot: usize,
+    /// The block cache's bound, for a check's reading of other sizes; zero for 4 MiB.
+    #[cfg(any(test, feature = "observe"))]
+    pub blocks: usize,
 }
 
 /// A store whose runs are part tables where its host gives a layout.
@@ -611,6 +655,7 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             families: config.families,
             files: layout.files.iter().map(|f| (f.number, *f)).collect(),
             lengths: RefCell::default(),
+            allocations: RefCell::default(),
             tails: layout.files.first().map(|f| f.number),
             measuring: false,
             store: layout.store,
@@ -643,6 +688,7 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             opened: RefCell::default(),
             wide: Rc::new(wide),
             pages: RefCell::default(),
+            blocks: RefCell::default(),
             #[cfg(any(test, feature = "observe"))]
             counts: Cell::default(),
             #[cfg(feature = "observe")]
@@ -667,6 +713,12 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
         #[cfg(any(test, feature = "observe"))]
         {
             parts.pages.get_mut().keep_retired = config.seed == Seed::RetainedRetiredTable;
+            let blocks = parts.blocks.get_mut();
+            blocks.keep_retired = config.seed == Seed::RetainedRetiredBlocks;
+            blocks.limit = match config.seed {
+                Seed::UnboundedBlocks => usize::MAX,
+                _ => config.blocks,
+            };
         }
         #[cfg(any(test, feature = "observe"))]
         if config.seal != 0 {
@@ -731,6 +783,9 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             // A staged spare a holder first used is listed by the holder's layout alone.
             let listed = |file| p.files.contains_key(&file) || p.held_file(file);
             counts.table_retired = pages.retired(listed);
+            let blocks = p.blocks.borrow();
+            (counts.block_peak, counts.block_retired) = (blocks.peak, blocks.retired(listed));
+            counts.block_changes = blocks.changes;
             let queue = p.writes.borrow();
             (counts.built[0], counts.memory) = (queue.pushed(), queue.memory() + p.walk_held());
             counts.building = p.holder_builds();
@@ -757,7 +812,7 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
         let view = |f: &RunFile| {
             (
                 f.number,
-                parts.used(f),
+                parts.allocated(f).saturating_sub(UNIT),
                 f.referenced,
                 parts.marked.contains(&f.number),
             )
@@ -1091,7 +1146,7 @@ impl Parts {
     /// the root's kind, at every use. A file that fails is refused at every use.
     pub(crate) fn check(
         &self,
-        files: &mut impl FileLayer,
+        files: &mut (impl FileLayer + RunFiles),
         file: u32,
         values: Option<bool>,
     ) -> Result<(), Refusal> {
@@ -1123,18 +1178,21 @@ impl Parts {
 
     /// Takes `f`'s length on the medium. No published file is truncated, so one shorter
     /// than its published end is damaged.
-    fn measure(&self, files: &mut impl FileLayer, f: &RunFile) -> Result<(), Refusal> {
+    fn measure(&self, files: &mut impl RunFiles, f: &RunFile) -> Result<(), Refusal> {
         #[cfg(any(test, feature = "observe"))]
         if self.seed == Seed::UnmeasuredFiles {
             return Ok(());
         }
-        let length = files.len(f.number).map_err(file_error)?;
+        let (length, allocated) = files.run_extent(f.number).map_err(file_error)?;
         if length < f.end {
             return Err(damage("a run file is shorter than its published end"));
         }
         let mut lengths = self.lengths.borrow_mut();
         let known = lengths.entry(f.number).or_default();
         *known = (*known).max(length);
+        let mut allocations = self.allocations.borrow_mut();
+        let known = allocations.entry(f.number).or_default();
+        *known = (*known).max(allocated);
         Ok(())
     }
 
@@ -1143,7 +1201,7 @@ impl Parts {
     /// emptied; no root names a staged spare). A file measured at its first use is passed. Answers whether
     /// every file is counted; until then admission counts a file at its published end
     /// (LLP 1172.026.004.002.002 §2.7).
-    fn count_tails(&mut self, files: &mut impl FileLayer) -> Result<bool, Refusal> {
+    fn count_tails(&mut self, files: &mut (impl FileLayer + RunFiles)) -> Result<bool, Refusal> {
         let Some(from) = self.tails else {
             return Ok(true);
         };

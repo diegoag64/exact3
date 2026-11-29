@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 #[path = "../comparison/values.rs"]
 mod values;
 pub(crate) use values::EditKind;
-use values::{Revisions, Row};
+use values::Revisions;
+pub(crate) use values::Row;
 
 /// The caller pays one slice, then checks admission again. A paced offer never
 /// reaches the store's refusal at either replay bound.

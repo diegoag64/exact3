@@ -1,6 +1,7 @@
 pub(super) use super::handles::{opened, Descriptor};
 use super::log::{Log, Seg};
 use super::*;
+use std::os::unix::fs::MetadataExt;
 
 pub(super) enum Contents {
     Empty,
@@ -972,6 +973,69 @@ impl Volume {
         Ok(())
     }
 }
+impl Volume {
+    pub(crate) fn run_extent(&mut self, n: u32) -> Result<(u64, u64), FileError> {
+        let e = self.files.get_mut(&n).ok_or(FileError::NotFound)?;
+        names::tally(&e.path, names::Op::Length);
+        let metadata = fs::metadata(&e.path).map_err(file_error)?;
+        let length = metadata.len();
+        e.length = Some(length);
+        Ok((
+            length,
+            e.reserved.max(metadata.blocks().saturating_mul(512)),
+        ))
+    }
+
+    pub(crate) fn check_run(&mut self, n: u32) -> Result<(), FileError> {
+        self.hold(n).map_err(file_error)?;
+        match self.files.get(&n) {
+            Some(e) if matches!(e.contents, Contents::Run(_)) => Ok(()),
+            _ => Err(FileError::NotFound),
+        }
+    }
+
+    /// Advises each extent of a run file, a file, an offset and a length, before the reads
+    /// of it that follow.
+    pub(crate) fn advise(&mut self, extents: &[(u32, u64, u64)]) {
+        #[cfg(any(test, feature = "observe"))]
+        if let Some(trace) = &mut self.names.calls {
+            trace
+                .advice
+                .push((extents.len(), extents.iter().map(|e| e.2).sum()));
+        }
+        for &(n, at, len) in extents {
+            if self.hold(n).is_err() {
+                continue;
+            }
+            let Some(e) = self.files.get(&n) else {
+                continue;
+            };
+            if !matches!(e.contents, Contents::Run(_)) {
+                continue;
+            }
+            let Ok(file) = opened(&e.file, &e.path) else {
+                continue;
+            };
+            #[cfg(any(test, feature = "observe"))]
+            {
+                self.names.io.advised += 1;
+                if let Some(calls) = &mut self.names.calls {
+                    calls.extents.push((true, n, at, len));
+                }
+            }
+            let _ = self.names.advise_run(file, at, len);
+        }
+    }
+
+    /// Begins recording the run files' reads and advice, or ends it and answers them.
+    #[cfg(any(test, feature = "observe"))]
+    pub(crate) fn record_reads(&mut self, on: bool) -> crate::ReadTrace {
+        let calls = self.names.calls.take().unwrap_or_default();
+        self.names.calls = on.then(crate::ReadTrace::default);
+        calls
+    }
+}
+
 impl FileLayer for Volume {
     fn len(&mut self, n: u32) -> Result<u64, FileError> {
         if n < 2 {
@@ -997,6 +1061,9 @@ impl FileLayer for Volume {
         {
             self.names.io.read_calls += 1;
             self.names.io.read_bytes += out.len() as u64;
+            if let Some(calls) = &mut self.names.calls {
+                calls.extents.push((false, n, at as u64, out.len() as u64));
+            }
         }
         let bytes = if n < 2 {
             &self.manifests[n as usize][..]

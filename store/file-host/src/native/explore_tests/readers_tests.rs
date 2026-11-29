@@ -82,6 +82,10 @@ fn plain_host() -> NativeDirectory {
 fn split(n: usize) -> Vec<u8> {
     vec![n as u8; if n % 2 == 1 { 4096 } else { 50 }]
 }
+/// Every odd commit's value from 1,024 to 4,095 bytes, each kept apart by a flush.
+fn short_apart(n: usize) -> Vec<u8> {
+    vec![n as u8; 1_024 + n * 1_181 % 3_072]
+}
 /// Every odd commit's value 6,000 bytes, so a file's dead values pay for a relocation.
 fn relocated(n: usize) -> Vec<u8> {
     vec![n as u8; if n % 2 == 1 { 6_000 } else { 50 }]
@@ -126,7 +130,7 @@ fn held() -> History {
     }
 }
 
-/// Every history: the layout's, values relocated by cleaning, merges sliced across four
+/// Every history: the layout's, its values apart under 4 KiB, values relocated by cleaning, merges sliced across four
 /// key families, a close followed by commits whose heads a cut tears, a kill followed by a
 /// recovery, and jobs whose appends span calls.
 fn histories() -> Vec<History> {
@@ -141,6 +145,14 @@ fn histories() -> Vec<History> {
     relocation.host = relocation_host;
     vec![
         layout("layout", |n| n as u8, split),
+        layout(
+            "short values apart",
+            |n| n as u8,
+            |n| match n % 2 {
+                1 => short_apart(n),
+                _ => small(n),
+            },
+        ),
         relocation,
         sliced,
         closes(),

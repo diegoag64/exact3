@@ -136,6 +136,8 @@ pub(super) struct Names {
     pub events: std::rc::Rc<std::cell::RefCell<Vec<NativeOp>>>,
     #[cfg(test)]
     pub fail: Fault,
+    #[cfg(test)]
+    pub(super) advice_failure: Option<io::ErrorKind>,
     /// Syncs through a descriptor opened only to sync, shared like `fail`.
     #[cfg(test)]
     pub by_name: std::rc::Rc<std::cell::Cell<usize>>,
@@ -144,6 +146,10 @@ pub(super) struct Names {
     pub medium: std::rc::Rc<std::cell::RefCell<super::explore_tests::Medium>>,
     #[cfg(any(test, feature = "observe"))]
     pub io: Io,
+    /// While a check records them, the run files' positioned reads and advice, in order:
+    /// whether advice, the file, the offset and the length.
+    #[cfg(any(test, feature = "observe"))]
+    pub calls: Option<crate::ReadTrace>,
     /// A check's own sequence of identities, shared like `fail`; zero draws from the kernel.
     #[cfg(any(test, feature = "observe"))]
     pub draws: std::rc::Rc<std::cell::Cell<u64>>,
@@ -453,6 +459,44 @@ fn allocate_run(file: &File, from: u64, end: u64) -> io::Result<()> {
     fcntl(file, FcntlArg::F_PREALLOCATE(&mut request))
         .map(|_| ())
         .map_err(|e| io::Error::from_raw_os_error(e as i32))
+}
+
+impl Names {
+    pub(super) fn advise_run(&self, file: &File, at: u64, len: u64) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(kind) = self.advice_failure {
+            return Err(kind.into());
+        }
+        advise_run(file, at, len)
+    }
+}
+
+/// Asks the system to read a run file's `len` bytes at `at` ahead of the reads that follow
+/// (LLP 1172.026.004.002.004 §6).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(super) fn advise_run(file: &File, at: u64, len: u64) -> io::Result<()> {
+    use rustix::fs::{fadvise, Advice};
+    fadvise(file, at, std::num::NonZeroU64::new(len), Advice::WillNeed).map_err(Into::into)
+}
+
+/// Sends an extent to Apple’s advisory read call.
+#[cfg(target_vendor = "apple")]
+pub(super) fn advise_run(file: &File, at: u64, len: u64) -> io::Result<()> {
+    use nix::fcntl::{fcntl, FcntlArg};
+    use nix::libc::radvisory;
+    let request = radvisory {
+        ra_offset: at.try_into().map_err(|_| io::ErrorKind::InvalidInput)?,
+        ra_count: len.try_into().map_err(|_| io::ErrorKind::InvalidInput)?,
+    };
+    fcntl(file, FcntlArg::F_RDADVISE(request))
+        .map(|_| ())
+        .map_err(|e| io::Error::from_raw_os_error(e as i32))
+}
+
+/// Elsewhere a read is asked for nothing ahead.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+pub(super) fn advise_run(_file: &File, _at: u64, _len: u64) -> io::Result<()> {
+    Ok(())
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]

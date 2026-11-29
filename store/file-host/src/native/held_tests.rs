@@ -48,9 +48,9 @@ pub(super) fn key(n: usize) -> u8 {
 }
 
 /// Commit `n`'s value: every odd commit's 6,000 bytes, kept apart and relocated once dead;
-/// every even commit's 1,500 bytes in its part.
+/// every even commit's 1,000 bytes in its part, under the threshold.
 pub(super) fn value(n: usize) -> Vec<u8> {
-    vec![n as u8; if n % 2 == 1 { 6_000 } else { 1_500 }]
+    vec![n as u8; if n % 2 == 1 { 6_000 } else { 1_000 }]
 }
 
 /// `value`, but the ninth's, whose flush is discarded, is 16,000 bytes, more than its value
