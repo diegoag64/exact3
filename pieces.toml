@@ -2974,3 +2974,21 @@ seeded = "cargo test --release -p exact-core-cost --test classes the_comparison_
 interface = "engine/api/src/lib.rs"
 ceiling = 950
 grow = []
+
+[[piece]]
+path = "game/fixtures/wharf"
+check = "cargo test --manifest-path game/fixtures/wharf/Cargo.toml"
+seeded = "cargo test --manifest-path game/fixtures/wharf/Cargo.toml seeded_"
+interface = "game/fixtures/wharf/src/lib.rs"
+ceiling = 607
+grow = []
+
+# Cairn: swept balls thrown at a cairn on a plinth, the spatial physics' game, with its scenarios and page.
+
+[[piece]]
+path = "game/fixtures/cairn"
+check = "cargo test --manifest-path game/fixtures/cairn/Cargo.toml"
+seeded = "cargo test --manifest-path game/fixtures/cairn/Cargo.toml seeded_"
+interface = "game/fixtures/cairn/src/lib.rs"
+ceiling = 801
+grow = []

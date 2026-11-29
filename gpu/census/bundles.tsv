@@ -1,6 +1,7 @@
 belfry	2	2	51200
 belfry-migration	2	2	51200
 bridge	1	1	33403
+cairn	1	1	33403
 cells	0	0	142
 compare-browser	2	2	26978
 compare-cubes	1	1	11987
@@ -25,3 +26,4 @@ plant-life-frame	2	4	337284
 plant-life-gallery	3	5	353149
 web-fixture	2	2	26978
 web-sounding	2	2	26978
+wharf	1	1	33403

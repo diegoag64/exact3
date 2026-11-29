@@ -160,5 +160,29 @@
   "look-rows-stable": {
     "total": 162681,
     "grow": []
+  },
+  "wharf-nightly": {
+    "total": 240261,
+    "grow": [
+      {"bytes": 510, "for": "the planar physics sharing a thin solid's impact among its witnesses, and the renderer naming each shader by key"}
+    ]
+  },
+  "cairn-nightly": {
+    "total": 269961,
+    "grow": [
+      {"bytes": 103, "for": "the spatial physics sharing a thin solid's impact among its witnesses, and the renderer naming each shader by key"}
+    ]
+  },
+  "wharf-stable": {
+    "total": 274386,
+    "grow": [
+      {"bytes": 678, "for": "the planar physics sharing a thin solid's impact among its witnesses, and the renderer naming each shader by key"}
+    ]
+  },
+  "cairn-stable": {
+    "total": 306128,
+    "grow": [
+      {"bytes": 183, "for": "the spatial physics sharing a thin solid's impact among its witnesses, and the renderer naming each shader by key"}
+    ]
   }
 }

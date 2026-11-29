@@ -1047,3 +1047,189 @@ pub fn check_dense_cost_at_two_sizes() {
 ```
 
 What it cannot do is what a slice cannot express. Each written column is held whole while it runs, so reaching another row of one through the world, even one the query does not match, is refused as a conflicting hold, naming both lines; read other columns freely. It cannot change which entities exist, and it takes no `Option<&C>` term. A loop whose result depends on the order of rows within a slice is still caught by the order test (`Sim::permuted`), under which runs are one row long and come in the permuted order, and a development watch on a row inside a run reports its change as a guard's would.
+
+## 19. Physics
+
+The one thing to know is that the physics is a capability whose bodies are saved rows: a body is entities and components in the world, so a checkpoint, a fork, a save and a rollback carry it with no work of the game's. Its indices are not saved; a load rebuilds them.
+
+Choose a tier: `exact-game-physics-2d` for a plane (bodies move in x and y and turn about z), `exact-game-physics-3d` for space. Both have the same calls, each in its own vectors (`apply_impulse` takes a `Vec2` in the plane and a `Vec3` in space). Register the tier, and in `setup` install its resources with `initialize` and the capacities of the world (`Limits`). `Limits::default()` is an empty world: give every capacity the content needs, the impacts too if any body is swept. A step over a capacity is refused, with the field that ran out.
+
+A body is a root entity and one collider part for each shape. `spawn_body` takes a `BodyDef` (its motion, pose, velocities, damping, material, mass, whether it may sleep and whether it is swept) and the shapes (`BodyShape`: its source, its pose in the body, its layers and what it touches). A source is a primitive (a sphere, a capsule or a box) in either tier, or a sealed shape from the world's table, which each tier holds in its own form: in the plane, convex polygons and chains (`Shapes2D::seal`); in space, convex hulls and triangle meshes (`Shapes3D::seal` of `ConvexHull3D` and `TriMesh3D`). `ShapeSource::convex(i)` names a polygon or a hull, `ShapeSource::terrain(i)` a chain or a mesh. It validates them all before it writes a row. Mass comes from the solid shapes at a density unless given. Keep the entities in the game's own saved state, as `Shelf` does.
+
+```rust
+use exact_game_core::math::{Pose, Vec2, Vec3};
+use exact_game_core::*;
+use exact_game_physics_2d::{self as physics, BodyDef, BodyShape, Motion};
+
+/// The game's own record of its bodies: a resource, so saved and hashed with them.
+#[derive(Clone, Copy, Debug, PartialEq, Data)]
+pub struct Shelf {
+    pub paddle: Entity,
+    pub boxes: [Entity; 3],
+    pub paddle_x: f32,
+    /// Ticks in which a contact between two bodies began.
+    pub touches: u32,
+    /// The body a ray along the floor found at the last tick.
+    pub seen: Option<Entity>,
+}
+
+components! { resources: [Shelf] }
+
+/// The capacities of this world: the default is an empty world, which refuses
+/// its first body's step.
+pub fn limits() -> physics::Limits {
+    physics::Limits {
+        max_entity_slots: 64,
+        max_bodies: 16,
+        max_colliders: 16,
+        max_active_pairs: 64,
+        max_manifolds: 64,
+        max_touching_pairs: 64,
+        max_constraint_rows: 1024,
+        max_impacts: 64,
+        max_scratch_bytes: 1 << 20,
+        max_map_row_slots: 256,
+        ..Default::default()
+    }
+}
+
+pub fn at(x: f32, y: f32) -> Pose {
+    Pose {
+        translation: Vec3::new(x, y, 0.),
+        ..Pose::IDENTITY
+    }
+}
+
+pub fn block(x: f32, y: f32) -> BodyShape {
+    BodyShape::new(physics::Shape::Box {
+        half: Vec3::new(x, y, 0.5),
+    })
+}
+
+pub struct ShelfGame;
+
+impl Game for ShelfGame {
+    type Args = ();
+
+    fn registration() -> Registration {
+        physics::register(Registration::new().list(list()))
+    }
+
+    fn setup(w: &mut World, _: &()) {
+        physics::initialize(w, Some(limits()));
+        let floor = BodyDef::new(Motion::Static, at(0., -0.5));
+        physics::spawn_body(w, floor, &[block(10., 0.5)]).unwrap();
+        let paddle = BodyDef::new(Motion::Kinematic, at(-3., 0.3));
+        let paddle = physics::spawn_body(w, paddle, &[block(0.3, 0.3)]).unwrap();
+        let boxes = [0., 1., 2.].map(|i| {
+            let def = BodyDef::new(Motion::Dynamic, at(0., 0.5 + i));
+            physics::spawn_body(w, def, &[block(0.5, 0.5)]).unwrap()
+        });
+        let shelf = Shelf {
+            paddle,
+            boxes,
+            paddle_x: -3.,
+            touches: 0,
+            seen: None,
+        };
+        w.insert_resource(shelf);
+    }
+
+    fn tick(w: &mut World, input: &Input, _: &()) {
+        shelf_tick(w, input);
+    }
+}
+```
+
+A tick drives its bodies, calls `step` once, then reads what the step left. A kinematic body goes where `move_kinematic` puts it and pushes dynamic bodies out of its way (`step_with_pushes` also names those it pushed). A dynamic body takes forces, torques and impulses; a nonzero one wakes it. `PublishedContacts` holds the contacts that began and ended at the step, by collider. A query (`ray_first`, `query` with a ray, a sweep, an overlap of a shape, a point or a region, or the nearest) reads the world as it stands, the last step's index and the rows edited since, and writes nothing, so a tick may ask as often as it likes; each ask is work, which a development build counts (`query_counted`). A swept body (`BodyDef::swept`) is advanced to its first impact within each substep; its impacts are in `Impacts`. A swept ball resting or rolling on a floor reports impacts with it, up to one a substep (`game/fixtures/cairn` measured 309 in 78 of 100 ticks at four substeps), each counted against `max_impacts`, so a rule reads an impact's impulse and its pair before calling it a strike.
+
+A body that has moved slower than the sleep speeds for the quiet ticks (`PhysicsConfig`) falls asleep, unless its `BodyDef` does not allow sleep, a body of its island (the bodies it touches, and theirs) is still awake, or it touches a kinematic body that is moving: its velocity row carries `FLAG_ASLEEP`, and the step does no work for it until a contact, a force or an edit wakes it. A step of a world asleep writes no row and copies no page; a cold rebuild of its indices (`begin_cold_rebuild`) still does work for every body, asleep or not.
+
+```rust
+pub fn shelf_tick(w: &mut World, input: &Input) {
+    let mut shelf = *w.resource::<Shelf>();
+    let player = input.player(Player(0));
+    // A kinematic body moves to the pose it is given, pushing what is in its way.
+    if player.held("push") {
+        shelf.paddle_x += 0.02;
+        let pose = physics::KinematicMotion::Pose(at(shelf.paddle_x, 0.3));
+        physics::move_kinematic(w, shelf.paddle, pose).unwrap();
+    }
+    // A dynamic body is moved by forces and impulses; a nonzero one wakes it.
+    if player.pressed("hop") {
+        physics::apply_impulse(w, shelf.boxes[2], Vec2::new(0., 4.), None).unwrap();
+    }
+    physics::step(w).unwrap();
+    // Contacts began and ended at this step, between colliders.
+    let contacts = w.resource::<physics::PublishedContacts>();
+    let began = contacts.0.iter().any(|c| c.phase == physics::Phase::Began);
+    shelf.touches += u32::from(began);
+    // Queries read the step's result and write nothing.
+    let filter = physics::QueryFilter {
+        except: Some(physics::EntityKey::from_entity(shelf.paddle)),
+        ..physics::QueryFilter::ALL
+    };
+    let origin = Vec3::new(-6., 0.2, 0.);
+    let hit = physics::ray_first(w, origin, Vec3::X, 12., filter).unwrap();
+    shelf.seen = hit.map(|hit| hit.body.to_entity());
+    if *w.resource::<Shelf>() != shelf {
+        *w.resource_mut::<Shelf>() = shelf;
+    }
+}
+
+/// Whether every box sleeps: a body that has stayed under the sleep speeds for
+/// the configured quiet ticks stops being stepped until something wakes it.
+pub fn asleep(w: &Read) -> bool {
+    let shelf = *w.resource::<Shelf>();
+    shelf.boxes.iter().all(|&e| {
+        let v = w.get::<physics::Velocity2D>(e).unwrap();
+        v.flags & physics::FLAG_ASLEEP != 0
+    })
+}
+```
+
+A save carries every body, contact impulse and touching pair, and what an edit made since the last step still owes the next one; a load continues to the same hash. A fork with a zero byte budget is admitted when nothing is owed.
+
+```rust
+pub fn press(sim: &mut Sim, action: &str) {
+    let at = sim.tick();
+    let kind = InputKind::Pressed(action.into());
+    let player = Player(0);
+    sim.input(InputEvent { at, player, kind }).unwrap();
+}
+
+/// The stack settles and sleeps; the paddle wakes it; a save taken while it
+/// moves loads and continues to the same hash; a fork runs the same.
+pub fn check_the_shelf() {
+    let mut sim = Sim::new::<ShelfGame>((), 1, Identity::default()).unwrap();
+    sim.step(90);
+    assert!(asleep(&sim.world()), "the stack comes to rest");
+    press(&mut sim, "push");
+    sim.step(150);
+    assert!(!asleep(&sim.world()), "the paddle wakes the stack");
+    let mut loaded = Sim::load::<ShelfGame>(&sim.save()).unwrap();
+    // A fork copies no physics bytes when no edit is owed.
+    let budget = ForkBudget {
+        ticks: 120,
+        bytes: 0,
+    };
+    let mut fork = sim.fork(budget).unwrap();
+    for other in [&mut loaded, &mut fork] {
+        other.step(120);
+    }
+    sim.step(120);
+    assert_eq!(loaded.hash(), sim.hash());
+    assert_eq!(fork.hash(), sim.hash());
+    let shelf = *sim.world().resource::<Shelf>();
+    assert!(shelf.touches > 0 && shelf.seen.is_some(), "{shelf:?}");
+}
+```
+
+What determinism asks of the author:
+
+- Read the world, never the capability. `last_report()` and the work counters describe the last step on this branch and are not saved: a tick that reads them diverges after a load or a rollback (`game/fixtures/wharf`'s `ReadsStepReport` seed).
+- Write a body's rows only through the tier's calls. A pose written back unchanged is still an edit: it wakes the body and its neighbours, and a world that does it every tick never sleeps.
+- Keep entities in saved state, and iterate in entity order. Remove a body with `remove_body`, which takes its parts with it.
+- Damp what should stop. Nothing resists rolling, so a ball rolls until damping or a wall stops it.
+
+`game/fixtures/wharf` (the plane) and `game/fixtures/cairn` (space: swept balls, a compound, a hull, a mesh and a level of several boxes) are whole games on the physics, with scenarios, rollbacks, pictures and pages.

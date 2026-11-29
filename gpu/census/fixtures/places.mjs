@@ -22,6 +22,10 @@ export const places = {
   'fixtures/plant-life bin:exact-game-plant-life': { 'native-plant-life': 'native-plant-life' },
   'fixtures/plant-life example:frame': { 'plant-life-frame': 'plant-life' },
   'fixtures/plant-life example:gallery': { 'plant-life-gallery': 'native-plant-life' },
+  // Wharf and Cairn register the one producer the bridge's case registers: shapes from a
+  // one-texel atlas.
+  'fixtures/wharf cdylib': { wharf: 'bridge' },
+  'fixtures/cairn cdylib': { cairn: 'bridge' },
   'guide lib': { guide: 'guide', 'native-guide': 'guide' },
   'native example:drift': { 'native-drift': 'drift' },
   'native example:lantern-field': { 'native-lantern-field': 'native-lantern-field' },
@@ -47,6 +51,9 @@ export const notGames = ['fixtures/belfry example:rollback', 'fixtures/belfry ex
   'fixtures/plant-life example:architecture_hash', 'fixtures/plant-life example:description',
   'fixtures/plant-life example:schema', 'fixtures/plant-life example:session',
   'fixtures/plant-life example:sounds', 'fixtures/plant-life example:wasm_drive',
+  'fixtures/wharf example:schema', 'fixtures/wharf example:wharf_hashes',
+  'fixtures/wharf example:wharf_hashes_wasm', 'fixtures/cairn example:cairn_hashes',
+  'fixtures/cairn example:cairn_hashes_wasm', 'fixtures/cairn example:schema',
   'web cdylib', 'web/fixture example:kept', 'web/fixture example:refusal_probes',
   'web/fixture example:schema', 'web/sounding example:kept', 'web/sounding example:rollback',
   'web/sounding example:schema', 'web/sounding example:sounds',

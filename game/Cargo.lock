@@ -579,6 +579,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-cairn"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-collide",
+ "exact-game-core",
+ "exact-game-physics-3d",
+ "exact-game-physics-hulls",
+ "exact-game-render-core",
+ "exact-game-replay",
+ "exact-game-scenario",
+ "exact-game-web",
+]
+
+[[package]]
 name = "exact-game-camera"
 version = "0.1.0"
 dependencies = [
@@ -733,6 +748,7 @@ dependencies = [
  "exact-game-input",
  "exact-game-native",
  "exact-game-native-sound",
+ "exact-game-physics-2d",
  "exact-game-physics-kinematic",
  "exact-game-render-core",
  "exact-game-replay",
@@ -1166,6 +1182,19 @@ dependencies = [
 name = "exact-game-web-store"
 version = "0.1.0"
 dependencies = [
+ "exact-game-web",
+]
+
+[[package]]
+name = "exact-game-wharf"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-core",
+ "exact-game-physics-2d",
+ "exact-game-render-core",
+ "exact-game-replay",
+ "exact-game-scenario",
  "exact-game-web",
 ]
 

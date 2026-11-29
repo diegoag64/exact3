@@ -785,8 +785,11 @@ pub fn check_dense_cost_at_two_sizes() {
 }
 // guide:dense:end
 
+/// The physics chapter's examples, beside the rest so the check reads both.
+pub mod physics;
+
 /// The section names whose examples the guide check keeps synchronized.
-pub const SECTIONS: [&str; 18] = [
+pub const SECTIONS: [&str; 21] = [
     "shape",
     "state",
     "determinism",
@@ -805,6 +808,9 @@ pub const SECTIONS: [&str; 18] = [
     "cost",
     "paged",
     "dense",
+    "physics",
+    "physics-tick",
+    "physics-check",
 ];
 
 /// Checks that each named source region occurs unchanged in the guide.
@@ -841,13 +847,15 @@ mod tests {
 
     const GUIDE: &str = include_str!("../../GUIDE.md");
     const SOURCE: &str = include_str!("lib.rs");
+    const PHYSICS: &str = include_str!("physics.rs");
 
     #[test]
     fn every_guide_example_is_compiled_and_current() {
-        check_examples(GUIDE, SOURCE).unwrap();
+        check_examples(GUIDE, &format!("{SOURCE}{PHYSICS}")).unwrap();
+        // 1,050 lines, and the physics chapter's 186.
         assert!(
-            GUIDE.lines().count() <= 1_050,
-            "GUIDE.md exceeds 1,050 lines"
+            GUIDE.lines().count() <= 1_236,
+            "GUIDE.md exceeds 1,236 lines"
         );
         assert!(
             SOURCE.lines().count() <= 1_100,
