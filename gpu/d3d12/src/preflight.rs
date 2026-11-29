@@ -146,12 +146,22 @@ impl<'a> Preflight<'a> {
                 self.modules.insert(h.index, shader.clone());
             }
             Present {
-                target: PresentTarget::Surface { .. } | PresentTarget::CompletedImage(_),
+                target: PresentTarget::CompletedImage(_),
             } => {
                 return Err(
-                    "Direct3D 12 external presentation unavailable; fix: use an offscreen texture"
+                    "Direct3D 12 completed-image presentation unavailable; fix: present to an attached surface or a shared texture"
                         .into(),
                 );
+            }
+            Present {
+                target: PresentTarget::Surface { surface, texture },
+            } => {
+                let s = &self.device.surfaces[&surface.0];
+                let d = view.texture(texture)?;
+                require(
+                    d.format == s.format && d.size == s.size,
+                    "Direct3D 12 surface present copies a texture of the surface's format and size; fix: present one, or resize the surface first",
+                )?;
             }
             CreateBuffer(_, d) => require(
                 d.size <= BUFFER_LIMIT,
@@ -205,14 +215,21 @@ impl<'a> Preflight<'a> {
                 // Three words of root constants, and a word for each table a group emits: one
                 // for its views and one for its samplers, each only when present.
                 let mut words = 3;
+                let mut counts = [0; 3];
                 for g in groups {
                     let (views, samplers) = crate::objects::split(view.bindings(g)?);
                     words += usize::from(!views.is_empty()) + usize::from(!samplers.is_empty());
+                    let uniforms = views.iter().filter(|e| e.kind == BindingKind::Uniform);
+                    counts[0] += uniforms.count();
+                    counts[1] += views.len();
+                    counts[2] += samplers.len();
                 }
+                counts[1] -= counts[0];
                 require(
                     words <= D3D12_MAX_ROOT_COST as usize,
                     "Direct3D 12 root signature limit; fix: use fewer groups of views and samplers, within 64 words",
                 )?;
+                self.binding_tier(counts)?;
             }
             CreateRenderPipeline(h, d) => {
                 let minimums = self.pipeline(d, &view)?;
@@ -261,6 +278,30 @@ impl<'a> Preflight<'a> {
             }
             Draw(..) | DrawIndexed(..) => self.draw(c, &view)?,
             _ => {}
+        }
+        Ok(())
+    }
+
+    /// The descriptor limits of the device's resource binding tier, given a layout's uniform,
+    /// shader resource and sampler bindings. Every table is visible to every stage, so each
+    /// stage sees them all. Tiers 1 and 2 allow 14 constant buffer views a stage, tier 1 also
+    /// 128 shader resource views and 16 samplers; tier 3 is bounded by the heaps.
+    fn binding_tier(&self, [uniforms, resources, samplers]: [usize; 3]) -> Result<(), String> {
+        #[cfg(test)]
+        if self.device.seed == crate::tests::Seed::IgnoreBindingTier {
+            return Ok(());
+        }
+        let tier = self.device.cx().binding_tier;
+        for (count, limit, kind, tiers) in [
+            (uniforms, 14, "uniform", 2),
+            (resources, 128, "storage or texture", 1),
+            (samplers, 16, "sampler", 1),
+        ] {
+            if tier <= tiers && count > limit {
+                return Err(format!(
+                    "Direct3D 12 resource binding tier {tier} allows {limit} {kind} bindings a pipeline layout, not {count}; fix: use at most {limit} across its groups"
+                ));
+            }
         }
         Ok(())
     }

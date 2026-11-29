@@ -8,7 +8,7 @@
 use std::mem::ManuallyDrop;
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE, RECT},
+        Foundation::{CloseHandle, HANDLE, RECT, WAIT_OBJECT_0},
         Graphics::{
             Direct3D::{D3D_FEATURE_LEVEL_12_0, D3D_PRIMITIVE_TOPOLOGY, ID3DBlob},
             Direct3D12::*,
@@ -18,6 +18,18 @@ use windows::{
     },
     core::{Interface, PCWSTR},
 };
+
+#[cfg(test)]
+mod doubles;
+mod swapchain;
+#[cfg(test)]
+pub(crate) use doubles::Call;
+use swapchain::Chain;
+#[cfg(test)]
+use swapchain::SWAP_BUFFERS;
+#[cfg(test)]
+pub(crate) use swapchain::SWAPCHAIN_DOUBLE;
+pub(crate) use swapchain::Swapchain;
 
 pub(crate) type Result<T> = windows::core::Result<T>;
 pub(crate) use windows::core::Error;
@@ -42,11 +54,26 @@ pub(crate) struct Context {
     pub startup: Vec<String>,
     /// Each queried format's support flags and whether it renders at four samples.
     formats: std::collections::BTreeMap<i32, (i32, bool)>,
-    /// Boundary doubles: queue signals fail, and waits time out without waiting.
+    /// The device's resource binding tier: 1, 2 or 3.
+    pub binding_tier: i32,
+    /// Boundary doubles: queue signals fail; a wait for this value or a later one times out
+    /// without waiting; each present takes the next status queued here, an error in place of
+    /// the present (no flip is queued) and a success code after it; swap chain resizes fail;
+    /// and the presents made are counted.
     #[cfg(test)]
     pub fail_signal: std::cell::Cell<bool>,
     #[cfg(test)]
-    pub wait_times_out: std::cell::Cell<bool>,
+    pub wait_times_out: std::cell::Cell<Option<u64>>,
+    #[cfg(test)]
+    pub present_status: std::cell::RefCell<std::collections::VecDeque<windows::core::HRESULT>>,
+    #[cfg(test)]
+    pub resize_fails: std::cell::Cell<bool>,
+    #[cfg(test)]
+    pub presents: std::cell::Cell<u32>,
+    #[cfg(test)]
+    pub failure: doubles::Failure,
+    #[cfg(test)]
+    held: std::cell::Cell<Option<u64>>,
     pub vendor: u32,
     pub device_id: u32,
     pub name: String,
@@ -54,6 +81,19 @@ pub(crate) struct Context {
     pub samplers: Heap,
     pub rtv: Heap,
     pub dsv: Heap,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A boundary double: the resource binding tier the devices this thread opens report.
+    pub static REPORTED_TIER: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+/// What a submission's queue calls returned once its list executed: each present's status,
+/// in order, and the fence signal's result.
+pub(crate) struct Submitted {
+    pub statuses: Vec<windows::core::HRESULT>,
+    pub signal: Result<()>,
 }
 
 /// A descriptor heap; slots are assigned by the executor's allocator.
@@ -254,16 +294,41 @@ impl Context {
                 info,
                 startup: vec![],
                 formats: Default::default(),
+                binding_tier: 0,
                 #[cfg(test)]
                 fail_signal: Default::default(),
                 #[cfg(test)]
                 wait_times_out: Default::default(),
+                #[cfg(test)]
+                present_status: Default::default(),
+                #[cfg(test)]
+                resize_fails: Default::default(),
+                #[cfg(test)]
+                presents: Default::default(),
+                #[cfg(test)]
+                failure: Default::default(),
+                #[cfg(test)]
+                held: Default::default(),
                 vendor: desc.VendorId,
                 device_id: desc.DeviceId,
                 name,
             };
             // Only the configuration report precedes the first call the executor makes.
             cx.startup = cx.messages();
+            let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
+            // SAFETY: The query writes the one structure it is given, of the size given.
+            cx.device
+                .CheckFeatureSupport(
+                    D3D12_FEATURE_D3D12_OPTIONS,
+                    (&raw mut options).cast(),
+                    size_of_val(&options) as u32,
+                )
+                .map_err(fail("device options"))?;
+            cx.binding_tier = options.ResourceBindingTier.0;
+            #[cfg(test)]
+            if let Some(tier) = REPORTED_TIER.with(std::cell::Cell::get) {
+                cx.binding_tier = tier;
+            }
             for format in FORMATS {
                 let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
                     Format: format,
@@ -640,25 +705,81 @@ impl Context {
         }
     }
 
-    /// Executes the closed list and signals `value` after it.
-    pub fn submit(&self, encoder: &Encoder, value: u64) -> Result<()> {
+    /// Executes the closed list, presents each swap chain once, and signals `value` after
+    /// them. An error means the list did not reach the queue; otherwise what the present and
+    /// signal calls returned is reported, presenting stopping after a present that reports a
+    /// removal.
+    pub fn submit(
+        &self,
+        encoder: &Encoder,
+        value: u64,
+        presents: &[&Swapchain],
+    ) -> Result<Submitted> {
         // SAFETY: The list is closed, its allocator is not reset until `value` is reached,
-        // and every object it names is held until then.
+        // and every object it names is held until then; each swap chain belongs to this
+        // queue, and the list left its current back buffer in the present state.
         unsafe {
-            self.queue
-                .ExecuteCommandLists(&[Some(encoder.list.cast::<ID3D12CommandList>()?)]);
             #[cfg(test)]
-            if self.fail_signal.get() {
+            if self.failing(Call::Execute) {
                 return Err(Error::from(windows::Win32::Foundation::E_FAIL));
             }
-            self.queue.Signal(&self.fence, value)
+            let list = encoder.list.cast::<ID3D12CommandList>()?;
+            self.queue.ExecuteCommandLists(&[Some(list)]);
+            let present = |chain: &Swapchain| {
+                #[cfg(test)]
+                let injected = self.present_status.borrow_mut().pop_front();
+                #[cfg(test)]
+                self.presents.set(self.presents.get() + 1);
+                #[cfg(test)]
+                if let Some(error) = injected.filter(|s| s.is_err()) {
+                    return error;
+                }
+                #[cfg(test)]
+                if self.failing(Call::Present) {
+                    return DXGI_ERROR_INVALID_CALL;
+                }
+                let status = match &chain.chain {
+                    Chain::Dxgi { raw, .. } => raw.Present(1, DXGI_PRESENT(0)),
+                    #[cfg(test)]
+                    Chain::Double { current, free } => {
+                        current.set((current.get() + 1) % SWAP_BUFFERS as usize);
+                        free.set((free.get() + 1).min(SWAP_BUFFERS - 1));
+                        windows::core::HRESULT(0)
+                    }
+                };
+                #[cfg(test)]
+                let status = injected.unwrap_or(status);
+                status
+            };
+            let mut statuses = vec![];
+            for chain in presents {
+                let status = present(chain);
+                statuses.push(status);
+                if removed(&Error::from(status)) {
+                    break;
+                }
+            }
+            #[cfg(test)]
+            if self.fail_signal.get() || self.failing(Call::Signal) {
+                return Ok(Submitted {
+                    statuses,
+                    signal: Err(Error::from(windows::Win32::Foundation::E_FAIL)),
+                });
+            }
+            let signal = self.queue.Signal(&self.fence, value);
+            Ok(Submitted { statuses, signal })
         }
     }
 
     /// The last completed value, read without waiting. A removed device reports `u64::MAX`.
     pub fn completed(&self) -> u64 {
         // SAFETY: A read of the live fence.
-        unsafe { self.fence.GetCompletedValue() }
+        let value = unsafe { self.fence.GetCompletedValue() };
+        #[cfg(test)]
+        if let Some(held) = self.held.get().filter(|_| value != u64::MAX) {
+            return value.min(held);
+        }
+        value
     }
 
     /// Waits up to `ms` for `value`; true only when the fence has reached it. A wake is not
@@ -666,7 +787,11 @@ impl Context {
     /// event, which an older value's completion can still signal.
     pub fn wait(&self, value: u64, ms: u32) -> Result<bool> {
         #[cfg(test)]
-        if self.wait_times_out.get() {
+        if self.failing(Call::Wait) {
+            return Err(Error::from(windows::Win32::Foundation::E_FAIL));
+        }
+        #[cfg(test)]
+        if self.wait_times_out.get().is_some_and(|from| value >= from) {
             return Ok(false);
         }
         if self.completed() >= value {
@@ -696,7 +821,7 @@ impl Context {
     /// Signals `value` on the queue, ordered after every list executed there.
     pub fn signal_queue(&self, value: u64) -> Result<()> {
         #[cfg(test)]
-        if self.fail_signal.get() {
+        if self.fail_signal.get() || self.failing(Call::Requeue) {
             return Err(Error::from(windows::Win32::Foundation::E_FAIL));
         }
         // SAFETY: A queue signal of the live fence, ordered after the executed lists.
@@ -740,9 +865,51 @@ pub(crate) struct Encoder {
     list: ID3D12GraphicsCommandList,
 }
 
-/// One state transition of a whole resource.
+#[cfg(test)]
+thread_local! {
+    /// A seed: each transition of a batch goes to the runtime in a call of its own.
+    pub static SPLIT_BARRIERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What this thread's lists recorded, in order: each `ResourceBarrier` call, with the
+    /// transitions passed to the runtime, and the marks the recorder makes at each command
+    /// and transition point.
+    pub static RECORDED: std::cell::RefCell<Vec<Recorded>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A transition as a `ResourceBarrier` call passed it: the resource's interface pointer, the
+/// subresource (`None` for all) and the states.
+#[cfg(test)]
+pub type Observed = (
+    usize,
+    Option<u32>,
+    D3D12_RESOURCE_STATES,
+    D3D12_RESOURCE_STATES,
+);
+
+#[cfg(test)]
+pub enum Recorded {
+    Mark(String),
+    Barriers(Vec<Observed>),
+    /// Native work: a copy, clear, draw, resolve or render target binding.
+    Work,
+}
+
+/// A transition as the call passed it, read back from the runtime's structure.
+#[cfg(test)]
+fn observe(barrier: &D3D12_RESOURCE_BARRIER) -> Observed {
+    assert_eq!(barrier.Type, D3D12_RESOURCE_BARRIER_TYPE_TRANSITION);
+    // SAFETY: The barrier's type is a transition (asserted), so its union holds one.
+    let t = unsafe { &barrier.Anonymous.Transition };
+    let resource = t.pResource.as_ref().map_or(0, |r| r.as_raw() as usize);
+    let sub = (t.Subresource != D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES).then_some(t.Subresource);
+    (resource, sub, t.StateBefore, t.StateAfter)
+}
+
+/// One state transition of a subresource, or of every subresource when `subresource` is
+/// `None`.
 pub(crate) struct Transition<'a> {
     pub resource: &'a ID3D12Resource,
+    pub subresource: Option<u32>,
     pub before: D3D12_RESOURCE_STATES,
     pub after: D3D12_RESOURCE_STATES,
 }
@@ -780,6 +947,10 @@ impl Place<'_> {
 // shared validation and preflight established the ranges, states and formats each call needs.
 impl Encoder {
     pub fn begin(&self, cx: &Context) -> Result<()> {
+        #[cfg(test)]
+        if cx.failing(Call::Begin) {
+            return Err(Error::from(windows::Win32::Foundation::E_FAIL));
+        }
         // SAFETY: The allocator's last submission has completed (the pool returns it only
         // after its fence value), so it and its list may be reset.
         unsafe {
@@ -791,7 +962,12 @@ impl Encoder {
         Ok(())
     }
 
-    pub fn close(&self) -> Result<()> {
+    pub fn close(&self, cx: &Context) -> Result<()> {
+        let _ = cx;
+        #[cfg(test)]
+        if cx.failing(Call::Close) {
+            return Err(Error::from(windows::Win32::Foundation::E_FAIL));
+        }
         // SAFETY: See the block comment above.
         unsafe { self.list.Close() }
     }
@@ -808,15 +984,46 @@ impl Encoder {
                 Anonymous: D3D12_RESOURCE_BARRIER_0 {
                     Transition: ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
                         pResource: borrowed(t.resource),
-                        Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                        Subresource: t
+                            .subresource
+                            .unwrap_or(D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES),
                         StateBefore: t.before,
                         StateAfter: t.after,
                     }),
                 },
             })
             .collect();
+        #[cfg(test)]
+        if SPLIT_BARRIERS.with(std::cell::Cell::get) {
+            for b in &barriers {
+                self.resource_barrier(std::slice::from_ref(b));
+            }
+            return;
+        }
+        self.resource_barrier(&barriers);
+    }
+
+    /// Makes one `ResourceBarrier` call with exactly `barriers`, as test builds record it.
+    fn resource_barrier(&self, barriers: &[D3D12_RESOURCE_BARRIER]) {
+        #[cfg(test)]
+        RECORDED.with(|r| {
+            r.borrow_mut()
+                .push(Recorded::Barriers(barriers.iter().map(observe).collect()))
+        });
         // SAFETY: See the block comment above; the barriers borrow live resources.
-        unsafe { self.list.ResourceBarrier(&barriers) }
+        unsafe { self.list.ResourceBarrier(barriers) }
+    }
+
+    /// Marks a command or transition point in the record test builds keep.
+    #[cfg(test)]
+    pub fn mark(&self, label: String) {
+        RECORDED.with(|r| r.borrow_mut().push(Recorded::Mark(label)));
+    }
+
+    /// Records native work in the record test builds keep.
+    fn work(&self) {
+        #[cfg(test)]
+        RECORDED.with(|r| r.borrow_mut().push(Recorded::Work));
     }
 
     pub fn copy_buffer(
@@ -827,6 +1034,7 @@ impl Encoder {
         src_offset: u64,
         len: u64,
     ) {
+        self.work();
         // SAFETY: See the block comment above.
         unsafe {
             self.list
@@ -842,6 +1050,7 @@ impl Encoder {
         src: Place<'_>,
         region: Option<D3D12_BOX>,
     ) {
+        self.work();
         let (dst, src) = (dst.location(), src.location());
         // SAFETY: See the block comment above; the locations borrow live resources.
         unsafe {
@@ -855,6 +1064,7 @@ impl Encoder {
         colors: &[D3D12_CPU_DESCRIPTOR_HANDLE],
         depth: Option<D3D12_CPU_DESCRIPTOR_HANDLE>,
     ) {
+        self.work();
         // SAFETY: See the block comment above.
         unsafe {
             self.list.OMSetRenderTargets(
@@ -867,11 +1077,13 @@ impl Encoder {
     }
 
     pub fn clear_color(&self, view: D3D12_CPU_DESCRIPTOR_HANDLE, color: [f32; 4]) {
+        self.work();
         // SAFETY: See the block comment above.
         unsafe { self.list.ClearRenderTargetView(view, &color, None) }
     }
 
     pub fn clear_depth(&self, view: D3D12_CPU_DESCRIPTOR_HANDLE, depth: f32) {
+        self.work();
         // SAFETY: See the block comment above.
         unsafe {
             self.list
@@ -935,6 +1147,7 @@ impl Encoder {
     }
 
     pub fn draw(&self, vertices: u32, instances: u32, first_vertex: u32, first_instance: u32) {
+        self.work();
         // SAFETY: See the block comment above; preflight bounded the spans.
         unsafe {
             self.list
@@ -950,6 +1163,7 @@ impl Encoder {
         base_vertex: i32,
         first_instance: u32,
     ) {
+        self.work();
         // SAFETY: See the block comment above; the input assembler reads zero outside the
         // bound index and vertex buffer views.
         unsafe {
@@ -964,6 +1178,7 @@ impl Encoder {
     }
 
     pub fn resolve(&self, dst: &Resource, src: &Resource, format: DXGI_FORMAT) {
+        self.work();
         // SAFETY: See the block comment above; both are one-level textures of `format`.
         unsafe {
             self.list

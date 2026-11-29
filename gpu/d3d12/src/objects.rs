@@ -1,6 +1,9 @@
 //! Native objects behind handles, and the staging of a frame's creations before any of them
 //! is published (LLP 1187 D2: commit is all or nothing).
-use crate::{D3d12Device, convert, ffi};
+use crate::{
+    D3d12Device, convert, ffi,
+    states::{self, Catalog, Res, State},
+};
 use exact_gpu_device::*;
 use exact_gpu_manifest::{
     dxil::{BakedDxilShader, SPECIAL_CONSTANTS_SPACE},
@@ -16,10 +19,13 @@ pub(crate) struct Texture {
     pub native: D3D12_RESOURCE_DESC,
 }
 
+/// A view holds its texture's handle index and description, not the texture: a command that
+/// names the view needs the texture live, which shared validation holds, and a submission
+/// that used it keeps the texture through its retirement.
 pub(crate) struct View {
-    pub texture: Rc<Texture>,
-    /// The texture's handle index, which keys its tracked state.
+    /// The texture's handle index, which keys its tracked states and reaches the texture.
     pub index: u32,
+    pub desc: TextureDesc,
     pub target: Option<u32>,
     slots: Rc<RefCell<Slots>>,
 }
@@ -28,7 +34,7 @@ impl Drop for View {
     fn drop(&mut self) {
         if let Some(slot) = self.target {
             let mut slots = self.slots.borrow_mut();
-            let heap = if self.texture.desc.format == Format::Depth32Float {
+            let heap = if self.desc.format == Format::Depth32Float {
                 &mut slots.dsv
             } else {
                 &mut slots.rtv
@@ -43,9 +49,12 @@ impl Drop for View {
 pub(crate) struct Group {
     pub views: Option<(u32, u32)>,
     pub samplers: Option<(u32, u32)>,
-    /// What the descriptors name, with the texture handle indices that key their states.
-    pub textures: Vec<(u32, Rc<Texture>)>,
-    pub buffers: Vec<(u32, Rc<ffi::Resource>)>,
+    /// What the descriptors read, each in the state its binding reads it in. The group holds
+    /// none of them: a draw that reads it needs them live, which shared validation holds, and
+    /// a submission that read it holds them through their retirement.
+    pub reads: Vec<(Res, State)>,
+    #[cfg(test)]
+    seeded: Vec<Object>,
     slots: Rc<RefCell<Slots>>,
 }
 
@@ -109,6 +118,14 @@ impl Runs {
         }
         Some(start)
     }
+    /// Whether every slot of `start..start + n` is free.
+    #[cfg(test)]
+    pub fn free(&self, start: u32, n: u32) -> bool {
+        self.0
+            .iter()
+            .any(|&(s, len)| s <= start && start + n <= s + len)
+    }
+
     fn release(&mut self, start: u32, n: u32) {
         let i = self.0.partition_point(|&(s, _)| s < start);
         self.0.insert(i, (start, n));
@@ -161,6 +178,44 @@ pub(crate) fn find<'a>(
         .get(&key)
         .or_else(|| live.get(&key))
         .expect("validated handle")
+}
+
+/// The objects a frame names, staged in it or live, and the surfaces it acquired, as the
+/// state tracker reads them.
+pub(crate) struct Named<'a> {
+    pub staged: &'a Objects,
+    pub live: &'a Objects,
+    pub acquired: &'a std::collections::BTreeSet<u32>,
+}
+
+impl Catalog for Named<'_> {
+    fn subresources(&self, texture: u32) -> (u32, u32) {
+        match find(self.staged, self.live, Kind::Texture, texture) {
+            Object::Texture(t) => (t.levels, t.desc.layers.max(1)),
+            _ => unreachable!("validated texture"),
+        }
+    }
+    fn view(&self, view: u32) -> u32 {
+        match find(self.staged, self.live, Kind::TextureView, view) {
+            Object::View(v) => v.index,
+            _ => unreachable!("validated view"),
+        }
+    }
+    fn group(&self, group: u32) -> Vec<(Res, State)> {
+        match find(self.staged, self.live, Kind::BindGroup, group) {
+            Object::Group(g) => g.reads.clone(),
+            _ => unreachable!("validated group"),
+        }
+    }
+    fn presents(&self, surface: u32) -> bool {
+        self.acquired.contains(&surface)
+    }
+    fn pipeline(&self, pipeline: u32) -> (u32, u32) {
+        match find(self.staged, self.live, Kind::RenderPipeline, pipeline) {
+            Object::Pipeline(p) => (p.layout.tables.len() as u32, p.strides.len() as u32),
+            _ => unreachable!("validated pipeline"),
+        }
+    }
 }
 
 /// Creates the frame's new objects in command order. On a failure the staged objects drop
@@ -277,7 +332,7 @@ fn create(
                 None
             };
             Object::View(Rc::new(View {
-                texture: texture.clone(),
+                desc: texture.desc.clone(),
                 index: t.index,
                 target,
                 slots: device.slots.clone(),
@@ -452,8 +507,9 @@ fn group(
     let mut out = Group {
         views: view_run,
         samplers: sampler_run,
-        textures: vec![],
-        buffers: vec![],
+        reads: vec![],
+        #[cfg(test)]
+        seeded: vec![],
         slots: device.slots.clone(),
     };
     let resource = |binding: u32| {
@@ -494,13 +550,22 @@ fn group(
                     };
                     cx.shader_resource(buffer, &desc, slot);
                 }
-                out.buffers.push((h.index, buffer.clone()));
+                out.reads.push((
+                    Res::Buffer(h.index),
+                    states::binding(kind, entry.visibility),
+                ));
+                #[cfg(test)]
+                if device.seed == crate::tests::Seed::GroupsHoldWhatTheyName {
+                    out.seeded.push(Object::Buffer(buffer.clone()));
+                }
             }
             (&BindingResource::Texture(v), kind) => {
                 let Object::View(view) = find(staged, live, Kind::TextureView, v.index) else {
                     unreachable!("validated view")
                 };
-                let texture = &view.texture;
+                let Object::Texture(texture) = find(staged, live, Kind::Texture, view.index) else {
+                    unreachable!("validated texture")
+                };
                 let array = kind == BindingKind::TextureArray;
                 let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
                     Format: convert::shader_format(texture.desc.format),
@@ -533,7 +598,20 @@ fn group(
                     },
                 };
                 cx.shader_resource(&texture.resource, &desc, slot);
-                out.textures.push((view.index, texture.clone()));
+                out.reads.push((
+                    Res::Texture(view.index),
+                    states::binding(kind, entry.visibility),
+                ));
+                #[cfg(test)]
+                match device.seed {
+                    crate::tests::Seed::GroupsHoldWhatTheyName => {
+                        out.seeded.push(Object::Texture(texture.clone()))
+                    }
+                    crate::tests::Seed::GroupsHoldViews => {
+                        out.seeded.push(Object::View(view.clone()))
+                    }
+                    _ => {}
+                }
             }
             _ => unreachable!("validated binding kind"),
         }

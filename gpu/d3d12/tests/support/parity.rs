@@ -1,12 +1,13 @@
 //! Parity with the reference executor on the same adapter, over the recorded frames the
 //! offscreen Vulkan executor's checks replay (LLP 1187 D6.2): every reply agrees in kind,
-//! submission and generation, and every readback byte is equal.
+//! submission and generation, every readback byte is equal, and the barriers the executor
+//! derived over its native objects are the ones derived from the frames alone.
 use super::*;
 use exact_gpu_wgpu::{WgpuDevice, WgpuShaderSource};
 
 #[allow(dead_code)]
 #[path = "../../../vulkan/tests/support/fixtures.rs"]
-mod fixtures;
+pub(super) mod fixtures;
 
 fn oracle(caps: Capabilities) -> Result<WgpuDevice, String> {
     pollster::block_on(WgpuDevice::new_native_comparison(caps))
@@ -86,6 +87,7 @@ pub(super) fn pixels(name: &str, actual: &[Reply], expected: &[Reply]) -> usize 
 /// Replays one case on both executors. A case whose indirect draw needs a capability this
 /// executor does not grant is refused by name, and its direct equivalent is compared.
 pub(super) fn parity(case: &fixtures::Case, drop_draw: bool) -> usize {
+    let traces = super::barriers::derive(&super::barriers::as_run(case), states::Rule::Kept);
     let (mut dx, direct) = match D3d12Device::with_debug_layer(case.capabilities) {
         Ok(device) => (device, None),
         Err(e) if case.direct.is_some() && e.contains("ungranted Direct3D 12 capabilities") => {
@@ -123,6 +125,7 @@ pub(super) fn parity(case: &fixtures::Case, drop_draw: bool) -> usize {
         .unwrap();
     dx.register_shaders(records.into_iter().map(|(_, r)| r).collect())
         .unwrap();
+    super::barriers::calls(&dx);
     let mut bytes = 0;
     for (i, frame) in frames.iter().enumerate() {
         let id = SubmissionId(i as u64 + 1);
@@ -158,6 +161,12 @@ pub(super) fn parity(case: &fixtures::Case, drop_draw: bool) -> usize {
         let expected = replay(&mut reference, id, &expected_frame);
         let actual = replay(&mut dx, id, &changed);
         bytes += pixels(case.name, &actual, &expected);
+        assert_eq!(
+            super::barriers::canonical(&super::barriers::calls(&dx)),
+            super::barriers::canonical(&traces[i]),
+            "{}: frame {i}: the barrier calls made differ from the frames' own trace",
+            case.name
+        );
     }
     assert_clean(dx, case.name);
     bytes

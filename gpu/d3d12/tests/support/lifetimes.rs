@@ -4,8 +4,9 @@
 use super::*;
 
 /// A list executed before its signal failed may still write its readback buffer: the frame
-/// is refused, the device is taken as lost, and the readback buffer stays with the frame in
-/// flight until a later signal on the queue shows the list complete.
+/// is committed, since a refusal commits nothing, its failure is a fault of the submission,
+/// the device is taken as lost, and the readback buffer stays with the frame in flight until
+/// a later signal on the queue shows the list complete.
 #[test]
 fn a_failed_signal_keeps_the_readback_buffer() {
     let _serial = serial();
@@ -13,16 +14,18 @@ fn a_failed_signal_keeps_the_readback_buffer() {
     device.cx().fail_signal.set(true);
     device.submit(SubmissionId(1), &clear_frame(ATTACHMENT));
     let replies = device.poll();
+    for body in ["Committed", "Fault", "DeviceLost"] {
+        assert!(
+            replies
+                .iter()
+                .any(|r| format!("{:?}", r.body).starts_with(body)),
+            "no {body}: {replies:?}"
+        );
+    }
     assert!(
-        replies
+        !replies
             .iter()
-            .any(|r| r.submission == SubmissionId(1) && matches!(r.body, ReplyBody::Refused(_))),
-        "{replies:?}"
-    );
-    assert!(
-        replies
-            .iter()
-            .any(|r| matches!(r.body, ReplyBody::DeviceLost { .. })),
+            .any(|r| matches!(r.body, ReplyBody::Refused(_))),
         "{replies:?}"
     );
     assert_eq!(device.flight.len(), 1);
@@ -91,7 +94,7 @@ fn teardown_leg() {
     device.submit(SubmissionId(1), &clear_frame(ATTACHMENT));
     device.poll();
     device.cx().fail_signal.set(false);
-    device.cx().wait_times_out.set(true);
+    device.cx().wait_times_out.set(Some(0));
     let context = Rc::downgrade(device.cx.as_ref().unwrap());
     drop(device);
     println!("context kept: {}", context.upgrade().is_some());

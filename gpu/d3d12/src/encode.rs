@@ -1,18 +1,17 @@
-//! A frame's work recorded into one command list (LLP 1187 D4.1), with each resource moved to
-//! the state its next use needs.
-//!
-//! The state tracker is the simplest correct one: one state for a whole resource. A texture
-//! keeps its state across frames and is moved explicitly before every use, so it is never
-//! promoted implicitly and never decays. A buffer decays to the common state after every
-//! submission, so its state starts there in each frame. Reads of a buffer share one state,
-//! `GENERIC_READ`.
+//! A frame's work recorded into one command list (LLP 1187 D4.1), with the barriers the state
+//! tracker derives for it recorded at their transition points, and its uploads staged in runs
+//! of at most 2 MiB (LLP 1187 D2, uploads).
 use crate::{
     D3d12Device, convert,
     ffi::{self, Encoder, Place, Transition},
-    objects::{Group, Object, Objects, Pipeline, Texture, find},
+    objects::{Group, Named, Object, Objects, Pipeline, Texture, find},
+    states::{self, Plan, Point, Res},
 };
 use exact_gpu_device::*;
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 use windows::Win32::{
     Foundation::RECT,
     Graphics::{
@@ -21,9 +20,8 @@ use windows::Win32::{
     },
 };
 
-pub(crate) type State = D3D12_RESOURCE_STATES;
-const SAMPLED: State = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
-const UPLOAD_CHUNK: u64 = 2 << 20;
+/// Every upload chunk's size, and so the longest run one copy reads.
+pub(crate) const RUN: u64 = 2 << 20;
 
 type Failed = (u32, &'static str, ffi::Error);
 
@@ -56,6 +54,30 @@ impl Readback {
     }
 }
 
+/// Idle upload chunks, each `RUN` bytes. A chunk returns only after the fence value of its
+/// submission; at most three times the chunks of the last accepted upload frame stay idle.
+#[derive(Default)]
+pub(crate) struct Belt {
+    pub idle: Vec<Rc<ffi::Resource>>,
+    quota: usize,
+}
+
+impl Belt {
+    /// Takes back chunks whose submission completed, or that a refused frame took.
+    pub fn give(&mut self, chunks: Vec<Rc<ffi::Resource>>) {
+        self.idle.extend(chunks);
+        self.idle.truncate(self.quota);
+    }
+
+    /// Sets the quota from an accepted frame's chunk count; a frame without uploads keeps it.
+    pub fn accepted(&mut self, chunks: usize) {
+        if chunks != 0 {
+            self.quota = 3 * chunks;
+            self.idle.truncate(self.quota);
+        }
+    }
+}
+
 /// A native view's 32-bit length. Buffers are at most 2 GiB (preflight), so every bound
 /// range fits.
 fn length(n: u64, i: u32) -> Result<u32, Failed> {
@@ -83,46 +105,6 @@ pub(crate) fn has_work(frame: &Frame) -> bool {
     })
 }
 
-/// The rows of a texture write: its byte pitch in the upload chunk and its size there.
-fn upload_rows(texture: &Texture, region: &Rect) -> (u32, u64) {
-    let pitch = (region.width * texture.desc.format.bytes_per_pixel())
-        .next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
-    (pitch, u64::from(pitch) * u64::from(region.height))
-}
-
-/// The tracked states of one frame: textures over the accepted ones, buffers from common.
-struct Tracker<'a> {
-    accepted: &'a BTreeMap<u32, State>,
-    textures: BTreeMap<u32, State>,
-    buffers: BTreeMap<u32, State>,
-}
-
-impl Tracker<'_> {
-    fn texture(&mut self, index: u32, after: State) -> Option<(State, State)> {
-        let before = self
-            .textures
-            .get(&index)
-            .or_else(|| self.accepted.get(&index))
-            .copied()
-            .unwrap_or(D3D12_RESOURCE_STATE_COMMON);
-        (before != after).then(|| {
-            self.textures.insert(index, after);
-            (before, after)
-        })
-    }
-    fn buffer(&mut self, index: u32, after: State) -> Option<(State, State)> {
-        let before = self
-            .buffers
-            .get(&index)
-            .copied()
-            .unwrap_or(D3D12_RESOURCE_STATE_COMMON);
-        (before != after).then(|| {
-            self.buffers.insert(index, after);
-            (before, after)
-        })
-    }
-}
-
 /// What a pass has bound and not yet applied.
 #[derive(Default)]
 struct Bound {
@@ -138,56 +120,62 @@ struct Recorder<'a> {
     enc: &'a Encoder,
     frame: &'a Frame,
     staged: &'a Objects,
-    chunk: Option<Rc<ffi::Resource>>,
+    plan: &'a Plan,
+    /// The surfaces this frame acquired a back buffer of.
+    acquired: &'a BTreeSet<u32>,
+    /// The next batch of `plan` to record.
+    next: usize,
+    /// The frame's upload chunks, the last being filled, and its bytes used.
+    chunks: Vec<Rc<ffi::Resource>>,
     used: u64,
 }
 
-pub(crate) type Recorded = (
-    BTreeMap<u32, State>,
-    Option<Rc<ffi::Resource>>,
-    Vec<Readback>,
-);
+pub(crate) type Recorded = (Plan, Vec<Rc<ffi::Resource>>, Vec<Readback>);
 
 /// Records the frame into `enc`. Nothing it changes on the device is published unless the
-/// caller submits: the texture states are returned, and the chunk and readbacks travel with
-/// the submission.
+/// caller submits: the plan's texture states are returned to commit, and the chunks and
+/// readbacks travel with the submission.
 pub(crate) fn record(
     device: &mut D3d12Device,
     enc: &Encoder,
     frame: &Frame,
     staged: &Objects,
+    acquired: &BTreeSet<u32>,
 ) -> Result<Recorded, Failed> {
+    let named = Named {
+        staged,
+        live: &device.objects,
+        acquired,
+    };
+    let plan = states::plan(frame, &named, &device.states, device.rule());
     enc.begin(device.cx()).map_err(|e| (0, "command list", e))?;
     let mut r = Recorder {
         device,
         enc,
         frame,
         staged,
-        chunk: None,
+        plan: &plan,
+        acquired,
+        next: 0,
+        chunks: vec![],
         used: 0,
     };
-    r.reserve()?;
-    let accepted = std::mem::take(&mut r.device.states);
-    let mut tracker = Tracker {
-        accepted: &accepted,
-        textures: BTreeMap::new(),
-        buffers: BTreeMap::new(),
-    };
-    let result = r.commands(&mut tracker);
-    let textures = std::mem::take(&mut tracker.textures);
-    r.device.states = accepted;
-    let readbacks = match result {
-        Ok(readbacks) => readbacks,
+    let result = r.commands().and_then(|readbacks| {
+        #[cfg(test)]
+        enc.mark("end".into());
+        r.flush(Point::End);
+        debug_assert_eq!(r.next, plan.batches.len(), "every batch recorded");
+        enc.close(r.device.cx()).map_err(|e| (0, "close", e))?;
+        Ok(readbacks)
+    });
+    let chunks = std::mem::take(&mut r.chunks);
+    match result {
+        Ok(readbacks) => Ok((plan, chunks, readbacks)),
         Err(e) => {
-            r.device.chunks.extend(r.chunk.take());
-            return Err(e);
+            r.device.belt.give(chunks);
+            Err(e)
         }
-    };
-    if let Err(e) = enc.close() {
-        r.device.chunks.extend(r.chunk.take());
-        return Err((0, "close", e));
     }
-    Ok((textures, r.chunk.take(), readbacks))
 }
 
 impl Recorder<'_> {
@@ -213,115 +201,198 @@ impl Recorder<'_> {
         }
     }
 
-    /// Takes one upload chunk large enough for every write of the frame: a completed chunk
-    /// when one is, else a new one of at least 2 MiB.
-    fn reserve(&mut self) -> Result<(), Failed> {
-        let mut need = 0u64;
-        let frame = self.frame;
-        for c in &frame.commands {
-            match c {
-                Command::WriteBuffer { bytes, .. } => {
-                    need = need.next_multiple_of(16) + u64::from(bytes.length);
-                }
-                Command::WriteTexture(h, region, ..) | Command::WriteTextureMip(h, region, ..) => {
-                    let texture = self.texture(h.index);
-                    need = need.next_multiple_of(u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT))
-                        + upload_rows(&texture, region).1;
-                }
-                _ => {}
-            }
+    /// Records the plan's batch at `point`, if it has one, in one barrier call.
+    fn flush(&mut self, point: Point) {
+        let Some((at, barriers)) = self.plan.batches.get(self.next) else {
+            return;
+        };
+        if *at != point {
+            return;
         }
-        if need == 0 {
-            return Ok(());
+        self.next += 1;
+        let raws: Vec<_> = barriers.iter().map(|b| self.native(b.res)).collect();
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut transitions: Vec<_> = barriers
+            .iter()
+            .zip(&raws)
+            .map(|(b, raw)| Transition {
+                resource: raw,
+                subresource: b.sub,
+                before: b.before,
+                after: b.after,
+            })
+            .collect();
+        #[cfg(test)]
+        if self.device.seed == crate::tests::Seed::ReorderedBatches {
+            transitions.reverse();
+        }
+        self.device.counters.barriers(transitions.len() as u64);
+        self.device.counters.barrier_calls(1);
+        self.enc.barriers(&transitions);
+    }
+
+    fn native(&self, res: Res) -> ID3D12Resource {
+        match res {
+            Res::Buffer(index) => self.buffer(index).raw.clone(),
+            Res::Texture(index) => self.texture(index).resource.raw.clone(),
+            Res::Surface(id) => self.device.back_buffer(id),
+        }
+    }
+
+    /// Reserves `len` bytes at `align` in the frame's last chunk, or at the start of a new
+    /// one: an idle chunk whose submission completed, else one made.
+    fn reserve(&mut self, len: u64, align: u64) -> Result<(Rc<ffi::Resource>, u64), Failed> {
+        let at = self.used.next_multiple_of(align);
+        if let Some(chunk) = self.chunks.last()
+            && at + len <= chunk.size
+        {
+            self.used = at + len;
+            self.device.counters.upload_reserved(len);
+            return Ok((chunk.clone(), at));
         }
         #[cfg(test)]
-        if self.device.seed == crate::tests::Seed::FailReservation {
+        if matches!(
+            self.device.seed,
+            crate::tests::Seed::FailReservation | crate::tests::Seed::ForgetAcquisition
+        ) {
             return Err((
                 0,
                 "upload chunk",
                 ffi::Error::from(windows::Win32::Foundation::E_OUTOFMEMORY),
             ));
         }
-        let chunks = &mut self.device.chunks;
-        if let Some(at) = chunks.iter().position(|c| c.size >= need) {
-            self.chunk = Some(chunks.swap_remove(at));
-            return Ok(());
+        let chunk = match self.device.belt.idle.pop() {
+            Some(chunk) => chunk,
+            None => {
+                #[cfg(test)]
+                let size = match self.device.seed {
+                    crate::tests::Seed::LongRuns => len.max(RUN),
+                    _ => RUN,
+                };
+                #[cfg(not(test))]
+                let size = RUN;
+                let made = self
+                    .device
+                    .cx()
+                    .buffer(size, ffi::Memory::Upload)
+                    .map_err(|e| (0, "upload chunk", e))?;
+                self.device.counters.upload_chunks(1);
+                Rc::new(made)
+            }
+        };
+        self.chunks.push(chunk.clone());
+        self.used = len;
+        self.device.counters.upload_reserved(len);
+        Ok((chunk, 0))
+    }
+
+    /// The bytes a run may take at `align`: what the last chunk has left, or a whole chunk.
+    fn room(&self, align: u64) -> u64 {
+        let left = self.chunks.last().map_or(0, |c| {
+            c.size.saturating_sub(self.used.next_multiple_of(align))
+        });
+        if left == 0 { RUN } else { left }
+    }
+
+    /// Copies `data` into `target` at `offset` in runs of at most one chunk each.
+    fn write_buffer(
+        &mut self,
+        target: &ffi::Resource,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<(), Failed> {
+        let mut done = 0;
+        while done < data.len() {
+            #[cfg(test)]
+            let room = match self.device.seed {
+                crate::tests::Seed::LongRuns => data.len() as u64,
+                _ => self.room(16),
+            };
+            #[cfg(not(test))]
+            let room = self.room(16);
+            let take = (data.len() - done).min(room as usize);
+            let (chunk, at) = self.reserve(take as u64, 16)?;
+            self.device
+                .cx()
+                .upload(&chunk, at, &data[done..done + take]);
+            self.enc
+                .copy_buffer(target, offset + done as u64, &chunk, at, take as u64);
+            self.device.counters.upload_bytes(take as u64);
+            self.device.counters.upload_runs(1);
+            done += take;
         }
-        let chunk = self
-            .device
-            .cx()
-            .buffer(need.max(UPLOAD_CHUNK), ffi::Memory::Upload)
-            .map_err(|e| (0, "upload chunk", e))?;
-        self.device.counters.upload_chunks(1);
-        self.chunk = Some(Rc::new(chunk));
         Ok(())
     }
 
-    /// Places `bytes` in the chunk at the next multiple of `align` and returns its offset.
-    fn upload(
+    /// Copies a texture region in bands of rows, each band one run in one chunk at the
+    /// placement alignment, each row at the pitch alignment.
+    fn write_texture(
         &mut self,
-        align: u64,
-        len: u64,
-        write: impl FnOnce(&ffi::Context, &ffi::Resource, u64),
-    ) -> (Rc<ffi::Resource>, u64) {
-        let chunk = self.chunk.clone().expect("reserved for every write");
-        let at = self.used.next_multiple_of(align);
-        write(self.device.cx(), &chunk, at);
-        self.used = at + len;
-        self.device.counters.upload_bytes(len);
-        (chunk, at)
-    }
-
-    fn barriers(&mut self, transitions: &[Transition<'_>]) {
-        self.device.counters.barriers(transitions.len() as u64);
-        self.enc.barriers(transitions);
-    }
-
-    fn move_texture(
-        &mut self,
-        tracker: &mut Tracker<'_>,
-        index: u32,
         texture: &Texture,
-        after: State,
-    ) {
-        if let Some((before, after)) = tracker.texture(index, after) {
-            #[cfg(test)]
-            if self.device.seed == crate::tests::Seed::SkipCopySourceTransition
-                && after == D3D12_RESOURCE_STATE_COPY_SOURCE
-            {
-                return;
+        subresource: u32,
+        region: &Rect,
+        data: &[u8],
+        source_pitch: usize,
+    ) -> Result<(), Failed> {
+        let width = (region.width * texture.desc.format.bytes_per_pixel()) as usize;
+        let pitch = (width as u32).next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+        let align = u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+        let mut row = 0;
+        while row < region.height {
+            let fits = match self.room(align) / u64::from(pitch) {
+                0 => RUN / u64::from(pitch),
+                fits => fits,
+            };
+            let rows = (fits as u32).min(region.height - row);
+            let (chunk, at) = self.reserve(u64::from(pitch) * u64::from(rows), align)?;
+            for r in 0..rows as usize {
+                let from = (row as usize + r) * source_pitch;
+                let place = at + (r * pitch as usize) as u64;
+                self.device
+                    .cx()
+                    .upload(&chunk, place, &data[from..from + width]);
             }
-            self.barriers(&[Transition {
-                resource: &texture.resource.raw,
-                before,
-                after,
-            }]);
+            let (mut footprint, _) = self.device.cx().footprint(&texture.native, subresource);
+            footprint.Offset = at;
+            footprint.Footprint.Width = region.width;
+            footprint.Footprint.Height = rows;
+            footprint.Footprint.Depth = 1;
+            footprint.Footprint.RowPitch = pitch;
+            self.enc.copy_texture(
+                Place::Subresource(&texture.resource.raw, subresource),
+                region.x,
+                region.y + row,
+                Place::Footprint(&chunk.raw, footprint),
+                None,
+            );
+            self.device
+                .counters
+                .upload_bytes((width * rows as usize) as u64);
+            self.device.counters.upload_runs(1);
+            row += rows;
         }
+        Ok(())
     }
 
-    fn move_buffer(
-        &mut self,
-        tracker: &mut Tracker<'_>,
-        index: u32,
-        buffer: &ffi::Resource,
-        after: State,
-    ) {
-        if let Some((before, after)) = tracker.buffer(index, after) {
-            self.barriers(&[Transition {
-                resource: &buffer.raw,
-                before,
-                after,
-            }]);
-        }
-    }
-
-    fn commands(&mut self, tracker: &mut Tracker<'_>) -> Result<Vec<Readback>, Failed> {
+    fn commands(&mut self) -> Result<Vec<Readback>, Failed> {
         let mut readbacks = Vec::new();
         let mut pass: Option<(PassDesc, Size)> = None;
         let mut bound = Bound::default();
         let frame = self.frame;
         for (i, c) in frame.commands.iter().enumerate() {
             let i = i as u32;
+            #[cfg(test)]
+            {
+                self.enc.mark(format!("before {i}"));
+                let next_pass = frame.commands.get(i as usize + 2);
+                if self.device.seed == crate::tests::Seed::EarlyBatches
+                    && matches!(c, Command::Draw(..))
+                    && matches!(next_pass, Some(Command::BeginRenderPass(_)))
+                {
+                    self.flush(Point::Before(i + 2));
+                }
+            }
+            self.flush(Point::Before(i));
             match c {
                 Command::WriteBuffer {
                     buffer,
@@ -330,17 +401,7 @@ impl Recorder<'_> {
                 } if bytes.length != 0 => {
                     let data = arena(frame, *bytes).expect("validated range");
                     let target = self.buffer(buffer.index);
-                    self.move_buffer(
-                        tracker,
-                        buffer.index,
-                        &target,
-                        D3D12_RESOURCE_STATE_COPY_DEST,
-                    );
-                    let (chunk, at) = self.upload(16, data.len() as u64, |cx, chunk, at| {
-                        cx.upload(chunk, at, data)
-                    });
-                    self.enc
-                        .copy_buffer(&target, *offset, &chunk, at, data.len() as u64);
+                    self.write_buffer(&target, *offset, data)?;
                 }
                 Command::WriteTexture(h, region, bytes, row, layer)
                 | Command::WriteTextureMip(h, region, bytes, row, layer, _) => {
@@ -350,35 +411,8 @@ impl Recorder<'_> {
                     };
                     let texture = self.texture(h.index);
                     let data = arena(frame, *bytes).expect("validated range");
-                    let (pitch, len) = upload_rows(&texture, region);
-                    let width = (region.width * texture.desc.format.bytes_per_pixel()) as usize;
-                    let source = *row as usize;
-                    let (chunk, at) = self.upload(
-                        u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT),
-                        len,
-                        |cx, chunk, at| {
-                            for r in 0..region.height as usize {
-                                let from = &data[r * source..r * source + width];
-                                cx.upload(chunk, at + (r * pitch as usize) as u64, from);
-                            }
-                        },
-                    );
                     let subresource = mip + layer * texture.levels;
-                    let (mut footprint, _) =
-                        self.device.cx().footprint(&texture.native, subresource);
-                    footprint.Offset = at;
-                    footprint.Footprint.Width = region.width;
-                    footprint.Footprint.Height = region.height;
-                    footprint.Footprint.Depth = 1;
-                    footprint.Footprint.RowPitch = pitch;
-                    self.move_texture(tracker, h.index, &texture, D3D12_RESOURCE_STATE_COPY_DEST);
-                    self.enc.copy_texture(
-                        Place::Subresource(&texture.resource.raw, subresource),
-                        region.x,
-                        region.y,
-                        Place::Footprint(&chunk.raw, footprint),
-                        None,
-                    );
+                    self.write_texture(&texture, subresource, region, data, *row as usize)?;
                 }
                 Command::CopyTexture {
                     source,
@@ -388,13 +422,6 @@ impl Recorder<'_> {
                     y,
                 } => {
                     let (from, to) = (self.texture(source.index), self.texture(target.index));
-                    self.move_texture(
-                        tracker,
-                        source.index,
-                        &from,
-                        D3D12_RESOURCE_STATE_COPY_SOURCE,
-                    );
-                    self.move_texture(tracker, target.index, &to, D3D12_RESOURCE_STATE_COPY_DEST);
                     let whole = (region.x, region.y, region.width, region.height)
                         == (0, 0, from.desc.size.width, from.desc.size.height);
                     let area = D3D12_BOX {
@@ -415,12 +442,6 @@ impl Recorder<'_> {
                 }
                 Command::ReadTexture { texture, into } => {
                     let source = self.texture(texture.index);
-                    self.move_texture(
-                        tracker,
-                        texture.index,
-                        &source,
-                        D3D12_RESOURCE_STATE_COPY_SOURCE,
-                    );
                     let (footprint, total) = self.device.cx().footprint(&source.native, 0);
                     let pool = &mut self.device.readback_buffers;
                     let buffer = match pool.iter().position(|b| b.size >= total) {
@@ -451,20 +472,31 @@ impl Recorder<'_> {
                     });
                 }
                 Command::Present {
-                    target: PresentTarget::SharedTexture(h),
-                } => {
-                    let texture = self.texture(h.index);
-                    self.move_texture(tracker, h.index, &texture, SAMPLED);
+                    target: PresentTarget::Surface { surface, texture },
+                } if self.acquired.contains(&surface.0) => {
+                    let source = self.texture(texture.index);
+                    let target = self.device.back_buffer(surface.0);
+                    self.enc.copy_texture(
+                        Place::Subresource(&target, 0),
+                        0,
+                        0,
+                        Place::Subresource(&source.resource.raw, 0),
+                        None,
+                    );
+                    #[cfg(test)]
+                    if let Some(into) = self.device.capture {
+                        readbacks.push(self.capture(i, &target, &source, into)?);
+                    }
                 }
-                Command::Present { .. } => unreachable!("refused by preflight"),
+                Command::Present { .. } => {}
                 Command::BeginRenderPass(desc) => {
-                    let size = self.begin_pass(tracker, desc);
+                    let size = self.begin_pass(desc);
                     pass = Some((desc.clone(), size));
                     bound = Bound::default();
                 }
                 Command::EndRenderPass => {
                     let (desc, _) = pass.take().expect("validated pass");
-                    self.end_pass(tracker, &desc);
+                    self.end_pass(i, &desc);
                 }
                 Command::SetPipeline(h) => {
                     let Object::Pipeline(p) = self.object(Kind::RenderPipeline, h.index) else {
@@ -480,21 +512,11 @@ impl Recorder<'_> {
                     let Object::Group(g) = self.object(Kind::BindGroup, h.index) else {
                         unreachable!("validated group")
                     };
-                    let g = g.clone();
-                    for (index, buffer) in &g.buffers {
-                        self.move_buffer(
-                            tracker,
-                            *index,
-                            buffer,
-                            D3D12_RESOURCE_STATE_GENERIC_READ,
-                        );
-                    }
-                    bound.groups.insert(*slot, g);
+                    bound.groups.insert(*slot, g.clone());
                     bound.groups_dirty = true;
                 }
                 Command::SetVertexBuffer(slot, h, offset, size) => {
                     let buffer = self.buffer(h.index);
-                    self.move_buffer(tracker, h.index, &buffer, D3D12_RESOURCE_STATE_GENERIC_READ);
                     let view = D3D12_VERTEX_BUFFER_VIEW {
                         BufferLocation: buffer.va + offset,
                         SizeInBytes: length(*size, i)?,
@@ -505,7 +527,6 @@ impl Recorder<'_> {
                 }
                 Command::SetIndexBuffer(h, format, offset, size) => {
                     let buffer = self.buffer(h.index);
-                    self.move_buffer(tracker, h.index, &buffer, D3D12_RESOURCE_STATE_GENERIC_READ);
                     self.enc.index_buffer(D3D12_INDEX_BUFFER_VIEW {
                         BufferLocation: buffer.va + offset,
                         SizeInBytes: length(*size, i)?,
@@ -569,6 +590,48 @@ impl Recorder<'_> {
         Ok(readbacks)
     }
 
+    /// Reads back the back buffer a present just copied into, in the same list, leaving it in
+    /// the copy-destination state the tracker expects.
+    #[cfg(test)]
+    fn capture(
+        &mut self,
+        i: u32,
+        target: &ID3D12Resource,
+        source: &Texture,
+        into: ReadbackId,
+    ) -> Result<Readback, Failed> {
+        let (footprint, total) = self.device.cx().footprint(&source.native, 0);
+        let buffer = self
+            .device
+            .cx()
+            .buffer(total, ffi::Memory::Readback)
+            .map_err(|e| (i, "readback buffer", e))?;
+        let moved = |before, after| Transition {
+            resource: target,
+            subresource: None,
+            before,
+            after,
+        };
+        self.enc
+            .barriers(&[moved(states::COPY_DEST, states::COPY_SOURCE)]);
+        self.enc.copy_texture(
+            Place::Footprint(&buffer.raw, footprint),
+            0,
+            0,
+            Place::Subresource(target, 0),
+            None,
+        );
+        self.enc
+            .barriers(&[moved(states::COPY_SOURCE, states::COPY_DEST)]);
+        Ok(Readback {
+            buffer: Rc::new(buffer),
+            id: into,
+            size: source.desc.size,
+            format: source.desc.format,
+            pitch: footprint.Footprint.RowPitch,
+        })
+    }
+
     /// Binds what changed since the last draw: every group after a pipeline change, and the
     /// vertex buffers with the bound pipeline's strides.
     fn apply(&mut self, bound: &mut Bound) {
@@ -602,17 +665,11 @@ impl Recorder<'_> {
         }
     }
 
-    fn begin_pass(&mut self, tracker: &mut Tracker<'_>, desc: &PassDesc) -> Size {
+    fn begin_pass(&mut self, desc: &PassDesc) -> Size {
         let mut colors = Vec::new();
         let mut size = None;
         for a in &desc.colors {
             let view = self.view(a.view.index);
-            self.move_texture(
-                tracker,
-                view.index,
-                &view.texture,
-                D3D12_RESOURCE_STATE_RENDER_TARGET,
-            );
             let handle = self
                 .device
                 .cx()
@@ -622,16 +679,10 @@ impl Recorder<'_> {
                 self.enc.clear_color(handle, c.map(|v| v.value()));
             }
             colors.push(handle);
-            size.get_or_insert(view.texture.desc.size);
+            size.get_or_insert(view.desc.size);
         }
         let depth = desc.depth.as_ref().map(|a| {
             let view = self.view(a.view.index);
-            self.move_texture(
-                tracker,
-                view.index,
-                &view.texture,
-                D3D12_RESOURCE_STATE_DEPTH_WRITE,
-            );
             let handle = self
                 .device
                 .cx()
@@ -640,13 +691,9 @@ impl Recorder<'_> {
             if let DepthLoad::Clear(d) = &a.load {
                 self.enc.clear_depth(handle, d.value());
             }
-            size.get_or_insert(view.texture.desc.size);
+            size.get_or_insert(view.desc.size);
             handle
         });
-        for t in &desc.reads {
-            let texture = self.texture(t.index);
-            self.move_texture(tracker, t.index, &texture, SAMPLED);
-        }
         self.enc.targets(&colors, depth);
         let size = size.expect("validated attachment");
         self.enc.viewport(D3D12_VIEWPORT {
@@ -668,36 +715,34 @@ impl Recorder<'_> {
 
     /// Resolves, then zeroes every attachment the pass discards: a discarded texture reads
     /// as zero, as on the reference.
-    fn end_pass(&mut self, tracker: &mut Tracker<'_>, desc: &PassDesc) {
+    fn end_pass(&mut self, at: u32, desc: &PassDesc) {
+        #[cfg(test)]
+        self.enc.mark(format!("resolve {at}"));
+        #[cfg(test)]
+        let late = self.device.seed == crate::tests::Seed::LateResolveBarriers;
+        #[cfg(not(test))]
+        let late = false;
+        if !late {
+            self.flush(Point::Resolve(at));
+        }
         for a in &desc.colors {
             let Some(resolve) = a.resolve else { continue };
             let (src, dst) = (self.view(a.view.index), self.view(resolve.index));
-            self.move_texture(
-                tracker,
-                src.index,
-                &src.texture,
-                D3D12_RESOURCE_STATE_RESOLVE_SOURCE,
-            );
-            self.move_texture(
-                tracker,
-                dst.index,
-                &dst.texture,
-                D3D12_RESOURCE_STATE_RESOLVE_DEST,
-            );
+            let (from, to) = (self.texture(src.index), self.texture(dst.index));
             self.enc.resolve(
-                &dst.texture.resource,
-                &src.texture.resource,
-                convert::view_format(src.texture.desc.format),
+                &to.resource,
+                &from.resource,
+                convert::view_format(src.desc.format),
             );
         }
+        if late {
+            self.flush(Point::Resolve(at));
+        }
+        #[cfg(test)]
+        self.enc.mark(format!("discard {at}"));
+        self.flush(Point::Discard(at));
         for a in desc.colors.iter().filter(|a| a.store == Store::Discard) {
             let view = self.view(a.view.index);
-            self.move_texture(
-                tracker,
-                view.index,
-                &view.texture,
-                D3D12_RESOURCE_STATE_RENDER_TARGET,
-            );
             let handle = self
                 .device
                 .cx()
@@ -707,12 +752,6 @@ impl Recorder<'_> {
         }
         if let Some(a) = desc.depth.as_ref().filter(|a| a.store == Store::Discard) {
             let view = self.view(a.view.index);
-            self.move_texture(
-                tracker,
-                view.index,
-                &view.texture,
-                D3D12_RESOURCE_STATE_DEPTH_WRITE,
-            );
             let handle = self
                 .device
                 .cx()

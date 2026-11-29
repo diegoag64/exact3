@@ -7,6 +7,8 @@ mod encode;
 mod ffi;
 mod objects;
 mod preflight;
+mod present;
+mod states;
 
 use exact_gpu_device::*;
 use exact_gpu_manifest::dxil::BakedDxilShader;
@@ -14,7 +16,7 @@ pub use ffi::DebugLayer;
 use objects::{Object, Objects, Slots};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -42,9 +44,12 @@ counters!(
     root_signatures,
     draws,
     barriers,
+    barrier_calls,
     upload_chunks,
-    readback_buffers,
+    upload_runs,
     upload_bytes,
+    upload_reserved,
+    readback_buffers,
 );
 
 /// A submitted frame: its fence value, what its list and copies hold until then, and the
@@ -53,7 +58,7 @@ struct Flight {
     serial: u64,
     id: SubmissionId,
     encoder: ffi::Encoder,
-    chunk: Option<Rc<ffi::Resource>>,
+    chunks: Vec<Rc<ffi::Resource>>,
     readbacks: Vec<encode::Readback>,
 }
 
@@ -63,8 +68,9 @@ type Held = (
     VecDeque<(u64, Object)>,
     Objects,
     Vec<ffi::Encoder>,
+    encode::Belt,
     Vec<Rc<ffi::Resource>>,
-    Vec<Rc<ffi::Resource>>,
+    BTreeMap<u32, present::Surface>,
 );
 
 /// A device's native state that a submitted list may still reach: its frames in flight,
@@ -116,15 +122,17 @@ pub struct D3d12Device {
     table: ResourceTable,
     shaders: BTreeMap<ShaderKey, Rc<BakedDxilShader>>,
     objects: Objects,
-    /// Each texture's state at the end of the last accepted frame; buffers decay to the
-    /// common state after every submission, so only textures are kept.
-    states: BTreeMap<u32, encode::State>,
+    /// Each texture subresource's state at the end of the last accepted frame; buffers decay
+    /// to the common state after every submission, so only textures are kept.
+    states: states::Committed,
     slots: Rc<RefCell<Slots>>,
     flight: VecDeque<Flight>,
     retired: VecDeque<(u64, Object)>,
     encoders: Vec<ffi::Encoder>,
-    chunks: Vec<Rc<ffi::Resource>>,
+    belt: encode::Belt,
     readback_buffers: Vec<Rc<ffi::Resource>>,
+    /// Attached surfaces by identity.
+    surfaces: BTreeMap<u32, present::Surface>,
     replies: Vec<Reply>,
     serial: u64,
     completed: u64,
@@ -132,6 +140,12 @@ pub struct D3d12Device {
     counters: Counters,
     #[cfg(test)]
     seed: tests::Seed,
+    /// Reads back each surface's back buffer after a present copies into it, under this id.
+    #[cfg(test)]
+    capture: Option<ReadbackId>,
+    /// How long a wait for a fence value lasts before it times out.
+    #[cfg(test)]
+    wait_limit: Duration,
 }
 
 const OPEN: &str = "a device is open except while recovery replaces it";
@@ -194,8 +208,9 @@ impl D3d12Device {
             flight: VecDeque::new(),
             retired: VecDeque::new(),
             encoders: vec![],
-            chunks: vec![],
+            belt: encode::Belt::default(),
             readback_buffers: vec![],
+            surfaces: BTreeMap::new(),
             replies: vec![],
             serial: 0,
             completed: 0,
@@ -203,6 +218,10 @@ impl D3d12Device {
             counters: Counters::default(),
             #[cfg(test)]
             seed: tests::Seed::None,
+            #[cfg(test)]
+            capture: None,
+            #[cfg(test)]
+            wait_limit: Duration::from_secs(10),
         })
     }
 
@@ -230,6 +249,15 @@ impl D3d12Device {
 
     pub(crate) fn cx(&self) -> &ffi::Context {
         self.cx.as_deref().expect(OPEN)
+    }
+
+    /// The rule the state tracker keeps; a test may seed a defect in it.
+    fn rule(&self) -> states::Rule {
+        #[cfg(test)]
+        if let tests::Seed::Tracker(rule) = self.seed {
+            return rule;
+        }
+        states::Rule::Kept
     }
 
     /// The adapter's name, vendor and device identifiers.
@@ -309,7 +337,11 @@ impl D3d12Device {
     /// Whether the fence reaches `value` within ten seconds of 20 ms waits; a removed device
     /// reads as reached, and its removal is found by the caller.
     fn reached(&self, value: u64) -> Result<bool, String> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        #[cfg(test)]
+        let limit = self.wait_limit;
+        #[cfg(not(test))]
+        let limit = Duration::from_secs(10);
+        let deadline = Instant::now() + limit;
         loop {
             if self
                 .cx()
@@ -324,19 +356,32 @@ impl D3d12Device {
         }
     }
 
-    /// Moves the open device's native state into `parked`.
+    /// Releases what completed: the frames in flight and objects retired up to the fence's
+    /// value, and the surfaces whose last present it reached. Then moves the rest of the open
+    /// device's native state into `parked`.
     fn park(&mut self) {
         let Some(cx) = self.cx.take() else {
             return;
         };
+        let done = cx.completed();
+        while self.flight.front().is_some_and(|f| f.serial <= done) {
+            self.flight.pop_front();
+        }
+        self.retired.retain(|(serial, _)| *serial > done);
+        self.surfaces.retain(|_, s| s.last > done);
+        #[cfg(test)]
+        if self.seed == tests::Seed::ReleaseSurfacesAtDrop {
+            self.surfaces.clear();
+        }
         self.parked.push(Parked {
             _held: (
                 std::mem::take(&mut self.flight),
                 std::mem::take(&mut self.retired),
                 std::mem::take(&mut self.objects),
                 std::mem::take(&mut self.encoders),
-                std::mem::take(&mut self.chunks),
+                std::mem::take(&mut self.belt),
                 std::mem::take(&mut self.readback_buffers),
+                std::mem::take(&mut self.surfaces),
             ),
             serial: self.serial,
             cx,
@@ -359,9 +404,16 @@ impl D3d12Device {
         });
     }
 
-    /// The one path for device removal: publishes what completed, faults the oldest
-    /// submission in flight and reports the loss. What the queue may still use stays owned.
+    /// The one path for device removal: faults the oldest submission in flight with `reason`
+    /// and reports the loss. What the queue may still use stays owned.
     fn lose(&mut self, reason: String) {
+        self.lose_after(None, reason);
+    }
+
+    /// As `lose`, for a loss a call of submission `failed` caused, which carries that call's
+    /// fault already: the oldest submission in flight, if another, is given the device's loss,
+    /// not the failed call.
+    fn lose_after(&mut self, failed: Option<SubmissionId>, reason: String) {
         if self.lost {
             return;
         }
@@ -370,10 +422,18 @@ impl D3d12Device {
         if self.seed == tests::Seed::ReleaseOnLoss {
             self.flight.clear();
         }
-        if let Some(oldest) = self.flight.front() {
-            let id = oldest.id;
+        if let Some(oldest) = self.flight.front().map(|f| f.id)
+            && Some(oldest) != failed
+        {
+            let reason = match failed {
+                Some(id) => format!(
+                    "Direct3D 12 device lost while this submission was in flight, when submission {} failed; fix: recover and rebuild",
+                    id.0
+                ),
+                None => reason,
+            };
             self.reply(
-                id,
+                oldest,
                 ReplyBody::Fault {
                     command_index: None,
                     reason,
@@ -386,14 +446,14 @@ impl D3d12Device {
 
     /// The refusal of the command a native failure met, carrying the debug layer's report of
     /// it when the layer is on.
-    fn stopped(&mut self, index: u32, what: &str, error: ffi::Error) -> Refusal {
+    fn stopped(&mut self, id: SubmissionId, index: u32, what: &str, error: ffi::Error) -> Refusal {
         let mut reason = ffi::failure(what, &error);
         for message in self.take_debug_messages() {
             reason.push_str("; ");
             reason.push_str(&message);
         }
         if ffi::removed(&error) {
-            self.lose(reason.clone());
+            self.lose_after(Some(id), reason.clone());
         }
         Refusal {
             command_index: index,
@@ -447,10 +507,11 @@ impl D3d12Device {
                 self.readback_buffers.push(readback.buffer);
             }
             #[cfg(test)]
-            let chunk = f.chunk.filter(|_| self.seed != tests::Seed::DropChunks);
-            #[cfg(not(test))]
-            let chunk = f.chunk;
-            self.chunks.extend(chunk);
+            if self.seed == tests::Seed::DropChunks {
+                self.encoders.push(f.encoder);
+                continue;
+            }
+            self.belt.give(f.chunks);
             self.encoders.push(f.encoder);
         }
         while self
@@ -490,8 +551,10 @@ impl D3d12Device {
         let changes = self.check(frame)?;
         let staged = match objects::stage(self, frame) {
             Ok(staged) => staged,
-            Err((index, what, e)) => return Err(self.stopped(index, what, e)),
+            Err((index, what, e)) => return Err(self.stopped(id, index, what, e)),
         };
+        let mut skipped = BTreeSet::new();
+        let mut faults = vec![];
         if encode::has_work(frame) {
             self.settle();
             if !self.lost && self.flight.len() == 3 {
@@ -510,47 +573,85 @@ impl D3d12Device {
                 Some(encoder) => encoder,
                 None => match self.cx().encoder() {
                     Ok(encoder) => encoder,
-                    Err(e) => return Err(self.stopped(0, "command list", e)),
+                    Err(e) => return Err(self.stopped(id, 0, "command list", e)),
                 },
             };
             self.counters.command_lists(1);
-            let recorded = encode::record(self, &encoder, frame, &staged);
-            let (states, chunk, readbacks) = match recorded {
+            let acquired = self.acquire(frame);
+            let recorded = encode::record(self, &encoder, frame, &staged, &acquired);
+            let (plan, chunks, readbacks) = match recorded {
                 Ok(done) => done,
                 // A list whose recording failed may still be open and never reached the
                 // queue, so it is dropped rather than pooled.
-                Err((index, what, e)) => return Err(self.stopped(index, what, e)),
+                Err((index, what, e)) => {
+                    self.unpresented(&acquired);
+                    return Err(self.stopped(id, index, what, e));
+                }
             };
             let serial = self.serial + 1;
-            if let Err(e) = self.cx().submit(&encoder, serial) {
-                // The list may have reached the queue before its signal failed, so its
-                // completion can no longer be read: the device is taken as lost, the frame is
-                // refused, and everything the list reaches (its readback buffers too) is kept
-                // until its value is reached or removal is confirmed.
-                let refusal = self.stopped(0, "submit", e);
-                self.lose(refusal.reason.clone());
-                self.serial = serial;
-                self.flight.push_back(Flight {
-                    serial,
-                    id,
-                    encoder,
-                    chunk,
-                    readbacks,
-                });
-                self.retired
-                    .extend(staged.into_values().map(|object| (serial, object)));
-                return Err(refusal);
+            let presents: Vec<_> = acquired.iter().map(|s| &self.surfaces[s].chain).collect();
+            let submitted = self.cx().submit(&encoder, serial, &presents);
+            skipped.extend(presented(frame).filter(|s| !acquired.contains(s)));
+            let submitted = match submitted {
+                Ok(submitted) => submitted,
+                // The list did not reach the queue: nothing executed and nothing presented.
+                Err(e) => {
+                    self.unpresented(&acquired);
+                    self.belt.give(chunks);
+                    return Err(self.stopped(id, 0, "submit", e));
+                }
+            };
+            let mut statuses = submitted.statuses.into_iter();
+            let mut unqueued = BTreeSet::new();
+            for &surface in &acquired {
+                self.surfaces
+                    .get_mut(&surface)
+                    .expect("acquired surface")
+                    .last = serial;
+                match statuses.next() {
+                    Some(status) if status == present::OCCLUDED => {
+                        skipped.insert(surface);
+                    }
+                    Some(status) if status.is_err() => {
+                        unqueued.insert(surface);
+                        faults.push(("present", ffi::Error::from(status)));
+                    }
+                    Some(_) => {}
+                    // Presenting stopped at a removal before this surface.
+                    None => {
+                        unqueued.insert(surface);
+                    }
+                }
+            }
+            // A failed present queued no frame, so its acquisition is returned.
+            self.unpresented(&unqueued);
+            if let Err(e) = submitted.signal {
+                faults.push(("signal", e));
             }
             self.counters.submissions(1);
             self.serial = serial;
-            self.states.extend(states);
+            plan.commit(&mut self.states);
+            self.belt.accepted(chunks.len());
             self.flight.push_back(Flight {
                 serial,
                 id,
                 encoder,
-                chunk,
+                chunks,
                 readbacks,
             });
+            #[cfg(test)]
+            if self.seed == tests::Seed::RefuseExecuted
+                && faults.iter().any(|(w, _)| *w == "signal")
+            {
+                let reason = "Direct3D 12 signal failed".to_string();
+                self.lose(reason.clone());
+                self.retired
+                    .extend(staged.into_values().map(|object| (serial, object)));
+                return Err(Refusal {
+                    command_index: 0,
+                    reason,
+                });
+            }
         }
         self.objects.extend(staged);
         self.table.commit(changes);
@@ -563,6 +664,10 @@ impl D3d12Device {
                         .expect("validated live resource");
                     if *kind == Kind::Texture {
                         self.states.remove(&h.index);
+                    }
+                    #[cfg(test)]
+                    if matches!(self.seed, tests::Seed::EarlySlots(_)) && *kind == Kind::BindGroup {
+                        continue;
                     }
                     self.retired.push_back((self.serial, object));
                 }
@@ -578,8 +683,60 @@ impl D3d12Device {
             }
         }
         self.reply(id, ReplyBody::Committed);
+        for surface in skipped {
+            self.reply(
+                id,
+                ReplyBody::PresentSkipped {
+                    surface: SurfaceId(surface),
+                },
+            );
+        }
+        // The list executed, so the frame is committed and a failure after it is a fault of
+        // the submission. A removal, or a failed signal, which leaves its completion
+        // unreadable, takes the device as lost; the frame stays in flight with everything it
+        // reaches, and its one fault gives every reason.
+        let mut fatal = vec![];
+        for (what, error) in faults {
+            let reason = ffi::failure(what, &error);
+            if what == "signal" || ffi::removed(&error) {
+                fatal.push(reason);
+            } else {
+                self.reply(
+                    id,
+                    ReplyBody::Fault {
+                        command_index: None,
+                        reason,
+                    },
+                );
+            }
+        }
+        if !fatal.is_empty() {
+            let mut reason = fatal.join("; then ");
+            for message in self.take_debug_messages() {
+                reason.push_str("; ");
+                reason.push_str(&message);
+            }
+            self.reply(
+                id,
+                ReplyBody::Fault {
+                    command_index: None,
+                    reason: reason.clone(),
+                },
+            );
+            self.lose_after(Some(id), reason);
+        }
         Ok(())
     }
+}
+
+/// The surfaces a frame presents.
+fn presented(frame: &Frame) -> impl Iterator<Item = u32> + '_ {
+    frame.commands.iter().filter_map(|c| match c {
+        Command::Present {
+            target: PresentTarget::Surface { surface, .. },
+        } => Some(surface.0),
+        _ => None,
+    })
 }
 
 impl Device for D3d12Device {

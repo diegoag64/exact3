@@ -9,16 +9,26 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "barriers.rs"]
+mod barriers;
 #[path = "bounds.rs"]
 mod bounds;
+#[path = "contract.rs"]
+mod contract;
+#[path = "failures_sweep.rs"]
+mod failures_sweep;
 #[path = "generated.rs"]
 mod generated;
 #[path = "lifetimes.rs"]
 mod lifetimes;
+#[path = "lifetimes_sweep.rs"]
+mod lifetimes_sweep;
 #[path = "painter.rs"]
 mod painter;
 #[path = "parity.rs"]
 mod parity;
+#[path = "present.rs"]
+mod present;
 #[path = "refusals.rs"]
 mod refusals;
 
@@ -34,12 +44,43 @@ pub(super) fn serial() -> std::sync::MutexGuard<'static, ()> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Seed {
     None,
-    /// Reads a texture back without moving it to the copy-source state.
-    SkipCopySourceTransition,
+    /// The state tracker breaks one of its rules.
+    Tracker(crate::states::Rule),
+    /// Stages each buffer write as one run in a chunk at least its size.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    LongRuns,
     /// Fails a frame's second buffer allocation.
     FailSecondAllocation,
     /// Observes completion no further than this value.
     HoldCompletion(u64),
+    /// Holds completion as `HoldCompletion`, and releases a destroyed bind group's
+    /// descriptor slots at once.
+    EarlySlots(u64),
+    /// Preflight ignores the resource binding tier.
+    IgnoreBindingTier,
+    /// Resizing or detaching a surface does not wait for its fence value.
+    DetachUnwaited,
+    /// Fails a frame's upload reservation, as `FailReservation`, and keeps no account of the
+    /// surfaces it acquired.
+    ForgetAcquisition,
+    /// Records each command's batch two commands early.
+    EarlyBatches,
+    /// Releases the surfaces at teardown without waiting for their presents.
+    ReleaseSurfacesAtDrop,
+    /// Issues the batch of a pass's resolve point after the native resolve.
+    LateResolveBarriers,
+    /// Issues each batch's transitions in reverse order.
+    ReorderedBatches,
+    /// Bind groups hold the textures and buffers they name.
+    GroupsHoldWhatTheyName,
+    /// Bind groups hold the views they name.
+    GroupsHoldViews,
+    /// A frame whose signal fails after its list executed is refused.
+    RefuseExecuted,
+    /// Acquisitions no queued frame follows are not returned.
+    ForgetCredits,
+    /// Resizing or detaching a surface waits for fence value zero.
+    DetachWaitsForZero,
     /// Drops each completed upload chunk instead of keeping it for reuse.
     DropChunks,
     /// Drops each delivered readback buffer instead of keeping it for reuse.
@@ -59,7 +100,7 @@ pub(crate) enum Seed {
 impl Seed {
     pub fn completion_limit(self) -> u64 {
         match self {
-            Seed::HoldCompletion(value) => value,
+            Seed::HoldCompletion(value) | Seed::EarlySlots(value) => value,
             _ => u64::MAX,
         }
     }
@@ -273,7 +314,7 @@ fn unsafe_blocks(files: &[(&str, &str)]) -> Result<usize, String> {
             {
                 continue;
             }
-            if *name != "ffi.rs" {
+            if *name != "ffi.rs" && !name.starts_with("ffi/") {
                 return Err(format!(
                     "{name}:{}: unsafe code outside the FFI module",
                     n + 1
@@ -294,20 +335,31 @@ fn unsafe_blocks(files: &[(&str, &str)]) -> Result<usize, String> {
     Ok(blocks)
 }
 
-const UNSAFE_CEILING: usize = 52;
+/// Six of them make, acquire, resize and release a swap chain and fetch its buffers; one, in
+/// test builds only, reads back the transitions each native barrier call passes.
+const UNSAFE_CEILING: usize = 59;
 
 #[test]
 fn unsafe_code_stays_in_the_ffi_module() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let sources: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|x| x == "rs"))
-        .map(|p| {
-            let name = p.file_name().unwrap().to_string_lossy().into_owned();
-            (name, std::fs::read_to_string(&p).unwrap())
-        })
-        .collect();
+    // Every source of the crate: `src` and the FFI module's own directory.
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut sources = vec![];
+    for (dir, prefix) in [(src.clone(), ""), (src.join("ffi"), "ffi/")] {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let p = entry.unwrap().path();
+            if p.extension().is_some_and(|x| x == "rs") {
+                let name = format!("{prefix}{}", p.file_name().unwrap().to_string_lossy());
+                sources.push((name, std::fs::read_to_string(&p).unwrap()));
+            }
+        }
+    }
+    for entry in std::fs::read_dir(&src).unwrap() {
+        let p = entry.unwrap().path();
+        assert!(
+            !p.is_dir() || p.file_name().is_some_and(|n| n == "ffi"),
+            "{p:?}: a source directory the check does not read"
+        );
+    }
     let files: Vec<_> = sources
         .iter()
         .map(|(n, t)| (n.as_str(), t.as_str()))
@@ -433,13 +485,16 @@ fn seeded_second_allocation_failure_publishes_nothing() {
     assert_clean(device, "allocation");
 }
 
+/// A tracker that drops every barrier into the copy-source state.
+const DROPPED_COPY_SOURCE: Seed = Seed::Tracker(crate::states::Rule::DropCopySource);
+
 /// The debug-layer check catches a seeded missing barrier: reading a render target back
 /// without moving it to the copy-source state is reported, and the unseeded frame is clean.
 #[test]
 fn seeded_missing_transition_is_reported_by_the_debug_layer() {
     let _serial = serial();
     let mut device = observed(Capabilities::default());
-    device.seed = Seed::SkipCopySourceTransition;
+    device.seed = DROPPED_COPY_SOURCE;
     device.submit(SubmissionId(1), &clear_frame(ATTACHMENT));
     device.wait_idle().unwrap();
     let messages = device.take_debug_messages();
@@ -494,7 +549,7 @@ fn break_on_error_stops_the_process() {
 fn seeded_frame_under_break_on_error() {
     let _serial = serial();
     let mut device = native(Capabilities::default());
-    device.seed = Seed::SkipCopySourceTransition;
+    device.seed = DROPPED_COPY_SOURCE;
     device.submit(SubmissionId(1), &clear_frame(ATTACHMENT));
     device.wait_idle().unwrap();
 }
