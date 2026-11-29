@@ -2992,3 +2992,13 @@ seeded = "cargo test --manifest-path game/fixtures/cairn/Cargo.toml seeded_"
 interface = "game/fixtures/cairn/src/lib.rs"
 ceiling = 801
 grow = []
+
+[[piece]]
+path = "store/collection/probe"
+check = "cargo test --release -p exact-store-file-host --features profile-reads --test collection_probe"
+seeded = "cargo test --release -p exact-store-file-host --features profile-reads --test collection_probe seeded_"
+interface = "store/file-host/examples/collection_probe.rs"
+ceiling = 1000
+grow = [
+  [400, "Count whole-row inputs, timestamp store calls across replies, read reopened windows, and meter a page sync through rest."],
+]

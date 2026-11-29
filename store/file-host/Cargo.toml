@@ -40,6 +40,7 @@ exact-store-sqlite = { path = "../sqlite" }
 exact-store-web = { path = "../web", features = ["observe"] }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 rustix = { version = "1", features = ["fs", "process"] }
+serde_json = "1"
 tempfile = "3"
 
 [[test]]
@@ -94,3 +95,13 @@ path = "tests/native_collection.rs"
 name = "descriptors"
 path = "tests/descriptors.rs"
 required-features = ["observe"]
+
+[[example]]
+name = "collection-probe"
+path = "examples/collection_probe.rs"
+required-features = ["profile-reads"]
+
+[[test]]
+name = "collection_probe"
+path = "tests/collection_probe.rs"
+required-features = ["profile-reads"]
