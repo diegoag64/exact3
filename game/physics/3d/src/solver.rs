@@ -12,6 +12,9 @@ pub(crate) type MapRow = (
 );
 #[derive(Default)]
 pub(crate) struct SolverScratch {
+    /// Seed: rolling resistance unbounded by the normal impulse.
+    #[cfg(test)]
+    pub(crate) roll_seed: bool,
     #[cfg(test)]
     pub(crate) probe: crate::support_tests::LoadProbe,
     pub bodies: Vec<Body>,
@@ -55,6 +58,11 @@ pub(crate) struct SolverScratch {
     pub deleted: Vec<(Entity, ManifoldKey)>,
     pub inserted: u64,
     pub rows: Vec<Row>,
+    /// Each row's rolling resistance, in a world that registers the column;
+    /// empty otherwise, so an ordinary world's rows carry none of it.
+    pub(crate) rolls: Vec<Roll>,
+    /// Whether the world registers rolling resistance.
+    pub(crate) rolling: bool,
     pub geometry: GeoScratch,
     pub degraded: u64,
     pub visits: u64,
@@ -65,6 +73,17 @@ pub(crate) struct SolverScratch {
 pub(crate) type Sweep = (ManifoldKey, [usize; 2], f32, V, ccd::Support);
 /// A row's island, kind, gravity bucket, manifold key and joint, then its index.
 type RowOrder = (usize, bool, i32, ManifoldKey, Option<Entity>, usize);
+/// Row `i`'s rolling resistance after its pass, against the normal impulse the
+/// pass left (LLP 1188 D2).
+fn roll(rolls: &mut [Roll], rows: &[Row], i: usize, b: &mut [Body]) -> u64 {
+    match rolls.get_mut(i) {
+        Some(r) if r.arm > 0. && rows[i].joint.is_none() => {
+            r.resist(&rows[i], b);
+            1
+        }
+        _ => 0,
+    }
+}
 fn root(roots: &mut [usize], mut i: usize) -> usize {
     while i != roots[i] {
         roots[i] = roots[roots[i]];
@@ -101,7 +120,9 @@ impl SolverScratch {
         let forced = self.scalar;
         #[cfg(not(any(test, physics_lanes_check)))]
         let forced = false;
-        self.wide = !forced && wide_bytes(self.rows.len(), self.bodies.len()) <= room;
+        // A row that rolls runs in the row walk: the lanes carry no rolling step.
+        let rolls = self.rolls.iter().any(|r| r.arm > 0.);
+        self.wide = !forced && !rolls && wide_bytes(self.rows.len(), self.bodies.len()) <= room;
         if !self.wide {
             return false;
         }
@@ -121,7 +142,7 @@ impl SolverScratch {
             }
             self.spare.push(row);
         }
-        self.joints.sort_unstable();
+        sort(&mut self.joints);
         core::mem::swap(&mut self.rows, &mut self.spare);
         self.sequence.clear();
         self.sequence.extend(0..self.rows.len());
@@ -139,6 +160,7 @@ impl SolverScratch {
             + bytes(&self.maps)
             + bytes(&self.deleted)
             + bytes(&self.rows)
+            + bytes(&self.rolls)
             + bytes(&self.order)
             + bytes(&self.sequence)
             + bytes(&self.spare)
@@ -161,6 +183,7 @@ impl SolverScratch {
         self.maps.clear();
         self.deleted.clear();
         self.rows.clear();
+        self.rolls.clear();
         self.wide = false;
         self.joints.clear();
         self.inserted = 0;
@@ -168,6 +191,14 @@ impl SolverScratch {
         self.visits = 0;
         self.ccd.sweeps.clear();
         self.ccd.impacts.clear();
+        // A retried attempt reports what it applies, not what the abandoned
+        // one did.
+        #[cfg(test)]
+        self.ccd.responses.clear();
+        if let Some(pushes) = &mut self.pushes {
+            pushes.clear();
+        }
+        self.ccd.pushed = self.pushes.as_ref().map(|_| Vec::new());
         self.ccd.discovered.clear();
         self.ccd.clamped = 0;
     }
@@ -199,12 +230,13 @@ impl SolverScratch {
                 let island = roots[if b[a].dynamic() { a } else { z }];
                 (island, r.joint.is_some(), r.bucket, r.key, r.joint, i)
             }));
-        self.order.sort_unstable();
+        sort(&mut self.order);
         self.sequence.clear();
         self.sequence.extend(self.order.iter().map(|o| o.5));
         let wide = self.arrange(room);
         let (b, roots) = (&mut self.bodies, &self.roots);
         let (rows, sequence, groups) = (&mut self.rows, &self.sequence, &self.groups);
+        let rolls = &mut self.rolls;
         profile_end!(islands, self.profile, "islands/order", rows.len());
         macro_rules! visit {
             ($row:expr) => {
@@ -298,6 +330,7 @@ impl SolverScratch {
                 rows[i].warm(b);
                 tally!(warmed, rows[i].width());
             }
+            rolls.iter_mut().for_each(|r| r.spent = V::ZERO);
             profile_end!(warm, self.profile, "warm", sub, 0, warmed);
             for _iteration in 0..c.velocity_iterations {
                 profile_start!(velocity);
@@ -317,6 +350,11 @@ impl SolverScratch {
                     for &i in &sequence[usize::from(skip)..] {
                         visit!(rows[i]);
                         self.visits += rows[i].solve::<false>(b, c, h);
+                        // A step that relaxes nothing bounds rolling by the
+                        // velocity pass.
+                        if c.relaxation_iterations == 0 {
+                            self.visits += roll(rolls, rows, i, b);
+                        }
                         tally!(solved, rows[i].width());
                     }
                 }
@@ -374,6 +412,7 @@ impl SolverScratch {
                     if solve {
                         visit!(rows[i]);
                         self.visits += rows[i].solve::<true>(b, c, h);
+                        self.visits += roll(rolls, rows, i, b);
                         tally!(relaxed, rows[i].width());
                     }
                 }
@@ -395,6 +434,7 @@ impl SolverScratch {
                     for &i in sequence {
                         visit!(rows[i]);
                         self.visits += rows[i].solve::<true>(b, c, h);
+                        self.visits += roll(rolls, rows, i, b);
                         tally!(relaxed, rows[i].width());
                     }
                 }
@@ -415,6 +455,9 @@ impl SolverScratch {
             if let Some(pushes) = &mut self.pushes {
                 record_pushes(pushes, rows);
             }
+        }
+        if let Some((pushes, swept)) = self.pushes.as_mut().zip(self.ccd.pushed.as_mut()) {
+            pushes.append(swept);
         }
         profile_start!(sleep);
         let minimum = &mut self.minimum;

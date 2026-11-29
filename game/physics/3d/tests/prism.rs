@@ -174,11 +174,11 @@ fn cylinder_queries_work(retained: u32, visit_all: bool) -> [u64; 2] {
     });
     game.step(1);
     let start = std::time::Instant::now();
-    let counted = game.edit(|w| {
+    let counted = {
         let mut count = [0; 2];
         for i in 0..if visit_all { retained } else { 1 } {
             let (hits, work) = query_counted(
-                w,
+                &mut game,
                 Query::Nearest {
                     point: Vec3::new(10. * i as f32 + 1., 0.125, 0.),
                     max_distance: 1.,
@@ -193,7 +193,7 @@ fn cylinder_queries_work(retained: u32, visit_all: bool) -> [u64; 2] {
             count[1] += work.feature_tests;
         }
         count
-    });
+    };
     println!("{retained} cylinders: {counted:?}, {:?}", start.elapsed());
     counted
 }

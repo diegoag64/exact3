@@ -95,3 +95,7 @@ fn density_mass_of_tiny_dense_solids_is_representable() {
         assert_eq!(unit.inv_mass, (std::f32::consts::PI * 0.25).recip());
     });
 }
+
+fn first_inertia(i: f32) -> f32 {
+    i
+}

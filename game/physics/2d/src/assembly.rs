@@ -84,7 +84,7 @@ pub(super) fn mass(
     if !solids.iter().any(|s| s.0 != root.index) {
         return Ok(None);
     }
-    solids.sort_unstable_by_key(|s| s.0);
+    sort_by_key(solids, |s| s.0);
     let area = solids.iter().fold(0., |sum, s| sum + s.1.area);
     let weighted = solids.iter().fold(V::ZERO, |sum, s| {
         V::new(

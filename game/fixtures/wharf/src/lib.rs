@@ -50,7 +50,8 @@ pub enum Seeded {
     WinsAwake,
     /// The water's overlap asks for a layer no collider is on, so no crate sinks.
     WaterUnwatched,
-    /// The hook waits on the last step's report, which no save or checkpoint carries.
+    /// The hook waits on the report the step returns, a function of the saved
+    /// state, so a load and a rollback continue alike.
     ReadsStepReport,
     /// Every crate's pose is written back unchanged each tick.
     RewritesResting,
@@ -286,11 +287,10 @@ impl Game for WharfGame {
             }
         }
         let watched: Vec<Entity> = run.held.into_iter().collect();
-        let (_, pushes) = physics::step_with_pushes(w, &watched).expect("physics step");
+        let (report, pushes) = physics::step_with_pushes(w, &watched).expect("physics step");
         run.bumps += u32::from(!pushes.is_empty());
         if args.seeded == Seeded::ReadsStepReport {
-            let report = w.capability::<physics::Physics2D>().last_report();
-            run.blocked += u32::from(report.indices != physics::Indices::Kept);
+            run.blocked += u32::from(report.active_bodies > 0);
         }
         run.cooldown = run.cooldown.saturating_sub(1);
         if run.phase == Phase::Loading && run.held.is_none() && run.dropped < CRATES {

@@ -6,6 +6,8 @@ pub(super) type Rigid = RigidBody2D;
 pub(super) type Velocity = Velocity2D;
 pub(super) type Forces = Forces2D;
 pub(super) type Spin = f32;
+/// A planar body's central inertia about +Z.
+pub type Inertia = f32;
 pub(super) use super::planar as rigid_pose;
 pub(super) use exact_game_physics_core::{
     check_finite as finite_spin, check_vec2 as finite_vector,
@@ -174,4 +176,15 @@ pub(super) fn integrate_prescription(
             (exact_game_math::Quat::from_axis_angle(Vec3::Z, angle) * pose.rotation).normalize();
     }
     Ok(pose)
+}
+
+pub(super) fn local_centre(mass: Mass) -> V {
+    vec2(mass.local_centre)
+}
+
+pub(super) fn inertia(mass: Mass) -> Result<Inertia, StepError> {
+    Ok(match mass.inv_inertia > 0. {
+        true => mass.inv_inertia.recip(),
+        false => f32::INFINITY,
+    })
 }

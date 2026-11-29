@@ -54,7 +54,8 @@ pub struct Limits {
 }
 
 impl Default for Limits {
-    /// The empty scene profile. A game supplies the capacities for its content.
+    /// The empty scene profile: it admits no body. A game supplies the
+    /// capacities for its content, most simply with [`Limits::sized`].
     fn default() -> Self {
         Self {
             max_bodies: 0,
@@ -78,6 +79,58 @@ impl Default for Limits {
 }
 
 impl Limits {
+    /// Limits for a world of at most `bodies` collider parts on rigid roots (a
+    /// root with several parts counts once for each), each a candidate of at
+    /// most `contacts` others, of which at most `swept` sweep. A candidate is
+    /// a part whose bounds for the tick (its shape, the slop and its motion)
+    /// meet this part's, touching or not: two balls whose boxes overlap are
+    /// candidates though they do not touch. A world with more candidates than
+    /// `contacts` states is refused by `max_active_pairs`. With
+    /// `pairs = bodies * contacts`, each product saturating at `u32::MAX`:
+    ///
+    /// | Field | Value | Why |
+    /// |---|---|---|
+    /// | `max_bodies`, `max_colliders`, `max_joints` | `bodies` | a root per part at most, a joint per body |
+    /// | `max_touching_pairs`, `max_manifolds`, `max_map_row_slots` | `pairs` | each contact counted from both of its bodies, which leaves room for a second manifold of a compound pair |
+    /// | `max_active_pairs` | `2 * pairs` | each candidate pair counted from both of its parts, with as many again for a compound pair's parts |
+    /// | `max_constraint_rows` | `12 * pairs + bodies` | four points of a normal and two tangent rows (two points of two rows in 2D), and a row a joint |
+    /// | `max_impacts` | `swept * contacts` | each swept body striking each of its contacts once a tick; more are reported, not refused |
+    /// | `max_scratch_bytes` | `128 * active + 256 * bodies + 64 * (2 * swept * contacts + 1) + 192 * rows` | the strides the step charges for candidates, bodies, sweeps and rows |
+    /// | `max_substeps`, `max_iterations`, `max_relaxation_iterations` | `16` | the configuration's caps, above the default 4, 1 and 1 |
+    /// | `max_ccd_advances` | `16` | advances a swept trajectory takes in a substep before it is clamped |
+    /// | `max_entity_slots` | `2^20` | every entity of the world, physics or not, is addressed by its index |
+    /// | `rebuild_keys_per_tick` | `64` | keys a migrated world's rebuild examines a tick |
+    pub fn sized(bodies: u32, contacts: u32, swept: u32) -> Self {
+        let mul = |a: u32, b: u32| a.saturating_mul(b);
+        let pairs = mul(bodies, contacts);
+        let active = mul(2, pairs);
+        let rows = mul(12, pairs).saturating_add(bodies);
+        let sweeps = mul(2, mul(swept, contacts)).saturating_add(1);
+        let scratch = [(active, 128), (bodies, 256), (sweeps, 64), (rows, 192)]
+            .into_iter()
+            .fold(0u32, |sum, (count, stride)| {
+                sum.saturating_add(mul(count, stride))
+            });
+        Self {
+            max_bodies: bodies,
+            max_colliders: bodies,
+            max_active_pairs: active,
+            max_manifolds: pairs,
+            max_touching_pairs: pairs,
+            max_joints: bodies,
+            max_substeps: 16,
+            max_iterations: 16,
+            max_relaxation_iterations: 16,
+            max_constraint_rows: rows,
+            max_ccd_advances: 16,
+            max_impacts: mul(swept, contacts),
+            max_scratch_bytes: scratch,
+            max_entity_slots: 1 << 20,
+            max_map_row_slots: pairs,
+            rebuild_keys_per_tick: 64,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), StepError> {
         if self.max_substeps == 0 || self.max_iterations == 0 {
             return Err(StepError::Invalid("solver iteration limits"));
@@ -94,7 +147,11 @@ impl Limits {
             .checked_mul(stride)
             .and_then(|n| used.checked_add(n))
             .ok_or(StepError::Overflow("scratch bytes"))?;
-        capacity("scratch bytes", total, u64::from(self.max_scratch_bytes))?;
+        capacity(
+            "max_scratch_bytes",
+            total,
+            u64::from(self.max_scratch_bytes),
+        )?;
         Ok(total)
     }
 }
@@ -124,9 +181,10 @@ impl PhysicsConfig {
         if !self.dt.is_finite() || self.dt <= 0.0 {
             return Err(StepError::Invalid("dt"));
         }
-        if !(1..=limits.max_substeps).contains(&self.substeps) {
+        if self.substeps == 0 {
             return Err(StepError::Invalid("substeps"));
         }
+        capacity("max_substeps", self.substeps.into(), limits.max_substeps)?;
         let h = self.dt / self.substeps as f32;
         if h == 0.0
             || !self.contact_hertz.is_finite()
@@ -154,13 +212,16 @@ impl PhysicsConfig {
         {
             return Err(StepError::Invalid("contact coefficients"));
         }
-        if !(1..=limits.max_iterations).contains(&self.velocity_iterations) {
+        if self.velocity_iterations == 0 {
             return Err(StepError::Invalid("velocity_iterations"));
         }
-        if self.relaxation_iterations > limits.max_iterations.min(limits.max_relaxation_iterations)
-        {
-            return Err(StepError::Invalid("relaxation_iterations"));
-        }
+        let iterations = self.velocity_iterations.max(self.relaxation_iterations);
+        capacity("max_iterations", iterations.into(), limits.max_iterations)?;
+        capacity(
+            "max_relaxation_iterations",
+            self.relaxation_iterations.into(),
+            limits.max_relaxation_iterations,
+        )?;
         if !(1..=u32::from(u16::MAX)).contains(&self.quiet_ticks) {
             return Err(StepError::Invalid("quiet_ticks"));
         }

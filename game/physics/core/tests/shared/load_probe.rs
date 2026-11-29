@@ -66,6 +66,10 @@ pub(crate) enum SupportFault {
     ClampSupport,
     PublishSupport,
     ResetOnClamp,
+    /// Every swept response is published as an impact.
+    EveryResponse,
+    /// A step past `max_impacts` keeps the last impacts in canonical order.
+    KeepLastImpacts,
 }
 
 impl SupportFault {

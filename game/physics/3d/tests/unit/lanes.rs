@@ -183,7 +183,7 @@ fn same_saves(build: impl Fn(&mut World), ticks: usize, edit: impl Fn(&mut World
         grouped += wide.edit(|w| w.capability::<Physics3D>().state.2.packs.len());
     }
     assert!(grouped > 0, "no rows ran through lanes");
-    let report = |s: &mut Sim| s.edit(|w| w.capability::<Physics3D>().last_report());
+    let report = |s: &mut Sim| tool_report(s).report;
     assert!(report(&mut wide).manifolds > 0, "the world has contacts");
 }
 
@@ -255,4 +255,21 @@ fn portable_strides_cover_the_batched_walk() {
     assert!(size_of::<Group>() as u64 <= GROUP_BYTES);
     assert!(size_of::<Pack>() as u64 <= PACK_BYTES);
     assert!(size_of::<(u32, u32)>() as u64 <= 8);
+}
+
+/// A world that registers no rolling resistance pays nothing for it: nothing
+/// is kept beside its rows, its rows are charged the stride without rolling
+/// state, and its pile takes the batched walk.
+#[test]
+fn an_ordinary_world_carries_no_rolling_state() {
+    let mut sim = scene();
+    sim.edit(|w| stack(w, 1, 2, true));
+    sim.edit(step).unwrap();
+    let (rolling, rolls, rows, wide) = sim.edit(|w| {
+        let s = &w.capability::<Physics3D>().state.2;
+        (s.rolling, s.rolls.len(), s.rows.len(), s.wide)
+    });
+    assert!(rows > 0 && wide, "{rows} rows, batched {wide}");
+    assert!(!rolling && rolls == 0, "{rolls} rolling entries");
+    assert_eq!(ROW_BYTES, 832, "the ordinary row's charge");
 }

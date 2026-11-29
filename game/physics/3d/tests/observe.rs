@@ -76,8 +76,20 @@ fn observe(
         OUTCOME.with(|o| *o.borrow_mut() = None);
         sim.step(1);
         let after = sim.world().revision().0;
-        let outcome = OUTCOME.with(|o| o.borrow_mut().take()).unwrap_or_default();
+        let mut outcome = OUTCOME.with(|o| o.borrow_mut().take()).unwrap_or_default();
         accepted += u32::from(!outcome.starts_with("refused"));
+        // A host reads the work counters and the indices' provenance through
+        // the tools report; the tick read the rest.
+        if let Some(open) = outcome
+            .strip_prefix("StepReport")
+            .and_then(|_| outcome.strip_suffix(" }"))
+        {
+            let tools = tool_report(sim);
+            outcome = format!(
+                "{open}, work: {:?}, indices: {:?} }}",
+                tools.work, tools.indices
+            );
+        }
         let mut out = Vec::new();
         writes::<Transform>(sim, "pose", before, after, &mut out);
         writes::<Velocity3D>(sim, "velocity", before, after, &mut out);
@@ -532,12 +544,9 @@ fn saved_worlds_continue_with_the_pinned_observations() {
                 std::fs::read_to_string(self::expected(&format!("saved-{name}"))).unwrap();
             let saved: Vec<_> = original.lines().collect();
             assert_eq!(saved.len(), lines.len(), "{name}");
-            assert_eq!(
-                change.compare(&saved, &lines),
-                Ok(()),
-                "{name}: {}",
-                change.reason
-            );
+            if let Err(why) = change.compare(&saved, &lines) {
+                differ.push(format!("{name}: {why}: {}", change.reason));
+            }
         }
         if lines.iter().map(String::as_str).ne(expected.lines()) {
             differ.push(name);

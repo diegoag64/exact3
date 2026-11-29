@@ -346,7 +346,11 @@ fn end_pose(sim: &Sim, e: Entity) -> Pose {
     sim.world().get::<Transform>(e).unwrap().0
 }
 
-fn hits_of(sim: &Sim) -> Vec<Hit> {
+/// Every swept response of the last step, published or not: the corpus asks
+/// whether the sweep answered a meeting, and a resting pair's response is a
+/// contact, not a published impact (LLP 1188 D7).
+fn hits_of(sim: &mut Sim) -> Vec<Hit> {
+    let responses = sim.edit(|w| w.capability::<Physics3D>().state.2.ccd.responses.clone());
     let w = sim.world();
     let root = |mut entity| {
         while !w.has::<RigidBody3D>(entity) {
@@ -357,8 +361,7 @@ fn hits_of(sim: &Sim) -> Vec<Hit> {
         }
         entity
     };
-    w.resource::<Impacts>()
-        .as_slice()
+    responses
         .iter()
         .map(|i| Hit {
             low: root(i.low.to_entity()),
@@ -557,5 +560,23 @@ fn mesh_retains_front_contact_past_plane() {
         run(true),
         1,
         "shallow contact with an accepted front-side witness"
+    );
+}
+
+/// Every tilted box of the platform-edge family meets the platform's top.
+#[test]
+#[ignore = "hourly: the generated platform-edge family"]
+fn every_box_falling_past_a_platform_edge_meets_its_top() {
+    let (scenes, failed) = crate::edge_tests::family();
+    println!(
+        "edge family: {} of {scenes} scenes pass",
+        scenes - failed.len()
+    );
+    assert_eq!(scenes, 192);
+    let worst = failed.iter().max_by(|a, b| a.1.total_cmp(&b.1));
+    assert!(
+        failed.is_empty(),
+        "{} fail, deepest {worst:?}",
+        failed.len()
     );
 }

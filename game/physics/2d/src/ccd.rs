@@ -40,6 +40,9 @@ pub(crate) struct SweepWork {
     /// Seed: a core that does not turn has no reach in the other's frame.
     #[cfg(test)]
     pub zero_reach_seed: bool,
+    /// Seed: a solid pair advances on its clipped gap alone.
+    #[cfg(test)]
+    pub clipped_gap_seed: bool,
 }
 impl SweepWork {
     #[inline]
@@ -235,7 +238,7 @@ fn search(
     let supported = support != Support::Open;
     // A thin solid remains on its surface between the impact and the next
     // manifold gather. Otherwise gravity consumes its thickness in free drift.
-    let allowance = if thin && support == Support::Impact {
+    let allowance = if thin && support.responded() {
         allowance.min(f32::EPSILON)
     } else {
         allowance
@@ -275,9 +278,26 @@ fn search(
         }
         let p = distance();
         let nearest = p.nearest();
-        let Some(sigma) = p.lower_bound.or_else(|| nearest.map(|p| p.0)) else {
+        let Some(mut sigma) = p.lower_bound.or_else(|| nearest.map(|p| p.0)) else {
             return Ok(None);
         };
+        #[cfg(test)]
+        let cap = !work.clipped_gap_seed;
+        #[cfg(not(test))]
+        let cap = true;
+        let (pa, pz) = (ga.part(ia), gz.part(iz));
+        let clipped = !(pa.is_segment() || pz.is_segment() || pa.is_rounded() || pz.is_rounded());
+        if cap && clipped && p.lower_bound.is_none() {
+            // A polygon's witness clipped to the other's face can miss a
+            // corner nearer along `n`, such as one past a platform's edge, so
+            // the gap of two polygons is at most the one between the planes
+            // through both supports, with no tolerance added. A disc's or a
+            // capsule's gap is the distance between closest core points less
+            // the radii, whose plane already separates the whole shapes; a
+            // chain segment's bound is already such a plane.
+            let plane = pa.lowest(-p.n, a.p) + pz.lowest(p.n, a.p);
+            sigma = sigma.min(plane);
+        }
         if nearest.is_none() && sigma <= 0. {
             return Ok(Some((time, None, advances)));
         }
@@ -409,6 +429,14 @@ pub(crate) struct Drift {
     /// Seed: a step that reads the first body in the world's delivery order.
     #[cfg(test)]
     pub delivery_seed: bool,
+    /// Impacts the last commit did not publish past `max_impacts`.
+    pub(crate) over_capacity: u64,
+    /// Every swept response of the attempt, struck or not, for the corpus.
+    #[cfg(test)]
+    pub(crate) responses: Vec<Impact>,
+    /// Where a step is watched for pushes, the pairs a swept response gave a
+    /// positive normal impulse, published or not.
+    pub(crate) pushed: Option<Vec<ManifoldKey>>,
     flight: Vec<Flight>,
     changed_paths: Vec<(u32, Aabb)>,
 }
@@ -587,9 +615,16 @@ impl Drift {
                 }
                 Some(Hit(n, f, vn, raw)) => {
                     let k = f.diag.x;
-                    sweep.3.impact();
+                    let struck = paths::strikes(sweep.3, vn, c);
+                    #[cfg(test)]
+                    let struck =
+                        struck || self.fault == crate::support_tests::SupportFault::EveryResponse;
+                    sweep.3.respond(struck);
                     let bounce = f32::from(vn < -c.restitution_threshold) * restitution;
                     let impulse = check_finite(-(1. + bounce) * vn / k)?;
+                    if let Some(pushed) = self.pushed.as_mut().filter(|_| impulse > 0.) {
+                        pushed.push(key);
+                    }
                     // An impact slower than the restitution threshold holds a
                     // body on a surface: it bounds friction by its impulse as
                     // a contact row does, the slip left after the normal
@@ -632,7 +667,7 @@ impl Drift {
                             Self::stage_path(&mut self.changed_paths, d, body, remaining);
                         }
                     }
-                    self.impacts.push(Impact {
+                    let impact = Impact {
                         substep: sub,
                         toi_bits: (clock / h).to_bits(),
                         low: key.low,
@@ -641,8 +676,13 @@ impl Drift {
                         high_subshape: key.high_subshape,
                         normal: [n.x, n.y, 0.],
                         impulse,
-                    });
-                    capacity("impacts", self.impacts.len() as u64, l.max_impacts)?;
+                    };
+                    #[cfg(test)]
+                    self.responses.push(impact);
+                    if !struck {
+                        continue;
+                    }
+                    self.impacts.push(impact);
                 }
             }
         }

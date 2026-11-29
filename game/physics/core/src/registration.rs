@@ -51,6 +51,19 @@ macro_rules! declare {
 }
 physics_lists!(declare);
 
+/// The rolling resistance column, registered only by a game that asks for
+/// it: a world without it saves no byte of it (LLP 1188 D2).
+mod rolling {
+    use super::*;
+    exact_game_core::components! { saved: [RollingResistance], }
+}
+
+/// Adds the rolling resistance column to a registration.
+#[doc(hidden)]
+pub fn rolling_list(r: Registration) -> Registration {
+    r.list(rolling::list())
+}
+
 /// Makes a tier's capability, given the key it keeps.
 type Make = fn(EngineKey) -> Box<dyn Capability>;
 

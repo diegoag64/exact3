@@ -100,3 +100,109 @@ fn resetting_quiet_time_at_a_supported_clamp_is_refused() {
         Err("supported clamp reset quiet time")
     );
 }
+
+#[path = "../../../core/tests/shared/impact_kinds.rs"]
+mod impact_kinds;
+
+type Joint = Joint3D;
+#[path = "../../../core/tests/shared/capacity.rs"]
+mod capacity;
+
+#[path = "../../../core/tests/shared/tick_reads.rs"]
+mod tick_reads;
+
+fn rolling_velocity(speed: f32, radius: f32) -> Velocity3D {
+    Velocity3D {
+        linear: [speed, 0., 0.],
+        angular: [0., 0., -speed / radius],
+        ..Default::default()
+    }
+}
+/// The largest amount by which a rolling row's spent angular impulse exceeds
+/// its arm times the normal impulse it holds, and how many rows roll.
+fn rolled_beyond_load(sim: &mut Sim) -> (f32, usize) {
+    sim.edit(|w| {
+        let scratch = &w.capability::<Tier>().state.2;
+        scratch
+            .rows
+            .iter()
+            .zip(&scratch.rolls)
+            .filter(|(_, roll)| roll.arm > 0.)
+            .fold((0f32, 0), |(worst, n), (r, roll)| {
+                let load: f32 = r.j[..r.count].iter().sum::<f32>();
+                (
+                    worst.max(exact_game_math::sqrt(roll.spent.dot(roll.spent)) - roll.arm * load),
+                    n + 1,
+                )
+            })
+    })
+}
+#[path = "../../../core/tests/shared/rolling.rs"]
+mod rolling;
+
+/// The most spin a box spinning about the normal of a floor reaches, both in
+/// an admitted rotation a little longer than one, with and without rolling
+/// resistance.
+fn spin_about_a_long_normal(arm: Option<f32>) -> f32 {
+    let mut sim = rolling::rolling_scene();
+    let ball = sim.edit(|w| {
+        gravity(w);
+        let f = floor(w);
+        let mut pose = w.require::<Transform>(f).0;
+        pose.rotation = Quat {
+            x: 0.,
+            y: 0.,
+            z: 1.000_04,
+            w: 0.,
+        };
+        w.insert(f, Transform(pose));
+        let slick = Material {
+            friction: 0.,
+            restitution: 0.,
+        };
+        w.insert(f, slick);
+        let ball = body(w, 0., 0.5, MotionKind::DYNAMIC, block(0.5, 0.5));
+        w.insert(
+            ball,
+            Transform(Pose {
+                translation: Vec3::new(0., 0.5, 0.),
+                rotation: pose.rotation,
+                ..Pose::IDENTITY
+            }),
+        );
+        rolling_mass(w, ball, 0.5);
+        w.insert(ball, slick);
+        set(
+            w,
+            ball,
+            Velocity3D {
+                angular: [0., 5., 0.],
+                ..Default::default()
+            },
+        );
+        if let Some(arm) = arm {
+            w.insert(ball, RollingResistance { arm });
+        }
+        ball
+    });
+    let mut most = 0f32;
+    for _ in 0..30 {
+        sim.step(1);
+        let v = sim.world().require::<Velocity3D>(ball);
+        most = most.max(v.angular.iter().map(|x| x * x).sum::<f32>().sqrt());
+    }
+    most
+}
+
+/// Spin about the contact normal is not rolling: rolling resistance adds no
+/// spin to it, even where the normal is a little longer than one.
+#[test]
+fn rolling_resistance_adds_no_spin_about_a_long_face_normal() {
+    let free = spin_about_a_long_normal(None);
+    let resisted = spin_about_a_long_normal(Some(0.05));
+    println!("spin about a long normal: at most {resisted} resisted, {free} free");
+    assert!(
+        resisted <= free * (1. + 1e-6),
+        "spin grew to {resisted} from {free}"
+    );
+}

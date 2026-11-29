@@ -37,6 +37,13 @@ seam = "A plate sliding from x=-0.2 must clear the seam completely (x >= 0.1), s
 spacing = "At ticks 300 and 600 all twenty plates sleep and retain their poses. In both tiers the worst error from 0.004 centre spacing is 0.000288 swept and 0.001428 unswept. The bottom plate sinks 0.000660 and 0.001220 respectively. Close when both the floor gap and each spacing error are at most 0.0001."
 thick_slider = "The swept unit box sliding on a floor of thickness 0.004 stops at 0.395687 in the plane and 0.396009 in space. The semi-implicit distance is 0.395833, and the thin moving box meets 0.0001 in both tiers and modes. Close when the thick moving box also meets 0.0001."
 
+[grazing]
+unswept_corner = "A ball of radius 0.26 moving 0.1 a substep past the vertical edge of a post 0.52 wide, frictionless, its path 0.3 to 0.515 from the post's axis, should leave at v - (v.n)n, n the normal from the edge to the centre at contact. The swept ball does, within 1e-3, and along its drift, the impact point included, comes no nearer the edge than its radius (0.260000). The unswept ball is turned by a speculative row whose normal is its gathered points', from as far as 0.068 away: at offset 0.5 it leaves at (5.50, 10.09) for (20.45, 8.52), at 0.3 at (0.20, 2.16) for (0.57, 3.65). Close when the unswept ball meets the same closed form (`a_swept_ball_grazing_a_post_edge_leaves_at_the_closed_form` in game/physics/3d/tests/sweep.rs)."
+
+[sweep]
+sphere_on_a_skewed_box = "Open defect of the sweep, on the earlier sweep too. A static box of half extents (3000, 0.5, 2) stored with the admitted quaternion (0, 0, 1.00004, 0), and a swept sphere of radius 0.5 at (2000, 1.5, 0) moved 0.75 down in one substep, with zero gravity: its basis vectors are about 1.00016 long, so the closest point the sweep places on the box is shifted about 0.64 sideways and the gap it certifies (about 0.687) exceeds the descent it charges (about 0.632). The sphere ends 0.767137 inside the top face. Close when the sweep takes the closest point in an orthonormal frame of the box, or certifies the whole shapes' support gap, and `scene_3_a_sphere_on_a_skewed_box` in game/physics/3d/tests/unit/through.rs then meets the resting band."
+mesh_lateral_axis = "Open defect of the sweep, on the earlier sweep too. A static mesh triangle (0,0,-2), (-4,0,0), (0,0,2) facing up, and a swept unit cube at (0.499, 1.5, 0) moved 3 down in one substep, with zero gravity: along +X the projections already overlap by 0.001, within the slop, with no closing speed, so that axis grants the whole substep and outranks the vertical time of impact. The strip -0.001 < x < 0 crosses the triangle and the cube's bottom ends 11.000000 below it after four substeps, with no strike. Close when an open region grants time only on a separating axis, and `scene_4_a_cube_over_a_triangle_edge` in game/physics/3d/tests/unit/through.rs then meets the resting band."
+
 [rolling]
 spatial_unswept = "After sixty ticks a radius-0.004 ball rolling down a 0.2 radian incline should have centre height 0.004, displacement -0.712490 and tangent speed -1.419067. The unswept spatial ball reaches height -0.001809, displacement -0.713474 and tangent speed -1.418801. The swept control and both planar modes meet 0.0001 on height, discrete travel, speed and rolling slip. Close when the unswept spatial ball meets the same bounds."
 
@@ -75,8 +82,8 @@ in clamps, impacts, tangent drift, depth, airborne holds, crossing or unsupporte
 target = "A plate dropped at 30 units per second must sleep on the floor, with burial, height error and sideways displacement at most 0.0001. A slide at five retains its impact-tick drift within one tick of frictional deceleration and stops within one tick of the discrete friction distance. Columns below are impact-tick lateral speed error, maximum burial, final x, y and z, and first sustained sleeping tick at tick 240. Each key names the dimension, supporting surface and motion. Tilts are in radians and spins in radians per second."
 planar_box_compound = "0.000000 0.000000 0.000000 0.100344 0.000000 None"
 planar_box_tilt_1e-2 = "0.000007 0.000005 -0.000000 0.003000 0.000000 Some(31)"
-planar_box_tilt_1e-1 = "0.017862 0.000000 1.999561 0.051383 0.000000 None"
-planar_box_spin_z_1e0 = "0.051821 0.000000 1.253289 0.085271 0.000000 None"
+planar_box_tilt_1e-1 = "0.017862 0.000000 1.999563 0.051378 0.000000 None"
+planar_box_spin_z_1e0 = "0.051821 0.000000 1.253602 0.086113 0.000000 None"
 spatial_box_compound = "0.000000 0.000000 0.000000 0.102599 0.000000 None"
 spatial_box_tilt_1e-2 = "0.000007 0.000006 -0.000000 0.003002 0.000000 Some(31)"
 spatial_box_tilt_1e-1 = "0.048284 0.000000 1.919916 0.081630 -0.081647 None"

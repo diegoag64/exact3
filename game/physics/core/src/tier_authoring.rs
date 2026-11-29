@@ -315,3 +315,76 @@ pub fn apply_impulse(
     set(w, root, next);
     Ok(())
 }
+
+/// A body's mass properties as a game reads them: the mass, the centre of
+/// mass in the root's frame and the central inertia, each infinite where its
+/// inverse is zero (a locked axis, or a static or kinematic row without one).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MassProperties<C, I> {
+    pub mass: f32,
+    pub centre: C,
+    pub inertia: I,
+}
+
+/// The mass properties the step gives a root: its mass row, or for a
+/// dynamic root without one, its parts' density mass.
+pub fn mass_properties_of(
+    w: &World,
+    root: Entity,
+) -> Result<MassProperties<V, Inertia>, StepError> {
+    let kind = motion(body_row(w, root)?.motion_kind)?;
+    let mass = effective_mass(w, root, kind)?.unwrap_or_else(|| read::<Mass>(w, root));
+    let reciprocal = |inverse: f32| {
+        if inverse > 0. {
+            inverse.recip()
+        } else {
+            f32::INFINITY
+        }
+    };
+    Ok(MassProperties {
+        mass: reciprocal(mass.inv_mass),
+        centre: local_centre(mass),
+        inertia: inertia(mass)?,
+    })
+}
+
+/// Whether a root is asleep.
+pub fn is_asleep(w: &World, root: Entity) -> Result<bool, StepError> {
+    body_row(w, root)?;
+    Ok(read::<Velocity>(w, root).flags & FLAG_ASLEEP != 0)
+}
+
+/// Sets a root's linear and angular damping, each finite and nonnegative. A
+/// change wakes the root's island at the next step; writing the damping it
+/// has changes nothing.
+pub fn set_damping(
+    w: &mut World,
+    root: Entity,
+    linear: f32,
+    angular: f32,
+) -> Result<(), StepError> {
+    let mut rigid = body_row(w, root)?;
+    valid(
+        [linear, angular]
+            .into_iter()
+            .all(|value| value.is_finite() && value >= 0.),
+        "body coefficients",
+    )?;
+    if (rigid.linear_damping, rigid.angular_damping) != (linear, angular) {
+        rigid.linear_damping = linear;
+        rigid.angular_damping = angular;
+        set(w, root, rigid);
+    }
+    Ok(())
+}
+
+/// The rigid root a collider belongs to: the collider itself or the nearest
+/// ancestor with a rigid row; none for a collider on no body or no longer
+/// alive. A contact or an impact names colliders; this names their bodies.
+pub fn body_of(w: &World, collider: Entity) -> Option<Entity> {
+    let mut at = collider;
+    while w.alive(at) && !w.has::<Rigid>(at) {
+        at = w.parent(at)?;
+    }
+    w.has::<Rigid>(at).then_some(at)
+}

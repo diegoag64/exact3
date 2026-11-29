@@ -183,8 +183,13 @@ fn fill(w: &mut World, e: Entity, s: &Spec) {
 
 type Sample = fn(&mut Sim, &mut Hasher);
 
-fn trace(reverse: bool, mut answers: Option<(&mut Hasher, Sample)>) -> (u64, Vec<usize>) {
+fn trace(
+    reverse: bool,
+    mut answers: Option<(&mut Hasher, Sample)>,
+    arm: fn(&mut World),
+) -> (u64, Vec<usize>) {
     let mut sim = scene();
+    sim.edit(arm);
     let specs = specs();
     let entities = sim.edit(|w| {
         w.insert_resource(Gravity3D::default());
@@ -234,6 +239,7 @@ fn trace(reverse: bool, mut answers: Option<(&mut Hasher, Sample)>) -> (u64, Vec
         }
         if tick == 6 {
             sim = Sim::load::<Scene>(&sim.save()).unwrap();
+            sim.edit(arm);
         }
         sim.step(1);
         let w = sim.world();
@@ -255,12 +261,17 @@ fn trace(reverse: bool, mut answers: Option<(&mut Hasher, Sample)>) -> (u64, Vec
 }
 
 pub fn digest() -> u64 {
-    let (forward, seen) = trace(false, None);
+    digest_armed(|_| {})
+}
+
+/// The digest of a trace whose worlds `arm` edits once made and once loaded.
+pub fn digest_armed(arm: fn(&mut World)) -> u64 {
+    let (forward, seen) = trace(false, None, arm);
     for (k, &(event, ..)) in EVENTS.iter().enumerate() {
         assert!(seen[k] > 0, "the swept trace lacks its {event}");
     }
     assert_eq!(seen[6], seen[7], "one simultaneous impact was lost");
-    let (backward, _) = trace(true, None);
+    let (backward, _) = trace(true, None, arm);
     assert_eq!(
         forward, backward,
         "the delivery order changes the swept trace"
@@ -270,7 +281,7 @@ pub fn digest() -> u64 {
 
 #[allow(dead_code)]
 pub fn query_trace(answers: &mut Hasher, sample: Sample) {
-    let with = trace(false, Some((answers, sample))).0;
-    let without = trace(false, None).0;
+    let with = trace(false, Some((answers, sample)), |_| {}).0;
+    let without = trace(false, None, |_| {}).0;
     assert_eq!(with, without, "queries change the swept trace");
 }

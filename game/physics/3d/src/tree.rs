@@ -105,7 +105,7 @@ impl Tree {
             if ha.abs_diff(hb) > 1 {
                 let (tall, short) = if ha > hb { (a, b) } else { (b, a) };
                 let mut grandchildren = self.nodes[tall].children;
-                grandchildren.sort_unstable_by(|&x, &y| {
+                sort_by(&mut grandchildren, |&x, &y| {
                     let cost = |k: usize| {
                         (
                             self.nodes[k].height,
@@ -118,6 +118,7 @@ impl Tree {
                     hx.cmp(&hy)
                         .then_with(|| norm_zero(ax).total_cmp(&norm_zero(ay)))
                         .then(kx.cmp(&ky))
+                        .is_lt()
                 });
                 let [near, far] = grandchildren;
                 self.replace(self.nodes[i].parent, i, tall);
@@ -244,7 +245,7 @@ impl Tree {
             {
                 self.partial_listings += 1;
             }
-            moved.sort_unstable();
+            sort(&mut moved);
             moved.dedup();
             let gone = |k: u32| moved.binary_search(&k).is_ok();
             #[cfg(test)]

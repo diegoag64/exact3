@@ -9,26 +9,37 @@ use exact_game_data::Hasher;
 /// A prism standing on its cap: it settles and sleeps, a swept ball strikes
 /// its side and wakes it, and it settles again.
 pub fn prism() -> u64 {
+    prism_armed(|_| {})
+}
+
+/// The prism's digest with its world edited once by `arm`.
+pub fn prism_armed(arm: fn(&mut World)) -> u64 {
     let hull = ConvexHull3D::prism(0.5, 0.75).unwrap();
-    run(hull, Vec3::new(0., 0.76, 0.), Vec3::new(0., 0.4, 0.))
+    run(hull, Vec3::new(0., 0.76, 0.), Vec3::new(0., 0.4, 0.), arm)
 }
 
 /// A hull sealed from five points, one inside, resting on the face through
 /// three of them, then struck by a swept ball as the prism is.
 pub fn point_hull() -> u64 {
+    point_hull_armed(|_| {})
+}
+
+/// The point hull's digest with its world edited once by `arm`.
+pub fn point_hull_armed(arm: fn(&mut World)) -> u64 {
     let points = [Vec3::ZERO, Vec3::Y, Vec3::X, Vec3::Z, Vec3::splat(0.125)];
     let hull = ConvexHull3D::from_points(points.into()).unwrap();
     let reversed: Vec<_> = points.into_iter().rev().collect();
     assert_eq!(hull, ConvexHull3D::from_points(reversed).unwrap());
-    run(hull, Vec3::new(0., 0.01, 0.), Vec3::new(0.3, 0.2, 0.3))
+    run(hull, Vec3::new(0., 0.01, 0.), Vec3::new(0.3, 0.2, 0.3), arm)
 }
 
 /// Digests every tick's state, impacts and the queries' answers through
 /// contact, sleep, a swept impact, the wake it causes and a second rest.
 /// Panics if the shape never sleeps, the shot never sweeps into it, or the
 /// impact does not wake it, so a pin cannot hold without the transitions.
-fn run(hull: ConvexHull3D, at: Vec3, aim: Vec3) -> u64 {
+fn run(hull: ConvexHull3D, at: Vec3, aim: Vec3, arm: fn(&mut World)) -> u64 {
     let mut game = scene();
+    game.edit(arm);
     let solid = game.edit(|w| {
         floor(w);
         w.insert_resource(Shapes3D::seal(vec![hull], vec![]).unwrap());

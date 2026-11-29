@@ -394,3 +394,48 @@ impl Row {
 #[cfg(test)]
 #[path = "../../tests/unit/held.rs"]
 mod held_tests;
+
+/// A contact's rolling resistance (LLP 1188 D2), kept beside its row only in a
+/// world that registers the column: the arm, and the angular impulse it holds
+/// this substep.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Roll {
+    pub arm: f32,
+    pub(crate) spent: V,
+}
+impl Roll {
+    /// Opposes the bodies' relative spin across the contact normal. The
+    /// angular impulse held this substep stays within the arm times the normal
+    /// impulse the row holds now, so a pass that unloads the row takes back
+    /// what the row no longer bears.
+    pub(super) fn resist(&mut self, row: &Row, b: &mut [Body]) {
+        let [a, z] = b.get_disjoint_mut(row.ids).expect("distinct endpoints");
+        let n = row.n;
+        let spin = z.spin - a.spin;
+        // The spin across `n`; it vanishes for spin along `n` whatever `n`'s
+        // length.
+        let rolling = n.cross(spin).cross(n) / n.dot(n);
+        let speed = exact_game_math::sqrt(rolling.dot(rolling));
+        let mut held = self.spent;
+        if speed > 0. {
+            let axis = rolling / speed;
+            let k = mul_vec(a.inertia, axis).dot(axis) + mul_vec(z.inertia, axis).dot(axis);
+            if k > 0. {
+                held += axis * (speed / k);
+            }
+        }
+        let bound = self.arm * row.j[..row.count].iter().sum::<f32>();
+        let length = exact_game_math::sqrt(held.dot(held));
+        if length > bound {
+            held = if bound > 0. {
+                held * (bound / length)
+            } else {
+                V::ZERO
+            };
+        }
+        let change = held - self.spent;
+        self.spent = held;
+        a.spin += mul_vec(a.inertia, change);
+        z.spin -= mul_vec(z.inertia, change);
+    }
+}

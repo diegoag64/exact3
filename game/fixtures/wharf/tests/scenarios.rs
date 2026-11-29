@@ -169,21 +169,18 @@ fn seeded_unwatched_water_is_refused_by_the_sinking_scenario() {
     );
 }
 
+/// A hook that reads the report the step returns, a function of the saved
+/// state, keeps every line of the win scenario, its rollback included.
 #[test]
-fn seeded_reading_the_step_report_is_refused_by_the_win_scenario() {
-    // The rollback's line (the step after the save and load) is the one refused,
-    // and what it saw is the run's `blocked` count diverging, the field the seed
-    // writes from the report.
-    let (line, seen) = first_failure(win(Seeded::ReadsStepReport));
-    assert_eq!(
-        line, "checkpoint, run 12 with 0 dated inputs, restore, run 12",
-        "{seen}"
-    );
-    assert!(
-        seen.contains("diverged at tick")
-            && seen.contains("first difference: resource `Wharf`, field `blocked`"),
-        "{line}: {seen}"
-    );
+fn reading_the_step_report_keeps_the_win_scenario() {
+    let report = win(Seeded::ReadsStepReport).run::<WharfGame>();
+    let failed: Vec<_> = report
+        .lines()
+        .iter()
+        .filter(|l| l.status != Status::Passed)
+        .map(|l| format!("{}: {}", l.text, l.seen))
+        .collect();
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 /// The crane carried right for 20 ticks with `right` held, and on the 21st, still

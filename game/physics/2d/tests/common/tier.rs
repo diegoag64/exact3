@@ -25,8 +25,8 @@ pub fn push(w: &mut World, e: Entity) {
 /// The last step's gathered bodies, active gathers, stamped slots and
 /// joint visits.
 pub fn work(sim: &mut Sim) -> [u64; 4] {
-    let report = sim.edit(|w| w.capability::<Physics2D>().last_report());
-    let w = report.work;
+    let tools = tool_report(sim);
+    let (report, w) = (tools.report, tools.work);
     [
         report.active_bodies,
         w.active_gathers,
@@ -75,7 +75,7 @@ pub fn table(w: &mut World, half: f32) {
 }
 /// How the last accepted step obtained its derived indices.
 pub fn indices(sim: &mut Sim) -> Indices {
-    sim.edit(|w| w.capability::<Physics2D>().last_report().indices)
+    tool_report(sim).indices
 }
 
 pub fn authored_force(w: &mut World, entity: Entity, at_point: bool) -> Result<(), StepError> {

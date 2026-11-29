@@ -315,7 +315,7 @@ pub(crate) fn sample(case: Case, reverse: bool, seed: Seed) -> Sample {
         }
         _ => {}
     }
-    let hits = hits_of(&sim);
+    let hits = hits_of(&mut sim);
     let clamps = clamps_of(&sim);
     let verdict = judge(&tracked, &before, &after, &hits, PLANAR, H);
     Sample {

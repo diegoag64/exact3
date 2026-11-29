@@ -359,7 +359,7 @@ pub(super) fn sequence(
                 match sim.and_then(
                     |mut sim| match differs(&seen(&mut sim, &fixture), &live_seen) {
                         // A world holding a refused edit has no index to compare.
-                        None if !pending && !sim.edit(|w| rebuilt_equals(w)) => {
+                        None if !pending && !rebuilt_equals(&mut sim) => {
                             Err("index differs from a rebuild at the capture".into())
                         }
                         None => Ok(sim),
@@ -394,7 +394,7 @@ pub(super) fn sequence(
             let other = guarded(|| {
                 let result = act(&mut sim, &fixture, next);
                 let accepted = matches!(result, Some(Ok(())));
-                let rebuilt = checks == 0 || !accepted || sim.edit(|w| rebuilt_equals(w));
+                let rebuilt = checks == 0 || !accepted || rebuilt_equals(&mut sim);
                 (result, seen(&mut sim, &fixture), indices(&mut sim), rebuilt)
             });
             checks = checks.saturating_sub(1);

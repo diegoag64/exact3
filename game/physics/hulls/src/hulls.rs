@@ -4,6 +4,7 @@
 //! that seals neither links none of this file. The spatial tier's tests and
 //! examples include it by path, so the source has one copy.
 use exact_game_math::{sin_cos, Vec3 as V};
+use exact_game_physics_3d::boundary::{sort, sort_by};
 use exact_game_physics_3d::{capacity, check_vec3, ConvexHull3D, StepError};
 
 fn valid(condition: bool, reason: &'static str) -> Result<(), StepError> {
@@ -93,10 +94,11 @@ fn build(mut input: Vec<V>, #[cfg(test)] work: &mut Work) -> Result<ConvexHull3D
     for point in &mut input {
         *point = check_vec3(*point)?;
     }
-    input.sort_unstable_by(|a, b| {
+    sort_by(&mut input, |a, b| {
         a.x.total_cmp(&b.x)
             .then(a.y.total_cmp(&b.y))
             .then(a.z.total_cmp(&b.z))
+            .is_lt()
     });
     input.dedup();
     valid(input.len() >= 4, "too few distinct hull points")?;
@@ -154,7 +156,7 @@ fn build(mut input: Vec<V>, #[cfg(test)] work: &mut Work) -> Result<ConvexHull3D
         }
     }
     valid(faces.len() >= 4, "degenerate point hull")?;
-    faces.sort_unstable();
+    sort(&mut faces);
     let used = faces
         .iter()
         .flatten()
@@ -212,11 +214,12 @@ fn outline(points: &[P], mask: u64, normal: P, #[cfg(test)] work: &mut Work) -> 
     let mut ids: Vec<_> = (0..points.len())
         .filter(|&i| mask & (1 << i) != 0)
         .collect();
-    ids.sort_unstable_by(|&a, &b| {
+    sort_by(&mut ids, |&a, &b| {
         points[a][x]
             .total_cmp(&points[b][x])
             .then(points[a][y].total_cmp(&points[b][y]))
             .then(a.cmp(&b))
+            .is_lt()
     });
 
     let half = |ids: &[usize], #[cfg(test)] work: &mut Work| {

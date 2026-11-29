@@ -46,3 +46,5 @@ spatial exact.physics.shapes_3d 1 2d3f94ca1fed3a88
 spatial exact.physics.solver_diagnostics 1 4f79c66e0aee0d56
 spatial exact.physics.touching 1 d77e998f7fb7d2cd
 spatial exact.physics.velocity_3d 1 7ad158810bd7532d
+planar exact.physics.rolling_resistance 1 68078707b8ae2b34
+spatial exact.physics.rolling_resistance 1 68078707b8ae2b34

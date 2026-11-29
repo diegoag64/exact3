@@ -38,21 +38,19 @@ struct Tick1 {
 /// index entries read beside the index, candidates, parts and feature tests.
 #[cfg(debug_assertions)]
 fn query_work(sim: &mut Sim, seeded: Seeded) -> [u64; 4] {
-    sim.edit(|w| {
-        let run = *w.resource::<exact_game_cairn::Cairn>();
-        let mut sum = [0; 4];
-        for q in asked(&run, seeded) {
-            let (_, work) = physics::query_counted(w, q.request, q.filter, q.budget).unwrap();
-            let read = [
-                work.refreshed,
-                work.candidates,
-                work.parts,
-                work.feature_tests,
-            ];
-            sum = std::array::from_fn(|i| sum[i] + read[i]);
-        }
-        sum
-    })
+    let run = *sim.world().resource::<exact_game_cairn::Cairn>();
+    let mut sum = [0; 4];
+    for q in asked(&run, seeded) {
+        let (_, work) = physics::query_counted(sim, q.request, q.filter, q.budget).unwrap();
+        let read = [
+            work.refreshed,
+            work.candidates,
+            work.parts,
+            work.feature_tests,
+        ];
+        sum = std::array::from_fn(|i| sum[i] + read[i]);
+    }
+    sum
 }
 
 /// Counting is development-only: a release build reads no query work.
@@ -66,12 +64,13 @@ fn one_tick(sim: &mut Sim, seeded: Seeded) -> Tick1 {
     sim.reset_counters();
     sim.step(1);
     let counters = sim.counters();
-    let report = sim.edit(|w| w.capability::<Physics3D>().last_report());
+    let tools = physics::tool_report(sim);
+    let report = tools.report;
     let queries = query_work(sim, seeded);
     Tick1 {
         active_bodies: report.active_bodies,
         manifolds: report.manifolds,
-        work: report.work,
+        work: tools.work,
         rows_written: counters.rows_written(),
         pages_copied: counters.pages_copied(),
         queries,
@@ -161,8 +160,9 @@ fn work_follows_the_bodies_awake_at_8_and_64_sleepers() {
     }
 }
 
-/// Seed: a game that writes the stones' poses back each tick never lets them rest,
-/// and its idle tick writes rows and wakes bodies at either size.
+/// A game that writes the stones' poses back unchanged each tick changes
+/// nothing (LLP 1188 D3): its idle tick wakes nothing at either size. Seed: a
+/// resting pose moved by a hair is an edit, and wakes bodies.
 #[test]
 fn seeded_rewriting_resting_poses_breaks_the_law() {
     let args = Args {
@@ -171,9 +171,29 @@ fn seeded_rewriting_resting_poses_breaks_the_law() {
     };
     for extra in [8, 64] {
         let (idle, _) = readings(args, extra);
+        println!("unchanged, {extra}: {idle:?}");
+        assert_eq!(idle.active_bodies, 0, "{idle:?}");
+        let mut sim = with_sleepers(Args::default(), extra);
+        sim.edit(nudge_resting);
+        let idle = one_tick(&mut sim, Seeded::None);
         println!("seeded, {extra}: {idle:?}");
         assert!(idle.active_bodies > 0, "{idle:?}");
         assert!(idle.rows_written > 0 || !cfg!(debug_assertions), "{idle:?}");
+    }
+}
+
+/// Moves every dynamic body by a thousandth along X.
+fn nudge_resting(w: &mut exact_game_core::World) {
+    let mut moved = Vec::new();
+    w.query::<(&physics::RigidBody3D, &exact_game_core::Transform)>()
+        .for_each_entity(|e, (body, pose)| {
+            if body.motion_kind == physics::MotionKind::DYNAMIC {
+                moved.push((e, *pose));
+            }
+        });
+    for (e, mut pose) in moved {
+        pose.0.translation.x += 1e-3;
+        w.insert(e, pose);
     }
 }
 

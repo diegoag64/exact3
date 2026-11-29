@@ -401,24 +401,33 @@ fn a_displaced_or_slipping_ball_is_refused() {
     }
 }
 
+/// A pair touching when the step gathers it and closing at half a unit a
+/// second, slower than the restitution threshold, is a contact; the same
+/// pair open by more than the slop strikes (LLP 1188 D7).
 #[test]
-fn a_closing_pair_at_half_a_unit_per_second_publishes_an_impact() {
-    let mut sim = scene();
-    sim.edit(|w| {
-        no_gravity(w);
-        body(w, 0., 0., MotionKind::STATIC, circle(0.25));
-        let e = body(w, 0.5, 0., MotionKind::DYNAMIC, circle(0.25));
-        select_sweep(w, e, true);
-        velocity(w, e, -0.5, 0.);
-    });
-    sim.step(1);
-    let events = sim.world().resource::<Impacts>();
-    let impacts = events.as_slice();
-    assert_eq!(impacts.len(), 1, "{impacts:?}");
-    let expected = sim.world().resource::<PublishedContacts>().0.len() + 1;
-    drop(events);
-    let report = sim.edit(|w| w.capability::<Tier>().last_report());
-    assert_eq!(report.work.published_events, expected as u64);
+fn a_closing_pair_publishes_an_impact_where_it_strikes() {
+    for (gap, speed, expected) in [(0., 0.5, 0), (0.006, 0.5, 1)] {
+        let mut sim = scene();
+        sim.edit(|w| {
+            no_gravity(w);
+            body(w, 0., 0., MotionKind::STATIC, circle(0.25));
+            let e = body(w, 0.5 + gap, 0., MotionKind::DYNAMIC, circle(0.25));
+            select_sweep(w, e, true);
+            velocity(w, e, -speed, 0.);
+        });
+        sim.step(1);
+        let events = sim.world().resource::<Impacts>();
+        let impacts = events.as_slice();
+        assert_eq!(
+            impacts.len(),
+            expected,
+            "gap {gap}, speed {speed}: {impacts:?}"
+        );
+        let published = sim.world().resource::<PublishedContacts>().0.len() + expected;
+        drop(events);
+        let work = tool_report(&mut sim).work;
+        assert_eq!(work.published_events, published as u64);
+    }
 }
 
 #[test]
@@ -446,8 +455,8 @@ fn an_end_hit_leaves_a_slow_resting_pair_clear() {
     assert_eq!(impacts[0].toi_bits, 1f32.to_bits());
     let expected = sim.world().resource::<PublishedContacts>().0.len() + 1;
     drop(events);
-    let report = sim.edit(|w| w.capability::<Tier>().last_report());
-    assert_eq!(report.work.published_events, expected as u64);
+    let work = tool_report(&mut sim).work;
+    assert_eq!(work.published_events, expected as u64);
 }
 
 #[derive(Clone, Copy, PartialEq)]

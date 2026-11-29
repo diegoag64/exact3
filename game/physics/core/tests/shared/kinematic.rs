@@ -205,6 +205,41 @@ fn the_first_velocity_sweeps_from_the_accepted_pose() {
     assert_eq!(sim.save(), after);
 }
 
+/// A watched swept wall that strikes a ball outside the slop pushes it with
+/// no contact row; a step that publishes no impacts still reports the push.
+#[test]
+fn a_swept_push_is_reported_when_no_impact_is_published() {
+    let mut sim = Sim::new::<Scene>((), 1, Identity::default()).unwrap();
+    let (wall, ball) = sim.edit(|w| {
+        w.resource_mut::<Limits>().max_impacts = 0;
+        let mut wall = BodyDef::new(Motion::Kinematic, at(0., 0.));
+        wall.swept = true;
+        wall.linear_velocity = Vector::X * 240.;
+        let wall = spawn_body(
+            w,
+            wall,
+            &[BodyShape::new(Shape::Box {
+                half: Vec3::new(0.03, 0.5, 0.5),
+            })],
+        )
+        .unwrap();
+        let mut ball = BodyDef::new(Motion::Dynamic, at(2., 0.));
+        ball.gravity_scale = 0.;
+        let ball = spawn_body(w, ball, &[BodyShape::new(Shape::Sphere { radius: 0.07 })]).unwrap();
+        (wall, ball)
+    });
+    let pushed = sim.edit(|w| step_with_pushes(w, &[wall]).unwrap().1);
+    assert!(sim.world().resource::<Impacts>().as_slice().is_empty());
+    assert!(tool_report(&mut sim).impacts_over_capacity > 0);
+    assert_eq!(
+        pushed,
+        [KinematicPush {
+            mover: EntityKey::from_entity(wall),
+            body: EntityKey::from_entity(ball),
+        }]
+    );
+}
+
 #[test]
 fn angular_velocity_refuses_an_ambiguous_turn_without_consuming_the_pending_move() {
     let mut sim = Sim::new::<Scene>((), 1, Identity::default()).unwrap();

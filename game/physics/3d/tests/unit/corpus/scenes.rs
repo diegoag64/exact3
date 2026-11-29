@@ -41,7 +41,7 @@ impl Stage {
             .iter()
             .map(|t| end_pose(&self.sim, t.entity))
             .collect();
-        let hits = hits_of(&self.sim);
+        let hits = hits_of(&mut self.sim);
         judge(&self.tracked, &before, &after, &hits, PLANAR, H)
     }
 
@@ -127,7 +127,7 @@ fn simultaneous_impacts_at_the_substep_end_both_respond() {
     let mut totals = [0; 2];
     for tick in 0..3 {
         clean(&s.tick(), "simultaneous impacts");
-        let hits = hits_of(&s.sim);
+        let hits = hits_of(&mut s.sim);
         let counts = [0, 1].map(|k| {
             hits.iter()
                 .filter(|h| pairs[k].contains(&h.low) && pairs[k].contains(&h.high))

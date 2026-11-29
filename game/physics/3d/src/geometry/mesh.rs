@@ -72,7 +72,7 @@ impl TriMesh3D {
                 edges.push((v.min(w), v.max(w), v < w, i, j));
             }
         }
-        edges.sort_unstable();
+        sort(&mut edges);
         let mut neighbors = vec![[END; 3]; triangles.len()];
         for group in edges.chunk_by(|a, b| a.0 == b.0 && a.1 == b.1) {
             valid(group.len() < 3, "nonmanifold mesh edge")?;
@@ -416,10 +416,11 @@ impl TriMesh3D {
                 let [a, b, c] = tri(k);
                 array(a + b + c)[axis]
             };
-            ids.sort_unstable_by(|&a, &b| {
+            sort_by(ids, |&a, &b| {
                 norm_zero(coord(a))
                     .total_cmp(&norm_zero(coord(b)))
                     .then(a.cmp(&b))
+                    .is_lt()
             });
             let (a, b) = ids.split_at_mut(ids.len() / 2);
             self.build(a);

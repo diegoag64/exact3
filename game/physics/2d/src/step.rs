@@ -15,7 +15,12 @@ pub fn begin_cold_rebuild(w: &mut World) {
         set(w, e, JointImpulse2D::default());
     }
 }
-pub fn rebuilt_equals(w: &World) -> bool {
+/// Whether the retained index equals one rebuilt from the saved rows. A tools
+/// check: how an index was obtained is not saved, so a tick cannot read it.
+pub fn rebuilt_equals(sim: &mut exact_game_core::Sim) -> bool {
+    sim.edit(|w| rebuilt_equals_in(w))
+}
+pub(crate) fn rebuilt_equals_in(w: &World) -> bool {
     let key = w.capability::<Physics2D>().key;
     let compare = |mut d: Derived| {
         d.refresh(w, &key, &mut Vec::new(), false).ok()?;
@@ -32,7 +37,7 @@ pub fn rebuilt_equals(w: &World) -> bool {
         }
         sort_unique(&mut result);
         let mut movers = d.movers.clone();
-        movers.sort_unstable();
+        sort(&mut movers);
         d.movers = movers;
         Some((result, d.fingerprint()))
     };
@@ -42,6 +47,9 @@ pub fn rebuilt_equals(w: &World) -> bool {
 }
 #[derive(Default)]
 pub(crate) struct Buffers {
+    /// Seed: the report counts a rebuilt index as an active body.
+    #[cfg(test)]
+    pub(crate) report_seed: bool,
     #[cfg(test)]
     pub(super) cold_visits: usize,
     /// Candidates the cold walk enumerated this step.
@@ -69,6 +77,9 @@ pub(crate) struct Buffers {
     visiting: Vec<u32>,
     slot: Vec<usize>,
     joints: Vec<usize>,
+    /// Joints whose row the step reads as edited: each starts without its
+    /// warm impulse.
+    reseed: Vec<u32>,
     epoch: u32,
     pub(super) retry_since: Option<Revision>,
     /// How the last reopen obtained the index: repaired from the store's marks
@@ -100,6 +111,7 @@ impl Buffers {
             + bytes(&self.visiting)
             + bytes(&self.slot)
             + bytes(&self.joints)
+            + bytes(&self.reseed)
     }
     pub fn invalidate(&mut self) {
         self.epoch = 0;
@@ -120,6 +132,8 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
     }
     w.capability_mut::<Physics2D>().settle_unopened();
     let mut state = std::mem::take(&mut w.capability_mut::<Physics2D>().state);
+    state.0.rolling = w.capability::<Physics2D>().rolling;
+    state.2.rolling = state.0.rolling;
     let prior = state.0.since.or(state.1.retry_since);
     #[cfg(test)]
     {
@@ -132,6 +146,7 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
         state.2.solver_visits = 0;
         state.2.repeat_solver = state.1.seed == Seed::Solver;
         state.2.ccd.phase_sweep = 0;
+        state.2.ccd.responses.clear();
         state.2.ccd.repeat_distance = state.1.seed == Seed::Sweep;
     }
     state.1.extra.clear();
@@ -153,36 +168,47 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
         let v = &mut state.1.frontier;
         v.reserve_exact(v.capacity() + 1 - v.len());
     }
-    let result = result.map(|mut report| {
-        report.work.active_gathers = counted.active_gathers;
-        report.work.stamped_slots = counted.stamped_slots;
-        report.work.joint_visits = counted.joint_visits;
-        report.indices = indices;
-        report
+    let result = result.map(|mut tools| {
+        tools.work.active_gathers = counted.active_gathers;
+        tools.work.stamped_slots = counted.stamped_slots;
+        tools.work.joint_visits = counted.joint_visits;
+        tools.indices = indices;
+        #[cfg(test)]
+        if state.1.report_seed {
+            tools.report.active_bodies += u64::from(indices == Indices::Rebuilt);
+        }
+        tools
     });
     let d = &mut state.0;
     if result.is_ok() {
         d.saved_pairs = Some(SavedPairs::capture(w, &w.resource::<ManifoldMetas2D>().0));
         d.since = Some(engine::marks(w, &w.capability::<Physics2D>().key).revision());
+        d.rows_current = true;
         d.retry.clear();
         d.retry_targets.clear();
+        d.classified = None;
     } else {
         let retry = std::mem::take(&mut d.retry);
         let targets = std::mem::take(&mut d.retry_targets);
         let known = std::mem::take(&mut d.known);
+        let classified = d.classified;
         *d = Derived::default();
         d.retry = retry;
         d.retry_targets = targets;
+        d.classified = classified;
         d.known = known;
         state.1.invalidate();
         state.1.retry_since = prior;
     }
     let cap = w.capability_mut::<Physics2D>();
-    if let Ok(report) = result {
-        cap.last = report;
+    if let Ok(tools) = result {
+        cap.last = ToolReport {
+            impacts_over_capacity: state.2.ccd.over_capacity,
+            ..tools
+        };
     }
     cap.state = state;
-    result
+    result.map(|tools| tools.report)
 }
 /// The settings the step admits before it reads a row.
 pub(super) fn admit(w: &World) -> Result<(), StepError> {
@@ -199,6 +225,7 @@ impl Tier for Physics2D {
     /// Repair the retained index from store marks without treating them as
     /// game edits. A fresh capability has no revision and reads the whole index.
     fn reopen(&mut self, w: &World, carried: Owed) {
+        self.state.0.rolling = self.rolling;
         let (d, b, _) = &mut self.state;
         d.retry.clear();
         d.retry_targets.clear();
@@ -215,21 +242,23 @@ impl Tier for Physics2D {
         });
         if repair.is_ok() {
             d.since = Some(revision);
+            d.rows_current = true;
         } else {
             *d = Derived::default();
             b.retry_since = Some(revision);
             w.query::<&Joint2D>()
                 .for_each_entity(|e, j| d.known.push((e, *j)));
-            d.known.sort_unstable_by_key(|(e, _)| e.index);
+            sort_by_key(&mut d.known, |(e, _)| e.index);
         }
         d.retry = carried.edited;
         d.retry_targets = carried.targeted;
         b.reserve(d.slots.len().max(d.adjacent.len()));
     }
     fn owe(&mut self, w: &World, owed: &mut Owed) {
+        self.state.0.rolling = self.rolling;
         let (d, b, _scratch) = &mut self.state;
         profile_start!(owed_clock);
-        let since = d.since.or(b.retry_since);
+        let since = d.since.or(d.classified).or(b.retry_since);
         let accepted = || w.resource::<SolverDiagnostics>().accepted_settings;
         owed.fresh = since.is_none() && accepted().is_some();
         let (edited, targeted) = (&mut owed.edited, &mut owed.targeted);
@@ -247,6 +276,7 @@ impl Tier for Physics2D {
             let (joints, _) = d.edited(w, &self.key, since, edited, targeted, &mut Vec::new());
             let _ = joints.apply(&mut d.known, |_, _, _| Ok(()));
             d.retry.clone_from(edited);
+            d.classified = Some(engine::marks(w, &self.key).revision());
             d.retry_targets.clone_from(targeted);
         }
         profile_end!(
@@ -260,7 +290,7 @@ impl Tier for Physics2D {
 fn attempt(
     w: &mut World,
     (d, b, scratch): &mut Workspace,
-) -> Result<Option<StepReport>, StepError> {
+) -> Result<Option<ToolReport>, StepError> {
     let engine_key = w.capability::<Physics2D>().key;
     admit(w)?;
     let c = *w.resource::<PhysicsConfig>();
@@ -283,10 +313,21 @@ fn attempt(
         for &i in &b.frontier {
             d.update_bound(w, i, false)?;
         }
-        d.since = Some(since);
+        d.since = Some(d.classified.unwrap_or(since));
     }
     let fresh = d.since.is_none();
     d.refresh(w, &engine_key, &mut b.frontier, false)?;
+    // A joint whose row differs from the one the last accepted step read, or
+    // whose edit is owed, starts without its warm impulse (LLP 1188 D3): a
+    // row changed and restored before the step keeps it.
+    b.reseed.clear();
+    b.reseed.extend(
+        d.retry
+            .iter()
+            .copied()
+            .filter(|&id| d.known.binary_search_by_key(&id, |(e, _)| e.index).is_ok()),
+    );
+    sort_unique(&mut b.reseed);
     profile_end!(
         update,
         scratch.profile,
@@ -300,9 +341,9 @@ fn attempt(
         }
         sort_unique(&mut b.frontier);
     }
-    capacity("bodies", d.bodies as u64, l.max_bodies)?;
-    capacity("colliders", d.colliders as u64, l.max_colliders)?;
-    capacity("joints", d.joints.len() as u64, l.max_joints)?;
+    capacity("max_bodies", d.bodies as u64, l.max_bodies)?;
+    capacity("max_colliders", d.colliders as u64, l.max_colliders)?;
+    capacity("max_joints", d.joints.len() as u64, l.max_joints)?;
     b.epoch = b.epoch.wrapping_add(1);
     if b.epoch == 0 {
         b.invalidate();
@@ -430,7 +471,11 @@ fn attempt(
     }
     profile_start!(gather);
     sort_unique(&mut b.tested);
-    capacity("active pairs", b.tested.len() as u64, l.max_active_pairs)?;
+    capacity(
+        "max_active_pairs",
+        b.tested.len() as u64,
+        l.max_active_pairs,
+    )?;
 
     #[cfg(test)]
     if cold.pending != 0 && b.cold_walk_seed {
@@ -698,6 +743,19 @@ fn attempt(
                 r.j = vec2(jn);
                 r.t = vec2(jt);
                 scratch.rows.push(r);
+                if scratch.rolling {
+                    let arm = a.rolling.max(b.rolling);
+                    #[cfg(test)]
+                    let arm = if scratch.roll_seed && arm > 0. {
+                        f32::INFINITY
+                    } else {
+                        arm
+                    };
+                    scratch.rolls.push(solver::Roll {
+                        arm,
+                        ..Default::default()
+                    });
+                }
             }
             scratch.inserted += u64::from(old.is_none());
             let hint = old.map_or(u32::MAX, |p| p.1);
@@ -754,7 +812,7 @@ fn attempt(
             continue;
         }
         let ids = j.endpoints.map(|k| slot(k.index));
-        let seed = if clear_seeds {
+        let seed = if clear_seeds || b.reseed.binary_search(&e.index).is_ok() {
             0.
         } else {
             read::<JointImpulse2D>(w, e).impulse
@@ -774,11 +832,14 @@ fn attempt(
             j: V::new(seed, 0.),
             ..Default::default()
         });
+        if scratch.rolling {
+            scratch.rolls.push(solver::Roll::default());
+        }
     }
     drop((meta_at, impulse_at));
     drop((metas, impulses));
     let rows = scratch.rows.iter().map(Row::width).sum();
-    capacity("constraint rows", rows, l.max_constraint_rows)?;
+    capacity("max_constraint_rows", rows, l.max_constraint_rows)?;
     let sweeps = scratch.ccd.sweeps.len() as u64;
     let bytes = l.scratch_bytes(admitted, sweeps, SWEEP_STRIDE)?;
     l.scratch_bytes(bytes, rows, 192)?;

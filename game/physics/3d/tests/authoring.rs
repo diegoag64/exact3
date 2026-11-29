@@ -69,3 +69,63 @@ fn density_mass_of_a_tiny_dense_sphere_is_representable() {
         assert_eq!(unit.inv_mass, volume.recip());
     });
 }
+
+fn first_inertia(i: [f32; 6]) -> f32 {
+    i[0]
+}
+
+/// A coordinate-axis lock with an invertible block of the other two: the
+/// locked axis reads infinite and the block inverts. A lock off the
+/// coordinate axes is refused by name.
+#[test]
+fn the_mass_getter_inverts_the_block_a_coordinate_lock_leaves() {
+    use exact_game_collide::Shape;
+    use exact_game_core::{Game, Identity, Input, Registration, Sim, World};
+    use physics::*;
+    struct Scene;
+    impl Game for Scene {
+        type Args = ();
+        fn registration() -> Registration {
+            register(Registration::new())
+        }
+        fn setup(w: &mut World, _: &()) {
+            initialize(w, None);
+        }
+        fn tick(_: &mut World, _: &Input, _: &()) {}
+    }
+    let mut sim = Sim::new::<Scene>((), 0, Identity::default()).unwrap();
+    let read = |sim: &mut Sim, inv_inertia: [f32; 6]| {
+        sim.edit(|w| {
+            let def = BodyDef::new(Motion::Dynamic, exact_game_math::Pose::IDENTITY);
+            let shape = BodyShape::new(Shape::Sphere { radius: 0.5 });
+            let root = spawn_body(w, def, &[shape]).unwrap();
+            let mass = Mass {
+                inv_mass: 1.,
+                inv_inertia,
+                ..*w.require::<Mass>(root)
+            };
+            set(w, root, mass);
+            mass_properties_of(w, root).map(|p| p.inertia)
+        })
+    };
+    let third = 1. / 3.;
+    assert_eq!(
+        read(&mut sim, [2., 2., 0., 1., 0., 0.]),
+        Ok([
+            2. * third as f32,
+            2. * third as f32,
+            f32::INFINITY,
+            -third as f32,
+            0.,
+            0.
+        ])
+    );
+    assert_eq!(
+        read(&mut sim, [2., 0., 0., 0., 0., 0.]),
+        Ok([0.5, f32::INFINITY, f32::INFINITY, 0., 0., 0.])
+    );
+    assert_eq!(
+        read(&mut sim, [1., 1., 1., 1., 0., 0.]),
+        Err(StepError::Invalid("inertia of a locked oblique axis"))
+    );
+}

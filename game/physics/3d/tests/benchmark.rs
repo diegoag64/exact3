@@ -36,8 +36,11 @@ fn benchmark() {
     });
     sim.step(2);
     timing::checkpoint_idle(&mut sim, pages);
-    let idle = sim.edit(|w| w.capability::<Physics3D>().last_report());
-    assert_eq!((idle.active_bodies, idle.work.constraint_rows), (0, 0));
+    let idle = tool_report(&mut sim);
+    assert_eq!(
+        (idle.report.active_bodies, idle.work.constraint_rows),
+        (0, 0)
+    );
 
     let mut original = Pile::new(false);
     timing::measure(["active 20x10x10 four-layer offsets"], 120, |_, tick| {
@@ -78,7 +81,7 @@ struct Pile {
     minimum: [u64; 4],
     peak_visits: u64,
     #[cfg(physics_profile)]
-    profiles: Vec<(u128, Profile, StepReport)>,
+    profiles: Vec<(u128, Profile, ToolReport)>,
 }
 
 impl Pile {
@@ -113,12 +116,13 @@ impl Pile {
         for _ in 0..if doubled { 2 } else { 1 } {
             sim.step(1);
             elapsed += start.elapsed().as_nanos();
-            let r = sim.edit(|w| w.capability::<Physics3D>().last_report());
+            let tools = tool_report(sim);
+            let r = tools.report;
             #[cfg(physics_profile)]
             {
                 let phase = sim.edit(|w| w.capability_mut::<Physics3D>().take_profile());
                 if !doubled && tick >= 120 {
-                    self.profiles.push((elapsed, phase, r));
+                    self.profiles.push((elapsed, phase, tools));
                 }
             }
             if tick >= 120 {
@@ -128,7 +132,7 @@ impl Pile {
                     r.support_manifolds,
                     r.support_points,
                     r.scalar_visits,
-                    r.work.written_rows + r.changed_manifold_rows,
+                    tools.work.written_rows + r.changed_manifold_rows,
                 ];
                 for (low, now) in self.minimum.iter_mut().zip(observed) {
                     *low = (*low).min(now);
@@ -177,7 +181,7 @@ fn hovering(gap: f32, gravity: bool) -> (u64, u64, u64, u64) {
         body(w, 0., 0.5 + gap, 2, block(0.5, 0.5));
     });
     sim.step(10);
-    let r = sim.edit(|w| w.capability::<Physics3D>().last_report());
+    let r = tool_report(&mut sim).report;
     (r.manifolds, r.points, r.support_manifolds, r.support_points)
 }
 #[test]
@@ -197,11 +201,15 @@ fn benchmark_density_counts_only_supporting_points() {
 }
 
 #[cfg(physics_profile)]
-fn print_profile(mut profiles: Vec<(u128, Profile, StepReport)>, shapes: [&str; 5]) {
+fn print_profile(mut profiles: Vec<(u128, Profile, ToolReport)>, shapes: [&str; 5]) {
     assert_eq!(profiles.len(), 600);
     profiles.sort_unstable_by_key(|p| p.0);
     let (elapsed, profile, report) = &profiles[569];
-    profile.check_pile(report.manifolds, report.points, report.work.constraint_rows);
+    profile.check_pile(
+        report.report.manifolds,
+        report.report.points,
+        report.work.constraint_rows,
+    );
     profile.print(&shapes, *elapsed);
 }
 
@@ -216,17 +224,23 @@ fn benchmark_seeded_skipped_solver_group_is_refused() {
         stack(w, 2, 2, true);
     });
     sim.step(1);
-    let (profile, report) = sim.edit(|w| {
-        let tier = w.capability_mut::<Physics3D>();
-        (tier.take_profile(), tier.last_report())
-    });
-    profile.check_pile(report.manifolds, report.points, report.work.constraint_rows);
-    let (profile, report) = sim.edit(|w| {
+    let profile = sim.edit(|w| w.capability_mut::<Physics3D>().take_profile());
+    let report = tool_report(&mut sim);
+    profile.check_pile(
+        report.report.manifolds,
+        report.report.points,
+        report.work.constraint_rows,
+    );
+    let profile = sim.edit(|w| {
         let tier = w.capability_mut::<Physics3D>();
         tier.seed_skip_solver_group();
         step(w).unwrap();
-        let tier = w.capability_mut::<Physics3D>();
-        (tier.take_profile(), tier.last_report())
+        w.capability_mut::<Physics3D>().take_profile()
     });
-    profile.check_pile(report.manifolds, report.points, report.work.constraint_rows);
+    let report = tool_report(&mut sim);
+    profile.check_pile(
+        report.report.manifolds,
+        report.report.points,
+        report.work.constraint_rows,
+    );
 }

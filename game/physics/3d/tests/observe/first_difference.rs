@@ -19,25 +19,23 @@ pub(super) fn pinned(world: &str) -> Option<Difference> {
             ],
         ),
         "generated-119" => (
-            8,
-            "the separating trajectory no longer repeats the contact gather",
+            0,
+            "four of the five swept responses are of pairs resting on their manifolds, \
+             slower than the restitution threshold: contacts, not impacts",
             &[
-                ("save", "ecbc8f5fd4a0ae2c", "5ca820dda6633940"),
-                ("manifolds", "8", "4"),
-                ("points", "23", "10"),
-                ("scalar_visits", "112", "60"),
-                ("changed_manifold_rows", "8", "0"),
-                ("active_gathers", "10", "5"),
-                ("joint_visits", "4", "2"),
-                ("constraint_rows", "71", "32"),
+                ("save", "fac7e5d5b00255f8", "af0ccc10d50816b0"),
+                ("events", "abbe6fc25034309c", "7409f52d7daa9b1e"),
+                ("published_events", "5", "1"),
             ],
         ),
         "generated-122" => (
             0,
-            "a manifold carries the load inside the slop",
+            "a manifold carries the load inside the slop, and four of the five swept \
+             responses are of pairs resting on their manifolds: contacts, not impacts",
             &[
-                ("save", "649d0eeb51500375", "3fa9fef236e29bfd"),
-                ("events", "3f8d5f12e97374b0", "78b8794fce84a3ae"),
+                ("save", "649d0eeb51500375", "56df07fde403cb9d"),
+                ("events", "3f8d5f12e97374b0", "3a4d2ddf2f3f5da0"),
+                ("published_events", "5", "1"),
                 ("support_manifolds", "0", "1"),
                 ("support_points", "0", "1"),
                 ("scalar_visits", "59", "80"),
@@ -109,8 +107,11 @@ impl Difference {
             let key = format!(" {field}{separator}");
             assert_eq!(line.matches(&key).count(), 1, "expected one {field}");
             let at = line.find(&key).unwrap() + key.len();
+            // A structure's last field ends at its closing brace.
+            let rest = &line[at..];
             assert!(
-                line[at..].starts_with(&format!("{before}{end}")),
+                rest.starts_with(&format!("{before}{end}"))
+                    || end == "," && rest.starts_with(&format!("{before} }}")),
                 "{field} differs in original"
             );
             line.replace_range(at..at + before.len(), after);
@@ -129,15 +130,20 @@ fn a_second_changed_counter_is_refused() {
     let change = pinned(name).unwrap();
     let mut clean = Sim::load::<Observed>(&save).unwrap();
     let ordinary = observe(name, &mut clean, 1, |_, _| {}).0;
-    assert_eq!(change.compare(&rows, &ordinary), Ok(()));
+    assert_eq!(
+        change.compare(&rows, &ordinary),
+        Ok(()),
+        "{}\n{}",
+        rows[0],
+        ordinary[0]
+    );
     let mut seeded = Sim::load::<Observed>(&save).unwrap();
     let (extra, accepted) = observe(name, &mut seeded, 1, |w, _| {
         w.resource_mut::<Limits>().max_iterations += 1;
         w.resource_mut::<PhysicsConfig>().velocity_iterations += 1;
     });
     assert_eq!(accepted, 1);
-    let visits =
-        |sim: &mut Sim| sim.edit(|w| w.capability::<Physics3D>().last_report().scalar_visits);
+    let visits = |sim: &mut Sim| tool_report(sim).report.scalar_visits;
     let ordinary_visits = visits(&mut clean);
     let extra_visits = visits(&mut seeded);
     println!("saved step scalar visits: {ordinary_visits}, extra iteration: {extra_visits}");

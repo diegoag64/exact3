@@ -89,10 +89,11 @@ fn a_recorded_run_replays_to_the_same_hash() {
     assert_eq!((run.phase, run.dropped), (Phase::Won, 6), "{run:?}");
 }
 
-/// Seed: a tick that reads the step's report, which no save or checkpoint carries,
-/// diverges after a load and after a rollback; both checks refuse it.
+/// A tick that reads the report the step returns continues after a load and
+/// after a rollback as the straight run: the report is a function of the
+/// saved state.
 #[test]
-fn seeded_reading_the_step_report_diverges_after_a_load_and_a_rollback() {
+fn reading_the_step_report_continues_after_a_load_and_a_rollback() {
     let args = Args {
         seeded: Seeded::ReadsStepReport,
         ..Args::default()
@@ -100,12 +101,16 @@ fn seeded_reading_the_step_report_diverges_after_a_load_and_a_rollback() {
     let runs = runs(args);
     let run = &runs.straight;
     let from = (SAVED_AT - 1) as usize;
-    assert_ne!(runs.loaded, run[from..], "the load continues as if carried");
+    assert_eq!(
+        runs.loaded,
+        run[from..],
+        "the load continues as the straight run"
+    );
     let (after, _) = &runs.rollbacks[2];
     let from = (LATE + DEPTHS[2] - 1) as usize;
-    assert_ne!(
+    assert_eq!(
         after[..],
         run[from..],
-        "the rollback continues as if carried"
+        "the rollback continues as the straight run"
     );
 }

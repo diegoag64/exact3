@@ -4,12 +4,13 @@ pub(crate) fn finalize(
     d: &mut Derived,
     s: &mut SolverScratch,
     next: Option<ManifoldKey>,
-) -> Result<StepReport, StepError> {
+) -> Result<ToolReport, StepError> {
     profile_start!(verify);
     let l = *w.resource::<Limits>();
     let mut report = StepReport::default();
+    let mut work = Work::default();
     for r in &s.rows {
-        report.work.constraint_rows += r.width();
+        work.constraint_rows += r.width();
         let jn = array(check_vec2(r.j)?);
         let jt = array(check_vec2(r.t)?);
         if r.joint.is_none() {
@@ -32,8 +33,8 @@ pub(crate) fn finalize(
         .checked_sub(remove.len() as u64)
         .and_then(|size| size.checked_add(s.inserted))
         .ok_or(StepError::Overflow("manifolds"))?;
-    capacity("manifolds", size, l.max_manifolds)?;
-    capacity("map row slots", size, l.max_map_row_slots)?;
+    capacity("max_manifolds", size, l.max_manifolds)?;
+    capacity("max_map_row_slots", size, l.max_map_row_slots)?;
     let touching_set = w.resource::<TouchingSet>();
     let mut observed = touching_set.0.sorted_reader();
     s.observations
@@ -50,7 +51,7 @@ pub(crate) fn finalize(
         .ok_or(StepError::Overflow("touching"))?;
     drop(observed);
     drop(touching_set);
-    capacity("touching", count, l.max_touching_pairs)?;
+    capacity("max_touching_pairs", count, l.max_touching_pairs)?;
     #[cfg(test)]
     if s.ccd.fault == crate::support_tests::SupportFault::PublishSupport {
         for (key, _, impulses, ..) in &s.maps {
@@ -66,7 +67,16 @@ pub(crate) fn finalize(
             }
         }
     }
-    let impacts = Impacts::new(std::mem::take(&mut s.ccd.impacts))?;
+    let mut impacts = Impacts::new(std::mem::take(&mut s.ccd.impacts))?;
+    #[cfg(test)]
+    let all = impacts.clone();
+    s.ccd.over_capacity = impacts.keep_first(l.max_impacts);
+    // Seed: keep the canonical suffix in place of the prefix.
+    #[cfg(test)]
+    if s.ccd.fault == crate::support_tests::SupportFault::KeepLastImpacts {
+        let all = all.as_slice();
+        impacts = Impacts::new(all[all.len() - impacts.as_slice().len()..].to_vec())?;
+    }
     let mut diagnostics = *w.resource::<SolverDiagnostics>();
     diagnostics.clamped_ccd = diagnostics
         .clamped_ccd
@@ -81,12 +91,7 @@ pub(crate) fn finalize(
     diagnostics.accepted_shape_table = Some(d.shape_digest);
     // Release the validation roots before publishing into the saved maps.
     d.saved_pairs = None;
-    profile_end!(
-        verify,
-        s.profile,
-        "commit validation",
-        report.work.constraint_rows
-    );
+    profile_end!(verify, s.profile, "commit validation", work.constraint_rows);
     profile_start!(bodies);
     d.movers.clear();
     for mut b in s.bodies.drain(..) {
@@ -96,11 +101,11 @@ pub(crate) fn finalize(
             let moved = b.pose != p.body.pose;
             if moved {
                 w.insert(e, Transform(b.pose));
-                report.work.written_rows += 1;
+                work.written_rows += 1;
             }
             if b.saved != p.body.saved {
                 set(w, e, b.saved);
-                report.work.written_rows += 1;
+                work.written_rows += 1;
             }
             if b.target.is_some() {
                 w.insert(e, KinematicTarget::default());
@@ -140,7 +145,7 @@ pub(crate) fn finalize(
         bodies,
         s.profile,
         "body writes and marks",
-        report.work.written_rows
+        work.written_rows
     );
     profile_start!(maps_commit);
     for &(e, edge) in &s.deleted {
@@ -195,7 +200,7 @@ pub(crate) fn finalize(
         d.incidence(touching(p), present);
     }
     let events = finish_observation(w, changes, next);
-    report.work.published_events = (events.len() + impacts.as_slice().len()) as u64;
+    work.published_events = (events.len() + impacts.as_slice().len()) as u64;
     publish(w, PublishedContacts(events));
     publish(w, impacts);
     publish(w, diagnostics);
@@ -203,10 +208,14 @@ pub(crate) fn finalize(
         publication,
         s.profile,
         "events and receipts",
-        report.work.published_events
+        work.published_events
     );
     profile_start!(propagate);
     w.propagate();
     profile_end!(propagate, s.profile, "propagate", report.active_bodies);
-    Ok(report)
+    Ok(ToolReport {
+        report,
+        work,
+        ..ToolReport::default()
+    })
 }

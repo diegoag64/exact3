@@ -243,7 +243,7 @@ fn offscreen_colliders_do_not_enter_the_narrow_query() {
                 let nodes = |w: &World| query_node_visits(&w.capability::<Physics>().state.0);
                 let previous = nodes(w);
                 let start = std::time::Instant::now();
-                let (hits, work) = query_counted(w, request, QueryFilter::ALL, 1).unwrap();
+                let (hits, work) = query_counted_in(w, request, QueryFilter::ALL, 1).unwrap();
                 let visits = nodes(w).zip(previous).map(|(now, before)| now - before);
                 println!(
                     "{count} bodies {request:?} {work:?} nodes {visits:?} {} ns",
@@ -398,7 +398,7 @@ fn a_request_over_a_floor_visits_only_the_leaves_it_meets() {
                     .ids()
                     .filter(|&id| index.get(id).unwrap().bound.intersects(&built.bounds))
                     .count() as u64;
-                let (hits, work) = query_counted(w, request, QueryFilter::ALL, 1).unwrap();
+                let (hits, work) = query_counted_in(w, request, QueryFilter::ALL, 1).unwrap();
                 println!("{count} colliders {request:?}: {work:?}, {meeting} leaves meet it");
                 assert_eq!(hits.len(), 1);
                 assert_eq!(work.candidates, meeting, "each meeting leaf once, no other");

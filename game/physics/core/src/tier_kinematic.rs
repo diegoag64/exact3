@@ -58,7 +58,8 @@ pub(super) fn put_target(w: &mut World, entity: Entity, _current: Pose, pose: Po
 
 /// Step once and report dynamic roots pushed by the requested movers: each
 /// direct contact with a positive normal impulse in any substep, and each
-/// swept impact.
+/// swept response with a positive normal impulse, whether or not it is
+/// published as an impact.
 pub fn step_with_pushes(
     w: &mut World,
     watched: &[Entity],
@@ -102,11 +103,6 @@ pub fn step_with_pushes(
     };
     for key in pushed.unwrap_or_default() {
         inspect(key.low, key.high);
-    }
-    for impact in w.resource::<Impacts>().as_slice() {
-        if impact.impulse > 0. {
-            inspect(impact.low, impact.high);
-        }
     }
     sort_unique(&mut pushes);
     Ok((report, pushes))

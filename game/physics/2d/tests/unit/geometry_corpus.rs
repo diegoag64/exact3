@@ -264,7 +264,11 @@ fn end_pose(sim: &Sim, e: Entity) -> Pose {
     sim.world().get::<Transform>(e).unwrap().0
 }
 
-fn hits_of(sim: &Sim) -> Vec<Hit> {
+/// Every swept response of the last step, published or not: the corpus asks
+/// whether the sweep answered a meeting, and a resting pair's response is a
+/// contact, not a published impact (LLP 1188 D7).
+fn hits_of(sim: &mut Sim) -> Vec<Hit> {
+    let responses = sim.edit(|w| w.capability::<Physics2D>().state.2.ccd.responses.clone());
     let w = sim.world();
     let root = |mut e| {
         while !w.has::<RigidBody2D>(e) {
@@ -273,8 +277,7 @@ fn hits_of(sim: &Sim) -> Vec<Hit> {
         }
         e
     };
-    w.resource::<Impacts>()
-        .as_slice()
+    responses
         .iter()
         .map(|i| Hit {
             low: root(i.low.to_entity()),

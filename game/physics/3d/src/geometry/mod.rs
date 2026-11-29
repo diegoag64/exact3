@@ -271,11 +271,16 @@ impl Geometry {
 #[derive(Clone, Copy)]
 pub(crate) struct Part<'a>(&'a Geometry, usize);
 impl Part<'_> {
+    pub(crate) fn is_mesh(&self) -> bool {
+        matches!(self.0.kind, Kind::Mesh(_))
+    }
     pub(crate) fn is_hull(&self) -> bool {
         matches!(self.0.kind, Kind::Hull(_))
     }
-    pub(crate) fn is_mesh(&self) -> bool {
-        matches!(self.0.kind, Kind::Mesh(_))
+    /// Whether the part is a sphere, whose gap to any convex part is the
+    /// distance between closest points, never a clipped witness.
+    pub(crate) fn is_sphere(&self) -> bool {
+        matches!(self.0.kind, Kind::Round { half: 0., .. })
     }
     /// A saved feature ordinal of this part as this build names it.
     pub(crate) fn canonical(&self, feature: u32) -> u32 {
@@ -370,9 +375,17 @@ pub(crate) struct GeoScratch {
     /// Seed: a mesh sweep visits every region of the cluster, reachable or not.
     #[cfg(test)]
     pub(crate) unbounded_regions_seed: bool,
-    /// Seed: a hull sweep advances on the clipped gap alone.
+    /// Seed: a box or hull sweep advances on the clipped gap alone.
     #[cfg(test)]
     pub(crate) clipped_gap_seed: bool,
+    /// Candidate: the sweep charges a convex pair only the spin across the
+    /// normal, not the whole spin times its reach.
+    #[cfg(test)]
+    pub(crate) reduced_spin_candidate: bool,
+    /// Seed: a clipped pair's support-plane cap adds the whole length
+    /// tolerance, scaled by both bodies' reach.
+    #[cfg(test)]
+    pub(crate) cap_tolerance_seed: bool,
     #[cfg(test)]
     pub(crate) hold_turning_seed: bool,
     /// Seed: a mesh capsule span keeps its ends without admission.

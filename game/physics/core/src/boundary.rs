@@ -36,7 +36,7 @@ pub fn check_saved_pair(k: ManifoldKey, limits: Limits) -> Result<(), StepError>
         return Err(StepError::Invalid("saved pair endpoints"));
     }
     capacity(
-        "saved pair endpoint slots",
+        "max_entity_slots",
         u64::from(k.low.index.max(k.high.index)) + 1,
         limits.max_entity_slots,
     )
@@ -139,9 +139,52 @@ impl<M: exact_game_core::Data + Copy + 'static> SavedPairs<M> {
 #[cfg_attr(not(target_arch = "wasm32"), inline)]
 pub fn sort_unique<T: Ord>(items: &mut Vec<T>) {
     if !items.is_sorted() {
-        items.sort_unstable();
+        sort(items);
     }
     items.dedup();
+}
+
+/// Sorts in place by `less`, a strict weak order: a heapsort, which needs no
+/// storage and links a few hundred bytes a use where the standard slice
+/// sorts link tens of kilobytes. Equal elements take an order of their own;
+/// every order the tiers sort by is total on the values sorted (a key unique
+/// to each element, or the whole value), so the result is the one any correct
+/// sort gives, and the canonical orders are unchanged.
+pub fn sort_by<T>(v: &mut [T], mut less: impl FnMut(&T, &T) -> bool) {
+    fn sift<T>(v: &mut [T], mut root: usize, end: usize, less: &mut impl FnMut(&T, &T) -> bool) {
+        loop {
+            let mut child = 2 * root + 1;
+            if child >= end {
+                return;
+            }
+            if child + 1 < end && less(&v[child], &v[child + 1]) {
+                child += 1;
+            }
+            if !less(&v[root], &v[child]) {
+                return;
+            }
+            v.swap(root, child);
+            root = child;
+        }
+    }
+    let n = v.len();
+    for root in (0..n / 2).rev() {
+        sift(v, root, n, &mut less);
+    }
+    for end in (1..n).rev() {
+        v.swap(0, end);
+        sift(v, 0, end, &mut less);
+    }
+}
+
+/// [`sort_by`] in ascending order of the whole value.
+pub fn sort<T: Ord>(v: &mut [T]) {
+    sort_by(v, |a, b| a < b);
+}
+
+/// [`sort_by`] in ascending order of a key.
+pub fn sort_by_key<T, K: Ord>(v: &mut [T], mut key: impl FnMut(&T) -> K) {
+    sort_by(v, |a, b| key(a) < key(b));
 }
 
 /// Select cold keys without mixing their quota with ordinary candidate work.
@@ -255,7 +298,7 @@ impl ColdNeighbors {
             listed = self.ids.len();
             self.ids
                 .retain(|&i| i > pair.low.index && i <= end && keep(i));
-            self.ids.sort_unstable();
+            sort(&mut self.ids);
             self.ids.dedup();
             self.source = Some(pair.low);
         }
@@ -297,7 +340,7 @@ impl<J: JointRow> JointRead<J> {
     pub fn all(w: &World) -> Self {
         let mut now = Vec::new();
         w.query::<&J>().for_each_entity(|e, j| now.push((e, *j)));
-        now.sort_unstable_by_key(|(e, _)| e.index);
+        sort_by_key(&mut now, |(e, _)| e.index);
         Self::All(now)
     }
 

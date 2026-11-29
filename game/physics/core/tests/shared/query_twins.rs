@@ -471,7 +471,7 @@ pub(crate) fn derived(w: &World) -> String {
         d.removed,
         d.movers,
         cap.owed(),
-        cap.last_report(),
+        cap.last,
         d.fingerprint(),
     )
 }

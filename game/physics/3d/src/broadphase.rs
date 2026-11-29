@@ -24,9 +24,12 @@ pub(crate) struct Proxy {
     pub body: Body,
     pub collider: Option<Collider>,
     pub material: Material,
+    /// The part's rolling resistance arm; zero where it has no row.
+    pub rolling: f32,
     pub parts: Geometry,
     pub bound: Aabb,
     pub placed: Geometry,
+    pub inputs: inputs::Inputs,
 }
 impl Proxy {
     pub fn allows(&self, q: &Self) -> bool {
@@ -41,6 +44,7 @@ impl Proxy {
         root: Entity,
         relative: Pose,
         c: PhysicsConfig,
+        rolling: bool,
     ) -> Result<Self, StepError> {
         let mut body = Body::read(w, root, c.dt)?;
         check_vec3(body.p)?;
@@ -50,6 +54,11 @@ impl Proxy {
             check_finite(material.friction)? >= 0. && (0.0..=1.).contains(&material.restitution),
             "material",
         )?;
+        let rolling = match rolling {
+            true => read::<RollingResistance>(w, e).arm,
+            false => 0.,
+        };
+        valid(check_finite(rolling)? >= 0., "rolling resistance")?;
         let mut parts = Geometry::read(collider, w, e, root)?;
         if root != e {
             parts.attach(relative);
@@ -62,8 +71,10 @@ impl Proxy {
             placed,
             collider,
             material,
+            rolling,
             parts,
             bound: bounds(&[body.p], 0.),
+            inputs: inputs::Inputs::read(w, e, root, relative),
         })
     }
     pub fn resting_bound(&self, slop: f32) -> Aabb {
@@ -110,6 +121,17 @@ impl Proxy {
 #[derive(Clone, Default)]
 pub(crate) struct Derived {
     pub since: Option<Revision>,
+    /// Every proxy holds the rows as they were at `since`: set by an accepted
+    /// step and by the repair of a load or a fork, which compares against the
+    /// rows it read; clear after a refusal until a step is accepted.
+    pub rows_current: bool,
+    /// Whether the registration holds the rolling resistance column: copied
+    /// from the capability by each step, boundary and reopen.
+    pub rolling: bool,
+    /// Seed: every marked row reads as changed (`Some(false)`) or as
+    /// unchanged (`Some(true)`).
+    #[cfg(test)]
+    pub(crate) unchanged_seed: Option<bool>,
     #[cfg(test)]
     pub(crate) broad_visits: std::cell::Cell<u64>,
     #[cfg(test)]
@@ -154,6 +176,11 @@ pub(crate) struct Derived {
     /// Edits carried from a save, a checkpoint or a refused step, which the next
     /// refresh treats as marked ([`Owed`]).
     pub(super) retry: Vec<u32>,
+    /// The revision through which `retry` holds every row changed since
+    /// `since`: the boundary's or the step's classification, kept through a
+    /// refusal so the marks it compared with the accepted index are not read
+    /// again without that index (LLP 1188 D3).
+    pub(super) classified: Option<Revision>,
     pub(super) retry_targets: Vec<u32>,
     pub target_only: Vec<u32>,
 }
@@ -204,7 +231,7 @@ impl Derived {
                 self.incident(p.id.index).collect::<Vec<_>>(),
                 {
                     let mut c = self.children(p.id.index).to_vec();
-                    c.sort_unstable();
+                    sort(&mut c);
                     c
                 },
                 self.movers.binary_search(&p.id.index).is_ok(),
@@ -254,6 +281,76 @@ impl Derived {
         }
         Ok(Some((owner, local)))
     }
+    /// Whether the row of column `T` that `id` holds is the one the index read
+    /// at `since` ([`inputs::Indexed`]); an index without a proxy for it, or
+    /// whose proxies are not those of `since`, counts it changed.
+    fn unchanged<T: inputs::Indexed>(&self, w: &World, marks: &engine::Marks<'_>, id: u32) -> bool {
+        #[cfg(test)]
+        if let Some(seed) = self.unchanged_seed {
+            return seed;
+        }
+        let Some(p) = self.get(id).filter(|_| self.rows_current) else {
+            return false;
+        };
+        let e = p.id.to_entity();
+        marks.entity(id) == Some(e) && T::same(p, w.get::<T>(e).map(|row| *row))
+    }
+    /// Whether `id`, an entity between a rigid root and its colliders with a
+    /// pose and no proxy of its own, still places every collider below it
+    /// where the index read it.
+    fn unchanged_ancestor(&self, w: &World, marks: &engine::Marks<'_>, id: u32) -> bool {
+        #[cfg(test)]
+        if let Some(seed) = self.unchanged_seed {
+            return seed;
+        }
+        let Some(e) = marks
+            .entity(id)
+            .filter(|_| self.rows_current && self.get(id).is_none())
+        else {
+            return false;
+        };
+        if w.has::<RigidBody3D>(e) || w.has::<Collider>(e) {
+            return false;
+        }
+        let mut walk = vec![e];
+        while let Some(x) = walk.pop() {
+            for c in w.children(x) {
+                if w.has::<RigidBody3D>(c) {
+                    return false;
+                }
+                if w.has::<Collider>(c) {
+                    let key = EntityKey::from_entity(c);
+                    let read = self.get(c.index).filter(|p| p.id == key);
+                    let placed = read.zip(Self::owner(w, c).ok().flatten()).is_some_and(
+                        |(p, (root, local))| {
+                            p.body.id == EntityKey::from_entity(root) && local == p.inputs.relative
+                        },
+                    );
+                    if !placed {
+                        return false;
+                    }
+                }
+                walk.push(c);
+            }
+        }
+        true
+    }
+    /// Whether the joint `id` holds is the row the index last read.
+    fn same_joint(&self, w: &World, marks: &engine::Marks<'_>, id: u32) -> bool {
+        #[cfg(test)]
+        if let Some(seed) = self.unchanged_seed {
+            return seed;
+        }
+        let at = self.known.binary_search_by_key(&id, |(e, _)| e.index);
+        let Some(&(e, row)) = at
+            .ok()
+            .filter(|_| self.rows_current)
+            .map(|at| &self.known[at])
+        else {
+            return false;
+        };
+        marks.entity(id) == Some(e) && w.get::<Joint3D>(e).is_some_and(|now| *now == row)
+    }
     /// The indices a refresh since `since` treats as edited, into `old`, and the
     /// roots whose only write is a target, into `targets`, both sorted: the
     /// carried edits, the rows marked since `since`, a moved or reparented
@@ -278,17 +375,31 @@ impl Derived {
         old.clone_from(&self.retry);
         targets.clone_from(&self.retry_targets);
         if marks.revision() != since {
-            macro_rules! changed {
-                ($($t:ty),*) => { $(
-                    old.extend(marks.marked::<$t>(since));
-                )* }
-            }
-            changed!(Transform, RigidBody3D, Velocity3D, MassProps3D, Forces3D);
-            changed!(Collider, Material, ShapeRef, Joint3D);
-            targets.extend(marks.marked::<KinematicTarget>(since));
             walk.clear();
             walk.extend(marks.marked_links(since));
-            walk.extend(marks.marked::<Transform>(since));
+            // A marked row that holds what the index read at `since` changed
+            // nothing: it wakes nothing and is owed nothing.
+            macro_rules! changed {
+                ($($t:ty),*) => { $(
+                    let rows = marks.marked::<$t>(since);
+                    old.extend(rows.filter(|&id| !self.unchanged::<$t>(w, &marks, id)));
+                )* }
+            }
+            let poses = old.len();
+            let rows = marks.marked::<Transform>(since);
+            old.extend(rows.filter(|&id| {
+                !self.unchanged::<Transform>(w, &marks, id)
+                    && !self.unchanged_ancestor(w, &marks, id)
+            }));
+            walk.extend_from_slice(&old[poses..]);
+            changed!(RigidBody3D, Velocity3D, MassProps3D, Forces3D);
+            changed!(Collider, Material, ShapeRef);
+            if self.rolling {
+                changed!(RollingResistance);
+            }
+            let joints = marks.marked::<Joint3D>(since);
+            old.extend(joints.filter(|&id| !self.same_joint(w, &marks, id)));
+            targets.extend(marks.marked::<KinematicTarget>(since));
             while let Some(id) = walk.pop() {
                 if let Some(e) = marks.entity(id) {
                     old.push(id);
@@ -418,6 +529,7 @@ impl Derived {
         joints.apply(&mut self.known, |_, _, _| Ok(()))?;
         if !rebuild {
             self.retry.clone_from(old);
+            self.classified = Some(marks.revision());
             self.retry_targets.clone_from(&targets);
         }
         self.target_only = targets;
@@ -448,7 +560,7 @@ impl Derived {
             let [a, b] = j.endpoints;
             Pair::new(a, b)?;
             capacity(
-                "joint endpoint slots",
+                "max_entity_slots",
                 1 + u64::from(a.index.max(b.index)),
                 l.max_entity_slots,
             )?;
@@ -524,6 +636,7 @@ impl Derived {
                 old.remove(at);
             }
         }
+        let rolling = self.rolling;
         for &id in old.iter() {
             #[cfg(test)]
             {
@@ -559,11 +672,11 @@ impl Derived {
                 continue;
             };
             capacity(
-                "entity slots",
+                "max_entity_slots",
                 u64::from(id.max(root.index)) + 1,
                 l.max_entity_slots,
             )?;
-            let mut p = Proxy::read(w, e, root, local, c)?;
+            let mut p = Proxy::read(w, e, root, local, c, rolling)?;
             p.body.wake = !repair && !rebuild && !self.held(&p.body);
             if p.body.awake() {
                 self.movers.push(id)
@@ -601,7 +714,7 @@ impl Derived {
                 .iter()
                 .rposition(Option::is_some)
                 .map_or(0, |i| i + 1);
-            capacity("entity slots", required as u64, l.max_entity_slots)?;
+            capacity("max_entity_slots", required as u64, l.max_entity_slots)?;
             self.slots.truncate(required);
         }
         self.settings = Some((c, g));
@@ -644,6 +757,7 @@ impl Derived {
             }
         }
         let mut read = Vec::new();
+        let rolling = self.rolling;
         for &id in &old {
             let Some(e) = marks
                 .entity(id)
@@ -652,15 +766,17 @@ impl Derived {
                 continue;
             };
             if let Some((root, local)) = Self::owner(w, e)? {
-                read.push(Proxy::read(w, e, root, local, c)?);
+                read.push(Proxy::read(w, e, root, local, c, rolling)?);
             }
         }
         Ok((old, read))
     }
     pub fn accepted(&mut self, revision: Revision) {
         self.since = Some(revision);
+        self.rows_current = true;
         self.retry.clear();
         self.retry_targets.clear();
+        self.classified = None;
     }
     /// A target-only write that prescribes no motion, active or not, wakes
     /// nothing: a sleeping dynamic body stays asleep, an awake one moves on.
@@ -840,7 +956,7 @@ fn seeded_saved_pair_refusal_leaves_incidence_unallocated() {
             assert_eq!(
                 failure,
                 StepError::Capacity {
-                    field: "saved pair endpoint slots",
+                    field: "max_entity_slots",
                     required: 129,
                     limit: 8,
                 }

@@ -2,9 +2,14 @@
 //! adds. The step replays any pair these bounds discover before publication.
 use super::*;
 
+/// What holds a swept pair this tick: nothing yet (`Open`), a response that
+/// was no strike (`Responded`), a strike (`Impact`), or the manifold it rested
+/// on when the step gathered it. Physical support and whether a strike has
+/// occurred are separate: a slow response supports a pair without striking it.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Support {
     Open,
+    Responded,
     Impact,
     Manifold,
 }
@@ -17,11 +22,37 @@ impl Support {
             Self::Open
         }
     }
-    pub(super) fn impact(&mut self) {
-        if *self == Self::Open {
-            *self = Self::Impact;
-        }
+    /// Records a response, and whether it was a strike.
+    pub(super) fn respond(&mut self, struck: bool) {
+        *self = match (*self, struck) {
+            (Self::Open | Self::Responded, true) => Self::Impact,
+            (Self::Open, false) => Self::Responded,
+            (kept, _) => kept,
+        };
     }
+    /// Whether a response has held the pair this tick.
+    pub(super) fn responded(self) -> bool {
+        matches!(self, Self::Responded | Self::Impact)
+    }
+    /// Whether the pair was open when gathered and has not been struck.
+    pub(super) fn unstruck(self) -> bool {
+        matches!(self, Self::Open | Self::Responded)
+    }
+}
+
+/// Whether a response is an impact (LLP 1188 D7): a pair open when the step
+/// gathered it and not yet struck this tick that closes faster than a body
+/// may sleep, or a pair resting on its manifold or already struck this tick
+/// that closes faster than the restitution threshold, the speed a contact
+/// answers with a bounce. A resting, rolling or sliding pair's responses hold
+/// it on its surface and are contacts, which the touching set reports.
+pub(super) fn strikes(support: Support, normal_speed: f32, config: PhysicsConfig) -> bool {
+    let threshold = if support.unstruck() {
+        config.linear_sleep_speed
+    } else {
+        config.restitution_threshold
+    };
+    -normal_speed > threshold
 }
 
 /// A closing witness of a moving or rebounding pair requires a response at
@@ -122,10 +153,25 @@ impl Drift {
         let swept = |p: &Proxy, q: &Proxy| {
             (p.body.rigid.ccd_mode | q.body.rigid.ccd_mode) & !NO_SLEEP == CcdMode::SWEPT
         };
-        self.changed_paths.sort_unstable_by(|a, b| {
+        // Ordered by the bound's lowest X, then by collider and the rest of
+        // the bound: a total order, so every sort gives the same list.
+        sort_by(&mut self.changed_paths, |a, b| {
             #[cfg(test)]
             d.visit(1);
-            a.1.min.x.total_cmp(&b.1.min.x)
+            let rest = |bound: &Aabb| {
+                [
+                    bound.min.y,
+                    bound.min.z,
+                    bound.max.x,
+                    bound.max.y,
+                    bound.max.z,
+                ]
+            };
+            let (x, y) = (rest(&a.1), rest(&b.1));
+            let order = a.1.min.x.total_cmp(&b.1.min.x).then(a.0.cmp(&b.0));
+            (0..5)
+                .fold(order, |o, i| o.then(x[i].total_cmp(&y[i])))
+                .is_lt()
         });
         for (i, &(id, path)) in self.changed_paths.iter().enumerate() {
             let p = d.get(id).unwrap();

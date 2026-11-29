@@ -62,7 +62,7 @@ impl ConvexHull3D {
             }
             normals.push(n);
         }
-        directed.sort_unstable();
+        sort(&mut directed);
         let mut edges = Vec::new();
         for e in directed.chunks(2) {
             valid(

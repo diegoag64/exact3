@@ -196,7 +196,7 @@ pub(crate) fn readings(ground: Ground, size: (u32, u32)) -> Vec<(&'static str, C
     ];
     for (name, q) in queries {
         let (_, work) = sim
-            .edit(|w| query_counted(w, q, QueryFilter::ALL, 64))
+            .edit(|w| crate::query_api::query_counted_in(w, q, QueryFilter::ALL, 64))
             .unwrap();
         out.push((
             name,

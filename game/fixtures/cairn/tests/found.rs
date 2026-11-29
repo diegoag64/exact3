@@ -1,8 +1,8 @@
-//! What writing Cairn found in the physics, as tests. An ignored test fails today
-//! and names the defect.
+//! What writing Cairn found in the physics, as a test that now holds: a swept
+//! ball rolling on the floor reports no impacts.
 //!
-//! `cargo test -p exact-game-cairn --test found -- --include-ignored --nocapture`
-//! prints what it counted.
+//! `cargo test -p exact-game-cairn --test found -- --nocapture` prints what it
+//! counted.
 use exact_game_cairn::{Args, CairnGame, Piece, BALL_RADIUS, IDENTITY};
 use exact_game_core::math::Vec3;
 use exact_game_core::*;
@@ -57,7 +57,6 @@ fn rolling_on_the_floor(w: &Read) -> (usize, usize) {
 /// The first ball strikes the gate's post and comes to roll on the floor; for 100
 /// ticks after that its impacts with the floor are counted, a tick and a substep.
 #[test]
-#[ignore = "a swept ball resting or rolling on the floor reports impacts with it: here 309 in 78 of 100 ticks, at most 4 a tick and one a substep at the default 4 substeps, each charged to max_impacts, where an overrun refuses the whole step"]
 fn a_swept_ball_rolling_on_the_floor_reports_no_impacts() {
     let mut sim = Sim::new::<CairnGame>(Args::default(), 1, IDENTITY).unwrap();
     send(&mut sim, InputKind::Pressed("right".into()));

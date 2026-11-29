@@ -1,7 +1,7 @@
 use super::physics::*;
 use super::{
-    inverse_inertia, spin, spin_rate, Mass, RigidBody, Vector, Velocity, BALL_INERTIA_FACTOR,
-    NO_TURN, TURN, UNIT_BALL_MASS,
+    first_inertia, inverse_inertia, spin, spin_rate, Mass, RigidBody, Vector, Velocity,
+    BALL_INERTIA_FACTOR, NO_TURN, TURN, UNIT_BALL_MASS,
 };
 use exact_game_core::{Game, Identity, Input, Sim, Transform, World};
 use exact_game_math::{Pose, Vec3};
@@ -271,8 +271,13 @@ fn representable_inverse_inertia_admits_a_small_solid() {
 fn authoring_work_is_bounded_by_the_edited_assembly() {
     use exact_game_core::Entity;
     type Edit = fn(&mut World, Entity);
+    // The boundary compares each marked row of an indexed entity with the
+    // row its proxy was read from, so an unchanged write is owed nothing: a
+    // replaced part's rows and a removed body's rows each cost their probes.
+    // A marked pose with no proxy of its own is asked whether it is a body or
+    // a collider before its descendants are compared.
     const CASES: [(&str, u64, u64, Edit); 9] = [
-        ("spawn", 18, 230, |w, _| {
+        ("spawn", 18, 241, |w, _| {
             spawn_body(
                 w,
                 BodyDef::new(Motion::Dynamic, Pose::IDENTITY),
@@ -280,13 +285,13 @@ fn authoring_work_is_bounded_by_the_edited_assembly() {
             )
             .unwrap();
         }),
-        ("replace", 5, 131, |w, e| {
+        ("replace", 5, 145, |w, e| {
             replace_shape(w, e, 0, sphere(0.375), BodyMass::Density(1.)).unwrap();
         }),
         ("motion", 3, 96, |w, e| {
             set_motion(w, e, Motion::Static).unwrap()
         }),
-        ("remove", 17, 94, |w, e| remove_body(w, e).unwrap()),
+        ("remove", 17, 110, |w, e| remove_body(w, e).unwrap()),
         ("force-centre", 2, 96, |w, e| {
             apply_force(w, e, Vector::X, None).unwrap()
         }),
@@ -470,5 +475,52 @@ fn a_one_radian_tick_is_admitted_and_a_typed_hold_is_the_raw_row() {
         let typed = *w.get::<KinematicTarget>(root).unwrap();
         assert_eq!(typed.active, 1);
         assert_eq!(typed.pose, Pose::IDENTITY);
+    });
+}
+
+/// What a game reads and sets without touching inverse rows: mass and
+/// inertia, sleep, damping after spawn, and a collider's body.
+#[test]
+fn a_game_reads_mass_sleep_and_bodies_and_sets_damping() {
+    let mut sim = Sim::new::<Scene>((), 0, Identity::default()).unwrap();
+    let (root, part) = sim.edit(|w| {
+        let mut def = BodyDef::new(Motion::Dynamic, Pose::IDENTITY);
+        def.gravity_scale = 0.;
+        let mut offset = sphere(0.5);
+        offset.pose.translation = Vec3::X;
+        let root = spawn_body(w, def, &[sphere(0.5), offset]).unwrap();
+        (root, body_parts(w, root).nth(1).unwrap())
+    });
+    let (props, mass) = sim.edit(|w| {
+        (
+            mass_properties_of(w, root).unwrap(),
+            *w.require::<Mass>(root),
+        )
+    });
+    assert_eq!(props.mass, mass.inv_mass.recip());
+    assert_eq!(props.mass, 2. * UNIT_BALL_MASS);
+    assert_eq!(inverse_inertia(mass).recip(), first_inertia(props.inertia));
+    sim.edit(|w| {
+        assert_eq!(body_of(w, part), Some(root));
+        assert_eq!(body_of(w, root), Some(root));
+        let _: Option<exact_game_core::Ref<'_, Collider>> = w.get::<Collider>(part);
+        assert!(!is_asleep(w, root).unwrap());
+        assert_eq!(
+            set_damping(w, root, -1., 0.),
+            Err(StepError::Invalid("body coefficients"))
+        );
+        set_damping(w, root, 0.5, 0.25).unwrap();
+        let rigid = *w.require::<RigidBody>(root);
+        assert_eq!((rigid.linear_damping, rigid.angular_damping), (0.5, 0.25));
+    });
+    sim.step(120);
+    sim.edit(|w| assert!(is_asleep(w, root).unwrap()));
+    sim.edit(|w| set_damping(w, root, 0.5, 0.25).unwrap());
+    sim.step(1);
+    sim.edit(|w| {
+        assert!(
+            is_asleep(w, root).unwrap(),
+            "the same damping wakes nothing"
+        )
     });
 }

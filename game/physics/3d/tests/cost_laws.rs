@@ -72,21 +72,11 @@ fn seeded_redundant_idle_write_exceeds_zero_copy_bound() {
         report
     });
     assert_eq!(report.active_bodies, 0);
-    // The marked write is owed to the next step, and the rest of the save is
-    // byte for byte the save before it: the second write restored the row.
+    // The second write restored the row: it is owed nothing, and the save is
+    // byte for byte the save before it, though the store copied its page.
     let owed = sim.edit(|w| w.capability::<Physics3D>().owed().clone());
-    assert_eq!(owed.edited, [first.index], "the redundant write is owed");
-    let mut entry = exact_game_core::data::Writer::new();
-    entry.len(1);
-    entry.str("physics-3d");
-    entry.bytes(&exact_game_core::data::encode(&owed));
-    let entry = entry.into_bytes();
-    let mut none = exact_game_core::data::Writer::new();
-    none.len(0);
-    let save = sim.save();
-    assert!(save.ends_with(&entry), "the save ends with its owed record");
-    let stripped = [&save[..save.len() - entry.len()], &none.into_bytes()[..]].concat();
-    assert_eq!(stripped, saved, "the rows are as saved");
+    assert_eq!(owed, Owed::default(), "the restored row is owed nothing");
+    assert_eq!(sim.save(), saved, "the rows are as saved");
     let copies = copied_pages(&sim) - before;
     println!("seeded redundant idle write: {copies} copied pages");
     assert_ne!(
@@ -125,15 +115,10 @@ fn active_gathers_and_first_write_pages_follow_eightfold_change() {
             );
             #[cfg(debug_assertions)]
             {
-                assert_eq!(
-                    report.work.active_gathers, active as u64,
-                    "one gather per required body"
-                );
+                let gathers = tool_report(&mut sim).work.active_gathers;
+                assert_eq!(gathers, active as u64, "one gather per required body");
                 let pages = sim.counters().pages_copied();
-                println!(
-                    "{} gathers, {pages} component pages",
-                    report.work.active_gathers
-                );
+                println!("{gathers} gathers, {pages} component pages");
                 copies.push(pages);
             }
         }
@@ -201,9 +186,9 @@ fn published_gathers_include_the_required_static_endpoint() {
         let report = step(w).unwrap();
         assert_eq!(report.active_bodies, 1);
         assert_eq!(report.manifolds, 1);
-        assert_eq!(
-            report.work.active_gathers,
-            if cfg!(debug_assertions) { 2 } else { 0 }
-        );
     });
+    assert_eq!(
+        tool_report(&mut sim).work.active_gathers,
+        if cfg!(debug_assertions) { 2 } else { 0 }
+    );
 }

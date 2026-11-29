@@ -86,6 +86,9 @@ row!(MassProps3D, "exact.physics.mass_props_3d", [Default], {
     local_centre: [f32; 3], inv_mass: f32, inv_inertia: [f32; 6]
 });
 row!(Material, "exact.physics.material", [Default], { friction: f32, restitution: f32 });
+// Rolling resistance of a part: the lever arm, in length units, at which a
+// contact's normal impulse opposes the bodies' relative rolling (LLP 1188 D2).
+row!(RollingResistance, "exact.physics.rolling_resistance", [Default], { arm: f32 });
 row!(ShapeRef, "exact.physics.shape_ref", [Default, Eq], { table_kind: u32, ordinal: u32 });
 #[doc(hidden)]
 row!(KinematicTarget, "exact.physics.kinematic_target", [Default], { pose: Pose, active: u32 });

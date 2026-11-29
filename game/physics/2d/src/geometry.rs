@@ -350,6 +350,10 @@ impl Hull<'_> {
     pub(crate) fn is_segment(&self) -> bool {
         self.ghosts.is_some()
     }
+    /// Whether this part is a disc or a capsule: a core with a radius.
+    pub(crate) fn is_rounded(&self) -> bool {
+        self.radius > 0.
+    }
     pub(crate) fn lowest(&self, n: V, origin: V) -> f32 {
         (self.v[self.support(-n)] - origin).dot(n) - self.radius
     }

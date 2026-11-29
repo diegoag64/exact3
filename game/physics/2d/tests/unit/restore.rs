@@ -106,8 +106,8 @@ fn restore_work(seed: bool, joint_seed: bool) -> Result<(), &'static str> {
             "one changed page reread {visited} rows"
         );
         sim.edit(|w| {
-            assert_eq!(w.capability::<Physics2D>().last_report().active_bodies, 0);
-            assert!(rebuilt_equals(w));
+            assert_eq!(w.capability::<Physics2D>().last.report.active_bodies, 0);
+            assert!(crate::step::rebuilt_equals_in(w));
         });
 
         // One changed joint: a restore repairs that joint's page alone.
@@ -134,7 +134,7 @@ fn restore_work(seed: bool, joint_seed: bool) -> Result<(), &'static str> {
         if !(1..=1024).contains(&joints) {
             return Err("one changed joint read more than its page");
         }
-        sim.edit(|w| assert!(rebuilt_equals(w)));
+        assert!(rebuilt_equals(&mut sim));
     }
     unchanged
         .then_some(())
@@ -181,7 +181,7 @@ fn seeded_dropped_mark_differs_from_a_rebuild() {
         sim.step(1);
         sim.edit(|w| w.capability_mut::<Physics2D>().state.0.drop_seed = u8::from(seed));
         sim.restore(&checkpoint).unwrap();
-        let equal = sim.edit(|w| rebuilt_equals(w));
+        let equal = rebuilt_equals(&mut sim);
         assert_eq!(
             equal, !seed,
             "seeded {seed}: index equals a rebuild {equal}"

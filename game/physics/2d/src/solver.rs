@@ -9,6 +9,9 @@ pub(crate) type MapRow = (
 );
 #[derive(Default)]
 pub(crate) struct SolverScratch {
+    /// Seed: rolling resistance unbounded by the normal impulse.
+    #[cfg(test)]
+    pub(crate) roll_seed: bool,
     #[cfg(test)]
     pub(crate) probe: crate::support_tests::LoadProbe,
     pub bodies: Vec<Body>,
@@ -30,11 +33,58 @@ pub(crate) struct SolverScratch {
     pub deleted: Vec<(Entity, ManifoldKey)>,
     pub inserted: u64,
     pub rows: Vec<Row>,
+    /// Each row's rolling resistance, in a world that registers the column;
+    /// empty otherwise, so an ordinary world's rows carry none of it.
+    pub(crate) rolls: Vec<Roll>,
+    /// Whether the world registers rolling resistance.
+    pub(crate) rolling: bool,
     #[cfg(physics_profile)]
     pub seed_skip_row: bool,
     pub ccd: ccd::Drift,
 }
 pub(crate) type Sweep = (ManifoldKey, [usize; 2], f32, ccd::Support);
+
+/// A contact's rolling resistance (LLP 1188 D2), kept beside its row only in a
+/// world that registers the column: the arm, and the angular impulse it holds
+/// this substep.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Roll {
+    pub arm: f32,
+    pub(crate) spent: f32,
+}
+impl Roll {
+    /// Opposes the bodies' relative spin. The angular impulse held this
+    /// substep stays within the arm times the normal impulse the row holds
+    /// now, so a pass that unloads the row takes back what the row no longer
+    /// bears.
+    fn resist(&mut self, row: &Row, b: &mut [Body]) {
+        let [a, z] = row.ids;
+        let k = b[a].mass.inv_inertia + b[z].mass.inv_inertia;
+        let mut held = self.spent;
+        if k > 0. {
+            held += (b[z].spin - b[a].spin) / k;
+        }
+        let bound = self.arm * (row.j.x + row.j.y);
+        if held.abs() > bound {
+            held = if bound > 0. { bound.copysign(held) } else { 0. };
+        }
+        let change = held - self.spent;
+        self.spent = held;
+        b[a].spin += change * b[a].mass.inv_inertia;
+        b[z].spin -= change * b[z].mass.inv_inertia;
+    }
+}
+
+/// Row `i`'s rolling resistance after its pass, against the normal impulse the
+/// pass left (LLP 1188 D2).
+fn roll(rolls: &mut [Roll], row: &Row, i: usize, b: &mut [Body]) {
+    if let Some(r) = rolls
+        .get_mut(i)
+        .filter(|r| r.arm > 0. && row.joint.is_none())
+    {
+        r.resist(row, b);
+    }
+}
 // Each coordinate holds the two points along one manifold axis.
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Axis {
@@ -375,9 +425,18 @@ impl SolverScratch {
         self.maps.clear();
         self.deleted.clear();
         self.rows.clear();
+        self.rolls.clear();
         self.inserted = 0;
         self.ccd.sweeps.clear();
         self.ccd.impacts.clear();
+        // A retried attempt reports what it applies, not what the abandoned
+        // one did.
+        #[cfg(test)]
+        self.ccd.responses.clear();
+        if let Some(pushes) = &mut self.pushes {
+            pushes.clear();
+        }
+        self.ccd.pushed = self.pushes.as_ref().map(|_| Vec::new());
         self.ccd.discovered.clear();
         self.ccd.clamped = 0;
     }
@@ -399,7 +458,7 @@ impl SolverScratch {
         for i in 0..b.len() {
             roots[i] = root(roots, i);
         }
-        self.rows.sort_unstable_by_key(|r| {
+        sort_by_key(&mut self.rows, |r| {
             let [a, z] = r.ids;
             let island = roots[if b[a].dynamic() { a } else { z }];
             let order = (r.bucket, r.key, r.joint);
@@ -475,6 +534,7 @@ impl SolverScratch {
                 r.warm(b);
                 tally!(warmed, r);
             });
+            self.rolls.iter_mut().for_each(|r| r.spent = 0.);
             profile_end!(warm, self.profile, "warm", sub, 0, warmed);
             for _iteration in 0..c.velocity_iterations {
                 profile_start!(velocity);
@@ -484,11 +544,16 @@ impl SolverScratch {
                 let skip = usize::from(self.seed_skip_row && sub == 0);
                 #[cfg(not(physics_profile))]
                 let skip = 0;
-                self.rows[skip..].iter_mut().for_each(|r| {
+                for (i, r) in self.rows.iter_mut().enumerate().skip(skip) {
                     visit!(r);
                     r.solve::<false>(b, c, h);
+                    // A step that relaxes nothing bounds rolling by the
+                    // velocity pass.
+                    if c.relaxation_iterations == 0 {
+                        roll(&mut self.rolls, r, i, b);
+                    }
                     tally!(solved, r);
-                });
+                }
                 profile_end!(velocity, self.profile, "velocity", sub, _iteration, solved);
             }
             profile_start!(drift);
@@ -510,7 +575,7 @@ impl SolverScratch {
             profile_start!(relax);
             #[cfg(physics_profile)]
             let (mut refresh_ns, mut refreshed, mut relaxed) = (0, 0, 0);
-            for row in &mut self.rows {
+            for (i, row) in self.rows.iter_mut().enumerate() {
                 visit!(row);
                 profile_start!(row_refresh);
                 row.refresh(b, c.slop, false);
@@ -522,6 +587,7 @@ impl SolverScratch {
                 if c.relaxation_iterations != 0 {
                     visit!(row);
                     row.solve::<true>(b, c, h);
+                    roll(&mut self.rolls, row, i, b);
                     tally!(relaxed, row);
                 }
             }
@@ -537,11 +603,12 @@ impl SolverScratch {
                 profile_start!(relax);
                 #[cfg(physics_profile)]
                 let mut relaxed = 0;
-                self.rows.iter_mut().for_each(|r| {
+                for (i, r) in self.rows.iter_mut().enumerate() {
                     visit!(r);
                     r.solve::<true>(b, c, h);
+                    roll(&mut self.rolls, r, i, b);
                     tally!(relaxed, r);
-                });
+                }
                 profile_end!(relax, self.profile, "relax", sub, _iteration, relaxed);
             }
             if episodes {
@@ -559,6 +626,9 @@ impl SolverScratch {
             if let Some(pushes) = &mut self.pushes {
                 record_pushes(pushes, &self.rows);
             }
+        }
+        if let Some((pushes, swept)) = self.pushes.as_mut().zip(self.ccd.pushed.as_mut()) {
+            pushes.append(swept);
         }
         profile_start!(sleep);
         let minimum = &mut self.minimum;

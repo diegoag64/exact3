@@ -243,7 +243,7 @@ fn a_stationary_box_keeps_sleepers_out_of_its_pairs() {
         .iter()
         .filter(|&&e| sim.world().require::<Speed>(e).flags & FLAG_ASLEEP == 0)
         .count();
-    let report = sim.edit(|w| w.capability::<Tier>().last_report());
+    let report = tool_report(&mut sim).report;
     println!(
         "{awake} sleepers woken, {} active bodies",
         report.active_bodies

@@ -18,7 +18,7 @@ fn seeded_counts_refuse_fixed_width_overflow_before_capacity_comparisons() {
     assert_eq!(
         limits.scratch_bytes(0, wide, 2),
         Err(StepError::Capacity {
-            field: "scratch bytes",
+            field: "max_scratch_bytes",
             required: wide * 2,
             limit: wide - 1,
         })
@@ -83,9 +83,44 @@ fn seeded_invalid_config_fields_refuse_the_same_field() {
     invalid!(linear_sleep_speed, -1., f32::INFINITY);
     invalid!(angular_sleep_speed, -1., f32::NAN);
     invalid!(max_push_out_speed, -1., f32::INFINITY);
-    invalid!(substeps, 0, 5);
-    invalid!(velocity_iterations, 0, 2);
-    invalid!(relaxation_iterations, 2);
+    invalid!(substeps, 0);
+    invalid!(velocity_iterations, 0);
+    // A count past its limit is a capacity, naming the limit's field.
+    for (config, field, required) in [
+        (
+            PhysicsConfig {
+                substeps: 5,
+                ..base
+            },
+            "max_substeps",
+            5,
+        ),
+        (
+            PhysicsConfig {
+                velocity_iterations: 2,
+                ..base
+            },
+            "max_iterations",
+            2,
+        ),
+        (
+            PhysicsConfig {
+                relaxation_iterations: 2,
+                ..base
+            },
+            "max_iterations",
+            2,
+        ),
+    ] {
+        assert_eq!(
+            config.validate(&limits),
+            Err(StepError::Capacity {
+                field,
+                required,
+                limit: 1 + 3 * u64::from(field == "max_substeps")
+            })
+        );
+    }
     invalid!(quiet_ticks, 0, 65536);
     assert!(PhysicsConfig {
         dt: f32::from_bits(1),

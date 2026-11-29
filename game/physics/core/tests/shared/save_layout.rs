@@ -78,7 +78,8 @@ fn codes_digest(codes: &[(&str, u64)]) -> u64 {
 }
 
 fn observed() -> Digests {
-    let registration = Scene::registration();
+    // Every column a tier can register, the rolling resistance column included.
+    let registration = register_rolling(Registration::new());
     let mut layouts = BTreeMap::new();
     for list in registration
         .lists()

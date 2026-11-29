@@ -119,24 +119,20 @@ fn broadphase_insert_move_fork_restore_despawn() {
     });
     sim.step(1);
     let cp = sim.checkpoint();
-    sim.edit(|w| {
-        assert!(rebuilt_equals(w));
-        velocity(w, e, 0., -50.);
-        assert!(rebuilt_equals(w));
-    });
+    assert!(rebuilt_equals(&mut sim));
+    sim.edit(|w| velocity(w, e, 0., -50.));
+    assert!(rebuilt_equals(&mut sim));
     sim.step(1);
     let mut fork = sim
         .fork(exact_game_core::ForkBudget { bytes: 0, ticks: 3 })
         .unwrap();
-    fork.edit(|w| assert!(rebuilt_equals(w)));
-    sim.edit(|w| {
-        w.despawn(e);
-        assert!(rebuilt_equals(w));
-        body(w, 0., 0., 2, circle(1.));
-        assert!(rebuilt_equals(w));
-    });
+    assert!(rebuilt_equals(&mut fork));
+    sim.edit(|w| w.despawn(e));
+    assert!(rebuilt_equals(&mut sim));
+    sim.edit(|w| body(w, 0., 0., 2, circle(1.)));
+    assert!(rebuilt_equals(&mut sim));
     sim.restore(&cp).unwrap();
-    sim.edit(|w| assert!(rebuilt_equals(w)));
+    assert!(rebuilt_equals(&mut sim));
 }
 #[test]
 fn refusal_after_target_and_solve_is_atomic() {
@@ -163,7 +159,7 @@ fn refusal_after_target_and_solve_is_atomic() {
     assert!(matches!(
         result,
         Err(StepError::Capacity {
-            field: "manifolds",
+            field: "max_manifolds",
             ..
         })
     ));
@@ -259,7 +255,7 @@ fn seeded_out_of_range_saved_pair_is_refused() {
                     .edit(step)
                     .expect_err("out-of-range saved pair was admitted"),
                 StepError::Capacity {
-                    field: "saved pair endpoint slots",
+                    field: "max_entity_slots",
                     required: 129,
                     limit: 8,
                 },

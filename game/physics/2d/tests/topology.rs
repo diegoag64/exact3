@@ -161,7 +161,7 @@ fn cold_quota_one_resumes_and_reconciles_once() {
         assert!(matches!(
             step(w),
             Err(StepError::Capacity {
-                field: "touching",
+                field: "max_touching_pairs",
                 ..
             })
         ));

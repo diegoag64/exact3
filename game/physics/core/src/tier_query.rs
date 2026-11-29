@@ -31,7 +31,19 @@ pub fn ray_first(
 }
 
 #[cfg(all(debug_assertions, not(doctest), not(doc)))]
+/// A query with the work it did, for tools: whether it read a retained index
+/// or every row is not saved, so a tick cannot read it.
 pub fn query_counted(
+    sim: &mut exact_game_core::Sim,
+    request: Query,
+    filter: QueryFilter,
+    budget: usize,
+) -> Result<(Vec<QueryHit>, QueryWork), StepError> {
+    sim.edit(|w| query_counted_in(w, request, filter, budget))
+}
+
+#[cfg(all(debug_assertions, not(doctest), not(doc)))]
+pub(crate) fn query_counted_in(
     w: &World,
     request: Query,
     filter: QueryFilter,
@@ -89,7 +101,7 @@ fn run(
                 }
             }
         }
-        outlying.sort_unstable();
+        sort(&mut outlying);
         query_leaves(index, w, request.bounds, |id| {
             if edited.binary_search(&id).is_err() && outlying.binary_search(&id).is_err() {
                 if let Some(p) = index.get(id) {

@@ -36,8 +36,11 @@ fn benchmark() {
     });
     sim.step(2);
     timing::checkpoint_idle(&mut sim, pages);
-    let idle = sim.edit(|w| w.capability::<Physics2D>().last_report());
-    assert_eq!((idle.active_bodies, idle.work.constraint_rows), (0, 0));
+    let idle = tool_report(&mut sim);
+    assert_eq!(
+        (idle.report.active_bodies, idle.work.constraint_rows),
+        (0, 0)
+    );
 
     for (width, height) in [(25, 20), (50, 10)] {
         let mut stack = Pile::new(width, height, false);
@@ -77,7 +80,7 @@ struct Pile {
     min_points: u64,
     max_rows: u64,
     #[cfg(physics_profile)]
-    profiles: Vec<(u128, Profile, StepReport)>,
+    profiles: Vec<(u128, Profile, ToolReport)>,
 }
 
 impl Pile {
@@ -119,7 +122,7 @@ impl Pile {
         for _ in 0..if doubled { 2 } else { 1 } {
             sim.step(1);
             elapsed += start.elapsed().as_nanos();
-            let report = sim.edit(|w| w.capability::<Physics2D>().last_report());
+            let report = tool_report(sim);
             #[cfg(physics_profile)]
             {
                 let phase = sim.edit(|w| w.capability_mut::<Physics2D>().take_profile());
@@ -128,9 +131,9 @@ impl Pile {
                 }
             }
             if measured {
-                assert_eq!(report.active_bodies, self.boxes as u64);
-                self.min_manifolds = self.min_manifolds.min(report.manifolds);
-                self.min_points = self.min_points.min(report.points);
+                assert_eq!(report.report.active_bodies, self.boxes as u64);
+                self.min_manifolds = self.min_manifolds.min(report.report.manifolds);
+                self.min_points = self.min_points.min(report.report.points);
                 rows += report.work.constraint_rows;
             }
             start = Instant::now();
@@ -175,23 +178,30 @@ fn seeded_full_saved_map_cannot_qualify_an_idle_step() {
         }
     });
     sim.step(1);
-    let report = sim.edit(|w| w.capability::<Physics2D>().last_report());
+    let report = tool_report(&mut sim);
     let world = sim.world();
     let metas = world.resource::<ManifoldMetas2D>();
     assert!(meets_density(
         metas.0.len() as u64,
         metas.0.iter().map(|(_, m)| u64::from(m.count)).sum()
     ));
-    assert_eq!(report.active_bodies, 0);
-    assert!(!meets_density(report.manifolds, report.points));
+    assert_eq!(report.report.active_bodies, 0);
+    assert!(!meets_density(
+        report.report.manifolds,
+        report.report.points
+    ));
 }
 
 #[cfg(physics_profile)]
-fn print_profile(mut profiles: Vec<(u128, Profile, StepReport)>, shapes: [&str; 5]) {
+fn print_profile(mut profiles: Vec<(u128, Profile, ToolReport)>, shapes: [&str; 5]) {
     assert_eq!(profiles.len(), 600);
     profiles.sort_unstable_by_key(|p| p.0);
     let (elapsed, profile, report) = &profiles[569];
-    profile.check_pile(report.manifolds, report.points, report.work.constraint_rows);
+    profile.check_pile(
+        report.report.manifolds,
+        report.report.points,
+        report.work.constraint_rows,
+    );
     profile.print(&shapes, *elapsed);
 }
 
@@ -206,17 +216,25 @@ fn benchmark_seeded_skipped_solver_row_is_refused() {
         floor(w);
         body(w, 0., 0.5, 2, block(0.5, 0.5));
     });
-    let (profile, report) = sim.edit(|w| {
+    let profile = sim.edit(|w| {
         step(w).unwrap();
-        let tier = w.capability_mut::<Physics2D>();
-        (tier.take_profile(), tier.last_report())
+        w.capability_mut::<Physics2D>().take_profile()
     });
-    profile.check_pile(report.manifolds, report.points, report.work.constraint_rows);
-    let (profile, report) = sim.edit(|w| {
+    let report = tool_report(&mut sim);
+    profile.check_pile(
+        report.report.manifolds,
+        report.report.points,
+        report.work.constraint_rows,
+    );
+    let profile = sim.edit(|w| {
         w.capability_mut::<Physics2D>().seed_skip_solver_row();
         step(w).unwrap();
-        let tier = w.capability_mut::<Physics2D>();
-        (tier.take_profile(), tier.last_report())
+        w.capability_mut::<Physics2D>().take_profile()
     });
-    profile.check_pile(report.manifolds, report.points, report.work.constraint_rows);
+    let report = tool_report(&mut sim);
+    profile.check_pile(
+        report.report.manifolds,
+        report.report.points,
+        report.work.constraint_rows,
+    );
 }

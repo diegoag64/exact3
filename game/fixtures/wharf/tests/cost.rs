@@ -38,11 +38,12 @@ fn one_tick(sim: &mut Sim) -> Tick1 {
     sim.reset_counters();
     run_to(sim, sim.tick().0 + 1);
     let counters = sim.counters();
-    let report = sim.edit(|w| w.capability::<Physics2D>().last_report());
+    let tools = physics::tool_report(sim);
+    let report = tools.report;
     Tick1 {
         active_bodies: report.active_bodies,
         manifolds: report.manifolds,
-        work: report.work,
+        work: tools.work,
         rows_written: counters.rows_written(),
         pages_copied: counters.pages_copied(),
     }
@@ -173,8 +174,9 @@ fn work_follows_the_bodies_awake_at_8_and_64_sleepers() {
     assert!(small_active.active_bodies <= 2, "{small_active:?}");
 }
 
-/// Seed: rewriting resting poses each tick is work at rest, at either size. The
-/// work is counted only in development builds.
+/// A pose written back unchanged each tick changes nothing (LLP 1188 D3): the
+/// law holds at either size. Seed: a resting pose moved by a hair is an edit,
+/// and work at rest. The work is counted only in development builds.
 #[cfg(debug_assertions)]
 #[test]
 fn seeded_rewriting_resting_poses_breaks_the_law() {
@@ -184,10 +186,34 @@ fn seeded_rewriting_resting_poses_breaks_the_law() {
     };
     for extra in [8, 64] {
         let (asleep, _) = law_readings(args, extra);
+        println!("unchanged, {extra}: {asleep:?}");
+        assert_eq!(
+            (asleep.active_bodies, asleep.work.active_gathers),
+            (0, 0),
+            "{asleep:?}"
+        );
+        let mut sim = with_sleepers(Args::default(), extra);
+        sim.edit(nudge_resting);
+        let asleep = one_tick(&mut sim);
         println!("seeded, {extra}: {asleep:?}");
         assert!(
             asleep.rows_written > 0 && asleep.work.active_gathers > 0,
             "{asleep:?}"
         );
+    }
+}
+
+/// Moves every dynamic body by a thousandth along X.
+fn nudge_resting(w: &mut exact_game_core::World) {
+    let mut moved = Vec::new();
+    w.query::<(&physics::RigidBody2D, &exact_game_core::Transform)>()
+        .for_each_entity(|e, (body, pose)| {
+            if body.motion_kind == physics::MotionKind::DYNAMIC {
+                moved.push((e, *pose));
+            }
+        });
+    for (e, mut pose) in moved {
+        pose.0.translation.x += 1e-3;
+        w.insert(e, pose);
     }
 }

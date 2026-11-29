@@ -313,3 +313,144 @@ fn a_rebound_into_a_hull_the_first_path_missed_is_met() {
         assert_eq!(met, !seed, "the second cube at {speed}, seeded {seed}");
     }
 }
+
+/// A ball of radius 0.26 moving 0.1 a substep at a post 0.52 wide, its path
+/// offset by `offset` from the post's axis; frictionless. Returns the end
+/// position and velocity after 30 ticks and the least distance from the
+/// ball's centre to the post's box along the accepted drift: each tick's
+/// path, straight to the impact the step published and straight from it to
+/// the tick's end, which the end velocity must reach.
+fn grazing(swept_ball: bool, offset: f32, friction: f32) -> (Vec3, Vec3, f64) {
+    let mut sim = scene();
+    let ball = sim.edit(|w| {
+        no_gravity(w);
+        let post = body(
+            w,
+            0.,
+            0.,
+            MotionKind::STATIC,
+            Shape::Box {
+                half: Vec3::new(0.26, 1., 0.26),
+            },
+        );
+        w.insert(
+            post,
+            Material {
+                friction,
+                restitution: 0.,
+            },
+        );
+        let ball = body(w, -1.5, 0., MotionKind::DYNAMIC, circle(0.26));
+        w.insert(
+            ball,
+            Material {
+                friction,
+                restitution: 0.,
+            },
+        );
+        let mut pose = w.require::<Transform>(ball).0;
+        pose.translation.z = offset;
+        w.insert(ball, Transform(pose));
+        if swept_ball {
+            swept(w, ball);
+        }
+        velocity(w, ball, 24., 0.);
+        ball
+    });
+    let c = *sim.world().resource::<PhysicsConfig>();
+    let (dt, h) = (f64::from(c.dt), f64::from(c.dt / c.substeps as f32));
+    let clearance = |x: f64, z: f64| {
+        let dx = (x.abs() - 0.26).max(0.);
+        let dz = (z.abs() - 0.26).max(0.);
+        dx.hypot(dz)
+    };
+    let along = |a: [f64; 2], b: [f64; 2]| {
+        (0..=256)
+            .map(|i| {
+                let t = f64::from(i) / 256.;
+                clearance(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let xz = |v: Vec3| [f64::from(v.x), f64::from(v.z)];
+    let state = |sim: &Sim| {
+        let p = sim.world().require::<Transform>(ball).0.translation;
+        let v = sim.world().require::<Velocity3D>(ball).linear;
+        (xz(p), [f64::from(v[0]), f64::from(v[2])])
+    };
+    let mut least = f64::INFINITY;
+    let (mut before, mut speed) = state(&sim);
+    for _ in 0..30 {
+        sim.step(1);
+        let (after, next) = state(&sim);
+        let first = sim
+            .world()
+            .resource::<Impacts>()
+            .as_slice()
+            .iter()
+            .filter(|i| [i.low, i.high].map(EntityKey::to_entity).contains(&ball))
+            .map(|i| (f64::from(i.substep) + f64::from(f32::from_bits(i.toi_bits))) * h)
+            .fold(f64::INFINITY, f64::min);
+        let at = match first.is_finite() {
+            true => first,
+            false => dt,
+        };
+        let hit = [0, 1].map(|k| before[k] + speed[k] * at);
+        // The swept drift is two straight pieces only if the end velocity
+        // carries the hit to the tick's end. The unswept control is turned by
+        // rows, not impacts, and its clearance is not judged.
+        let end = [0, 1].map(|k| hit[k] + next[k] * (dt - at));
+        let gap = (end[0] - after[0]).hypot(end[1] - after[1]);
+        assert!(
+            !swept_ball || gap < 1e-4,
+            "offset {offset}: the path misses its end by {gap}"
+        );
+        least = least.min(along(before, hit).min(along(hit, after)));
+        (before, speed) = (after, next);
+    }
+    let p = sim.world().require::<Transform>(ball).0.translation;
+    let v = sim.world().require::<Velocity3D>(ball).linear;
+    (p, Vec3::new(v[0], v[1], v[2]), least)
+}
+
+/// The closed form for a frictionless grazing hit on the post's vertical
+/// edge: the centre meets the edge at the ball's radius, the normal there
+/// runs from the edge to the centre, and the hit removes the normal speed,
+/// so the ball leaves along the tangent at `v - (v.n) n`. Returns the worst
+/// speed error over the offsets and the least clearance below the radius.
+fn grazing_judge(swept_ball: bool) -> (f64, f64) {
+    let mut worst = (0f64, 0f64);
+    for offset in [0.3f32, 0.4, 0.48, 0.5, 0.51, 0.515] {
+        let (_, v, least) = grazing(swept_ball, offset, 0.);
+        let dz = f64::from(offset) - 0.26;
+        let nx = -(0.26f64 * 0.26 - dz * dz).sqrt() / 0.26;
+        let nz = dz / 0.26;
+        let expect = (24. * (1. - nx * nx), -24. * nx * nz);
+        let error = (f64::from(v.x) - expect.0).hypot(f64::from(v.z) - expect.1);
+        println!(
+            "offset {offset} swept {swept_ball}: v ({:.4}, {:.4}) closed form ({:.4}, {:.4}), least {least:.6}",
+            v.x, v.z, expect.0, expect.1
+        );
+        worst = (worst.0.max(error), worst.1.max(0.26 - least));
+    }
+    worst
+}
+
+/// A ball grazing a post's edge is deflected, not held: the swept ball
+/// leaves at the closed form's velocity and never comes nearer the edge
+/// than its radius less the slop. The unswept control is refused by the
+/// same judge: its speculative row turns it before it reaches the edge
+/// (`game/physics/awaited.toml`, `grazing_corner`).
+#[test]
+fn a_swept_ball_grazing_a_post_edge_leaves_at_the_closed_form() {
+    let (error, sink) = grazing_judge(true);
+    assert!(
+        error < 1e-3 && sink < 0.005,
+        "speed error {error}, sink {sink}"
+    );
+    let (error, _) = grazing_judge(false);
+    assert!(
+        error > 1.,
+        "the unswept control meets the closed form: {error}"
+    );
+}

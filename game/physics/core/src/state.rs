@@ -2,7 +2,7 @@
 use crate::math::{check_finite, norm_zero};
 use crate::*;
 use exact_game_core::{Data, PagedDifference, PagedMap, PagedResource};
-use exact_game_data::{shared_sort_by, DecodeError, Reader, SavedField, Shape, Writer};
+use exact_game_data::{DecodeError, Reader, SavedField, Shape, Writer};
 
 macro_rules! resource {
     ($name:ident, $wire:literal, $key:ty, $value:ty) => {
@@ -116,7 +116,15 @@ impl Impacts {
         for e in &mut events {
             *e = e.canonical()?;
         }
-        shared_sort_by(&mut events, |a, b| a.key().cmp(&b.key()));
+        // A stable order: equal keys keep their solver delivery order, in
+        // which their impulses are added.
+        let mut keyed: Vec<_> = events
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.key(), i))
+            .collect();
+        crate::boundary::sort(&mut keyed);
+        let mut events: Vec<Impact> = keyed.into_iter().map(|(_, i)| events[i]).collect();
         let mut len = 0;
         for i in 0..events.len() {
             let e = events[i];
@@ -134,6 +142,16 @@ impl Impacts {
 
     pub fn as_slice(&self) -> &[Impact] {
         &self.0 .0
+    }
+
+    /// Keeps the first `limit` impacts in canonical order and returns how
+    /// many it drops. An impact list is a report: a step past its capacity
+    /// is still accepted whole (LLP 1188 D7).
+    pub fn keep_first(&mut self, limit: u32) -> u64 {
+        let events = &mut self.0 .0;
+        let dropped = events.len().saturating_sub(limit as usize);
+        events.truncate(events.len() - dropped);
+        dropped as u64
     }
 }
 

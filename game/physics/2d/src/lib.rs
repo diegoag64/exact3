@@ -18,10 +18,12 @@ type Workspace = (Derived, step::Buffers, SolverScratch);
 pub struct Physics2D {
     key: EngineKey,
     state: Workspace,
-    last: StepReport,
+    last: ToolReport,
     owed: Owed,
     reopened: bool,
     initialised: bool,
+    /// Whether the registration holds the rolling resistance column.
+    rolling: bool,
 }
 impl Physics2D {
     #[cfg(physics_profile)]
@@ -35,27 +37,34 @@ impl Physics2D {
     pub fn seed_skip_solver_row(&mut self) {
         self.state.2.seed_skip_row = true;
     }
-    /// The report for the most recent accepted step on this branch.
-    pub fn last_report(&self) -> StepReport {
-        self.last
-    }
 }
 pub fn register(reg: Registration) -> Registration {
+    registered(reg, |key| Box::new(Physics2D::new(key, false)))
+}
+/// As [`register`], with the rolling resistance column (LLP 1188 D2), which
+/// a world registered by [`register`] does not hold or save.
+pub fn register_rolling(reg: Registration) -> Registration {
+    registered(rolling_list(reg), |key| Box::new(Physics2D::new(key, true)))
+}
+fn registered(
+    reg: Registration,
+    make: fn(EngineKey) -> Box<dyn exact_game_core::Capability>,
+) -> Registration {
     let reg = exact_game_collide::register::<Grid>(reg.list(list()));
-    register_2d(
-        reg,
-        |key| {
-            Box::new(Physics2D {
-                key,
-                state: Default::default(),
-                last: StepReport::default(),
-                owed: Owed::default(),
-                reopened: false,
-                initialised: false,
-            })
-        },
-        Physics2D::boundary,
-    )
+    register_2d(reg, make, Physics2D::boundary)
+}
+impl Physics2D {
+    fn new(key: EngineKey, rolling: bool) -> Self {
+        Self {
+            key,
+            state: Default::default(),
+            last: ToolReport::default(),
+            owed: Owed::default(),
+            reopened: false,
+            initialised: false,
+            rolling,
+        }
+    }
 }
 tier_capability!(Physics2D);
 /// Install the initial saved boundary in game setup. Games using shape references supply Shapes2D.
@@ -77,11 +86,6 @@ pub fn initialize(w: &mut World, limits: Option<Limits>) {
 /// Set an engine-owned body or joint column using the planar capability.
 pub fn set<C: Stored>(w: &mut World, e: Entity, c: C) {
     let key = w.capability::<Physics2D>().key;
-    if let Some(joint) = (&c as &dyn std::any::Any).downcast_ref::<Joint2D>() {
-        if w.get::<Joint2D>(e).is_some_and(|old| *old != *joint) {
-            engine::remove::<JointImpulse2D>(w, &key, e);
-        }
-    }
     engine::insert(w, &key, e, c);
 }
 #[derive(Default, Debug, Clone, Copy)]
@@ -89,24 +93,44 @@ pub struct StepReport {
     pub active_bodies: u64,
     pub manifolds: u64,
     pub points: u64,
+}
+/// What a step did that only a tool reads. None of it is saved or a function
+/// of the saved state: a world loaded, forked or rolled back reports
+/// differently from one that kept running, and a development build counts
+/// work a release build does not. A tick holds the world, not the
+/// simulation, so it cannot read this; every field of [`StepReport`] it can
+/// read is a function of the saved state and the tick's inputs.
+#[derive(Default, Debug, Clone, Copy)]
+pub struct ToolReport {
+    /// The most recent accepted step's report on this branch.
+    pub report: StepReport,
     pub work: Work,
-    /// How this step obtained its derived indices.
     pub indices: Indices,
+    /// Impacts past `max_impacts` the step did not publish: the published
+    /// list is the first `max_impacts` in canonical order (LLP 1188 D7).
+    pub impacts_over_capacity: u64,
+}
+/// The tools' view of the most recent accepted step.
+pub fn tool_report(sim: &mut exact_game_core::Sim) -> ToolReport {
+    sim.edit(|w| w.capability::<Physics2D>().last)
 }
 mod assembly;
 mod authored;
 #[path = "../../core/src/tier_authoring.rs"]
 mod authoring;
 mod body;
+pub use authored::Inertia;
 pub use authoring::{
-    apply_force, apply_impulse, apply_torque, body_parts, remove_body, replace_shape, set_motion,
-    spawn_body, BodyDef,
+    apply_force, apply_impulse, apply_torque, body_of, body_parts, is_asleep, mass_properties_of,
+    remove_body, replace_shape, set_damping, set_motion, spawn_body, BodyDef, MassProperties,
 };
 use exact_game_physics_core::boundary::*;
 mod broadphase;
 mod ccd;
 mod commit;
 mod geometry;
+#[path = "../../core/src/tier_inputs.rs"]
+mod inputs;
 
 #[path = "../../core/src/tier_kinematic.rs"]
 mod kinematic;
@@ -175,3 +199,15 @@ mod query_test_shapes;
 #[cfg(test)]
 #[path = "../tests/unit/support.rs"]
 mod support_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/identical.rs"]
+mod identical_write_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/publication.rs"]
+mod publication_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/through.rs"]
+mod through_tests;

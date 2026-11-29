@@ -119,3 +119,39 @@ fn ordinary_box_on_a_chain() {
 fn arm(w: &mut World, fault: SupportFault) {
     w.capability_mut::<Tier>().state.2.ccd.fault = fault;
 }
+
+#[path = "../../../core/tests/shared/impact_kinds.rs"]
+mod impact_kinds;
+
+type Joint = Joint2D;
+#[path = "../../../core/tests/shared/capacity.rs"]
+mod capacity;
+
+#[path = "../../../core/tests/shared/tick_reads.rs"]
+mod tick_reads;
+
+fn rolling_velocity(speed: f32, radius: f32) -> Velocity2D {
+    Velocity2D {
+        linear: [speed, 0.],
+        angular: -speed / radius,
+        ..Default::default()
+    }
+}
+/// The largest amount by which a rolling row's spent angular impulse exceeds
+/// its arm times the normal impulse it holds, and how many rows roll.
+fn rolled_beyond_load(sim: &mut Sim) -> (f32, usize) {
+    sim.edit(|w| {
+        let scratch = &w.capability::<Tier>().state.2;
+        scratch
+            .rows
+            .iter()
+            .zip(&scratch.rolls)
+            .filter(|(_, roll)| roll.arm > 0.)
+            .fold((0f32, 0), |(worst, n), (r, roll)| {
+                let load: f32 = r.j.x + r.j.y;
+                (worst.max(roll.spent.abs() - roll.arm * load), n + 1)
+            })
+    })
+}
+#[path = "../../../core/tests/shared/rolling.rs"]
+mod rolling;

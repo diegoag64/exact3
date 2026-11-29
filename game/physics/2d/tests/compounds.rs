@@ -84,7 +84,7 @@ fn compound_mass(omit_child: bool) -> Result<bool, StepError> {
     }
     sim.restore(&saved).unwrap();
     assert!(pushed(sim.world(), root, 1.));
-    sim.edit(|w| assert!(rebuilt_equals(w)));
+    assert!(rebuilt_equals(&mut sim));
     Ok(true)
 }
 

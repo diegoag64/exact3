@@ -10,6 +10,8 @@ use exact_game_render_core::Renderer;
 use hashes::*;
 
 /// The three ticks and the digest of what is drawn at each.
+/// They are those of the sweep before impact publication: the motion is the same
+/// (`tests/split.rs`), and impacts are not drawn.
 const PINS: [(u64, u64); 3] = [
     (40, 0xd12c_9a5e_d9b2_2c82),
     (240, 0x9315_7675_eefa_e221),

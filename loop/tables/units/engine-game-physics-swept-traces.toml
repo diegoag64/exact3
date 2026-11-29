@@ -1,7 +1,7 @@
-check = "cargo test --release --manifest-path game/Cargo.toml -p exact-game-physics-2d -p exact-game-physics-3d --test sweep the_pinned_swept_trace -- --ignored --nocapture"
+check = "cargo test --release --manifest-path game/Cargo.toml -p exact-game-physics-2d -p exact-game-physics-3d --test sweep the_pinned_swept_trace -- --ignored --nocapture && cargo test --release --manifest-path game/Cargo.toml -p exact-game-physics-2d -p exact-game-physics-3d --lib publication_alone -- --ignored --nocapture"
 
 gate = false
 
 paths = ["game/physics"]
 
-reason = "The pinned swept traces show each of their events and one digest under both delivery orders."
+reason = "The pinned swept traces show each of their events and one digest under both delivery orders, and with every swept response published they give the pins they had before an impact became a strike."

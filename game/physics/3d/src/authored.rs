@@ -6,6 +6,9 @@ pub(super) type Rigid = RigidBody3D;
 pub(super) type Velocity = Velocity3D;
 pub(super) type Forces = Forces3D;
 pub(super) type Spin = V;
+/// A spatial body's symmetric central inertia, in `xx, yy, zz, xy, xz, yz`
+/// order, as the mass row stores its inverse.
+pub type Inertia = [f32; 6];
 pub(super) use super::body::rigid_pose;
 pub(super) use exact_game_physics_core::check_vec3 as finite_vector;
 
@@ -195,4 +198,56 @@ pub(super) fn integrate_prescription(
         pose.rotation = (rotation_about_axis(axis, angle as f32) * pose.rotation).normalize();
     }
     Ok(pose)
+}
+
+pub(super) fn local_centre(mass: Mass) -> V {
+    vec3(mass.local_centre)
+}
+
+/// The inverse of the stored inverse inertia, in binary64: a positive
+/// definite inverse inverts. A singular one whose zero rows lie on
+/// coordinate axes locks those axes: their inertia is infinite and the block
+/// of the others inverts. A locked axis off the coordinate axes has no
+/// finite inertia to report and is refused by name.
+pub(super) fn inertia(mass: Mass) -> Result<Inertia, StepError> {
+    let [x, y, z, a, b, c] = mass.inv_inertia.map(f64::from);
+    let det = x * (y * z - c * c) - a * (a * z - b * c) + b * (a * c - b * y);
+    if det > 0. {
+        let inverse = [
+            y * z - c * c,
+            x * z - b * b,
+            x * y - a * a,
+            b * c - a * z,
+            a * c - b * y,
+            a * b - x * c,
+        ];
+        return Ok(inverse.map(|v| (v / det) as f32));
+    }
+    let m = [[x, a, b], [a, y, c], [b, c, z]];
+    let free: Vec<usize> = (0..3).filter(|&i| m[i].iter().any(|&v| v != 0.)).collect();
+    let mut out = [[0f64; 3]; 3];
+    for (i, row) in out.iter_mut().enumerate() {
+        row[i] = f64::INFINITY;
+    }
+    let invertible = match free[..] {
+        [] => true,
+        [i] => {
+            out[i][i] = 1. / m[i][i];
+            m[i][i] > 0.
+        }
+        [i, j] => {
+            let d = m[i][i] * m[j][j] - m[i][j] * m[i][j];
+            out[i][i] = m[j][j] / d;
+            out[j][j] = m[i][i] / d;
+            out[i][j] = -m[i][j] / d;
+            out[j][i] = out[i][j];
+            m[i][i] > 0. && d > 0.
+        }
+        _ => false,
+    };
+    valid(invertible, "inertia of a locked oblique axis")?;
+    let inertia = [
+        out[0][0], out[1][1], out[2][2], out[0][1], out[0][2], out[1][2],
+    ];
+    Ok(inertia.map(|v| v as f32))
 }

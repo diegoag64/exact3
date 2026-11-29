@@ -9,23 +9,30 @@ use hashes::*;
 /// The table `examples/cairn_hashes.rs` prints and the wasm32 export returns: for each
 /// depth the straight run at the late input's arrival, the rollback there and at
 /// the end; then the straight run at the save, the load, and both at the end.
+///
+/// The run's physics rows equal, tick for tick, those of the sweep before impact
+/// publication, which charges each body's whole spin times its reach as this one
+/// does (`tests/split.rs`); these hashes differ from that sweep's only because the
+/// world hash covers the published impacts, and only strikes are published. A
+/// sweep charging only the spin across the normal met the strike at tick 231 later
+/// and moved the save's and the end's hashes (LLP 1188 D4).
 pub const PINNED: [u64; 16] = [
-    0x4943507e7aa2576c,
-    0x4943507e7aa2576c,
-    0x8b9559a798fd6535,
-    0xc86337bd2f9b3046,
-    0xc86337bd2f9b3046,
-    0x8b9559a798fd6535,
-    0x509de68de136c391,
-    0x509de68de136c391,
-    0x8b9559a798fd6535,
-    0x0b895fef2baa16ba,
-    0x0b895fef2baa16ba,
-    0x8b9559a798fd6535,
-    0x8e5103d4e0d17847,
-    0x8e5103d4e0d17847,
-    0x8b9559a798fd6535,
-    0x8b9559a798fd6535,
+    0xd699890dae1d9b2d,
+    0xd699890dae1d9b2d,
+    0xd0625008fd65a58a,
+    0x6286e260c88f2eef,
+    0x6286e260c88f2eef,
+    0xd0625008fd65a58a,
+    0x8dd390c975eacc15,
+    0x8dd390c975eacc15,
+    0xd0625008fd65a58a,
+    0x2360890c8f33d17d,
+    0x2360890c8f33d17d,
+    0xd0625008fd65a58a,
+    0xc9695ddb2025da05,
+    0xc9695ddb2025da05,
+    0xd0625008fd65a58a,
+    0xd0625008fd65a58a,
 ];
 
 /// One straight run, a rollback at each depth and a save loaded mid-run: each

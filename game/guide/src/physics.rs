@@ -182,7 +182,7 @@ mod tests {
         let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sim.step(1)));
         let message = refused.unwrap_err();
         let message = message.downcast_ref::<String>().unwrap();
-        let ran_out = r#"Capacity { field: "entity slots", required: 1, limit: 0 }"#;
+        let ran_out = r#"Capacity { field: "max_entity_slots", required: 1, limit: 0 }"#;
         assert!(message.ends_with(ran_out), "{message}");
     }
 }

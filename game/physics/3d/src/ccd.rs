@@ -193,7 +193,7 @@ fn search(
     let supported = support != Support::Open;
     // A thin solid remains on its surface between the impact and the next
     // manifold gather. Otherwise gravity consumes its thickness in free drift.
-    let allowance = if thin && support == Support::Impact {
+    let allowance = if thin && support.responded() {
         allowance.min(f32::EPSILON)
     } else {
         allowance
@@ -250,7 +250,22 @@ fn search(
             } else {
                 allowance
             };
-        let closing = |n: V| (-(vz - va).dot(n) + a.spin.length() * ra) + z.spin.length() * rz;
+        // Rotation moves a point of a body at most its reach times its whole
+        // spin (LLP 1188 D4). Charging only the spin across `n` is a candidate
+        // the sweep does not take: it holds only where the gap is a plane over
+        // the whole shapes, which not every pair's gap yet is.
+        #[cfg(test)]
+        let reduced = scratch.reduced_spin_candidate;
+        let across = |spin: V, _n: V, _region: bool| {
+            #[cfg(test)]
+            if reduced && !_region {
+                return spin.cross(_n).length();
+            }
+            spin.length()
+        };
+        let closing = |n: V, region: bool| {
+            (-(vz - va).dot(n) + across(a.spin, n, region) * ra) + across(z.spin, n, region) * rz
+        };
         let left = remain - time;
         // The bound on the pair's separation: one plane for convex parts; for a
         // mesh cluster the least time over each region the other shape can reach.
@@ -282,7 +297,7 @@ fn search(
         let contact = witness.is_some_and(|(vn, _)| owes_impact(vn));
         let mut bound: Option<Option<f32>> = (contact && advances < budget).then_some(None);
         let grant = |n: V, sigma: f32, eps: f32, region: bool| {
-            let beta = closing(n);
+            let beta = closing(n, region);
             // A convex contact normal bounds separation even in overlap.
             // Mesh candidate axes also include planes behind the triangle.
             if !region && beta <= 0. {
@@ -366,13 +381,29 @@ fn search(
             let cap = !scratch.clipped_gap_seed;
             #[cfg(not(test))]
             let cap = true;
-            if cap && (pa.is_hull() || pz.is_hull()) {
-                // A clipped hull witness can miss a sharp corner nearer along
-                // `n`. The planes through both supports bound the gap along `n`
-                // to within binary32 rounding, which the sweep's `eps` covers as
-                // it does every certified advance.
-                let plane = pa.lowest(-p.n, a.p) + pz.lowest(p.n, a.p);
-                sigma = sigma.map(|gap| gap.min(plane + eps));
+            let clipped = pa.is_hull() || pz.is_hull() || !(pa.is_sphere() || pz.is_sphere());
+            if cap && clipped {
+                // A clipped witness (a box's, a capsule's or a hull's feature
+                // clipped to the other's face) can miss a corner nearer along
+                // `n`, such as one past a platform's edge, so the gap is at
+                // most the one between the planes through both supports, to
+                // within the binary32 rounding of those supports along `n`.
+                // That tolerance scales with the supports' extent along `n`
+                // alone, never more than `eps`: an extent across `n`, such as
+                // a long platform's, would grant clearance the advance then
+                // spends. A sphere's gap to a box, a capsule or a sphere is
+                // the distance between closest points, whose plane already
+                // separates the whole shapes.
+                let (low, high) = (pa.lowest(-p.n, a.p), pz.lowest(p.n, a.p));
+                let along = 1e-6 * (low.abs() + high.abs()).max(1.);
+                #[cfg(test)]
+                let along = if scratch.cap_tolerance_seed {
+                    eps
+                } else {
+                    along
+                };
+                let plane = low + high + along.min(eps);
+                sigma = sigma.map(|gap| gap.min(plane));
             }
             match sigma {
                 Some(sigma) => certify(p.n, sigma, eps, false, None),
@@ -483,6 +514,14 @@ pub(crate) struct Drift {
     #[cfg(test)]
     pub delivery_seed: bool,
     pub(crate) geometry: GeoScratch,
+    /// Impacts the last commit did not publish past `max_impacts`.
+    pub(crate) over_capacity: u64,
+    /// Every swept response of the attempt, struck or not, for the corpus.
+    #[cfg(test)]
+    pub(crate) responses: Vec<Impact>,
+    /// Where a step is watched for pushes, the pairs a swept response gave a
+    /// positive normal impulse, published or not.
+    pub(crate) pushed: Option<Vec<ManifoldKey>>,
     flight: Vec<Flight>,
     changed_paths: Vec<(u32, Aabb)>,
 }
@@ -628,7 +667,7 @@ impl Drift {
                             // A supported body can exhaust the resting band at
                             // quiet speed. The ordinary island speed tests still
                             // keep a moving body awake.
-                            b[x].wake |= sweep.4 == Support::Open;
+                            b[x].wake |= sweep.4.unstruck();
                             // A body clamped against a prescribed blocker, or against a body
                             // riding one, rides that blocker for the remainder; candidates
                             // along that path are found before its end is placed.
@@ -664,9 +703,16 @@ impl Drift {
                         .ok_or(StepError::Overflow("clamped CCD"))?;
                 }
                 Some(Hit(n, f, vn, k)) => {
-                    sweep.4.impact();
+                    let struck = paths::strikes(sweep.4, vn, c);
+                    #[cfg(test)]
+                    let struck =
+                        struck || self.fault == crate::support_tests::SupportFault::EveryResponse;
+                    sweep.4.respond(struck);
                     let bounce = f32::from(vn < -c.restitution_threshold) * restitution;
                     let impulse = check_finite(-(1. + bounce) * vn / k)?;
+                    if let Some(pushed) = self.pushed.as_mut().filter(|_| impulse > 0.) {
+                        pushed.push(key);
+                    }
                     // An impact slower than the restitution threshold holds a
                     // body on a surface: it bounds friction by its impulse as
                     // a contact row does, the slip left after the normal
@@ -713,7 +759,7 @@ impl Drift {
                             Self::stage_path(&mut self.changed_paths, d, body, remaining);
                         }
                     }
-                    self.impacts.push(Impact {
+                    let impact = Impact {
                         substep: sub,
                         toi_bits: (clock / h).to_bits(),
                         low: key.low,
@@ -722,8 +768,13 @@ impl Drift {
                         high_subshape: key.high_subshape,
                         normal: array(n),
                         impulse,
-                    });
-                    capacity("impacts", self.impacts.len() as u64, l.max_impacts)?;
+                    };
+                    #[cfg(test)]
+                    self.responses.push(impact);
+                    if !struck {
+                        continue;
+                    }
+                    self.impacts.push(impact);
                 }
             }
         }

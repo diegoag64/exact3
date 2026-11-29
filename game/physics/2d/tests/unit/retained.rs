@@ -139,7 +139,7 @@ fn seeded_saved_pair_refusal_leaves_incidence_unallocated() {
             assert_eq!(
                 failure,
                 StepError::Capacity {
-                    field: "saved pair endpoint slots",
+                    field: "max_entity_slots",
                     required: 129,
                     limit: 8,
                 }

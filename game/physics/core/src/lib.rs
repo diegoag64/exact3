@@ -22,7 +22,7 @@ mod types;
 pub use admission::*;
 pub use authoring::*;
 pub use batches::Batches;
-pub use exact_game_collide::{Contact, Contacts, Phase};
+pub use exact_game_collide::{Collider, Contact, Contacts, Phase};
 pub use exact_game_core::Registration;
 pub use math::*;
 pub use owed::{
@@ -33,7 +33,7 @@ pub use profile::Profile;
 #[cfg(debug_assertions)]
 pub use query::QueryWork;
 pub use query::{Query, QueryFilter, QueryHit};
-pub use registration::{register_2d, register_3d};
+pub use registration::{register_2d, register_3d, rolling_list};
 pub use state::*;
 pub use types::*;
 

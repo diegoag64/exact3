@@ -1,5 +1,5 @@
-//! What writing Wharf found in the physics, as tests. An ignored test fails today
-//! and names the defect; the others pin what a game may rely on.
+//! What writing Wharf found in the physics, as tests, each now holding: a pose
+//! written back unchanged wakes nothing; the others pin what a game may rely on.
 use exact_game_core::*;
 use exact_game_physics_2d::{self as physics, Velocity2D, FLAG_ASLEEP};
 use exact_game_wharf::{Args, Crate, Wharf, WharfGame, IDENTITY};
@@ -46,7 +46,6 @@ fn sleepers(sim: &Sim) -> Vec<Entity> {
 }
 
 #[test]
-#[ignore = "a pose written back unchanged is taken as an edit: it wakes the body and every body it touches (the RewritesResting seed: six crates awake, 24 constraint rows a tick, at rest)"]
 fn an_unchanged_pose_write_leaves_a_sleeper_asleep() {
     let mut sim = settled();
     let asleep = sleepers(&sim);
