@@ -13,7 +13,7 @@ mod generated;
 
 /// A scene as lines two engines of the same state agree on: nodes numbered in preorder,
 /// with their generations and raw identities left out.
-fn normal(t: &Tables) -> Vec<String> {
+pub(crate) fn normal(t: &Tables) -> Vec<String> {
     let items: BTreeMap<u32, &exact_scene::Item> =
         t.items.iter().map(|i| (i.node.node, i)).collect();
     let mut ids = BTreeMap::new();
@@ -107,7 +107,7 @@ pub(crate) struct Schedule {
 
 /// Everything a host and a later turn can see of an engine: its applied scene, what the
 /// session retains, and the texts it answers.
-fn seen(host: &mut Host<'_>) -> Vec<String> {
+pub(crate) fn seen(host: &mut Host<'_>) -> Vec<String> {
     let mut lines = normal(&host.scene.tables());
     #[cfg(debug_assertions)]
     if let Some(session) = &host.engine.session {
@@ -120,7 +120,7 @@ fn seen(host: &mut Host<'_>) -> Vec<String> {
 /// Whether the engine's shown snapshot, which input acceptance reads, holds what the host
 /// applied: its node records, tree and navigation entries, and in a native catalogue, whose
 /// producer holds the whole scene, every side row.
-fn shown_agrees(host: &Host<'_>) -> Option<String> {
+pub(crate) fn shown_agrees(host: &Host<'_>) -> Option<String> {
     let applied = host.scene.tables();
     #[cfg(exact_native)]
     let part = applied;
@@ -139,7 +139,7 @@ fn shown_agrees(host: &Host<'_>) -> Option<String> {
 }
 
 /// Take, apply and acknowledge until nothing is pending.
-fn settle(host: &mut Host<'_>) -> Result<(), String> {
+pub(crate) fn settle(host: &mut Host<'_>) -> Result<(), String> {
     for _ in 0..64 {
         let outcome = host.apply(&Op::Present);
         if outcome.starts_with("Ok(None)") {
@@ -152,7 +152,7 @@ fn settle(host: &mut Host<'_>) -> Result<(), String> {
     Err("publication never settles".into())
 }
 
-fn booted<'p>(plan: &'p Plan) -> Host<'p> {
+pub(crate) fn booted<'p>(plan: &'p Plan) -> Host<'p> {
     let mut host = Host::new(plan);
     assert_eq!(host.apply(&Op::Open("/")), "Ok(\"/\")");
     settle(&mut host).unwrap();
@@ -160,7 +160,7 @@ fn booted<'p>(plan: &'p Plan) -> Host<'p> {
 }
 
 /// The first line where two observations differ.
-fn first_difference(live: &[String], cold: &[String]) -> Option<String> {
+pub(crate) fn first_difference(live: &[String], cold: &[String]) -> Option<String> {
     let at = live.iter().zip(cold).position(|(l, c)| l != c);
     match at {
         Some(i) => Some(format!("line {i}: live {} | cold {}", live[i], cold[i])),

@@ -61,6 +61,16 @@ where
         self.navigate(|table, router| exact_route::back(table, router).0, writes)
     }
 
+    /// Set the router to `router` as one navigation turn: how a test brings a fresh session
+    /// to a committed stack without the history that numbered its visits.
+    #[cfg(test)]
+    pub(super) fn set_router(&mut self, router: exact_route::Router) -> Verdict {
+        let mut writes = Vec::new();
+        let verdict = self.navigate(|_, _| router, &mut writes);
+        self.record(Cause::Open(self.url.clone()), verdict, writes);
+        verdict
+    }
+
     /// Apply the router's next value through the transactional route setter.
     fn navigate(
         &mut self,

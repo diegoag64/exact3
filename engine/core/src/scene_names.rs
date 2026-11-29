@@ -402,6 +402,14 @@ impl PublishedRows {
         row.0 = index;
         Ok(())
     }
+    /// Every published row, by slot: its place and origins. For a check that compares the
+    /// whole index, surplus rows included.
+    #[doc(hidden)]
+    pub fn image(&self) -> Vec<(u64, usize, [[u32; 2]; 2])> {
+        let mut rows: Vec<_> = self.0.iter().map(|(k, &(i, o))| (k, i, o)).collect();
+        rows.sort_unstable();
+        rows
+    }
     /// Forget a row no longer published.
     pub fn remove(&mut self, id: SlotId) {
         self.0.remove(id.bits());

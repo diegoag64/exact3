@@ -116,6 +116,14 @@ pub(crate) enum Seed {
     /// A revision built from a delta's rows leaves out its last side row.
     #[cfg(not(exact_native))]
     DropRow,
+    /// A reply refused at commit drops the publisher's last projection.
+    RefusalDropsProjection,
+    /// A reply refused at commit forgets the root's place in the published-row index.
+    #[cfg(not(exact_native))]
+    RefusalForgetsRoot,
+    /// A reply to a spent capability drops the publisher's last projection.
+    #[cfg(not(exact_native))]
+    SpentDropsProjection,
 }
 
 /// What a host supplies at construction: its viewport, the styled text measurement the
@@ -749,21 +757,23 @@ where
     ) {
         let session = self.session.as_ref().expect("a booted session");
         let mut numbers = before;
-        let projection =
-            match self
-                .sites
-                .project::<EDITS>(session.core(), &self.entries, &mut numbers)
-            {
-                Ok(p) => p,
-                Err(e) => {
-                    return self
-                        .check
-                        .as_mut()
-                        .unwrap()
-                        .1
-                        .push(format!("projection: {e}"))
-                }
-            };
+        // The comparison's own projection is the check's work, not the engine's.
+        let counted = session.core().table_work().read();
+        let projection = self
+            .sites
+            .project::<EDITS>(session.core(), &self.entries, &mut numbers);
+        session.core().table_work().count(|c| *c = counted);
+        let projection = match projection {
+            Ok(p) => p,
+            Err(e) => {
+                return self
+                    .check
+                    .as_mut()
+                    .unwrap()
+                    .1
+                    .push(format!("projection: {e}"))
+            }
+        };
         let header = built.map_or_else(Default::default, |r| r.header);
         let compared = publisher::Publisher::compared(header, held, &projection.tables);
         let bytes = |r: Option<&Revision>| r.map(|r| serde_json::to_vec(r).unwrap());
@@ -794,6 +804,9 @@ where
 
 #[cfg(test)]
 mod failure_tests;
+// The generated sequences seed the structural builder, which the native carrier lacks.
+#[cfg(all(test, not(exact_native)))]
+mod fuzz_tests;
 #[cfg(test)]
 mod kept_tests;
 #[cfg(all(test, debug_assertions))]

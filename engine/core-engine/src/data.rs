@@ -76,6 +76,18 @@ impl<const EDITS: bool> CoreEngine<'_, true, EDITS> {
     pub(super) fn deliver_reply(&mut self, cap: &Capability, reply: Reply) -> Verdict {
         let ticket = cap.record.ticket();
         let (verdict, writes) = self.land_reply(cap, reply);
+        #[cfg(test)]
+        if verdict == Verdict::CommitRefused && self.seed == crate::Seed::RefusalDropsProjection {
+            self.last = None;
+        }
+        #[cfg(all(test, not(exact_native)))]
+        match (self.seed, verdict, &mut self.last) {
+            (crate::Seed::RefusalForgetsRoot, Verdict::CommitRefused, Some(last)) => {
+                last.rows.remove(self.sites.roots[0]);
+            }
+            (crate::Seed::SpentDropsProjection, Verdict::Consumed, last) => *last = None,
+            _ => {}
+        }
         self.record(Cause::Deliver(ticket), verdict, writes);
         verdict
     }

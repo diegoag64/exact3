@@ -55,6 +55,15 @@ impl<T> Pages<T> {
         let (p, i) = Self::address(slot);
         self.pages.get_mut(p)?.as_mut()?.get_mut(i)
     }
+    /// Each row of a present page, with its slot.
+    #[cfg(debug_assertions)]
+    pub(crate) fn rows(&self) -> impl Iterator<Item = (u32, &T)> {
+        (self.pages.iter().enumerate())
+            .filter_map(|(p, page)| Some((p, page.as_ref()?)))
+            .flat_map(|(p, rows)| {
+                (rows.iter().enumerate()).map(move |(i, r)| ((p * PAGE_SIZE + i) as u32, r))
+            })
+    }
     pub fn discard_page(&mut self, slot: u32) -> Result<(), CoreFault> {
         self.pages
             .get_mut(Self::address(slot).0)
@@ -120,14 +129,14 @@ impl<T> PagedColumn<T> {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Heads {
     next: u32,
     free: Option<u32>,
     first: Option<u32>,
     last: Option<u32>,
 }
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) enum Membership {
     #[default]
     Retired,
@@ -138,7 +147,7 @@ pub(crate) enum Membership {
         next: Option<u32>,
     },
 }
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Meta {
     generation: u32,
     membership: Membership,

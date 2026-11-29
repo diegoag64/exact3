@@ -161,6 +161,18 @@ impl CoreSession {
     pub fn drain_effects(&mut self) -> Vec<u64> {
         core::mem::take(&mut self.effects)
     }
+    /// The slot allocator's heads and each allocated slot's generation and membership, as
+    /// text: what a refused turn restores. Development builds only.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn slot_image(&self) -> alloc::string::String {
+        use core::fmt::Write;
+        let mut out = alloc::format!("heads {:?}\n", self.arena.heads);
+        for (slot, meta) in self.arena.rows.rows() {
+            writeln!(out, "slot {slot} {meta:?}").unwrap();
+        }
+        out
+    }
     pub fn reader(&self) -> ReaderProjection {
         self.scene.reader.clone()
     }

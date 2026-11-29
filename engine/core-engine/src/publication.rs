@@ -24,6 +24,29 @@ pub(super) struct Sites<'p> {
     /// Seed: an update in place fails after its first rebuilt row.
     #[cfg(all(test, not(exact_native)))]
     pub refuse_after_row: bool,
+    /// Seed: a structural revision rebuilds every child of each changed parent.
+    #[cfg(all(test, not(exact_native)))]
+    pub rebuild_siblings: bool,
+    /// Seeds in the structural builder.
+    #[cfg(all(test, not(exact_native)))]
+    pub defects: Defects,
+}
+
+/// Defects a structural revision can be seeded with.
+#[cfg(all(test, not(exact_native)))]
+#[derive(Clone, Copy, Default)]
+pub(super) struct Defects {
+    /// It leaves the kept place of each row a splice moved.
+    pub unshifted: bool,
+    /// It keeps a removed row's entry in the published-row index.
+    pub stale_index: bool,
+    /// It splices each changed parent's children as one run.
+    pub one_splice: bool,
+    /// It numbers a parent's created children, and a created node's children, last to
+    /// first.
+    pub misnumbered: bool,
+    /// It leaves the created nodes' side rows out of its revision and the kept tables.
+    pub drop_fresh_side: bool,
 }
 
 pub(super) fn side<R: exact_scene::Side>(sides: &mut exact_scene::Sides, row: R) {
@@ -95,6 +118,10 @@ impl<'p> Sites<'p> {
             .any(|key| _uses.contains_key(*key)),
             #[cfg(all(test, not(exact_native)))]
             refuse_after_row: false,
+            #[cfg(all(test, not(exact_native)))]
+            rebuild_siblings: false,
+            #[cfg(all(test, not(exact_native)))]
+            defects: Defects::default(),
         })
     }
     fn kind(

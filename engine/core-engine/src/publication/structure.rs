@@ -7,7 +7,7 @@ use super::*;
 use exact_core::scene_delta::PendingChange;
 use exact_core::scene_names::{StagedNumbers, StagedOrigins};
 use exact_scene::{Entry, Removal, Rows, Sides, Table};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Where an item of a splice's new run comes from.
 enum Part {
@@ -21,6 +21,8 @@ enum Part {
 struct Splice {
     at: usize,
     end: usize,
+    /// The parent's depth: of two splices at one place, the deeper parent's comes first.
+    depth: usize,
     parts: Vec<Part>,
     /// Each held part's range and its offset in the new run, by range.
     held: Vec<(usize, usize, usize)>,
@@ -30,8 +32,10 @@ struct Splice {
 struct Run {
     x: SlotId,
     ix: usize,
+    depth: usize,
     ids: Vec<SlotId>,
-    splice: Option<(usize, usize, Vec<Slot>)>,
+    /// Its splices: each gap between two children that stay, with its parts.
+    splices: Vec<(usize, usize, Vec<Slot>)>,
 }
 
 /// A part of a run before its created children are projected.
@@ -68,13 +72,18 @@ pub(crate) struct Built {
     items: Vec<(usize, Item)>,
     rows: Sides,
     removals: Vec<Removal>,
+    /// Every held range a splice's run keeps, by its old place: start, end, the splice
+    /// and the range's offset in that splice's run.
+    held: Vec<(usize, usize, usize, usize)>,
+    #[cfg(test)]
+    defects: Defects,
 }
 
 use exact_core::scene_delta::TextNode;
 use exact_scene::Node;
 
 impl Splice {
-    fn new(at: usize, end: usize, parts: Vec<Part>) -> Self {
+    fn new(at: usize, end: usize, depth: usize, parts: Vec<Part>) -> Self {
         let mut held = Vec::new();
         let mut offset = 0;
         for p in &parts {
@@ -90,6 +99,7 @@ impl Splice {
         Self {
             at,
             end,
+            depth,
             parts,
             held,
         }
@@ -97,16 +107,6 @@ impl Splice {
     /// How many held items the new run keeps.
     fn held(&self) -> usize {
         self.held.iter().map(|(a, b, _)| b - a).sum()
-    }
-    /// The offset in the new run of the held item at `i`, if the run keeps it.
-    fn kept(&self, i: usize) -> Option<usize> {
-        let at = self.held.partition_point(|&(start, ..)| start <= i);
-        let &(start, end, offset) = self.held.get(at.checked_sub(1)?)?;
-        (i < end).then_some(offset + i - start)
-    }
-    /// Whether the held item at `i` is replaced and not kept.
-    fn drops(&self, i: usize) -> bool {
-        (self.at..self.end).contains(&i) && self.kept(i).is_none()
     }
     /// The new run's length.
     fn len(&self) -> usize {
@@ -120,28 +120,44 @@ impl Splice {
 }
 
 impl Built {
-    /// A held item's place in the new preorder: outside every splice it keeps its own; a
-    /// splice's run sits before the held item at its start.
-    fn place(&self, i: usize) -> (usize, usize) {
+    /// Index every held range by its old place, once the splices are in order.
+    fn index_held(&mut self) {
+        self.held = (self.splices.iter().enumerate())
+            .flat_map(|(j, s)| s.held.iter().map(move |&(a, b, o)| (a, b, j, o)))
+            .collect();
+        self.held.sort_unstable();
+    }
+    /// The splice whose run keeps the held item at `i`, and its offset in that run.
+    fn holder(&self, i: usize) -> Option<(usize, usize)> {
+        let at = self.held.partition_point(|&(start, ..)| start <= i);
+        let &(start, end, j, offset) = self.held.get(at.checked_sub(1)?)?;
+        (i < end).then_some((j, offset + i - start))
+    }
+    /// Whether the held item at `i` is replaced and kept by no run.
+    fn drops(&self, i: usize) -> bool {
+        // Splices do not overlap, and of two at one place the first is empty.
         let at = self.splices.partition_point(|s| s.at <= i);
-        let s = at.checked_sub(1).map(|at| &self.splices[at]);
-        let Some(s) = s.filter(|s| i < s.end) else {
-            return (2 * i + 1, 0);
-        };
-        let offset = s
-            .kept(i)
-            .expect("a held item a splice keeps is in one of its parts");
-        (2 * s.at, offset)
+        let within = at.checked_sub(1).is_some_and(|j| i < self.splices[j].end);
+        within && self.holder(i).is_none()
+    }
+    /// A held item's place in the new preorder: a kept item sits in the run that keeps
+    /// it, which sits before the held item at its start, after any splice at the same
+    /// place that comes before it; any other keeps its own.
+    fn place(&self, i: usize) -> (usize, usize, usize) {
+        match self.holder(i) {
+            Some((j, offset)) => (2 * self.splices[j].at, j, offset),
+            None => (2 * i + 1, 0, 0),
+        }
     }
     /// Each created item's place in the new preorder.
-    fn fresh_places(&self) -> Vec<((usize, usize), usize)> {
+    fn fresh_places(&self) -> Vec<((usize, usize, usize), usize)> {
         let mut places = Vec::new();
-        for s in &self.splices {
+        for (j, s) in self.splices.iter().enumerate() {
             let mut offset = 0;
             for p in &s.parts {
                 match p {
                     Part::Fresh(f) => {
-                        places.push(((2 * s.at, offset), *f));
+                        places.push(((2 * s.at, j, offset), *f));
                         offset += 1;
                     }
                     Part::Held(r) => offset += r.len(),
@@ -154,7 +170,7 @@ impl Built {
     /// removals, nodes in held preorder first, then by table and key, as the comparison of
     /// whole projections orders them.
     pub(crate) fn change(&mut self) -> publisher::Change<'_> {
-        let mut keys: Vec<((usize, usize), Option<usize>, usize)> = (self.fresh_places())
+        let mut keys: Vec<((usize, usize, usize), Option<usize>, usize)> = (self.fresh_places())
             .into_iter()
             .map(|(place, f)| (place, None, f))
             .collect();
@@ -164,6 +180,10 @@ impl Built {
         keys.sort_unstable_by_key(|k| k.0);
         let mut rows = std::mem::take(&mut self.rows);
         for f in &self.fresh {
+            #[cfg(test)]
+            if self.defects.drop_fresh_side {
+                continue;
+            }
             exact_scene::each_side(&mut Merge(&mut rows, f.sides.clone()));
         }
         let items = (keys.iter())
@@ -213,6 +233,10 @@ impl Built {
             remove_rows(&mut tables.sides, node);
             let id = numbers.id(node).ok_or("a removed number names no node")?;
             debug_assert_eq!(last.rows.index(id), Some(i));
+            #[cfg(test)]
+            if self.defects.stale_index {
+                continue;
+            }
             last.rows.remove(id);
         }
         tables.sides.entries = self.entries;
@@ -227,9 +251,10 @@ impl Built {
         }
         let mut fresh: Vec<Option<Fresh>> = self.fresh.into_iter().map(Some).collect();
         let mut placed = std::collections::BTreeMap::new();
-        // Each splice's held range and the length of its new run, in order.
-        let mut runs = Vec::with_capacity(self.splices.len());
-        for s in self.splices.iter().rev() {
+        // A child moved within its parent can leave one splice for another: every splice
+        // takes its items before any splice moves them.
+        let mut taken = Vec::with_capacity(self.splices.len());
+        for s in &self.splices {
             let mut run = Vec::with_capacity(s.len());
             for p in &s.parts {
                 match p {
@@ -238,16 +263,52 @@ impl Built {
                     }
                     Part::Fresh(f) => {
                         let f = fresh[*f].take().expect("each created item is placed once");
+                        #[cfg(test)]
+                        let f = match self.defects.drop_fresh_side {
+                            true => Fresh {
+                                sides: Sides::default(),
+                                ..f
+                            },
+                            false => f,
+                        };
                         exact_scene::each_side(&mut Merge(&mut tables.sides, f.sides));
                         placed.insert(f.row.id, (f.row, f.frame));
                         run.push(f.item);
                     }
                 }
             }
-            runs.push((s.at, s.end, run.len()));
-            tables.items.splice(s.at..s.end, run);
+            taken.push(run);
         }
-        runs.reverse();
+        // Each splice's held range and the length of its new run, in order. The runs from
+        // one that changes the length to the next place where the length is as it was are
+        // one region, installed by one splice, so an item moves once however many runs one
+        // parent's children split into.
+        let mut runs = Vec::with_capacity(self.splices.len());
+        let mut regions = Vec::new();
+        let (mut region, mut start, mut cursor, mut shift) = (Vec::new(), 0, 0, 0isize);
+        for (s, run) in self.splices.iter().zip(taken) {
+            runs.push((s.at, s.end, run.len()));
+            if shift == 0 {
+                (start, cursor) = (s.at, s.at);
+            }
+            region.extend(tables.items[cursor..s.at].iter_mut().map(std::mem::take));
+            shift += run.len() as isize - (s.end - s.at) as isize;
+            cursor = s.end;
+            region.extend(run);
+            if shift == 0 {
+                regions.push((start, cursor, std::mem::take(&mut region)));
+            }
+        }
+        if shift != 0 {
+            let end = tables.items.len();
+            region.extend(tables.items[cursor..].iter_mut().map(std::mem::take));
+            regions.push((start, end, region));
+        }
+        let mut moved = 0;
+        for (a, b, region) in regions.into_iter().rev() {
+            moved += region.len() as u64;
+            tables.items.splice(a..b, region);
+        }
         // The places to visit: each run, and the held rows after a run while the runs
         // before them change the length; rows between runs that keep it are not read.
         let mut visits = Vec::with_capacity(2 * runs.len());
@@ -271,6 +332,10 @@ impl Built {
             if let Some((row, frame)) = placed.remove(&id) {
                 last.rows.insert(&row, i, frame);
             } else if last.rows.index(id).is_some_and(|at| at != i) {
+                #[cfg(test)]
+                if self.defects.unshifted {
+                    continue;
+                }
                 last.rows.place(id, i).map_err(fault)?;
                 shifted += 1;
             }
@@ -280,7 +345,8 @@ impl Built {
         }
         core.table_work().count(|c| {
             c.positions_shifted += shifted;
-            c.positions_visited += visited;
+            // The places read, or the items moved where a splice moves more.
+            c.positions_visited += visited.max(moved);
         });
         Ok(())
     }
@@ -290,7 +356,8 @@ impl<'p> Sites<'p> {
     /// The revision `change` makes against `last`, or `None` for a change only a walk can
     /// publish, which the take then builds from the whole projection and counts: a node
     /// moved to another parent; a changed parent inside another parent's run (moved or
-    /// removed with it); two runs at one place or overlapping; a created subtree holding a
+    /// removed with it); two runs that overlap, or at one place unless the first is an
+    /// insertion at the end of a deeper parent's children; a created subtree holding a
     /// node the delta did not create; a back action added to or removed from a node that
     /// stays. New host numbers are staged in the order the walk issues them.
     pub(crate) fn structure(
@@ -319,6 +386,15 @@ impl<'p> Sites<'p> {
             }
             Ok(i + 1)
         };
+        let depth = |x: SlotId| {
+            let mut d = 0;
+            let mut up = reader.get(x).and_then(|r| r.layout).and_then(|l| l.parent);
+            while let Some(id) = up {
+                d += 1;
+                up = reader.get(id).and_then(|r| r.layout).and_then(|l| l.parent);
+            }
+            d
+        };
         let mut staged = StagedNumbers::default();
         let mut built = Built {
             numbers: StagedNumbers::default(),
@@ -333,7 +409,22 @@ impl<'p> Sites<'p> {
             items: Vec::new(),
             rows: Sides::default(),
             removals: Vec::new(),
+            held: Vec::new(),
+            #[cfg(test)]
+            defects: self.defects,
         };
+        // Every node holding a changed parent: its ancestors, by slot, and the parent.
+        let mut holds_change = BTreeSet::new();
+        for &x in &change.parents {
+            let mut up = reader.get(x).and_then(|r| r.layout).and_then(|l| l.parent);
+            while let Some(id) = up {
+                if !holds_change.insert(id) {
+                    break;
+                }
+                up = reader.get(id).and_then(|r| r.layout).and_then(|l| l.parent);
+            }
+        }
+        holds_change.extend(change.parents.iter().copied());
         // Each changed parent's run, found with provisional numbers: a number staged for a
         // created node never equals a held one, and the held ones are the numbers' values.
         let mut provisional = StagedNumbers::default();
@@ -358,31 +449,70 @@ impl<'p> Sites<'p> {
             let mut run = Run {
                 x,
                 ix,
+                depth: depth(x),
                 ids,
-                splice: None,
+                splices: Vec::new(),
             };
             if gone.is_empty() && came.is_empty() {
                 runs.push(run);
                 continue;
             }
-            let kept: BTreeSet<u32> = gone.iter().copied().collect();
-            let (at_, end_) = match (gone.first(), gone.last()) {
-                (Some(&first), Some(&last_)) => (at(id_of(first)?)?, end(last_)?),
-                _ if k == 0 => (ix + 1, ix + 1),
-                _ => {
-                    let e = end(old[k - 1])?;
-                    (e, e)
-                }
+            // The children on the heaviest increasing run of their old places stay where
+            // they are, and each gap between two that stay is one splice, so a child that
+            // stays, and what changes inside it, is outside every splice of its parent. A
+            // child holding another changed parent outweighs all its siblings, since moving
+            // it walks.
+            let was: BTreeMap<u32, usize> = gone.iter().enumerate().map(|(i, &g)| (g, i)).collect();
+            let places: Vec<Option<usize>> =
+                came_numbers.iter().map(|n| was.get(n).copied()).collect();
+            let heavy = 1 + came.len() as u64;
+            let weight = |i: usize| match holds_change.contains(&came[i]) {
+                true => heavy,
+                false => 1,
             };
-            let mut parts = Vec::new();
-            for (&c, &n) in came.iter().zip(came_numbers) {
-                if created.contains(&c) {
-                    parts.push(Slot::Created(c));
-                } else if kept.contains(&n) {
-                    parts.push(Slot::Held(at(c)?..end(n)?));
-                } else {
-                    return Ok(None);
+            #[allow(unused_mut)]
+            let mut stays = heaviest_increasing(&places, weight, gone.len());
+            #[cfg(test)]
+            if self.defects.one_splice {
+                stays.fill(false);
+            }
+            let mut cuts: Vec<(usize, usize)> = (places.iter().enumerate())
+                .filter(|&(i, _)| stays[i])
+                .map(|(i, p)| (i, p.expect("a child that stays was held")))
+                .collect();
+            cuts.push((came.len(), gone.len()));
+            let (mut c0, mut g0) = (0, 0);
+            for (c1, g1) in cuts {
+                let (gap, segment) = (&gone[g0..g1], c0..c1);
+                (c0, g0) = (c1 + 1, g1 + 1);
+                if gap.is_empty() && segment.is_empty() {
+                    continue;
                 }
+                let (at_, end_) = match (gap.first(), gap.last()) {
+                    (Some(&first), Some(&last_)) => (at(id_of(first)?)?, end(last_)?),
+                    _ if segment.start > 0 || k > 0 => {
+                        // After the child before the gap, which stays or is unchanged.
+                        let before = match segment.start {
+                            0 => old[k - 1],
+                            s => came_numbers[s - 1],
+                        };
+                        let e = end(before)?;
+                        (e, e)
+                    }
+                    _ => (ix + 1, ix + 1),
+                };
+                let mut parts = Vec::new();
+                for i in segment {
+                    let (c, n) = (came[i], came_numbers[i]);
+                    if created.contains(&c) {
+                        parts.push(Slot::Created(c));
+                    } else if was.contains_key(&n) {
+                        parts.push(Slot::Held(at(c)?..end(n)?));
+                    } else {
+                        return Ok(None);
+                    }
+                }
+                run.splices.push((at_, end_, parts));
             }
             let moved: BTreeSet<u32> = came_numbers.iter().copied().collect();
             for &g in gone {
@@ -390,44 +520,60 @@ impl<'p> Sites<'p> {
                     return Ok(None);
                 }
             }
-            run.splice = Some((at_, end_, parts));
             runs.push(run);
         }
-        let mut spans: Vec<(usize, usize)> = (runs.iter())
-            .filter_map(|r| r.splice.as_ref().map(|&(a, e, _)| (a, e)))
+        let mut spans: Vec<(usize, std::cmp::Reverse<usize>, usize)> = (runs.iter())
+            .flat_map(|r| (r.splices.iter()).map(|&(a, e, _)| (a, std::cmp::Reverse(r.depth), e)))
             .collect();
         spans.sort_unstable();
-        // Two runs at one place would have no order between them: only a walk orders them.
-        if (spans.windows(2)).any(|w| w[0].1 > w[1].0 || w[0].0 == w[1].0) {
+        // Of two runs at one place, the first must be an insertion at the end of a deeper
+        // parent's children, whose subtree ends where the other run begins; any other pair
+        // at one place, or overlapping, only a walk orders.
+        let unordered = |w: &[(usize, std::cmp::Reverse<usize>, usize)]| {
+            w[0].2 > w[1].0 || (w[0].0 == w[1].0 && (w[0].2 != w[0].0 || w[0].1 >= w[1].1))
+        };
+        if spans.windows(2).any(unordered) {
             return Ok(None);
         }
         // A changed parent inside another parent's run is moved or removed with it, and its
         // own run's place is in the moved items: only a walk places it.
         for r in &runs {
-            let i = spans.partition_point(|&(a, _)| a <= r.ix);
-            if i > 0 && r.ix < spans[i - 1].1 {
+            let i = spans.partition_point(|&(a, ..)| a <= r.ix);
+            if i > 0 && r.ix < spans[i - 1].2 {
                 return Ok(None);
             }
         }
         // Stage the numbers as the walk issues them, a node's children when it is visited in
         // the new preorder: no changed parent is in a run, so a parent's place is its held
         // index, and a created child's is its run's, after every held item before the run.
-        let mut events: Vec<((usize, usize), usize, Option<usize>)> = Vec::new();
+        type Event = ((usize, usize, usize), usize, Option<(usize, usize)>);
+        let mut events: Vec<Event> = Vec::new();
         for (r, run) in runs.iter().enumerate() {
-            events.push(((2 * run.ix + 1, 0), r, None));
-            if let Some((at_, _, parts)) = &run.splice {
+            events.push(((2 * run.ix + 1, 0, 0), r, None));
+            for (si, (at_, _, parts)) in run.splices.iter().enumerate() {
                 for (j, p) in parts.iter().enumerate() {
                     if matches!(p, Slot::Created(_)) {
-                        events.push(((2 * at_, j + 1), r, Some(j)));
+                        let first = usize::MAX - run.depth;
+                        events.push(((2 * at_, first, j + 1), r, Some((si, j))));
                     }
                 }
             }
         }
         events.sort_unstable();
+        #[cfg(test)]
+        if self.defects.misnumbered {
+            for (_, r, part) in events.iter().rev() {
+                if let Some((si, j)) = *part {
+                    if let Slot::Created(c) = runs[*r].splices[si].2[j] {
+                        numbers.stage(&mut staged, c).map_err(fault)?;
+                    }
+                }
+            }
+        }
         let mut parents = std::collections::BTreeMap::new();
         for (_, r, part) in events {
             let run = &mut runs[r];
-            let Some(j) = part else {
+            let Some((si, j)) = part else {
                 let new = (run.ids.iter())
                     .map(|&c| numbers.stage(&mut staged, c))
                     .collect::<Result<Vec<u32>, _>>()
@@ -435,7 +581,7 @@ impl<'p> Sites<'p> {
                 parents.insert(run.x, new);
                 continue;
             };
-            let parts = &mut run.splice.as_mut().expect("a run's created child").2;
+            let parts = &mut run.splices[si].2;
             let Slot::Created(c) = parts[j] else {
                 unreachable!("an event names a created child")
             };
@@ -446,27 +592,28 @@ impl<'p> Sites<'p> {
             }
         }
         for run in runs {
-            let Some((at_, end_, slots)) = run.splice else {
-                continue;
-            };
-            let mut parts = Vec::new();
-            for slot in slots {
-                match slot {
-                    Slot::Held(r) => parts.push(Part::Held(r)),
-                    Slot::Fresh(f) => parts.extend(f.map(Part::Fresh)),
-                    Slot::Created(_) => unreachable!("each created child is projected"),
+            for (at_, end_, slots) in run.splices {
+                let mut parts = Vec::new();
+                for slot in slots {
+                    match slot {
+                        Slot::Held(r) => parts.push(Part::Held(r)),
+                        Slot::Fresh(f) => parts.extend(f.map(Part::Fresh)),
+                        Slot::Created(_) => unreachable!("each created child is projected"),
+                    }
                 }
+                built.splices.push(Splice::new(at_, end_, run.depth, parts));
             }
-            built.splices.push(Splice::new(at_, end_, parts));
         }
-        built.splices.sort_by_key(|s| s.at);
+        built
+            .splices
+            .sort_by_key(|s| (s.at, std::cmp::Reverse(s.depth)));
+        built.index_held();
         // Every held item a splice drops is a removed node, and every removed node is one.
-        let dropped: usize = (built.splices.iter())
-            .map(|s| s.end - s.at - s.held())
-            .sum();
+        let replaced: usize = built.splices.iter().map(|s| s.end - s.at).sum();
+        let dropped = replaced - built.splices.iter().map(Splice::held).sum::<usize>();
         for &r in &removed {
             let i = at(r)?;
-            if !built.splices.iter().any(|s| s.drops(i)) {
+            if !built.drops(i) {
                 return Ok(None);
             }
             let node = held[i].node.node;
@@ -496,6 +643,18 @@ impl<'p> Sites<'p> {
             if !rows.contains_key(&x) {
                 let row = reader.get(x).ok_or("a changed parent is not mounted")?;
                 rows.insert(x, (at(x)?, row));
+            }
+        }
+        #[cfg(test)]
+        if self.rebuild_siblings {
+            for &x in parents.keys() {
+                let order = reader.child_order(x);
+                for c in (0..order.len()).filter_map(|i| order.get(i)) {
+                    if let (false, Some(row), Ok(i)) = (created.contains(&c), reader.get(c), at(c))
+                    {
+                        rows.entry(c).or_insert((i, row));
+                    }
+                }
             }
         }
         for (id, (i, row)) in rows {
@@ -564,6 +723,12 @@ impl<'p> Sites<'p> {
             let row = reader.get(id).ok_or("a created node is not mounted")?;
             let order = reader.child_order(id);
             let ids: Vec<SlotId> = (0..order.len()).filter_map(|i| order.get(i)).collect();
+            #[cfg(test)]
+            if self.defects.misnumbered {
+                for &c in ids.iter().rev() {
+                    numbers.stage(staged, c).map_err(fault)?;
+                }
+            }
             let children = (ids.iter())
                 .map(|&c| numbers.stage(staged, c))
                 .collect::<Result<Vec<u32>, _>>()
@@ -653,11 +818,11 @@ impl<'p> Sites<'p> {
         numbers: &NodeNumbers,
         built: &mut Built,
     ) -> Result<(), String> {
-        let fresh: std::collections::BTreeMap<u32, (usize, usize)> = (built.fresh_places())
+        let fresh: std::collections::BTreeMap<u32, (usize, usize, usize)> = (built.fresh_places())
             .into_iter()
             .map(|(place, f)| (built.fresh[f].item.node.node, place))
             .collect();
-        let place = |node: u32| -> Result<(usize, usize), String> {
+        let place = |node: u32| -> Result<(usize, usize, usize), String> {
             if let Some(&p) = fresh.get(&node) {
                 return Ok(p);
             }
@@ -681,7 +846,7 @@ impl<'p> Sites<'p> {
             let held = last.keyed.by_key.get(&visit).into_iter().flatten();
             let staying = held.filter(|n| !built.keyed.contains_key(n));
             let changed = changed_by_key.get(&visit).into_iter().flatten().copied();
-            let mut first: Option<((usize, usize), u32, u32)> = None;
+            let mut first: Option<((usize, usize, usize), u32, u32)> = None;
             for (node, outlet) in staying.map(|&n| (n, last.keyed.nodes[&n].1)).chain(changed) {
                 inspected += 1;
                 let p = place(node)?;
@@ -745,4 +910,47 @@ fn outlet(
         parent = above.layout.and_then(|l| l.parent);
     }
     Ok(None)
+}
+
+/// For each entry, whether it lies on the heaviest strictly increasing run of the present
+/// values below `n`, by a prefix-maximum tree over the values.
+fn heaviest_increasing(
+    values: &[Option<usize>],
+    weight: impl Fn(usize) -> u64,
+    n: usize,
+) -> Vec<bool> {
+    let mut tree: Vec<(u64, usize)> = vec![(0, usize::MAX); n + 1];
+    let mut before = vec![usize::MAX; values.len()];
+    let mut best = (0, usize::MAX);
+    for (i, v) in values.iter().enumerate() {
+        let Some(v) = *v else {
+            continue;
+        };
+        let (mut q, mut j) = ((0, usize::MAX), v);
+        while j > 0 {
+            if tree[j].0 > q.0 {
+                q = tree[j];
+            }
+            j &= j - 1;
+        }
+        let w = q.0 + weight(i);
+        before[i] = q.1;
+        if w > best.0 {
+            best = (w, i);
+        }
+        let mut j = v + 1;
+        while j <= n {
+            if w > tree[j].0 {
+                tree[j] = (w, i);
+            }
+            j += j & j.wrapping_neg();
+        }
+    }
+    let mut on = vec![false; values.len()];
+    let mut i = best.1;
+    while i != usize::MAX {
+        on[i] = true;
+        i = before[i];
+    }
+    on
 }
