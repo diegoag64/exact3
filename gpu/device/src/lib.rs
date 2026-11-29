@@ -48,6 +48,11 @@ variants!(ReplyBody {
 pub trait Device {
     fn capabilities(&self) -> Capabilities;
     fn generation(&self) -> u32;
+    /// Whether the executor compiles `CreateShaderModule`'s WGSL. One that does not
+    /// creates only `CreateBakedShaderModule` modules from artifacts registered with
+    /// it (LLP 1187 D3), and a session sends it keys. Every implementor answers, and
+    /// a wrapper answers what it wraps does.
+    fn compiles_source(&self) -> bool;
     fn submit(&mut self, submission: SubmissionId, frame: &Frame);
     fn poll(&mut self) -> Vec<Reply>;
 }
@@ -79,6 +84,9 @@ impl Recorder {
     }
 }
 impl Device for Recorder {
+    fn compiles_source(&self) -> bool {
+        true
+    }
     fn capabilities(&self) -> Capabilities {
         self.table.capabilities
     }

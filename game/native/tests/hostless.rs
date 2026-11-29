@@ -1103,3 +1103,195 @@ fn the_command_line_and_the_script_refuse_what_they_cannot_read() {
         (0, held::Line::Event(Event::Size([400, 200], 2.0)))
     );
 }
+
+/// A display whose device compiles no source: it keeps each frame it is shown and
+/// the manifest it was given.
+/// What the display was shown, and the manifest it was given.
+type Held = (Vec<exact_gpu_device::Frame>, Option<Vec<u8>>);
+
+#[derive(Clone, Default)]
+struct Keyed(std::sync::Arc<std::sync::Mutex<Held>>);
+
+impl exact_game_native::Display for Keyed {
+    fn show(
+        &mut self,
+        frame: exact_gpu_device::Frame,
+        _: bool,
+    ) -> Result<exact_game_native::Shown, String> {
+        self.0.lock().unwrap().0.push(frame);
+        Ok(exact_game_native::Shown::Done(None))
+    }
+    fn resize(&mut self, _: [u32; 2]) -> Result<(), String> {
+        Ok(())
+    }
+    fn paced(&self) -> bool {
+        false
+    }
+    fn describe(&self) -> String {
+        "a device that compiles no source".into()
+    }
+    fn compiles_source(&self) -> bool {
+        false
+    }
+    fn register_shaders(&mut self, manifest: &[u8]) -> Result<(), String> {
+        self.0.lock().unwrap().1 = Some(manifest.to_vec());
+        Ok(())
+    }
+}
+
+/// A world whose device compiles no source is refused with the fix until it is
+/// given the game's bundle; with it, the device holds the bundle's manifest and
+/// every module a frame makes is made by key (LLP 1187 D3).
+#[test]
+fn a_device_that_compiles_no_source_is_sent_keys() -> Check {
+    let bundle = drift_bundle(None, b"manifest");
+    let options = drift(DriftArgs::default());
+    let mut session = options
+        .start
+        .clone()
+        .shaders(bundle.clone())
+        .session(None)?;
+    session.attach(VIEW, [64.0; 2], 1.0)?;
+    let keyed = Keyed::default();
+    let mut world = World::new(session, options.bindings, Box::new(keyed.clone()))?;
+    let refusal = world.shaders(None).unwrap_err();
+    ensure!(refusal.contains("Start::shaders"), "{refusal}");
+    world.shaders(Some(&bundle))?;
+    world.draw(1.0, false, &mut |_| ())?;
+    let held = keyed.0.lock().unwrap();
+    ensure!(
+        held.1.as_deref() == Some(b"manifest".as_slice()),
+        "{:?}",
+        held.1
+    );
+    let commands = held.0.iter().flat_map(|f| &f.commands);
+    let (mut texts, mut baked) = (0, 0);
+    for c in commands {
+        match c {
+            exact_gpu_device::Command::CreateShaderModule(..) => texts += 1,
+            exact_gpu_device::Command::CreateBakedShaderModule(..) => baked += 1,
+            _ => (),
+        }
+    }
+    ensure!((texts, baked) == (0, 2), "{texts} texts and {baked} keys");
+    Ok(())
+}
+
+/// A display whose device compiles no source and refuses the next manifest it is
+/// given when told to: what it was shown, and each manifest it registered.
+/// What a picky display was shown, each manifest it registered, and whether it
+/// refuses the next.
+type Seen = (Vec<exact_gpu_device::Frame>, Vec<Vec<u8>>, bool);
+
+#[derive(Clone, Default)]
+struct Picky(std::sync::Arc<std::sync::Mutex<Seen>>);
+
+impl exact_game_native::Display for Picky {
+    fn show(
+        &mut self,
+        frame: exact_gpu_device::Frame,
+        _: bool,
+    ) -> Result<exact_game_native::Shown, String> {
+        self.0.lock().unwrap().0.push(frame);
+        Ok(exact_game_native::Shown::Done(None))
+    }
+    fn resize(&mut self, _: [u32; 2]) -> Result<(), String> {
+        Ok(())
+    }
+    fn paced(&self) -> bool {
+        false
+    }
+    fn describe(&self) -> String {
+        "a device that compiles no source and may refuse a manifest".into()
+    }
+    fn compiles_source(&self) -> bool {
+        false
+    }
+    fn register_shaders(&mut self, manifest: &[u8]) -> Result<(), String> {
+        let mut held = self.0.lock().unwrap();
+        if std::mem::take(&mut held.2) {
+            return Err("the device refuses this manifest".into());
+        }
+        held.1.push(manifest.to_vec());
+        Ok(())
+    }
+}
+
+/// The drift fixture's bundle: its table, with these checks' keys, then `manifest`.
+fn drift_bundle(drop: Option<&str>, manifest: &[u8]) -> Vec<u8> {
+    let mut renderer = Renderer::new(Capabilities::default(), 1, 1);
+    renderer.record_selections().unwrap();
+    drift_producers(&mut renderer);
+    let keys = renderer.shader_table(exact_game_render_core::text_key);
+    let mut keys = keys.unwrap();
+    keys.0.retain(|s, _| Some(s.name.as_str()) != drop);
+    [keys.encode(), manifest.to_vec()].concat()
+}
+
+fn picky_world() -> Result<(World, Picky), String> {
+    let options = drift(DriftArgs::default());
+    let start = options.start.clone().shaders(drift_bundle(None, b"whole"));
+    let mut session = start.session(None)?;
+    session.attach(VIEW, [64.0; 2], 1.0)?;
+    let picky = Picky::default();
+    let world = World::new(session, options.bindings, Box::new(picky.clone()))?;
+    Ok((world, picky))
+}
+
+/// Texts and keys the frames shown so far created modules from.
+fn created(picky: &Picky) -> (usize, usize) {
+    let held = picky.0.lock().unwrap();
+    let (mut texts, mut keys) = (0, 0);
+    for c in held.0.iter().flat_map(|f| &f.commands) {
+        match c {
+            exact_gpu_device::Command::CreateShaderModule(..) => texts += 1,
+            exact_gpu_device::Command::CreateBakedShaderModule(..) => keys += 1,
+            _ => (),
+        }
+    }
+    (texts, keys)
+}
+
+/// A bundle whose table the session refuses leaves the device without its
+/// manifest, and a corrected bundle is then taken (LLP 1187 D3).
+#[test]
+fn a_bundle_the_session_refuses_leaves_the_device_as_it_was() -> Check {
+    let (mut world, picky) = picky_world()?;
+    let refusal = world.shaders(Some(&drift_bundle(Some("sprites"), b"short")));
+    ensure!(
+        refusal.as_ref().is_err_and(|e| e.starts_with("sprites [")),
+        "{refusal:?}"
+    );
+    let registered = picky.0.lock().unwrap().1.len();
+    ensure!(
+        registered == 0,
+        "the device registered {registered} manifests"
+    );
+    world.shaders(Some(&drift_bundle(None, b"whole")))?;
+    world.draw(1.0, false, &mut |_| ())?;
+    ensure!(
+        picky.0.lock().unwrap().1 == [b"whole".to_vec()],
+        "registered"
+    );
+    ensure!(created(&picky) == (0, 2), "{:?}", created(&picky));
+    Ok(())
+}
+
+/// A manifest the device refuses leaves the session without keys, and a retry
+/// the device accepts installs them.
+#[test]
+fn a_manifest_the_device_refuses_leaves_the_session_as_it_was() -> Check {
+    let (mut world, picky) = picky_world()?;
+    picky.0.lock().unwrap().2 = true;
+    let refusal = world.shaders(Some(&drift_bundle(None, b"whole")));
+    ensure!(
+        refusal
+            .as_ref()
+            .is_err_and(|e| e.contains("refuses this manifest")),
+        "{refusal:?}"
+    );
+    world.shaders(Some(&drift_bundle(None, b"whole")))?;
+    world.draw(1.0, false, &mut |_| ())?;
+    ensure!(created(&picky) == (0, 2), "{:?}", created(&picky));
+    Ok(())
+}

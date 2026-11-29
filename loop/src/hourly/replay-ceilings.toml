@@ -193,6 +193,8 @@ grow = [
   [1, "The core product row relinks Hello and two container products in the shared build directory."],
   [1, "The hourly interior-edge, mesh sweep and mesh save row adds a shared writer of the game build directory."],
   [1, "The tuning session's, the page build's and Plant Life's rows add writers that each build in their own workspace's build directory."],
+  [3, "The shader census's keys, keyed bundles and frames rows each build in the shared GPU build directory."],
+  [1, "The shader selections row builds in the shared GPU build directory."],
   [1, "The late pictures' checks' rows add writers that each build in their own workspace's build directory."],
   [1, "The swept rest families' hourly row builds the two tiers' release test targets in the shared build directory."],
   [1, "The swept energy row builds the planar and spatial test targets in the shared build directory."],
@@ -240,6 +242,9 @@ grow = [
   [249, "The iOS Simulator row reserves the simulator, so it runs in the chain the other Simulator rows share, and the browser check's reading is measured."],
   [14, "The core cost rows add the two engines' Rows and Notes readings, their peak footprints and release products to the macOS path."],
   [60, "The measured interior-edge, mesh sweep and mesh save row extends the measured cold replay."],
+  [217, "The shader census's keys, keyed bundles and frames rows extend the measured cold replay on the GPU build directory's chain."],
+  [66, "The shader selections row, in development and release, extends the measured cold replay on the GPU build directory's chain."],
   [49, "The serial spatial pile benchmark and the measured swept contact and energy rows extend the cold replay."],
   [2, "The serial reference pile benchmarks and swept energy checks extend the measured cold replay."],
+  [32, "The shader census rows on the GPU build directory's chain and the sprite arrival and swept contact rows that joined the replay beside them extend the measured cold replay."],
 ]

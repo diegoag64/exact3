@@ -279,6 +279,9 @@ pub struct Session {
     /// A seeded failure; a release build ignores it.
     #[doc(hidden)]
     pub seed: Option<Seed>,
+    /// Whether `make`'s renderer records selections (`record_shader_selections`).
+    #[cfg(not(target_arch = "wasm32"))]
+    record_selections: bool,
 }
 
 /// A step of an arrival that has not finished.
@@ -318,6 +321,8 @@ macro_rules! call {
 
 mod arrive;
 mod devices;
+#[cfg(not(target_arch = "wasm32"))]
+mod keys;
 #[cfg(not(target_arch = "wasm32"))]
 mod settings;
 #[cfg(not(target_arch = "wasm32"))]
@@ -372,6 +377,8 @@ impl Session {
             taped: None,
             supplied: false,
             seed: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            record_selections: false,
         }
     }
 
@@ -435,6 +442,11 @@ impl Session {
             let dropped = s.seeded(Seed::IdentityDropped);
             let identity = [origin.identity, Identity::default()][usize::from(dropped)];
             let mut renderer = Renderer::new(Capabilities::default(), s.generation, s.lifetime);
+            #[cfg(not(target_arch = "wasm32"))]
+            if s.record_selections {
+                let new = renderer.record_selections();
+                new.expect("a renderer just made has no producer");
+            }
             #[cfg(not(target_arch = "wasm32"))]
             match origin.native_producers.take() {
                 Some(producers) => stated(|r| producers(r), &mut renderer)?,
@@ -569,6 +581,19 @@ impl Session {
         self.pending.extend(frame.commands);
         let old = self.seats[at].target;
         self.pending.push(Command::Destroy(Kind::Texture, old));
+    }
+
+    /// Installs the game's shader keys in its renderer, for a device that compiles
+    /// no source (`Device::compiles_source`): each module is then made by key.
+    /// Refuses, naming each, a registration the table lacks (LLP 1187 D3).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn install_shader_keys(
+        &mut self,
+        keys: exact_game_render_core::ShaderKeys,
+    ) -> Result<(), String> {
+        let prepared = self.prepare_shader_keys(keys)?;
+        self.commit_shader_keys(prepared);
+        Ok(())
     }
 
     /// Replaces presentation's rows, presenting without input or a tick.

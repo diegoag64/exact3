@@ -967,6 +967,7 @@ dependencies = [
  "exact-game-mesh",
  "exact-game-tiles",
  "exact-gpu-device",
+ "exact-gpu-manifest",
  "exact-gpu-wgpu",
  "naga",
  "pollster",
@@ -1170,6 +1171,13 @@ dependencies = [
 [[package]]
 name = "exact-gpu-device"
 version = "0.1.0"
+
+[[package]]
+name = "exact-gpu-manifest"
+version = "0.1.0"
+dependencies = [
+ "exact-gpu-device",
+]
 
 [[package]]
 name = "exact-gpu-wgpu"

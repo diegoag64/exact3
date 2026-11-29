@@ -39,6 +39,7 @@ pub struct Start<G: Game> {
     consumer: Option<fn(Run, Reader) -> Consumer>,
     store: Option<PathBuf>,
     pictures: Option<(PathBuf, Add)>,
+    shaders: Option<std::sync::Arc<[u8]>>,
 }
 
 impl<G: Game> Clone for Start<G> {
@@ -51,6 +52,7 @@ impl<G: Game> Clone for Start<G> {
             consumer: self.consumer,
             store: self.store.clone(),
             pictures: self.pictures.clone(),
+            shaders: self.shaders.clone(),
         }
     }
 }
@@ -68,6 +70,7 @@ impl<G: Game> Start<G> {
             consumer: None,
             store: None,
             pictures: None,
+            shaders: None,
         }
     }
 
@@ -79,6 +82,19 @@ impl<G: Game> Start<G> {
     pub fn pictures(self, baked: impl Into<PathBuf>, add: fn(&mut Renderer, &Shelf)) -> Self {
         let pictures = Some((baked.into(), add));
         Start { pictures, ..self }
+    }
+
+    /// The game's shader bundle (LLP 1187 D3): its table from selection to key,
+    /// then its executor's manifest. A device that compiles no source registers it;
+    /// one that compiles source never reads it. A start given one has its sessions'
+    /// renderers record their selections.
+    pub fn shaders(self, bundle: impl Into<std::sync::Arc<[u8]>>) -> Self {
+        let shaders = Some(bundle.into());
+        Start { shaders, ..self }
+    }
+
+    pub(crate) fn bundle(&self) -> Option<&[u8]> {
+        self.shaders.as_deref()
     }
 
     pub fn seed(self, seed: u64) -> Self {
@@ -135,6 +151,10 @@ impl<G: Game> Start<G> {
     /// with pictures, a file it cannot read or a record the session refuses.
     pub fn session(&self, seed: Option<Seed>) -> Result<Session, String> {
         let mut session = sized(seed);
+        // A start given a shader bundle may run where the device compiles no source.
+        if self.shaders.is_some() {
+            session.record_shader_selections()?;
+        }
         if let Some((baked, add)) = &self.pictures {
             crate::shelf::make::<G>(&mut session, self, baked, *add, seed)?;
             return Ok(session);

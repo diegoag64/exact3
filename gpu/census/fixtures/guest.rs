@@ -7,6 +7,7 @@ fn main() {
     let out = std::path::PathBuf::from(args.next().unwrap());
     let name = args.next().unwrap();
     let mut r = Renderer::new(Default::default(), 1, 1);
+    r.record_selections().unwrap();
     #[cfg(any(bridge, belfry, web_fixture, cubes, sounding, guide, lantern, look_rows, look_literal))]
     use exact_game_web::WebGame;
     #[cfg(bridge)]

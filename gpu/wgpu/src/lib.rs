@@ -458,6 +458,9 @@ fn comparison_features(
     Ok(features)
 }
 impl Device for WgpuDevice {
+    fn compiles_source(&self) -> bool {
+        true
+    }
     fn capabilities(&self) -> Capabilities {
         self.table.capabilities
     }

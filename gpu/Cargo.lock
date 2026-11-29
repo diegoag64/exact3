@@ -167,6 +167,174 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
+name = "exact-game-2d"
+version = "0.1.0"
+dependencies = [
+ "exact-game-asset",
+ "exact-game-core",
+ "exact-game-fx",
+ "exact-game-math",
+ "exact-game-render-core",
+]
+
+[[package]]
+name = "exact-game-3d"
+version = "0.1.0"
+dependencies = [
+ "exact-game-asset",
+ "exact-game-clips",
+ "exact-game-clips-indexed",
+ "exact-game-core",
+ "exact-game-render-core",
+ "exact-gpu-device",
+]
+
+[[package]]
+name = "exact-game-asset"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-derive",
+]
+
+[[package]]
+name = "exact-game-clips"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-math",
+]
+
+[[package]]
+name = "exact-game-clips-indexed"
+version = "0.1.0"
+dependencies = [
+ "exact-game-asset",
+ "exact-game-clips",
+ "exact-game-math",
+]
+
+[[package]]
+name = "exact-game-collide"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-math",
+ "exact-game-spatial",
+]
+
+[[package]]
+name = "exact-game-core"
+version = "0.1.0"
+dependencies = [
+ "exact-game-data",
+ "exact-game-derive",
+ "exact-game-math",
+ "exact-game-store",
+]
+
+[[package]]
+name = "exact-game-data"
+version = "0.1.0"
+
+[[package]]
+name = "exact-game-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "exact-game-fx"
+version = "0.1.0"
+dependencies = [
+ "exact-game-asset",
+ "exact-game-core",
+ "exact-game-math",
+]
+
+[[package]]
+name = "exact-game-math"
+version = "0.1.0"
+dependencies = [
+ "exact-game-data",
+ "libm",
+]
+
+[[package]]
+name = "exact-game-mesh"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-math",
+ "exact-game-render-core",
+]
+
+[[package]]
+name = "exact-game-physics-kinematic"
+version = "0.1.0"
+dependencies = [
+ "exact-game-collide",
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-math",
+ "exact-game-spatial",
+]
+
+[[package]]
+name = "exact-game-post"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-derive",
+ "exact-game-render-core",
+]
+
+[[package]]
+name = "exact-game-render-core"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-math",
+ "exact-gpu-device",
+ "exact-gpu-manifest",
+ "naga",
+]
+
+[[package]]
+name = "exact-game-spatial"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-math",
+]
+
+[[package]]
+name = "exact-game-store"
+version = "0.1.0"
+dependencies = [
+ "exact-game-data",
+]
+
+[[package]]
+name = "exact-game-tiles"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-asset",
+ "exact-game-collide",
+ "exact-game-core",
+ "exact-game-physics-kinematic",
+ "exact-game-render-core",
+]
+
+[[package]]
 name = "exact-gpu-bake"
 version = "0.1.0"
 dependencies = [
@@ -184,6 +352,15 @@ dependencies = [
 name = "exact-gpu-census"
 version = "0.1.0"
 dependencies = [
+ "exact-game-2d",
+ "exact-game-3d",
+ "exact-game-asset",
+ "exact-game-core",
+ "exact-game-fx",
+ "exact-game-mesh",
+ "exact-game-post",
+ "exact-game-render-core",
+ "exact-game-tiles",
  "exact-gpu-bake",
  "exact-gpu-device",
  "exact-gpu-manifest",

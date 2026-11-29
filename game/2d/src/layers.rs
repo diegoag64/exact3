@@ -192,6 +192,29 @@ impl Pictures for Arrays {
         if layers[1].is_some() {
             r.sampler(8, Filter::Linear);
         }
+        let shelf = self.shelf.as_ref();
+        let kept = self.atlas.is_some() && shelf.is_some();
+        let present = [
+            layers[0].is_some(),
+            layers[1].is_some(),
+            kept,
+            hook.is_some(),
+        ];
+        r.shader_part(7, &present.map(u32::from));
+        #[cfg(debug_assertions)]
+        if shelf.is_some_and(|s| s.seeded(ReadSeed::PlaceholderSampled)) {
+            r.shader_part(10, &[]);
+        }
+        #[cfg(debug_assertions)]
+        if shelf.is_some_and(|s| s.seeded(ReadSeed::GlyphIndexEachVertex)) {
+            r.shader_part(11, &[]);
+        }
+        if let (false, true) = (self.glyphs.is_empty(), shelf.is_some()) {
+            r.shader_part(8, &self.glyph_sets.borrow().atlas);
+            for g in &self.glyphs {
+                r.shader_part(9, &g.size);
+            }
+        }
         let mut declared = String::from("@group(1) @binding(2) var sprite_sampler: sampler;");
         let mut sampled = String::new();
         let arrays = [

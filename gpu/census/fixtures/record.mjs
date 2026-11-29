@@ -2,14 +2,18 @@
 import { assertBunVersion } from '../../../game/web/bun-pin.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { classify, heldToPin } from './places.mjs';
-import { copyFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { digest, PINNED } from '../../../game/fixtures/plant-life/art/pin.mjs';
 
 assertBunVersion();
 
 const root = resolve(import.meta.dir, '../../..');
-const [out, profile] = process.argv.slice(2);
+const [out, profile, mode, tables] = process.argv.slice(2);
+// `keyed` runs each guest again with the table from selection to key the census wrote;
+// `games` runs each game's case once a game with the game's own table, `<tables>/<game>.table`.
+const perGame = mode === 'games';
+const keyed = mode === 'keyed' || perGame;
 
 function run(args, options = {}) {
   const p = spawnSync(args[0], args.slice(1), { cwd: root, encoding: 'utf8',
@@ -28,6 +32,16 @@ function run(args, options = {}) {
 }
 
 const manifest = ['--manifest-path', 'game/Cargo.toml'];
+const release = profile === 'release';
+const libs = new Map();
+const search = new Set();
+const fixtures = { belfry: 'belfry', bridge: 'bridge', easel: 'easel', garden: 'plant-life',
+  lantern: 'lantern-field', web_fixture: 'web-fixture', cubes: 'compare-browser',
+  sounding: 'web-sounding', guide: 'guide', look_rows: 'look-rows-fixture',
+  look_literal: 'look-rows-literal', options: 'compare' };
+if (!keyed) build();
+
+function build() {
 const metadata = JSON.parse(run(['cargo', 'metadata', '--no-deps', '--format-version', '1',
   '--locked', ...manifest]));
 const cases = classify(metadata, root);
@@ -37,16 +51,9 @@ for (const [kase, labels] of Object.entries(cases)) {
 if (!cases['']) writeFileSync(join(out, 'empty.games'), '');
 
 // Build in the game workspace so desktop and audio dependencies use its checked lock.
-const release = profile === 'release';
-const fixtures = { belfry: 'belfry', bridge: 'bridge', easel: 'easel', garden: 'plant-life',
-  lantern: 'lantern-field', web_fixture: 'web-fixture', cubes: 'compare-browser',
-  sounding: 'web-sounding', guide: 'guide', look_rows: 'look-rows-fixture',
-  look_literal: 'look-rows-literal', options: 'compare' };
 const packages = [...Object.values(fixtures), 'asset-bake'];
 const result = run(['cargo', 'build', '--locked', ...manifest, ...(release ? ['--release'] : []),
   '--lib', '--message-format=json', ...packages.flatMap(p => ['-p', 'exact-game-' + p])]);
-const libs = new Map();
-const search = new Set();
 for (const line of result.trim().split('\n')) {
   const row = JSON.parse(line);
   const lib = row.filenames?.find(f => f.endsWith('.rlib'));
@@ -78,19 +85,36 @@ for (const [game, assets] of [['easel', join(root, 'game/fixtures/easel/assets')
   run([executable[game], description]);
   run([executable.check, description, assets, '--assets', assets, join(out, game + '-baked')]);
 }
+}
 
 const externs = ['exact_gpu_device', 'exact_game_core', 'exact_game_render_core', 'exact_game_web',
   'exact_game_asset', 'exact_game_asset_bake', 'exact_game_2d', 'exact_game_3d', 'exact_game_drift',
   'exact_game_fx', 'exact_game_mesh', 'exact_game_post', 'exact_game_tiles', 'exact_game_compare'];
+const env = { env: { ...process.env, EXACT_SHADER_KEYS: join(out, 'keys.table') } };
 for (const [cfg, game] of Object.entries(fixtures)) {
   const binary = join(out, cfg);
-  run(['rustc', '--crate-name', 'fixture', '--edition=2024', '--cfg', cfg,
+  if (!keyed) run(['rustc', '--crate-name', 'fixture', '--edition=2024', '--cfg', cfg,
     '-C', 'opt-level=1', '-C', 'debug-assertions=' + (release ? 'no' : 'yes'),
     '-C', 'strip=debuginfo', '-L', 'dependency=' + dirname(libs.get('exact_game_core')),
     ...[...search].flatMap(p => ['-L', p]),
     '--extern', 'game=' + libs.get('exact_game_' + game.replaceAll('-', '_')),
     ...externs.flatMap(n => ['--extern', n + '=' + libs.get(n)]),
     join(import.meta.dir, cfg === 'options' ? 'enumerate.rs' : 'guest.rs'), '-o', binary]);
-  run([binary, out, game]);
-  if (cfg === 'garden' || cfg === 'lantern') run([binary, out, 'native-' + game]);
+  const names = [game, ...(cfg === 'garden' || cfg === 'lantern' ? ['native-' + game] : [])];
+  if (perGame) {
+    // The option sweep writes every census case in one run; two of them are games'.
+    const cases = cfg === 'options' ? ['drift', 'compare-cubes'] : names;
+    for (const [at, kase] of cases.entries()) {
+      const labels = join(out, kase + '.games');
+      if (!existsSync(labels)) continue;
+      for (const label of readFileSync(labels, 'utf8').split('\n').filter(Boolean)) {
+        const table = join(tables, label + '.table');
+        if (!existsSync(table)) throw Error(`no table for ${label}`);
+        run([binary, out, names[Math.min(at, names.length - 1)]],
+          { env: { ...process.env, EXACT_SHADER_KEYS: table, EXACT_KEYED_GAME: label } });
+      }
+    }
+    continue;
+  }
+  for (const name of names) run([binary, out, name], keyed ? env : {});
 }

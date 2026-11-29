@@ -52,6 +52,7 @@ exact-game-asset-bake = { path = "asset-bake" }
 # The GPU runtime is a workspace of its own (LLP 1183 D0). The engine issues its
 # commands; only a test executes them.
 exact-gpu-device = { path = "../gpu/device" }
+exact-gpu-manifest = { path = "../gpu/manifest" }
 exact-gpu-wgpu = { path = "../gpu/wgpu" }
 naga = { version = "30", default-features = false, features = ["wgsl-in"] }
 pollster = "0.4"

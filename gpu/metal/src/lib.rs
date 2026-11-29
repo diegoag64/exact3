@@ -753,6 +753,9 @@ impl Device for MetalDevice {
     fn generation(&self) -> u32 {
         self.table.generation
     }
+    fn compiles_source(&self) -> bool {
+        false
+    }
     fn submit(&mut self, id: SubmissionId, frame: &Frame) {
         #[cfg(debug_assertions)]
         let before = self.count;

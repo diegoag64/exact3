@@ -21,7 +21,7 @@ the fixture that attached a pixel view. An unnamed module is refused.
 | Solids, model pools | `exact_game_asset::model_picture::CLASSES` and a border of 0 or 1 | enumerated from `CLASSES`; a side outside it and a border of 2 are asserted refused |
 | Solids, lights and panes | `Solids::lamps`, `Solids::panes` | swept |
 | Post | `Post::builtins()` | the census's effects are asserted to assemble the text of `builtins()`; every ordering of them, with and without `lit` |
-| Sprites | crate-private kinds (shapes, numbers, text, pixel placement, particles) | five feature bits, nine layer and kept-atlas choices, and the cutout registration; no public list (`awaited.toml`, `sprite_kinds`) |
+| Sprites | `Sprites::KINDS` (shapes, numbers, text, pixel placement, particles), each with its builder method | every subset of the listed kinds, nine layer and kept-atlas choices, and the cutout registration; a listed kind the sweep does not apply is refused |
 | Tiles | `Tiles::new` (cutout when the atlas has a nonopaque texel) and `Tiles::of` | both alphas and a kept picture |
 | Mesh | `Meshes::new`, `Meshes::linear` | the drift meshes and their linear selection |
 | Pixel clear | `PixelArt::attach` | each sprite selection with pixel placement attaches a view |
@@ -126,12 +126,69 @@ development files:
   seeds: an unregistered key, a layout no library was baked for and a vertex entry its
   pair's libraries do not hold are refused by name before any driver call, and the pixel
   clear with its draw omitted fails the comparison.
+- `game_shader_keys`: runs every census guest from text, then with the table from
+  selection to key installed, and its seed (a stale key for one selection)
+- `game_shader_keyed_bundles`, on a Mac with Xcode: every classified game's bundle,
+  from its recorded selections through `bake_game`, with each bake's time; then each
+  game's case run with that game's own table installed, its first frame's modules and
+  pipelines created from the bundle on Metal
+- `cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-census --test selections -- --include-ignored`:
+  every producer registered through a generated family of its options and development
+  seeds, grouped by recorded selection; a group of two texts is refused
+- `cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-census --test frames -- --ignored`,
+  on a Mac with Xcode and a Metal device: a planar scene (sprites, shapes, tiles, text)
+  and a spatial one (solids, the sun's shadows, a vignette) stepped 30 ticks with no
+  window and drawn at ticks 1, 15 and 30 on the reference from text and on the Metal
+  executor from the scene's bundle, compared byte for byte; each claimed feature (text,
+  tiles, the circle, sprites; the shadow, the vignette, the moving solids) shown in each
+  picture, since drawing without it changes every picture; and its sprite selection
+  removed from the bundle, refused by name
 - `game_shader_metal_pairs`, on a Mac with Xcode: bakes every censused module and
   vertex-layout pair for Metal through the manifest's decoder and prints the failures
   grouped by the compiler's first diagnostic, each with one module that shows it
 
 The census crate's own tests (`cargo test -p exact-gpu-census`) are its seeds: a widened
 engine method, a widened probe bound, a missing or extra module, and the awaited record.
+
+## A game's shader bundle
+
+A native executor compiles no WGSL (LLP 1187 D3). A renderer asked to
+(`Renderer::record_selections`) has each producer registration record its selection:
+the producer's name and the parts its registration states with `Registrar::shader_part`
+(a kind and its values: which kinds a sprite producer draws and how its particles are
+framed, its layers and glyph pictures, a solids producer's cascades, panes, lamps,
+model pools and animation, each post effect by its snippet's digest, and the seeds a
+development build plants), then the displayed time where it asks for it. The pixel
+clear's selection is `pixel-clear`.
+`game_shader_keys` holds that each selection names exactly one text over every game
+and fixture the census registers, and that a session with the table installed creates
+each module by the key of exactly the text a session without it sends.
+
+A game's bundle is its table from selection to key (`ShaderKeys`: `EXGSKEY1`, a row
+count, and for each row in order the selection, the key and a digest of the text it
+was baked from), followed by the executor's manifest that `bake_game` writes for the
+module and vertex-layout pairs the game's first frame requests. `game_shader_keyed_bundles`
+makes every classified game's bundle for macOS from the census's recorded selections (an
+empty one for a game that registers no producer; a missing capture is refused), with the
+pixel clear's modules wherever a registration attaches pixel views; each table is built
+by one checked insertion (`TableBuilder`), so one selection with two keys is refused
+naming both cases. With `EXACT_GAME_BUNDLES=<dir>` it keeps each as `<dir>/<game>.shaders`,
+once every bundle verifies, each through a temporary sibling renamed over it.
+A game needs no declaration beyond the two lines a census case already takes
+(below). A native host gives the file to `Start::shaders`; `World::shaders` asks the
+display whether its device compiles source, and where it does not, checks the table
+against the session's registrations, registers the manifest with the device, and only
+then installs the table, which cannot fail. A device that compiles source is sent text
+and never reads a bundle.
+
+A keyed session refuses, by name, before any frame and with nothing changed, a
+registration whose selection the table lacks (`sprites [1 1 0 2 0 4 0] is not in the
+game's shader bundle`), text a producer registers with no selection (a game's own
+producer that calls `Registrar::shader` alone; the refusal says to record its selection
+with `shader_part`), a row whose key is not the key of the text this build assembles,
+in every build (`… is keyed for another text than this build assembles`), and in a
+development build a row whose text digest is another text's (`… the game's shader
+bundle is stale`). Each fix is to run the row again.
 
 ## Adding a renderer method or a game
 

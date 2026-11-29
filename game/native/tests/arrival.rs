@@ -55,6 +55,9 @@ struct Losing {
 }
 
 impl Display for Losing {
+    fn compiles_source(&self) -> bool {
+        true
+    }
     fn show(&mut self, _: Frame, _: bool) -> Result<Shown, String> {
         let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
         if attempt >= 6 {

@@ -52,6 +52,13 @@ impl ShaderSnippet {
         self.fields
     }
 
+    /// A stable digest of what the snippet's assembled text is made from, its
+    /// source (FNV-1a over its bytes): two snippets with one digest assemble one
+    /// text under one namespace, whatever their types are named.
+    pub fn digest(&self) -> u64 {
+        exact_game_core::data::fnv1a(self.source.as_bytes())
+    }
+
     /// Packs two generations and the interpolation mask from the field list.
     pub fn pack<const SLOTS: usize>(&self, before: &[[f32; 4]], now: &[[f32; 4]]) -> Vec<u8> {
         let fields = self.fields.len();

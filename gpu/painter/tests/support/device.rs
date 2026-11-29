@@ -63,6 +63,9 @@ pub struct Recording<D> {
     pub frames: Vec<(SubmissionId, Frame)>,
 }
 impl<D: Device> Device for Recording<D> {
+    fn compiles_source(&self) -> bool {
+        self.device.compiles_source()
+    }
     fn generation(&self) -> u32 {
         self.device.generation()
     }

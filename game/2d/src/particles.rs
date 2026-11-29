@@ -263,6 +263,8 @@ impl<const HISTORY: bool, const REGIONS: bool, const REPORT: bool, const FILES: 
         r.look::<Emit>();
         r.report_rejections();
         r.deadline();
+        // Regions replace the vertex's frame and the picture's lookup in the text.
+        r.shader_part(6, &[u32::from(REGIONS)]);
         r.displayed_tick();
         self.pipelines = Some([CoreBlend::Alpha, CoreBlend::Add].map(|blend| {
             r.pipeline(

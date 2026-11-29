@@ -57,6 +57,9 @@ fn peak<T>(f: impl FnOnce() -> T) -> (T, u64) {
 #[derive(Default)]
 struct Completing(Vec<Reply>);
 impl Device for Completing {
+    fn compiles_source(&self) -> bool {
+        true
+    }
     fn capabilities(&self) -> Capabilities {
         Capabilities::default()
     }

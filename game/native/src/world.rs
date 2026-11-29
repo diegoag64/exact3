@@ -194,6 +194,17 @@ pub trait Display {
     }
     /// The adapter and the surface, for a report.
     fn describe(&self) -> String;
+    /// Whether the display's device compiles shader source; one that does not is
+    /// sent keys (`World::shaders`). A display answers what its device does.
+    fn compiles_source(&self) -> bool;
+    /// Registers a shader bundle's executor manifest with the display's device.
+    fn register_shaders(&mut self, _manifest: &[u8]) -> Result<(), String> {
+        Err(
+            "this display's device takes no shader bundle; fix: give a bundle only where \
+             the device compiles no source"
+                .into(),
+        )
+    }
 }
 
 /// Runs `f`, turning a panic into its message. A refusal is shown here on standard
@@ -317,6 +328,29 @@ pub struct World {
 impl World {
     /// The world `session` holds, with a view attached, shown on `display`: under
     /// `bindings`, or taking no device event when the game states none.
+    /// Gives the world its game's shader bundle where the display's device compiles
+    /// no source: the session checks the bundle's table against its registrations,
+    /// the device registers the bundle's manifest, and only then does the session
+    /// install the keys, which cannot fail; a refusal by either leaves both as they
+    /// were. A device that compiles source keeps being sent text and needs none;
+    /// one that does not and is given none is refused with the fix. Before the
+    /// first frame, so before `arrive`.
+    pub fn shaders(&mut self, bundle: Option<&[u8]>) -> Result<(), String> {
+        if self.display.compiles_source() {
+            return Ok(());
+        }
+        let bundle = bundle.ok_or(
+            "this device runs only baked shaders and the game gave no shader bundle; fix: \
+             build the game's bundle (gpu/census README, \"A game's shader bundle\") and give \
+             it to Start::shaders",
+        )?;
+        let (keys, manifest) = exact_game_render_core::ShaderKeys::decode(bundle)?;
+        let prepared = self.session.prepare_shader_keys(keys)?;
+        self.display.register_shaders(manifest)?;
+        self.session.commit_shader_keys(prepared);
+        Ok(())
+    }
+
     pub fn new(
         mut session: Session,
         bindings: Option<Bindings>,

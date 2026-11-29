@@ -474,6 +474,9 @@ struct Record {
 }
 
 impl Device for Record {
+    fn compiles_source(&self) -> bool {
+        self.reference.compiles_source()
+    }
     fn generation(&self) -> u32 {
         self.reference.generation()
     }

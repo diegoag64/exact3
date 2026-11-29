@@ -146,7 +146,7 @@ pub use file::{
     decode_metal_manifest, decode_vulkan_manifest, encode_metal_manifest, encode_vulkan_manifest,
 };
 mod verify;
-pub use hash::{sha256, vertex_layouts_digest};
+pub use hash::{SHADER_TRANSLATOR, sha256, shader_text_key, vertex_layouts_digest};
 
 #[cfg(test)]
 mod tests;

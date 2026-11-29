@@ -1,5 +1,6 @@
 pub mod axes;
 mod games;
+pub mod keys;
 mod ledger;
 mod sources;
 

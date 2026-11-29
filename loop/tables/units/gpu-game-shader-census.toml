@@ -1,4 +1,4 @@
-check = "bun test gpu/census/fixtures && cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-census --test census -- --include-ignored --skip game_shader_bakes --skip game_shader_bundles --skip game_shader_parity --skip game_shader_metal"
+check = "bun test gpu/census/fixtures && cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-census --test census -- --include-ignored --skip game_shader_bakes --skip game_shader_bundles --skip game_shader_parity --skip game_shader_metal --skip game_shader_keys --skip game_shader_keyed_bundles --skip game_text_in_products"
 gate = false
 exclusive = ["build-directory"]
 paths = ["gpu/census", "game", "gpu/device", "gpu/manifest"]

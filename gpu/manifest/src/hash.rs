@@ -1,5 +1,21 @@
 use exact_gpu_device::{VertexFormat, VertexLayout, VertexStep};
 
+/// The translator a key names: a key is the same text's under the same translator.
+pub const SHADER_TRANSLATOR: &str = "naga-30.0.2";
+
+/// The key of a WGSL text (LLP 1187 D3): SHA-256 over a version tag, the
+/// translator and the text. A baked artifact is registered under it, and a session
+/// that installs a game's table holds each row to the key of the text it assembles.
+pub fn shader_text_key(wgsl: &str) -> exact_gpu_device::ShaderKey {
+    let tagged = [
+        b"exact-gpu-shader-v1\0".as_slice(),
+        SHADER_TRANSLATOR.as_bytes(),
+        b"\0",
+        wgsl.as_bytes(),
+    ];
+    exact_gpu_device::ShaderKey(sha256(&tagged.concat()))
+}
+
 /// FIPS 180-4, SHA-256. Only the last one or two blocks require padding.
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut state = [

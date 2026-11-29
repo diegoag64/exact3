@@ -305,6 +305,7 @@ impl Producer for Meshes {
         r.look::<Mesh>();
         r.look::<PartTint>();
         r.shader(WGSL);
+        r.shader_part(1, &[]);
         r.payload(MATERIAL);
         // Every model's vertices and indices are one geometry: a batch draws a
         // part's indices from its model's base vertex.

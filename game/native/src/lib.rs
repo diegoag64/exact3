@@ -306,6 +306,7 @@ pub fn spawn<G: Game<Args: Send>>(
             let mut world = World::new(session, restored.bindings, display)?
                 .keeping(restored.store)
                 .seeded(seed);
+            world.shaders(options.start.bundle())?;
             world.arrive()?;
             world.resume_live()?;
             if let Some(make) = options.start.consumes() {

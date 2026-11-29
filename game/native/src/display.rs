@@ -80,6 +80,11 @@ pub trait Screen: Device {
     fn restore(&mut self, physical: bool) -> Result<(), String>;
     fn resize(&mut self, pixels: [u32; 2]) -> Result<(), String>;
     fn describe(&self) -> String;
+    /// Registers a shader bundle's executor manifest, for a device that compiles
+    /// no source (`Device::compiles_source`).
+    fn register_shaders(&mut self, _manifest: &[u8]) -> Result<(), String> {
+        Err("this device compiles shader source and takes no shader bundle".into())
+    }
 }
 
 const SURFACE: exact_gpu_device::SurfaceId = exact_gpu_device::SurfaceId(VIEW.0);
@@ -406,6 +411,12 @@ impl<D: Screen> Display for Gpu<D> {
         self.device.release()
     }
 
+    fn compiles_source(&self) -> bool {
+        self.device.compiles_source()
+    }
+    fn register_shaders(&mut self, manifest: &[u8]) -> Result<(), String> {
+        self.device.register_shaders(manifest)
+    }
     fn describe(&self) -> String {
         self.device.describe()
     }

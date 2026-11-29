@@ -45,6 +45,9 @@ impl Turns {
     }
 }
 impl Device for Turns {
+    fn compiles_source(&self) -> bool {
+        true
+    }
     fn capabilities(&self) -> Capabilities {
         Capabilities::default()
     }

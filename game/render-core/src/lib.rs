@@ -61,6 +61,8 @@ mod counted;
 mod faults;
 mod frame;
 mod gpu;
+mod keyed;
+mod keys;
 mod layers;
 mod lit;
 mod looks;
@@ -89,6 +91,11 @@ pub use frame::{
 };
 pub use gpu::buffers::FrameData;
 pub use gpu::{HANDLE_BASE, LINEAR_FORMAT, MAX_READS, TARGET_FORMAT};
+#[cfg(not(target_arch = "wasm32"))]
+pub use keyed::PreparedKeys;
+#[cfg(not(target_arch = "wasm32"))]
+pub use keys::text_key;
+pub use keys::{text_digest, Row, Selection, ShaderKeys, TableBuilder, PIXEL_CLEAR};
 pub use looks::{list, Place};
 pub use producer::{
     Batch, Blend, Changes, Draw, Fitted, FrameAt, GeometryId, OrderedChange, Pass, PayloadId,

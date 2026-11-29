@@ -11,6 +11,10 @@ exact-game-math.workspace = true
 exact-gpu-device.workspace = true
 naga.workspace = true
 
+# The key a text has, which a keyed install holds each row to; a page sends text.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+exact-gpu-manifest.workspace = true
+
 [dev-dependencies]
 exact-game-asset.workspace = true
 exact-game-fx.workspace = true

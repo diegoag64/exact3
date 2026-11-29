@@ -1,6 +1,6 @@
-//! Each renderer type's public methods, against how the census covers each one. The
-//! sprite kinds have no public list (awaited.toml, sprite_kinds), so a method the
-//! engine adds to any of these types fails here until it is classified.
+//! Each renderer type's public methods, against how the census covers each one. A
+//! method the engine adds to any of these types fails here until it is classified;
+//! the sprite sweep applies each kind the engine lists (`Sprites::KINDS`).
 use std::path::Path;
 
 /// How the census covers a method:
@@ -27,7 +27,13 @@ pub const TYPES: &[(&str, &str, Methods)] = &[
             ("particles_reported_with", "data"),
             ("layers", "swept"),
             ("pictures", "swept"),
+            // `WAIT` asks only a sync when the shelf is ready (`pending_pictures`):
+            // equal text either way, asserted in the option sweep; the selections family registers both.
+            ("pictures_with", "data"),
             ("kept", "swept"),
+            ("kept_with", "data"),
+            // Resolves waiting payloads at sync, after registration: payload bytes only.
+            ("sync_pictures", "data"),
             ("register_for", "swept"),
             ("register_cutout_for", "swept"),
             ("glyph_set", "data"),
@@ -42,6 +48,8 @@ pub const TYPES: &[(&str, &str, Methods)] = &[
             ("seed_particle_sync", "development"),
             ("seed_builtin_advance", "development"),
             ("seed_layer_depth", "development"),
+            ("seed_picture_scan", "development"),
+            ("picture_work", "development"),
             ("inject", "development"),
         ],
     ),
@@ -62,6 +70,8 @@ pub const TYPES: &[(&str, &str, Methods)] = &[
         &[
             ("new", "swept"),
             ("of", "swept"),
+            // `WAIT` reaches only `Sprites::kept_with`: as there.
+            ("of_with", "data"),
             ("report_index", "query"),
             ("counter", "query"),
             ("seed_forget_removed", "development"),
@@ -82,6 +92,9 @@ pub const TYPES: &[(&str, &str, Methods)] = &[
             ("shadows", "probed"),
             ("panes", "swept"),
             ("models", "swept"),
+            // Its text follows the catalogue's pools and the motion; the selections
+            // family (`tests/selections`) registers it.
+            ("animated_models", "asset"),
             ("shape", "data"),
             ("material", "data"),
             ("fitted", "query"),
@@ -137,20 +150,34 @@ pub const TYPES: &[(&str, &str, Methods)] = &[
     ),
 ];
 
-/// The public methods of `ty`'s inherent impl blocks in `source`.
+/// The public methods of `ty`'s inherent impl blocks in `source`, at any depth: a
+/// block a macro writes for each of a type's modes (`impl $($generic)* Solids<$mode>`)
+/// as well as one at the top.
 pub fn methods_in(source: &str, ty: &str) -> Vec<String> {
     let mut names = Vec::new();
-    let mut inside = false;
+    let mut inside: Option<usize> = None;
     for line in source.lines() {
-        if let Some(rest) = line.strip_prefix("impl") {
-            let rest = rest.trim_start_matches(|c| c != ' ').trim_start();
-            let rest = rest.strip_prefix("crate::").unwrap_or(rest);
-            inside = rest.strip_prefix(ty).is_some_and(|r| r.trim() == "{");
-        } else if line.starts_with('}') {
-            inside = false;
-        } else if let (true, Some(rest)) = (inside, line.strip_prefix("    pub fn ")) {
-            let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_');
-            names.push(rest[..end.unwrap_or(rest.len())].to_string());
+        let text = line.trim_start();
+        let indent = line.len() - text.len();
+        if let Some(open) = inside {
+            if indent == open && text.starts_with('}') {
+                inside = None;
+            } else if let Some(rest) = line
+                .strip_prefix(&" ".repeat(open + 4))
+                .and_then(|l| l.strip_prefix("pub fn "))
+            {
+                let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_');
+                names.push(rest[..end.unwrap_or(rest.len())].to_string());
+            }
+            continue;
+        }
+        if text.starts_with("impl") && text.ends_with('{') && !text.contains(" for ") {
+            let head = text.trim_end_matches('{').trim_end();
+            let last = head.split_whitespace().last().unwrap_or("");
+            let last = last.strip_prefix("crate::").unwrap_or(last);
+            if last.split('<').next() == Some(ty) {
+                inside = Some(indent);
+            }
         }
     }
     names

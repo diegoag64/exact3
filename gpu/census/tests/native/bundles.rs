@@ -4,7 +4,8 @@ use exact_gpu_manifest::{decode_vulkan_manifest, vertex_layouts_digest};
 use std::collections::BTreeSet;
 
 /// Each game's requests: the module and vertex layouts of every pipeline its producers
-/// register on their first frame (awaited.toml, engine_requests).
+/// register on their first frame. A session refuses by name any other registration
+/// once its executor takes keys (`game_shader_keys`).
 fn requests(c: &Census) -> GameShaderLedger<'_> {
     let mut ledger = GameShaderLedger::new();
     for g in &c.1 {

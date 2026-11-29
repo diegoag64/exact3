@@ -1072,6 +1072,23 @@ impl $($generic)* Producer for Solids<$mode> {
         r.look::<Fill>();
         r.look::<Environment>();
         r.shader(self.text());
+        // The shader's selection: its cascades, panes and lamps, and a development
+        // build's seeds; a catalogue's model pools add theirs as they register.
+        let cascades = self.shadows.map_or(0, |(s, _)| s.cascades);
+        let chosen = [
+            cascades,
+            u32::from(self.panes.is_some()),
+            u32::from(self.lamps.is_some()),
+        ];
+        r.shader_part(1, &chosen);
+        #[cfg(debug_assertions)]
+        if self.faults != 0 {
+            r.shader_part(9, &[self.faults as u32, (self.faults >> 32) as u32]);
+        }
+        #[cfg(debug_assertions)]
+        if let Some(seed) = self.lamps.as_ref().and_then(|(lamps, _)| lamps.seed) {
+            r.shader_part(10, &[seed as u32]);
+        }
         r.payload(PAYLOAD);
         if let Some((_, hooks)) = &self.lamps {
             (hooks.register)(r);

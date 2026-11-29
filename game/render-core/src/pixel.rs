@@ -7,8 +7,8 @@ use crate::view::ViewMath;
 use exact_game_core::{Camera, ViewId};
 use exact_gpu_device::{
     BindGroup, BindGroupLayout, Binding, BindingKind, BindingLayout, Buffer, BufferUsage,
-    Capabilities, ColorTarget, Command, Compare, Cull, DepthState, Format, FrontFace, PipelineDesc,
-    Rect, RenderPipeline, SampleCount, Scalar, ShaderModule, Span, Stages, StencilState, Topology,
+    ColorTarget, Command, Compare, Cull, DepthState, Format, FrontFace, PipelineDesc, Rect,
+    RenderPipeline, SampleCount, Scalar, ShaderModule, Span, Stages, StencilState, Topology,
     Viewport,
 };
 
@@ -37,6 +37,16 @@ pub(crate) fn install_pixel(
         cfg.uniform,
     )));
 }
+
+/// The pixel clear's module, outside the producer list.
+pub(crate) const CLEAR: &str = r#"struct Clear { colour: vec4f }
+@group(0) @binding(0) var<uniform> clear: Clear;
+@vertex fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    let p = array(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+    return vec4f(p[i], 0.0, 1.0);
+}
+@fragment fn fragment() -> @location(0) vec4f { return clear.colour; }
+"#;
 
 pub(crate) trait PixelHook: 'static {
     fn attach(
@@ -151,14 +161,6 @@ impl PixelRuntime {
     }
 
     fn make_clear(&mut self, gpu: &mut Gpu, w: &mut Writer, format: Format) {
-        const SOURCE: &str = r#"struct Clear { colour: vec4f }
-@group(0) @binding(0) var<uniform> clear: Clear;
-@vertex fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-    let p = array(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
-    return vec4f(p[i], 0.0, 1.0);
-}
-@fragment fn fragment() -> @location(0) vec4f { return clear.colour; }
-"#;
         let layout = if let Some(clear) = &self.clear {
             clear.layout
         } else {
@@ -176,12 +178,20 @@ impl PixelRuntime {
         let pipeline_layout = gpu.handle();
         w.push(Command::CreatePipelineLayout(pipeline_layout, vec![layout]));
         let shader: exact_gpu_device::Handle<ShaderModule> = gpu.handle();
-        let source = w.arena(SOURCE.as_bytes());
-        w.push(Command::CreateShaderModule(
-            shader,
-            source,
-            Capabilities::default(),
-        ));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let key = gpu.pixel_key;
+            gpu.module(w, shader, CLEAR, key);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let source = w.arena(CLEAR.as_bytes());
+            w.push(Command::CreateShaderModule(
+                shader,
+                source,
+                exact_gpu_device::Capabilities::default(),
+            ));
+        }
         let pipeline = gpu.handle();
         let vertex_entry = w.arena(b"vertex");
         let fragment_entry = w.arena(b"fragment");

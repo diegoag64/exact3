@@ -6,6 +6,9 @@ use exact_gpu_device::{Capabilities, Recorder};
 
 struct Delayed(Recorder, bool, usize);
 impl Device for Delayed {
+    fn compiles_source(&self) -> bool {
+        self.0.compiles_source()
+    }
     fn capabilities(&self) -> Capabilities {
         self.0.capabilities()
     }

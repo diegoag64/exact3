@@ -548,6 +548,9 @@ impl Device for VulkanDevice {
     fn generation(&self) -> u32 {
         self.table.generation
     }
+    fn compiles_source(&self) -> bool {
+        false
+    }
 
     fn submit(&mut self, submission: SubmissionId, frame: &Frame) {
         if let Err(refusal) = self.run(submission, frame) {

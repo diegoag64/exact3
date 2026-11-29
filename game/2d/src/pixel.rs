@@ -99,6 +99,7 @@ impl Kind2d for PixelState {
         } else {
             write
         };
+        r.shader_part(5, &[]);
         r.pixel_view(
             self.options.virtual_size,
             allow_integer,

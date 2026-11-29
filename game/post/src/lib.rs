@@ -395,6 +395,13 @@ fn encoded<E: Effect>(snippet: &ShaderSnippet, before: &E, now: &E) -> Vec<u8> {
 impl Entry {
     fn register(&mut self, r: &mut Registrar<'_>, number: usize, source: &mut String, seed: bool) {
         (self.look)(r);
+        // Selected by what its text is assembled from, and named for a refusal. A
+        // page records no selection.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let digest = self.snippet.digest();
+            r.shader_part_named(2, &[digest as u32, (digest >> 32) as u32], self.name);
+        }
         let function = numbered("post_", number, "_effect");
         source.push_str(&match seed {
             #[cfg(debug_assertions)]
@@ -608,6 +615,10 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
 "#,
         );
         let seed = self.seeded_with(PostSeed::Unscoped);
+        // The shader's selection: whether it is lit and seeded, then each effect by
+        // its snippet's digest, in order; an effect a game writes is selected as a
+        // built-in is.
+        r.shader_part(1, &[u32::from(self.lit.is_some()), u32::from(seed)]);
         for (number, entry) in self.entries.iter_mut().enumerate() {
             entry.register(r, number, &mut source, seed);
         }

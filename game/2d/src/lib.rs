@@ -48,6 +48,7 @@ macro_rules! setters {
 }
 
 mod font;
+mod kinds;
 mod late;
 mod layers;
 mod numbers;
@@ -1284,6 +1285,15 @@ impl Sprites {
         }
         let mut parts = shader::Parts::default();
         let faults = self.faults();
+        // The shader's selection: whether the atlas cuts out, each kind's part as
+        // it registers, the layers' and the seeds a development build was given.
+        let cutout = CUTOUT && self.atlas.rgba.chunks_exact(4).any(|p| p[3] != 255);
+        r.shader_part(1, &[u32::from(cutout)]);
+        #[cfg(debug_assertions)]
+        if faults != 0 || self.debug.depth_seed.is_some() {
+            let depth = self.debug.depth_seed.map_or(0, |seed| seed as u32 + 1);
+            r.shader_part(10, &[faults, depth]);
+        }
         if let Some(extras) = &mut self.extras {
             extras.register(r, &mut parts, faults);
         }
@@ -1294,7 +1304,7 @@ impl Sprites {
         if let Some(layers) = &self.layers {
             wgsl = layers.register(r, wgsl, self.layer_kinds);
         }
-        if CUTOUT && self.atlas.rgba.chunks_exact(4).any(|p| p[3] != 255) {
+        if cutout {
             wgsl = wgsl.replace(
                 "return select(s, vec4f(s.rgb, 1.0), blend == 0u);",
                 "if (blend == 0u && s.a < 0.5) { discard; } return select(s, vec4f(s.rgb, 1.0), blend == 0u);",

@@ -7,6 +7,7 @@ struct Census(std::path::PathBuf);
 impl Census {
     fn register(&mut self, case: &str, add: impl FnOnce(&mut Renderer), linear: bool, pixel: bool) {
         let mut r = Renderer::new(Default::default(), 1, 1);
+        r.record_selections().unwrap();
         add(&mut r);
         frame::record(&self.0, case, &mut r, linear, pixel);
     }

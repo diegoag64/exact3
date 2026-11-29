@@ -153,6 +153,9 @@ impl Count {
 }
 
 impl Display for Count {
+    fn compiles_source(&self) -> bool {
+        true
+    }
     fn show(&mut self, frame: Frame, _: bool) -> Result<Shown, String> {
         let mut made = self.made.lock().unwrap();
         let mut presents = false;
@@ -391,6 +394,9 @@ pub struct Panel<S> {
 }
 
 impl<S> Device for Panel<S> {
+    fn compiles_source(&self) -> bool {
+        true
+    }
     fn capabilities(&self) -> Capabilities {
         Capabilities::default()
     }

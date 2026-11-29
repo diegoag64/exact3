@@ -323,6 +323,17 @@ pub(crate) struct Registered {
     pub name: &'static str,
     pub looks: Vec<(u64, &'static str)>,
     pub shader: String,
+    /// What selects the shader's text, once a part is recorded (`shader_part`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub selection: Option<Vec<u32>>,
+    /// Whether a sink asked for selections (`Renderer::record_selections`): a
+    /// renderer that never bakes nor runs keyed records none.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub record: bool,
+    /// The names the parts were recorded under (`shader_part_named`), which a
+    /// refusal of the selection gives.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub named: Vec<&'static str>,
     pub payload: usize,
     pub initial: Option<Box<crate::records::Payloads>>,
     pub arrival: bool,
@@ -473,6 +484,45 @@ impl Registrar<'_> {
     /// and `exact_record`, `exact_pose`, `exact_world` and `exact_clip`.
     pub fn shader(&mut self, wgsl: impl Into<String>) {
         self.registered.shader = wgsl.into();
+    }
+
+    /// Records one part of what selects the shader's text: a kind the producer
+    /// numbers, and its values (an option, a count, a catalogue's dimension). The
+    /// parts, in order, with the producer's name, are the shader's selection: two
+    /// registrations with one selection assemble one text, and a session whose
+    /// executor compiles no source finds the shader's key by it (LLP 1187 D3).
+    /// Text no part was recorded for is refused there by name.
+    /// A page records none: its device compiles source, and its wire has no keys.
+    pub fn shader_part(&mut self, kind: u32, values: &[u32]) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.registered.record {
+            let words = self.registered.selection.get_or_insert_with(Vec::new);
+            words.extend([kind, values.len() as u32]);
+            words.extend_from_slice(values);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (kind, values);
+    }
+
+    /// Records a part as `shader_part` does, under a name a refusal of the
+    /// selection gives: an authored effect's, which its words cannot show.
+    pub fn shader_part_named(&mut self, kind: u32, values: &[u32], name: &'static str) {
+        self.shader_part(kind, values);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.registered.record {
+            self.registered.named.push(name);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = name;
+    }
+
+    /// Whether this registration records its selection: only where a sink asked
+    /// (`Renderer::record_selections`). A producer computes its parts only then.
+    pub fn records_selection(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.registered.record;
+        #[cfg(target_arch = "wasm32")]
+        false
     }
 
     /// The size in bytes of one payload record: a positive multiple of four. A

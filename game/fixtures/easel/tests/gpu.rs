@@ -44,6 +44,9 @@ struct Lossy {
 }
 
 impl Display for Lossy {
+    fn compiles_source(&self) -> bool {
+        self.gpu.compiles_source()
+    }
     fn show(&mut self, frame: Frame, _: bool) -> Result<Shown, String> {
         let (before, after) = {
             let mut board = self.board.lock().unwrap();

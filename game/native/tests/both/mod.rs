@@ -118,6 +118,9 @@ pub fn session<G: WebGame>(
 pub struct Recorder(pub Rc<RefCell<Vec<Frame>>>);
 
 impl Display for Recorder {
+    fn compiles_source(&self) -> bool {
+        true
+    }
     fn show(&mut self, frame: Frame, _: bool) -> Result<Shown, String> {
         self.0.borrow_mut().push(frame);
         Ok(Shown::Done(None))

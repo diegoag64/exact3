@@ -627,6 +627,7 @@ impl Kind2d for TextState {
         self.atlas_size = size;
         r.texture(4, size, rgba);
         r.look::<Text>();
+        r.shader_part(4, &[]);
         true
     }
 

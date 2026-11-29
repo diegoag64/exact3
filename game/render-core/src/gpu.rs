@@ -150,6 +150,9 @@ struct Named {
 }
 
 pub(crate) struct Gpu {
+    /// The pixel clear's key, where the session installed keys.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) pixel_key: Option<exact_gpu_device::ShaderKey>,
     pub(crate) globals_bytes: u64,
     generation: u32,
     /// Layer writes asked for and not yet written whole, in the order asked.
@@ -203,6 +206,8 @@ pub(crate) fn extent([width, height]: [u32; 2]) -> Size {
 impl Gpu {
     pub fn new(generation: u32) -> Gpu {
         Gpu {
+            #[cfg(not(target_arch = "wasm32"))]
+            pixel_key: None,
             globals_bytes: GLOBALS_BYTES,
             generation,
             writes: Vec::new(),
@@ -361,6 +366,8 @@ impl Gpu {
                     i,
                     &mut slot.registered,
                     &slot.shader.text,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    slot.key,
                     pixel.as_deref_mut(),
                 );
                 self.made.push(made);
@@ -505,8 +512,35 @@ impl Gpu {
         group
     }
 
+    /// Whether a frame has made a producer's module.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn made_any(&self) -> bool {
+        !self.made.is_empty()
+    }
+
+    /// Creates a shader module: by its key where the session installed keys, its
+    /// executor compiling no source, and from its text where it did not. A page's
+    /// device compiles source, its wire has no keyed command, and it calls none.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn module(
+        &mut self,
+        w: &mut Writer,
+        shader: Handle<ShaderModule>,
+        text: &str,
+        key: Option<exact_gpu_device::ShaderKey>,
+    ) {
+        let requires = Capabilities::default();
+        if let Some(key) = key.filter(|_| !self.fault(RenderFault::TextForKeys)) {
+            return w.push(Command::CreateBakedShaderModule(shader, key, requires));
+        }
+        let source = w.arena(text.as_bytes());
+        w.push(Command::CreateShaderModule(shader, source, requires));
+    }
+
     /// Makes what a producer registered and never grows: its shader, textures,
-    /// samplers, geometry buffers, layouts and pipelines.
+    /// samplers, geometry buffers, layouts and pipelines; on a native host, by
+    /// the shader's key where one is installed.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(clippy::too_many_arguments))]
     #[inline(never)]
     fn make(
         &mut self,
@@ -515,15 +549,21 @@ impl Gpu {
         i: usize,
         registered: &mut Registered,
         text: &str,
+        #[cfg(not(target_arch = "wasm32"))] key: Option<exact_gpu_device::ShaderKey>,
         pixel: Option<&mut dyn PixelHook>,
     ) -> Made {
         let shader = self.handle();
-        let source = w.arena(text.as_bytes());
-        w.push(Command::CreateShaderModule(
-            shader,
-            source,
-            Capabilities::default(),
-        ));
+        #[cfg(not(target_arch = "wasm32"))]
+        self.module(w, shader, text, key);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let source = w.arena(text.as_bytes());
+            w.push(Command::CreateShaderModule(
+                shader,
+                source,
+                Capabilities::default(),
+            ));
+        }
         let mut entries = vec![storage(0, Stages::VertexFragment)];
         let mut textures = Vec::new();
         for (binding, size, rgba) in &registered.textures {

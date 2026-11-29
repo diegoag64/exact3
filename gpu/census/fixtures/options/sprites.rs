@@ -97,11 +97,43 @@ pub fn enumerate(census: &mut Census) {
         pixel(PixelArt::new([16, 8]).snapping().parallax(1, 0.5)),
         "pixel art's rules select text; sweep them"
     );
+    // Waiting for a late picture asks a sync when the shelf is ready and selects
+    // no text: a producer that waits and one that refuses an early look are equal.
+    assert_eq!(
+        text(Sprites::without_atlas().pictures(&kept_shelf())),
+        text(Sprites::without_atlas().pictures_with::<false>(&kept_shelf())),
+        "waiting for pictures selects text; sweep it"
+    );
+    assert_eq!(
+        text(kept_atlas()),
+        text(Sprites::kept_with::<false>(&kept_shelf(), Texture(1))),
+        "waiting for a kept picture selects text; sweep it"
+    );
+    assert_eq!(
+        text(exact_game_tiles::Tiles::of(&kept_shelf(), Texture(1))),
+        text(exact_game_tiles::Tiles::of_with::<false>(
+            &kept_shelf(),
+            Texture(1)
+        )),
+        "waiting for a tile picture selects text; sweep it"
+    );
     census.producer(
         "tile-kept",
         exact_game_tiles::Tiles::of(&kept_shelf(), Texture(1)),
     );
-    for bits in 0..32 {
+    let pixel = PixelArt::new([4; 2]).integer_scale([0; 4]);
+    // Each kind the engine lists, applied by its builder method.
+    let kind = |sprites: Sprites, (name, method): (&str, &str)| match method {
+        "shapes" => sprites.shapes(),
+        "numbers" => sprites.numbers(),
+        "text" => sprites.text(),
+        "pixel_art" => sprites.pixel_art(pixel.clone()),
+        "particles" => sprites.particles(&[] as &[exact_game_fx::Named]),
+        _ => panic!("the sprite kind {name} ({method}) is not swept; fix: apply it here"),
+    };
+    let placed = Sprites::KINDS.iter().position(|(_, m)| *m == "pixel_art");
+    let placed = 1 << placed.expect("pixel placement is a sprite kind");
+    for bits in 0..1u32 << Sprites::KINDS.len() {
         for pools in 0..9 {
             for cutout in [false, true] {
                 let kept = pools >= 5;
@@ -111,21 +143,10 @@ pub fn enumerate(census: &mut Census) {
                 } else {
                     Sprites::new(Atlas::flat(1, 1, &[[255, 255, 255, 0]]))
                 };
-                if bits & 1 != 0 {
-                    sprites = sprites.shapes();
-                }
-                if bits & 2 != 0 {
-                    sprites = sprites.numbers();
-                }
-                if bits & 4 != 0 {
-                    sprites = sprites.text();
-                }
-                let pixel = PixelArt::new([4; 2]).integer_scale([0; 4]);
-                if bits & 8 != 0 {
-                    sprites = sprites.pixel_art(pixel.clone());
-                }
-                if bits & 16 != 0 {
-                    sprites = sprites.particles(&[] as &[exact_game_fx::Named]);
+                for (i, k) in Sprites::KINDS.into_iter().enumerate() {
+                    if bits & 1 << i != 0 {
+                        sprites = kind(sprites, k);
+                    }
                 }
                 for (bit, filter) in [(1, Filter::Nearest), (2, Filter::Linear)] {
                     if pool_mask & bit != 0 {
@@ -146,12 +167,12 @@ pub fn enumerate(census: &mut Census) {
                         } else {
                             r.add(sprites);
                         }
-                        if bits & 8 != 0 {
+                        if bits & placed != 0 {
                             pixel.attach(r, ViewId(0));
                         }
                     },
-                    bits & 8 != 0,
-                    bits & 8 != 0,
+                    bits & placed != 0,
+                    bits & placed != 0,
                 );
             }
         }

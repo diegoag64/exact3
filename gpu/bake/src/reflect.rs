@@ -2,7 +2,6 @@ use exact_gpu_device::{
     BindingKind, ShaderBindingReflection, ShaderEntryReflection, ShaderKey, ShaderReflection,
     Stages, VertexFormat, VertexLayout,
 };
-use exact_gpu_manifest::sha256;
 use naga::{
     AddressSpace, Binding, ImageClass, ImageDimension, Module, ScalarKind, ShaderStage,
     StorageAccess, TypeInner,
@@ -11,7 +10,7 @@ use naga::{
 };
 use std::collections::BTreeMap;
 
-pub(crate) const TRANSLATOR: &str = "naga-30.0.2";
+pub(crate) const TRANSLATOR: &str = exact_gpu_manifest::SHADER_TRANSLATOR;
 
 pub(crate) struct Shader {
     pub module: Module,
@@ -89,15 +88,7 @@ impl Shader {
                 vertex_inputs,
             });
         }
-        let key = ShaderKey(sha256(
-            &[
-                b"exact-gpu-shader-v1\0",
-                TRANSLATOR.as_bytes(),
-                b"\0",
-                wgsl.as_bytes(),
-            ]
-            .concat(),
-        ));
+        let key = exact_gpu_manifest::shader_text_key(wgsl);
         Ok(Self {
             module,
             info,

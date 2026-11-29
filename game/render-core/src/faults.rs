@@ -179,4 +179,6 @@ pub enum RenderFault {
     /// A view asked lit on a renderer with no lit post producer is not refused,
     /// and its frame is.
     LitPostUnchecked,
+    /// A session with shader keys installed still sends a module's text.
+    TextForKeys,
 }

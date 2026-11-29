@@ -94,6 +94,9 @@ pub(crate) struct Slot {
     pub producer: Box<dyn Producer>,
     pub registered: Registered,
     pub shader: Shader,
+    /// The shader's key, where the session installed keys.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub key: Option<exact_gpu_device::ShaderKey>,
     pub store: Store,
     moved: Vec<(Scope, Owner)>,
 }
@@ -180,6 +183,12 @@ pub struct Renderer {
     pub(crate) blended: Option<(crate::phases::Phase, Box<dyn crate::phases::Blended>)>,
     /// The views a game asked to be lit, and those attached.
     pub(crate) lit: crate::lit::Lit,
+    /// The game's shader keys, once its session installed them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) keys: Option<crate::ShaderKeys>,
+    /// Whether registrations record their selections (`record_selections`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) record: bool,
 }
 
 impl Renderer {
@@ -226,7 +235,62 @@ impl Renderer {
             merged: None,
             blended: None,
             lit: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            keys: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            record: false,
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    /// Installs the game's shader keys, for an executor that compiles no source:
+    /// from here on every shader module is created by its key. Refuses, naming
+    /// each, a registration whose selection the table lacks, whose text has no
+    /// selection or whose row is keyed for another text, and keys installed after
+    /// a frame made a module; a refusal changes nothing (`prepare_shader_keys`).
+    pub fn install_shader_keys(&mut self, keys: crate::ShaderKeys) -> Result<(), String> {
+        let prepared = self.prepare_shader_keys(keys)?;
+        self.commit_shader_keys(prepared);
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    /// Each producer's selection, in the order `shaders` gives their text: what a
+    /// game's build bakes, and what a session finds a key by.
+    pub fn selections(&self) -> Vec<Option<crate::Selection>> {
+        self.slots
+            .iter()
+            .map(|slot| selection(&slot.registered))
+            .collect()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    /// The game's table as this renderer's registrations make it: each selection's
+    /// row from the key `key_of` gives its text, and the pixel clear's where a
+    /// producer attaches pixel views. What a game's build writes before its bundle's
+    /// manifest; text with no selection has no row.
+    pub fn shader_table(
+        &self,
+        key_of: impl Fn(&str) -> exact_gpu_device::ShaderKey,
+    ) -> Result<crate::ShaderKeys, String> {
+        let row = |text: &str| crate::keys::Row::new(key_of(text), text);
+        let mut rows = crate::TableBuilder::default();
+        for (i, slot) in self.slots.iter().enumerate() {
+            if let Some(selection) = selection(&slot.registered) {
+                let from = format!("producer {i} ({})", slot.registered.name);
+                rows.insert(selection, row(&slot.shader.text), &from)?;
+            }
+        }
+        if self.pixel.is_some() {
+            rows.insert(pixel_clear(), row(crate::pixel::CLEAR), "the pixel clear")?;
+        }
+        Ok(rows.table())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    /// Each producer's installed key, in the order `shaders` gives their text.
+    pub fn shader_keys(&self) -> Vec<Option<exact_gpu_device::ShaderKey>> {
+        self.slots.iter().map(|slot| slot.key).collect()
     }
 
     /// The device capabilities the renderer was made for.
@@ -276,25 +340,55 @@ impl Renderer {
     ///
     /// # Panics
     /// After the first sync; when the producer registers no name, no pipeline, or
-    /// a payload record that is not a multiple of four bytes; and when a look it
-    /// declares is already drawn by another producer.
+    /// a payload record that is not a multiple of four bytes; when a look it
+    /// declares is already drawn by another producer; and, once the session
+    /// installed shader keys, when the table refuses its shader, as `try_add`
+    /// refuses it, with the renderer as it was.
     pub fn add<P: Producer>(&mut self, producer: P) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(refusal) = self.add_boxed(Box::new(producer)) {
+            panic!("{refusal}");
+        }
+        #[cfg(target_arch = "wasm32")]
         self.add_boxed(Box::new(producer));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    /// Adds a capability as `add` does, and refuses as a value, with the renderer
+    /// as it was, a shader the installed keys refuse (LLP 1187 D3).
+    pub fn try_add<P: Producer>(&mut self, producer: P) -> Result<(), String> {
+        self.add_boxed(Box::new(producer))
+    }
+
     #[inline(never)]
-    fn add_boxed(&mut self, mut producer: Box<dyn Producer>) {
+    fn add_boxed(&mut self, mut producer: Box<dyn Producer>) -> crate::keyed::Added {
         if self.lifetime.is_some() {
             crate::refusal::producer_after_sync();
         }
         let mut registered = Registered {
             renderer: self.identity,
             owner: self.slots.len() as u32,
+            #[cfg(not(target_arch = "wasm32"))]
+            record: self.record,
             ..Registered::default()
         };
         producer.register(&mut Registrar {
             registered: &mut registered,
         });
+        // The shader and its key, before anything of the renderer changes: a
+        // shader the installed keys refuse leaves it as it was.
+        #[cfg(not(target_arch = "wasm32"))]
+        let (shader, key) = {
+            let mut shader = Shader::assemble(registered.name, &registered.shader);
+            if let Some(time) = registered.time {
+                (time.shader)(&mut shader.text);
+            }
+            let key = match &self.keys {
+                Some(keys) => Some(key_of(keys, &registered, &shader.text)?),
+                None => None,
+            };
+            (shader, key)
+        };
         if let Some(hooks) = registered.post {
             assert!(self.post.is_none(), "add one post producer to the renderer");
             self.post = Some((self.slots.len(), hooks));
@@ -351,19 +445,25 @@ impl Renderer {
         self.arrival |= registered.arrival;
         store.track_poses = registered.wants_poses;
         store.pose_order = registered.pose_order;
+        #[cfg(target_arch = "wasm32")]
         let mut shader = Shader::assemble(name, &registered.shader);
         if let Some(time) = registered.time {
             self.write_globals = time.write;
             self.gpu.globals_bytes = crate::gpu::GLOBALS_BYTES + 16;
+            #[cfg(target_arch = "wasm32")]
             (time.shader)(&mut shader.text);
         }
         self.slots.push(Slot {
             producer,
             shader,
+            #[cfg(not(target_arch = "wasm32"))]
+            key,
             store,
             moved: Vec::new(),
             registered,
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        return Ok(());
     }
 
     /// Every shader the renderer can assemble: the core's text, then a producer's.
@@ -1086,6 +1186,11 @@ impl Renderer {
         }
         let globals_bytes = self.gpu.globals_bytes;
         self.gpu = Gpu::new(generation);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let pixel = self.keys.as_ref().and_then(|k| k.0.get(&pixel_clear()));
+            self.gpu.pixel_key = pixel.map(|row| row.key);
+        }
         self.gpu.globals_bytes = globals_bytes;
         self.gpu.external = self.arrival;
         (self.gpu.faults, self.gpu.bound) = (self.faults, bound);
@@ -1296,5 +1401,48 @@ impl PoseMap {
                 self.sub_count += 1;
             }
         }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// A registration's selection: the parts it recorded, and the displayed time
+/// where it asked for it, which modifies the text a declared selection names.
+pub(crate) fn selection(registered: &crate::producer::Registered) -> Option<crate::Selection> {
+    let mut words = registered.selection.clone()?;
+    if registered.time.is_some() {
+        words.extend([crate::keys::DISPLAYED_TICK, 0]);
+    }
+    let name = registered.name.to_string();
+    Some(crate::Selection { name, words })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn pixel_clear() -> crate::Selection {
+    let name = crate::PIXEL_CLEAR.to_string();
+    crate::Selection {
+        name,
+        words: Vec::new(),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn key_of(
+    keys: &crate::ShaderKeys,
+    registered: &crate::producer::Registered,
+    text: &str,
+) -> Result<exact_gpu_device::ShaderKey, String> {
+    if !registered.record {
+        return Err(crate::keyed::unrecorded(registered.name));
+    }
+    if registered.pixel.is_some() {
+        keys.key(&pixel_clear(), crate::pixel::CLEAR)?;
+    }
+    let named = |e: String| match registered.named.is_empty() {
+        true => e,
+        false => format!("{e} (its parts name {})", registered.named.join(", ")),
+    };
+    match selection(registered) {
+        Some(selection) => keys.key(&selection, text).map_err(named),
+        None => Err(crate::keys::undeclared(registered.name)),
     }
 }

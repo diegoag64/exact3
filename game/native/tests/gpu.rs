@@ -245,6 +245,9 @@ struct Lossy {
 }
 
 impl Display for Lossy {
+    fn compiles_source(&self) -> bool {
+        self.gpu.compiles_source()
+    }
     fn show(&mut self, frame: Frame, _: bool) -> Result<Shown, String> {
         let presents = frame
             .commands
@@ -392,6 +395,9 @@ struct AtAcquire {
 }
 
 impl Display for AtAcquire {
+    fn compiles_source(&self) -> bool {
+        self.gpu.compiles_source()
+    }
     fn show(&mut self, frame: Frame, _: bool) -> Result<Shown, String> {
         match self.gpu.show(frame, true)? {
             Shown::Done(Some(picture)) => {

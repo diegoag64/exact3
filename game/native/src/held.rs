@@ -287,6 +287,9 @@ pub fn digest(frame: &Frame) -> u64 {
 
 /// A display that executes nothing: a run that asks for no picture needs no device.
 impl Display for () {
+    fn compiles_source(&self) -> bool {
+        true
+    }
     fn show(&mut self, _: Frame, _: bool) -> Result<Shown, String> {
         Ok(Shown::Done(None))
     }
@@ -376,6 +379,7 @@ pub fn run_on<G: Game>(
     let mut world = World::new(session, restored.bindings, display)?
         .keeping(restored.store)
         .seeded(command.seed);
+    world.shaders(options.start.bundle())?;
     world.frames = command.frames.as_ref().map(|_| vec![]);
     // A held run starts once every picture of `start` has arrived.
     world.arrive()?;

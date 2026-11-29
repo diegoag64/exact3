@@ -16,6 +16,13 @@ pub(super) fn register(a: &mut Attached<()>, solids: &mut Solids, r: &mut Regist
         "M-owner: give a catalogue to one lit producer"
     );
     s.registered = true;
+    let pools = [
+        s.layers.iter().any(|n| *n > 0),
+        s.layers[0] > 0,
+        s.layers[1] > 0,
+        s.layers[2] > 0,
+    ];
+    r.shader_part(2, &pools.map(u32::from));
     let placeholder = encode(&Material::new([1.0, 0.0, 1.0]));
     assert_eq!(r.payload_record(&placeholder).index(), 1);
     for model in &mut s.models {
@@ -326,6 +333,15 @@ pub(super) mod animated {
             "M-owner: give a catalogue to one lit producer"
         );
         s.registered = true;
+        // The pools, as an unanimated catalogue records them, and the motion's text.
+        let pools = [
+            s.layers.iter().any(|n| *n > 0),
+            s.layers[0] > 0,
+            s.layers[1] > 0,
+            s.layers[2] > 0,
+        ];
+        r.shader_part(2, &pools.map(u32::from));
+        r.shader_part(3, &[]);
         let placeholder = encode(&Material::new([1.0, 0.0, 1.0]));
         assert_eq!(r.payload_record(&placeholder).index(), 1);
         for model in &mut s.models {

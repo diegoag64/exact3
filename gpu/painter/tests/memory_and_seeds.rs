@@ -267,6 +267,9 @@ mod gpu {
         }
     }
     impl Device for Held {
+        fn compiles_source(&self) -> bool {
+            self.inner.compiles_source()
+        }
         fn capabilities(&self) -> Capabilities {
             self.inner.capabilities()
         }

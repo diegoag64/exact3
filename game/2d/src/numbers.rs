@@ -62,6 +62,7 @@ impl Kind2d for NumbersState {
         if !shared {
             r.texture(3, FONT_ATLAS_SIZE, font::font_atlas_rgba());
         }
+        r.shader_part(3, &[u32::from(shared)]);
         shader::numbers(parts, shared, has_fault(faults, Fault2d::FixedDigitStrip));
         false
     }

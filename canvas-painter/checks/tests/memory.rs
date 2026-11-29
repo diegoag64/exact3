@@ -91,6 +91,9 @@ struct Counted<'a> {
     coverage: u64,
 }
 impl Device for Counted<'_> {
+    fn compiles_source(&self) -> bool {
+        self.d.compiles_source()
+    }
     fn generation(&self) -> u32 {
         self.d.generation()
     }
@@ -345,6 +348,9 @@ struct Withheld<D> {
     hold: bool,
 }
 impl<D: Device> Device for Withheld<D> {
+    fn compiles_source(&self) -> bool {
+        self.inner.compiles_source()
+    }
     fn generation(&self) -> u32 {
         self.inner.generation()
     }

@@ -103,6 +103,7 @@ impl Kind2d for ShapesState {
         _: bool,
     ) -> bool {
         r.look::<Shape>();
+        r.shader_part(2, &[]);
         shader::shapes(
             parts,
             has_fault(faults, Fault2d::NarrowEdge),
