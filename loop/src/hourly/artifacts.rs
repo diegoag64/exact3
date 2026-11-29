@@ -285,7 +285,12 @@ impl Plan {
         if cargo.words[1] == "test" && !cargo.build_only {
             command.arg("--no-run");
         }
-        command.arg("--message-format=json");
+        // Cargo enforces denied warnings in Clippy's rendered diagnostics.
+        command.arg(if cargo.words[1] == "clippy" {
+            "--message-format=json-render-diagnostics"
+        } else {
+            "--message-format=json"
+        });
         if (cargo.words[1] == "clippy" || cargo.words.iter().any(|w| w == "--doc"))
             && !cargo.args.is_empty()
         {

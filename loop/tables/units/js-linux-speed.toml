@@ -1,6 +1,9 @@
 prepare = "cargo build --locked --release -p exact-js-bench --bins && cargo build --locked --release -p exact-js-bench --bin exact-js-bench --target-dir target/js-counts --config profile.release.debug-assertions=true && HERMES_LEAN_SYS_OFFLINE=1 cargo test --offline --locked --manifest-path vendor/ibex/crates/hermes-lean-sys/Cargo.toml --target-dir target/g1-hermes-bundle --no-fail-fast && (cd js/conformance && bun install --frozen-lockfile --ignore-scripts --cache-dir ../../target/js-sdk-cache)"
 check = "bash js/bench/reading/run.sh"
 
+builds = "The reading builds and runs the release and counted benchmark executables from fixed checkout directories."
+exclusive = ["build-directory"]
+
 gate = false
 platform = "linux"
 

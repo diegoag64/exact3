@@ -351,7 +351,7 @@ fn doctest_failures_and_declared_clippy_flags_are_not_lost() {
         "leaf/src/lib.rs",
         "/// ```\n/// assert_eq!(leaf::value(), 2);\n/// ```\npub fn value() -> u8 { 1 }\n",
     );
-    repo.write_units("---\ncheck = 'cargo test --offline -p leaf'\ngate = false\npaths = ['leaf']\n---\ncheck = 'cargo test --offline -p leaf --doc -- --skip value'\ngate = false\npaths = ['leaf']\n",
+    repo.write_units("---\ncheck = 'cargo test --offline -p leaf'\ngate = false\npaths = ['leaf']\n---\ncheck = 'cargo test --offline -p leaf --doc -- --skip value'\ngate = false\npaths = ['leaf']\n---\ncheck = 'CARGO_BUILD_WARNINGS=allow cargo clippy --offline -p leaf -- -D unused-variables'\ngate = false\npaths = ['leaf']\n",
     );
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
@@ -365,8 +365,20 @@ fn doctest_failures_and_declared_clippy_flags_are_not_lost() {
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
     let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
-    let clippy = record.commands.iter().find(|c| c.command.starts_with("cargo clippy")).unwrap();
-    assert_eq!(clippy.status, "failed", "-D warnings seed: {clippy:?}");
+    let clippy = record
+        .commands
+        .iter()
+        .find(|c| c.command.split_whitespace().any(|word| word == "clippy"))
+        .expect("workspace Clippy row");
+    assert_eq!(clippy.status, "failed", "denied warnings seed: {clippy:?}");
+    assert!(
+        clippy.log_tail.as_deref().is_some_and(|log| log.contains("unused variable")),
+        "Clippy must report the fixture's unused variable: {clippy:?}"
+    );
+    // This row allows warnings in its environment, so only its forwarded lint flag can fail it.
+    let declared =
+        record.commands.iter().find(|c| c.command.contains("-D unused-variables")).unwrap();
+    assert_eq!(declared.status, "failed", "declared lint flag: {declared:?}");
 }
 
 #[test]
