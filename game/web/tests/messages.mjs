@@ -78,6 +78,33 @@ export async function splitBundleCase(browser, origin, directory, served) {
 
 /** Table-derived message coverage: every message and every field in messages.json must be named here. */
 export const messageDrivers = {
+  development: {
+    fields: ['id', 'topic', 'bytes'],
+    async run(ctx) {
+      const page = await ctx.browser.newPage();
+      try {
+        await page.addInitScript(() => {
+          window.commandRequests = []; window.commandReplies = [];
+          const Worker = window.Worker;
+          window.Worker = class extends Worker {
+            constructor(...args) { super(...args); this.addEventListener('message', e => window.commandReplies.push(e.data)); }
+            postMessage(message, ...rest) { window.commandRequests.push(message); super.postMessage(message, ...rest); }
+          };
+        });
+        await page.goto(`${ctx.origin}/index.html?held`);
+        await page.evaluate(() => window.game);
+        const topic = 'check.command', bytes = [2, 3, 5], before = await call(page, 'save');
+        const accepted = await call(page, 'development', topic, bytes);
+        assert.equal(accepted.ok, true);
+        assert.notDeepEqual(await call(page, 'save'), before, 'the message is pending');
+        const trace = await page.evaluate(() => ({ requests: window.commandRequests, replies: window.commandReplies }));
+        const sent = trace.requests.find(r => r.type === 'development');
+        assert.equal(sent.topic, topic); assert.deepEqual(sent.bytes, bytes);
+        assert(trace.replies.some(r => r.type === 'reply' && r.id === sent.id && r.error === ''), 'the answer retains its request id');
+        return accepted;
+      } finally { await page.close(); }
+    },
+  },
   start: {
     fields: ['id', 'canvas', 'facts', 'options'],
     async run(ctx) {

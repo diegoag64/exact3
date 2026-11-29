@@ -8,9 +8,33 @@
 
 mod assets;
 mod data;
+mod development;
 mod list;
 
 use proc_macro::TokenStream;
+
+/// Declares an enum of commands available to development ticks and authoring tools.
+/// Refuses a non-enum declaration; a delivery compiles neither the type nor its codec.
+#[proc_macro_attribute]
+pub fn development_commands(_: TokenStream, input: TokenStream) -> TokenStream {
+    development::commands(input.into())
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// Compiles an item only in a development build, including optimized native tools.
+#[proc_macro_attribute]
+pub fn development_only(_: TokenStream, input: TokenStream) -> TokenStream {
+    development::only(input.into()).into()
+}
+
+/// Runs a block only in a development build; its contents cannot enter a delivery.
+#[proc_macro]
+pub fn development(input: TokenStream) -> TokenStream {
+    let input: proc_macro2::TokenStream = input.into();
+    let block = development::only(quote::quote! {{ #input }});
+    quote::quote! {{ #block }}.into()
+}
 
 /// Derives the canonical encoding of a struct or an enum, and checks what it holds.
 ///

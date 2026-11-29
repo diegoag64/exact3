@@ -9,6 +9,16 @@ import { signingCopyOf } from './steps.mjs';
 
 const absent = async path => assert.rejects(access(path), error => error.code === 'ENOENT', `${path}: removed`);
 const gone = pid => assert.throws(() => process.kill(pid, 0), error => error.code === 'ESRCH', `owned process ${pid} is reaped`);
+const signalPoint = (event, point) => point !== undefined && event.step === point;
+test('only a named lifecycle event requests a process signal', () => {
+  const check = matches => {
+    assert(matches({ step: 'ready' }, 'ready'));
+    assert(!matches({ step: 'ready' }, 'closing'));
+    assert(!matches({ cleanup: 'PASS' }, undefined), 'unnamed events cannot request a signal');
+  };
+  check(signalPoint);
+  assert.throws(() => check((event, point) => event.step === point), /unnamed events cannot request a signal/);
+});
 const collect = async (stream, each) => {
   let text = '', pending = '';
   for await (const chunk of stream) {
@@ -26,8 +36,8 @@ async function childCheck(args, { at, again, status = 143, cleanup = 'PASS', sig
   const events = []; let sent = false, repeated = false;
   const each = event => {
     events.push(event);
-    if (event.step === at && !sent) { sent = true; child.kill('SIGTERM'); }
-    if (event.step === again && sent && !repeated) { repeated = true; child.kill('SIGINT'); }
+    if (signalPoint(event, at) && !sent) { sent = true; child.kill('SIGTERM'); }
+    if (signalPoint(event, again) && sent && !repeated) { repeated = true; child.kill('SIGINT'); }
   };
   // A watchdog for a hung check, not a performance assertion. The model holds the limits.
   const watchdog = setTimeout(() => child.kill('SIGKILL'), 60000), start = performance.now();

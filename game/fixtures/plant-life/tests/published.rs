@@ -118,7 +118,7 @@ fn windows<G: Game<Args = Args>>() -> Vec<(u32, usize, Vec<u32>)> {
             stash(&mut g, &[(1, 0.3, 0, false)]);
             let window = backpack(&mut g);
             let bytes = data::encode(&window).len();
-            g.sim.send(PAGE, 2 * WINDOW);
+            g.sim.send(PAGE, 2 * WINDOW).unwrap();
             g.step(1);
             let later = backpack(&mut g);
             assert_eq!(later.first, 2 * WINDOW);

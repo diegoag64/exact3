@@ -119,7 +119,25 @@ fn sidecar(registration: &Registration, more: &[Shape]) -> Result<Names, String>
     Ok(names)
 }
 
+/// The words a delivery's files are scanned for: the reserved topic prefix, then
+/// each development command's name.
+fn development_commands() -> Vec<String> {
+    let description = exact_game_core::authoring::describe::<Drift, ()>().unwrap();
+    let mut commands = vec![exact_game_core::development::PREFIX.to_string()];
+    for tool in &description.tools {
+        if tool.role == exact_game_core::authoring::Role::Commands {
+            if let exact_game_core::authoring::Node::Enum(_, _, variants) =
+                &description.nodes[tool.node as usize]
+            {
+                commands.extend(variants.iter().map(|v| v.name.clone()));
+            }
+        }
+    }
+    commands
+}
+
 fn main() {
+    println!("export const developmentCommands = {:?};", development_commands());
     println!("export const input = {};", shape(&InputEvent::shape()));
     println!("export const argumentsShape = {};", shape(&Args::shape()));
     println!(

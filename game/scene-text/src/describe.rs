@@ -181,9 +181,19 @@ pub(crate) fn members(
     node: u32,
     written: Option<&Value>,
     text: &str,
+    visit: impl FnMut(&Member, Option<&str>, Option<&str>),
+) {
+    own_members(desc, unwrapped(desc, node), written, text, visit);
+}
+
+fn own_members(
+    desc: &Desc,
+    node: u32,
+    written: Option<&Value>,
+    text: &str,
     mut visit: impl FnMut(&Member, Option<&str>, Option<&str>),
 ) {
-    let Node::Record(_, _, _, members) = desc.node(unwrapped(desc, node)) else {
+    let Node::Record(_, _, _, members) = desc.node(node) else {
         return;
     };
     for (i, m) in members.iter().enumerate() {
@@ -217,9 +227,24 @@ fn hints(desc: &Desc, node: u32) -> String {
     format!("{{\"extent\":{extent},\"step\":{step},\"group\":{group},\"kind\":{kind}}}")
 }
 
-fn fields(desc: &Desc, node: u32, written: Option<&Value>, text: &str, source: bool) -> String {
+pub(crate) fn fields(
+    desc: &Desc,
+    node: u32,
+    written: Option<&Value>,
+    text: &str,
+    source: bool,
+) -> String {
+    own_fields(desc, unwrapped(desc, node), written, text, source)
+}
+
+/// A variant owns its positional members even when it has just one.
+pub(crate) fn command_fields(desc: &Desc, node: u32) -> String {
+    own_fields(desc, node, None, "", false)
+}
+
+fn own_fields(desc: &Desc, node: u32, written: Option<&Value>, text: &str, source: bool) -> String {
     let mut out = Vec::new();
-    members(desc, node, written, text, |m, effective, raw| {
+    own_members(desc, node, written, text, |m, effective, raw| {
         let nested = effective.and_then(crate::parse::parsed_value);
         let children = fields(
             desc,

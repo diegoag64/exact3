@@ -323,3 +323,8 @@ impl Data for String {
 }
 
 impl OwnedField for String {}
+/// An enum of development commands; its declaration is absent from a delivery.
+pub trait DevelopmentCommands: Data {
+    /// The qualified declaration name, following the core's reserved topic prefix.
+    const NAME: &'static str;
+}

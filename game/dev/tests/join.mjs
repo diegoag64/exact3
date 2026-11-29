@@ -1,6 +1,7 @@
 // The real panel, resident checker and Plant Life page meet on presented pixels (LLP 1183.012).
 import { assertBunVersion } from '../../web/bun-pin.mjs';
 assertBunVersion();
+import { messageDrivers } from '../../web/tests/messages.mjs';
 const { default: assert } = await import('node:assert/strict');
 const { readFile } = await import('node:fs/promises');
 const { loadavg } = await import('node:os');
@@ -13,6 +14,7 @@ const { checkerBinary } = await import('../checker.mjs');
 const { make } = await import('../../fixtures/plant-life/art/pin.mjs');
 const { copiedLooks, picture, delivery, observeRendering, sameCanvas } = await import('./join-delivery.mjs');
 const { call, frames } = await import('../../web/tests/browser.mjs');
+const { commandMeeting } = await import('./join-commands.mjs');
 const { runSeed, seedReasons } = await import('./join-seeds.mjs');
 
 const argv = process.argv, option = flag => argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : '';
@@ -21,7 +23,7 @@ const SUN = 'Daylight/clear/sun_strength', COLOUR = 'Daylight/clear/sun_noon', F
 const tracked = 'game/fixtures/plant-life/looks/picture.scene', before = await readFile(tracked);
 if (argv.includes('--seeds')) {
   for (const name of ['', 'table-bake', ...Object.keys(seedReasons)]) {
-    const child = Bun.spawn([process.execPath, import.meta.path, ...(name ? ['--seed', name, '--count', '3', '--runs', '1', '--skip-deliveries'] : [])], { stdout: 'pipe', stderr: 'pipe' });
+    const child = Bun.spawn([process.execPath, import.meta.path, ...(name ? ['--seed', name, '--count', '3', '--runs', '1', ...(name === 'delivery-not-restored' ? [] : ['--skip-deliveries'])] : [])], { stdout: 'pipe', stderr: 'pipe' });
     const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     assert.equal(code, 0, `${name || 'meeting'}: ${out.slice(-3000)} ${err.slice(-1000)}`);
     assert(out.includes(name ? `"seedRefused":"${name}"` : '"meeting":"PASS"'), `${name}: no completed acceptance proof`);
@@ -46,6 +48,10 @@ const result = await runSeed(owner, async () => {
     const browser = await steps.launch(choose({ needs: ['gpu'] }).executable, 'join');
     const garden = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     const rendering = await observeRendering(garden, browser, text => {
+      if (seed === 'command-not-queued') {
+        const changed = text.replace("invoke('input'); schedule(); return { ok: true, tick: String(at) };", "return { ok: true, tick: String(at) };");
+        applied = changed !== text; return changed;
+      }
       if (seed !== 'without-present') return text;
       const changed = text.replace("invoke('looks'); await draw(1, false);", "invoke('looks');");
       applied = changed !== text;
@@ -72,8 +78,11 @@ const result = await runSeed(owner, async () => {
       tablePart = (await readFile(output)).toString('hex');
     }
     checker.ask = async request => {
+      if (seed === 'command-extent-ignored' && request.op === 'command' && request.value.includes('24')) { request = { ...request, value: request.value.replace('24', '18') }; applied = true; }
       const from = performance.now(), answer = await ask(request);
       work.push({ op: request.op, ms: performance.now() - from });
+      if (seed === 'command-count-dropped' && request.op === 'describe') { for (const c of answer.commands) if (c.name === 'DevFill') { c.fields = []; applied = true; } }
+      if (seed === 'command-hints-dropped' && request.op === 'describe') { answer.commands = []; applied = true; }
       if (seed === 'hints-dropped' && request.op === 'describe') for (const row of answer.rows) for (const field of row.fields) {
         applied ||= Boolean(field.hints?.extent);
         delete field.hints;
@@ -82,6 +91,7 @@ const result = await runSeed(owner, async () => {
       return answer;
     };
     const presents = () => garden.evaluate(() => window.tunePresented ?? []);
+    await messageDrivers.development.run({ browser, origin });
     async function open() {
       await garden.goto(`${origin}/index.html?held`);
       await garden.evaluate(() => window.game);
@@ -217,10 +227,14 @@ const result = await runSeed(owner, async () => {
       await new Promise(() => {});
     }
     if (!argv.includes('--skip-deliveries')) {
-      await delivery(browser, file, saved, session.last.part, savedFrame);
-      for (const { text, part, frame } of references.values()) await delivery(browser, file, text, part, frame);
-      await delivery(browser, file, original, first.part, pinned);
+      const restore = seed !== 'delivery-not-restored';
+      applied ||= !restore;
+      await delivery(browser, file, saved, session.last.part, savedFrame, restore);
+      for (const { text, part, frame } of references.values()) await delivery(browser, file, text, part, frame, restore);
+      await delivery(browser, file, original, first.part, pinned, restore);
+      assert.equal(await readFile(file, 'utf8'), saved, 'delivery samples preserve the serving look text');
     }
+    await commandMeeting({ panel, garden, session, file, changed });
     console.log(JSON.stringify({ meeting: 'PASS', counts: { drags: runs * count, putBack: runs, stale: 1, reload: 1, saves: 1 }, readings }));
     await steps.close('join');
   } finally {

@@ -50,7 +50,7 @@ export const loader = source =>
 
 /** The page's elements the panel finds by id, and a document over them. */
 export function page() {
-  const roots = ['status', 'count', 'save', 'unsaveable', 'again', 'broken', 'types'].map(id => Object.assign(new Element(id === 'save' || id === 'again' ? 'button' : 'div'), { id }));
+  const roots = ['status', 'count', 'save', 'unsaveable', 'again', 'broken', 'types', 'commands'].map(id => Object.assign(new Element(id === 'save' || id === 'again' ? 'button' : 'div'), { id }));
   const byId = id => under(roots, n => n.id === id)[0] ?? null;
   const document = { createElement: tag => new Element(tag), getElementById: byId, activeElement: null };
   return { roots, byId, document, buttons: () => under(roots, n => n.tagName === 'BUTTON') };

@@ -7,10 +7,10 @@ use exact_game_scenario::{Scenario, Start, Step};
 fn milliseconds_wait_for_a_tick_survive_a_save_and_match_the_command() {
     let mut received = Sim::new::<PlantLife>(Args::default(), 7, IDENTITY).unwrap();
     let mut expected = Sim::new::<PlantLife>(Args::default(), 7, IDENTITY).unwrap();
-    received.send(AWAY, 3_600_000u64);
+    received.send(AWAY, 3_600_000u64).unwrap();
     let mut loaded = Sim::load::<PlantLife>(&received.save()).unwrap();
     assert_eq!(loaded.tick(), received.tick());
-    expected.send(COMMAND, Command::Away(108_000));
+    expected.send(COMMAND, Command::Away(108_000)).unwrap();
     received.step(1);
     loaded.step(1);
     expected.step(1);

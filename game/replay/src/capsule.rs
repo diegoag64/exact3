@@ -231,6 +231,21 @@ impl Capsule {
             })
     }
     pub(crate) fn validate(&self, _options: &crate::codec::CodecOptions) -> Result<(), Error> {
+        for event in self.pending.iter().chain(
+            self.records
+                .iter()
+                .flat_map(|r| r.frames.iter().flat_map(Frame::events)),
+        ) {
+            exact_game_core::development::capsule_input(event).map_err(Error)?;
+        }
+        for save in self
+            .starting_save
+            .iter()
+            .chain(self.checkpoints.iter().map(|(_, save)| save))
+        {
+            exact_game_core::Sim::inspect_capsule(save)
+                .map_err(|e| Error(crate::cause::load(e)))?;
+        }
         let h = &self.header;
         if h.hash_every == 0 || h.end_tick < h.start_tick {
             return Err(refusal::tick_range());

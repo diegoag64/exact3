@@ -151,6 +151,7 @@ extern crate self as exact_game_core;
 pub mod authoring;
 mod chance;
 mod deadlines;
+pub mod development;
 mod diff;
 pub mod engine;
 mod hier;
@@ -205,7 +206,9 @@ pub use diff::{first_difference, first_difference_shallow, Difference, Section};
 pub use exact_game_data::{authored, Data};
 #[doc(hidden)]
 pub use exact_game_derive::look_bytes;
-pub use exact_game_derive::{components, Data};
+pub use exact_game_derive::{
+    components, development, development_commands, development_only, Data,
+};
 pub use exact_game_store::{
     Bundle, Class, Component, Counters, Dense, Entity, Fault, Fetch, Iter, Kind, ListId, Listed,
     Mut, Page, Pages, Query, Reads, Ref, Revision, Rows, RowsOwned, Run, Stored, Term,

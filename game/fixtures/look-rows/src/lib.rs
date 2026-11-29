@@ -25,8 +25,21 @@ components! { saved: [Body], }
 const KEYS: [&str; 6] = ["one", "two", "three", "four", "five", "six"];
 authored! { pub Listed { params: [], tables: [], looks: [Colour => &KEYS, Size => &KEYS] } }
 pub struct Picture;
+#[development_commands]
+#[derive(Clone, Copy, Data)]
+pub enum Development {
+    Shift {
+        #[hint(0..=8, step = 1, group = "picture")]
+        amount: u8,
+    },
+}
 impl Game for Picture {
     type Args = Args;
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    fn finalize_description(description: &mut authoring::Description) {
+        development! { description.commands::<Development>(); }
+        let _ = description;
+    }
     fn registration() -> Registration {
         Registration::new().list(list()).list(exact_game_2d::list())
     }
@@ -44,7 +57,21 @@ impl Game for Picture {
             ));
         }
     }
-    fn tick(_: &mut World, _: &Input, _: &Args) {}
+    fn tick(_w: &mut World, _input: &Input, _: &Args) {
+        development! {
+            for command in _input.development::<Development>() {
+                if let Ok(Development::Shift { amount }) = command {
+                    let mut entities = Vec::new();
+                    _w.query::<&Body>().for_each_entity(|e, _| entities.push(e));
+                    for entity in entities {
+                        if let Some(mut pose) = _w.get_mut::<Transform>(entity) {
+                            pose.0.translation.y = amount as f32;
+                        }
+                    }
+                }
+            }
+        }
+    }
     fn present(w: &Read, p: &mut Present, _: &Settings) {
         p.each::<Body>(w, |_, _body, out| {
             let key = KEYS[_body.0 as usize];

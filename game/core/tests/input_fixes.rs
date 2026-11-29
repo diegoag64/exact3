@@ -389,7 +389,7 @@ fn queued_record_replays_pause_without_losing_stamps() {
             1 => input(&mut live, InputKind::Pressed("jump".into())),
             2 => pause(&mut live, true),
             3 => input(&mut live, InputKind::Released("jump".into())),
-            4 => live.send("note", 7u32),
+            4 => live.send("note", 7u32).unwrap(),
             5 => {
                 live.input(InputEvent {
                     at: Tick(20),

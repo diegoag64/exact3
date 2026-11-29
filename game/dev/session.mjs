@@ -286,6 +286,17 @@ export class Session {
       return this.answer({ ...now, types, conflicts: [...this.conflicts.values()], digest: this.last?.digest });
     });
   }
+  command(path, value) {
+    return this.serial(async () => {
+      if (typeof path !== 'string' || typeof value !== 'string') return this.answer({ ok: false, refused: 'request', message: 'command takes its declared path and field text' });
+      await this.refresh();
+      if (this.broken) return this.answer(this.broken);
+      const checked = await this.ask('command', new Map(), { path, value });
+      if (!checked.ok) return this.answer(checked);
+      if (!this.dispatch) return this.answer({ ok: false, refused: 'page', message: 'open one game page before sending a command' });
+      return this.answer(await this.dispatch(checked));
+    });
+  }
   set(path, value, revision) {
     return this.serial(async () => {
       if (typeof path !== 'string' || !['string', 'number'].includes(typeof value) || revision !== undefined && !Number.isInteger(revision)) return this.answer({ ok: false, refused: 'request', message: 'set takes a path, a value and optionally the integer revision its caller saw' });

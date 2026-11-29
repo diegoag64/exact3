@@ -50,6 +50,7 @@ process.env.EXACT_LOOK_ROWS_EXACT_GAME_PLANT_LIFE = resolve('game/fixtures/plant
 process.env.EXACT_LOOK_DESCRIPTION_EXACT_GAME_PLANT_LIFE = description.readBigUInt64LE(description.length - 8).toString();
 const SESSION = JSON.parse(execFileSync('cargo', ['run', '-q', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--example', 'session'], { encoding: 'utf8' }));
 // The pinned frames drawn natively, as this page draws them (`examples/frame.rs`), built before any browser runs.
+const developmentSave = await cargoArtifact(['build', '-q', '--release', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--example', 'development_save'], { name: 'development_save', kind: 'example', executable: true }, { env: { CARGO_ENCODED_RUSTFLAGS: '--cfg=exact_game_development' } });
 const frameTarget = resolve('game/fixtures/plant-life/target/frame');
 const frameBinary = await cargoArtifact(['build', '-q', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--example', 'frame'], { name: 'frame', kind: 'example', executable: true }, { env: { CARGO_TARGET_DIR: frameTarget } });
 /** The SHA-256 of the first, opening, night, storm, grown, twilight, rain, snow and overview frames native sessions draw from the assets served in `directory`, attached at a view's CSS size and ratio and then resized to where the page settled. */
@@ -443,7 +444,9 @@ async function play(browser, origin, profile, directory, owner) {
     assert.equal(await prompt(), stopped, `${profile}: a pad button left by focus stops walking`);
     // A backpack sold out from its third page, then filled again: the page shows its first.
     const hours = BigInt(2 * 60 * 60 * 30);
-    await command({ name: 'Fill', 0: 400 }); await command({ name: 'Away', 0: hours }); await command({ name: 'HarvestAll' });
+    const heldSave = await call(page, 'save');
+    const filled = execFileSync(developmentSave, { input: Buffer.from(heldSave.bytes).toString('hex'), encoding: 'utf8' }).trim();
+    await call(page, 'load', { ...heldSave, bytes: [...Buffer.from(filled, 'hex')] }); await command({ name: 'Away', 0: hours }); await command({ name: 'HarvestAll' });
     for (const _ of [0, 1]) { await page.click('#bag-next'); await settle(); await advance(1); }
     assert.match(await text('#bag-page'), /^Page 3 of/, `${profile}: the backpack's third page`);
     await page.click('#sell-all'); await settle(); await advance(1); await settle(); await advance(1);

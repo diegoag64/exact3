@@ -18,7 +18,7 @@ fn mature(plants: u32, seeded: Seeded) -> Garden {
         },
         3,
     );
-    g.send(Command::Fill(plants));
+    g.develop(Development::DevFill(plants));
     g.step(s(16 * 60));
     g.send(Command::HarvestAll);
     g.step(s(16 * 60));

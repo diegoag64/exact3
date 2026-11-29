@@ -3,6 +3,10 @@
 //! Plant Life's simulation alone, as the hostless scenario does.
 #![forbid(unsafe_code)]
 
+#[cfg(all(target_arch = "wasm32", any(debug_assertions, exact_game_development)))]
+#[path = "../tests/support/development.rs"]
+mod development;
+
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use exact_game_plant_life::PlantLife;
@@ -12,6 +16,10 @@ mod wasm {
         drive_run(s) -> u32 = run(s);
         drive_output(s) -> *const u8 = s.output.as_ptr();
         drive_output_len(s) -> u32 = s.output.len() as u32;
+    }
+    #[cfg(any(debug_assertions, exact_game_development))]
+    exact_game_web::calls! {
+        development_hash(s) -> u64 = { let _ = s; crate::development::hash() };
     }
 
     fn run(s: &mut exact_game_web::Session) -> u32 {

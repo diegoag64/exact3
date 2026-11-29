@@ -235,6 +235,54 @@ function textControl(f, why) {
 
 const CONTROLS = { slider: numberControl, number: numberControl, colour: colourControl, list: listControl, switch: switchControl, choice: choiceControl };
 
+let commandShape = '';
+const commands = new Map();
+function commandDefault(f) {
+  if (f.value !== null) return f.value;
+  const s = bare(f.shape), list = listOf(f);
+  if (NUMBER.test(s.kind)) return String(f.hints.extent?.[0] ?? 0);
+  if (s.kind === 'bool') return 'false';
+  if (s.kind === 'enum') return choices(s)[0] ?? null;
+  if (list) return f.unit === 'srgb8' ? '#000000' + (list.n === 4 ? 'ff' : '') : `[${Array(list.n).fill('0').join(', ')}]`;
+  return null;
+}
+/** Command drafts belong to their buttons, never to a look value or its revision. */
+function buildCommands(list) {
+  const shape = JSON.stringify(list);
+  if (commandShape === shape) return;
+  commandShape = shape;
+  commands.clear();
+  const sections = list.map(command => {
+    const note = el('p', { className: 'note' }, { 'aria-live': 'polite' });
+    const button = el('button', { type: 'button', textContent: command.name });
+    const entry = { note, button, busy: false, fields: [] };
+    commands.set(command.path, entry);
+    const controls = command.fields.map(field => {
+      const f = { ...field, path: `command/${command.path}/${field.name}`, row: command.name, key: 'command', hints: { extent: null, step: null, group: null, kind: null, ...field.hints } };
+      f.value = commandDefault(f);
+      const draft = { name: f.name, value: f.value, refused: f.value === null };
+      entry.fields.push(draft);
+      const changed = value => { draft.value = value; draft.refused = false; note.textContent = ''; };
+      const refused = why => { draft.refused = true; note.textContent = why; };
+      const kind = shapeOf(f), control = CONTROLS[kind]?.(f, changed, refused) ?? textControl(f, kind);
+      control.show(f.value);
+      return el('div', { className: 'field' }, {}, el('label', { textContent: f.name, htmlFor: idOf(f.path) }), ...control.parts, control.why);
+    });
+    button.addEventListener('click', () => {
+      if (entry.busy || gone || broken) return;
+      if (entry.fields.some(f => f.refused)) { note.textContent ||= 'complete every command field before pressing'; return; }
+      const values = entry.fields.map(f => f.value);
+      const value = command.form === 'named' ? `{ ${entry.fields.map(f => `${f.name}: ${f.value}`).join(', ')} }`
+        : command.form === 'unit' ? '{}' : values.length === 1 ? values[0] : `(${values.join(', ')})`;
+      entry.busy = button.disabled = true;
+      note.textContent = 'Waiting for admission…';
+      enqueue({ op: 'command', body: { path: command.path, value }, command: entry });
+    });
+    return el('section', {}, { 'aria-label': command.name }, el('h2', { textContent: command.name }), ...controls, button, note);
+  });
+  $('commands')?.replaceChildren(...sections);
+}
+
 /** A field's line: its label, its control, its note, its mark and its conflict, one group named by its
  * label and described by its reason, note and mark; `seen` is the revision its control last showed. */
 function fieldOf(f, seen) {
@@ -358,6 +406,7 @@ function hold(next) {
 
 /** Shows what `describe` answered, rebuilding the controls only where the fields changed (law 12). */
 function render(answer) {
+  buildCommands(answer.commands ?? []);
   const types = {}, prior = new Map([...fields].map(([path, e]) => [path, e.value]));
   // A record is shown by its fields, each a line named `record.field`; those of a record left out are not changed here.
   const flat = (f, row, key, parent = '', outside = false) => {
@@ -400,6 +449,11 @@ function sentence(answer, f) {
 /** Takes the answer to `item`, sent as `body`: an answer older than what the panel holds is dropped (law 7). */
 function receive(item, body, answer) {
   if (answer.refused === 'caller') return stop(answer.message);
+  if (item.op === 'command') {
+    item.command.busy = item.command.button.disabled = false;
+    item.command.note.textContent = answer.ok ? `Admitted at tick ${answer.tick}` : answer.message;
+    return;
+  }
   if (!(answer.revision >= revision)) return;
   // Only an acknowledgement of this queue's preceding edit advances a waiting request.
   if (answer.ok && ['set', 'revert'].includes(item.op)) {
@@ -524,6 +578,13 @@ function stop(reason) {
   saving = false;
   queue.length = 0;
   pending.clear();
+  for (const entry of commands.values()) {
+    if (!entry.busy) continue;
+    entry.note.textContent = entry === busy?.command
+      ? 'The command may already be queued; press again only if you want another command.'
+      : 'The command was not sent; press again when the serving build answers.';
+    entry.busy = entry.button.disabled = false;
+  }
   for (const e of fields.values()) e.control.show(e.value);
   say(`${reason}: nothing more is sent, and the values shown are the last it answered. Start it again and open the address it prints, or ask again.`, true);
   $('again').hidden = false;

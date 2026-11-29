@@ -13,6 +13,7 @@ mod body {
     use super::*;
     include!("../../../../web/fixture/examples/schema/body.rs");
     pub fn print_shapes() {
+        println!("export const developmentCommands = {:?};", development_commands());
         println!("export const input = {};", shape(&InputEvent::shape()));
         println!("export const argumentsShape = {};", shape(&Args::shape()));
         println!(

@@ -158,6 +158,16 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    pub(crate) fn development_pending(&self) -> bool {
+        self.queue.iter().any(crate::development::reserved)
+    }
+
+    pub(crate) fn delivery_checked(&self) -> Result<(), crate::LoadError> {
+        if crate::development::DELIVERY && self.development_pending() {
+            return Err(crate::LoadError::Content(crate::development::delivery()));
+        }
+        Ok(())
+    }
     /// The pending input a save holds, and the moves its host held, which follow it only
     /// when there are any.
     #[inline(never)]

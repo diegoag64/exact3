@@ -243,6 +243,9 @@ impl Desc {
                 listed[role].add(&names[0], &t.path, t.node, read, seeds);
             }
         }
+        description
+            .check_command_extents()
+            .map_err(|e| schema(&e))?;
         let [names, paths] = names_within(&description);
         if !names && !seeds.has(Seed::LongNamesRead) {
             return Err(schema(&format!(

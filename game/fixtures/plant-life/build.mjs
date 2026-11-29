@@ -13,19 +13,20 @@ make(join(import.meta.dir, 'assets/art'));
 const root = join(import.meta.dir, '../../..');
 const contract = process.argv.includes('--contract'), native = process.argv.includes('--window') || contract;
 if (native) {
-  const art = Bun.spawnSync(['sh', 'game/fixtures/plant-life/scripts/art'], { cwd: root, stdio: ['inherit', 'inherit', 'inherit'] });
+  const nativeProfile = process.argv.includes('--release') ? ['--release'] : [];
+  const art = Bun.spawnSync(['sh', 'game/fixtures/plant-life/scripts/art', ...nativeProfile], { cwd: root, stdio: ['inherit', 'inherit', 'inherit'] });
   if (art.exitCode) process.exit(art.exitCode);
   const directory = resolve(import.meta.dir, 'target/art'), bytes = readFileSync(`${directory}/description`);
   const env = { ...process.env, EXACT_LOOK_ROWS_EXACT_GAME_PLANT_LIFE: `${directory}/looks.rs`, EXACT_LOOK_DESCRIPTION_EXACT_GAME_PLANT_LIFE: bytes.readBigUInt64LE(bytes.length - 8).toString() };
   if (contract) {
-    const checked = Bun.spawnSync(['cargo', 'test', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--test', 'build_contract', '--', '--ignored', '--nocapture'], { cwd: root, env, stdio: ['inherit', 'inherit', 'inherit'] });
+    const checked = Bun.spawnSync(['cargo', 'test', ...nativeProfile, '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--test', 'build_contract', '--', '--ignored', '--nocapture'], { cwd: root, env, stdio: ['inherit', 'inherit', 'inherit'] });
     assert.equal(checked.exitCode, 0, 'the actual package starts from its bake and refuses an undeclared read');
     const stale = `${directory}/stale.rs`, source = readFileSync(env.EXACT_LOOK_ROWS_EXACT_GAME_PLANT_LIFE, 'utf8');
     writeFileSync(stale, source.replace(/^(\("[^"]+", )\d+/, (_, prefix) => `${prefix}0`));
     const refused = Bun.spawnSync(['cargo', 'check', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--lib', '--release', '--target', 'wasm32-unknown-unknown'], { cwd: root, env: { ...env, EXACT_LOOK_ROWS_EXACT_GAME_PLANT_LIFE: stale } });
     assert.notEqual(refused.exitCode, 0, 'a stale Plant Life bake compiled');
     assert.match(refused.stdout.toString() + refused.stderr.toString(), /look rows name another description/);
-    console.log('PASS Plant Life finalized bake, typed undeclared key, stale delivery bake');
+    console.log('PASS Plant Life package bake contract');
     process.exit(0);
   }
   const args = process.argv.slice(2).filter(a => !['--release', '--gallery'].includes(a));

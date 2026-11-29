@@ -15,6 +15,7 @@ mod bake;
 mod command;
 mod desc;
 mod describe;
+mod development;
 mod edit;
 mod inspect;
 mod lex;

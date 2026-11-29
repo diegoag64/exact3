@@ -11,11 +11,11 @@ import { extname, join, resolve } from 'node:path';
 import { checkerBinary, resident } from './checker.mjs';
 import { ending, Session } from './session.mjs';
 
-const CHANGES = ['set', 'revert', 'save'];
+const CHANGES = ['set', 'revert', 'save', 'command'];
 
 /** The answer of a request under `/tune/`, or null for any other path. A change without
  * `token`, or any request from a host or an `Origin` other than `origin`, is refused. */
-export function tune(session, { token, origin, stream = () => null }) {
+export function tune(session, { token, origin, stream = () => null, receipt = () => ({ ok: false, refused: 'receipt' }) }) {
   return async request => {
     const { pathname, origin: host } = new URL(request.url);
     if (!pathname.startsWith('/tune/')) return null;
@@ -33,6 +33,8 @@ export function tune(session, { token, origin, stream = () => null }) {
       changed: () => session.changed(),
       revert: () => session.revert(body.path ?? undefined, body.revision),
       save: () => session.save(),
+      command: () => session.command(body.path, body.value),
+      answer: () => receipt(body),
     };
     const refused = { ok: false, refused: 'request', message: `/tune/${op} is not a request: ask ${Object.keys(ops).join(', ')}` };
     return Response.json(ops[op] ? await ops[op]() : refused);
@@ -57,13 +59,41 @@ async function served(dist, pathname) {
 /** Serves `dist` and `session` on the loopback address; `address` is the panel's, with its token. */
 export function start({ session, dist, port = 8000, token = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString('hex') }) {
   const streams = new Set(), now = () => `data: ${JSON.stringify({ revision: session.revision, part: session.last?.part, digest: session.last?.digest })}\n\n`;
+  const pending = new Map();
+  const refuse = message => ({ ok: false, refused: 'page', message });
+  const finish = (id, answer) => {
+    const held = pending.get(id);
+    if (!held) return { ok: false, refused: 'receipt', message: 'this command is no longer awaiting an answer' };
+    clearTimeout(held.timer);
+    pending.delete(id);
+    held.resolve(answer);
+    return { ok: true };
+  };
+  const receipt = ({ id, ok, tick, message }) => {
+    if (typeof id !== 'string' || typeof ok !== 'boolean' || (ok ? typeof tick !== 'string' || !/^\d+$/.test(tick) : typeof message !== 'string')) return { ok: false, refused: 'receipt', message: 'answer with the command identity and its admission or refusal' };
+    return finish(id, ok ? { ok, tick } : refuse(message));
+  };
+  session.dispatch = command => {
+    if (streams.size !== 1) return Promise.resolve(refuse('open exactly one game page before sending a command'));
+    if (command.payload.length > 131072) return Promise.resolve(refuse('a command exceeds 64 KiB; send a smaller command'));
+    const stream = [...streams][0], id = crypto.randomUUID();
+    return new Promise(resolve => {
+      const timer = setTimeout(() => finish(id, refuse('the page did not answer; the command may be queued: inspect the game before pressing again')), 2500);
+      pending.set(id, { resolve, timer, stream });
+      try { stream.enqueue(`event: command\ndata: ${JSON.stringify({ id, topic: command.topic, payload: command.payload })}\n\n`); }
+      catch { finish(id, refuse('the game page disconnected; open it before sending a command')); }
+    });
+  };
   const stream = () => {
     let held;
     const start = c => {
       streams.add((held = c));
       c.enqueue(now());
     };
-    const body = new ReadableStream({ start, cancel: () => void streams.delete(held) });
+    const body = new ReadableStream({ start, cancel: () => {
+      streams.delete(held);
+      for (const [id, p] of pending) if (p.stream === held) finish(id, refuse('the page disconnected before answering; inspect the game before pressing again'));
+    } });
     return new Response(body, { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' } });
   };
   let answer, told = session.last;
@@ -78,7 +108,7 @@ export function start({ session, dist, port = 8000, token = Buffer.from(crypto.g
   };
   const server = Bun.serve({ port, hostname: '127.0.0.1', idleTimeout: 0, fetch });
   const origin = `http://127.0.0.1:${server.port}`;
-  answer = tune(session, { token, origin, stream });
+  answer = tune(session, { token, origin, stream, receipt });
   return { server, token, origin, address: `${origin}/tune/panel#${token}` };
 }
 

@@ -4,7 +4,7 @@
 //! the garden drawn with its art, every group arrived.
 //! A reading, not a check:
 //!
-//! `cargo test --release -p exact-game-plant-life --test frame -- --ignored --nocapture`
+//! `RUSTFLAGS="--cfg exact_game_development" cargo test --release -p exact-game-plant-life --test frame -- --ignored --nocapture`
 
 mod support;
 
@@ -41,7 +41,7 @@ fn the_cost_of_a_frame_of_the_drawn_garden() {
                 let mut g = Garden::of(
                     exact_game_core::Sim::new::<Drawn>(Args::default(), 3, IDENTITY).unwrap(),
                 );
-                g.send(Command::Fill(plants));
+                g.develop(Development::DevFill(plants));
                 if !smooth {
                     g.tap("smooth");
                 }

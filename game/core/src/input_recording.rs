@@ -2,6 +2,7 @@ use super::{QueuedLog, Trace};
 use std::{cell::RefCell, rc::Rc};
 
 struct Detached {
+    capsule: bool,
     generation: usize,
     log: QueuedLog,
 }
@@ -28,6 +29,7 @@ impl InputRecording {
             let mut trace = self.trace.borrow_mut();
             self.detached = Some(Detached {
                 generation: trace.generation,
+                capsule: trace.capsule,
                 log: std::mem::take(&mut trace.log),
             });
             trace.active = false;
@@ -46,6 +48,7 @@ impl InputRecording {
         );
         let detached = self.detached.take().expect("a detached recording");
         trace.generation = detached.generation;
+        trace.capsule = detached.capsule;
         trace.log = detached.log;
         trace.active = true;
     }
@@ -57,6 +60,23 @@ impl Drop for InputRecording {
             trace.active = false;
             trace.log = Rc::default();
         }
+    }
+}
+
+impl crate::Sim {
+    /// Refuses a capsule start or reattachment with a development message pending.
+    pub fn check_capsule_inputs(&self) -> Result<(), crate::Refused> {
+        if self.input.pending.development_pending() {
+            return Err(crate::Refused::Content(crate::development::recording()));
+        }
+        Ok(())
+    }
+    /// Owns capsule tracing, refusing unmarked development input before it can enter a save or frame.
+    pub fn record_capsule_inputs(&self) -> Result<crate::InputRecording, crate::Refused> {
+        self.check_capsule_inputs()?;
+        let recording = self.record_inputs();
+        self.trace.borrow_mut().capsule = true;
+        Ok(recording)
     }
 }
 

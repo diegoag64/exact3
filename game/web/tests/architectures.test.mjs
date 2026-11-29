@@ -60,3 +60,13 @@ test('the architecture status self-check refuses helpers changed to accept every
     assert.notEqual(await run(seeded), 0, `${helper} accepting everything passed its self-check`);
   }
 });
+
+test('the development architecture digest retains its unsigned high bit', async () => {
+  const source = await readFile('game/fixtures/plant-life/scripts/three-architectures', 'utf8');
+  const expression = source.match(/console\.log\(("0x"\+.*?)\);'/)[1];
+  const check = text => assert.equal(new Function('e', `return ${text}`)({ session_new: () => 1, development_hash: () => -1n }), '0xffffffffffffffff');
+  check(expression);
+  const signed = expression.replace('BigInt.asUintN(64, ', '(');
+  assert.notEqual(signed, expression);
+  assert.throws(() => check(signed), /strictly equal/);
+});

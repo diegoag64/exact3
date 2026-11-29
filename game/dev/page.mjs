@@ -27,7 +27,7 @@ export function follower(install, told = message => console.warn(message)) {
  * is closed, opened again on `pageshow`. The page's lifecycle is followed from the call, so a page
  * hidden while its game is still coming opens nothing until it is shown. A page with no `looks`
  * opens nothing and is told so once. */
-export async function subscribe(win, open, told = message => console.warn(message)) {
+export async function subscribe(win, open, told = message => console.warn(message), answer = body => fetch('/tune/answer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })) {
   let source = null, closed = false, hidden = false, start = () => {};
   const end = () => {
     source?.close();
@@ -42,12 +42,20 @@ export async function subscribe(win, open, told = message => console.warn(messag
     start();
   });
   const game = await Promise.resolve(win.game).catch(() => null);
-  if (typeof game?.looks !== 'function') return void told('this page takes no look part, so it follows no tuning session; fix: list the game\'s look rows so its page is built with them');
+  if (typeof game?.looks !== 'function' && typeof game?.development !== 'function') return void told('this page takes no look part, so it follows no tuning session; fix: list the game\'s look rows so its page is built with them');
   const f = follower(bytes => game.looks(bytes), told);
   start = () => {
     if (source || closed || hidden) return;
     source = open();
-    source.addEventListener('message', f.hear);
+    if (typeof game.looks === 'function') source.addEventListener('message', f.hear);
+    source.addEventListener('command', async event => {
+      const { id, topic, payload } = JSON.parse(event.data);
+      let result;
+      try { result = await game.development(topic, bytesOf(payload)); }
+      catch (error) { result = { ok: false, message: String(error.message ?? error) }; }
+      try { await answer({ id, ...result }); }
+      catch (error) { told(`the command answer could not reach the serving build: ${error.message}`); }
+    });
   };
   const close = game.close;
   if (typeof close === 'function') {

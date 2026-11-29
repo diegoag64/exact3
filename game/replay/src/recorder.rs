@@ -66,6 +66,8 @@ impl Recorder {
             hash_every <= crate::capsule::HASH_INTERVAL_CEILING,
             "use a recording interval of at most 64 ticks: a capsule with a longer one is refused"
         );
+        sim.check_capsule_inputs()
+            .map_err(|e| Error(crate::cause::refused(e)))?;
         let save = sim.save();
         let info = Sim::inspect(&save).expect("core save reader reads core output");
         let capsule = Capsule {
@@ -110,7 +112,10 @@ impl Recorder {
             queued: vec![],
             rule: None,
             work: [0; 2],
-            recording: Some(sim.record_inputs()),
+            recording: Some(
+                sim.record_capsule_inputs()
+                    .map_err(|e| Error(crate::cause::refused(e)))?,
+            ),
             lifetime: sim.lifetime().clone(),
             limit: MAX_CAPSULE_BYTES,
             #[cfg(debug_assertions)]
@@ -210,13 +215,18 @@ impl Recorder {
     /// Resumes the same recording and input log after a detach; refuses a world of
     /// another history (E0960).
     pub fn attach(&mut self, sim: &Sim) -> Result<(), Error> {
+        sim.check_capsule_inputs()
+            .map_err(|e| Error(crate::cause::refused(e)))?;
         if *sim.lifetime() != self.lifetime {
             return Err(refusal::recorder_history());
         }
         match &mut self.recording {
             Some(recording) => recording.attach(),
             None => {
-                self.recording = Some(sim.record_inputs());
+                self.recording = Some(
+                    sim.record_capsule_inputs()
+                        .map_err(|e| Error(crate::cause::refused(e)))?,
+                );
                 self.seen = sim.input_cursor();
             }
         }

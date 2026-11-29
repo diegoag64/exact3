@@ -73,7 +73,17 @@ impl Garden {
 
     /// Sends a command and runs the tick that applies it.
     pub fn send(&mut self, command: Command) {
-        self.sim.send(COMMAND, command);
+        self.sim.send(COMMAND, command).unwrap();
+        self.step(1);
+    }
+
+    pub fn develop(&mut self, command: Development) {
+        self.sim
+            .input(exact_game_core::development::event(
+                self.sim.tick(),
+                command,
+            ))
+            .unwrap();
         self.step(1);
     }
 

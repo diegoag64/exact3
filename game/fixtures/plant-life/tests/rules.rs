@@ -98,7 +98,7 @@ fn shop_restocks_every_five_minutes() {
 
 fn grown(seed: u64, plants: u32, minutes: u64) -> (Vec<u8>, u64) {
     let mut g = Garden::new(seed);
-    g.send(Command::Fill(plants));
+    g.develop(Development::DevFill(plants));
     g.step(s(minutes * 60));
     (garden_digest(&g), g.hash())
 }
@@ -110,7 +110,7 @@ fn same_seed_same_mutations_other_seed_other_mutations() {
     let (c, _) = grown(12, 400, 15);
     assert_eq!((a, ha), (b, hb));
     let mut g = Garden::new(11);
-    g.send(Command::Fill(400));
+    g.develop(Development::DevFill(400));
     g.step(s(15 * 60));
     assert!(
         g.census().mutated > 0,
@@ -127,7 +127,7 @@ fn away_and_played(seeded: Seeded) -> (Garden, Garden) {
         ..Args::default()
     };
     let start = |g: &mut Garden| {
-        g.send(Command::Fill(300));
+        g.develop(Development::DevFill(300));
         g.edit(|w| w.resource_mut::<Farm>().food = 1);
         g.tap("water");
         g.tap("feed");
@@ -333,7 +333,7 @@ fn a_garden_closed_an_hour_grows_by_that_hour() {
 #[test]
 fn save_restore_a_big_garden() {
     let mut g = Garden::new(1);
-    g.send(Command::Fill(2000));
+    g.develop(Development::DevFill(2000));
     g.step(s(5 * 60));
     let mut back = g.reloaded();
     assert_eq!(back.hash(), g.hash());
@@ -346,7 +346,7 @@ fn save_restore_a_big_garden() {
 #[test]
 fn harvest_all_and_sell_all_at_scale() {
     let mut g = Garden::new(2);
-    g.send(Command::Fill(1000));
+    g.develop(Development::DevFill(1000));
     g.step(s(16 * 60));
     let ripe = g.census().ripe;
     assert!(ripe > 1000, "{ripe}");
@@ -378,8 +378,8 @@ fn expand_costs_and_grows() {
 #[test]
 fn two_commands_in_one_tick_both_apply() {
     let mut g = Garden::new(7);
-    g.sim.send(COMMAND, Command::Buy(0));
-    g.sim.send(COMMAND, Command::Buy(0));
+    g.sim.send(COMMAND, Command::Buy(0)).unwrap();
+    g.sim.send(COMMAND, Command::Buy(0)).unwrap();
     g.step(1);
     assert_eq!(g.farm().seeds[0], 3);
 }
@@ -387,7 +387,7 @@ fn two_commands_in_one_tick_both_apply() {
 #[test]
 fn schedule_stays_bounded() {
     let mut g = Garden::new(4);
-    g.send(Command::Fill(500));
+    g.develop(Development::DevFill(500));
     g.step(s(60 * 60));
     // Ripe fruit waits on the vine, so nothing is due for it: the queue holds
     // unripe fruit, growing plants, the shop and the weather.
@@ -597,7 +597,7 @@ fn an_occupied_north_row_guides_planting_after_restore() {
 #[test]
 fn planting_guidance_updates_when_harvesting_or_expanding_a_full_garden() {
     let mut g = Garden::new(7);
-    g.send(Command::Fill(36));
+    g.develop(Development::DevFill(36));
     assert_eq!(hud(&mut g).planting, Planting::Full);
     g.step(s(20) + 3);
     g.tap("act");
@@ -653,7 +653,7 @@ fn stems_and_fruit_keep_the_same_offset_through_growth_and_regrowth() {
             },
             7,
         );
-        g.send(Command::Fill(14));
+        g.develop(Development::DevFill(14));
         let pose = |g: &Garden, e| g.r().require::<WorldPose>(e).0.translation;
         let mut anchors = Vec::new();
         g.r()
@@ -892,7 +892,7 @@ fn presenting_plays_the_same_garden() {
             },
             3,
         );
-        g.send(Command::Fill(100));
+        g.develop(Development::DevFill(100));
         coins(&mut g, 10_000);
         g.send(Command::Expand);
         for _ in 0..60 {
@@ -926,7 +926,7 @@ fn presenting_plays_the_same_garden() {
 #[test]
 fn fruit_hangs_on_its_plant_and_presents_its_mutations() {
     let mut g = Garden::new(5);
-    g.send(Command::Fill(28));
+    g.develop(Development::DevFill(28));
     g.step(s(900));
     g.sim.present(&Settings::default());
     let mut mutated = 0;
@@ -978,7 +978,7 @@ fn the_clock_turns_day_to_night() {
 #[test]
 fn each_kind_of_entity_carries_only_its_own_look() {
     let mut g = Garden::new(1);
-    g.send(Command::Fill(30));
+    g.develop(Development::DevFill(30));
     g.step(s(900));
     g.send(Command::HarvestAll);
     g.sim.present(&Settings::default());
@@ -1003,7 +1003,7 @@ fn each_kind_of_entity_carries_only_its_own_look() {
 #[test]
 fn a_loaded_garden_presents_what_an_incremental_one_does() {
     let mut g = Garden::new(9);
-    g.send(Command::Fill(20));
+    g.develop(Development::DevFill(20));
     for _ in 0..8 {
         g.step(s(30));
         g.sim

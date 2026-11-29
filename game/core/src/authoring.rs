@@ -6,6 +6,9 @@
 
 use crate::data;
 
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+mod command_value;
+
 pub use crate::look_read::{look_bake, LookBake};
 pub use data::{LookKind, Row, TableKind, TableRow};
 
@@ -77,6 +80,7 @@ pub use described::{
 pub fn describe<G: crate::Game, A: Authored>() -> Result<Description, String> {
     let mut description = described::describe::<G, A>(true)?;
     G::finalize_description(&mut description);
+    crate::development! { description.check_command_extents()?; }
     Ok(description)
 }
 
@@ -187,6 +191,8 @@ mod described {
         Look,
         /// A required look key: the tool's path is its key, its node the row type.
         LookKey,
+        /// One enum of development commands, exported only by development tools.
+        Commands,
     }
 
     /// One shape, with what [`About`] adds. A child is named by its index in `nodes`.
@@ -393,6 +399,83 @@ mod described {
     }
 
     impl Description {
+        /// The numeric leaf behind transparent positional records and hints.
+        /// Returns none for a nonnumeric shape or an invalid node chain.
+        pub fn numeric_kind(&self, mut node: u32) -> Option<u8> {
+            for _ in 0..self.nodes.len() {
+                match self.nodes.get(node as usize)? {
+                    Node::Leaf(kind @ 1..=10) => return Some(*kind),
+                    Node::Hint { node: inner, .. } => node = *inner,
+                    Node::Record(_, _, Form::Positional, members) if members.len() == 1 => {
+                        node = members[0].node;
+                    }
+                    _ => return None,
+                }
+            }
+            None
+        }
+
+        /// Refuses incomparable extents, invalid bounds and defaults outside their extents.
+        pub fn check_command_extents(&self) -> Result<(), String> {
+            for tool in self.tools.iter().filter(|t| t.role == Role::Commands) {
+                let mut seen = vec![false; self.nodes.len()];
+                let mut pending = vec![(tool.node, tool.path.clone())];
+                while let Some((at, path)) = pending.pop() {
+                    let Some(visited) = seen.get_mut(at as usize) else {
+                        return Err("export a valid command description".into());
+                    };
+                    if *visited {
+                        continue;
+                    }
+                    *visited = true;
+                    match &self.nodes[at as usize] {
+                        Node::Hint { node, extent, .. } => {
+                            if let Some([lo, hi]) = extent {
+                                if !lo.is_finite()
+                                    || !hi.is_finite()
+                                    || lo > hi
+                                    || self.numeric_kind(*node).is_none()
+                                {
+                                    return Err(format!("{}: an extent needs a number or transparent numeric wrapper and finite ordered bounds; change the field or remove its extent", tool.path));
+                                }
+                            }
+                            pending.push((*node, path));
+                        }
+                        Node::Record(_, _, _, members) | Node::Enum(_, _, members) => {
+                            for m in members {
+                                let field = format!("{path}.{}", m.name);
+                                if m.defaulted {
+                                    self.check_command_value(m.node, &m.default)
+                                        .map_err(|e| format!("{field} default: {e}"))?;
+                                }
+                                pending.push((m.node, field));
+                            }
+                        }
+                        Node::Seq { item, .. } | Node::Array { item, .. } | Node::Option(item) => {
+                            pending.push((*item, path))
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        /// Lists a game's one command enum; absent in a delivery. Refuses a second declaration.
+        #[exact_game_derive::development_only]
+        pub fn commands<T: data::DevelopmentCommands>(&mut self) {
+            assert!(
+                !self.tools.iter().any(|t| t.role == Role::Commands),
+                "declare one development command enum"
+            );
+            let node = self.node(&T::shape(), T::about());
+            self.tools.push(Tool {
+                role: Role::Commands,
+                node,
+                path: T::NAME.into(),
+            });
+        }
+
         /// Adds a game's `assets!` declarations (its `ASSETS`), after any added
         /// before: the bake checks them against the files.
         pub fn declare(&mut self, declared: &[super::Declared]) {

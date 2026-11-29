@@ -205,6 +205,7 @@ grow = [
   [2, "The architecture digests' rows add writers that each build in their own workspace's build directory."],
   [2, "The Wharf and Cairn suites build their test targets in the shared build directory."],
   [3, "The loaded-column, scalar continuation and scalar pile checks each build in the shared game directory."],
+  [7, "The development commands' rows add writers that each build in their own workspace's build directory."],
 ]
 
 [measured_seconds]

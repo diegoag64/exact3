@@ -62,8 +62,8 @@ fn check(fault: Fault) -> Result<(), String> {
                 live.advance(10, &Settings::default());
             }
             assert_eq!((live.tick(), live.hash()), (Tick(3), paused));
-            live.send("inbound", 7u64);
-            live.send("inbound", 11u64);
+            live.send("inbound", 7u64).unwrap();
+            live.send("inbound", 11u64).unwrap();
             event(&mut live, InputKind::Released("held".into()));
             event(&mut live, InputKind::Pressed("paused".into()));
             assert!(live.is_paused());
@@ -75,7 +75,7 @@ fn check(fault: Fault) -> Result<(), String> {
                 .all(|(at, e)| *at == Tick(3) && e.at == Tick(3)));
         }
         if tick == 7 {
-            live.send("inbound", 13u64);
+            live.send("inbound", 13u64).unwrap();
         }
         live.step(1);
         recorder.observe(&live).map_err(|e| e.to_string())?;
@@ -280,7 +280,7 @@ fn queue_order(fault: Fault) -> Result<(), Error> {
     recorder.fault = fault;
     live.set_args(Args { paused: true });
     event(&mut live, InputKind::Pressed("held".into()));
-    live.send("inbound", 7u64);
+    live.send("inbound", 7u64).unwrap();
     live.set_args(Args { paused: false });
     // Future stamps keep their queue order across categories too.
     for kind in [
@@ -357,4 +357,83 @@ fn seeded_queue_reordering_is_refused() {
     let error = queue_order(Fault::ReorderRecording).unwrap_err();
     assert!(error.to_string().contains("replay hash"), "{error}");
     eprintln!("queue reordering refused: {error}");
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn unmarked_development_messages_refuse_recording_and_capsule_reading() {
+    let message = InputEvent {
+        at: Tick(0),
+        player: Player(0),
+        kind: InputKind::Message(Inbound {
+            topic: format!("{}probe", development::PREFIX),
+            payload: vec![],
+        }),
+    };
+    let mut live = sim();
+    let mut detached = Recorder::start(&live, 1).unwrap();
+    detached.detach(Some(&live));
+    live.input(message.clone()).unwrap();
+    let before = live.save();
+    let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| detached.attach(&live)));
+    assert_eq!(answer.unwrap().unwrap_err().code(), "E0761");
+    assert_eq!(live.save(), before);
+    drop(detached);
+    let mut live = sim();
+    let recorder = Recorder::start(&live, 1).unwrap();
+    assert!(
+        matches!(live.input(message.clone()), Err(Refused::Content(e)) if e.data.code == "E0761")
+    );
+    let mut capsule = recorder.finish().unwrap();
+    capsule.crashed = true;
+    capsule.pending.push(message.clone());
+    assert_eq!(
+        Replay::open::<Pausing>(&capsule, Identity::default())
+            .err()
+            .expect("an in-memory capsule refuses reserved input")
+            .code(),
+        "E0761"
+    );
+    assert_eq!(
+        Capsule::decode(&capsule.encode()).unwrap_err().code(),
+        "E0761"
+    );
+    capsule.pending.clear();
+    live.input(message).unwrap();
+    assert_eq!(Recorder::start(&live, 1).err().unwrap().code(), "E0761");
+    capsule.starting_save = Some(live.save());
+    assert_eq!(
+        Capsule::decode(&capsule.encode()).unwrap_err().code(),
+        "E0761"
+    );
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn unmarked_development_frame_is_refused_without_a_decode() {
+    let mut live = sim();
+    let mut recorder = Recorder::start(&live, 1).unwrap();
+    live.send("inbound", 7u64).unwrap();
+    live.step(1);
+    recorder.observe(&live).unwrap();
+    let mut capsule = recorder.finish().unwrap();
+    let Frame::Messages { events, .. } = &mut capsule.records[0].frames[0] else {
+        unreachable!()
+    };
+    let InputKind::Message(message) = &mut events[0].kind else {
+        unreachable!()
+    };
+    message.topic = format!("{}probe", development::PREFIX);
+    capsule.rechain();
+    assert_eq!(
+        Supply::new(capsule.clone(), &sim()).err().unwrap().code(),
+        "E0761"
+    );
+    assert_eq!(
+        Replay::open::<Pausing>(&capsule, Identity::default())
+            .err()
+            .unwrap()
+            .code(),
+        "E0761"
+    );
 }

@@ -9,8 +9,7 @@ use exact_game_plant_life::balance::{self, KINDS};
 use exact_game_plant_life::drawn::Drawn;
 use exact_game_plant_life::tuning::{Daylight, Night};
 use exact_game_plant_life::{
-    Args, Census, Command, Farm, Fruit, GardenClock, Plant, Plots, Schedule, Shop, Weather,
-    COMMAND, IDENTITY,
+    Args, Census, Farm, Fruit, GardenClock, Plant, Plots, Schedule, Shop, Weather, IDENTITY,
 };
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -74,6 +73,22 @@ impl State {
     }
 }
 
+/// Queues the fill for the tick that runs next. The fill is one of the game's
+/// development commands, which a delivery refuses, so the garden cells run in a
+/// development build: `run` makes their release binary with
+/// `--cfg=exact_game_development`, and a plain release build stops here and says so.
+fn fill(sim: &mut Sim, plants: u32) {
+    if exact_game_core::development::DELIVERY {
+        panic!("the garden is filled by a development command: build with --cfg=exact_game_development");
+    }
+    exact_game_core::development! {
+        let fill = exact_game_plant_life::Development::DevFill(plants);
+        sim.input(exact_game_core::development::event(sim.tick(), fill))
+            .expect("a development build admits the fill");
+    }
+    let _ = (sim, plants);
+}
+
 /// A filled garden after the fixed part of a cell's script.
 pub fn start<G: exact_game_core::Game<Args = Args>>(plants: u32, state: State) -> Sim {
     start_ticks::<G>(plants, state.ticks())
@@ -82,7 +97,7 @@ pub fn start<G: exact_game_core::Game<Args = Args>>(plants: u32, state: State) -
 /// A filled garden after `ticks` more ticks of the fixed script.
 pub fn start_ticks<G: exact_game_core::Game<Args = Args>>(plants: u32, ticks: u64) -> Sim {
     let mut sim = Sim::new::<G>(Args::default(), 7, IDENTITY).expect("the garden registers");
-    sim.send(COMMAND, Command::Fill(plants));
+    fill(&mut sim, plants);
     sim.step(1);
     sim.step(ticks);
     sim
@@ -105,7 +120,7 @@ pub fn start_drawn_ticks<G: exact_game_core::Game<Args = Args>>(
         })
         .expect("the picture choice is for the fill tick");
     }
-    sim.send(COMMAND, Command::Fill(plants));
+    fill(&mut sim, plants);
     sim.step(1);
     if picture == Picture::Stepped {
         sim.input(exact_game_core::InputEvent {
@@ -770,7 +785,9 @@ pub fn compare(exact2: &str, exact3: &str) -> Result<Agreement, String> {
     Ok(Agreement { compared: a.len() })
 }
 
+// A garden is filled by a development command, so these run where one is admitted.
 #[cfg(test)]
+#[exact_game_core::development_only]
 mod tests {
     use super::*;
 

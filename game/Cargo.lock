@@ -671,6 +671,7 @@ dependencies = [
  "exact-game-derive",
  "exact-game-drift",
  "exact-game-math",
+ "exact-game-replay",
  "exact-game-store",
 ]
 
@@ -946,6 +947,7 @@ dependencies = [
  "exact-game-native-sound",
  "exact-game-post",
  "exact-game-render-core",
+ "exact-game-replay",
  "exact-game-scenario",
  "exact-game-scene-text",
  "exact-game-session",

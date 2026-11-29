@@ -801,7 +801,7 @@ describe('delivery JavaScript bundling and minification', () => {
       'game/web/tests/devices.mjs',
       'package.json',
       'game/web/build.mjs', 'game/web/bun-pin.mjs', 'game/web/store.mjs', 'game/web/plain.mjs',
-      'game/web/build-ledger.mjs',
+      'game/web/build-ledger.mjs', 'game/web/development-scan.mjs',
       'game/web/pages.mjs',
       'game/web/head.mjs',
       'game/post/tests/linked.mjs',
@@ -953,6 +953,7 @@ describe('delivery JavaScript bundling and minification', () => {
       assert(table.files.some(f => f.file === 'wire.mjs'), 'development ships wire.mjs');
       const sources = { './host.mjs': await readFile('game/web/host.mjs', 'utf8'), './worker.mjs': await readFile('game/web/worker.mjs', 'utf8') };
       pageSeams(sources, await selectGame(['--game', 'drift']));
+      sources['./host.mjs'] = sources['./host.mjs'].replace('    firstFrame:', "    development: (topic, bytes) => request('development', { topic, bytes: [...bytes] }),\n    firstFrame:");
       assert.equal(await readFile(join(dev.dir, 'host.mjs'), 'utf8'), marked(soundGate(sources['./host.mjs'].replace('/* BRIDGE_IMPORTS */', ''), false)));
       assert.equal(await readFile(join(dev.dir, 'ring/ring.mjs'), 'utf8'), await readFile('gpu/ring/ring.mjs', 'utf8'));
     } finally {

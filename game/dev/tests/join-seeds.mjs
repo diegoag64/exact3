@@ -1,5 +1,10 @@
 /** Each fault must reach its boundary and fail the named picture or control assertion. */
 export const seedReasons = {
+  'delivery-not-restored': 'delivery samples preserve the serving look text',
+  'command-extent-ignored': 'command SetHour:',
+  'command-not-queued': 'the counted command fills four actual garden cells',
+  'command-count-dropped': 'the positional command generates a count control',
+  'command-hints-dropped': 'the declared hour generates a hinted field',
   'without-present': 'presented lit pixels',
   'hints-dropped': 'labelled sun slider',
   'subscriber-absent': 'subscriber is attached',

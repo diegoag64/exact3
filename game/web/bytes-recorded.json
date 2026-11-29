@@ -2,7 +2,9 @@
   "nightly": {
     "total": 158618,
     "grow": [
-      {"bytes": 344, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"}
+      {"bytes": 344, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
+      {"bytes": 208, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
+      {"bytes": 294, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"}
     ]
   },
   "stable": {
@@ -16,14 +18,17 @@
       {"bytes": 513, "for": "the particle kind in the 2D producer: what a page that does not install it reads with the displayed tick's writer in the tree"},
       {"bytes": 334, "for": "local lights in a lit view and an app's mount of a world: what a page reads with the view's buffers, the clusters and the bounded bridge in the tree"},
       {"bytes": 504, "for": "the page host's lifecycle rules: close, stop, loss, suspension and refusals"},
-      {"bytes": 308, "for": "the page host's lifecycle rules with the particle kind's pictures and Plant Life's art in the tree: close, stop, loss, suspension and refusals"}
+      {"bytes": 308, "for": "the page host's lifecycle rules with the particle kind's pictures and Plant Life's art in the tree: close, stop, loss, suspension and refusals"},
+      {"bytes": 75, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"}
     ],
     "tierAllowance": {"bytes": 19456, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
   },
   "lantern-field": {
     "total": 231142,
     "grow": [
-      {"bytes": 120, "for": "typed particle frame selection with the region and report evaluators omitted from the drawing page"}
+      {"bytes": 120, "for": "typed particle frame selection with the region and report evaluators omitted from the drawing page"},
+      {"bytes": 246, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
+      {"bytes": 129, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"}
     ],
     "tierAllowance": {"bytes": 8192, "for": "every capability crate the tier admits, linked with Lantern Field's own rules and content, reads over the tier's budget for those crates"}
   },
@@ -31,34 +36,41 @@
     "total": 271569,
     "grow": [
       {"bytes": 52, "for": "typed particle frame selection with the region and report evaluators omitted from the drawing page"},
-      {"bytes": 221, "for": "The shared clip interpolation and bounded model admission define the delivery bytes."}
+      {"bytes": 221, "for": "The shared clip interpolation and bounded model admission define the delivery bytes."},
+      {"bytes": 208, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"}
     ],
     "tierAllowance": {"bytes": 48128, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, over Lantern Field's own excess on nightly"}
   },
   "sounding-nightly": {
     "total": 200262,
     "grow": [
-      {"bytes": 431, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"}
+      {"bytes": 431, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
+      {"bytes": 303, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
+      {"bytes": 168, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"}
     ]
   },
   "sounding-stable": {
     "total": 234876,
     "grow": [
-      {"bytes": 395, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"}
+      {"bytes": 395, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
+      {"bytes": 366, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
+      {"bytes": 153, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"}
     ],
     "tierAllowance": {"bytes": 24576, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
   },
   "belfry-nightly": {
     "total": 277127,
     "grow": [
-      {"bytes": 600, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"}
+      {"bytes": 600, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
+      {"bytes": 465, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"}
     ]
   },
   "belfry-stable": {
     "total": 320533,
     "grow": [
       {"bytes": 163, "for": "The shared clip interpolation and bounded model admission define the delivery bytes."},
-      {"bytes": 533, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"}
+      {"bytes": 533, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
+      {"bytes": 482, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"}
     ],
     "tierAllowance": {"bytes": 16384, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
   },
@@ -66,20 +78,24 @@
     "total": 182204,
     "grow": [
       {"bytes": 273, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
-      {"bytes": 3061, "for": "late pictures for sprites and tiles: the pictures example has file pictures that arrive after its first frame, and carries the pending record, the shelf wait and the resolution for them"}
+      {"bytes": 3061, "for": "late pictures for sprites and tiles: the pictures example has file pictures that arrive after its first frame, and carries the pending record, the shelf wait and the resolution for them"},
+      {"bytes": 249, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"}
     ]
   },
   "easel-stable": {
     "total": 206689,
     "grow": [
       {"bytes": 457, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
-      {"bytes": 3196, "for": "late pictures for sprites and tiles: the pictures example has file pictures that arrive after its first frame, and carries the pending record, the shelf wait and the resolution for them"}
+      {"bytes": 3196, "for": "late pictures for sprites and tiles: the pictures example has file pictures that arrive after its first frame, and carries the pending record, the shelf wait and the resolution for them"},
+      {"bytes": 300, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"}
     ]
   },
   "drift-kept-nightly": {
     "total": 162037,
     "grow": [
-      {"bytes": 453, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"}
+      {"bytes": 453, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
+      {"bytes": 125, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
+      {"bytes": 195, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"}
     ]
   },
   "drift-kept-stable": {
@@ -95,34 +111,41 @@
       {"bytes": 651, "for": "the page host's lifecycle rules: close, stop, loss, suspension and refusals"},
       {"bytes": 133, "for": "the page host's lifecycle rules with the particle kind's pictures and Plant Life's art in the tree: close, stop, loss, suspension and refusals"},
       {"bytes": 16, "for": "a refused save kept with its bytes before a fresh world replaces it, in the page that keeps a save"},
-      {"bytes": 343, "for": "a refused save kept in the store's own place under its save and identity, never over an earlier one, and held where it is when it cannot be kept"}
+      {"bytes": 343, "for": "a refused save kept in the store's own place under its save and identity, never over an earlier one, and held where it is when it cannot be kept"},
+      {"bytes": 153, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"}
     ],
     "tierAllowance": {"bytes": 20480, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
   },
   "sounding-kept-nightly": {
     "total": 203602,
     "grow": [
-      {"bytes": 596, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"}
+      {"bytes": 596, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
+      {"bytes": 269, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"}
     ]
   },
   "sounding-kept-stable": {
     "total": 238316,
     "grow": [
       {"bytes": 161, "for": "The shared clip interpolation and bounded model admission define the delivery bytes."},
-      {"bytes": 402, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"}
+      {"bytes": 402, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
+      {"bytes": 251, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"}
     ],
     "tierAllowance": {"bytes": 25600, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
   },
   "host-count-nightly": {
     "total": 162352,
     "grow": [
-      {"bytes": 349, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"}
+      {"bytes": 349, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
+      {"bytes": 181, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
+      {"bytes": 288, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"}
     ]
   },
   "host-count-stable": {
     "total": 183673,
     "grow": [
-      {"bytes": 655, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"}
+      {"bytes": 655, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
+      {"bytes": 222, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
+      {"bytes": 264, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"}
     ],
     "tierAllowance": {"bytes": 19456, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
   },
@@ -144,45 +167,58 @@
   "look-rows-nightly": {
     "total": 140252,
     "grow": [
-      {"bytes": 604, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"}
+      {"bytes": 604, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
+      {"bytes": 147, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
+      {"bytes": 154, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"}
     ]
   },
   "look-rows-plain-nightly": {
     "total": 139616,
     "grow": [
-      {"bytes": 301, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"}
+      {"bytes": 301, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
+      {"bytes": 256, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
+      {"bytes": 320, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"}
     ]
   },
   "look-rows-plain-stable": {
     "total": 162001,
-    "grow": []
+    "grow": [
+      {"bytes": 19, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"}
+    ]
   },
   "look-rows-stable": {
     "total": 162681,
-    "grow": []
+    "grow": [
+      {"bytes": 103, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"}
+    ]
   },
   "wharf-nightly": {
     "total": 240261,
     "grow": [
-      {"bytes": 510, "for": "the planar physics sharing a thin solid's impact among its witnesses, and the renderer naming each shader by key"}
+      {"bytes": 510, "for": "the planar physics sharing a thin solid's impact among its witnesses, and the renderer naming each shader by key"},
+      {"bytes": 341, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"}
     ]
   },
   "cairn-nightly": {
     "total": 269961,
     "grow": [
-      {"bytes": 103, "for": "the spatial physics sharing a thin solid's impact among its witnesses, and the renderer naming each shader by key"}
+      {"bytes": 103, "for": "the spatial physics sharing a thin solid's impact among its witnesses, and the renderer naming each shader by key"},
+      {"bytes": 299, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"}
     ]
   },
   "wharf-stable": {
     "total": 274386,
     "grow": [
-      {"bytes": 678, "for": "the planar physics sharing a thin solid's impact among its witnesses, and the renderer naming each shader by key"}
+      {"bytes": 678, "for": "the planar physics sharing a thin solid's impact among its witnesses, and the renderer naming each shader by key"},
+      {"bytes": 98, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
+      {"bytes": 275, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"}
     ]
   },
   "cairn-stable": {
     "total": 306128,
     "grow": [
-      {"bytes": 183, "for": "the spatial physics sharing a thin solid's impact among its witnesses, and the renderer naming each shader by key"}
+      {"bytes": 183, "for": "the spatial physics sharing a thin solid's impact among its witnesses, and the renderer naming each shader by key"},
+      {"bytes": 14, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"}
     ]
   }
 }

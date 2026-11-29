@@ -11,8 +11,12 @@
 
 pub mod art;
 pub mod balance;
+#[cfg(any(debug_assertions, exact_game_development))]
+pub mod development_commands;
 pub mod drawn;
 pub mod farm;
+#[development_only]
+pub use development_commands::Development;
 pub mod garden;
 pub mod gardener;
 pub mod host;
@@ -67,6 +71,7 @@ pub const PICKED: CueKind = CueKind::named("plant-life.picked");
 /// as one of these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Data)]
 pub enum Command {
+    // Tag 13 is reserved for the retired stress command; new variants use explicit tags from 14.
     /// Harvest what is ripe on the gardener's plot, or plant the seed in hand there.
     Act,
     Water,
@@ -89,9 +94,6 @@ pub enum Command {
     /// span, so a host that sends one twice brings the garden forward twice. A span
     /// past [`MAX_AWAY`] is refused, and changes nothing.
     Away(u64),
-    /// Plant this many free seeds, growing the garden to fit, at most the plots the
-    /// largest garden has left: the stress row.
-    Fill(u32),
 }
 
 /// Where fruit is placed: in the world, or as a child of its plant.
@@ -271,6 +273,7 @@ impl Game for PlantLife {
                 }
             }
         }
+        development! { development_commands::tick(w, input); }
         let player = input.player(Player(0));
         let [x, y] = player.axis("move");
         let held = |action| f32::from(u8::from(player.held(action)));

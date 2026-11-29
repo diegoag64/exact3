@@ -133,7 +133,7 @@ test('the stream is open while the page is shown and its game is open, and a par
 test('a page with no looks opens nothing and is told once', () => noLooks(page));
 
 test('seed: a subscriber that opens its stream for a page with no looks is refused', async () => {
-  const eager = await seeded('page.mjs', "if (typeof game?.looks !== 'function') return void told(", 'if (false) told(');
+  const eager = await seeded('page.mjs', "if (typeof game?.looks !== 'function' && typeof game?.development !== 'function') return void told(", 'if (false) told(');
   await expect(noLooks(eager)).rejects.toThrow('toBe');
 });
 

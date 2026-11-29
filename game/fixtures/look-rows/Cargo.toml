@@ -31,3 +31,5 @@ name = "description"
 [[example]]
 name = "window"
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_game_development)'] }

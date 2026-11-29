@@ -128,8 +128,9 @@ const outcome = await owner.run(async () => {
     const looksBrowser = await steps.launch(selected.executable, `${label}.looks`);
     const looksPage = await looksBrowser.newPage();
     const looks = await steps.group(`${label}.looks`, () => ownedCases({ page: looksPage, origin: `${origin}/looks` }, messages, 'looks'));
+    const commands = await steps.group(`${label}.development`, () => ownedCases({ browser: looksBrowser, origin: `${origin}/looks` }, messages, 'development'));
     await looksPage.close(); await steps.close(`${label}.looks`);
-    assertMessagesRun(messages, { '': Object.keys(result.messages), sound: Object.keys(sound.record.messages ?? {}), bridge: Object.keys(bridge), looks: Object.keys(looks) });
+    assertMessagesRun(messages, { '': Object.keys(result.messages), sound: Object.keys(sound.record.messages ?? {}), bridge: Object.keys(bridge), looks: Object.keys(looks), development: Object.keys(commands) });
     const heard = JSON.parse(await readFile(join(directory, 'sounding', 'bytes.json'), 'utf8'));
     const soundBytes = { files: heard.files, total: heard.total, adds: { raw: heard.total.raw - bytes.total.raw, gzip: heard.total.gzip - bytes.total.gzip, brotli: heard.total.brotli - bytes.total.brotli }, mixer: heard.mixer };
     return { result, start, fixes, round, visibility, bytes, version, sound: { ...sound.record, bytes: soundBytes }, elapsedMs: Math.round(performance.now() - begin) };

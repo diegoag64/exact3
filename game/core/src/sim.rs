@@ -247,6 +247,7 @@ fn log_usage(log: &QueuedLog) -> (usize, usize) {
 }
 #[derive(Default)]
 struct Trace {
+    capsule: bool,
     active: bool,
     generation: usize,
     serial: usize,
@@ -779,6 +780,15 @@ impl Sim {
                 now: self.tick(),
             });
         }
+        if crate::development::reserved(&event) {
+            if crate::development::DELIVERY {
+                return Err(Refused::Content(crate::development::delivery()));
+            }
+            let trace = self.trace.borrow();
+            if trace.active && trace.capsule {
+                return Err(Refused::Content(crate::development::recording()));
+            }
+        }
         self.input.check_press(&event)?;
         let at = event.at;
         let args = match &event.kind {
@@ -840,14 +850,14 @@ impl Sim {
         }
     }
 
-    /// Sends a message into the simulation; waits during pause for the first tick after.
-    pub fn send(&mut self, topic: &str, value: impl Data) {
+    /// Sends a message for the first unpaused tick. Returns the input door's refusal
+    /// before queueing a reserved topic in a delivery or capsule recording.
+    pub fn send(&mut self, topic: &str, value: impl Data) -> Result<(), Refused> {
         self.whole();
         let (topic, payload) = (topic.into(), data::encode(&value));
         let kind = InputKind::Message(Inbound { topic, payload });
         let (at, player) = (self.tick(), Player(0));
         self.input(InputEvent { at, player, kind })
-            .expect("a message at the current tick");
     }
 
     /// Whether the game's declared pause argument is currently set.
@@ -884,6 +894,7 @@ impl Sim {
             .expect("recordings exhausted");
         trace.generation = trace.next_generation;
         trace.active = true;
+        trace.capsule = false;
         #[cfg(all(test, debug_assertions))]
         if self.trace_fault == 6 {
             trace.generation = 1;

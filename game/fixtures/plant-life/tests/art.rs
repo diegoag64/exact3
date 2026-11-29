@@ -349,7 +349,9 @@ fn stand_ins(seeded: Seeded) -> Result<(), String> {
     };
     let mut sim = exact_game_core::Sim::new::<Drawn>(args, SEED, IDENTITY).unwrap();
     let mut g = support::Garden::of(sim);
-    g.send(exact_game_plant_life::Command::Fill(2 * KINDS as u32));
+    g.develop(exact_game_plant_life::Development::DevFill(
+        2 * KINDS as u32,
+    ));
     g.step(support::s(16 * 60));
     sim = g.sim;
     let mut owners = Vec::new();

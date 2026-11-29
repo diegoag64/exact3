@@ -176,7 +176,6 @@ pub fn apply(w: &mut World, seeded: Seeded, command: Command) {
         }
         Command::Expand => expand(w),
         Command::Away(ticks) => away(w, seeded, ticks),
-        Command::Fill(n) => Ok(Note::new(What::Filled).count(u64::from(fill(w, n)))),
     };
     done(w, result);
 }
@@ -445,6 +444,7 @@ pub fn resize(w: &mut World, size: u16) {
 /// Plants `n` free seeds, growing the garden to fit, and at most as many as the
 /// largest garden has plots left: the stress row. Kinds cycle through the
 /// catalogue so every growth path runs. Returns how many it planted.
+#[exact_game_core::development_only]
 pub fn fill(w: &mut World, n: u32) -> u32 {
     let plants = w.resource::<Census>().plants;
     let n = n.min(u32::from(balance::MAX_SIZE).pow(2).saturating_sub(plants));

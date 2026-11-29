@@ -366,6 +366,11 @@ fn seeded_a_capability_that_keeps_history_where_a_tick_reads_it_is_refused() {
 /// theirs takes a world.
 const FREE_FUNCTIONS: &[(&str, bool)] = &[
     ("authoring::describe", false),
+    ("development::capsule_input", false),
+    ("development::event", false),
+    ("development::reserved", false),
+    ("development::topic", false),
+    ("development::topic_reserved", false),
     ("engine::get_mut", true),
     ("engine::insert", true),
     ("engine::marks", true),

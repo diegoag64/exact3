@@ -27,6 +27,7 @@ exact-game-native = { workspace = true }
 exact-game-native-sound = { path = "../../native/sound" }
 
 [dev-dependencies]
+exact-game-replay = { workspace = true }
 exact-gpu-device = { workspace = true }
 exact-game-scenario = { workspace = true }
 
@@ -36,8 +37,9 @@ exact-game-asset-bake = { workspace = true }
 exact-game-scene-text = { workspace = true }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(plant_life_seed_unlit)', 'cfg(plant_life_seed_crop_late)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_game_development)', 'cfg(plant_life_seed_unlit)', 'cfg(plant_life_seed_crop_late)'] }
 
 [[example]]
 name = "wasm_drive"
 crate-type = ["cdylib"]
+

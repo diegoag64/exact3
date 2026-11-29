@@ -113,7 +113,7 @@ pub(crate) fn opt(s: Option<&str>) -> String {
 
 /// An answer that refuses, with its code, its sentences and, where the
 /// checker refused, its refusals.
-fn no(code: &str, message: &str, refused: &[Diagnostic]) -> String {
+pub(crate) fn no(code: &str, message: &str, refused: &[Diagnostic]) -> String {
     let (code, message, refused) = (q(code), q(message), diagnostics(refused));
     format!("{{\"ok\":false,\"refused\":{code},\"message\":{message},\"diagnostics\":{refused}}}")
 }
@@ -207,6 +207,13 @@ fn answer(request: Request, held: &mut Option<(Vec<u8>, Desc)>, seeds: Seeds) ->
             return no("path-ambiguous", &message, &[]);
         }
     }
+    if op == "command" {
+        return crate::development::command(
+            desc,
+            &request.path,
+            request.value.as_deref().unwrap_or(""),
+        );
+    }
     if op == "edit" {
         return edit(
             desc,
@@ -250,7 +257,8 @@ fn answer(request: Request, held: &mut Option<(Vec<u8>, Desc)>, seeds: Seeds) ->
         },
         "describe" => {
             let rows = describe(desc, &files).join(",");
-            format!("{{\"ok\":{ok},\"description\":{digest},\"rows\":[{rows}],\"diagnostics\":{refused}}}")
+            let commands = crate::development::describe(desc);
+            format!("{{\"ok\":{ok},\"description\":{digest},\"rows\":[{rows}],\"commands\":{commands},\"diagnostics\":{refused}}}")
         }
         _ => no(
             "request",

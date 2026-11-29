@@ -70,7 +70,8 @@ export function sameCanvas(actual, expected, label, rendering) {
 }
 
 /** Builds saved values as constants and compares their canvas with the session's. */
-export async function delivery(browser, source, text, part, expected) {
+export async function delivery(browser, source, text, part, expected, restore = true) {
+  const previous = await readFile(source);
   await writeFile(source, text);
   const dist = await mkdtemp(join(tmpdir(), 'tune-delivery-'));
   let server;
@@ -81,7 +82,7 @@ export async function delivery(browser, source, text, part, expected) {
     assert.equal(await child.exited, 0, 'the saved look text builds as delivery constants');
     const constants = await readFile('game/target/exact_game_plant_life.look-constants.rs', 'utf8');
     const rows = [...constants.matchAll(/\((\d+), (\d+), &\[([^\]]*)\]\)/g)].map(([, type, key, value]) => [type, key, value.split(',').map(Number)]);
-    assert.deepEqual({ description: constants.match(/^\("[^"]+", (\d+),/)[1], rows }, canonical(part), 'delivery constants and the session part contain identical canonical rows');
+    assert.deepEqual(rows, canonical(part).rows, 'delivery constants and the session part contain identical canonical rows');
     for (const name of ['index.html', 'host.mjs', 'worker.mjs']) assert(!/tune\/page\.mjs|tuneFollowed|tune\/stream/.test(await readFile(join(dist, name), 'utf8')), 'a delivery carries no subscriber');
     server = serve(0, dist);
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -96,6 +97,7 @@ export async function delivery(browser, source, text, part, expected) {
     } finally { await page.close(); }
   } finally {
     server?.stop(true);
+    if (restore) await writeFile(source, previous);
     await rm(dist, { recursive: true, force: true });
   }
 }

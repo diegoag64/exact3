@@ -70,7 +70,7 @@ fn short(g: &mut Garden, present: bool) {
     let settings = Settings::default();
     for step in 0..40 {
         match step {
-            0 => g.send(Command::Fill(30)),
+            0 => g.develop(Development::DevFill(30)),
             10 => g.send(Command::HarvestAll),
             20 => {
                 g.tap("overview");
@@ -127,7 +127,7 @@ fn redrawn<G: Game<Args = Args>>(smooth: bool, ticks: u64) -> Vec<(u64, u64, u64
         .into_iter()
         .map(|n| {
             let mut g = Garden::of(Sim::new::<G>(Args::default(), 3, IDENTITY).unwrap());
-            g.send(Command::Fill(n));
+            g.develop(Development::DevFill(n));
             if !smooth {
                 g.tap("smooth");
             }

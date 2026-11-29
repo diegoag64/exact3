@@ -12,6 +12,7 @@ exact-game-math.workspace = true
 exact-game-store.workspace = true
 
 [dev-dependencies]
+exact-game-replay = { workspace = true }
 exact-game-drift.workspace = true
 
 # The dense form's twin games' digest, exported as wasm32 for Bun.
@@ -23,3 +24,5 @@ crate-type = ["cdylib"]
 name = "physics_baseline"
 crate-type = ["cdylib"]
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_game_development)'] }

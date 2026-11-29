@@ -15,3 +15,6 @@ exact-game-mesh.workspace = true
 exact-gpu-device.workspace = true
 exact-gpu-wgpu.workspace = true
 pollster.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_game_development)'] }

@@ -251,7 +251,7 @@ fn an_away_past_its_limit_is_refused_before_anything_changes() {
 fn fill_plants_at_most_the_plots_that_remain() {
     let mut g = Garden::new(3);
     g.tap("act");
-    g.send(Command::Fill(u32::MAX));
+    g.develop(Development::DevFill(u32::MAX));
     let plots = u32::from(balance::MAX_SIZE).pow(2);
     let note = *g.notes.last().unwrap();
     assert_eq!(
@@ -259,7 +259,7 @@ fn fill_plants_at_most_the_plots_that_remain() {
         (What::Filled, u64::from(plots - 1))
     );
     assert_eq!(g.census().plants, plots);
-    g.send(Command::Fill(1));
+    g.develop(Development::DevFill(1));
     assert_eq!(
         g.notes.last().unwrap().count,
         0,

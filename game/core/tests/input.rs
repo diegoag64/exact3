@@ -457,7 +457,7 @@ fn check_pause(fault: FaultArg) -> Check {
         kind: InputKind::Pressed("jump".into()),
     })
     .map_err(|e| e.to_string())?;
-    sim.send("note", 77u32);
+    sim.send("note", 77u32).unwrap();
 
     // Save during pause and confirm a loaded sim stays paused.
     let paused_save = sim.save();

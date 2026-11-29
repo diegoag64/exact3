@@ -94,6 +94,7 @@ authored! { pub Tuning { params: [], tables: [], looks: [Daylight => &["clear", 
 /// Completes the same description used by the build and the native session.
 #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
 pub fn finalize(description: &mut authoring::Description) {
+    exact_game_core::development! { description.commands::<crate::Development>(); }
     for (line, path) in crate::art::paths().into_iter().enumerate() {
         description.assets.push(authoring::Asset {
             name: path.into(),

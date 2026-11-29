@@ -166,8 +166,9 @@ pub struct Supply {
 }
 
 impl Supply {
-    /// Supplies `sim` from `capsule`; refuses a world not at the capsule's start (E0979).
+    /// Validates `capsule` before supplying `sim`; refuses a world not at its start (E0979).
     pub fn new(capsule: crate::Capsule, sim: &Sim) -> Result<Self, Error> {
+        capsule.validate(&crate::codec::CodecOptions::default())?;
         if sim.tick() != capsule.header().start_tick {
             return Err(refusal::outside(sim.tick().0));
         }

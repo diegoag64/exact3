@@ -360,8 +360,21 @@ impl Sim {
 
     /// Reads a save's metadata, refusing malformed sections through the save reader.
     pub fn inspect(bytes: &[u8]) -> Result<SaveHeader, LoadError> {
+        Self::inspect_input(bytes, false)
+    }
+
+    /// Inspects a capsule's save, refusing unmarked development input in every build.
+    pub fn inspect_capsule(bytes: &[u8]) -> Result<SaveHeader, LoadError> {
+        Self::inspect_input(bytes, true)
+    }
+
+    fn inspect_input(bytes: &[u8], capsule: bool) -> Result<SaveHeader, LoadError> {
         let p = Parsed::read(bytes)?;
         let (pending, moves) = Pending::read(p.input, p.version)?;
+        pending.delivery_checked()?;
+        if capsule && pending.development_pending() {
+            return Err(LoadError::Content(crate::development::recording()));
+        }
         pending.validate(crate::Tick(p.tick), &moves)?;
         Ok(SaveHeader {
             identity: p.identity,
@@ -763,6 +776,7 @@ impl Sim {
                 content_args
             };
         let (mut pending, moves) = Pending::read(p.input, p.version)?;
+        pending.delivery_checked()?;
         pending.validate(crate::Tick(p.tick), &moves)?;
         let resources = match schema.registration.content_ops {
             Some(ops) => Some(

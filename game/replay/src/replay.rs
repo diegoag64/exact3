@@ -100,6 +100,7 @@ impl Replay {
         identity: Identity,
         _options: OpenOptions,
     ) -> Result<Self, Error> {
+        capsule.validate(&crate::codec::CodecOptions::default())?;
         let h = &capsule.header;
         let d = Sim::describe::<G>();
         if h.identity != identity && !fault!(_options, IgnoreIdentity) {

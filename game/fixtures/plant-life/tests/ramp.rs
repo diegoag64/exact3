@@ -2,7 +2,7 @@
 //! and as a child of its plant, measured and printed as one table. A measurement,
 //! not a check; run it in a release build with nothing else building:
 //!
-//! `cargo test --release -p exact-game-plant-life --test ramp -- --ignored --nocapture`
+//! `RUSTFLAGS="--cfg exact_game_development" cargo test --release -p exact-game-plant-life --test ramp -- --ignored --nocapture`
 //!
 //! `RAMP_SIZES=2000,10000` chooses the sizes; `--test ramp backpack` measures a
 //! large backpack alone.
@@ -27,7 +27,11 @@ fn garden(plants: u32, placement: Placement) -> Sim {
         ..Args::default()
     };
     let mut sim = Sim::new::<PlantLife>(args, 1, IDENTITY).unwrap();
-    sim.send(COMMAND, Command::Fill(plants));
+    sim.input(exact_game_core::development::event(
+        sim.tick(),
+        Development::DevFill(plants),
+    ))
+    .unwrap();
     sim.step(1);
     sim
 }
@@ -132,7 +136,7 @@ fn row(plants: u32, placement: Placement) {
     let mut away = garden(plants, placement);
     away.step(seconds(5));
     let t = Instant::now();
-    away.send(COMMAND, Command::Away(seconds(3600)));
+    away.send(COMMAND, Command::Away(seconds(3600))).unwrap();
     away.step(1);
     let brought = ms(t) / 1e3;
     assert_eq!(
@@ -207,7 +211,7 @@ fn economy(plants: u32) {
     sim.present(&settings);
     let ripe = census(&sim).ripe;
     let t = Instant::now();
-    sim.send(COMMAND, Command::HarvestAll);
+    sim.send(COMMAND, Command::HarvestAll).unwrap();
     sim.step(1);
     let harvest = ms(t);
     let bag = sim.world().resource::<Farm>().bag;
@@ -216,7 +220,7 @@ fn economy(plants: u32) {
     let first_ms = ms(t);
     sim.step(seconds(300));
     sim.present(&settings);
-    sim.send(COMMAND, Command::Hold(1));
+    sim.send(COMMAND, Command::Hold(1)).unwrap();
     sim.step(1);
     sim.edit(|w| {
         let e = farm::gardener_entity(w);
@@ -237,14 +241,14 @@ fn economy(plants: u32) {
     let one = sim.present(&settings);
     let one_us = us(t);
     let t = Instant::now();
-    sim.send(COMMAND, Command::SellAll);
+    sim.send(COMMAND, Command::SellAll).unwrap();
     sim.step(1);
     let sell = ms(t);
     let t = Instant::now();
     let sold = sim.present(&settings);
     let sold_ms = ms(t);
     let (before, t) = (processed(&sim), Instant::now());
-    sim.send(COMMAND, Command::Away(seconds(8 * 3600)));
+    sim.send(COMMAND, Command::Away(seconds(8 * 3600))).unwrap();
     sim.step(1);
     let away = ms(t);
     println!(
