@@ -4,11 +4,13 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   buildPublication, frames, input, inputPoint, navigate, outcomeFor, pageFor, presented, repeat,
-  selector, servePublication, summarize, until,
+  readVitals, selector, servePublication, summarize, until, waitForEvidence,
 } from './bar-driver.mjs';
 import { barPath, readBar, readingsPath, replaceReadingTables, writeAtomically } from './bar-readings.mjs';
 
 const timeout = 15000;
+const ACTIVATION_PAINT_WAIT_MS = 2000;
+const TRUSTED_PRESS_WAIT_MS = 750;
 
 export async function openDevTools(url) {
   const socket = new WebSocket(url);
@@ -405,8 +407,15 @@ async function vitals(page, route, base, control) {
   await page.cold();
   return withActivation(page, control, false, async () => {
     await navigate(page, new URL(route.entry_url, base).href, route.ready);
-    const activation = await page.evaluate(`({ ...barActivation,
+    const readActivation = () => page.evaluate(`({ ...barActivation,
       dom_ready_ms: performance.getEntriesByType('navigation')[0].domContentLoadedEventEnd })`);
+    let activation = await readActivation();
+    const paints = ['first-paint', 'first-contentful-paint'];
+    if (!paints.every(name => Number.isFinite(activation.paints[name]))) {
+      await waitForEvidence(() => page.evaluate(`${JSON.stringify(paints)}
+        .every(name => Number.isFinite(barActivation.paints[name]))`), ACTIVATION_PAINT_WAIT_MS);
+      activation = await readActivation();
+    }
     const boundary = activationBoundary(activation, control.required);
     const end = Math.max(activation.dom_ready_ms, boundary.first_paint_ms, boundary.last_listener_ms ?? 0);
     const startup = activation.tasks === null ? notRead('the page does not expose the Long Tasks API') : {
@@ -414,7 +423,7 @@ async function vitals(page, route, base, control) {
       tasks: activation.tasks.filter(task => task.start_ms <= end && task.duration_ms > 50),
     };
     if (route.name === 'live') await until(page, `!!${selector('live-item-4')}`, 10000);
-    const sample = await page.evaluate('({ lcp: bar.lcp, cls: bar.cls, shifts: bar.shifts, errors: bar.errors })');
+    const sample = await readVitals(page);
     if (!Number.isFinite(sample.lcp) || sample.lcp <= 0 || !Number.isFinite(sample.cls)) throw Error('Missing LCP or CLS observation');
     if (sample.errors.length) throw Error(sample.errors.join('\n'));
     return { ...sample, activation: { ...boundary, listeners: activation.listeners },
@@ -455,6 +464,7 @@ async function earlyPress(page, route, base, control, offset, touch) {
       } catch (error) {
         if (!error.message.startsWith('Deadline:')) throw error;
       }
+      if (!hit) await waitForEvidence(() => hit, TRUSTED_PRESS_WAIT_MS);
       const status = !hit?.trusted ? 'unverified' : hit.target !== control.target ? 'unexposed' : visible ? 'presented' : 'lost';
       return { offset_ms: offset, dispatch_ms: hit ? hit.epoch - paint.epoch : null,
         target: hit?.target ?? null, status, context };

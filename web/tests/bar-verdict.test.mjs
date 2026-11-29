@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test';
-import { inputVerdict, outcomeActions, readOutcome } from './bar-driver.mjs';
+import { runInNewContext } from 'node:vm';
+import {
+  inputVerdict, outcomeActions, readOutcome, readVitals, repeat, validateCoverage, waitForEvidence,
+} from './bar-driver.mjs';
 import { frameTiming, observedRefreshes, refreshBoundaries } from './bar-frames.mjs';
 import { labHostKey, readBar, readingsPath, recordLab, timingVerdict } from './bar-readings.mjs';
 import { associateMoves, moveFailures } from './bar-moves.mjs';
@@ -418,3 +421,176 @@ function presentationSeed(readings, timelySiblings = 0, route = counter) {
     ] };
   }));
 }
+
+
+const coldRoute = { name: 'vitals-fixture', measures: [] };
+const missingVitals = sample => validateCoverage(
+  { route: [coldRoute], measures: { lcp: { samples: 1 } } },
+  ['local'], [{ route: coldRoute.name, profile: 'local', samples: [sample] }],
+);
+
+function vitalsPage(initialPaint, latePaint = 0) {
+  const reads = [];
+  const values = { lcp: initialPaint, cls: 0, shifts: [], errors: [] };
+  const navigation = { responseStart: 10 };
+  let started;
+  const page = { async evaluate(expression) {
+    if (expression === 'bar.lcp > 0') {
+      if (started === undefined) {
+        reads.push('wait');
+        started = performance.now();
+      }
+      return values.lcp > 0;
+    }
+    reads.push('read');
+    const sample = runInNewContext(expression, {
+      bar: values,
+      performance: { getEntriesByType: () => [{ toJSON: () => navigation }] },
+    });
+    values.lcp = latePaint;
+    values.cls = 0.01;
+    return sample;
+  } };
+  return { page, reads, navigation, waitStarted: () => started };
+}
+
+test('a late largest paint is read after the first snapshot and trace end', async () => {
+  const { page, reads, navigation } = vitalsPage(0, 48);
+  const sample = await readVitals(page, {
+    navigation: true,
+    afterRead: () => reads.push('trace end'),
+  });
+  expect(sample.lcp).toBe(48);
+  expect(sample).toEqual({ lcp: 48, cls: 0.01, shifts: [], errors: [], navigation });
+  expect(reads).toEqual(['read', 'trace end', 'wait', 'read']);
+  expect(missingVitals(sample)).toEqual([]);
+});
+
+test('a complete first vitals snapshot is returned with one evaluation and no wait', async () => {
+  const { page, reads, navigation } = vitalsPage(32, 48);
+  const sample = await readVitals(page, {
+    navigation: true,
+    afterRead: () => reads.push('trace end'),
+  });
+  expect(reads).toEqual(['read', 'trace end']);
+  expect(JSON.stringify(sample)).toBe(JSON.stringify({ lcp: 32, cls: 0, shifts: [], errors: [], navigation }));
+});
+
+test('an absent largest paint is reported as missing vitals after the wait bound', async () => {
+  const { page, reads, waitStarted } = vitalsPage(0);
+  const sample = await readVitals(page);
+  expect(reads).toEqual(['read', 'wait', 'read']);
+  expect(performance.now() - waitStarted()).toBeGreaterThanOrEqual(1990);
+  expect(sample.lcp).toBe(0);
+  expect(missingVitals(sample)).toEqual(['vitals-fixture/local: missing vitals']);
+});
+
+test.each(['Execution context was destroyed.', 'Page is navigating'])(
+  'an evidence probe retries after "%s"', async message => {
+    let attempts = 0;
+    expect(await waitForEvidence(async () => {
+      if (++attempts === 1) throw Error(message);
+      return true;
+    }, 300)).toBe(true);
+    expect(attempts).toBe(2);
+  },
+);
+
+test('an evidence probe throws an unrelated error', async () => {
+  const error = Error('navigation timing is malformed');
+  await expect(waitForEvidence(async () => { throw error; }, 300)).rejects.toBe(error);
+});
+
+test('the evidence timer can win before a probe rejects', async () => {
+  const probe = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const errors = [];
+  const onUnhandled = error => errors.push(error);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const waited = waitForEvidence(() => { started.resolve(); return probe.promise; }, 20);
+    await started.promise;
+    expect(await waited).toBe(false);
+    probe.reject(Error('late probe failure'));
+    await Bun.sleep(0);
+    expect(errors).toEqual([]);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+test.each([
+  ['replaced Back uses the last refusal even before history.back()', 'early refusal', false],
+  ['replaced Back waits for a missing refusal', 'late refusal', false],
+  ['restored Back takes a complete reading once', 'restored', true],
+  ['restored Back and repeat revisit wait only for late reports', 'late paints', true],
+])('%s', async (_label, back, restored) => {
+  const refusal = reason => ({
+    method: 'Page.backForwardCacheNotUsed',
+    params: { notRestoredExplanations: [{ reason }] },
+  });
+  const reads = [];
+  const events = [];
+  if (back === 'late refusal') events.findLast = predicate => {
+    const found = Array.prototype.findLast.call(events, predicate);
+    reads.push(found ? 'refusal found' : 'refusal absent');
+    if (!found) events.push(refusal('HTTPStatusNotOK'));
+    return found;
+  };
+  const page = {
+    events, async call(method, { url }) {
+      expect(method).toBe('Page.navigate');
+      location.pathname = new URL(url).pathname;
+      context.bar.id++;
+      if (location.pathname === '/away' && back === 'early refusal') {
+        page.events.push(refusal('BrowsingInstanceNotSwapped'), refusal('HTTPStatusNotOK'));
+      }
+    },
+    async evaluate(expression) {
+      const value = runInNewContext(expression, context);
+      if (value?.back) {
+        reads.push('back');
+        if (back === 'late paints' && context.bar.pageshows.length === 1) context.bar.pageshows.push({ persisted: true });
+      } else if (value?.paint) {
+        reads.push('timing');
+        if (back === 'late paints' && !paints.length) paints.push(paint);
+      } else if (expression.startsWith('bar.pageshows.length')) {
+        reads.push('pageshow probe');
+      }
+      return value;
+    },
+  };
+  const location = { pathname: '/blank' };
+  const paint = { name: 'first-contentful-paint', startTime: 3 };
+  const paints = back === 'late paints' ? [] : [paint];
+  const context = {
+    location, crypto, bar: { id: 0, pageshows: [{ persisted: false }] },
+    document: { readyState: 'complete', images: [], querySelector: () => ({}) },
+    performance: {
+      getEntriesByType: type => type === 'navigation'
+        ? [{ transferSize: 0, encodedBodySize: 40, requestStart: 0, responseStart: 1, loadEventEnd: 2 }]
+        : paints.map(entry => ({ toJSON: () => entry })),
+      getEntriesByName: () => { reads.push('paint probe'); return paints; },
+    },
+    history: { back() {
+      if (!restored) delete context.barDocument;
+      if (back === 'restored') context.bar.pageshows.push({ persisted: true });
+      location.pathname = '/entry';
+    } },
+    requestAnimationFrame: callback => queueMicrotask(callback),
+  };
+  context.self = context;
+  const reading = await repeat(page,
+    { entry_url: '/entry', away_url: '/away', ready: 'ready', away_ready: 'away' },
+    'http://127.0.0.1', () => 0);
+  expect(reading.back).toEqual({
+    restored, persisted: restored, reasons: null, exact_owned_reasons: [],
+    ...(!restored && { cdp_reasons: [{ reason: 'HTTPStatusNotOK' }] }),
+  });
+  expect(reading.second.cache).toBe(true);
+  expect(reading.second.paint).toEqual([paint]);
+  const expected = ['back', 'timing'];
+  if (back === 'late refusal') expected.splice(1, 0, 'refusal absent', 'refusal found', 'refusal found');
+  if (back === 'late paints') expected.splice(1, 1, 'pageshow probe', 'back', 'timing', 'paint probe', 'timing');
+  expect(reads).toEqual(expected);
+});

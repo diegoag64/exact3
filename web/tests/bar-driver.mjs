@@ -12,6 +12,10 @@ import { browserInputTime, firstPaintAfter, frameCategories, frameTiming, observ
 export {timingFailures} from './bar-readings.mjs';
 
 const root=resolve(import.meta.dir,'../..');
+const LCP_WAIT_MS = 2000;
+const PAGESHOW_WAIT_MS = 2000;
+const CACHE_REFUSAL_WAIT_MS = 2000;
+const REPEAT_PAINT_WAIT_MS = 2000;
 const compress=b=>b.length ? brotliCompressSync(b,{params:{[constants.BROTLI_PARAM_QUALITY]:11,[constants.BROTLI_PARAM_LGWIN]:22}}).length : 0;
 export function measureBytes(files, names) {
   let raw=0,brotli=0,script=0,script_brotli=0;
@@ -263,6 +267,34 @@ new PerformanceObserver(l=>{for(const e of l.getEntries())if(!e.hadRecentInput){
 for(const type of ['event','first-input'])new PerformanceObserver(l=>{for(const e of l.getEntries())bar.events.push({...e.toJSON(),target:e.target?.getAttribute('data-testid'),kind:type})}).observe({type,buffered:true,durationThreshold:16});
 `;
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
+export async function waitForEvidence(probe, ms) {
+  const deadline = performance.now() + ms;
+  let timer;
+  const expired = new Promise(resolve => { timer = setTimeout(() => resolve(false), ms); });
+  const observed = async () => {
+    while (performance.now() < deadline) {
+      try {
+        if (await probe()) return performance.now() < deadline;
+      } catch (error) {
+        if (!/context (?:was destroyed|(?:was )?lost|is not available)|cannot find (?:default execution )?context|(?:target|page|frame) (?:is navigating|navigated)/i.test(error?.message)) throw error;
+      }
+      const remaining = deadline - performance.now();
+      if (remaining > 0) await pause(Math.min(10, remaining));
+    }
+    return false;
+  };
+  try { return await Promise.race([observed(), expired]); }
+  finally { clearTimeout(timer); }
+}
+export async function readVitals(page, { navigation = false, afterRead } = {}) {
+  const nav = navigation ? ',navigation:performance.getEntriesByType("navigation")[0].toJSON()' : '';
+  const read = () => page.evaluate(`({lcp:bar.lcp,cls:bar.cls,shifts:bar.shifts,errors:bar.errors${nav}})`);
+  const sample = await read();
+  if (afterRead) await afterRead();
+  if (sample.lcp !== 0) return sample;
+  await waitForEvidence(() => page.evaluate('bar.lcp > 0'), LCP_WAIT_MS);
+  return read();
+}
 export async function until(p,expression,ms=10000){const end=Date.now()+ms;do{try{if(await p.evaluate(expression))return;}catch(e){if(!/context|navigat/i.test(e.message))throw e;}await pause(10);}while(Date.now()<end);throw Error(`Deadline: ${expression}; ${JSON.stringify(await p.evaluate("({url:location.href,body:document.body?.innerText.slice(0,800),errors:self.bar?.errors})"))}`);}
 export const selector=id=>`document.querySelector(${JSON.stringify(`[data-testid="${id}"]`)})`;
 export async function frames(p){await p.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');}
@@ -602,20 +634,34 @@ export function repeatFailures(reading) {
 }
 export async function repeat(p,route,base,requestCount) {
   await navigate(p,new URL(route.entry_url,base).href,route.ready);
-  const marker=await p.evaluate('self.barDocument=crypto.randomUUID()');
+  const { marker, shows } = await p.evaluate('({ marker: self.barDocument = crypto.randomUUID(), shows: bar.pageshows.length })');
   await navigate(p,new URL(route.away_url,base).href,route.away_ready);
   await p.evaluate('history.back()');await until(p,`location.pathname===${JSON.stringify(route.entry_url.split('?')[0])}&&!!${selector(route.ready)}`);
   await frames(p);
-  const back=await p.evaluate(`({restored:self.barDocument===${JSON.stringify(marker)},persisted:bar.pageshows.at(-1)?.persisted,reasons:performance.getEntriesByType('navigation')[0]?.notRestoredReasons?.toJSON()??null})`);
-  const event=p.events.findLast(e=>e.method==='Page.backForwardCacheNotUsed');
+  const readBack = () => p.evaluate(`({back:{restored:self.barDocument===${JSON.stringify(marker)},persisted:bar.pageshows.at(-1)?.persisted,reasons:performance.getEntriesByType('navigation')[0]?.notRestoredReasons?.toJSON()??null},shows:bar.pageshows.length})`);
+  let { back, shows: seen } = await readBack();
+  const refused = () => p.events.findLast(event => event.method === 'Page.backForwardCacheNotUsed');
+  let event = refused();
+  if (back.restored && seen <= shows) {
+    await waitForEvidence(() => p.evaluate(`bar.pageshows.length > ${shows}`), PAGESHOW_WAIT_MS);
+    ({ back } = await readBack());
+  } else if (!back.restored && !event) {
+    await waitForEvidence(refused, CACHE_REFUSAL_WAIT_MS);
+    event = refused();
+  }
   if(event)back.cdp_reasons=event.params.notRestoredExplanations;
   back.exact_owned_reasons=(back.cdp_reasons??[]).filter(r=>!['HTTPStatusNotOK','BrowsingInstanceNotSwapped'].includes(r.reason));
   p.events.length=0;
   const beforeSecond=requestCount();
   await navigate(p,new URL(route.entry_url,base).href,route.ready);
-  const timing=await p.evaluate(`(()=>{const n=performance.getEntriesByType('navigation')[0];return {transfer:n.transferSize,encoded:n.encodedBodySize,request_ms:n.responseStart-n.requestStart,load_ms:n.loadEventEnd,paint:performance.getEntriesByType('paint').map(e=>e.toJSON())}})()`);
+  const readTiming = () => p.evaluate(`(()=>{const n=performance.getEntriesByType('navigation')[0];return {transfer:n.transferSize,encoded:n.encodedBodySize,request_ms:n.responseStart-n.requestStart,load_ms:n.loadEventEnd,paint:performance.getEntriesByType('paint').map(e=>e.toJSON())}})()`);
+  let timing = await readTiming();
   const response=p.events.find(e=>e.method==='Network.responseReceived'&&e.params.type==='Document')?.params.response;
   const network_requests=requestCount()-beforeSecond;
+  if (!timing.paint.some(entry => entry.name === 'first-contentful-paint')) {
+    await waitForEvidence(() => p.evaluate("performance.getEntriesByName('first-contentful-paint', 'paint').length > 0"), REPEAT_PAINT_WAIT_MS);
+    timing = await readTiming();
+  }
   return {back,second:{...timing,network_requests,from_disk_cache:response?.fromDiskCache??false,cache:cacheAccepted(timing,network_requests)}};
 }
 function predicate(step) {
@@ -667,9 +713,12 @@ async function runSample(route,profile,base,tracePath) {
     finish=await traceStart(p);
     await navigate(p,new URL(route.entry_url,base).href,route.ready);
     if(route.name==='live')await until(p,`!!${selector('live-item-4')}`,7000);
-    const sample=await p.evaluate('({lcp:bar.lcp,cls:bar.cls,shifts:bar.shifts,errors:bar.errors,navigation:performance.getEntriesByType(\"navigation\")[0].toJSON()})');
-    const resources=p.events.filter(e=>e.method==='Network.responseReceived').map(e=>({url:e.params.response.url,type:e.params.type,status:e.params.response.status}));
-    const trace=await finish();finish=null;Object.assign(sample,traceTimes(trace));
+    let resources, trace;
+    const sample = await readVitals(p, { navigation: true, afterRead: async () => {
+      resources=p.events.filter(e=>e.method==='Network.responseReceived').map(e=>({url:e.params.response.url,type:e.params.type,status:e.params.response.status}));
+      trace=await finish();finish=null;
+    } });
+    Object.assign(sample,traceTimes(trace));
     writeFileSync(tracePath,JSON.stringify(trace));
     sample.resources=resources;
     sample.interactions=[];
