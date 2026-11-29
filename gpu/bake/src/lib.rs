@@ -27,5 +27,12 @@ mod vulkan;
 #[cfg(feature = "vulkan")]
 pub use vulkan::{SpirvValidator, bake_vulkan};
 
+// The translator's HLSL back end is built for Windows targets only, where the compiler and
+// the validator that signs its output are installed (LLP 1187 §6, question 3).
+#[cfg(target_os = "windows")]
+mod dxil;
+#[cfg(target_os = "windows")]
+pub use dxil::{DxilCompiler, bake_dxil, translate_dxil};
+
 mod game;
 pub use game::{GameShaderLedger, GameTarget, ShaderRequest, bake_game};

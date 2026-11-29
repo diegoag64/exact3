@@ -1,11 +1,8 @@
 #[path = "coordinate_one.rs"]
 mod coordinate_one;
-use crate::reflect::{Shader, vertex_types};
+use crate::reflect::{Shader, interfaces, vertex_types};
 use exact_gpu_device::VertexLayout;
-use exact_gpu_manifest::{
-    vertex_layouts_digest,
-    vulkan::{BakedVulkanShader, ScalarKind, StageInterface, Varying},
-};
+use exact_gpu_manifest::{vertex_layouts_digest, vulkan::BakedVulkanShader};
 use naga::{
     back::spv::{self, BindingInfo, Capability, WriterFlags},
     proc::{BoundsCheckPolicies, BoundsCheckPolicy},
@@ -55,68 +52,6 @@ impl SpirvValidator {
         }
         write.map_err(|e| format!("cannot send SPIR-V to spirv-val: {e}"))
     }
-}
-
-/// Each entry point's user-defined inputs and outputs between stages, from its arguments and
-/// result, with struct members flattened.
-fn interfaces(module: &naga::Module) -> Result<Vec<StageInterface>, String> {
-    use naga::{Binding, ShaderStage, TypeInner};
-    let varying = |binding: &Option<Binding>, ty: naga::Handle<naga::Type>, out: &mut Vec<_>| {
-        let Some(Binding::Location { location, .. }) = binding else {
-            return Ok(());
-        };
-        let (scalar, components) = match module.types[ty].inner {
-            TypeInner::Scalar(s) => (s, 1),
-            TypeInner::Vector { scalar, size } => (scalar, size as u32),
-            _ => {
-                return Err(format!(
-                    "unsupported stage interface type at location {location}"
-                ));
-            }
-        };
-        let kind = match scalar.kind {
-            naga::ScalarKind::Float => ScalarKind::Float,
-            naga::ScalarKind::Sint => ScalarKind::Sint,
-            naga::ScalarKind::Uint => ScalarKind::Uint,
-            _ => {
-                return Err(format!(
-                    "unsupported stage interface kind at location {location}"
-                ));
-            }
-        };
-        out.push(Varying {
-            location: *location,
-            kind,
-            components,
-        });
-        Ok(())
-    };
-    let flatten = |binding: &Option<Binding>, ty, out: &mut Vec<_>| -> Result<(), String> {
-        if let TypeInner::Struct { members, .. } = &module.types[ty].inner {
-            for m in members {
-                varying(&m.binding, m.ty, out)?;
-            }
-            Ok(())
-        } else {
-            varying(binding, ty, out)
-        }
-    };
-    let mut all = Vec::new();
-    for ep in &module.entry_points {
-        let mut interface = StageInterface::default();
-        if ep.stage == ShaderStage::Fragment {
-            for arg in &ep.function.arguments {
-                flatten(&arg.binding, arg.ty, &mut interface.inputs)?;
-            }
-        }
-        if let Some(result) = &ep.function.result {
-            flatten(&result.binding, result.ty, &mut interface.outputs)?;
-        }
-        interface.inputs.sort();
-        interface.outputs.sort();
-        all.push(interface);
-    }
-    Ok(all)
 }
 
 /// Bakes a module for each entry point, holding that entry point alone, and binds them to the

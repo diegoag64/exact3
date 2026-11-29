@@ -410,3 +410,7 @@ mod tests;
 #[path = "vulkan_file.rs"]
 mod vulkan_file;
 pub use vulkan_file::{decode_vulkan_manifest, encode_vulkan_manifest};
+
+#[path = "dxil_file.rs"]
+mod dxil_file;
+pub use dxil_file::{decode_dxil_manifest, encode_dxil_manifest};

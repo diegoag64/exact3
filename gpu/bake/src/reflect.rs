@@ -202,3 +202,68 @@ pub(crate) fn vertex_types(module: &Module, layouts: &[&[VertexLayout]]) -> Resu
     }
     Ok(())
 }
+
+/// Each entry point's user-defined inputs and outputs between stages, from its arguments and
+/// result, with struct members flattened.
+#[cfg(any(feature = "vulkan", target_os = "windows"))]
+pub(crate) fn interfaces(
+    module: &naga::Module,
+) -> Result<Vec<exact_gpu_manifest::vulkan::StageInterface>, String> {
+    use exact_gpu_manifest::vulkan::{ScalarKind, StageInterface, Varying};
+    let varying = |binding: &Option<Binding>, ty: naga::Handle<naga::Type>, out: &mut Vec<_>| {
+        let Some(Binding::Location { location, .. }) = binding else {
+            return Ok(());
+        };
+        let (scalar, components) = match module.types[ty].inner {
+            TypeInner::Scalar(s) => (s, 1),
+            TypeInner::Vector { scalar, size } => (scalar, size as u32),
+            _ => {
+                return Err(format!(
+                    "unsupported stage interface type at location {location}"
+                ));
+            }
+        };
+        let kind = match scalar.kind {
+            naga::ScalarKind::Float => ScalarKind::Float,
+            naga::ScalarKind::Sint => ScalarKind::Sint,
+            naga::ScalarKind::Uint => ScalarKind::Uint,
+            _ => {
+                return Err(format!(
+                    "unsupported stage interface kind at location {location}"
+                ));
+            }
+        };
+        out.push(Varying {
+            location: *location,
+            kind,
+            components,
+        });
+        Ok(())
+    };
+    let flatten = |binding: &Option<Binding>, ty, out: &mut Vec<_>| -> Result<(), String> {
+        if let TypeInner::Struct { members, .. } = &module.types[ty].inner {
+            for m in members {
+                varying(&m.binding, m.ty, out)?;
+            }
+            Ok(())
+        } else {
+            varying(binding, ty, out)
+        }
+    };
+    let mut all = Vec::new();
+    for ep in &module.entry_points {
+        let mut interface = StageInterface::default();
+        if ep.stage == ShaderStage::Fragment {
+            for arg in &ep.function.arguments {
+                flatten(&arg.binding, arg.ty, &mut interface.inputs)?;
+            }
+        }
+        if let Some(result) = &ep.function.result {
+            flatten(&result.binding, result.ty, &mut interface.outputs)?;
+        }
+        interface.inputs.sort();
+        interface.outputs.sort();
+        all.push(interface);
+    }
+    Ok(all)
+}
