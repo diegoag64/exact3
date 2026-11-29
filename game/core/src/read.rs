@@ -15,6 +15,7 @@
 //! | pose_epoch | Entity's break epoch and life |
 //! | epochs_start_over | Restore lifecycle (every scope reruns on restore) |
 //! | tick | Tick |
+//! | before | Earliest future threshold read by the scope |
 //! | revision | Whole world's marking revision (columns, resources and life) |
 //! | hz, dt | Nothing: fixed for this world's lifetime |
 //! `each<C>` also reads its supplied C row and membership.
@@ -120,6 +121,29 @@ impl<'w> Read<'w> {
         self.world.tick()
     }
 
+    /// Whether the clock is before `tick`. Its scope reruns when that answer changes.
+    pub fn before(&self, tick: Tick) -> bool {
+        let before = self.world.tick() < tick;
+        if let Some(r) = self
+            .recorder
+            .filter(|r| before && !r.misses(PresentFault::MissTick))
+        {
+            let tick = tick_key(tick);
+            r.wake.set(Some(crate::present::scopes::wake_due));
+            let mut reads = if r.active.get() { &r.reads } else { &r.outside }.borrow_mut();
+            if let Some(Dependency::Before(earliest)) = reads
+                .other
+                .iter_mut()
+                .find(|dep| matches!(dep, Dependency::Before(_)))
+            {
+                *earliest = (*earliest).min(tick);
+            } else {
+                reads.other.push(Dependency::Before(tick));
+            }
+        }
+        before
+    }
+
     /// Ticks a second.
     pub fn hz(&self) -> u32 {
         self.world.hz()
@@ -201,6 +225,10 @@ impl<'w> Read<'w> {
 #[path = "tests/read_lifecycle.rs"]
 mod lifecycle_tests;
 
+pub(crate) fn tick_key(tick: Tick) -> (u32, u32) {
+    ((tick.0 >> 32) as u32, tick.0 as u32)
+}
+
 /// A dependency outside the owning entity's component mask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[doc(hidden)]
@@ -216,6 +244,7 @@ pub enum Dependency {
     Tick,
     Revision,
     Reset,
+    Before((u32, u32)),
 }
 impl Dependency {
     pub fn kind(self) -> usize {
@@ -231,6 +260,7 @@ impl Dependency {
             Self::Tick => 6,
             Self::Revision => 7,
             Self::Reset => 8,
+            Self::Before(_) => 6,
         }
     }
     pub fn column(self) -> Option<usize> {
@@ -282,6 +312,7 @@ impl Dependencies {
 pub(crate) struct Recorder<'w> {
     pub world: &'w World,
     pub active: Cell<bool>,
+    pub wake: Cell<Option<crate::present::Wake>>,
     pub owner: Cell<Option<Entity>>,
     pub reads: RefCell<Dependencies>,
     #[cfg(debug_assertions)]
@@ -315,7 +346,7 @@ impl Recorder<'_> {
             Dependency::Look(..) => PresentFault::MissResource,
             Dependency::Life(_) | Dependency::Lives => PresentFault::MissLife,
             Dependency::Epoch(_) | Dependency::Reset => PresentFault::MissEpoch,
-            Dependency::Tick => PresentFault::MissTick,
+            Dependency::Tick | Dependency::Before(_) => PresentFault::MissTick,
             Dependency::Revision => PresentFault::MissRevision,
         };
         if !self.misses(fault) {

@@ -3,8 +3,8 @@
 //!
 //! - Each plant and fruit is drawn by its own scope, which reruns when it changes.
 //!   While growth is drawn smoothly, the scope of a thing still growing reads the
-//!   tick, so it reruns every tick: its work is the things growing, and a growth's
-//!   looks change at most 32 times. Drawn by stage, a garden at rest redraws nothing.
+//!   next visible step, so its looks change at most 32 times per growth.
+//!   Drawn by stage, a garden at rest redraws nothing.
 //! - The gardener's scope draws them and the outline of the plot underfoot.
 //! - The sky's scope reads the tick, so it reruns every tick.
 
@@ -69,15 +69,21 @@ fn at(p: Vec3) -> Pose {
     }
 }
 
-fn stepped(fraction: f32) -> f32 {
-    (fraction.clamp(0.0, 1.0) * STEPS).floor() / STEPS
-}
-
-fn fraction(now: u64, since: u64, until: u64) -> f32 {
-    if until <= since {
+fn grown(read: &Read, since: u64, until: u64, away: u64) -> f32 {
+    let Some(span) = until.checked_sub(since).filter(|span| *span > 0) else {
         return 1.0;
+    };
+    let (mut lo, mut hi) = (0u64, 32);
+    while lo < hi {
+        let step = (lo + hi).div_ceil(2);
+        let offset = span / 32 * step + (span % 32 * step).div_ceil(32);
+        if read.before(Tick((since + offset).saturating_sub(away))) {
+            hi = step - 1;
+        } else {
+            lo = step;
+        }
     }
-    (now.saturating_sub(since)) as f32 / (until - since) as f32
+    lo as f32 / STEPS
 }
 
 /// Where a fruit is drawn: on its plant's art, turned with it, or where the
@@ -95,6 +101,19 @@ fn fruit_frame(read: &Read, e: Entity, f: &Fruit) -> Pose {
 
 /// Every look of the picture.
 pub fn present(read: &Read, present: &mut Present) {
+    present_growth(read, present, grown);
+}
+
+/// Declares the preceding growth step with the correct wake for acceptance checks.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn seed_stale_growth(read: &Read, present: &mut Present) {
+    present_growth(read, present, |read, since, until, away| {
+        (grown(read, since, until, away) - 1.0 / STEPS).max(0.0)
+    });
+}
+
+fn present_growth(read: &Read, present: &mut Present, grow: impl Fn(&Read, u64, u64, u64) -> f32) {
     scenery(read, present);
     sky(read, present);
     // A development build's seed; a delivery build reads none.
@@ -103,15 +122,14 @@ pub fn present(read: &Read, present: &mut Present) {
         false => crate::Seeded::None,
     };
     // How far a growth from `since` to `until` has come, in its steps, read against the clock.
-    let grown = |out: &mut Out<'_>, since, until| {
-        let now = read.tick().0 + out.resource::<GardenClock>(read).away;
-        stepped(fraction(now, since, until))
+    let growth = |out: &mut Out<'_>, since, until| {
+        grow(read, since, until, out.resource::<GardenClock>(read).away)
     };
     present.each::<Plant>(read, |e, p, out| {
         // How far through its stage the plant is, of the growth from seed to mature its
         // stages divide in quarters (`Plant::next_stage`); drawn at its stage's size when not smooth.
         let within = if p.stage < MATURE && shown(read).smooth {
-            let grown = grown(out, p.planted, p.planted + p.grow);
+            let grown = growth(out, p.planted, p.planted + p.grow);
             grown * f32::from(MATURE) - f32::from(p.stage)
         } else {
             0.0
@@ -123,7 +141,7 @@ pub fn present(read: &Read, present: &mut Present) {
     });
     present.each::<Fruit>(read, |e, f, out| {
         let ripened = if !f.ripe && shown(read).smooth {
-            grown(out, f.set_at, f.ripe_at)
+            growth(out, f.set_at, f.ripe_at)
         } else {
             0.5
         };
@@ -137,8 +155,8 @@ pub fn present(read: &Read, present: &mut Present) {
         let (reach, held) = if g.gesture == Gesture::None {
             (0.0, Held::Nothing)
         } else {
-            let t = fraction(read.tick().0, g.began.0, g.began.0 + g.gesture.ticks());
-            let (reach, _) = sin_cos(stepped(t) * core::f32::consts::PI);
+            let t = grow(read, g.began.0, g.began.0 + g.gesture.ticks(), 0);
+            let (reach, _) = sin_cos(t * core::f32::consts::PI);
             let held = match g.gesture {
                 Gesture::Water | Gesture::Refill => Held::Can,
                 Gesture::Feed => Held::Pouch,

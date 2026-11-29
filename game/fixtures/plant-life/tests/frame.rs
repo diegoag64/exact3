@@ -6,6 +6,8 @@
 //!
 //! `RUSTFLAGS="--cfg exact_game_development" cargo test --release -p exact-game-plant-life --test frame -- --ignored --nocapture`
 
+#![cfg(any(debug_assertions, exact_game_development))]
+
 mod support;
 
 use exact_game_core::{Settings, Size, View, ViewId};

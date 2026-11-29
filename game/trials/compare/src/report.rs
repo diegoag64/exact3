@@ -296,17 +296,21 @@ fn garden_sections(dir: &Path) -> (String, BTreeMap<u32, String>) {
 
 fn garden_table(dir: &Path, refused: &BTreeMap<u32, String>) -> String {
     let mut out = String::new();
-    writeln!(out, "## garden steady idle (µs; each independent presented world runs 64 ordinary host steps, then all of the next 64 are pooled; 10 measured worlds after 2 warm-up through 10,000 plants and 3 after 1 warm-up at 65,536; three process runs pooled)\n").unwrap();
-    writeln!(out, "Every retained steady step is asserted to hold no scheduled growth, ripening, restock or weather event. Stepped turns smooth growth off through the player's `smooth` action on the fill tick; as played leaves Drawn's default smooth growth on.\n").unwrap();
-    writeln!(out, "| plants | state | predecessor, stepped | this engine, stepped | stepped ratio | this engine, as played | predecessor phases | this engine stepped phases | this engine played phases | one-minute load | status |").unwrap();
-    writeln!(out, "|---|---|---|---|---|---|---|---|---|---|---|").unwrap();
+    writeln!(out, "## garden steady step (µs; each independent presented world runs 64 ordinary host steps, then all of the next 64 are pooled; 10 measured worlds after 2 warm-up through 10,000 plants and 3 after 1 warm-up at 65,536; three process runs pooled)\n").unwrap();
+    writeln!(out, "Every retained steady step is asserted to hold no scheduled stage change, ripening, restock or weather event. Stepped turns smooth growth off through the player's `smooth` action on the fill tick; as played leaves Drawn's default smooth growth on. Its median is a quiet tick; plants sharing a drawn-step threshold wake together. The mean, largest sample and count over 100 µs include those wakes.\n").unwrap();
+    writeln!(out, "| plants | state | predecessor, stepped | this engine, stepped | stepped ratio | this engine, as played | played mean | played largest | played over 100 µs / samples | predecessor phases | this engine stepped phases | this engine played phases | one-minute load | status |").unwrap();
+    writeln!(
+        out,
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+    )
+    .unwrap();
     for plants in garden::SIZES {
         for state in [GardenState::Growing, GardenState::Settled] {
             let name = state.name();
             if let Some(status) = refused.get(&plants) {
                 writeln!(
                     out,
-                    "| {plants} | {name} | — | — | — | — | — | — | — | — | {status} |"
+                    "| {plants} | {name} | — | — | — | — | — | — | — | — | — | — | — | {status} |"
                 )
                 .unwrap();
                 continue;
@@ -319,13 +323,18 @@ fn garden_table(dir: &Path, refused: &BTreeMap<u32, String>) -> String {
                 (Some(e2), Some(e3)) => {
                     let q2 = e2.quartiles("steady").unwrap();
                     let q3 = e3.quartiles("steady_stepped").unwrap();
+                    let played = e3.pooled("steady_played");
                     writeln!(
                         out,
-                        "| {plants} | {name} | {} | {} | {} | {} | {} | {} | {} | {} | measured |",
+                        "| {plants} | {name} | {} | {} | {} | {} | {} | {} | {} / {} | {} | {} | {} | {} | measured |",
                         spread(q2),
                         spread(q3),
                         ratio_line(q2[1], q3[1]),
-                        spread(e3.quartiles("steady_played").unwrap()),
+                        spread(quartiles(&played)),
+                        us(played.iter().sum::<f64>() / played.len() as f64),
+                        us(played.iter().copied().fold(0.0, f64::max)),
+                        played.iter().filter(|ns| **ns > 100_000.0).count(),
+                        played.len(),
                         named_phases(&e2, "steady"),
                         named_phases(&e3, "steady_stepped"),
                         named_phases(&e3, "steady_played"),
@@ -335,23 +344,23 @@ fn garden_table(dir: &Path, refused: &BTreeMap<u32, String>) -> String {
                 }
                 _ => writeln!(
                     out,
-                    "| {plants} | {name} | — | — | — | — | — | — | — | — | not measured |"
+                    "| {plants} | {name} | — | — | — | — | — | — | — | — | — | — | — | not measured |"
                 )
                 .unwrap(),
             }
         }
     }
     writeln!(out).unwrap();
-    writeln!(out, "## garden first step after bulk preparation and one present (µs; one per independent world)\n").unwrap();
-    writeln!(out, "| plants | state | predecessor, stepped | this engine, stepped | stepped ratio | this engine, as played | predecessor phases | this engine stepped phases | this engine played phases | status |").unwrap();
-    writeln!(out, "|---|---|---|---|---|---|---|---|---|---|").unwrap();
+    writeln!(out, "## garden first step after bulk preparation and presentation (µs; one per independent world)\n").unwrap();
+    writeln!(out, "| plants | state | predecessor, stepped | this engine, stepped | this engine, as played | predecessor phases | this engine stepped phases | this engine played phases | status |").unwrap();
+    writeln!(out, "|---|---|---|---|---|---|---|---|---|").unwrap();
     for plants in garden::SIZES {
         for state in [GardenState::Growing, GardenState::Settled] {
             let name = state.name();
             if let Some(status) = refused.get(&plants) {
                 writeln!(
                     out,
-                    "| {plants} | {name} | — | — | — | — | — | — | — | {status} |"
+                    "| {plants} | {name} | — | — | — | — | — | — | {status} |"
                 )
                 .unwrap();
                 continue;
@@ -366,10 +375,9 @@ fn garden_table(dir: &Path, refused: &BTreeMap<u32, String>) -> String {
                     let q3 = e3.quartiles("first_stepped").unwrap();
                     writeln!(
                         out,
-                        "| {plants} | {name} | {} | {} | {} | {} | {} | {} | {} | measured |",
+                        "| {plants} | {name} | {} | {} | {} | {} | {} | {} | measured |",
                         spread(q2),
                         spread(q3),
-                        ratio_line(q2[1], q3[1]),
                         spread(e3.quartiles("first_played").unwrap()),
                         named_phases(&e2, "first"),
                         named_phases(&e3, "first_stepped"),
@@ -379,7 +387,7 @@ fn garden_table(dir: &Path, refused: &BTreeMap<u32, String>) -> String {
                 }
                 _ => writeln!(
                     out,
-                    "| {plants} | {name} | — | — | — | — | — | — | — | not measured |"
+                    "| {plants} | {name} | — | — | — | — | — | — | not measured |"
                 )
                 .unwrap(),
             }
@@ -569,21 +577,34 @@ fn garden_work_table(dir: &Path, refused: &BTreeMap<u32, String>) -> String {
             .unwrap();
             continue;
         }
-        match Runs::read(dir, "exact3", &cell) {
-            Some(e3) => writeln!(
-                out,
-                "| {plants} | {:.0} | {} | {} | {} | {:.0} | {} | {} | {} | measured |",
-                e3.one("growth_tick").unwrap_or(f64::NAN),
-                counts(event_counts(&e3, "growth_played").unwrap()),
-                spread(e3.quartiles("growth_played").unwrap()),
-                named_phases(&e3, "growth_played"),
-                e3.one("weather_tick").unwrap_or(f64::NAN),
-                counts(event_counts(&e3, "weather_played").unwrap()),
-                spread(e3.quartiles("weather_played").unwrap()),
-                named_phases(&e3, "weather_played")
-            )
-            .unwrap(),
-            None => writeln!(
+        match (
+            Runs::read(dir, "exact2", &cell),
+            Runs::read(dir, "exact3", &cell),
+        ) {
+            (Some(e2), Some(e3)) => {
+                if let Err(refusal) = checked_counts(&e2, &e3) {
+                    writeln!(
+                        out,
+                        "| {plants} | — | — | — | — | — | — | — | — | {refusal} |"
+                    )
+                    .unwrap();
+                    continue;
+                }
+                writeln!(
+                    out,
+                    "| {plants} | {:.0} | {} | {} | {} | {:.0} | {} | {} | {} | measured |",
+                    e3.one("growth_tick").unwrap_or(f64::NAN),
+                    counts(event_counts(&e3, "growth_played").unwrap()),
+                    spread(e3.quartiles("growth_played").unwrap()),
+                    named_phases(&e3, "growth_played"),
+                    e3.one("weather_tick").unwrap_or(f64::NAN),
+                    counts(event_counts(&e3, "weather_played").unwrap()),
+                    spread(e3.quartiles("weather_played").unwrap()),
+                    named_phases(&e3, "weather_played")
+                )
+                .unwrap();
+            }
+            _ => writeln!(
                 out,
                 "| {plants} | — | — | — | — | — | — | — | — | not measured |"
             )
@@ -592,7 +613,7 @@ fn garden_work_table(dir: &Path, refused: &BTreeMap<u32, String>) -> String {
     }
     writeln!(out).unwrap();
 
-    writeln!(out, "## garden day (ms; all 18,000 host steps summed; counts and weather-tick time read outside each timer; median and quartiles over three process runs)\n").unwrap();
+    writeln!(out, "## garden day (ms; all 18,000 host steps summed; counts and weather-tick time read outside each timer; median and quartiles over three process runs, except the largest played day read once)\n").unwrap();
     writeln!(out, "Counts are growth-bearing ticks / plants advanced / fruit ripened / restocks / weather changes. The time without weather removes each whole tick on which weather changed; the removed ticks' sum is beside it.\n").unwrap();
     writeln!(out, "| plants | predecessor total | without weather | weather ticks | counts | this engine stepped total | without weather | weather ticks | counts | this engine played total | without weather | weather ticks | counts | status |").unwrap();
     writeln!(
@@ -923,6 +944,26 @@ mod tests {
         text
     }
 
+    #[cfg(debug_assertions)]
+    #[test]
+    fn played_steady_reports_every_sample_above_one_hundred_microseconds() {
+        let fixture = Fixture::new("played-steady-tail");
+        fixture.write("exact2-garden-100-growing-run1.txt", "first 10\nsteady 9\n");
+        let readings =
+            "first_stepped 5\nsteady_stepped 4\nfirst_played 7\nsteady_played 1000 100000\n";
+        let check = |expected: &str| {
+            let table = garden_table(&fixture.0, &BTreeMap::new());
+            assert!(table.contains(expected), "{table}");
+        };
+        fixture.write("exact3-garden-100-growing-run1.txt", readings);
+        check("| 50.5 | 100 | 0 / 2 |");
+        fixture.write(
+            "exact3-garden-100-growing-run1.txt",
+            &readings.replace("1000 100000", "1000 100000 200000"),
+        );
+        check("| 100 | 200 | 1 / 3 |");
+    }
+
     #[test]
     fn garden_save_load_and_checkpoint_are_separate_columns() {
         let fixture = Fixture::new("garden-io");
@@ -961,7 +1002,7 @@ mod tests {
         );
 
         let table = garden_table(&fixture.0, &BTreeMap::new());
-        assert!(table.contains("garden steady idle"), "{table}");
+        assert!(table.contains("garden steady step"), "{table}");
         assert!(table.contains("predecessor save | predecessor restore | predecessor bytes"));
         assert!(table.contains("this engine save | this engine load | this engine bytes"));
         assert!(table.contains("this engine checkpoint | this engine checkpoint restore"));
@@ -987,6 +1028,55 @@ mod tests {
         );
         let busy = garden_work_table(&fixture.0, &BTreeMap::new());
         assert!(busy.contains("**not quiet after 3**"), "{busy}");
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn sampler_output_refuses_every_affected_event_row() {
+        let fixture = Fixture::new("garden-sampler");
+        fixture.write(
+            "exact2-garden-work-100-run1.txt",
+            &work_text("exact2", 2700, 28, 0),
+        );
+        let text = work_text("exact3", 2700, 28, 0);
+        let text = text
+            .lines()
+            .filter(|line| !line.starts_with("growth_"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+            + &garden::tests::sampled_events(true);
+        fixture.write("exact3-garden-work-100-run1.txt", &text);
+        let table = garden_work_table(&fixture.0, &BTreeMap::new());
+        let rows: Vec<_> = table
+            .split("## garden day")
+            .next()
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("| 100 |"))
+            .collect();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert!(row.contains("zero plants advanced"), "{row}");
+            assert!(!row.contains("measured"), "{row}");
+        }
+    }
+
+    #[test]
+    fn first_step_has_no_ratio() {
+        let table = garden_table(&Fixture::new("first-ratio").0, &BTreeMap::new());
+        let first = table
+            .split("## garden first step")
+            .nth(1)
+            .unwrap()
+            .split("## ")
+            .next()
+            .unwrap();
+        assert!(!first.contains("| stepped ratio |"), "{first}");
+        assert!(
+            first.contains("after bulk preparation and presentation"),
+            "{first}"
+        );
     }
 
     #[test]

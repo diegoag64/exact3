@@ -1,4 +1,5 @@
 #![allow(unexpected_cfgs)]
+#![cfg(any(debug_assertions, exact_game_development))]
 use exact_game_core::*;
 
 #[derive(Clone, Copy, Data)]

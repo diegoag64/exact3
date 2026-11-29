@@ -7,6 +7,8 @@
 //! `RAMP_SIZES=2000,10000` chooses the sizes; `--test ramp backpack` measures a
 //! large backpack alone.
 
+#![cfg(any(debug_assertions, exact_game_development))]
+
 use exact_game_core::{Checkpoint, PresentReport, Settings, Sim, Transform};
 use exact_game_plant_life::balance::seconds;
 use exact_game_plant_life::*;

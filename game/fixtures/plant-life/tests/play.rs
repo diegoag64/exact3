@@ -247,6 +247,7 @@ fn an_away_past_its_limit_is_refused_before_anything_changes() {
     assert_eq!(clock(&g).away, s(60) + MAX_AWAY, "a second span adds");
 }
 
+#[exact_game_core::development_only]
 #[test]
 fn fill_plants_at_most_the_plots_that_remain() {
     let mut g = Garden::new(3);

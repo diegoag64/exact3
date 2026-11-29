@@ -60,6 +60,7 @@ fn seeded_choice_kept_from_the_start_is_refused() {
 }
 
 /// A short garden: planted, grown, harvested, sold, with a view chosen.
+#[exact_game_core::development_only]
 fn short(g: &mut Garden, present: bool) {
     #[cfg(debug_assertions)]
     let settings = Settings {
@@ -85,6 +86,7 @@ fn short(g: &mut Garden, present: bool) {
     }
 }
 
+#[exact_game_core::development_only]
 #[test]
 fn what_is_shown_and_published_is_in_no_hash_or_save() {
     let (mut seen, mut unseen) = (drawn(3), drawn(3));
@@ -122,6 +124,7 @@ fn a_view_chosen_is_kept_on_one_entity_and_published() {
 /// What a present of the drawn garden runs and writes `ticks` after the last, at
 /// 500 and 4,000 plants grown for 16 minutes: scopes run, look rows written, and
 /// the things still growing then.
+#[exact_game_core::development_only]
 fn redrawn<G: Game<Args = Args>>(smooth: bool, ticks: u64) -> Vec<(u64, u64, u64)> {
     [500u32, 4_000]
         .into_iter()
@@ -150,8 +153,10 @@ fn redrawn<G: Game<Args = Args>>(smooth: bool, ticks: u64) -> Vec<(u64, u64, u64
 
 /// A present at rest, drawn by stage: the sky's, the clock's and the publications'
 /// scopes, whatever the garden's size.
+#[exact_game_core::development_only]
 const AT_REST: u64 = 8;
 
+#[exact_game_core::development_only]
 #[test]
 fn a_garden_at_rest_drawn_by_stage_redraws_nothing() {
     let readings = redrawn::<Drawn>(false, 1);
@@ -165,13 +170,14 @@ fn a_garden_at_rest_drawn_by_stage_redraws_nothing() {
 }
 
 /// Growth drawn smoothly: a present a tick after the last reruns the scope of each
-/// thing still growing and little else, and twenty seconds later (longer than a
+/// thing whose growth step changes and little else, and twenty seconds later (longer than a
 /// growth step of most of what grows) it writes rows a garden drawn by stage does not.
+#[exact_game_core::development_only]
 fn smooth_growth<G: Game<Args = Args>>() -> Result<(), String> {
     let smooth = redrawn::<G>(true, 1);
     println!("smooth: scopes run, rows written, things growing: {smooth:?}");
     for &(ran, _, growing) in &smooth {
-        if growing == 0 || ran < growing || ran > growing + AT_REST {
+        if growing == 0 || ran > growing + AT_REST {
             return Err(format!("{ran} scopes for {growing} growing"));
         }
     }
@@ -186,14 +192,17 @@ fn smooth_growth<G: Game<Args = Args>>() -> Result<(), String> {
     Ok(())
 }
 
+#[exact_game_core::development_only]
 #[test]
 fn a_garden_drawn_smoothly_redraws_what_grows() {
     smooth_growth::<Drawn>().unwrap();
 }
 
 /// A drawn garden that draws growth by stage whatever the player chose.
+#[exact_game_core::development_only]
 struct ChoiceIgnored;
 
+#[exact_game_core::development_only]
 impl Game for ChoiceIgnored {
     type Args = Args;
     fn registration() -> Registration {
@@ -224,14 +233,17 @@ impl Game for ChoiceIgnored {
     }
 }
 
+#[exact_game_core::development_only]
 #[test]
 fn seeded_growth_drawn_by_stage_when_smooth_is_refused() {
     assert!(smooth_growth::<ChoiceIgnored>().is_err());
 }
 
 /// A drawn garden that draws every plant at every present.
+#[exact_game_core::development_only]
 struct EveryPlant;
 
+#[exact_game_core::development_only]
 impl Game for EveryPlant {
     type Args = Args;
     fn registration() -> Registration {
@@ -252,6 +264,7 @@ impl Game for EveryPlant {
     }
 }
 
+#[exact_game_core::development_only]
 #[test]
 fn seeded_garden_that_draws_every_plant_is_refused() {
     let readings = redrawn::<EveryPlant>(false, 1);

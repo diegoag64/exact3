@@ -3,7 +3,7 @@
 # simulations (LLP 1183 §8, P0), hostless, simulation only.
 #
 #   EXACT2=<an exact2 checkout> CMP_TARGET=<a directory outside every checkout> \
-#     game/trials/compare/run [build|agree|measure|count|report]...
+#     game/trials/compare/run [build|agree|measure|count|played-day|report]...
 #
 # With no step named it runs them all, in that order:
 #
@@ -13,8 +13,10 @@
 #   condition for the garden cells, whose fill is a development command.
 # - agree: both engines run the fixed 600-tick script at every size; the report
 #   refuses positions that differ by more than the stated tolerance.
-# - measure: every cell three times, interleaved (exact2, then exact3).
+# - measure: every cell three times, interleaved (exact2, then exact3), except
+#   the largest smooth-growth day, read separately and once by played-day.
 # - count: the counted work, from this crate's development build.
+# - played-day: the largest smooth-growth day, once after the other readings.
 # - report: the tables, with each margin met or missed.
 #
 # At most four build jobs. Readings land in CMP_TARGET/readings.
@@ -252,7 +254,7 @@ cell() {
 			fi
 			after_text=$(uptime)
 			after_load=$(one_minute_load "$after_text")
-			quiet=$(awk -v ending="$after_load" 'BEGIN { print (ending <= 10 ? 1 : 0) }')
+			quiet=$(awk -v starting="$before_load" -v ending="$after_load" 'BEGIN { print (starting <= 10 && ending <= 10 ? 1 : 0) }')
 			{
 				printf 'attempt %s\n' "$attempt"
 				printf 'before_load %s\n' "$before_load"
@@ -285,12 +287,44 @@ measure() {
 	for e in $CHECKPOINTS; do cell "checkpoint-$e" checkpoint "$e"; done
 	for n in $GARDENS; do
 		[ -f "$readings/agree-garden-$n.ok" ] || continue
-		cell "garden-work-$n" garden-work "$n"
+		work_command=garden-work
+		[ "$n" != 65536 ] || work_command=garden-work-stepped
+		cell "garden-work-$n" "$work_command" "$n"
 		for state in $GARDEN_STATES; do
 			cell "garden-$n-$state" garden "$n" "$state"
 			cell "garden-checkpoint-$n-$state" garden-checkpoint "$n" "$state"
 		done
 	done
+}
+
+played_day() {
+	require_build "$exact3_garden"
+	file="$readings/exact3-garden-work-65536-run1.txt"
+	[ -f "$file" ] || { echo 'measure before played-day' >&2; exit 2; }
+	if grep -q '^day_played ' "$file"; then
+		echo 'the largest smooth-growth day is already recorded' >&2
+		return
+	fi
+	before_text=$(uptime)
+	before_load=$(one_minute_load "$before_text")
+	while ! awk -v load="$before_load" 'BEGIN { exit (load <= 10 ? 0 : 1) }'; do
+		sleep 30
+		before_text=$(uptime)
+		before_load=$(one_minute_load "$before_text")
+	done
+	"$exact3_garden" garden-played-day 65536 >"$readings/played-day-65536.txt"
+	after_text=$(uptime)
+	after_load=$(one_minute_load "$after_text")
+	{
+		printf 'before_load %s\nafter_load %s\n' "$before_load" "$after_load"
+		printf 'before %s\nafter %s\n' "$before_text" "$after_text"
+	} >"$readings/load-played-day-65536.txt"
+	if awk -v load="$after_load" 'BEGIN { exit (load <= 10 ? 0 : 1) }'; then
+		cat "$readings/played-day-65536.txt" >>"$file"
+	else
+		echo 'the largest smooth-growth day ended above load 10; its timing is unqualified' >&2
+		return 1
+	fi
 }
 
 count() {
@@ -309,14 +343,15 @@ report() {
 	"$exact3_bin" report "$readings"
 }
 
-steps=${*:-build agree measure count report}
+steps=${*:-build agree measure count played-day report}
 for step in $steps; do
 	before=$(uptime)
 	echo "$step load before: $before" >&2
 	case $step in
 	build | agree | measure | count | report) $step ;;
+	played-day) played_day ;;
 	*)
-		echo "no step \`$step\`: build, agree, measure, count or report" >&2
+		echo "no step \`$step\`: build, agree, measure, count, played-day or report" >&2
 		exit 2
 		;;
 	esac

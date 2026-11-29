@@ -346,60 +346,21 @@ fn forest(trees: u32, k: Kind) {
     );
 }
 
-#[derive(Clone, Copy)]
-struct GardenEventTotals {
-    processed: u64,
-    ripe: u32,
-    weather: u32,
-    restocks: u32,
-}
-
-fn garden_event_totals<G: Game>(driver: &Driver<G>) -> GardenEventTotals {
+fn due_garden_snapshot<G: Game>(driver: &Driver<G>) -> Option<BeforeGardenEvent> {
     let world = driver.sim.world();
-    GardenEventTotals {
-        processed: world.resource::<GardenSchedule>().processed,
-        ripe: world.resource::<GardenCensus>().ripe,
-        weather: world.resource::<GardenWeather>().events,
-        restocks: world.resource::<GardenShop>().restocks,
-    }
+    let due = world.resource::<GardenSchedule>().heap.first()
+        .is_some_and(|entry| entry.at <= garden_logic::garden::now_ms(world));
+    due.then(|| before_garden_event(driver))
 }
 
-fn garden_totals_between(
-    before: GardenEventTotals,
-    after: GardenEventTotals,
-) -> GardenEventCounts {
-    let fruit = after.ripe.checked_sub(before.ripe).expect("ripe fruit do not go backwards");
-    let weather = after
-        .weather
-        .checked_sub(before.weather)
-        .expect("weather changes do not go backwards");
-    let restocks = after
-        .restocks
-        .checked_sub(before.restocks)
-        .expect("market restocks do not go backwards");
-    let classified = u64::from(fruit) + u64::from(weather) + u64::from(restocks);
-    let processed = after
-        .processed
-        .checked_sub(before.processed)
-        .expect("scheduled work does not go backwards");
-    GardenEventCounts {
-        plants: processed
-            .checked_sub(classified)
-            .and_then(|n| u32::try_from(n).ok())
-            .expect("the day's growth count fits"),
-        fruit,
-        weather,
-        restocks,
-    }
+fn observed_garden_event<G: Game>(driver: &Driver<G>, before: Option<BeforeGardenEvent>) -> GardenEventCounts {
+    before.map_or_else(GardenEventCounts::default, |before| after_garden_event(driver, &before))
 }
 
 fn checked_garden_tick<G: Game>(driver: &mut Driver<G>) -> (u128, GardenEventCounts) {
-    let before = garden_event_totals(driver);
+    let before = due_garden_snapshot(driver);
     let elapsed = driver.tick();
-    (
-        elapsed,
-        garden_totals_between(before, garden_event_totals(driver)),
-    )
+    (elapsed, before.map_or_else(GardenEventCounts::default, |before| after_garden_event(driver, &before)))
 }
 
 fn timed_garden_tick(driver: &mut Driver<Timed<Garden>>) -> (f64, BTreeMap<String, f64>) {
@@ -462,10 +423,10 @@ fn garden(plants: u32, state: GardenState) {
     let mut steady_phases = BTreeMap::<String, Vec<f64>>::new();
     for i in 0..warm + measured {
         let mut timed = begin_garden::<Timed<Garden>>(plants, state);
-        let before = garden_event_totals(&timed);
+        let before = due_garden_snapshot(&timed);
         let (_, phases) = timed_garden_tick(&mut timed);
         assert_eq!(
-            garden_totals_between(before, garden_event_totals(&timed)),
+            observed_garden_event(&timed, before),
             GardenEventCounts::default(),
             "first idle phase held an event"
         );
@@ -478,10 +439,10 @@ fn garden(plants: u32, state: GardenState) {
                 first_phases.entry(name).or_default().push(value);
             }
             for _ in 0..HOST_MEASURED {
-                let before = garden_event_totals(&timed);
+                let before = due_garden_snapshot(&timed);
                 let (_, phases) = timed_garden_tick(&mut timed);
                 assert_eq!(
-                    garden_totals_between(before, garden_event_totals(&timed)),
+                    observed_garden_event(&timed, before),
                     GardenEventCounts::default(),
                     "steady idle phase held an event"
                 );
@@ -910,7 +871,7 @@ fn main() {
         Some("forest") => forest(number(1), kind(&args[2])),
         Some("checkpoint") => checkpoint(number(1)),
         Some("garden") => garden(number(1), GardenState::parse(&args[2])),
-        Some("garden-work") => garden_work(number(1), false),
+        Some("garden-work" | "garden-work-stepped") => garden_work(number(1), false),
         Some("garden-work-seeded") => garden_work(number(1), true),
         Some("garden-checkpoint") => {
             garden_checkpoint(number(1), GardenState::parse(&args[2]))
@@ -926,9 +887,19 @@ fn main() {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maturity_counts_both_the_stage_change_and_ripe_fruit() {
+        let mut driver = begin_garden_ticks::<Garden>(14, 5_999);
+        let before = before_garden_event(&driver);
+        let (_, counted) = checked_garden_tick(&mut driver);
+        let observed = after_garden_event(&driver, &before);
+        assert!(observed.plants > 0 && observed.fruit > 0);
+        assert_eq!(counted, observed, "maturity is growth even when fruit ripens");
+    }
 
     #[test]
     fn seeded_preceding_growth_step_observes_zero_advanced_plants() {

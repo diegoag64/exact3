@@ -252,62 +252,34 @@ pub fn state(plants: u32, state: State) -> String {
     out
 }
 
-#[derive(Clone, Copy)]
-struct EventTotals {
-    processed: u64,
-    ripe: u32,
-    weather: u32,
-    restocks: u32,
-}
-
-fn event_totals(sim: &Sim) -> EventTotals {
-    EventTotals {
-        processed: sim.world().resource::<Schedule>().processed,
-        ripe: sim.world().resource::<Census>().ripe,
-        weather: sim.world().resource::<Weather>().changes,
-        restocks: sim.world().resource::<Shop>().restocks,
-    }
-}
-
-fn totals_between(before: EventTotals, after: EventTotals) -> EventCounts {
-    let fruit = after
-        .ripe
-        .checked_sub(before.ripe)
-        .expect("ripe fruit do not go backwards");
-    let weather = after
-        .weather
-        .checked_sub(before.weather)
-        .expect("weather changes do not go backwards");
-    let restocks = after
-        .restocks
-        .checked_sub(before.restocks)
-        .expect("market restocks do not go backwards");
-    let classified = u64::from(fruit) + u64::from(weather) + u64::from(restocks);
-    let processed = after
-        .processed
-        .checked_sub(before.processed)
-        .expect("scheduled work does not go backwards");
-    EventCounts {
-        plants: processed
-            .checked_sub(classified)
-            .and_then(|n| u32::try_from(n).ok())
-            .expect("the day's growth count fits"),
-        fruit,
-        weather,
-        restocks,
-    }
+fn due_snapshot(sim: &Sim) -> Option<BeforeEvent> {
+    let now = sim.tick().0 + sim.world().resource::<GardenClock>().away;
+    sim.world()
+        .resource::<Schedule>()
+        .next_due(now)
+        .map(|_| before_event(sim))
 }
 
 fn checked_tick(driver: &mut Driver) -> (u64, EventCounts) {
-    let before = event_totals(&driver.sim);
+    let before = due_snapshot(&driver.sim);
     let elapsed = driver.tick();
-    (elapsed, totals_between(before, event_totals(&driver.sim)))
+    (
+        elapsed,
+        before.map_or_else(EventCounts::default, |before| {
+            after_event(&driver.sim, &before)
+        }),
+    )
 }
 
 fn checked_phased_tick(driver: &mut Driver) -> (crate::drive::TickPhases, EventCounts) {
-    let before = event_totals(&driver.sim);
+    let before = due_snapshot(&driver.sim);
     let phases = driver.phased_tick();
-    (phases, totals_between(before, event_totals(&driver.sim)))
+    (
+        phases,
+        before.map_or_else(EventCounts::default, |before| {
+            after_event(&driver.sim, &before)
+        }),
+    )
 }
 
 #[derive(Default)]
@@ -627,12 +599,33 @@ fn event_tick(plants: u32, at: u64, picture: Picture, preceding: bool) -> EventR
     event_tick_with_samples(plants, at, picture, preceding, event_samples(plants))
 }
 
-fn print_event(name: &str, reading: EventReading) {
-    line(&format!("{name}_plants"), [reading.counts.plants]);
-    line(&format!("{name}_fruit"), [reading.counts.fruit]);
-    line(&format!("{name}_weather"), [reading.counts.weather]);
-    line(&format!("{name}_restocks"), [reading.counts.restocks]);
-    line(name, reading.samples);
+fn event_text(name: &str, reading: EventReading) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let mut line = |name: &str, values: Vec<f64>| {
+        write!(out, "{name}").unwrap();
+        for value in values {
+            write!(out, " {value}").unwrap();
+        }
+        writeln!(out).unwrap();
+    };
+    line(
+        &format!("{name}_plants"),
+        vec![f64::from(reading.counts.plants)],
+    );
+    line(
+        &format!("{name}_fruit"),
+        vec![f64::from(reading.counts.fruit)],
+    );
+    line(
+        &format!("{name}_weather"),
+        vec![f64::from(reading.counts.weather)],
+    );
+    line(
+        &format!("{name}_restocks"),
+        vec![f64::from(reading.counts.restocks)],
+    );
+    line(name, reading.samples.iter().map(|&v| v as f64).collect());
     for (phase, values) in [
         ("whole", reading.phases.whole),
         ("game", reading.phases.game),
@@ -641,11 +634,16 @@ fn print_event(name: &str, reading: EventReading) {
     ] {
         line(
             &format!("{name}_phase:{phase}"),
-            [median(
+            vec![median(
                 &values.iter().map(|&n| n as f64).collect::<Vec<_>>(),
             )],
         );
     }
+    out
+}
+
+fn print_event(name: &str, reading: EventReading) {
+    print!("{}", event_text(name, reading));
 }
 
 #[derive(Default)]
@@ -692,7 +690,7 @@ fn print_day(name: &str, reading: DayReading) {
 }
 
 /// Scheduled garden work: its busiest growth tick, first weather tick and first day.
-pub fn work(plants: u32, preceding: bool) {
+pub fn work(plants: u32, preceding: bool, include_played_day: bool) {
     let (growth_tick, growth_plants) = growth_peak(plants);
     let initial = start_drawn_ticks::<Drawn>(plants, 0, Picture::Stepped);
     let weather_tick = initial.world().resource::<Weather>().until;
@@ -715,11 +713,19 @@ pub fn work(plants: u32, preceding: bool) {
     }
 
     for picture in [Picture::Stepped, Picture::Played] {
+        if picture == Picture::Played && !include_played_day {
+            continue;
+        }
         print_day(
             &format!("day_{}", picture.name()),
             day_reading(plants, picture),
         );
     }
+}
+
+/// The smooth-growth day, separable from event samples and the stepped day.
+pub fn played_day(plants: u32) {
+    print_day("day_played", day_reading(plants, Picture::Played));
 }
 
 /// What exact agreement found.
@@ -785,11 +791,33 @@ pub fn compare(exact2: &str, exact3: &str) -> Result<Agreement, String> {
     Ok(Agreement { compared: a.len() })
 }
 
-// A garden is filled by a development command, so these run where one is admitted.
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 #[exact_game_core::development_only]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn maturity_counts_both_the_stage_change_and_ripe_fruit() {
+        let mut driver = presented_driver(14, 5_999, Picture::Stepped, false);
+        let before = before_event(&driver.sim);
+        let (_, counted) = checked_tick(&mut driver);
+        let observed = after_event(&driver.sim, &before);
+        assert!(observed.plants > 0 && observed.fruit > 0);
+        assert_eq!(
+            counted, observed,
+            "maturity is growth even when fruit ripens"
+        );
+    }
+
+    pub(crate) fn sampled_events(preceding: bool) -> String {
+        let mut text = String::new();
+        for picture in [Picture::Stepped, Picture::Played] {
+            let reading = event_tick_with_samples(100, 2_701, picture, preceding, (0, 1));
+            let name = format!("growth_{}", picture.name());
+            text.push_str(&event_text(&name, reading));
+        }
+        text
+    }
 
     #[test]
     fn seeded_preceding_growth_step_observes_zero_advanced_plants() {

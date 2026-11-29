@@ -49,6 +49,13 @@ fn scene(w: &Read, p: &mut Present, control: &Rc<Control>) {
                 out.look(Seen(20 + phase.0));
             }
             2 => {
+                if phase.0 == 1 {
+                    out.instance(&0u32).look(Fragile {
+                        value: 99,
+                        copy: 0,
+                        control: control.clone(),
+                    });
+                }
                 out.look(Fragile {
                     value: 30 + phase.0,
                     copy: 0,

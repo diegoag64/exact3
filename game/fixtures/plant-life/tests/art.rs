@@ -5,10 +5,14 @@
 
 mod support;
 
-use exact_game_core::{data, Owner, ViewId};
+#[exact_game_core::development_only]
+use exact_game_core::Owner;
+use exact_game_core::{data, ViewId};
 use exact_game_plant_life::art::ArtSeed;
 use exact_game_plant_life::balance::{crop, KINDS};
-use exact_game_plant_life::{art, host, look, Args, Drawn, Fruit, Plant, Seeded, IDENTITY, SEED};
+use exact_game_plant_life::{art, host, look, Args, Drawn, IDENTITY, SEED};
+#[exact_game_core::development_only]
+use exact_game_plant_life::{Fruit, Plant, Seeded};
 use exact_game_session::{Arrives, Origin, Refusal, Renderer, Seed, Session};
 use support::art::{arrived, arrived_with, baked, Bake, Baked, Bound};
 
@@ -279,6 +283,7 @@ fn the_art_by_group() {
 }
 
 /// A plant's crop, or a fruit: the instance its piece is drawn for.
+#[exact_game_core::development_only]
 fn crop_owner(e: exact_game_core::Entity, part: u8) -> Owner {
     let mut key = [e.index.to_le_bytes(), e.generation.to_le_bytes()].concat();
     key.push(part);
@@ -290,6 +295,7 @@ fn crop_owner(e: exact_game_core::Entity, part: u8) -> Owner {
 
 /// What a frame's report draws for each crop owner: its records, its
 /// stand-ins, and whether its model is in a crop's group, not `start`'s.
+#[exact_game_core::development_only]
 fn crops_drawn(
     report: &exact_game_render_core::LookReport,
     c: &exact_game_asset::Catalogue,
@@ -323,6 +329,7 @@ fn crops_drawn(
 /// carrot's, the first, withheld): each plant's crop and each fruit whose
 /// model is in a crop's group draws its stand-in and nothing else, and once
 /// the groups have arrived each crop draws its model and no stand-in.
+#[exact_game_core::development_only]
 fn stand_ins(seeded: Seeded) -> Result<(), String> {
     use exact_game_core::{Settings, Size, View};
     let b = baked();
@@ -402,11 +409,13 @@ fn stand_ins(seeded: Seeded) -> Result<(), String> {
     Ok(())
 }
 
+#[exact_game_core::development_only]
 #[test]
 fn crops_planted_before_their_groups_arrive_draw_stand_ins_then_their_models() {
     stand_ins(Seeded::None).unwrap();
 }
 
+#[exact_game_core::development_only]
 #[test]
 #[cfg(debug_assertions)]
 fn seeded_stand_ins_off_every_look_are_refused() {
@@ -417,6 +426,7 @@ fn seeded_stand_ins_off_every_look_are_refused() {
     );
 }
 
+#[exact_game_core::development_only]
 #[test]
 #[cfg(debug_assertions)]
 fn seeded_stand_in_off_one_crops_look_is_refused() {

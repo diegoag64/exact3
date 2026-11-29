@@ -4,7 +4,9 @@
 mod support;
 
 use exact_game_core::math::Vec3;
-use exact_game_core::{Settings, Sim, WorldPose};
+use exact_game_core::Sim;
+#[exact_game_core::development_only]
+use exact_game_core::{Settings, WorldPose};
 use exact_game_plant_life::balance::{self, value, CHILLED, CROPS, GOLD, RAINBOW, WET};
 use exact_game_plant_life::hud::{Dir, Hint, Planting, Prompt, Tended};
 use exact_game_plant_life::*;
@@ -96,6 +98,7 @@ fn shop_restocks_every_five_minutes() {
     );
 }
 
+#[exact_game_core::development_only]
 fn grown(seed: u64, plants: u32, minutes: u64) -> (Vec<u8>, u64) {
     let mut g = Garden::new(seed);
     g.develop(Development::DevFill(plants));
@@ -103,6 +106,7 @@ fn grown(seed: u64, plants: u32, minutes: u64) -> (Vec<u8>, u64) {
     (garden_digest(&g), g.hash())
 }
 
+#[exact_game_core::development_only]
 #[test]
 fn same_seed_same_mutations_other_seed_other_mutations() {
     let (a, ha) = grown(11, 400, 15);
@@ -121,6 +125,7 @@ fn same_seed_same_mutations_other_seed_other_mutations() {
 
 /// Being closed for a span and playing through it make the same garden: the same
 /// events in the same order, drawing the same chance.
+#[exact_game_core::development_only]
 fn away_and_played(seeded: Seeded) -> (Garden, Garden) {
     let args = Args {
         seeded,
@@ -144,6 +149,7 @@ fn away_and_played(seeded: Seeded) -> (Garden, Garden) {
 
 /// The garden's digest leaves out the clock, the transforms, the rules and the
 /// gardener; each is checked here apart.
+#[exact_game_core::development_only]
 #[test]
 fn away_is_the_same_as_playing_through() {
     let (mut live, mut away) = away_and_played(Seeded::None);
@@ -166,12 +172,14 @@ fn away_is_the_same_as_playing_through() {
     );
 }
 
+#[exact_game_core::development_only]
 #[test]
 fn seeded_away_by_world_tick_is_refused() {
     let (live, away) = away_and_played(Seeded::AwayByWorldTick);
     assert_ne!(garden_digest(&live), garden_digest(&away));
 }
 
+#[exact_game_core::development_only]
 #[test]
 fn seeded_away_that_drops_events_is_refused() {
     let (live, away) = away_and_played(Seeded::AwayDropsEvents);
@@ -330,6 +338,7 @@ fn a_garden_closed_an_hour_grows_by_that_hour() {
     );
 }
 
+#[exact_game_core::development_only]
 #[test]
 fn save_restore_a_big_garden() {
     let mut g = Garden::new(1);
@@ -343,6 +352,7 @@ fn save_restore_a_big_garden() {
     assert_eq!(back.sim.save(), g.sim.save());
 }
 
+#[exact_game_core::development_only]
 #[test]
 fn harvest_all_and_sell_all_at_scale() {
     let mut g = Garden::new(2);
@@ -384,6 +394,7 @@ fn two_commands_in_one_tick_both_apply() {
     assert_eq!(g.farm().seeds[0], 3);
 }
 
+#[exact_game_core::development_only]
 #[test]
 fn schedule_stays_bounded() {
     let mut g = Garden::new(4);
@@ -594,6 +605,7 @@ fn an_occupied_north_row_guides_planting_after_restore() {
     assert_eq!(g.sim.save(), back.sim.save());
 }
 
+#[exact_game_core::development_only]
 #[test]
 fn planting_guidance_updates_when_harvesting_or_expanding_a_full_garden() {
     let mut g = Garden::new(7);
@@ -643,6 +655,7 @@ fn plot_outline_tracks_growth_harvest_movement_and_restore() {
     assert_eq!(g.sim.save(), back.sim.save());
 }
 
+#[exact_game_core::development_only]
 #[test]
 fn stems_and_fruit_keep_the_same_offset_through_growth_and_regrowth() {
     for placement in [Placement::World, Placement::Child] {
@@ -882,6 +895,7 @@ fn catalogue_is_sorted_and_whole() {
         .all(|o| usize::from(o.0) < CROPS.len()));
 }
 
+#[exact_game_core::development_only]
 #[test]
 fn presenting_plays_the_same_garden() {
     let run = |presented: bool, placement: Placement| {
@@ -923,6 +937,7 @@ fn presenting_plays_the_same_garden() {
     );
 }
 
+#[exact_game_core::development_only]
 #[test]
 fn fruit_hangs_on_its_plant_and_presents_its_mutations() {
     let mut g = Garden::new(5);
@@ -975,6 +990,7 @@ fn the_clock_turns_day_to_night() {
     );
 }
 
+#[exact_game_core::development_only]
 #[test]
 fn each_kind_of_entity_carries_only_its_own_look() {
     let mut g = Garden::new(1);
@@ -999,6 +1015,7 @@ fn each_kind_of_entity_carries_only_its_own_look() {
     assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
 }
 
+#[exact_game_core::development_only]
 #[cfg(debug_assertions)]
 #[test]
 fn a_loaded_garden_presents_what_an_incremental_one_does() {

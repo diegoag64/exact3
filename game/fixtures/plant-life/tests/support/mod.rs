@@ -77,6 +77,7 @@ impl Garden {
         self.step(1);
     }
 
+    #[exact_game_core::development_only]
     pub fn develop(&mut self, command: Development) {
         self.sim
             .input(exact_game_core::development::event(

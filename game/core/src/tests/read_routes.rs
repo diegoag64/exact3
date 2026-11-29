@@ -273,6 +273,7 @@ fn mask_contracts(slot: usize, retain: bool) -> bool {
         generation: 0,
     };
     let recorder = Recorder {
+        wake: Default::default(),
         world: &sim.world,
         active: true.into(),
         owner: Some(e).into(),

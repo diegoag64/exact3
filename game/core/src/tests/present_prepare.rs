@@ -295,11 +295,25 @@ fn preparation_atomic(until: bool, seed: bool) -> bool {
         (true, false) => tracked_harness::<false>,
         (true, true) => tracked_harness::<true>,
     };
+    let scene = |w: &Read, p: &mut Present, c: &Rc<Control>, value| {
+        if until {
+            fragile_scene(w, p, c, value, false);
+        } else {
+            p.each_always::<Member>(w, |_, _, out| {
+                let _ = w.resource::<Amount>();
+                out.instance(&value).look(Fragile {
+                    value,
+                    copy: 0,
+                    control: c.clone(),
+                });
+            });
+        }
+    };
     let mut sim = make();
     let control = Rc::new(Control::default());
     let mut clean = make();
     let quiet = Rc::new(Control::default());
-    drive(&mut clean, |w, p, _| fragile_scene(w, p, &quiet, 0, false));
+    drive(&mut clean, |w, p, _| scene(w, p, &quiet, 0));
     clean.sim.edit(|w| {
         w.resource_mut::<Amount>().0 += 1;
         w.teleport(Entity {
@@ -307,7 +321,7 @@ fn preparation_atomic(until: bool, seed: bool) -> bool {
             generation: 0,
         })
     });
-    drive(&mut sim, |w, p, _| fragile_scene(w, p, &control, 0, false));
+    drive(&mut sim, |w, p, _| scene(w, p, &control, 0));
     let looks = sim.looks.clone();
     let deps = dependencies(&sim.scopes);
     let deadlines = crate::deadlines::seen(&sim.scopes, &sim.looks);
@@ -330,7 +344,7 @@ fn preparation_atomic(until: bool, seed: bool) -> bool {
         control.clone.set(3);
     }
     let result = catch_unwind(AssertUnwindSafe(|| {
-        drive(&mut sim, |w, p, _| fragile_scene(w, p, &control, 10, false))
+        drive(&mut sim, |w, p, _| scene(w, p, &control, 10))
     }));
     assert!(result.is_err());
     let ok = observable(&sim.looks, &looks)
@@ -339,13 +353,22 @@ fn preparation_atomic(until: bool, seed: bool) -> bool {
         && *sim.sim.world.breaks.borrow() == pending;
     control.clone.set(0);
     control.until.set(0);
-    drive(&mut sim, |w, p, _| fragile_scene(w, p, &control, 10, false));
-    drive(&mut clean, |w, p, _| fragile_scene(w, p, &quiet, 10, false));
-    ok && observable(&sim.looks, &clean.looks)
+    drive(&mut sim, |w, p, _| scene(w, p, &control, 10));
+    drive(&mut clean, |w, p, _| scene(w, p, &quiet, 10));
+    // A retried insertion has a fresh internal slot lifetime.
+    ok && sim.looks == clean.looks
+        && sim
+            .looks
+            .changes(0)
+            .map(|c| (c.owner(), c.look(), c.change()))
+            .eq(clean
+                .looks
+                .changes(0)
+                .map(|c| (c.owner(), c.look(), c.change())))
         && dependencies(&sim.scopes) == dependencies(&clean.scopes)
         && crate::deadlines::seen(&sim.scopes, &sim.looks)
             == crate::deadlines::seen(&clean.scopes, &clean.looks)
-        && sim.looks.changes(looks.serial()).count() == 3
+        && sim.looks.changes(looks.serial()).count() == if until { 3 } else { 6 }
         && sim.looks.breaks() == pending
 }
 #[test]
@@ -498,7 +521,7 @@ fn drop_atomic(remove: bool) -> bool {
     }
     control
         .drop_value
-        .set(Some(if remove { (11, 0) } else { (0, 2) }));
+        .set(Some(if remove { (11, 0) } else { (0, 1) }));
     let result = catch_unwind(AssertUnwindSafe(|| {
         drive(&mut sim, |w, p, _| {
             fragile_scene(w, p, &control, 20, remove)
@@ -618,14 +641,15 @@ fn seeded_checked_diagnostics_are_refused() {
 }
 
 #[cfg(debug_assertions)]
-fn reused_look_slot(seed: bool) -> bool {
+fn reused_look_slot(seed: bool) {
     let mut sim = harness();
     if seed {
         sim.scopes.inject(PresentFault::StaleLookSlot);
     }
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        for state in 0..4 {
-            sim.scopes.settings = None;
+    for state in 0..4 {
+        sim.scopes.settings = None;
+        let before = sim.looks.clone();
+        let result = catch_unwind(AssertUnwindSafe(|| {
             drive(&mut sim, |_, p, _| {
                 p.global(|out| {
                     if state == 0 || state == 3 {
@@ -638,26 +662,38 @@ fn reused_look_slot(seed: bool) -> bool {
                     }
                 });
             });
+        }));
+        if seed && state == 3 {
+            let refusal = result.expect_err("a stale slot must refuse ownership");
+            let message = refusal.downcast_ref::<String>().unwrap();
+            assert!(
+                message.contains("declare owner") && message.contains("declare it in one scope")
+            );
+            assert!(
+                observable(&sim.looks, &before),
+                "a refused present publishes nothing"
+            );
+            assert_eq!(sim.looks.serial(), before.serial());
+        } else {
+            result.unwrap();
         }
-    }));
-    result.is_ok()
-        && sim
-            .looks
-            .instances::<Seen>()
-            .map(|(_, v)| v.0)
-            .collect::<Vec<_>>()
-            == [10, 20]
+    }
+    let values = sim
+        .looks
+        .instances::<Seen>()
+        .map(|(_, v)| v.0)
+        .collect::<Vec<_>>();
+    assert_eq!(values, if seed { vec![20] } else { vec![10, 20] });
 }
 #[cfg(debug_assertions)]
 #[test]
 fn a_declaration_cannot_reuse_another_rows_slot() {
-    assert!(reused_look_slot(false));
+    reused_look_slot(false);
 }
 #[cfg(debug_assertions)]
 #[test]
 fn seeded_stale_slot_is_refused() {
-    const PENDING: bool = false;
-    assert_eq!(reused_look_slot(true), PENDING);
+    reused_look_slot(true);
 }
 
 /// After a present, no staged value of a look with a destructor is left to drop.
@@ -763,7 +799,10 @@ fn a_value_compared_as_staged_is_compared_with_its_own_row() {
 #[cfg(debug_assertions)]
 #[test]
 fn seeded_a_comparison_with_whatever_holds_the_slot_is_refused() {
-    assert!(!prejudged_own_row(true));
+    assert!(!matches!(
+        catch_unwind(AssertUnwindSafe(|| prejudged_own_row(true))),
+        Ok(true)
+    ));
 }
 
 /// A present that aborted after staging a look with a destructor, retried with
@@ -826,3 +865,10 @@ fn seeded_prepared_spares_left_by_the_cleanup_are_refused() {
         Some(PresentSeed::KeepSpares)
     ));
 }
+#[cfg(debug_assertions)]
+#[path = "present_values.rs"]
+mod values;
+
+#[cfg(debug_assertions)]
+#[path = "present_reads.rs"]
+mod reads;

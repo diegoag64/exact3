@@ -13,6 +13,7 @@ use std::rc::Rc;
 pub(crate) trait LookValue: Any {
     fn same(&self, other: &dyn LookValue) -> bool;
     fn boxed(&self) -> Box<dyn LookValue>;
+    fn empty(&self) -> Box<dyn LookValue>;
     fn as_any(&self) -> &dyn Any;
     fn clear(&mut self);
     fn until(&self) -> Option<Tick>;
@@ -30,6 +31,9 @@ impl<L: Look> LookValue for Buffer<L> {
     }
     fn boxed(&self) -> Box<dyn LookValue> {
         Box::new(Buffer(self.0.clone()))
+    }
+    fn empty(&self) -> Box<dyn LookValue> {
+        Box::new(Buffer::<L>(None))
     }
     fn as_any(&self) -> &dyn Any {
         self.0.as_ref().expect("a committed look holds its value")
@@ -266,6 +270,12 @@ impl Clone for Projected {
 /// changed rows.
 #[derive(Clone, Default)]
 pub struct Looks {
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) repeat_instance_edits: bool,
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) rejudge_retained: bool,
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) clone_changed: bool,
     pub(crate) projection: Option<Projected>,
     rows: Indexed<RowKey, Row>,
     instances: PreparedMap<Owner, ((u32, u32), usize)>,
@@ -524,13 +534,25 @@ impl Looks {
         scope: Option<(u32, u32)>,
         late_clone: bool,
     ) -> Resolved {
+        let old = slot.map(|i| self.rows.at(i));
+        let born = old.map_or(self.epoch, |row| row.born);
+        let retained = old.is_some_and(|row| row.scope == scope);
+        #[cfg(all(test, debug_assertions))]
+        let retained = retained && !self.repeat_instance_edits;
         let spare = if late_clone {
             None
         } else {
-            match slot {
+            match old {
                 None => Some(value.boxed()),
-                Some(i) if changed && self.rows.at(i).before.is_none() => {
-                    Some(self.rows.at(i).value.boxed())
+                Some(row) if changed && row.before.is_none() => {
+                    let clone = false;
+                    #[cfg(all(test, debug_assertions))]
+                    let clone = clone || self.clone_changed;
+                    Some(if clone {
+                        row.value.boxed()
+                    } else {
+                        row.value.empty()
+                    })
                 }
                 _ => None,
             }
@@ -540,7 +562,7 @@ impl Looks {
             self.touched.resize(insert + 1, 0);
         }
         self.touched[insert] = self.epoch;
-        if let (Owner::Instance { .. }, Some(scope)) = (&key.0, scope) {
+        if let (Owner::Instance { .. }, Some(scope)) = (&key.0, scope.filter(|_| !retained)) {
             let count = self
                 .instances
                 .planned(self.epoch, &key.0)
@@ -551,7 +573,7 @@ impl Looks {
         }
         Resolved {
             slot: insert,
-            born: slot.map_or(self.epoch, |i| self.rows.at(i).born),
+            born,
             added: slot.is_none(),
             changed,
             spare,
@@ -576,6 +598,9 @@ impl Looks {
                 if let Some(before) = &mut row.before {
                     std::mem::swap(before, value);
                 } else {
+                    if let Some(spare) = &mut resolved.spare {
+                        std::mem::swap(spare, value);
+                    }
                     row.before = resolved.spare.take();
                 }
                 row.changed = self.preparing;

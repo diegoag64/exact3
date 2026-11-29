@@ -248,3 +248,46 @@ impl Scopes {
         }
     }
 }
+
+/// Reads only dependencies whose deadline crossed since the last published present.
+/// The callback is installed by `Read::before`, so an unused read links no selector.
+pub(crate) fn wake_due(
+    scopes: &Scopes,
+    read: &Read<'_>,
+    group: Option<usize>,
+    targets: &mut Vec<u32>,
+) -> Option<Dep> {
+    let now = crate::read::tick_key(read.world.tick());
+    let prior = crate::read::tick_key(scopes.tick);
+    let Some(group) = group else {
+        return scopes.outside.other.iter().copied().find(|dep| {
+            scopes.count(|c| c.user_steps += 1);
+            matches!(dep, Dep::Before(tick) if prior < *tick && *tick <= now)
+        });
+    };
+    let users = &scopes.groups[group].users;
+    #[cfg(debug_assertions)]
+    let before = users.comparisons();
+    let start = Dep::Before(crate::read::tick_key(crate::Tick(
+        scopes.tick.0.saturating_add(1),
+    )));
+    if scopes.fault(PresentFault::ScanResourceUsers) {
+        for (dep, key) in users.keys() {
+            scopes.count(|c| c.user_steps += 1);
+            if matches!(dep, Dep::Before(tick) if prior < *tick && *tick <= now) {
+                targets.push(*key);
+            }
+        }
+    } else {
+        for ((dep, key), _) in users.range_from(&(start, 0)) {
+            scopes.count(|c| c.user_steps += 1);
+            match dep {
+                Dep::Before(tick) if *tick <= now => targets.push(*key),
+                _ => break,
+            }
+        }
+    }
+    #[cfg(debug_assertions)]
+    scopes.count(|c| c.user_steps += users.comparisons() - before);
+    None
+}

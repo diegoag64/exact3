@@ -35,6 +35,7 @@ pub mod drive;
 pub mod forest;
 pub mod frame;
 pub mod garden;
+pub mod garden_attribution;
 pub mod geom;
 pub mod report;
 pub mod stats;
