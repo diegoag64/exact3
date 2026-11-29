@@ -257,10 +257,10 @@ fn hourly_selected_declarations_reach_web_by_id_and_number() {
             import { pathToFileURL } from 'node:url';
             import { suiteBrowser } from './tools/browser/launch.mjs';
             const [compact, roomy] = process.argv.slice(-2).map(p => pathToFileURL(p).href);
-            const { browser, newPage } = await suiteBrowser('chromium', { timeout: 10000 });
+            const suite = await suiteBrowser('chromium', { timeout: 10000 });
             try {
-              const cold = await newPage({ javaScriptEnabled: false });
-              const live = await newPage();
+              const cold = await suite.newPage({ javaScriptEnabled: false });
+              const live = await suite.newPage();
               for (const page of [cold, live]) page.setDefaultTimeout(10000);
               const gap = page => page.getByTestId('mode').evaluate(node => getComputedStyle(node).rowGap);
               await cold.goto(compact);
@@ -274,7 +274,7 @@ fn hourly_selected_declarations_reach_web_by_id_and_number() {
               values.push(await gap(live));
               console.log(JSON.stringify(values));
             } finally {
-              await browser.close();
+              await suite.browser.close();
             }
         "#])
         .args(sites.iter().map(|(file, _)| file))

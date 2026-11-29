@@ -342,6 +342,21 @@ export function chromium({ needs = [], environment = process.env, platform = pro
 }
 
 const sharedBrowsers = new Map();
+const BROWSER_DISCONNECT_WAIT_MS = 1000;
+
+function waitForBrowserDisconnect(browser) {
+  return new Promise(resolve => {
+    const disconnected = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    const timer = setTimeout(() => {
+      browser.off('disconnected', disconnected);
+      resolve(false);
+    }, BROWSER_DISCONNECT_WAIT_MS);
+    browser.once('disconnected', disconnected);
+  });
+}
 
 /** Sandboxing is the host's choice; only an explicit setting disables it. */
 export function chromiumSandboxArgs(environment = process.env) {
@@ -353,25 +368,46 @@ export function chromiumSandboxArgs(environment = process.env) {
 
 /** A test suite's browser: the process's one Playwright browser of this engine (`chromium`, `firefox`, `webkit`), Chromium
  * build (`needs`, as `chromium` takes them) and launch options, shared by every suite that asks for the same, so only the
- * first suite to ask launches it. What a suite opens on it is its own: `newContext` and `newPage` each make a browser context, and `close`
+ * first suite to ask launches it. An open interrupted by a browser exit retries once on the shared replacement.
+ * What a suite opens on it is its own: `newContext` and `newPage` each make a browser context, and `close`
  * closes those, never the browser, which Playwright closes when the process exits. */
 export async function suiteBrowser(engine = 'chromium', { needs = [], timeout, ...launch } = {}) {
   const playwright = await import('playwright-core');
   const options = { headless: true, ...(engine === 'chromium' ? { executablePath: chromium({ needs }).executable, chromiumSandbox: !chromiumSandboxArgs().length } : {}), ...launch };
   // A launch timeout is not part of the key: it launches the same browser.
   const key = JSON.stringify([engine, options]);
-  if (!sharedBrowsers.has(key)) {
+  const forget = (launching) => { if (sharedBrowsers.get(key) === launching) sharedBrowsers.delete(key); };
+  const sharedBrowser = () => {
+    if (sharedBrowsers.has(key)) return sharedBrowsers.get(key);
     const launching = playwright[engine].launch({ ...options, timeout });
     sharedBrowsers.set(key, launching);
-    const forget = () => { if (sharedBrowsers.get(key) === launching) sharedBrowsers.delete(key); };
-    launching.then((browser) => browser.on('disconnected', forget), forget);
-  }
-  const browser = await sharedBrowsers.get(key), contexts = new Set();
+    launching.then((browser) => browser.on('disconnected', () => forget(launching)), () => forget(launching));
+    return launching;
+  };
+  let lastLaunch = sharedBrowser();
+  let browser = await lastLaunch;
+  const open = async (operation) => {
+    let launching = lastLaunch, used = browser, opened;
+    try { opened = await operation(used); }
+    catch (error) {
+      const targetClosed = /^(?:[^:\n]+: )?Target page, context or browser has been closed\b/.test(error?.message);
+      if (used.isConnected() && (!targetClosed || !await waitForBrowserDisconnect(used))) throw error;
+      forget(launching);
+      console.error(`Playwright ${engine}: the shared browser exited; retrying on a new browser`);
+      launching = sharedBrowser();
+      used = await launching;
+      opened = await operation(used);
+    }
+    lastLaunch = launching;
+    browser = used;
+    return opened;
+  };
+  const contexts = new Set();
   const own = (context) => { contexts.add(context); context.on('close', () => contexts.delete(context)); return context; };
   return {
-    browser,
-    newContext: async (options) => own(await browser.newContext(options)),
-    newPage: async (options) => (own(await browser.newContext(options))).newPage(),
+    get browser() { return browser; },
+    newContext: (options) => open(async (used) => own(await used.newContext(options))),
+    newPage: (options) => open(async (used) => (own(await used.newContext(options))).newPage()),
     close: async () => { await Promise.all([...contexts].map((context) => context.close().catch(() => {}))); },
   };
 }
