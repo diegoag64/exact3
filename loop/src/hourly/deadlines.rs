@@ -37,8 +37,8 @@ impl Dispatch {
             Err(reason) => format!("unavailable ({reason})"),
         };
         eprintln!(
-            "hourly: dispatch deadline bound {bound:.0} s ({:.0} s for commands plus helper waits); cold replay estimate {estimate}",
-            phases.as_secs_f64().ceil(),
+            "{}: dispatch deadline bound {bound:.0} s ({:.0} s for commands plus helper waits); cold replay estimate {estimate}",
+            self.label, phases.as_secs_f64().ceil(),
         );
     }
 }

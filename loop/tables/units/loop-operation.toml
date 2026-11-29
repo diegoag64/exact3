@@ -1,7 +1,7 @@
-# Processor readings_ms = [80, 62, 73, 65, 93]
 check = "cargo test -p exact-loop --test operation"
-measured_ms = 161
-budget_ms = 400
+measured_ms = 555
+budget_ms = 1200
+readings_ms = [555, 475, 475, 465, 482]
 
 gate = true
 

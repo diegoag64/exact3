@@ -3,6 +3,8 @@ pub(crate) mod apple_trace;
 pub(crate) mod artifacts;
 mod deadlines;
 mod logs;
+pub(super) mod subset;
+pub use subset::Subset;
 pub(crate) mod schedule;
 #[cfg(unix)]
 mod storage;
@@ -38,6 +40,8 @@ pub struct Record {
     #[serde(default)]
     pub dispatch_work: DispatchWork,
     pub schema: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subset: Option<Subset>,
     pub passed: bool,
     pub status: String,
     pub not_started: Vec<String>,
@@ -216,14 +220,23 @@ pub fn hourly_with_pruning(
     cache: &std::path::Path,
     pruning: Pruning,
 ) -> Result<Option<(Record, PathBuf)>, String> {
+    hourly_with_selection(root, cache, pruning, &[])
+}
+
+pub fn hourly_with_selection(
+    root: &std::path::Path,
+    cache: &std::path::Path,
+    pruning: Pruning,
+    only: &[String],
+) -> Result<Option<(Record, PathBuf)>, String> {
     let platform = Platform::host()?;
     #[cfg(unix)]
     {
-        hourly_on(root, cache, platform, pruning, storage::MIN_FREE_BYTES)
+        hourly_on(root, cache, platform, pruning, storage::MIN_FREE_BYTES, only)
     }
     #[cfg(not(unix))]
     {
-        let _ = (root, cache, platform, pruning);
+        let _ = (root, cache, platform, pruning, only);
         Err("hourly requires Linux or macOS; retry there".into())
     }
 }
@@ -233,49 +246,37 @@ pub(crate) fn hourly_fixture(
     root: &std::path::Path,
     cache: &std::path::Path,
 ) -> Result<(Record, PathBuf), String> {
-    Ok(hourly_on(root, cache, Platform::Macos, Pruning::BeforeRun, 0)?
+    Ok(hourly_on(root, cache, Platform::Macos, Pruning::BeforeRun, 0, &[])?
         .expect("macOS has workspace commands"))
 }
 
 #[cfg(unix)]
-fn hourly_on(
+pub(super) fn hourly_on(
     root: &std::path::Path,
     cache: &std::path::Path,
     platform: Platform,
     pruning: Pruning,
     minimum_free: u64,
+    only: &[String],
 ) -> Result<Option<(Record, PathBuf)>, String> {
+    if pruning == Pruning::Only && !only.is_empty() {
+        return Err(
+            "hourly subset does not prune. Drop --prune-only or run it separately without --only."
+                .into(),
+        );
+    }
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     let _lock = storage::lock(&root)?;
     let units = Units::load(&root, Some(Instant::now() + Duration::from_secs(300)))?;
-    let commands = commands_for(&units, platform);
-    let layout = Dispatch::new(&units, &commands);
-    let running = pruning != Pruning::Only && !commands.is_empty();
+    let selection =
+        subset::Selection::full(commands_for(&units, platform)).select(&units, platform, only)?;
+    let mut layout = Dispatch::new(&units, &selection.commands);
+    layout.label = selection.label();
+    let running = pruning != Pruning::Only && !selection.commands.is_empty();
     let capacity = running.then(worker_settings).transpose()?;
-    let records = cache.join(STORAGE_NAME);
-    if pruning != Pruning::Skip {
-        let live: std::collections::HashSet<_> =
-            layout.targets.iter().flatten().map(String::as_str).collect();
-        if live.is_empty() {
-            eprintln!("hourly prune: skipped because no private targets are live");
-        } else if let Some(directory) = storage::open(&root)? {
-            let protected = [
-                ("Cargo target directory", units.target.as_path()),
-                ("Cargo build directory", units.build.as_path()),
-                ("hourly record directory", records.as_path()),
-                ("receipt directory", &cache.join("receipts")),
-                ("qualification record directory", &cache.join("qualifications")),
-                ("qualification input directory", &cache.join("qualification-inputs")),
-                ("failed qualification directory", &cache.join("failed-qualifications")),
-                ("shared preparation directory", &shared_products(&root)),
-            ];
-            let pruned = storage::prune(directory, &live, &protected).map_err(|e| {
-                format!("hourly-prune: cannot prune target/hourly ({e}). Check the reported path before retrying.")
-            })?;
-            if pruning == Pruning::Only && !pruned.partial.is_empty() {
-                return Err("hourly-prune: some stale targets remain at volume boundaries. Move the mounted volumes outside target/hourly and retry.".into());
-            }
-        }
+    let directory = cache.join(selection.record_directory());
+    if pruning != Pruning::Skip && selection.subset.is_none() {
+        storage::prune_before_run(&root, cache, &directory, &units, &layout.targets, pruning)?;
     }
     let Some(capacity) = capacity else {
         return Ok(None);
@@ -283,9 +284,9 @@ fn hourly_on(
     storage::check_free_space(&root, minimum_free)?;
     record_run(
         &root,
-        &records,
+        &directory,
         &units,
-        commands,
+        selection,
         capacity,
         |root, units, commands, start, class| {
             dispatch(root, units, commands, start, capacity, class, layout)
@@ -348,15 +349,15 @@ fn hourly_run(
 ) -> Result<(Record, PathBuf), String> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     let units = Units::load(&root, None)?;
-    let commands = commands_for(&units, Platform::Macos);
-    record_run(&root, &cache.join(STORAGE_NAME), &units, commands, (workers, test_threads), run)
+    let selection = subset::Selection::full(commands_for(&units, Platform::Macos));
+    record_run(&root, &cache.join(STORAGE_NAME), &units, selection, (workers, test_threads), run)
 }
 
 fn record_run(
     root: &std::path::Path,
     directory: &std::path::Path,
     units: &Units,
-    mut commands: Vec<Command>,
+    selection: subset::Selection,
     (workers, test_threads): (usize, usize),
     run: impl FnOnce(&std::path::Path, &Units, &mut [Command], Instant, ProcessorClass) -> bool,
 ) -> Result<(Record, PathBuf), String> {
@@ -365,12 +366,24 @@ fn record_run(
         .trim()
         .to_string();
     let (tree, _) = tree_id(root, Some(snapshot_deadline))?;
-    let (provisional_apple_traces, untraced) = apple_trace::coverage(root, units)?;
-    crate::gate::deps_files(
-        &units.build,
-        crate::BUILD_FILES,
-        Instant::now() + Duration::from_secs(30),
-    )?;
+    let label = selection.label();
+    let subset::Selection { mut commands, subset, .. } = selection;
+    let included = subset.as_ref().map(|_| {
+        commands
+            .iter()
+            .flat_map(|command| &command.units)
+            .collect::<std::collections::BTreeSet<_>>()
+    });
+    let (provisional_apple_traces, untraced) = apple_trace::coverage(root, units, |unit| {
+        included.as_ref().is_none_or(|ids| ids.contains(&unit.id))
+    })?;
+    if subset.is_none() {
+        crate::gate::deps_files(
+            &units.build,
+            crate::BUILD_FILES,
+            Instant::now() + Duration::from_secs(30),
+        )?;
+    }
     let start = Instant::now();
     let load_before =
         capture(root, &["uptime"], &[], Some(Instant::now() + HELPER_LIMIT))?.trim().to_string();
@@ -425,7 +438,13 @@ fn record_run(
         load_before,
         load_after,
         schema: 1,
-        status: if interrupted { "interrupted" } else { "complete" }.into(),
+        status: match (interrupted, subset.is_some()) {
+            (true, _) => "interrupted",
+            (false, true) => "subset",
+            (false, false) => "complete",
+        }
+        .into(),
+        subset,
         not_started: commands
             .iter()
             .filter(|c| c.status == "not_started")
@@ -452,11 +471,11 @@ fn record_run(
     };
     let path = logs::publish(directory, &mut record)?;
     let timed_out = record.commands.iter().filter(|c| c.timeout.is_some()).count();
-    eprintln!("hourly: {} passed, {} failed ({timed_out} timed out), {} refused, {} skipped; makespan {:.3} s; processor {:.3} s; quiet {:.3} s", record.passed_count, record.failed_count, record.refused_count, record.skipped_count, record.makespan_seconds, record.processor_seconds, record.quiet_seconds);
+    eprintln!("{label}: {} passed, {} failed ({timed_out} timed out), {} refused, {} skipped; makespan {:.3} s; processor {:.3} s; quiet {:.3} s", record.passed_count, record.failed_count, record.refused_count, record.skipped_count, record.makespan_seconds, record.processor_seconds, record.quiet_seconds);
     for command in &record.commands {
         if let Some(file) = &command.log_file {
             eprintln!(
-                "hourly: {} {:?} log {}",
+                "{label}: {} {:?} log {}",
                 command.status,
                 command.command,
                 directory.join(file).display()
@@ -464,12 +483,12 @@ fn record_run(
         }
     }
     for (publisher, count) in &record.refused_by_publisher {
-        eprintln!("hourly: {count} readers refused by publisher {publisher}");
+        eprintln!("{label}: {count} readers refused by publisher {publisher}");
     }
-    eprintln!("hourly: {untraced} Apple simulator rows have no trace entry");
+    eprintln!("{label}: {untraced} Apple simulator rows have no trace entry");
     for id in &record.provisional_apple_traces {
         eprintln!(
-            "hourly: provisional Apple trace for {id}; run {}",
+            "{label}: provisional Apple trace for {id}; run {}",
             apple_trace::refresh_command(id)
         );
     }
@@ -484,7 +503,7 @@ fn joins_workspace(unit: &crate::units::Unit) -> bool {
     unit.requires.is_empty() && unit.unavailable_exit.is_none() && unit.awaited.is_none()
 }
 
-fn commands_for(units: &Units, platform: Platform) -> Vec<Command> {
+pub(super) fn commands_for(units: &Units, platform: Platform) -> Vec<Command> {
     let due: std::collections::BTreeSet<_> =
         units.units.iter().filter(|u| u.hourly_host() == platform).map(|u| &u.id).collect();
     commands(units)
@@ -758,9 +777,9 @@ fn prepare_shared(
     commands: &mut [Command],
     storage: &std::path::Path,
     start: Instant,
-    layout: (&[bool], &[Limits]),
+    (early, limits): (&[bool], &[Limits]),
 ) -> (Vec<Option<artifacts::Plan>>, bool) {
-    let (early, limits) = layout;
+    let native_artifacts = shared_products(root);
     let mut plans = Vec::new();
     let mut compiled = std::collections::BTreeMap::<(bool, String), artifacts::Plan>::new();
     for (i, command) in commands.iter_mut().enumerate() {
@@ -798,7 +817,6 @@ fn prepare_shared(
                 {
                     command.dispatch_work.build_requests += 1;
                 }
-                let native_artifacts = shared_products(root);
                 let plan = artifacts::Plan::build(
                     root,
                     check,
@@ -911,14 +929,11 @@ fn jobs_with_timings(
     commands: &[Command],
     recorded: &timings::Timings,
 ) -> Vec<schedule::Job> {
-    let publishers: std::collections::BTreeMap<_, _> = commands
-        .iter()
-        .enumerate()
-        .filter_map(|(i, c)| Some((unit_for(units, c)?.publishes.as_deref()?, i)))
-        .collect();
+    let after = schedule::publisher_dependencies(commands.iter().map(|c| unit_for(units, c)));
     commands
         .iter()
-        .map(|c| {
+        .zip(after)
+        .map(|(c, after)| {
             let unit = unit_for(units, c);
             schedule::Job {
                 #[cfg(test)]
@@ -926,11 +941,7 @@ fn jobs_with_timings(
                 simulator_limit: units.simulator_limit,
                 reads: unit.map_or_else(Vec::new, |u| u.prebuilt.clone()),
                 publishes: unit.is_some_and(|u| u.publishes.is_some()),
-                after: unit
-                    .into_iter()
-                    .flat_map(|u| &u.prebuilt)
-                    .map(|name| publishers[name.as_str()])
-                    .collect(),
+                after,
                 simulator_slots: unit.and_then(|u| u.simulator_slots).unwrap_or(1),
                 seconds: unit.and_then(|u| u.hourly_seconds).unwrap_or_else(|| {
                     if unit.is_some_and(|u| u.hourly_host() == Platform::Linux) {
@@ -1017,6 +1028,7 @@ struct Dispatch {
     targets: Vec<Option<String>>,
     limits: Vec<Limits>,
     recorded: timings::Timings,
+    label: String,
 }
 
 impl Dispatch {
@@ -1051,7 +1063,7 @@ impl Dispatch {
                 (early, target)
             })
             .unzip();
-        Self { jobs, early, targets, limits, recorded }
+        Self { jobs, early, targets, limits, recorded, label: STORAGE_NAME.into() }
     }
 }
 

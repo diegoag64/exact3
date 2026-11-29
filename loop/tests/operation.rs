@@ -17,6 +17,28 @@ fn operation_errors_start_with_their_kind() {
 }
 
 #[test]
+fn hourly_only_refusals_name_the_missing_value_and_unknown_unit() {
+    let root = tempfile::tempdir().unwrap();
+    support::isolate_cargo(root.path());
+    let git = support::command_in("git", root.path()).args(["init", "-q"]).output().unwrap();
+    assert!(git.status.success(), "{git:?}");
+    let refusal = |args: &[&str]| {
+        let output = support::command_in(env!("CARGO_BIN_EXE_exact-loop"), root.path())
+            .arg("hourly")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        let verdict: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        verdict["failures"][0]["reason"].as_str().unwrap().to_owned()
+    };
+    let unknown = refusal(&["--only", "missing-hourly-unit"]);
+    assert!(unknown.contains("missing-hourly-unit: unknown unit"), "{unknown}");
+    assert_eq!(refusal(&["--only"]), "check-failed: --only needs a value");
+    assert_eq!(refusal(&["--only", ""]), "check-failed: --only needs a value");
+}
+
+#[test]
 fn measure_writes_five_readings_and_only_budget_values_and_failed_checks_write_nothing() {
     let root = tempfile::tempdir().unwrap();
     support::isolate_cargo(root.path());

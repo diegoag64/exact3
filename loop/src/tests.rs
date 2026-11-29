@@ -1045,6 +1045,9 @@ pub(crate) mod receipts;
 
 mod controls;
 
+#[cfg(unix)]
+mod subset;
+
 mod build_directory;
 
 #[cfg(debug_assertions)]

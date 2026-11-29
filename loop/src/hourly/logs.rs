@@ -97,24 +97,30 @@ pub(super) fn publish(directory: &Path, record: &mut Record) -> Result<PathBuf, 
         .open(directory.join(".records.lock"))
         .map_err(log_error)?;
     lock.lock().map_err(log_error)?;
-    let path = directory.join(format!("{}.json", record.revision));
-    let files = directory.join(&record.revision);
-    save(&files, record).map_err(log_error)?;
+    let stem = record
+        .subset
+        .as_ref()
+        .map_or_else(|| record.revision.clone(), |subset| subset.record_stem(&record.revision));
+    let path = directory.join(format!("{stem}.json"));
+    let files = directory.join(&stem);
+    save(&files, &stem, record).map_err(log_error)?;
     for command in &mut record.commands {
         command.capture = Capture::default();
     }
     crate::write_json(&path, record)?;
-    let keep: HashSet<_> = record
-        .commands
-        .iter()
-        .filter_map(|command| command.log_file.as_deref()?.file_name())
-        .collect();
-    remove_logs(&files, &keep).map_err(log_error)?;
-    prune(directory, &path).map_err(log_error)?;
+    if record.subset.is_none() {
+        let keep: HashSet<_> = record
+            .commands
+            .iter()
+            .filter_map(|command| command.log_file.as_deref()?.file_name())
+            .collect();
+        remove_logs(&files, &keep).map_err(log_error)?;
+        prune(directory, &path).map_err(log_error)?;
+    }
     Ok(path)
 }
 
-fn save(files: &Path, record: &mut Record) -> io::Result<()> {
+fn save(files: &Path, stem: &str, record: &mut Record) -> io::Result<()> {
     if !record.commands.iter().any(failed) {
         return Ok(());
     }
@@ -132,7 +138,7 @@ fn save(files: &Path, record: &mut Record) -> io::Result<()> {
             .capture
             .publish(file.as_file_mut(), command.log_tail.as_deref().unwrap_or_default())?;
         file.persist(files.join(&name))?;
-        command.log_file = Some(Path::new(&record.revision).join(name));
+        command.log_file = Some(Path::new(stem).join(name));
     }
     Ok(())
 }

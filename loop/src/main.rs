@@ -1,5 +1,5 @@
 use exact_loop::checks::{check, default_deny, CheckOptions};
-use exact_loop::hourly::{hourly_with_pruning, Pruning};
+use exact_loop::hourly::{hourly_with_selection, Pruning};
 use exact_loop::queue::{self, QueueVerdict, SubmitOptions};
 use exact_loop::{gate_report, GateOptions};
 use std::cmp::Reverse;
@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const USAGE: &str = "usage: gate [--all] [--base REF] [--budget-ms N] [--build-budget-ms N] | gate selections [--margin-ms N] | gate measure ROW... [--check] | gate check [--range A..B] [--summary] | exact-loop locks | queue check BRANCH [--message-file FILE] [--admission] | queue submit BRANCH --message-file FILE | hourly [--no-prune | --prune-only]";
+const USAGE: &str = "usage: gate [--all] [--base REF] [--budget-ms N] [--build-budget-ms N] | gate selections [--margin-ms N] | gate measure ROW... [--check] | gate check [--range A..B] [--summary] | exact-loop locks | queue check BRANCH [--message-file FILE] [--admission] | queue submit BRANCH --message-file FILE | hourly [--only UNIT[,UNIT…]] [--no-prune | --prune-only] (use separate checkouts for concurrent runs)";
 
 fn execute() -> Result<serde_json::Value, String> {
     let mut args = std::env::args().skip(1).peekable();
@@ -89,6 +89,7 @@ fn execute() -> Result<serde_json::Value, String> {
     let mut summary = false;
     let mut admission = false;
     let mut pruning = Pruning::BeforeRun;
+    let mut only = Vec::new();
     while let Some(arg) = args.next() {
         if operation == "hourly" && matches!(arg.as_str(), "--no-prune" | "--prune-only") {
             if pruning != Pruning::BeforeRun {
@@ -137,6 +138,12 @@ fn execute() -> Result<serde_json::Value, String> {
                 message = Some(std::fs::read_to_string(value).map_err(|e| e.to_string())?)
             }
             ("queue", "--owner") => owner = Some(value),
+            ("hourly", "--only") => {
+                if value.is_empty() || value.starts_with("--") {
+                    return Err(format!("{arg} needs a value"));
+                }
+                only.push(value);
+            }
             ("queue", "--owner-override") => owner_override = Some(value),
             _ => return Err(format!("unknown option {arg} for {operation}; {USAGE}")),
         }
@@ -184,7 +191,8 @@ fn execute() -> Result<serde_json::Value, String> {
             Ok(serde_json::to_value(&result).unwrap())
         }
         "hourly" => {
-            let Some((record, path)) = hourly_with_pruning(&options.root, &options.cache, pruning)?
+            let Some((record, path)) =
+                hourly_with_selection(&options.root, &options.cache, pruning, &only)?
             else {
                 if pruning == Pruning::Only {
                     return Ok(serde_json::Value::Null);

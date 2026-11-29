@@ -573,6 +573,23 @@ traversal and the existing work of discovering inputs and looking up receipts.
 
 ## Hourly
 
+Use `scripts/hourly --only <unit>[,<unit>…]` to name hourly units on this
+host. The dispatcher keeps whole commands and their required publishers,
+including the preparation declared on each
+command. It refuses unknown, blocking and other-host unit ids supplied to
+`--only` before starting any command.
+
+A subset run writes `hourly-subset/<revision>-<selection-digest>.json` in
+the cache. Its `subset` object lists the sorted requested units before
+including grouped units and dependencies, and the `--only` arguments as
+given. Completed subset records have status `subset` and carry no full-tier
+qualification. The summary gives the subset command count and the host's
+total command count. A subset shares the checkout's build directories and
+the machine's content-keyed caches with full runs. Its record and logs stay
+apart, and it prunes nothing. A subset takes the same checkout lock as a full
+run. Use a separate checkout for concurrent runs and arrange their machine
+resources separately.
+
 `scripts/hourly` builds the command list for both tiers, then keeps the
 current platform's unit ids and the commands they select. It runs in place
 with no wall budget. macOS also runs `cargo test --workspace

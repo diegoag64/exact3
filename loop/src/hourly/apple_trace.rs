@@ -82,7 +82,11 @@ fn macos_hourly_units(units: &Units) -> impl Iterator<Item = &Unit> {
     units.units.iter().filter(|unit| !unit.gate() && unit.hourly_host() == Platform::Macos)
 }
 
-pub(super) fn coverage(root: &Path, units: &Units) -> Result<(Vec<String>, usize), String> {
+pub(super) fn coverage(
+    root: &Path,
+    units: &Units,
+    include: impl Fn(&Unit) -> bool,
+) -> Result<(Vec<String>, usize), String> {
     let rows = crate::units::read(root, FILE)?
         .map(|text| parse(text.as_bytes()))
         .transpose()?
@@ -91,7 +95,7 @@ pub(super) fn coverage(root: &Path, units: &Units) -> Result<(Vec<String>, usize
         rows.iter().map(|row| (row.id.as_str(), row.provisional)).collect();
     let mut provisional = Vec::new();
     let mut untraced = 0;
-    for unit in macos_hourly_units(units) {
+    for unit in macos_hourly_units(units).filter(|unit| include(unit)) {
         match traced.get(unit.id.as_str()) {
             Some(true) => provisional.push(unit.id.clone()),
             None if unit.exclusive.iter().any(|r| r == "simulator") => untraced += 1,

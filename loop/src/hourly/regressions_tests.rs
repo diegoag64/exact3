@@ -1229,7 +1229,7 @@ fn dispatch_sleeping_hourly_row() {
         &root,
         &root.join("target/deadline-records"),
         &units,
-        commands,
+        super::subset::Selection::full(commands),
         (1, 1),
         |root, units, commands, start, class| {
             let mut layout = super::Dispatch::new(units, commands);

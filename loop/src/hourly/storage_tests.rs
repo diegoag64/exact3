@@ -18,7 +18,7 @@ paths = ["leaf"]
 "#,
     );
     repo.commit();
-    let run = |pruning, floor| hourly_on(root, cache, Platform::Linux, pruning, floor);
+    let run = |pruning, floor| hourly_on(root, cache, Platform::Linux, pruning, floor, &[]);
     let (record, record_path) = run(Pruning::Skip, 0).unwrap().unwrap();
     assert!(record.passed);
     assert_eq!(record.commands.len(), 1);

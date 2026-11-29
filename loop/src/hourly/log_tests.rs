@@ -14,7 +14,7 @@ fn record(repo: &Repo) -> (Record, PathBuf, Value) {
         &root,
         &repo.cache.path().join("hourly"),
         &units,
-        commands,
+        super::subset::Selection::full(commands),
         (2, 1),
         |root, units, commands, start, class| {
             let mut layout = Dispatch::new(units, commands);

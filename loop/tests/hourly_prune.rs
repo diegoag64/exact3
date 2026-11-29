@@ -637,9 +637,14 @@ fn hourly_refuses_a_stale_cache_and_shared_preparation_directory() {
 
 #[test]
 fn hourly_protects_joined_cache_destinations() {
-    for child in
-        ["hourly", "receipts", "qualifications", "qualification-inputs", "failed-qualifications"]
-    {
+    for child in [
+        "hourly",
+        "hourly-subset",
+        "receipts",
+        "qualifications",
+        "qualification-inputs",
+        "failed-qualifications",
+    ] {
         let fixture = Fixture::with_cargo();
         fixture.cargo_row("cargo test -p hourly-fixture -- first");
         let (stale, other) = protected_paths(&fixture);

@@ -1,4 +1,21 @@
 //! Admission is longest first; exclusive resources and quiet rows bound overlap.
+use crate::units::Unit;
+use std::collections::BTreeMap;
+
+pub(super) fn publisher_dependencies<'a>(
+    rows: impl Iterator<Item = Option<&'a Unit>> + Clone,
+) -> Vec<Vec<usize>> {
+    let publishers: BTreeMap<_, _> = rows
+        .clone()
+        .enumerate()
+        .filter_map(|(i, unit)| Some((unit?.publishes.as_deref()?, i)))
+        .collect();
+    rows.map(|unit| {
+        unit.into_iter().flat_map(|u| &u.prebuilt).map(|name| publishers[name.as_str()]).collect()
+    })
+    .collect()
+}
+
 #[derive(Clone)]
 pub(super) struct Job {
     #[cfg(test)]
