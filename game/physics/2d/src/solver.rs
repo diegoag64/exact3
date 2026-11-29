@@ -12,6 +12,9 @@ pub(crate) struct SolverScratch {
     /// Seed: rolling resistance unbounded by the normal impulse.
     #[cfg(test)]
     pub(crate) roll_seed: bool,
+    /// Seed: each row reads the roll at its solve position, not its own.
+    #[cfg(test)]
+    pub(crate) order_seed: bool,
     #[cfg(test)]
     pub(crate) probe: crate::support_tests::LoadProbe,
     pub bodies: Vec<Body>,
@@ -38,6 +41,9 @@ pub(crate) struct SolverScratch {
     pub(crate) rolls: Vec<Roll>,
     /// Whether the world registers rolling resistance.
     pub(crate) rolling: bool,
+    /// The solve order of the rows, in a world that registers rolling
+    /// resistance: one permutation moves each row and its roll together.
+    order: Vec<usize>,
     #[cfg(physics_profile)]
     pub seed_skip_row: bool,
     pub ccd: ccd::Drift,
@@ -392,6 +398,32 @@ impl Row {
         }
     }
 }
+/// Sorts the rows by `key` and moves each roll with its row. The key is total
+/// on the rows, so the order is the one sorting the rows alone gives.
+fn reorder<K: Ord>(
+    rows: &mut [Row],
+    rolls: &mut [Roll],
+    order: &mut Vec<usize>,
+    key: impl Fn(&Row) -> K,
+) {
+    debug_assert_eq!(rows.len(), rolls.len());
+    order.clear();
+    order.extend(0..rows.len());
+    sort_by_key(order, |&i| key(&rows[i]));
+    // Place `order[k]` at `k` cycle by cycle, marking each placed slot.
+    for start in 0..order.len() {
+        let mut at = start;
+        while order[at] != usize::MAX {
+            let from = core::mem::replace(&mut order[at], usize::MAX);
+            if from == start {
+                break;
+            }
+            rows.swap(at, from);
+            rolls.swap(at, from);
+            at = from;
+        }
+    }
+}
 fn root(roots: &mut [usize], mut i: usize) -> usize {
     while i != roots[i] {
         roots[i] = roots[roots[i]];
@@ -411,6 +443,8 @@ impl SolverScratch {
             + bytes(&self.maps)
             + bytes(&self.deleted)
             + bytes(&self.rows)
+            + bytes(&self.rolls)
+            + bytes(&self.order)
             + self.ccd.held_bytes()
     }
     pub fn gather(&mut self, body: &Body) {
@@ -458,12 +492,21 @@ impl SolverScratch {
         for i in 0..b.len() {
             roots[i] = root(roots, i);
         }
-        sort_by_key(&mut self.rows, |r| {
+        let key = |r: &Row| {
             let [a, z] = r.ids;
             let island = roots[if b[a].dynamic() { a } else { z }];
             let order = (r.bucket, r.key, r.joint);
             (island, r.joint.is_some(), order)
-        });
+        };
+        #[cfg(test)]
+        let alone = self.order_seed;
+        #[cfg(not(test))]
+        let alone = false;
+        if alone || self.rolls.is_empty() {
+            sort_by_key(&mut self.rows, key);
+        } else {
+            reorder(&mut self.rows, &mut self.rolls, &mut self.order, key);
+        }
         profile_end!(islands, self.profile, "islands/order", self.rows.len());
         // Coordinates each profiled pass visits, counted where rows are visited.
         macro_rules! tally {

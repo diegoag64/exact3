@@ -4,7 +4,8 @@ use exact_game_data::{About, DecodeError, Named, Reader, SavedField, Shape, Writ
 use exact_game_math::Pose;
 
 macro_rules! row {
-    ($name:ident, $wire:literal, [$($derive:ident),*], { $($field:ident: $ty:ty),* $(,)? }) => {
+    ($(#[$meta:meta])* $name:ident, $wire:literal, [$($derive:ident),*], { $($field:ident: $ty:ty),* $(,)? }) => {
+        $(#[$meta])*
         #[repr(C)]
         #[derive(Clone, Copy, Debug, PartialEq, Data, $($derive),*)]
         #[data(name = $wire)]
@@ -86,9 +87,14 @@ row!(MassProps3D, "exact.physics.mass_props_3d", [Default], {
     local_centre: [f32; 3], inv_mass: f32, inv_inertia: [f32; 6]
 });
 row!(Material, "exact.physics.material", [Default], { friction: f32, restitution: f32 });
-// Rolling resistance of a part: the lever arm, in length units, at which a
-// contact's normal impulse opposes the bodies' relative rolling (LLP 1188 D2).
-row!(RollingResistance, "exact.physics.rolling_resistance", [Default], { arm: f32 });
+row!(
+    /// Rolling resistance of a collider part: the lever arm, in length units, at
+    /// which a contact's normal impulse opposes the bodies' relative rolling
+    /// (LLP 1188 D2). Only a world registered with `register_rolling` holds it,
+    /// and the step reads it on parts: `set_rolling_resistance` writes it on
+    /// every part of a root.
+    RollingResistance, "exact.physics.rolling_resistance", [Default], { arm: f32 }
+);
 row!(ShapeRef, "exact.physics.shape_ref", [Default, Eq], { table_kind: u32, ordinal: u32 });
 #[doc(hidden)]
 row!(KinematicTarget, "exact.physics.kinematic_target", [Default], { pose: Pose, active: u32 });
@@ -131,10 +137,16 @@ row!(ManifoldImpulse3D, "exact.physics.manifold_impulse_3d", [Default], {
     jn: [f32; 4], jt1: [f32; 4], jt2: [f32; 4]
 });
 
-row!(Joint2D, "exact.physics.joint_2d", [Default], {
+row!(
+    /// A planar distance joint between two rigid roots, each anchor in its
+    /// root's frame; `spawn_joint` writes one from a `JointDef`.
+    Joint2D, "exact.physics.joint_2d", [Default], {
     endpoints: [EntityKey; 2], anchors: [[f32; 2]; 2], rest_length: f32, hertz: f32, damping_ratio: f32
 });
-row!(Joint3D, "exact.physics.joint_3d", [Default], {
+row!(
+    /// A spatial distance joint between two rigid roots, each anchor in its
+    /// root's frame; `spawn_joint` writes one from a `JointDef`.
+    Joint3D, "exact.physics.joint_3d", [Default], {
     endpoints: [EntityKey; 2], anchors: [[f32; 3]; 2], rest_length: f32, hertz: f32, damping_ratio: f32
 });
 row!(JointImpulse2D, "exact.physics.joint_impulse_2d", [Default], { impulse: f32 });
@@ -142,6 +154,11 @@ row!(JointImpulse3D, "exact.physics.joint_impulse_3d", [Default], { impulse: f32
 macro_rules! impact {
     ($($field:ident: $ty:ty),* $(,)?) => {
         row!(ImpactWire, "exact.physics.impact", [Default], { $($field: $ty),* });
+        /// A strike reported in [`Impacts`] at the last accepted step.
+        ///
+        /// `low` and `high` are collider part [`EntityKey`]s in canonical order;
+        /// pass `imp.low.to_entity()` and `imp.high.to_entity()` to `body_of`
+        /// to resolve their rigid body roots.
         #[repr(C)]
         #[derive(Clone, Copy, Debug, Default, PartialEq)]
         pub struct Impact { $(pub $field: $ty),* }

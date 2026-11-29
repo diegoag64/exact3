@@ -1305,10 +1305,11 @@ impl Runner {
         let report = self.renderer.report(&self.sim, &self.views[index], 1.0);
         let mut records = report.seen.iter().filter(|seen| look.target.matches(seen));
         let Some(first) = records.next() else {
-            return (
-                Status::Failed,
-                format!("not drawn; report had {} records", report.seen.len()),
-            );
+            let mut message = format!("not drawn; report had {} records", report.seen.len());
+            if report.seen.is_empty() {
+                message += " (a scenario draws with the producers Scenario::renderer gives it)";
+            }
+            return (Status::Failed, message);
         };
         let [mut left, mut top, mut right, mut bottom] = first.placed.rect;
         for seen in records {

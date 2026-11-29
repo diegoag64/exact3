@@ -1,5 +1,6 @@
 use crate::{CcdMode, Material, MotionKind, ShapeRef};
 use exact_game_collide::Collider;
+use exact_game_core::Entity;
 use exact_game_math::{Pose, Vec3};
 
 pub use exact_game_collide::Shape;
@@ -56,7 +57,9 @@ impl From<ShapeRef> for ShapeSource {
     }
 }
 
-/// A shape's placement and collision rules in its rigid root's frame.
+/// A shape's placement and collision rules in its rigid root's frame. Its
+/// fields are public: set `pose`, `layers`, `touches` and `sensor` after
+/// [`BodyShape::new`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BodyShape {
     pub source: ShapeSource,
@@ -97,7 +100,8 @@ impl BodyShape {
     }
 }
 
-/// Initial state and coefficients for a rigid root.
+/// Initial state and coefficients for a rigid root. Its fields are public: set
+/// them after [`BodyDefinition::new`] (`def.swept = true`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BodyDefinition<V, A, M> {
     pub motion: Motion,
@@ -147,6 +151,39 @@ impl<V: Default, A: Default, M> BodyDefinition<V, A, M> {
 /// reader refused every CCD byte above one, so no row it admitted carries it.
 #[doc(hidden)]
 pub const NO_SLEEP: u8 = 0x80;
+
+/// A distance joint between two rigid roots, for `spawn_joint`.
+///
+/// Each anchor is in its endpoint's frame. A `rest_length` of zero pins the
+/// anchors together. A `hertz` of zero holds the length rigidly; a positive one,
+/// up to a quarter of the substep rate, makes a spring damped by
+/// `damping_ratio`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JointDefinition<V> {
+    pub endpoints: [Entity; 2],
+    pub anchors: [V; 2],
+    pub rest_length: f32,
+    pub hertz: f32,
+    pub damping_ratio: f32,
+}
+
+impl<V: Default> JointDefinition<V> {
+    /// Pins the two roots' origins together, rigidly.
+    pub fn pin(a: Entity, b: Entity) -> Self {
+        Self::distance(a, b, 0.0)
+    }
+
+    /// Holds the two roots' origins `rest_length` apart, rigidly.
+    pub fn distance(a: Entity, b: Entity, rest_length: f32) -> Self {
+        Self {
+            endpoints: [a, b],
+            anchors: [V::default(), V::default()],
+            rest_length,
+            hertz: 0.0,
+            damping_ratio: 1.0,
+        }
+    }
+}
 
 /// One tick of kinematic motion, in world coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]

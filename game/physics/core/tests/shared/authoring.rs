@@ -1,6 +1,6 @@
 use super::physics::*;
 use super::{
-    first_inertia, inverse_inertia, spin, spin_rate, Mass, RigidBody, Vector, Velocity,
+    first_inertia, inverse_inertia, spin, spin_rate, Joint, Mass, RigidBody, Vector, Velocity,
     BALL_INERTIA_FACTOR, NO_TURN, TURN, UNIT_BALL_MASS,
 };
 use exact_game_core::{Game, Identity, Input, Sim, Transform, World};
@@ -24,6 +24,7 @@ impl Game for Scene {
                 max_manifolds: 64,
                 max_touching_pairs: 64,
                 max_constraint_rows: 256,
+                max_joints: 4,
                 max_scratch_bytes: 1 << 20,
                 ..Limits::default()
             }),
@@ -523,4 +524,229 @@ fn a_game_reads_mass_sleep_and_bodies_and_sets_damping() {
             "the same damping wakes nothing"
         )
     });
+}
+
+/// A world that registers the rolling resistance column.
+struct RollingScene;
+impl Game for RollingScene {
+    type Args = ();
+    fn registration() -> Registration {
+        register_rolling(Registration::new())
+    }
+    fn setup(w: &mut World, _: &()) {
+        initialize(w, Some(Limits::sized(16, 64, 4)));
+    }
+    fn tick(w: &mut World, _: &Input, _: &()) {
+        step(w).unwrap();
+    }
+}
+
+/// `spawn_joint` holds a pinned body at its pivot against gravity, and refuses
+/// a joint the step would refuse before it spawns anything.
+#[test]
+fn a_spawned_pin_holds_its_body_and_a_bad_joint_writes_nothing() {
+    let mut sim = Sim::new::<Scene>((), 0, Identity::default()).unwrap();
+    let (pivot, bob) = sim.edit(|w| {
+        let mut ghost = sphere(0.1);
+        ghost.layers = 0;
+        ghost.touches = 0;
+        let pivot = spawn_body(w, BodyDef::new(Motion::Static, Pose::IDENTITY), &[ghost]).unwrap();
+        let bob = spawn_body(
+            w,
+            BodyDef::new(Motion::Dynamic, Pose::IDENTITY),
+            &[sphere(0.5)],
+        );
+        (pivot, bob.unwrap())
+    });
+    let before = sim.save();
+    sim.edit(|w| {
+        let refused = |w: &mut World, def| spawn_joint(w, def).unwrap_err();
+        let pair = StepError::Invalid("pair endpoints");
+        assert_eq!(refused(w, JointDef::pin(bob, bob)), pair);
+        let joint = StepError::Invalid("joint");
+        assert_eq!(refused(w, JointDef::distance(pivot, bob, -0.5)), joint);
+        let mut stiff = JointDef::pin(pivot, bob);
+        stiff.hertz = 1_000.;
+        assert_eq!(refused(w, stiff), joint);
+        let mut negative = JointDef::pin(pivot, bob);
+        negative.damping_ratio = -1.;
+        assert_eq!(refused(w, negative), joint);
+    });
+    assert_eq!(sim.save(), before, "a refused joint writes nothing");
+    sim.edit(|w| {
+        let loose = w.spawn(());
+        let root = StepError::Invalid("body root");
+        assert_eq!(spawn_joint(w, JointDef::pin(pivot, loose)), Err(root));
+    });
+    let free = |sim: &mut Sim| sim.world().require::<Transform>(bob).0.translation;
+    let mut unpinned = Sim::load::<Scene>(&before).unwrap();
+    unpinned.step(30);
+    sim.edit(|w| spawn_joint(w, JointDef::pin(pivot, bob)).unwrap());
+    sim.step(30);
+    let held = free(&mut sim);
+    assert!(held.length() < 0.01, "the pinned body moved to {held:?}");
+    let fell = free(&mut unpinned);
+    assert!(fell.y < -1., "without the pin the body falls: {fell:?}");
+}
+
+/// `set_rolling_resistance` writes the arm on every part of a root, refuses a
+/// world without the column, a bad arm and an entity that is not a root, and
+/// a second write of the same arm wakes nothing.
+#[test]
+fn rolling_resistance_is_set_on_every_part_and_refused_by_name() {
+    let mut plain = Sim::new::<Scene>((), 0, Identity::default()).unwrap();
+    plain.edit(|w| {
+        let def = BodyDef::new(Motion::Dynamic, Pose::IDENTITY);
+        let ball = spawn_body(w, def, &[sphere(0.25)]).unwrap();
+        let unregistered = StepError::Invalid("rolling resistance requires register_rolling");
+        assert_eq!(set_rolling_resistance(w, ball, 0.05), Err(unregistered));
+    });
+    let mut sim = Sim::new::<RollingScene>((), 0, Identity::default()).unwrap();
+    let (root, parts) = sim.edit(|w| {
+        let mut def = BodyDef::new(Motion::Dynamic, Pose::IDENTITY);
+        def.gravity_scale = 0.;
+        let mut offset = sphere(0.25);
+        offset.pose.translation = Vec3::X;
+        let root = spawn_body(w, def, &[sphere(0.25), offset]).unwrap();
+        let bad = StepError::Invalid("rolling resistance");
+        assert_eq!(set_rolling_resistance(w, root, -0.1), Err(bad));
+        let nan = StepError::Invalid("nonfinite scalar");
+        assert_eq!(set_rolling_resistance(w, root, f32::NAN), Err(nan));
+        let loose = w.spawn(());
+        let not_root = StepError::Invalid("body root");
+        assert_eq!(set_rolling_resistance(w, loose, 0.05), Err(not_root));
+        set_rolling_resistance(w, root, 0.08).unwrap();
+        (root, body_parts(w, root).collect::<Vec<_>>())
+    });
+    sim.edit(|w| {
+        assert_eq!(parts.len(), 2);
+        for &part in &parts {
+            assert_eq!(w.require::<RollingResistance>(part).arm, 0.08);
+        }
+        assert!(w.get::<RollingResistance>(root).is_none());
+    });
+    sim.step(120);
+    sim.edit(|w| assert!(is_asleep(w, root).unwrap()));
+    sim.edit(|w| set_rolling_resistance(w, root, 0.08).unwrap());
+    sim.step(1);
+    sim.edit(|w| assert!(is_asleep(w, root).unwrap(), "the same arm wakes nothing"));
+}
+
+/// A spring whose derived coefficients are not finite (a damping ratio that
+/// overflows when doubled) is refused by `spawn_joint` before it spawns, and
+/// by the step when the same row is written raw: one check serves both.
+#[test]
+fn a_spring_with_coefficients_out_of_range_is_refused_by_both_paths() {
+    let mut sim = Sim::new::<Scene>((), 0, Identity::default()).unwrap();
+    let (pivot, bob) = sim.edit(|w| {
+        let def = |motion| BodyDef::new(motion, Pose::IDENTITY);
+        let pivot = spawn_body(w, def(Motion::Static), &[sphere(0.1)]).unwrap();
+        let bob = spawn_body(w, def(Motion::Dynamic), &[sphere(0.5)]).unwrap();
+        (pivot, bob)
+    });
+    let mut spring = JointDef::pin(pivot, bob);
+    spring.hertz = 1.;
+    spring.damping_ratio = f32::MAX;
+    let before = sim.save();
+    let coefficients = StepError::Invalid("joint coefficients");
+    sim.edit(|w| assert_eq!(spawn_joint(w, spring), Err(coefficients)));
+    assert_eq!(sim.save(), before, "a refused joint writes nothing");
+    let refused = sim.edit(|w| {
+        let raw = w.spawn(());
+        set(
+            w,
+            raw,
+            Joint {
+                endpoints: spring.endpoints.map(EntityKey::from_entity),
+                hertz: spring.hertz,
+                damping_ratio: spring.damping_ratio,
+                ..Default::default()
+            },
+        );
+        step(w)
+    });
+    assert_eq!(refused.unwrap_err(), coefficients);
+}
+
+/// Rolling resistance reaches every collider a root owns: the root's own
+/// collider, a direct part and a part below an intermediate transform.
+#[test]
+fn rolling_resistance_reaches_every_collider_the_root_owns() {
+    let mut sim = Sim::new::<RollingScene>((), 0, Identity::default()).unwrap();
+    sim.edit(|w| {
+        let collider = |radius| exact_game_collide::Collider::new(Shape::Sphere { radius });
+        let root = w.spawn((Transform(Pose::IDENTITY), collider(0.5)));
+        set(
+            w,
+            root,
+            RigidBody {
+                motion_kind: MotionKind::DYNAMIC,
+                ..Default::default()
+            },
+        );
+        let direct = w.spawn((Transform(Pose::IDENTITY), collider(0.25)));
+        w.set_parent(direct, Some(root)).unwrap();
+        let middle = w.spawn((Transform(Pose::IDENTITY),));
+        w.set_parent(middle, Some(root)).unwrap();
+        let deep = w.spawn((Transform(Pose::IDENTITY), collider(0.25)));
+        w.set_parent(deep, Some(middle)).unwrap();
+        set_rolling_resistance(w, root, 0.05).unwrap();
+        for part in [root, direct, deep] {
+            let arm = w.get::<RollingResistance>(part).map(|r| r.arm);
+            assert_eq!(arm, Some(0.05), "part {part:?}");
+        }
+        assert!(w.get::<RollingResistance>(middle).is_none());
+        let bare = spawn_body(
+            w,
+            BodyDef::new(Motion::Dynamic, Pose::IDENTITY),
+            &[sphere(0.5), sphere(0.25)],
+        )
+        .unwrap();
+        for part in body_parts(w, bare).collect::<Vec<_>>() {
+            w.despawn(part);
+        }
+        let none = StepError::Invalid("body parts");
+        assert_eq!(set_rolling_resistance(w, bare, 0.05), Err(none));
+    });
+}
+
+/// Writing the arm a part already rolls with, the zero of a part with no row
+/// included, writes no row: the save is byte for byte the same.
+#[test]
+fn writing_the_effective_rolling_arm_changes_nothing_saved() {
+    let mut sim = Sim::new::<RollingScene>((), 0, Identity::default()).unwrap();
+    let root = sim.edit(|w| {
+        let mut def = BodyDef::new(Motion::Dynamic, Pose::IDENTITY);
+        def.gravity_scale = 0.;
+        spawn_body(w, def, &[sphere(0.25), sphere(0.25)]).unwrap()
+    });
+    let before = sim.save();
+    sim.edit(|w| set_rolling_resistance(w, root, 0.).unwrap());
+    assert_eq!(sim.save(), before, "the default arm wrote a row");
+}
+
+/// A rolling arm on a body root that is no collider would govern no contact:
+/// the step refuses it by name and writes nothing; a zero arm there is none.
+#[test]
+fn a_rolling_arm_on_a_root_with_no_collider_is_refused_by_the_step() {
+    let mut sim = Sim::new::<RollingScene>((), 0, Identity::default()).unwrap();
+    let root = sim.edit(|w| {
+        let def = BodyDef::new(Motion::Dynamic, Pose::IDENTITY);
+        spawn_body(w, def, &[sphere(0.25), sphere(0.25)]).unwrap()
+    });
+    sim.step(1);
+    sim.edit(|w| w.insert(root, RollingResistance { arm: 0. }));
+    sim.step(1);
+    sim.edit(|w| w.insert(root, RollingResistance { arm: 0.05 }));
+    let before = sim.save();
+    let named = StepError::Invalid("rolling resistance on a root with no collider");
+    assert_eq!(sim.edit(step).unwrap_err(), named);
+    assert_eq!(sim.save(), before, "the refused step wrote saved state");
+    let mut cold = Sim::load::<RollingScene>(&before).unwrap();
+    assert_eq!(cold.edit(step).unwrap_err(), named, "a load refuses it too");
+    sim.edit(|w| w.insert(root, RollingResistance { arm: 0. }));
+    let mut loaded = Sim::load::<RollingScene>(&sim.save()).unwrap();
+    sim.step(2);
+    loaded.step(2);
+    assert_eq!(sim.save(), loaded.save());
 }

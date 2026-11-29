@@ -5,6 +5,7 @@ pub(super) type Mass = MassProps2D;
 pub(super) type Rigid = RigidBody2D;
 pub(super) type Velocity = Velocity2D;
 pub(super) type Forces = Forces2D;
+pub(super) type Joint = Joint2D;
 pub(super) type Spin = f32;
 /// A planar body's central inertia about +Z.
 pub type Inertia = f32;
@@ -186,5 +187,24 @@ pub(super) fn inertia(mass: Mass) -> Result<Inertia, StepError> {
     Ok(match mass.inv_inertia > 0. {
         true => mass.inv_inertia.recip(),
         false => f32::INFINITY,
+    })
+}
+
+pub(super) fn joint_row(
+    endpoints: [EntityKey; 2],
+    anchors: [V; 2],
+    rest_length: f32,
+    hertz: f32,
+    damping_ratio: f32,
+) -> Result<Joint, StepError> {
+    Ok(Joint {
+        endpoints,
+        anchors: [
+            array(finite_vector(anchors[0])?),
+            array(finite_vector(anchors[1])?),
+        ],
+        rest_length,
+        hertz,
+        damping_ratio,
     })
 }

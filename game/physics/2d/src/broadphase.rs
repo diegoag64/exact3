@@ -55,7 +55,13 @@ impl Proxy {
             "material",
         )?;
         let rolling = match rolling {
-            true => read::<RollingResistance>(w, e).arm,
+            true => {
+                let arm = read::<RollingResistance>(w, e).arm;
+                // An arm on a root that is no collider would govern no contact.
+                let governs = collider.is_some() || arm == 0.;
+                valid(governs, "rolling resistance on a root with no collider")?;
+                arm
+            }
             false => 0.,
         };
         valid(check_finite(rolling)? >= 0., "rolling resistance")?;

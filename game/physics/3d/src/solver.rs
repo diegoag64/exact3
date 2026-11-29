@@ -15,6 +15,9 @@ pub(crate) struct SolverScratch {
     /// Seed: rolling resistance unbounded by the normal impulse.
     #[cfg(test)]
     pub(crate) roll_seed: bool,
+    /// Seed: each row reads the roll at its solve position, not its own.
+    #[cfg(test)]
+    pub(crate) order_seed: bool,
     #[cfg(test)]
     pub(crate) probe: crate::support_tests::LoadProbe,
     pub bodies: Vec<Body>,
@@ -233,6 +236,13 @@ impl SolverScratch {
         sort(&mut self.order);
         self.sequence.clear();
         self.sequence.extend(self.order.iter().map(|o| o.5));
+        #[cfg(test)]
+        if self.order_seed {
+            let rolls = self.rolls.clone();
+            for (&i, &r) in self.sequence.iter().zip(&rolls) {
+                self.rolls[i] = r;
+            }
+        }
         let wide = self.arrange(room);
         let (b, roots) = (&mut self.bodies, &self.roots);
         let (rows, sequence, groups) = (&mut self.rows, &self.sequence, &self.groups);

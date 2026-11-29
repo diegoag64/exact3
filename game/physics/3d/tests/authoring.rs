@@ -20,6 +20,7 @@ fn spin(v: Velocity) -> f32 {
 }
 
 type RigidBody = physics::RigidBody3D;
+type Joint = physics::Joint3D;
 
 fn spin_rate(rate: f32) -> exact_game_math::Vec3 {
     exact_game_math::Vec3::new(rate, 0., 0.)

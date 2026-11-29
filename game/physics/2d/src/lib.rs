@@ -122,7 +122,8 @@ mod body;
 pub use authored::Inertia;
 pub use authoring::{
     apply_force, apply_impulse, apply_torque, body_of, body_parts, is_asleep, mass_properties_of,
-    remove_body, replace_shape, set_damping, set_motion, spawn_body, BodyDef, MassProperties,
+    remove_body, replace_shape, set_damping, set_motion, set_rolling_resistance, spawn_body,
+    spawn_joint, BodyDef, JointDef, MassProperties,
 };
 use exact_game_physics_core::boundary::*;
 mod broadphase;

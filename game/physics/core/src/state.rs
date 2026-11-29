@@ -52,7 +52,9 @@ resource!(
     ()
 );
 
-/// The shared contact batch at the last accepted tick.
+/// The contacts that began and ended at the last accepted tick, by collider
+/// part (`low`, `high`, `phase`); `body_of` gives a part's root. A swept
+/// bounce that begins and ends within one tick is in [`Impacts`] only.
 #[derive(Clone, Debug, Default, PartialEq, Data)]
 #[data(name = "exact.physics.contacts")]
 pub struct PublishedContacts(pub Contacts);
@@ -106,6 +108,9 @@ impl Impact {
     }
 }
 
+/// The strikes of the last accepted step, in canonical order, at most
+/// `Limits::max_impacts` of them (LLP 1188 D7). Each [`Impact`] names its
+/// collider parts as keys: `body_of(w, i.low.to_entity())` gives a root.
 #[derive(Clone, Default, Debug, PartialEq, Data)]
 #[data(name = "exact.physics.impacts")]
 pub struct Impacts(ImpactList);
@@ -144,6 +149,21 @@ impl Impacts {
         &self.0 .0
     }
 
+    /// The strikes, in canonical order.
+    pub fn iter(&self) -> core::slice::Iter<'_, Impact> {
+        self.as_slice().iter()
+    }
+
+    /// How many strikes the step kept.
+    pub fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    /// Whether the step kept no strike.
+    pub fn is_empty(&self) -> bool {
+        self.as_slice().is_empty()
+    }
+
     /// Keeps the first `limit` impacts in canonical order and returns how
     /// many it drops. An impact list is a report: a step past its capacity
     /// is still accepted whole (LLP 1188 D7).
@@ -152,6 +172,15 @@ impl Impacts {
         let dropped = events.len().saturating_sub(limit as usize);
         events.truncate(events.len() - dropped);
         dropped as u64
+    }
+}
+
+impl<'a> IntoIterator for &'a Impacts {
+    type Item = &'a Impact;
+    type IntoIter = core::slice::Iter<'a, Impact>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
     }
 }
 
@@ -225,4 +254,48 @@ pub fn finish_observation(
     w.insert_resource(BaselineTouchingSet::default());
     w.insert_resource(RebuildState::default());
     events
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_impact(low: u32, high: u32, impulse: f32) -> Impact {
+        Impact {
+            substep: 0,
+            toi_bits: 0.5f32.to_bits(),
+            low: EntityKey {
+                index: low,
+                generation: 0,
+            },
+            high: EntityKey {
+                index: high,
+                generation: 0,
+            },
+            low_subshape: 0,
+            high_subshape: 0,
+            normal: [0.0, 1.0, 0.0],
+            impulse,
+        }
+    }
+
+    #[test]
+    fn impacts_iter_len_and_seeded_invalid() {
+        let empty = Impacts::default();
+        assert!(empty.is_empty());
+        assert_eq!(empty.len(), 0);
+        assert_eq!(empty.iter().count(), 0);
+
+        let impacts = Impacts::new(vec![sample_impact(1, 2, 1.5), sample_impact(2, 3, 2.0)])
+            .expect("canonical impacts");
+        assert!(!impacts.is_empty());
+        assert_eq!(impacts.len(), 2);
+        let from_iter: Vec<_> = impacts.iter().copied().collect();
+        let from_into: Vec<_> = (&impacts).into_iter().copied().collect();
+        assert_eq!(from_iter, impacts.as_slice());
+        assert_eq!(from_into, impacts.as_slice());
+
+        // Seeded defect: non-positive impulse must be refused.
+        assert!(Impacts::new(vec![sample_impact(1, 2, 0.0)]).is_err());
+    }
 }

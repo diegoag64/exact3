@@ -799,12 +799,7 @@ fn attempt(
             scratch.deleted.push((e, key(pair, u32::MAX - 1, e.index)));
             continue;
         }
-        if !(0.0..=0.25 / h).contains(&j.hertz)
-            || check_finite(j.rest_length)? < 0.
-            || check_finite(j.damping_ratio)? < 0.
-        {
-            return Err(StepError::Invalid("joint"));
-        }
+        let coeff = joint_coefficients(h, j.rest_length, j.hertz, j.damping_ratio)?;
         for v in j.anchors {
             check_vec2(vec2(v))?;
         }
@@ -827,7 +822,7 @@ fn attempt(
             anchors: anchors.map(|v| [v, V::ZERO]),
             rest: j.rest_length,
             n: V::new(1., 0.),
-            coeff: Some(SoftCoeffs::compute(h, j.hertz, j.damping_ratio)),
+            coeff: Some(coeff),
             count: 1,
             j: V::new(seed, 0.),
             ..Default::default()
@@ -842,7 +837,9 @@ fn attempt(
     capacity("max_constraint_rows", rows, l.max_constraint_rows)?;
     let sweeps = scratch.ccd.sweeps.len() as u64;
     let bytes = l.scratch_bytes(admitted, sweeps, SWEEP_STRIDE)?;
-    l.scratch_bytes(bytes, rows, 192)?;
+    let bytes = l.scratch_bytes(bytes, rows, 192)?;
+    // The rolling solve order holds one index per row: eight bytes on every target.
+    l.scratch_bytes(bytes, scratch.rolls.len() as u64, 8)?;
     scratch.solve(w, d)?;
     let n = b.extra.len();
     for p in scratch.ccd.discovered.drain(..) {

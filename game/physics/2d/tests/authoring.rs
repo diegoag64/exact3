@@ -20,6 +20,7 @@ fn spin(v: Velocity) -> f32 {
 }
 
 type RigidBody = physics::RigidBody2D;
+type Joint = physics::Joint2D;
 
 fn spin_rate(rate: f32) -> f32 {
     rate
@@ -99,3 +100,6 @@ fn density_mass_of_tiny_dense_solids_is_representable() {
 fn first_inertia(i: f32) -> f32 {
     i
 }
+
+#[path = "authored/scenes.rs"]
+mod scenes;

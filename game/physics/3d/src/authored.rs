@@ -5,6 +5,7 @@ pub(super) type Mass = MassProps3D;
 pub(super) type Rigid = RigidBody3D;
 pub(super) type Velocity = Velocity3D;
 pub(super) type Forces = Forces3D;
+pub(super) type Joint = Joint3D;
 pub(super) type Spin = V;
 /// A spatial body's symmetric central inertia, in `xx, yy, zz, xy, xz, yz`
 /// order, as the mass row stores its inverse.
@@ -250,4 +251,23 @@ pub(super) fn inertia(mass: Mass) -> Result<Inertia, StepError> {
         out[0][0], out[1][1], out[2][2], out[0][1], out[0][2], out[1][2],
     ];
     Ok(inertia.map(|v| v as f32))
+}
+
+pub(super) fn joint_row(
+    endpoints: [EntityKey; 2],
+    anchors: [V; 2],
+    rest_length: f32,
+    hertz: f32,
+    damping_ratio: f32,
+) -> Result<Joint, StepError> {
+    Ok(Joint {
+        endpoints,
+        anchors: [
+            array(finite_vector(anchors[0])?),
+            array(finite_vector(anchors[1])?),
+        ],
+        rest_length,
+        hertz,
+        damping_ratio,
+    })
 }

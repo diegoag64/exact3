@@ -133,6 +133,31 @@ impl SoftCoeffs {
     }
 }
 
+/// The coefficients the solver uses for a joint over substep `h`, after checking
+/// its frequency, rest length and damping ratio and that what it computes from
+/// them is finite: the one check for the step and for `spawn_joint`.
+pub fn joint_coefficients(
+    h: f32,
+    rest_length: f32,
+    hertz: f32,
+    damping_ratio: f32,
+) -> Result<SoftCoeffs, StepError> {
+    if !(0.0..=0.25 / h).contains(&hertz)
+        || check_finite(rest_length)? < 0.
+        || check_finite(damping_ratio)? < 0.
+    {
+        return Err(StepError::Invalid("joint"));
+    }
+    let soft = SoftCoeffs::compute(h, hertz, damping_ratio);
+    match [soft.mass_scale, soft.impulse_scale, soft.bias_rate]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        true => Ok(soft),
+        false => Err(StepError::Invalid("joint coefficients")),
+    }
+}
+
 /// The substep rotation around a unit axis.
 #[inline]
 pub fn rotation_about_axis(axis: Vec3, angle: f32) -> Quat {

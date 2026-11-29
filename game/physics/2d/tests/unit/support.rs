@@ -155,3 +155,45 @@ fn rolled_beyond_load(sim: &mut Sim) -> (f32, usize) {
 }
 #[path = "../../../core/tests/shared/rolling.rs"]
 mod rolling;
+
+/// The least scratch limit at which the first step of `sim` with three balls
+/// resting on a floor is admitted, and the rows that step gathers.
+fn least_scratch(sim: fn() -> Sim) -> (u32, usize) {
+    let build = |limit| {
+        let mut s = sim();
+        s.edit(|w| {
+            gravity(w);
+            floor(w);
+            for x in [-2., 0., 2.] {
+                body(w, x, 0.5, MotionKind::DYNAMIC, circle(0.5));
+            }
+            w.resource_mut::<Limits>().max_scratch_bytes = limit;
+        });
+        s
+    };
+    let (mut low, mut high) = (0u32, 64 << 20);
+    while high - low > 1 {
+        let mid = low + (high - low) / 2;
+        match build(mid).edit(|w| step(w).is_ok()) {
+            true => high = mid,
+            false => low = mid,
+        }
+    }
+    let mut s = build(high);
+    s.edit(|w| step(w).unwrap());
+    let rows = s.edit(|w| w.capability::<Tier>().state.2.rows.len());
+    (high, rows)
+}
+
+/// A world that registers rolling resistance charges its solve order, one
+/// index of eight bytes per gathered row, to the scratch limit before the
+/// solve: its least admitted limit is that much above the same world's
+/// without the column, and one byte less is refused.
+#[test]
+fn the_rolling_solve_order_is_charged_to_scratch_at_its_boundary() {
+    let (plain, rows) = least_scratch(scene);
+    let (rolling, rolled) = least_scratch(rolling::rolling_scene);
+    println!("least scratch {plain} without rolling, {rolling} with, {rows} rows");
+    assert!(rows >= 3 && rows == rolled, "{rows} and {rolled} rows");
+    assert_eq!(u64::from(rolling - plain), 8 * rows as u64);
+}

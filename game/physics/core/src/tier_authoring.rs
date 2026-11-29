@@ -2,6 +2,7 @@ use super::{authored::*, *};
 use exact_game_collide::Collider;
 
 pub type BodyDef = BodyDefinition<V, Spin, Mass>;
+pub type JointDef = JointDefinition<V>;
 
 fn body_row(w: &World, entity: Entity) -> Result<Rigid, StepError> {
     w.get::<Rigid>(entity)
@@ -213,13 +214,10 @@ pub fn set_motion(w: &mut World, root: Entity, motion: Motion) -> Result<(), Ste
     }
     let mass = effective_mass(w, root, motion)?.unwrap_or_else(|| read::<Mass>(w, root));
     validate_mass(mass, motion)?;
-    // Every collider the root owns, however deep, as the step walks them.
-    let mut walk = vec![root];
-    while let Some(part) = walk.pop() {
+    for part in owned(w, root) {
         if let Some(shape) = current_shape(w, part) {
             shape_geometry(w, shape, motion)?;
         }
-        walk.extend(w.children(part).filter(|&child| !w.has::<Rigid>(child)));
     }
     rigid.motion_kind = motion as u8;
     set(w, root, rigid);
@@ -234,6 +232,17 @@ pub fn set_motion(w: &mut World, root: Entity, motion: Motion) -> Result<(), Ste
         set(w, root, Forces::default());
     }
     Ok(())
+}
+
+/// The root and every entity it owns, however deep, as the step walks them:
+/// a descendant that is not itself a rigid root.
+fn owned(w: &World, root: Entity) -> Vec<Entity> {
+    let (mut walk, mut out) = (vec![root], Vec::new());
+    while let Some(part) = walk.pop() {
+        out.push(part);
+        walk.extend(w.children(part).filter(|&child| !w.has::<Rigid>(child)));
+    }
+    out
 }
 
 /// Remove a body and its children. The next step removes incident constraints.
@@ -387,4 +396,55 @@ pub fn body_of(w: &World, collider: Entity) -> Option<Entity> {
         at = w.parent(at)?;
     }
     w.has::<Rigid>(at).then_some(at)
+}
+
+/// Spawns a joint entity holding `def`'s row, after checking both endpoints
+/// are distinct rigid roots and every coefficient is one the step accepts.
+pub fn spawn_joint(w: &mut World, def: JointDef) -> Result<Entity, StepError> {
+    valid(
+        <Physics as Tier>::initialised(w),
+        "physics resources not set",
+    )?;
+    let [a, b] = def.endpoints;
+    body_row(w, a)?;
+    body_row(w, b)?;
+    let endpoints = def.endpoints.map(EntityKey::from_entity);
+    Pair::new(endpoints[0], endpoints[1])?;
+    let config = *w.resource::<PhysicsConfig>();
+    let h = config.dt / config.substeps as f32;
+    joint_coefficients(h, def.rest_length, def.hertz, def.damping_ratio)?;
+    let row = joint_row(
+        endpoints,
+        def.anchors,
+        def.rest_length,
+        def.hertz,
+        def.damping_ratio,
+    )?;
+    let entity = w.spawn(());
+    set(w, entity, row);
+    Ok(entity)
+}
+
+/// Gives every collider a rigid root owns, the root itself and parts however
+/// deep, rolling resistance `arm` (LLP 1188 D2). Refuses a world registered
+/// without `register_rolling`, an entity that is not a root, a root with no
+/// collider, and a negative or non-finite arm. Writing the arm a part already
+/// rolls with, a missing row's zero included, changes nothing.
+pub fn set_rolling_resistance(w: &mut World, root: Entity, arm: f32) -> Result<(), StepError> {
+    body_row(w, root)?;
+    valid(
+        w.capability::<Physics>().rolling,
+        "rolling resistance requires register_rolling",
+    )?;
+    let arm = check_finite(arm)?;
+    valid(arm >= 0., "rolling resistance")?;
+    let mut parts = owned(w, root);
+    parts.retain(|&part| w.has::<Collider>(part));
+    valid(!parts.is_empty(), "body parts")?;
+    for part in parts {
+        if read::<RollingResistance>(w, part).arm != arm {
+            w.insert(part, RollingResistance { arm });
+        }
+    }
+    Ok(())
 }

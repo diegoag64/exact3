@@ -4,6 +4,8 @@
 #![deny(unsafe_code)]
 mod bridge;
 mod exports;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod schema;
 pub use bridge::{bridge_holding, bridge_messages, Bridge, HostRecord};
 #[cfg(any(target_arch = "wasm32", test))]
 #[doc(hidden)]

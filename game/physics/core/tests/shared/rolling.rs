@@ -165,3 +165,87 @@ fn rolling_resistance_stays_within_the_load_a_later_pass_leaves() {
         "rolling impulse {worst} beyond the arm times the load"
     );
 }
+
+/// Where a resisting ball and a tethered ball without resistance end, each
+/// alone or together, on two floors. The tethered ball is spawned before the
+/// resisting ball, so its island sorts first, but after the resisting ball's
+/// floor, so its contact row is gathered second; its joint row is gathered
+/// after every contact row. The solve order moves both contact rows.
+fn two_islands(resisting: bool, tethered: bool, ticks: usize, seed: bool) -> [Option<f64>; 2] {
+    let mut sim = rolling_scene();
+    let balls = sim.edit(|w| {
+        w.capability_mut::<Tier>().state.2.order_seed = seed;
+        gravity(w);
+        body(w, 5., -0.5, MotionKind::STATIC, block(10., 0.5));
+        let other = tethered.then(|| {
+            let ball = body(w, -20., RADIUS, MotionKind::DYNAMIC, circle(RADIUS));
+            rolling_mass(w, ball, RADIUS);
+            set(w, ball, rolling_velocity(-SPEED, RADIUS));
+            let anchor = body(w, -20., 3., MotionKind::STATIC, circle(0.1));
+            let tether = w.spawn(());
+            set(
+                w,
+                tether,
+                Joint {
+                    endpoints: [anchor, ball].map(EntityKey::from_entity),
+                    rest_length: 3.,
+                    hertz: 1.,
+                    damping_ratio: 0.,
+                    ..Default::default()
+                },
+            );
+            ball
+        });
+        let ball = resisting.then(|| {
+            let ball = body(w, 0., RADIUS, MotionKind::DYNAMIC, circle(RADIUS));
+            rolling_mass(w, ball, RADIUS);
+            set(w, ball, rolling_velocity(SPEED, RADIUS));
+            w.insert(ball, RollingResistance { arm: ARM });
+            ball
+        });
+        body(w, -20., -0.5, MotionKind::STATIC, block(10., 0.5));
+        [ball, other]
+    });
+    sim.step(ticks as _);
+    balls.map(|b| b.map(|b| f64::from(sim.world().require::<Transform>(b).0.translation.x)))
+}
+
+/// The resisting ball's end alone, and both balls' ends together and alone.
+fn islands_apart(seed: bool) -> ([f64; 2], [f64; 2]) {
+    let (_, ticks) = closed_form();
+    let [Some(alone), None] = two_islands(true, false, ticks + 10, seed) else {
+        unreachable!()
+    };
+    let [None, Some(free)] = two_islands(false, true, ticks + 10, seed) else {
+        unreachable!()
+    };
+    let [Some(ball), Some(other)] = two_islands(true, true, ticks + 10, seed) else {
+        unreachable!()
+    };
+    println!("resisting ball {ball} (alone {alone}); tethered ball {other} (alone {free})");
+    ([ball, other], [alone, free])
+}
+
+/// The solver orders rows by island; each contact keeps its own resistance
+/// through that order. The resisting ball stops where it stops alone, at the
+/// closed form, and the ball without resistance moves as it moves alone.
+#[test]
+fn rolling_resistance_stays_with_its_contact_when_another_island_sorts_first() {
+    let (distance, _) = closed_form();
+    let ([ball, other], [alone, free]) = islands_apart(false);
+    assert!((alone - distance).abs() / distance < 0.01, "{alone}");
+    assert_eq!(
+        ball, alone,
+        "the resisting ball's stop moves with another island"
+    );
+    assert_eq!(other, free, "a ball without resistance takes another's");
+}
+
+/// Seed: a row that reads the roll at its solve position gives the resisting
+/// ball's resistance to the other island, which both comparisons refuse.
+#[test]
+fn rolling_read_by_solve_position_is_refused() {
+    let ([ball, other], [alone, free]) = islands_apart(true);
+    assert_ne!(ball, alone);
+    assert_ne!(other, free);
+}

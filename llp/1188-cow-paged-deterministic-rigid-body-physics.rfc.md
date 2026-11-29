@@ -88,6 +88,19 @@ whether it sleeps with `is_asleep`, and the root a collider belongs to with
 `body_of`, since contacts and impacts name colliders. `set_damping` sets both
 dampings after spawn. The tier re-exports `Collider`.
 
+`spawn_joint` takes a `JointDef`: two roots, an anchor in each root's frame,
+a rest length, a frequency and a damping ratio, with `JointDef::pin` and
+`JointDef::distance` for the rigid ones. It refuses what the step would
+refuse, a spring whose solver coefficients are not finite included, before
+it spawns the joint entity; the step and `spawn_joint` share that check.
+`set_rolling_resistance` writes a rolling arm on every collider a root owns
+(the root itself and parts below intermediate transforms), writes nothing
+where a collider already rolls with that arm (a missing row's zero
+included), and refuses a world registered without the column by naming
+`register_rolling`. The step refuses a nonzero arm on a root that is no
+collider, which would govern no contact. `Impacts` iterates its strikes
+(`iter`, `len`, `is_empty`).
+
 **What a tick may read.** Every field of the `StepReport` that `step` returns
 is a function of the saved state and the tick's inputs, so a world loaded,
 forked or rolled back mid-run gives a tick the same answers. What is not (the

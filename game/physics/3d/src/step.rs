@@ -864,12 +864,7 @@ fn attempt(
             scratch.deleted.push((e, key(pair, u32::MAX - 1, e.index)));
             continue;
         }
-        if !(0.0..=0.25 / h).contains(&j.hertz)
-            || check_finite(j.rest_length)? < 0.
-            || check_finite(j.damping_ratio)? < 0.
-        {
-            return Err(StepError::Invalid("joint"));
-        }
+        let coeff = joint_coefficients(h, j.rest_length, j.hertz, j.damping_ratio)?;
         for v in j.anchors {
             check_vec3(vec3(v))?;
         }
@@ -892,7 +887,7 @@ fn attempt(
             anchors: anchors.map(|v| [v, V::ZERO, V::ZERO, V::ZERO]),
             rest: j.rest_length,
             n: V::X,
-            coeff: Some(SoftCoeffs::compute(h, j.hertz, j.damping_ratio)),
+            coeff: Some(coeff),
             count: 1,
             j: [seed, 0., 0., 0.],
             ..Default::default()

@@ -45,6 +45,9 @@ impl LineReport {
     }
 }
 /// Counts of all verdicts. Their sum is always the number of scenario lines.
+///
+/// Use [`Report::passed`] or [`Report::assert`] to check whether the whole
+/// scenario succeeded; `Summary::passed` is a count of passed lines, not a boolean.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Summary {
@@ -228,8 +231,10 @@ impl JournalEntry {
         }
     }
 }
-/// The complete result. `stopping_save` opens the exact tick at which execution
-/// stopped, including a failed expectation's world.
+/// The complete result of [`crate::Scenario::run`]. Call [`Report::assert`] in
+/// tests or inspect [`Report::passed`] for a non-panicking verdict.
+/// `stopping_save` opens the exact tick at which execution stopped, including a
+/// failed expectation's world.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Report {
@@ -280,15 +285,19 @@ impl Report {
     pub fn bytes(&self) -> Vec<u8> {
         self.to_string().into_bytes()
     }
+    /// Whether the scenario opened and no line failed or was refused. A line
+    /// the run could not check (a budget before the first tick, or one a
+    /// release build does not count) is unverified and does not fail the
+    /// report: read `summary.unverified` to require every line checked.
+    pub fn passed(&self) -> bool {
+        matches!(self.outcome, RunOutcome::Opened)
+            && self.summary.failed == 0
+            && self.summary.refused == 0
+    }
     /// Panics with the readable report when the run was refused or any line
     /// failed or was refused.
     pub fn assert(&self) {
-        assert!(
-            matches!(self.outcome, RunOutcome::Opened)
-                && self.summary.failed == 0
-                && self.summary.refused == 0,
-            "{self}"
-        );
+        assert!(self.passed(), "{self}");
     }
     pub(crate) fn push(&mut self, line: LineReport) {
         self.summary.add(line.status);
@@ -360,4 +369,79 @@ pub(crate) fn joined<T: fmt::Display>(values: impl IntoIterator<Item = T>) -> St
         out.push_str("none");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Expect, Look, Scenario, Start, ViewStart};
+    use exact_game_core::{
+        math::{Pose, Vec3},
+        Camera, Entity, Game, Identity, Input, Lens, Read, Registration, ViewTick, World,
+    };
+
+    struct EmptyLookGame;
+    impl Game for EmptyLookGame {
+        type Args = ();
+        fn registration() -> Registration {
+            Registration::new().hz(60)
+        }
+        fn setup(_: &mut World, _: &()) {}
+        fn tick(_: &mut World, _: &Input, _: &()) {}
+        fn view(_: &Read, view: &mut ViewTick) {
+            view.camera(Camera::new(
+                Pose {
+                    translation: Vec3::ZERO,
+                    ..Pose::IDENTITY
+                },
+                Lens::orthographic(6.0),
+            ));
+        }
+    }
+
+    #[test]
+    fn report_passed_and_seeded_failures() {
+        let mut ok = Report::opened("passing");
+        ok.push(LineReport::new(1, "step", Status::Passed, "ok"));
+        assert!(ok.passed());
+
+        // Seeded defect 1: failed line.
+        let mut failed = Report::opened("failed");
+        failed.push(LineReport::new(1, "expect", Status::Failed, "mismatch"));
+        assert!(!failed.passed());
+
+        // Seeded defect 2: refused run.
+        let refused = Report::refused("refused", "missing start");
+        assert!(!refused.passed());
+
+        // An unverified line alone passes, and is counted as unverified.
+        let mut unverified = Report::opened("unverified");
+        unverified.push(LineReport::new(1, "budget", Status::Unverified, "no tick"));
+        assert!(unverified.passed());
+        assert_eq!(
+            (unverified.summary.passed, unverified.summary.unverified),
+            (0, 1)
+        );
+    }
+
+    #[test]
+    fn expect_look_without_renderer_hints_scenario_renderer() {
+        let start =
+            Start::new(&(), 1, Identity::default()).view(ViewStart::new(0, 320.0, 200.0, 1.0));
+        let report = Scenario::new("missing renderer", start)
+            .expect(Expect::look(Look::entity(
+                Entity {
+                    index: 0,
+                    generation: 0,
+                },
+                0,
+            )))
+            .run::<EmptyLookGame>();
+        assert!(!report.passed());
+        let text = report.to_string();
+        assert!(
+            text.contains("Scenario::renderer"),
+            "expected Scenario::renderer hint in failure report, got:\n{text}"
+        );
+    }
 }

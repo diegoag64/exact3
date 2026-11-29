@@ -484,7 +484,7 @@ export async function build(argv = process.argv) {
   const compiler = await readFile(sourcePath), compilerModule = await WebAssembly.compile(compiler);
   const schema = await run(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', game.package, '--example', 'schema', '--quiet'], schemaEnv);
   const commandLine = schema.match(/^export const developmentCommands = (.+);$/m);
-  assert(commandLine, 'the schema must declare development command scan markers');
+  assert(commandLine, 'the schema must print `export const developmentCommands = [...];` (use exact_game_web::schema::print)');
   const commandMarkers = JSON.parse(commandLine[1]);
   const [shapes, namesLine] = schema.replace(commandLine[0] + '\n', '').split('\nexport const names = ');
   const schemaBuild = `${dist}/.bridge-schema.mjs`;
