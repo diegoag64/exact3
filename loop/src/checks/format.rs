@@ -3,7 +3,9 @@ use crate::process::capture;
 use crate::tree::Inputs;
 use crate::units::Units;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 /// Without `--color never`, rustfmt colours its diff whenever `TERM` names a colour terminal, even
@@ -28,9 +30,61 @@ status=0
 diff -U0 "$file" "$tmp" || status=$?
 [ "$status" -le 1 ]"#;
 
+/// The most formatter processes that run at once.
+const WORKERS: usize = 16;
+
 /// Each (file, line, category, fix): added conflict markers and overlapping rustfmt hunks.
 /// A file in no local package is not formatted, as `cargo fmt --all` leaves it.
 pub(crate) fn refusals(
+    root: &Path,
+    change: (&str, &str),
+    units: &Units,
+    inputs: &Inputs,
+    deadline: Option<Instant>,
+    work: &crate::work::Work,
+    tools: &[(&str, &Path)],
+) -> Result<Vec<(String, usize, &'static str, String)>, String> {
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).min(WORKERS);
+    refusals_with(workers, root, change, units, inputs, deadline, work, tools)
+}
+
+/// Each file's command, run in the file's directory by at most `workers` processes at once, with
+/// the results in the files' order. A call of `capture` owns its process group, its logs and its
+/// signal flags and waits only for its own child; the calls share what they only read and the
+/// signal registry, which registers from any thread. A command taken after a stop is not started
+/// and carries that stop, so the first stop in the files' order is one that happened.
+fn captures(
+    commands: &[(PathBuf, Vec<&str>)],
+    tools: &[(&str, &Path)],
+    deadline: Option<Instant>,
+    workers: usize,
+) -> Vec<Result<String, String>> {
+    let (next, stop) = (AtomicUsize::new(0), OnceLock::new());
+    let results: Vec<_> = commands.iter().map(|_| OnceLock::new()).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers.min(commands.len()) {
+            scope.spawn(|| loop {
+                let at = next.fetch_add(1, Ordering::Relaxed);
+                let Some((file, args)) = commands.get(at) else { break };
+                let result = match stop.get() {
+                    Some(stop) => Err(String::clone(stop)),
+                    None => capture(file.parent().unwrap(), args, tools, deadline),
+                };
+                if let Some(e) = result.as_ref().err().filter(|e| crate::process::stopped(e)) {
+                    let _ = stop.set(e.clone());
+                }
+                let _ = results[at].set(result);
+            });
+        }
+    });
+    // A worker leaves only when every command is taken, and sets what it takes.
+    results.into_iter().map(|result| result.into_inner().unwrap()).collect()
+}
+
+/// `refusals`, with at most `workers` formatters running at once.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn refusals_with(
+    workers: usize,
     root: &Path,
     (base, tree): (&str, &str),
     units: &Units,
@@ -56,14 +110,20 @@ pub(crate) fn refusals(
             }
         }
     }
-    for (file, lines) in
-        added.iter().filter(|(file, lines)| file.ends_with(".swift") && !lines.is_empty())
+    let swift: Vec<_> = added
+        .iter()
+        .filter(|(file, lines)| file.ends_with(".swift") && !lines.is_empty())
+        .collect();
+    let mut commands = Vec::new();
+    for &(file, _) in &swift {
+        let name = Path::new(file).file_name().unwrap().to_str().ok_or("non UTF-8 file name")?;
+        commands.push((root.join(file), vec!["sh", "-c", SWIFT_SCRIPT, name]));
+    }
+    for ((file, lines), text) in
+        swift.into_iter().zip(captures(&commands, tools, deadline, workers))
     {
         let added_lines: BTreeSet<_> = lines.keys().copied().collect();
-        let path = root.join(file);
-        let name = path.file_name().unwrap().to_str().ok_or("non UTF-8 file name")?;
-        let args = ["sh", "-c", SWIFT_SCRIPT, name];
-        let text = match capture(path.parent().unwrap(), &args, tools, deadline) {
+        let text = match text {
             Ok(text) => text,
             Err(e) if crate::process::stopped(&e) => return Err(e),
             Err(e) => {
@@ -100,16 +160,23 @@ pub(crate) fn refusals(
         .map_err(|e| format!("rust-toolchain.toml: {e}"))?;
     let channel = pin.get("toolchain").and_then(|t| t.get("channel")).and_then(|c| c.as_str());
     let channel = channel.ok_or("rust-toolchain.toml: pin [toolchain] channel")?;
+    let mut rust = Vec::new();
+    let mut commands = Vec::new();
     for (file, lines) in
         added.iter().filter(|(file, lines)| file.ends_with(".rs") && !lines.is_empty())
     {
-        let added: BTreeSet<_> = lines.keys().copied().collect();
         let Some(package) = units.owner(file).map(|name| &units.packages[name]) else { continue };
-        let (edition, path) = (package.edition.as_str(), root.join(file));
+        let edition = package.edition.as_str();
         // From the file's directory, rustfmt reads the configuration that applies to it.
-        let name = path.file_name().unwrap().to_str().ok_or("non UTF-8 file name")?;
-        let args = ["sh", "-c", SCRIPT, channel, edition, name];
-        let text = match capture(path.parent().unwrap(), &args, tools, deadline) {
+        let name = Path::new(file).file_name().unwrap().to_str().ok_or("non UTF-8 file name")?;
+        commands.push((root.join(file), vec!["sh", "-c", SCRIPT, channel, edition, name]));
+        rust.push((file, lines, edition));
+    }
+    for ((file, lines, edition), text) in
+        rust.into_iter().zip(captures(&commands, tools, deadline, workers))
+    {
+        let added: BTreeSet<_> = lines.keys().copied().collect();
+        let text = match text {
             Ok(text) => text,
             Err(e) if crate::process::stopped(&e) => return Err(e),
             Err(e) => {

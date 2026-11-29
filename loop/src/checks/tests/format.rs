@@ -247,3 +247,133 @@ fn added_formatted_swift_passes_beside_old_drift() {
     .collect();
     assert!(refused.is_empty(), "{refused:?}");
 }
+
+/// Stands first on the path. Its `rustfmt` and `swift-format` wait until two of them run at
+/// once, or `met` exists, and write the number running to `met`. Then the first runs the pinned
+/// rustfmt; the second spaces each `=`, fails on `broken` and does not return on `stall`.
+const COUNTING: &str = r#"#!/bin/sh
+here=${0%/*}
+: > "$here/running/$$"
+tries=0
+until [ -e "$here/met" ]; do
+    count=$(ls "$here/running" | wc -l)
+    if [ "$count" -ge 2 ] || [ "$tries" -ge 2000 ]; then echo "$count" >> "$here/met"; fi
+    tries=$((tries + 1))
+    sleep 0.01
+done
+if [ "${0##*/}" = rustfmt ]; then
+    PATH=${PATH#*:}
+    export PATH
+    rustfmt "$@"
+else
+    case $(cat "$2") in
+    *stall*) sleep 600 ;;
+    *broken*) echo 'fixture: unreadable' >&2 && false ;;
+    *) sed 's/\([^ ]\)=\([^ ]\)/\1 = \2/g' "$2" ;;
+    esac
+fi
+status=$?
+rm "$here/running/$$"
+exit $status
+"#;
+
+/// The counting formatters and the path that finds them first; `met` leaves none waiting.
+fn counting(met: bool) -> (tempfile::TempDir, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let tools = tempfile::tempdir().unwrap();
+    fs::create_dir(tools.path().join("running")).unwrap();
+    for name in ["rustfmt", "swift-format"] {
+        fs::write(tools.path().join(name), COUNTING).unwrap();
+        fs::set_permissions(tools.path().join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    if met {
+        fs::write(tools.path().join("met"), "").unwrap();
+    }
+    let path = std::env::var("PATH").unwrap();
+    let path = format!("{}:{path}", tools.path().display()).into();
+    (tools, path)
+}
+
+/// The change from the fixture's head to its committed tree, checked through `workers`
+/// formatters at once, or through as many as the gate runs.
+fn checked(
+    repo: &Repo,
+    base: &str,
+    workers: Option<usize>,
+    path: &Path,
+    wait: std::time::Duration,
+) -> Result<Vec<(String, usize, &'static str, String)>, String> {
+    use super::super::format::{refusals, refusals_with};
+    let tree = git(repo, &["rev-parse", "HEAD^{tree}"]);
+    let root = repo.directory.path().canonicalize().unwrap();
+    let units = Units::load(&root, None).unwrap();
+    let inputs = inputs::inventory(&root, None).unwrap();
+    let (change, deadline) = ((base, tree.as_str()), Some(Instant::now() + wait));
+    let (work, tools) = (crate::work::Work::default(), [("PATH", path)]);
+    match workers {
+        Some(n) => refusals_with(n, &root, change, &units, &inputs, deadline, &work, &tools),
+        None => refusals(&root, change, &units, &inputs, deadline, &work, &tools),
+    }
+}
+
+#[test]
+fn many_files_are_refused_as_one_at_a_time_while_their_formatters_overlap() {
+    // Seed: results kept as the formatters finish, or against another file, reorder the refusals;
+    // with one worker no formatter meets a second.
+    let (_alone, one_path) = counting(true);
+    let (together, path) = counting(false);
+    let repo = pinned(&channel());
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    for i in 0..15 {
+        let (rust, swift) = match i % 3 {
+            0 => ("pub fn ok() {}\n".into(), "let a = 1\n"),
+            1 => (format!("{}fn z( ) {{}}\n", "pub fn ok() {}\n\n".repeat(i)), "let a=1\n"),
+            _ => (format!("{}fn b( {{\n", "pub fn ok() {}\n".repeat(i)), "broken\n"),
+        };
+        repo.write(&format!("leaf/src/many/f{i:02}.rs"), &rust);
+        repo.write(&format!("apple/many/f{i:02}.swift"), swift);
+    }
+    repo.commit();
+    let one = checked(&repo, &base, Some(1), &one_path, crate::tests::FIXTURE_WAIT).unwrap();
+    let found = checked(&repo, &base, None, &path, crate::tests::FIXTURE_WAIT).unwrap();
+    assert_eq!(found, one);
+    for text in [
+        "swift-format changes it",
+        "swift-format failed on",
+        "rustfmt changes it",
+        "rustfmt cannot parse it",
+    ] {
+        assert_eq!(found.iter().filter(|f| f.3.contains(text)).count(), 5, "{text}: {found:?}");
+    }
+    let refused = |at: &'static str| {
+        (0..15).filter(|i| i % 3 != 0).map(move |i| at.replace('N', &format!("{i:02}")))
+    };
+    let files: Vec<_> =
+        refused("apple/many/fN.swift").chain(refused("leaf/src/many/fN.rs")).collect();
+    assert_eq!(found.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), files);
+    assert!(found.iter().all(|f| f.3.contains(&f.0) || f.3.contains("cannot parse")), "{found:?}");
+    assert!(found.iter().any(|f| f.0 == "leaf/src/many/f07.rs" && f.1 == 15), "{found:?}");
+    let offered = std::thread::available_parallelism().map_or(1, usize::from);
+    let met = fs::read_to_string(together.path().join("met")).unwrap();
+    let fewest = met.lines().map(|count| count.trim().parse::<usize>().unwrap()).min();
+    assert!(fewest >= Some(offered.min(2)), "formatters running at once: {met:?}");
+}
+
+#[test]
+fn the_first_stop_in_file_order_is_the_one_returned() {
+    // Seed: the last stop in file order names f06.
+    let (_tools, path) = counting(true);
+    let repo = pinned(&channel());
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    for i in 0..12 {
+        let text = if i % 6 == 0 { "stall\n" } else { "let a=1\n" };
+        repo.write(&format!("apple/stop/f{i:02}.swift"), text);
+    }
+    repo.commit();
+    for workers in [Some(1), None] {
+        let stop =
+            checked(&repo, &base, workers, &path, std::time::Duration::from_secs(2)).unwrap_err();
+        assert!(stop.starts_with("budget-exceeded: sh -c "), "{stop}");
+        assert!(stop.ends_with(" f00.swift was stopped with its process group"), "{stop}");
+    }
+}

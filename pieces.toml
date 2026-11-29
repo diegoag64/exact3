@@ -1172,6 +1172,7 @@ grow = [
   [329, "Bound hourly command and preparation waits, retain timeout records, and print the serial bound beside the replay estimate."],
   [95, "Report landing wall-time phases and rank executed units with their prerequisite and estimated waiting time."],
   [2, "Name both unit timing shares explicitly in the ranking fixture."],
+  [56, "Run the format check's formatters at once and read their results in file order."],
 ]
 
 [[piece]]
