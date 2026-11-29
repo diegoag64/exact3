@@ -18,6 +18,8 @@ pub mod query;
 mod registration;
 mod state;
 mod types;
+#[doc(hidden)]
+pub mod wide;
 
 pub use admission::*;
 pub use authoring::*;

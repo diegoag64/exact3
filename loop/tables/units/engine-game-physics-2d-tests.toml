@@ -1,10 +1,10 @@
-check = "cargo test -j 4 --manifest-path game/physics/2d/Cargo.toml --lib"
-measured_ms = 138
+check = "cargo test -j 4 --manifest-path game/physics/2d/Cargo.toml --lib --test tumble -- --skip torque_free_family"
+measured_ms = 394
 budget_ms = 300
-readings_ms = [138, 129, 131, 132, 130]
+readings_ms = [385, 379, 394, 388, 388]
 
 gate = true
 
 paths = ["game/physics/2d", "game/physics/core"]
 
-reason = "The solver unit tests and one generated geometry case block changes to the tier."
+reason = "The solver, one generated geometry case and the first tick of 384 free rotations block changes to the tier."

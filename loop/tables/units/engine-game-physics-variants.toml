@@ -10,4 +10,4 @@ requires = ["command -v bun"]
 
 paths = ["game/physics", "game/collide", "game/spatial", "game/core", "game/math", "game/data"]
 
-reason = "The four pinned planar and spatial traces hold in the build variants the solver's lanes and profile select."
+reason = "The planar and spatial continuation pins and the thousand-tick free-rotation family agree across the solver builds."

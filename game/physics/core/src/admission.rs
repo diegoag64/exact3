@@ -1,9 +1,24 @@
 use crate::{PhysicsConfig, SoftCoeffs};
 use exact_game_core::Data;
 
+/// The named frequency must be positive and at most `max_hz()` in this world.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FrequencyRange {
+    pub field: &'static str,
+    // Debugging a refused step must not link float formatting into a game.
+    max_hz_bits: u32,
+}
+
+impl FrequencyRange {
+    pub fn max_hz(self) -> f32 {
+        f32::from_bits(self.max_hz_bits)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StepError {
     Invalid(&'static str),
+    FrequencyRange(FrequencyRange),
     Overflow(&'static str),
     Capacity {
         field: &'static str,
@@ -186,12 +201,18 @@ impl PhysicsConfig {
         }
         capacity("max_substeps", self.substeps.into(), limits.max_substeps)?;
         let h = self.dt / self.substeps as f32;
-        if h == 0.0
-            || !self.contact_hertz.is_finite()
+        if h == 0.0 {
+            return Err(StepError::Invalid("dt / substeps must be positive"));
+        }
+        let max_hz = (0.25 / h).min(f32::MAX);
+        if !self.contact_hertz.is_finite()
             || self.contact_hertz <= 0.0
-            || self.contact_hertz > 0.25 / h
+            || self.contact_hertz > max_hz
         {
-            return Err(StepError::Invalid("contact_hertz"));
+            return Err(StepError::FrequencyRange(FrequencyRange {
+                field: "contact_hertz",
+                max_hz_bits: max_hz.to_bits(),
+            }));
         }
         for (name, value) in [
             ("contact_damping_ratio", self.contact_damping_ratio),

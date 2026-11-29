@@ -104,7 +104,7 @@ impl Proxy {
                 b.v
             };
             let v = check_vec3(v * c.dt)?;
-            let angle = (b.spin.length()
+            let angle = (tumble::speed_bound(b)
                 + vec3(b.force.torque).length()
                     * b.mass.inv_inertia[..3].iter().sum::<f32>()
                     * c.dt)

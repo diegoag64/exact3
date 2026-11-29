@@ -13,8 +13,10 @@ pub(crate) struct Body {
     pub p: V,
     pub rot: Quat,
     pub inertia: Mat3Sym,
+    pub axes: tumble::Axes,
     pub v: V,
     pub spin: V,
+    pub momentum: Option<exact_game_physics_core::wide::Point>,
     pub prescribed_linear: V,
     pub wake: bool,
     pub radius: f32,
@@ -82,6 +84,7 @@ impl Body {
             b.mass.inv_mass = 0.;
             b.mass.inv_inertia = [0.; 6];
         }
+        b.axes = tumble::Axes::of(b.mass.inv_inertia);
         b.sync();
         if let Some(t) = b.target {
             let q = canonical_quat(t.rotation * pose.rotation.inverse())?;
@@ -93,11 +96,15 @@ impl Body {
         Ok(b)
     }
     pub fn sync(&mut self) {
+        self.momentum = None;
         self.rot = self.pose.rotation;
         self.p = self.pose.translation + self.rot.rotate(vec3(self.mass.local_centre));
         self.v = vec3(self.saved.linear) * f32::from(self.dynamic());
         self.inertia = world_inv_inertia(self.rot, self.mass.inv_inertia);
-        self.spin = project_spin(self.rot, self.mass.inv_inertia, vec3(self.saved.angular));
+        self.spin = vec3(self.saved.angular);
+        if self.axes == tumble::Axes::Singular {
+            self.spin = project_spin(self.rot, self.mass.inv_inertia, self.spin);
+        }
     }
     pub fn dynamic(&self) -> bool {
         self.rigid.motion_kind == 2
@@ -130,6 +137,9 @@ impl Body {
         self.p - self.rot.rotate(vec3(self.mass.local_centre))
     }
     pub fn drift(&mut self, h: f32) -> Result<(), StepError> {
+        self.drift_along(h, tumble::Turn::new(self, h))
+    }
+    pub fn drift_along(&mut self, h: f32, turn: tumble::Turn) -> Result<(), StepError> {
         let origin = self.origin();
         if self.target.is_some() {
             let speed = self.spin.length();
@@ -144,8 +154,9 @@ impl Body {
         } else {
             self.p += self.v * h;
             if self.spin != V::ZERO {
-                self.rot = integrate_quat(self.rot, self.spin, h)?;
+                self.rot = integrate_quat(self.rot, turn.rate, h)?;
                 self.pose.rotation = self.rot;
+                turn.finish(self);
                 self.inertia = world_inv_inertia(self.rot, self.mass.inv_inertia);
             }
         }
@@ -172,18 +183,12 @@ pub(super) fn validate_inertia(i: Mat3Sym) -> Result<(), StepError> {
 fn project_spin(q: Quat, i: Mat3Sym, v: V) -> V {
     let [x, y, z, a, b, c] = i;
     if a == 0. && b == 0. && c == 0. {
-        if x * y * z > 0. {
-            return v;
-        }
         let u = unrotate(q, v);
         return q.rotate(V::new(
             u.x * f32::from(x > 0.),
             u.y * f32::from(y > 0.),
             u.z * f32::from(z > 0.),
         ));
-    }
-    if x * (y * z - c * c) + a * (b * c - a * z) + b * (a * c - b * y) > 0. {
-        return v;
     }
     let cols = [V::new(x, a, b), V::new(a, y, c), V::new(b, c, z)];
     let best = |arr: [V; 3]| {

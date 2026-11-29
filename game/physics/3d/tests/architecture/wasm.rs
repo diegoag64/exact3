@@ -1,3 +1,4 @@
+mod free;
 #[path = "../play.rs"]
 mod game_play;
 mod scene;
@@ -30,4 +31,9 @@ pub extern "C" fn physics_prism_digest() -> u64 {
 #[no_mangle]
 pub extern "C" fn physics_point_hull_digest() -> u64 {
     scene::added_shapes::point_hull()
+}
+
+#[no_mangle]
+pub extern "C" fn physics_free_digest() -> u64 {
+    free::read_family(1000, |_| {}).unwrap()
 }

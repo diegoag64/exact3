@@ -1,10 +1,10 @@
-check = "cargo test -j 4 --manifest-path game/physics/3d/Cargo.toml --lib -- --test-threads=1"
-measured_ms = 193
+check = "cargo test -j 4 --manifest-path game/physics/3d/Cargo.toml --lib --test tumble -- --test-threads=1 --skip torque_free_family"
+measured_ms = 594
 budget_ms = 400
-readings_ms = [193, 192, 191, 192, 191]
+readings_ms = [587, 584, 594, 585, 582]
 
 gate = true
 
 paths = ["game/physics/3d", "game/physics/core", "game/physics/hulls"]
 
-reason = "The solver unit tests and one generated geometry case block changes to the tier."
+reason = "The solver and one generated geometry case run with the first tick of 960 free rotations. The spatial checks also cover soft locks at two poses and scales, impulse response and principal-axis contact capacity."

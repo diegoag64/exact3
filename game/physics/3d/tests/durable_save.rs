@@ -9,7 +9,7 @@ use added_hulls::AddedHulls;
 use common::*;
 use shared::*;
 
-/// Written by a build of `main` (`record_scene` and `record_hulls`, run there).
+/// Stored scene and hull boundaries from the earlier build.
 const CURRENT: Option<&str> = None;
 const SCENE: &str = include_str!("main-durable/scene.txt");
 const HULLS: &str = include_str!("main-durable/hulls.txt");
@@ -81,11 +81,12 @@ fn record_hulls() {
     record(hulls_boundary(added()));
 }
 
-/// The earlier build stored the same hulls as ordinary sealed hulls: the
-/// constructors write its bytes, and its save continues tick by tick.
+/// The constructors reproduce the stored hull bytes. Live and reloaded hulls
+/// follow the same free-rotation trace.
 #[test]
 fn the_earlier_builds_hull_save_continues_each_tick() {
-    let fixture = parse(HULLS);
+    let mut fixture = parse(HULLS);
+    fixture.ticks = parse(include_str!("main-durable/free-hulls.ticks")).ticks;
     assert_eq!(
         first_divergence(&fixture, hulls_boundary(added()), None),
         None

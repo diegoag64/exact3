@@ -7,7 +7,7 @@ pub(crate) use paths::Support;
 fn displacement(body: &Body, h: f32) -> Option<(Vec3, f32)> {
     let v = body.v * h;
     check_vec3(body.p + v).ok()?;
-    Some((v, body.spin.length() * h))
+    Some((v, tumble::speed_bound(body) * h))
 }
 fn query_path(_: &World, d: &Derived, path: Aabb, hit: impl FnMut(u32)) {
     d.tree.query(path, hit);
@@ -18,6 +18,7 @@ struct Hit(V, [V; 2], f32, f32);
 #[derive(Clone, Copy, Default)]
 struct Flight {
     at: f32,
+    turn: tumble::Turn,
     advances: u32,
     clamped: bool,
     /// A body clamped against a prescribed blocker rides in that blocker's
@@ -64,7 +65,7 @@ fn at_time(
         body.mass.inv_mass = 0.;
         body.inertia = [0.; 6];
     } else if t > f.at {
-        body.drift(t - f.at)?;
+        body.drift_along(t - f.at, f.turn)?;
     }
     if body.target.is_some() {
         let r = turn + vec3(body.mass.local_centre).length();
@@ -78,7 +79,7 @@ fn at_time(
 /// interval, including any change of the supporting feature.
 fn turning_advance(
     motion: [(Body, V, f32); 2],
-    n: V,
+    (n, rates): (V, [V; 2]),
     (left, eps, slop): (f32, f32, f32),
     shape: [(&Geometry, usize); 2],
     end_at: impl Fn(f32) -> Result<[Body; 2], StepError>,
@@ -104,7 +105,7 @@ fn turning_advance(
     let pivot = |b: Body| if b.target.is_some() { b.origin() } else { b.p };
     let distance = (pivot(start[1]) - pivot(start[0])).length();
     let speed = (motion[1].1 - motion[0].1).length();
-    let spins = start.map(|b| b.spin.length());
+    let spins = rates.map(|r| r.length());
     // A pair touching to within the slop is held above that floor, as the
     // support-plane advance holds it.
     let floor = if slop > 0. && gap0 <= eps {
@@ -238,7 +239,16 @@ fn search(
         }
         let p = distance();
         let nearest = p.nearest();
-        let turning = a.spin.length() * ra + z.spin.length() * rz;
+        // The trajectory rate bounds the swept arc. The velocity derived
+        // from momentum at the sample supplies the mechanical response.
+        let rates = [(ids[0], a), (ids[1], z)].map(|(i, body)| {
+            if flight[i].clamped {
+                body.spin
+            } else {
+                flight[i].turn.rate
+            }
+        });
+        let turning = rates[0].length() * ra + rates[1].length() * rz;
         // Angular travel beyond the resting band requires a geometric
         // certificate until a contact row or an impact supplies support.
         // Mesh regions bound travel against each front face, including
@@ -250,10 +260,8 @@ fn search(
             } else {
                 allowance
             };
-        // Rotation moves a point of a body at most its reach times its whole
-        // spin (LLP 1188 D4). Charging only the spin across `n` is a candidate
-        // the sweep does not take: it holds only where the gap is a plane over
-        // the whole shapes, which not every pair's gap yet is.
+        // The arc rate times reach bounds each core point's rotational speed (LLP 1188 D4).
+        // Using only the rate across n requires a support plane over both shapes.
         #[cfg(test)]
         let reduced = scratch.reduced_spin_candidate;
         let across = |spin: V, _n: V, _region: bool| {
@@ -264,7 +272,8 @@ fn search(
             spin.length()
         };
         let closing = |n: V, region: bool| {
-            (-(vz - va).dot(n) + across(a.spin, n, region) * ra) + across(z.spin, n, region) * rz
+            (-(vz - va).dot(n) + across(rates[0], n, region) * ra)
+                + across(rates[1], n, region) * rz
         };
         let left = remain - time;
         // The bound on the pair's separation: one plane for convex parts; for a
@@ -466,7 +475,7 @@ fn search(
             };
             let dt = turning_advance(
                 [(a, va, ra), (z, vz, rz)],
-                p.n,
+                (p.n, rates),
                 (left, eps, allowance),
                 [
                     (&low.parts, key.low_subshape as usize),
@@ -513,6 +522,9 @@ pub(crate) struct Drift {
     /// Seed: a step that reads the first body in the world's delivery order.
     #[cfg(test)]
     pub delivery_seed: bool,
+    /// Seed an uninterrupted drift with the starting world spin.
+    #[cfg(test)]
+    pub constant_spin_seed: bool,
     pub(crate) geometry: GeoScratch,
     /// Impacts the last commit did not publish past `max_impacts`.
     pub(crate) over_capacity: u64,
@@ -565,6 +577,11 @@ impl Drift {
         }
         if self.sweeps.is_empty() {
             for body in b {
+                #[cfg(test)]
+                if self.constant_spin_seed {
+                    body.drift_along(h, tumble::Turn::straight(body.spin))?;
+                    continue;
+                }
                 body.drift(h)?;
             }
         } else {
@@ -587,7 +604,10 @@ impl Drift {
         let mut clock = 0.;
         let flight = &mut self.flight;
         flight.clear();
-        flight.resize(b.len(), Flight::default());
+        flight.extend(b.iter().map(|body| Flight {
+            turn: tumble::Turn::new(body, h),
+            ..Default::default()
+        }));
 
         #[cfg(test)]
         let mut iterations = 0;
@@ -649,7 +669,7 @@ impl Drift {
                 if b[i].dynamic() && !flight[i].clamped {
                     let state = &mut flight[i];
                     if clock > state.at {
-                        b[i].drift(clock - state.at)?;
+                        b[i].drift_along(clock - state.at, state.turn)?;
                         state.at = clock;
                     }
                     state.advances += count;
@@ -756,6 +776,7 @@ impl Drift {
                         body.v += j * body.mass.inv_mass;
                         body.spin += mul_vec(body.inertia, f[end].cross(j));
                         if body.dynamic() {
+                            flight[i].turn = tumble::Turn::new(body, remaining);
                             Self::stage_path(&mut self.changed_paths, d, body, remaining);
                         }
                     }
@@ -780,7 +801,7 @@ impl Drift {
         }
         for (body, state) in b.iter_mut().zip(flight.iter()) {
             if !state.clamped && h > state.at {
-                body.drift(h - state.at)?;
+                body.drift_along(h - state.at, state.turn)?;
             }
         }
         for (x, state) in flight.iter().enumerate() {
@@ -815,7 +836,10 @@ pub(crate) fn certify(
         ),
     };
     let sweep: Sweep = (boundary::key(key, 0, 0), ids, 0., V::ZERO, Support::Open);
-    let flight = [Flight::default(); 2];
+    let flight = bodies.map(|b| Flight {
+        turn: tumble::Turn::new(&b, remain),
+        ..Default::default()
+    });
     let mut scratch = GeoScratch::default();
     let found = search(
         (&bodies, &flight),

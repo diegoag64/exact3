@@ -10,29 +10,25 @@ use hashes::*;
 /// depth the straight run at the late input's arrival, the rollback there and at
 /// the end; then the straight run at the save, the load, and both at the end.
 ///
-/// The run's physics rows equal, tick for tick, those of the sweep before impact
-/// publication, which charges each body's whole spin times its reach as this one
-/// does (`tests/split.rs`); these hashes differ from that sweep's only because the
-/// world hash covers the published impacts, and only strikes are published. A
-/// sweep charging only the spin across the normal met the strike at tick 231 later
-/// and moved the save's and the end's hashes (LLP 1188 D4).
+/// Support impulses turn the compound and the wedge about multiple axes from
+/// the first tick. The straight run, rollback and load carry that same motion.
 pub const PINNED: [u64; 16] = [
-    0xd699890dae1d9b2d,
-    0xd699890dae1d9b2d,
-    0xd0625008fd65a58a,
-    0x6286e260c88f2eef,
-    0x6286e260c88f2eef,
-    0xd0625008fd65a58a,
-    0x8dd390c975eacc15,
-    0x8dd390c975eacc15,
-    0xd0625008fd65a58a,
-    0x2360890c8f33d17d,
-    0x2360890c8f33d17d,
-    0xd0625008fd65a58a,
-    0xc9695ddb2025da05,
-    0xc9695ddb2025da05,
-    0xd0625008fd65a58a,
-    0xd0625008fd65a58a,
+    0x2dd9938d5b7fc702,
+    0x2dd9938d5b7fc702,
+    0xd93a360b73fdc11f,
+    0x76cff6a2acb44789,
+    0x76cff6a2acb44789,
+    0xd93a360b73fdc11f,
+    0xc74015e0b9aa57de,
+    0xc74015e0b9aa57de,
+    0xd93a360b73fdc11f,
+    0xb4b221e3ca53c820,
+    0xb4b221e3ca53c820,
+    0xd93a360b73fdc11f,
+    0x3c47fec228afcf41,
+    0x3c47fec228afcf41,
+    0xd93a360b73fdc11f,
+    0xd93a360b73fdc11f,
 ];
 
 /// One straight run, a rollback at each depth and a save loaded mid-run: each

@@ -4,4 +4,4 @@ gate = false
 
 paths = ["game/physics"]
 
-reason = "Both tiers pin every saved layout, its field defaults and the codes saved bytes carry at the reader's layout version, refuse a changed layout, default or code, a replaced released row and an unknown version through Sim::load, and continue saves a build of main wrote, one with the prism and point hull, for 120 ticks of saves and placements; a reader exchanging two dampings diverges."
+reason = "Both tiers pin saved layouts, defaults and codes, and refuse a changed or unknown layout. Live and reloaded worlds follow 120 pinned saves and placements. The stored prism and point-hull save follows the free-rotation trace, which first differs from the original at tick 2. Exchanging the two dampings changes the loaded placements."

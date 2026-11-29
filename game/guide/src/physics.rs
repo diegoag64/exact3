@@ -186,3 +186,6 @@ mod tests {
         assert!(message.ends_with(ran_out), "{message}");
     }
 }
+
+#[doc = include_str!("../SPATIAL.md")]
+pub mod spatial {}

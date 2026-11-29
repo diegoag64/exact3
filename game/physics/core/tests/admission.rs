@@ -76,7 +76,16 @@ fn seeded_invalid_config_fields_refuse_the_same_field() {
         };
     }
     invalid!(dt, 0., -1., f32::NAN, f32::INFINITY);
-    invalid!(contact_hertz, 0., -1., 61., f32::NAN, f32::INFINITY);
+    for contact_hertz in [0., -1., 61., f32::NAN, f32::INFINITY] {
+        let config = PhysicsConfig {
+            contact_hertz,
+            ..base
+        };
+        assert!(
+            matches!(config.validate(&limits), Err(StepError::FrequencyRange(range))
+            if range.field == "contact_hertz" && range.max_hz() == 0.25 / (base.dt / base.substeps as f32))
+        );
+    }
     invalid!(slop, -0.01, f32::NAN);
     invalid!(contact_damping_ratio, -1., f32::INFINITY);
     invalid!(restitution_threshold, -1., f32::NAN);
@@ -122,12 +131,14 @@ fn seeded_invalid_config_fields_refuse_the_same_field() {
         );
     }
     invalid!(quiet_ticks, 0, 65536);
-    assert!(PhysicsConfig {
-        dt: f32::from_bits(1),
-        ..base
-    }
-    .validate(&limits)
-    .is_err());
+    assert_eq!(
+        PhysicsConfig {
+            dt: f32::from_bits(1),
+            ..base
+        }
+        .validate(&limits),
+        Err(StepError::Invalid("dt / substeps must be positive"))
+    );
     assert!(base
         .validate(&Limits {
             rebuild_keys_per_tick: 0,
@@ -165,4 +176,27 @@ fn seeded_finite_inputs_that_overflow_the_soft_row_are_refused() {
         config.validate(&Limits::default()),
         Err(StepError::Invalid("contact coefficients"))
     );
+}
+
+#[test]
+fn a_refused_contact_frequency_reports_this_worlds_inclusive_limit() {
+    for (hz, substeps) in [(30., 1), (60., 4), (120., 2)] {
+        let mut c = PhysicsConfig {
+            dt: 1. / hz,
+            substeps,
+            contact_hertz: f32::INFINITY,
+            ..PhysicsConfig::default()
+        };
+        let max_hz = 0.25 / (c.dt / substeps as f32);
+        let limits = Limits::default();
+        let error = c.validate(&limits).unwrap_err();
+        let StepError::FrequencyRange(range) = error else {
+            panic!("missing frequency range: {error:?}");
+        };
+        assert_eq!((range.field, range.max_hz()), ("contact_hertz", max_hz));
+        c.contact_hertz = max_hz;
+        assert_eq!(c.validate(&limits), Ok(()));
+        c.contact_hertz = f32::from_bits(max_hz.to_bits() + 1);
+        assert_eq!(c.validate(&limits), Err(error));
+    }
 }

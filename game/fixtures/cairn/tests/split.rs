@@ -113,18 +113,11 @@ pub fn run(args: Args, end: u64) -> Vec<([u64; 4], u64)> {
     out
 }
 
-/// The physics digest after the save's tick and after the last. They are the
-/// motion of the sweep that charges each body's whole spin times its reach
-/// (LLP 1188 D4), which the same instrument reads tick for tick on the sweep
-/// before impact publication: every physics digest of the 900 ticks agrees, and
-/// the world hash differs from that tree's only where the published impacts do.
-/// Charging only the spin across the normal advances the stone and ball pair met
-/// at tick 231 to a different time of impact, so poses differ by one unit in the
-/// last place from there.
-/// Under that charge the same digests read 0x0a872d0b438997c8 and 0x0106f46ac9a7d806.
+/// The physics digest covers the compound, wedge and ball motion through
+/// the save and the end, including their angular response to contact.
 pub const PHYSICS: [(u64, u64); 2] = [
-    (SAVED_AT, 0x09a1_879e_f26e_9264),
-    (END, 0x6f6a_4b48_d8ea_9161),
+    (SAVED_AT, 0xe7a7_90bb_90e0_6a3a),
+    (END, 0x72fe_b6e5_befa_1f60),
 ];
 
 /// The physics digest is a function of the motion alone and is pinned; the

@@ -743,6 +743,7 @@ name = "exact-game-guide"
 version = "0.1.0"
 dependencies = [
  "exact-game-2d",
+ "exact-game-3d",
  "exact-game-audio",
  "exact-game-camera",
  "exact-game-clips",
@@ -752,7 +753,9 @@ dependencies = [
  "exact-game-native",
  "exact-game-native-sound",
  "exact-game-physics-2d",
+ "exact-game-physics-3d",
  "exact-game-physics-kinematic",
+ "exact-game-post",
  "exact-game-render-core",
  "exact-game-replay",
  "exact-game-scenario",

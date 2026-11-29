@@ -126,6 +126,7 @@ mod authored;
 #[path = "../../core/src/tier_authoring.rs"]
 mod authoring;
 mod body;
+mod tumble;
 pub use authored::Inertia;
 pub use authoring::{
     apply_force, apply_impulse, apply_torque, body_of, body_parts, is_asleep, mass_properties_of,
