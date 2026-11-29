@@ -1,5 +1,5 @@
 [runtime]
-pile_time = "The quiet arm64 reference readings in ms were planar p95 2.25–2.78 and diagonal spatial p50/p95 10.8–10.9/12.21–12.40. During compilation on that host, the three interleaved revisions gave spatial p95 14.2–38.2 with identical counted work. On shared x86-64 Linux, five release runs gave planar p95 3.93–6.69 ms and diagonal spatial p95 22.15–69.55 ms. Close when the hourly row has a cost measure independent of competing work, such as retired instructions on hosts with counters, with a calibrated ceiling that accepts the ordinary pile and refuses excess work."
+pile_time = "The pile rows bound contact density and counted work and compare p50 with a twice-stepped pile. Elapsed time varies with competing work. Close when the hourly row has a cost measure independent of competing work, such as retired instructions on hosts with counters, with a calibrated ceiling that accepts the ordinary pile and refuses excess work."
 cold_rebuild_first_listing = "At quota one, the tick that enters a low collider lists every candidate its bounds admit: a floor under 512 sleepers lists all 512 in that tick, and a block under one sleeper lists at most three (the cold-visit law in each tier's tests/unit/corpus/scenes.rs counts both). Close when a collider's candidates are listed across ticks within the quota and the law bounds the floor row by the quota."
 
 [support]
@@ -27,7 +27,70 @@ rigid_geometry = "No rigid step takes an obstacle source. A collision source off
 tile_wake = "The tile source reports the changed eight-by-eight chunk after one tile is removed: one body over the removed tile and another over an unchanged tile in that chunk are both named. The source receipt is an opaque process value and a loaded game has none. Close when a rigid tile boundary can name changed cells with their exposed edges and recover its accepted receipt from a save."
 
 [terrain]
-heightfield = "The spatial tier offers no height field (LLP 1188). A field sealed as one mesh walks clusters that grow with the field (part visits 61 at 256 cells, 153 at 2,048). Close when a step selects a field's window-bounded part walk by registration, a world without a field links none of it byte for byte, and the field meets game/physics/3d/tests/interior_edges.rs, mesh_sweeps.rs and an earlier-save fixture as meshes do."
+heightfield = "The spatial tier offers no height field (LLP 1188). A field sealed as one mesh walks clusters that grow with the field (the awake fixture visits 1,024 parts at 256 cells and 8,190 at 2,048; the sleeping fixture visits 512 and 4,095). Close when a step selects a field's window-bounded part walk by registration, a world without a field links none of it byte for byte, and the field meets game/physics/3d/tests/interior_edges.rs, mesh_sweeps.rs and an earlier-save fixture as meshes do."
 raw_terrain_motion = "A raw rigid-body row that makes a mesh body dynamic is refused at the next step as `shape reference`, while spawn, `set_motion` and `replace_shape` refuse it before writing as `static terrain body`; the failed step leaves no half-built index. Close when the step names the raw row as the typed calls do, at the check every world's refresh already makes."
-swept_spinning_slide = "A swept box spinning at 3 rad/s about a ramp's normal and sliding on it at 120 and 240 units/s clamps about once a tick (the swept rest families' slide runs 270 and 282, pinned at lag ratios 46.4 and 35.9): the closing bound charges its whole spin times its reach, though a turn about the support plane's normal moves no point along it, and the turning certificate refuses so fast a pair. Bounding only the spin across the normal clears both runs but fails two generated hull cells of the spatial geometry corpus. Close when the swept rest families pass without these pins and the corpus holds."
-capsule_crease_crossing = "An unswept capsule crossing a concave crease of a mesh (slopes 0.35 to 0.2 radians) at 15 units/s sinks 0.015, landing on its end (the swept rest families' landing run 43, pinned at 1.875 times its 0.008 bar), and 0.017 seated on the steeper facet: the shallower facet's contact arrives late at that speed. Close when the landing run passes unpinned and the seated control includes the crease."
+swept_spinning_slide = "At 120 units/s the spinning box first loses tangential drift on tick 1: 1.000155 travelled of 2.000207, with two clamps. At 240 units/s the first loss is on tick 2: 6.999650 travelled of 7.999613, with one clamp. The ramp normal needs no tangential impulse. Rotation about that normal gives no inward surface speed, but the closing certificate charges full spin times reach and stops the remaining drift. The slide lag ratios are pinned at 46.4 and 35.9. Close when both runs retain their drift and the turning hull corpus remains clear."
+capsule_crease_crossing = "On tick 7 the unswept capsule crosses onto the shallow facet at 15 units/s. Its true end starts 0.022287 above that plane. The gathered speculative row uses the core clipped at the crease, with gap 0.040585 and normal speed -2.42421. That anchor persists across four substeps while the end moves onto the facet. In substep three the end gap is 0.003555 at normal speed -2.27666 and needs impulse 0.731228; the clipped row still has a 0.020202 gap. The last substep finishes with normal impulse 1.784213 but the end finishes 0.014982 below the surface. The seated control reaches 0.010690 below the shallow facet on tick 5. Close when both placements meet 0.008."
+
+[thin_contacts]
+seam = "A plate sliding from x=-0.2 must clear the seam completely (x >= 0.1), stay within 0.0001 of the surface and sleep. The unswept planar plate stops at -0.100000 and the unswept spatial plate at -0.066494. The swept spatial plate stops at -0.090162 with lowest corner -0.000210. The swept planar plate clears it at 0.195842. Close when all four trajectories meet the same bounds."
+spacing = "At ticks 300 and 600 all twenty plates sleep and retain their poses. In both tiers the worst error from 0.004 centre spacing is 0.000288 swept and 0.001428 unswept. The bottom plate sinks 0.000660 and 0.001220 respectively. Close when both the floor gap and each spacing error are at most 0.0001."
+thick_slider = "The swept unit box sliding on a floor of thickness 0.004 stops at 0.395687 in the plane and 0.396009 in space. The semi-implicit distance is 0.395833, and the thin moving box meets 0.0001 in both tiers and modes. Close when the thick moving box also meets 0.0001."
+
+[rolling]
+spatial_unswept = "After sixty ticks a radius-0.004 ball rolling down a 0.2 radian incline should have centre height 0.004, displacement -0.712490 and tangent speed -1.419067. The unswept spatial ball reaches height -0.001809, displacement -0.713474 and tangent speed -1.418801. The swept control and both planar modes meet 0.0001 on height, discrete travel, speed and rolling slip. Close when the unswept spatial ball meets the same bounds."
+
+[loaded_slide]
+free_drift = "A frictionless guided stack starting at 0.02 should travel 0.02 in sixty ticks. With sweeping, 99 of 126 planar and 95 of 126 spatial sliding cells lose more than 0.0001 of tangent travel. In both tiers the four-body column with equal bottom masses under a force of 100 unit weights misses the free displacement by 0.019917. Unswept controls stay within 0.0001. Close when the loaded columns preserve tangential drift as well as their support."
+
+[loaded_support]
+unswept_depth = "Across the guided columns over sixty ticks the monitored contact reaches depth 0.618129 in the plane and 0.061633 in space. The soft normal supports a sustained load by compression beyond its bias depth. Close when both tiers hold the loaded columns within the 0.005 resting allowance."
+
+decision = """
+The swept spatial normal tests the difference of inverse masses. The planar normal has no load condition.
+Among equal-mass cells with predicted pre-sweep depth above 0.00501, the monitored contact stays soft in
+31 planar and 32 spatial controls. Even the tick-travel candidate leaves six planar and four spatial cells soft.
+The worst unswept depths are 0.6181285 and 0.061632514 against the resting depth of 0.005.
+Each triple counts better/equal/worse against the control over all 504 cells in a tier, with exact comparisons.
+The columns give clamps, impacts and largest absolute error from free tangent travel, in that order.
+Rule                 Planar                                    Spatial
+Substep travel       120/333/51  98/353/53   63/427/14         94/356/54   88/364/52   44/445/15
+Tick travel          134/321/49  140/334/30  66/422/16         119/339/46  135/342/27  67/423/14
+Prescribed partners  162/308/34  179/291/34  82/406/16         159/326/19  173/305/26  84/413/7
+Bias recovery        190/308/6   198/292/14  94/405/5          171/323/10  186/302/16  91/410/3
+Reserved travel      192/308/4   196/292/16  93/405/6          172/322/10  187/302/15  88/411/5
+Tick travel worsens at least one of the three metrics in 75 planar and 64 spatial cells. Grouping by the
+monitored pair, only the candidate takes hard support in 194 planar and 35 spatial cells. Both take it in
+158 spatial cells and only the control takes it in one. Neither takes it in 310 cells per tier.
+With tick travel, the swept planar stack with a 100:1 top stays awake at tick 1200 with 36718 clamps,
+top vertical speed -0.696733 and zero quiet ticks. With substep travel, the four-body planar column with
+bottom masses 1 and 100 under a ten-weight press holds body 1 at tick 14, height 0.576334 and clearance
+0.887171 at both slide speeds. Each control has zero holds, 121 clamps and 570 impacts in those two cells.
+Four other planar press cells have one stationary airborne reading each in the control.
+Close when equal-mass support holds the resting depth, the top-heavy stack sleeps and no column regresses
+in clamps, impacts, tangent drift, depth, airborne holds, crossing or unsupported sleep.
+"""
+
+[plate_drops]
+target = "A plate dropped at 30 units per second must sleep on the floor, with burial, height error and sideways displacement at most 0.0001. A slide at five retains its impact-tick drift within one tick of frictional deceleration and stops within one tick of the discrete friction distance. Columns below are impact-tick lateral speed error, maximum burial, final x, y and z, and first sustained sleeping tick at tick 240. Each key names the dimension, supporting surface and motion. Tilts are in radians and spins in radians per second."
+planar_box_compound = "0.000000 0.000000 0.000000 0.100344 0.000000 None"
+planar_box_tilt_1e-2 = "0.000007 0.000005 -0.000000 0.003000 0.000000 Some(31)"
+planar_box_tilt_1e-1 = "0.017862 0.000000 1.999561 0.051383 0.000000 None"
+planar_box_spin_z_1e0 = "0.051821 0.000000 1.253289 0.085271 0.000000 None"
+spatial_box_compound = "0.000000 0.000000 0.000000 0.102599 0.000000 None"
+spatial_box_tilt_1e-2 = "0.000007 0.000006 -0.000000 0.003002 0.000000 Some(31)"
+spatial_box_tilt_1e-1 = "0.048284 0.000000 1.919916 0.081630 -0.081647 None"
+spatial_box_spin_x_1e-2 = "0.000003 0.000009 0.000000 0.002112 0.000000 Some(31)"
+spatial_box_spin_x_1e0 = "0.037351 0.000000 0.879419 0.099168 0.000668 None"
+spatial_box_spin_y_1e-2 = "0.000000 0.000581 0.000000 0.001889 0.000002 Some(31)"
+spatial_box_spin_z_1e0 = "0.047634 0.000000 1.403107 0.057821 0.037653 None"
+spatial_mesh_compound = "0.000000 0.000000 0.000000 0.069665 0.000000 None"
+spatial_mesh_tilt_1e-2 = "0.000041 0.000000 0.000000 0.003005 -0.000000 Some(31)"
+spatial_mesh_tilt_1e-1 = "0.054024 0.000000 1.250771 0.071532 0.001085 None"
+spatial_mesh_spin_x_1e-2 = "0.000001 0.000000 0.000000 0.002107 0.000000 Some(31)"
+spatial_mesh_spin_x_1e0 = "0.012276 0.000000 0.862628 0.090990 -0.000126 None"
+spatial_mesh_spin_z_1e-2 = "0.000016 0.000427 -0.000000 0.001599 0.000000 Some(31)"
+spatial_mesh_spin_z_1e0 = "0.030347 0.000000 1.271376 0.089853 -0.098294 None"
+
+[chain_contacts]
+box_slide = "A swept box starting at 2 units per second on a level chain travels zero in 240 ticks and sleeps at zero gap. Close when it retains the same frictional stopping distance as on a solid floor."

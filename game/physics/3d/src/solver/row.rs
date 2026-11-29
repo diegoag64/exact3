@@ -98,6 +98,8 @@ impl Row {
         let near = self.points[..self.count].iter().any(|p| p.gap <= slop);
         self.support_slop = if self.swept && self.joint.is_none() && near {
             slop
+        } else if self.thin {
+            f32::EPSILON
         } else {
             0.
         };

@@ -8,8 +8,14 @@ fn mass_ratio(ratio: f32, g: f32, depth: f32, inverted: bool) {
             outcome.deepest <= depth && outcome.lifted < 0.001,
             "mass {ratio} inverted {inverted} {outcome:?}"
         );
-        assert!(outcome.asleep, "mass {ratio} inverted {inverted}");
-        assert!(outcome.held, "mass {ratio} inverted {inverted}");
+        assert!(
+            outcome.asleep,
+            "mass {ratio} inverted {inverted} swept {swept} {outcome:?}"
+        );
+        assert!(
+            outcome.held,
+            "mass {ratio} inverted {inverted} swept {swept} {outcome:?}"
+        );
     }
 }
 #[derive(Debug)]

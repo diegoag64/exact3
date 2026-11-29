@@ -532,12 +532,9 @@ fn saved_worlds_continue_with_the_pinned_observations() {
                 std::fs::read_to_string(self::expected(&format!("saved-{name}"))).unwrap();
             let saved: Vec<_> = original.lines().collect();
             assert_eq!(saved.len(), lines.len(), "{name}");
-            let first = saved.iter().zip(&lines).position(|(&old, new)| old != new);
-            assert_eq!(first, Some(2 * change.tick), "{name}: {}", change.reason);
-            let i = first.unwrap();
             assert_eq!(
-                change.apply(saved[i]),
-                lines[i],
+                change.compare(&saved, &lines),
+                Ok(()),
                 "{name}: {}",
                 change.reason
             );

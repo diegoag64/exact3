@@ -437,7 +437,7 @@ pub(crate) fn sweep_regions(
     a: &Part,
     b: &Part,
     (travel, last, slop): (f32, V, f32),
-    witness_eps: Option<f32>,
+    witness_eps: Option<(f32, f32)>,
     s: &mut GeoScratch,
     rank: impl Fn(V, f32, f32) -> f32,
     mut f: impl FnMut(V, f32, f32, Option<Witness>),

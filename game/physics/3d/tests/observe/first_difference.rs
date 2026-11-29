@@ -84,7 +84,18 @@ pub(super) fn pinned(world: &str) -> Option<Difference> {
 }
 
 impl Difference {
-    pub fn apply(&self, original: &str) -> String {
+    pub fn compare(&self, old: &[&str], actual: &[String]) -> Result<(), &'static str> {
+        let i = self.tick * 2;
+        if old.iter().zip(actual).position(|(a, b)| a != b) != Some(i) {
+            return Err("first differing tick");
+        }
+        if self.apply(old[i]) != actual[i] {
+            return Err("unexplained field");
+        }
+        Ok(())
+    }
+
+    fn apply(&self, original: &str) -> String {
         let mut line = original.to_owned();
         for &(field, before, after) in self.fields {
             if !cfg!(debug_assertions) && matches!(field, "active_gathers" | "joint_visits") {
@@ -110,12 +121,26 @@ impl Difference {
 
 #[test]
 fn a_second_changed_counter_is_refused() {
-    let change = Difference {
-        tick: 0,
-        reason: "extra write",
-        fields: &[("points", "1", "2")],
-    };
-    let revised = change.apply(" points: 1, written_rows: 2,");
-    assert_eq!(revised, " points: 2, written_rows: 2,");
-    assert_ne!(revised, " points: 2, written_rows: 3,");
+    use super::*;
+    let name = "generated-122";
+    let old = std::fs::read_to_string(expected(&format!("saved-{name}"))).unwrap();
+    let rows: Vec<_> = old.lines().collect();
+    let save = unhex(&std::fs::read_to_string(saves().join(format!("{name}.save.hex"))).unwrap());
+    let change = pinned(name).unwrap();
+    let mut clean = Sim::load::<Observed>(&save).unwrap();
+    let ordinary = observe(name, &mut clean, 1, |_, _| {}).0;
+    assert_eq!(change.compare(&rows, &ordinary), Ok(()));
+    let mut seeded = Sim::load::<Observed>(&save).unwrap();
+    let (extra, accepted) = observe(name, &mut seeded, 1, |w, _| {
+        w.resource_mut::<Limits>().max_iterations += 1;
+        w.resource_mut::<PhysicsConfig>().velocity_iterations += 1;
+    });
+    assert_eq!(accepted, 1);
+    let visits =
+        |sim: &mut Sim| sim.edit(|w| w.capability::<Physics3D>().last_report().scalar_visits);
+    let ordinary_visits = visits(&mut clean);
+    let extra_visits = visits(&mut seeded);
+    println!("saved step scalar visits: {ordinary_visits}, extra iteration: {extra_visits}");
+    assert!(extra_visits > ordinary_visits);
+    assert_eq!(change.compare(&rows, &extra), Err("unexplained field"));
 }

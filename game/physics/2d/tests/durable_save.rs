@@ -5,6 +5,7 @@ mod shared;
 use common::*;
 
 /// Written by a build of `main` (`record_scene`, run there).
+const CURRENT: Option<&str> = Some(include_str!("main-durable/rolling.ticks"));
 const SCENE: &str = include_str!("main-durable/scene.txt");
 
 /// The seeded reader: every body's two dampings exchanged.
@@ -21,7 +22,7 @@ fn exchange_dampings(w: &mut World) {
 
 #[test]
 fn the_saved_scene_continues_with_each_pinned_tick() {
-    shared::check_scene(Some((17, include_str!("main-durable/rolling.ticks"))));
+    shared::check_scene(CURRENT.map(|text| (17, text)));
 }
 
 #[test]

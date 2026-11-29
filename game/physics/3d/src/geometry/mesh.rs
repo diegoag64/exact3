@@ -249,7 +249,7 @@ impl TriMesh3D {
         cluster: usize,
         other: &Geometry,
         (reach, last, slop): (f32, V, f32),
-        mut witness: Option<(f32, &mut GeoScratch)>,
+        mut witness: Option<((f32, f32), &mut GeoScratch)>,
         rank: impl Fn(V, f32, f32) -> f32,
         mut f: impl FnMut(V, f32, f32, Option<Witness>),
     ) {
@@ -347,13 +347,14 @@ impl TriMesh3D {
             // shape's faces is offered as a witness, so the sweep meets the
             // corner closing fastest, as it would on one surface.
             let mut offered = false;
-            if let Some((near, s)) = witness.as_mut() {
+            if let Some(((near, depth), s)) = witness.as_mut() {
                 if gap.abs() <= *near && dir.dot(n) >= -1e-6 && other.face_count() > 0 {
                     s.clip.clear();
                     s.clip.extend(tri);
                     for face in 0..other.face_count() {
                         let outward = other.normal(face);
-                        let limit = other.point(other.face(face)[0]) + outward * (*near * 2.);
+                        let tolerance = (*near * 2.) + *depth * (-outward.dot(dir)).max(0.);
+                        let limit = other.point(other.face(face)[0]) + outward * tolerance;
                         clip::plane(&mut s.clip, &mut s.buffer, limit, -outward);
                     }
                     let along = dir.dot(n) >= 1. - 1e-4;

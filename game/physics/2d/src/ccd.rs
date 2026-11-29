@@ -3,6 +3,7 @@ use exact_game_math::Quat;
 use exact_game_spatial::Aabb;
 #[path = "../../core/src/tier_sweep_paths.rs"]
 mod paths;
+pub(crate) use paths::Support;
 
 fn displacement(body: &Body, h: f32) -> Option<(Vec3, f32)> {
     let v = body.v * h;
@@ -191,11 +192,12 @@ fn turning_advance(
 
 fn search(
     (b, flight): (&[Body], &[Flight]),
-    &(key, ids, restitution, supported): &Sweep,
+    &(key, ids, restitution, support): &Sweep,
     d: &Derived,
     (clock, remain, config): (f32, f32, PhysicsConfig),
     budget: u32,
     work: &mut SweepWork,
+    #[cfg(test)] fault: crate::support_tests::SupportFault,
     #[cfg(test)] (visits, repeat_distance): (&mut u64, bool),
 ) -> Result<Option<(f32, Option<Hit>, u32)>, StepError> {
     #[cfg(test)]
@@ -221,6 +223,23 @@ fn search(
         *visits += 1;
     }
     let allowance = low.parts.sweep_slop(slop).min(high.parts.sweep_slop(slop));
+    #[cfg(test)]
+    let allowance = fault.depth(low.body.dynamic() && high.body.dynamic(), allowance, slop);
+    #[cfg(test)]
+    if fault == crate::support_tests::SupportFault::ClampSupport && support == Support::Manifold {
+        return Ok(Some((0., None, 0)));
+    }
+    let thin = allowance > 0. && allowance < slop;
+    let face_depth = if thin { allowance } else { 0. };
+    let speed_tolerance = face_depth / (config.dt / config.substeps as f32);
+    let supported = support != Support::Open;
+    // A thin solid remains on its surface between the impact and the next
+    // manifold gather. Otherwise gravity consumes its thickness in free drift.
+    let allowance = if thin && support == Support::Impact {
+        allowance.min(f32::EPSILON)
+    } else {
+        allowance
+    };
     let mut time = 0.;
     let mut tiny = false;
     let mut follows_touch = false;
@@ -279,16 +298,20 @@ fn search(
         // its ends, which does not hold a corner's depth, so a pair with a
         // chain is held at contact.
         let segment = ga.part(ia).is_segment() || gz.part(iz).is_segment();
-        let closing = p.points[..p.count]
-            .iter()
-            .filter(|pt| (pt.b - pt.a).dot(p.n) <= eps)
-            .map(|pt| {
-                let raw = [pt.a - a.p, pt.b - z.p];
-                let arms = raw.map(|r| V::splat(cross(r, p.n)));
-                let axis = Axis::new(arms, &a, &z);
-                (axis.speed(&a, &z, p.n).x, (axis, raw))
-            })
-            .min_by(|a, b| norm_zero(a.0).total_cmp(&norm_zero(b.0)));
+        let mut contacts = paths::ClosingFace::new();
+        for pt in &p.points[..p.count] {
+            let gap = (pt.b - pt.a).dot(p.n);
+            if gap <= eps + face_depth {
+                let arms = [pt.a - a.p, pt.b - z.p];
+                let speed = ((z.v - a.v).dot(p.n) + cross(arms[1], p.n) * z.spin)
+                    - cross(arms[0], p.n) * a.spin;
+                contacts.add(speed, arms, gap <= eps, thin);
+            }
+        }
+        let closing = contacts.witness(speed_tolerance).map(|(vn, raw)| {
+            let axis = Axis::new(raw.map(|r| V::splat(cross(r, p.n))), &a, &z);
+            (vn, (axis, raw))
+        });
         let moving =
             (vz - va).length() + a.spin.abs() * low.body.radius + z.spin.abs() * high.body.radius
                 > config.linear_sleep_speed;
@@ -372,6 +395,8 @@ fn search(
 }
 #[derive(Default)]
 pub(crate) struct Drift {
+    #[cfg(test)]
+    pub(crate) fault: crate::support_tests::SupportFault,
     pub sweeps: Vec<Sweep>,
     pub impacts: Vec<Impact>,
     pub discovered: Vec<Pair>,
@@ -488,6 +513,8 @@ impl Drift {
                     cap,
                     &mut self.work,
                     #[cfg(test)]
+                    self.fault,
+                    #[cfg(test)]
                     (&mut self.phase_sweep, self.repeat_distance),
                 )? {
                     if first.as_ref().is_none_or(|&(best, ..)| t < best) {
@@ -560,7 +587,7 @@ impl Drift {
                 }
                 Some(Hit(n, f, vn, raw)) => {
                     let k = f.diag.x;
-                    sweep.3 = true;
+                    sweep.3.impact();
                     let bounce = f32::from(vn < -c.restitution_threshold) * restitution;
                     let impulse = check_finite(-(1. + bounce) * vn / k)?;
                     // An impact slower than the restitution threshold holds a
@@ -656,7 +683,7 @@ pub(crate) fn certify(
             [1, 0],
         ),
     };
-    let sweep: Sweep = (boundary::key(key, 0, 0), ids, 0., false);
+    let sweep: Sweep = (boundary::key(key, 0, 0), ids, 0., Support::Open);
     let flight = [Flight::default(); 2];
     let mut work = SweepWork {
         zero_reach_seed: seed,
@@ -669,6 +696,7 @@ pub(crate) fn certify(
         (0., remain, PhysicsConfig::default()),
         Limits::default().max_ccd_advances,
         &mut work,
+        Default::default(),
         (&mut 0, false),
     )?;
     Ok(found.map(|f| (f.0, f.1.is_some())))

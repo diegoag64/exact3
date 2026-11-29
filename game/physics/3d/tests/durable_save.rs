@@ -10,6 +10,7 @@ use common::*;
 use shared::*;
 
 /// Written by a build of `main` (`record_scene` and `record_hulls`, run there).
+const CURRENT: Option<&str> = None;
 const SCENE: &str = include_str!("main-durable/scene.txt");
 const HULLS: &str = include_str!("main-durable/hulls.txt");
 

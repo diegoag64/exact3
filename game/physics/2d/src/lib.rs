@@ -171,3 +171,7 @@ mod candidate_shape;
 #[cfg(test)]
 #[path = "../tests/common/query_shapes.rs"]
 mod query_test_shapes;
+
+#[cfg(test)]
+#[path = "../tests/unit/support.rs"]
+mod support_tests;

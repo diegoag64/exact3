@@ -141,6 +141,8 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
         Some(_) => reopened.unwrap_or_default(),
     };
     let result = loop {
+        #[cfg(test)]
+        state.2.probe.clear_tick();
         if let Some(result) = attempt(w, &mut state).transpose() {
             break result;
         }
@@ -583,10 +585,12 @@ fn attempt(
             };
             let gap = p.nearest().map_or(f32::INFINITY, |p| p.0);
             if swept && active && mechanical {
-                scratch
-                    .ccd
-                    .sweeps
-                    .push((k, ids(), restitution(), gap <= c.slop));
+                scratch.ccd.sweeps.push((
+                    k,
+                    ids(),
+                    restitution(),
+                    ccd::Support::at_gap(gap, c.slop),
+                ));
             }
             touch |= gap <= 0.;
             if p.count == 0
@@ -615,6 +619,12 @@ fn attempt(
             let prior = impulse_at(&k);
             let seed = old.zip(prior).filter(|_| !clear_seeds);
             let depth = a.parts.sweep_slop(c.slop).min(b.parts.sweep_slop(c.slop));
+            #[cfg(test)]
+            let depth =
+                scratch
+                    .ccd
+                    .fault
+                    .depth(a.body.dynamic() && b.body.dynamic(), depth, c.slop);
             let thin = depth < c.slop;
             let mut r = Row {
                 ids,
@@ -655,6 +665,34 @@ fn attempt(
                         jt[i] = clamp_ordered(impulse.dot(tangent_2d(p.n)), -limit, limit);
                     }
                 }
+            }
+            #[cfg(test)]
+            if scratch.probe.condition != crate::support_tests::Condition::Actual {
+                let travel = (b.body.v - a.body.v).length()
+                    + a.body.spin.abs() * a.body.radius
+                    + b.body.spin.abs() * b.body.radius;
+                let hard = swept
+                    && (-depth..=0.).contains(&gap)
+                    && travel * h <= depth
+                    && scratch.probe.hard_support(
+                        a.body.dynamic() && b.body.dynamic(),
+                        h,
+                        [a.body.mass.inv_mass, b.body.mass.inv_mass],
+                        jn.iter().sum(),
+                        gap + depth,
+                    );
+                r.coeff = Some(if thin || hard {
+                    SoftCoeffs {
+                        bias_rate: soft.bias_rate,
+                        ..SoftCoeffs::HARD
+                    }
+                } else {
+                    soft
+                });
+            }
+            #[cfg(test)]
+            if active && scratch.probe.pair == Some([a.body.id.index, b.body.id.index]) {
+                scratch.probe.hard = r.coeff.map(|s| s.impulse_scale == 0.);
             }
             if active {
                 r.j = vec2(jn);

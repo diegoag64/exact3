@@ -491,6 +491,8 @@ pub struct Seeds {
     pub hold: bool,
     pub stall_tick: Option<usize>,
     pub slip: bool,
+    pub remove_friction: bool,
+    pub spin: bool,
     pub sink: f32,
     pub frozen: bool,
     pub skip_sweep: bool,
@@ -499,9 +501,8 @@ pub struct Seeds {
 impl World3 {
     fn step(&mut self, tick: usize, seeds: Seeds) {
         let e = self.body;
-        let before = self.pose();
-        if seeds.slip && (58..=59).contains(&tick) {
-            let friction = if tick == 58 { 0. } else { MU as f32 };
+        if seeds.slip && (58..=59).contains(&tick) || seeds.remove_friction && tick == 10 {
+            let friction = if tick != 59 { 0. } else { MU as f32 };
             self.sim.edit(|w| {
                 w.insert(
                     e,
@@ -512,23 +513,33 @@ impl World3 {
                 )
             });
         }
-        self.sim.step(1);
-        let held = seeds.stall_tick == Some(tick)
-            || seeds.frozen
-            || seeds.hold && (10..30).contains(&tick);
-        if held || (seeds.launch && tick == 20) || (seeds.sink != 0. && tick >= 10) {
+        if seeds.frozen && tick == 0 || seeds.hold && tick == 10 {
+            self.sim
+                .edit(|w| set_motion(w, e, Motion::Kinematic).unwrap());
+        }
+        if seeds.sink != 0. && tick == 10 {
             self.sim.edit(|w| {
-                let mut pose = w.require::<Transform>(e).0;
-                if held {
-                    pose = before;
-                }
-                pose.translation.y -= seeds.sink;
-                if seeds.launch && tick == 20 {
-                    pose.translation.y += 1.;
-                }
-                w.insert(e, Transform(pose));
+                let mut collider = *w.require::<Collider>(e);
+                collider.sensor = true;
+                w.insert(e, collider);
             });
         }
+        if seeds.stall_tick == Some(tick) || (seeds.spin || seeds.launch) && tick == 20 {
+            self.sim.edit(|w| {
+                let mut v = *w.require::<Velocity3D>(e);
+                if seeds.stall_tick == Some(tick) {
+                    v.linear = v.linear.map(|x| 0.75 * x);
+                }
+                if seeds.spin {
+                    v.angular[1] += 0.1;
+                }
+                if seeds.launch {
+                    v.linear[1] += 12.;
+                }
+                set(w, e, v);
+            });
+        }
+        self.sim.step(1);
     }
 }
 
@@ -692,6 +703,44 @@ fn the_judges_refuse_a_held_a_sunk_and_a_slipping_body() {
         friction: false,
         swept: false,
     };
+    for (seed, cause) in [
+        (
+            Seeds {
+                launch: true,
+                ..Default::default()
+            },
+            "lift",
+        ),
+        (
+            Seeds {
+                spin: true,
+                ..Default::default()
+            },
+            "spin",
+        ),
+    ] {
+        let mut f = Failures::default();
+        judge_slides(&[slide], seed, &mut f);
+        assert!(f.causes().contains(&cause), "{}", f.report(1));
+    }
+    for (slope, cause) in [(0.25, "creep"), (0.7, "accel")] {
+        let mut f = Failures::default();
+        let rest = Rest {
+            kind: Kind::Box,
+            ground: Ground::Box,
+            swept: false,
+            slope,
+        };
+        judge_rests(
+            &[rest],
+            Seeds {
+                remove_friction: true,
+                ..Default::default()
+            },
+            &mut f,
+        );
+        assert!(f.causes().contains(&cause), "{}", f.report(1));
+    }
     let mut f = Failures::default();
     judge_slides(&[slide], Seeds::default(), &mut f);
     assert!(f.0.is_empty(), "the unseeded slide fails: {}", f.report(1));
@@ -754,6 +803,7 @@ fn the_judges_refuse_a_crossed_and_a_deep_body() {
         );
         println!("skipped sweep: {}", f.report(1));
         assert!(f.causes().contains(&"crossed"), "{}", f.report(1));
+        assert!(f.causes().contains(&"sink"), "{}", f.report(1));
         let mut f = Failures::default();
         judge_reaches(
             &[run],

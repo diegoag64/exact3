@@ -199,6 +199,7 @@ grow = [
   [1, "The swept rest families' hourly row builds the two tiers' release test targets in the shared build directory."],
   [1, "The swept energy row builds the planar and spatial test targets in the shared build directory."],
   [2, "The architecture digests' rows add writers that each build in their own workspace's build directory."],
+  [3, "The loaded-column, scalar continuation and scalar pile checks each build in the shared game directory."],
 ]
 
 [measured_seconds]
@@ -246,5 +247,7 @@ grow = [
   [66, "The shader selections row, in development and release, extends the measured cold replay on the GPU build directory's chain."],
   [49, "The serial spatial pile benchmark and the measured swept contact and energy rows extend the cold replay."],
   [2, "The serial reference pile benchmarks and swept energy checks extend the measured cold replay."],
+  [5, "The measured contact load and plate surface checks extend the cold replay."],
+  [65, "The measured loaded columns and spatial solver checks bring the cold replay to 7679.542 seconds."],
   [32, "The shader census rows on the GPU build directory's chain and the sprite arrival and swept contact rows that joined the replay beside them extend the measured cold replay."],
 ]

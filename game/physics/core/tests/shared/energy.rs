@@ -1,5 +1,14 @@
 use super::*;
 
+#[derive(PartialEq, Clone, Copy)]
+enum Fault {
+    None,
+    Kick,
+    Wake,
+    Velocity,
+    Sag,
+}
+
 // Maximum kinetic energy (unit mass, inverse inertia six), vertical
 // displacement, and horizontal displacement in the support's frame.
 fn trace(
@@ -7,11 +16,23 @@ fn trace(
     translation: bool,
     rotation: bool,
     restitution: f32,
-    kick: bool,
+    fault: Fault,
     initial_speed: f32,
-) -> [f32; 3] {
+) -> Result<[f32; 3], (usize, &'static str)> {
     let mut sim = scene();
     let (support, bodies) = sim.edit(|w| {
+        arm(
+            w,
+            match fault {
+                Fault::Wake => SupportFault::NeverQuiet,
+                Fault::Velocity => SupportFault::KeepVelocity,
+                Fault::Sag => SupportFault::LooseFloor,
+                _ => SupportFault::None,
+            },
+        );
+        if fault == Fault::Sag {
+            w.resource_mut::<PhysicsConfig>().quiet_ticks = 180;
+        }
         gravity(w);
         w.resource_mut::<Limits>().max_impacts = 8192;
         let support = body(w, 0., -0.5, MotionKind::KINEMATIC, block(5., 0.5));
@@ -24,7 +45,7 @@ fn trace(
                 w.insert(
                     e,
                     Material {
-                        friction: 0.5,
+                        friction: if fault == Fault::Velocity { 0. } else { 0.5 },
                         restitution,
                     },
                 );
@@ -60,7 +81,7 @@ fn trace(
                 )
             });
         }
-        if kick && tick == 599 {
+        if fault == Fault::Kick && tick == 599 {
             sim.edit(|w| velocity(w, bodies[0], 6., 3.));
         }
         sim.step(1);
@@ -76,7 +97,7 @@ fn trace(
             let (linear, angular) = speeds(&v);
             speed[0] = speed[0].max(linear);
             speed[1] = speed[1].max(angular);
-            if tick > 300 {
+            if tick >= 300 {
                 max_change = max_change.max((p.y - previous[i]).abs());
             }
             previous[i] = p.y;
@@ -84,17 +105,21 @@ fn trace(
             sample[1] = sample[1].max((p.y - 1. - i as f32).abs());
             sample[2] = sample[2].max(p.x.hypot(p.z));
         }
-        if !translation && !rotation && !kick && (tick == 300 || tick == 600) {
+        if !translation && !rotation && fault != Fault::Kick && (tick == 300 || tick == 600) {
             println!("settled n={height} tick={tick} asleep={asleep} speed={speed:?} sag={} height_change={max_change}", sample[1]);
             let c = sim.world().resource::<PhysicsConfig>();
-            assert_eq!(asleep, height);
-            assert!(speed[0] < c.linear_sleep_speed && speed[1] < c.angular_sleep_speed);
-            // An asleep pose is retained exactly. Allow one gravity displacement
-            // per substep of compliant compression at each supporting contact.
-            assert!(max_change == 0.);
-            assert!(
-                sample[1] <= height as f32 * (c.slop + 10. * (c.dt / c.substeps as f32).powi(2))
-            );
+            if asleep != height {
+                return Err((tick, "awake"));
+            }
+            if speed != [0., 0.] {
+                return Err((tick, "sleeping velocity"));
+            }
+            if sample[1] > height as f32 * (c.slop + 10. * (c.dt / c.substeps as f32).powi(2)) {
+                return Err((tick, "sag"));
+            }
+            if max_change != 0. {
+                return Err((tick, "height changed"));
+            }
         }
         if print_samples {
             println!(
@@ -107,7 +132,7 @@ fn trace(
             peak[i] = peak[i].max(sample[i]);
         }
     }
-    peak
+    Ok(peak)
 }
 
 fn bounds(h: usize, translate: bool, rotate: bool) -> [f32; 3] {
@@ -158,7 +183,7 @@ fn swept_stacks_and_moving_supports_hold_for_600_ticks() {
         (1, false, false, 0.5),
         (1, false, false, 1.),
     ] {
-        let seen = trace(h, translate, rotate, e, false, 0.);
+        let seen = trace(h, translate, rotate, e, Fault::None, 0.).unwrap();
         let bounds = bounds(h, translate, rotate);
         assert_eq!(check(seen, bounds), Ok(()), "{seen:?} outside {bounds:?}");
         println!("height {h} translate {translate} rotate {rotate} restitution {e}: {seen:?}");
@@ -168,7 +193,7 @@ fn swept_stacks_and_moving_supports_hold_for_600_ticks() {
 #[test]
 #[ignore = "hourly: late energy and drift seed"]
 fn a_late_kick_exceeds_the_energy_and_drift_bounds() {
-    let peak = trace(1, false, false, 0., true, 0.);
+    let peak = trace(1, false, false, 0., Fault::Kick, 0.).unwrap();
     let limit = bounds(1, false, false);
     assert_eq!(
         check(peak, limit),
@@ -180,9 +205,45 @@ fn a_late_kick_exceeds_the_energy_and_drift_bounds() {
 #[test]
 #[ignore = "hourly: translation without initial slip"]
 fn a_body_moving_with_its_support_stays_within_one_slop() {
-    let peak = trace(1, true, false, 0., false, 0.5);
+    let peak = trace(1, true, false, 0., Fault::None, 0.5).unwrap();
     let mut limit = bounds(1, true, false);
     limit[2] = 0.005;
     println!("matched translating support {peak:?} bounds {limit:?}");
     assert_eq!(check(peak, limit), Ok(()));
+}
+
+#[test]
+#[ignore = "hourly: settled-state seeds"]
+fn a_disturbed_sleeping_publication_is_refused_at_tick_300() {
+    for (fault, reason) in [
+        (Fault::Wake, "awake"),
+        (Fault::Velocity, "sleeping velocity"),
+        (Fault::Sag, "sag"),
+    ] {
+        let speed = if fault == Fault::Velocity { 0.001 } else { 0. };
+        assert_eq!(trace(1, false, false, 0., fault, speed), Err((300, reason)));
+    }
+}
+
+#[test]
+fn entering_sleep_finishes_the_last_drift_once() {
+    for (fault, expected) in [
+        (SupportFault::None, true),
+        (SupportFault::ExtraDrift, false),
+    ] {
+        let mut sim = scene();
+        let e = sim.edit(|w| {
+            no_gravity(w);
+            w.resource_mut::<PhysicsConfig>().quiet_ticks = 1;
+            let e = body(w, 0., 1., MotionKind::DYNAMIC, block(0.5, 0.5));
+            velocity(w, e, 0.001, 0.);
+            arm(w, fault);
+            e
+        });
+        sim.step(1);
+        let dt = sim.world().resource::<PhysicsConfig>().dt;
+        assert_eq!(sim.world().require::<Velocity>(e).flags, FLAG_ASLEEP);
+        let x = sim.world().require::<Transform>(e).0.translation.x;
+        assert_eq!((x - dt * 0.001).abs() < 1e-9, expected, "{fault:?} x={x}");
+    }
 }

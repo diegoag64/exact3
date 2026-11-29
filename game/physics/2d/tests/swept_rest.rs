@@ -120,6 +120,17 @@ fn separation(kind: Kind, pose: Pose, n: D2) -> f64 {
         - r
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Seed {
+    None,
+    Hold,
+    Slip,
+    Frictionless,
+    Lift,
+    Sink,
+    Spin,
+}
+
 struct Run {
     sim: Sim,
     body: Entity,
@@ -133,12 +144,13 @@ impl Run {
         let v = *self.sim.world().require::<Velocity2D>(self.body);
         (D2(v.linear[0].into(), v.linear[1].into()), v.angular.into())
     }
-    /// A held body retains its velocity. The friction seed drops one late tick.
-    fn step(&mut self, tick: usize, seeds: (bool, bool)) {
+    /// Faults change the inputs of a step before its solve.
+    fn step(&mut self, tick: usize, seed: Seed) {
         let e = self.body;
-        let before = self.pose();
-        if seeds.1 && (58..=59).contains(&tick) {
-            let friction = if tick == 58 { 0. } else { MU as f32 };
+        if (seed == Seed::Slip && (58..=59).contains(&tick))
+            || (seed == Seed::Frictionless && tick == 10)
+        {
+            let friction = if tick != 59 { 0. } else { MU as f32 };
             self.sim.edit(|w| {
                 w.insert(
                     e,
@@ -149,10 +161,30 @@ impl Run {
                 )
             });
         }
-        self.sim.step(1);
-        if seeds.0 && (10..30).contains(&tick) {
-            self.sim.edit(|w| w.insert(e, Transform(before)));
+        if seed == Seed::Hold && tick == 10 {
+            self.sim
+                .edit(|w| set_motion(w, e, Motion::Kinematic).unwrap());
         }
+        if tick == 20 {
+            self.sim.edit(|w| match seed {
+                Seed::Lift | Seed::Spin => {
+                    let mut v = *w.require::<Velocity2D>(e);
+                    if seed == Seed::Lift {
+                        v.linear[1] += 3.;
+                    } else {
+                        v.angular += 1.;
+                    }
+                    set(w, e, v);
+                }
+                Seed::Sink => {
+                    let mut collider = *w.require::<Collider>(e);
+                    collider.sensor = true;
+                    w.insert(e, collider);
+                }
+                _ => (),
+            });
+        }
+        self.sim.step(1);
     }
 }
 
@@ -403,7 +435,7 @@ impl Slide {
     }
 }
 
-fn judge_slides(runs: &[Slide], seeds: (bool, bool), failures: &mut Failures) -> usize {
+fn judge_slides(runs: &[Slide], seed: Seed, failures: &mut Failures) -> usize {
     for run in runs {
         let mut w = run.run();
         let start = D2::of(w.pose().translation);
@@ -413,7 +445,7 @@ fn judge_slides(runs: &[Slide], seeds: (bool, bool), failures: &mut Failures) ->
         let accel = G * f64::from(run.slope).sin() + if run.friction { MU * G } else { 0. };
         let [mut lag, mut deep, mut lift, mut spin] = [(0., 0); 4];
         for tick in 0..run.ticks() {
-            w.step(tick, seeds);
+            w.step(tick, seed);
             let t = (tick + 1) as f64 / 60.;
             let p = D2::of(w.pose().translation).sub(start);
             let off = (p.dot(dir) - run.along(t)).abs();
@@ -462,7 +494,7 @@ fn check_slide_coverage(runs: &[Slide], swept: bool) -> Result<(), (Kind, f32, b
 
 fn all_slides(swept: bool, failures: &mut Failures) -> usize {
     let runs = slides(swept);
-    let compared = judge_slides(&runs, (false, false), failures);
+    let compared = judge_slides(&runs, Seed::None, failures);
     assert_eq!(check_slide_coverage(&runs, swept), Ok(()));
     compared
 }
@@ -482,7 +514,7 @@ const RESTING_SLOPES: [f32; 5] = [0.1, 0.25, 0.4, 0.55, 0.7];
 fn judge_rests(
     swept: bool,
     only: Option<(Kind, f32)>,
-    slip: bool,
+    seed: Seed,
     failures: &mut Failures,
 ) -> usize {
     let mut compared = 0;
@@ -518,7 +550,7 @@ fn judge_rests(
                 let mut last = 0.;
                 let mut increment = (0., 0);
                 for tick in 0..70 {
-                    w.step(tick, (false, slip));
+                    w.step(tick, seed);
                     let down = -w.velocity().0.dot(rise);
                     let dv = down - last;
                     last = down;
@@ -596,11 +628,12 @@ fn judge_swings(skip_sweep: bool, frozen: bool, failures: &mut Failures) -> usiz
             let mut closest = f64::INFINITY;
             let start = w.pose();
             let mut previous = D2::of(start.translation);
+            if frozen {
+                w.sim
+                    .edit(|world| set_motion(world, body, Motion::Kinematic).unwrap());
+            }
             for tick in 0..30 {
-                w.step(tick, (false, false));
-                if frozen {
-                    w.sim.edit(|world| world.insert(body, Transform(start)));
-                }
+                w.step(tick, Seed::None);
                 let pose = w.pose();
                 // The wall's face toward the body is the line x = 0.
                 let sep = separation(kind, pose, D2(1., 0.));
@@ -677,26 +710,21 @@ fn judge_landings(
                         .map(|p| p.dot(n) - r)
                         .fold(f64::NEG_INFINITY, f64::max)
                 };
+                if frozen {
+                    w.sim
+                        .edit(|world| set_motion(world, body, Motion::Kinematic).unwrap());
+                }
                 for tick in 0..60 {
-                    w.step(tick, (false, false));
-                    if frozen {
-                        w.sim.edit(|world| world.insert(body, Transform(start)));
-                    }
-                    if launch && tick == 20 {
-                        let mut pose = w.pose();
-                        pose.translation.y += 1.;
-                        w.sim.edit(|world| world.insert(body, Transform(pose)));
-                    }
+                    let seed = if launch {
+                        Seed::Lift
+                    } else if sink != 0. {
+                        Seed::Sink
+                    } else {
+                        Seed::None
+                    };
+                    w.step(tick, seed);
                     closest = closest.min(gap(w.pose()));
                     see(&mut lift, (gap(w.pose()) - gap(start)) / 0.01, tick);
-                    if sink != 0. && tick >= 10 {
-                        let e = w.body;
-                        w.sim.edit(|w| {
-                            let mut pose = w.require::<Transform>(e).0;
-                            pose.translation.y -= sink;
-                            w.insert(e, Transform(pose));
-                        });
-                    }
                     see(
                         &mut deep,
                         -separation(w.kind, w.pose(), n) / (SLOP + 0.003),
@@ -726,7 +754,7 @@ fn check(name: &str, failures: Failures, compared: usize) {
 #[ignore = "hourly: the planar swept rest families"]
 fn planar_unswept_controls_pass_every_judge() {
     let mut f = Failures::default();
-    let n = all_slides(false, &mut f) + judge_rests(false, None, false, &mut f);
+    let n = all_slides(false, &mut f) + judge_rests(false, None, Seed::None, &mut f);
     assert_eq!(n, 552);
     check("controls", f, n);
 }
@@ -743,7 +771,7 @@ fn planar_swept_bodies_slide_rest_and_stop() {
 #[ignore = "hourly: the planar swept rest families"]
 fn planar_swept_bodies_rest_with_friction_tick_by_tick() {
     let mut f = Failures::default();
-    let n = judge_rests(true, None, false, &mut f);
+    let n = judge_rests(true, None, Seed::None, &mut f);
     assert_eq!(n, 40);
     check("rest", f, n);
 }
@@ -781,15 +809,29 @@ fn the_planar_judges_refuse_a_held_a_slipping_and_a_deep_body() {
         friction: false,
         swept: false,
     };
+    for (seed, reason) in [
+        (Seed::Lift, "lift"),
+        (Seed::Sink, "sink"),
+        (Seed::Spin, "spin"),
+    ] {
+        let mut f = Failures::default();
+        judge_slides(&[slide], seed, &mut f);
+        assert!(f.causes().contains(&reason), "{}", f.report(1));
+    }
+    for (slope, reason) in [(0.25, "creep"), (0.7, "accel")] {
+        let mut f = Failures::default();
+        judge_rests(false, Some((Kind::Box, slope)), Seed::Frictionless, &mut f);
+        assert!(f.causes().contains(&reason), "{}", f.report(1));
+    }
     let mut f = Failures::default();
-    judge_slides(&[slide], (false, false), &mut f);
+    judge_slides(&[slide], Seed::None, &mut f);
     assert!(f.0.is_empty(), "{}", f.report(1));
-    judge_slides(&[slide], (true, false), &mut f);
+    judge_slides(&[slide], Seed::Hold, &mut f);
     assert!(f.causes().contains(&"lag"), "{}", f.report(1));
     let mut f = Failures::default();
-    judge_rests(false, Some((Kind::Box, 0.7)), false, &mut f);
+    judge_rests(false, Some((Kind::Box, 0.7)), Seed::None, &mut f);
     assert!(f.0.is_empty(), "{}", f.report(1));
-    judge_rests(false, Some((Kind::Box, 0.7)), true, &mut f);
+    judge_rests(false, Some((Kind::Box, 0.7)), Seed::Slip, &mut f);
     let reasons: Vec<_> = f.0.iter().map(|r| (r.2, r.4)).collect();
     assert_eq!(reasons, [("increment", 58)], "{}", f.report(1));
     println!("missing friction: {}", f.report(1));
@@ -807,6 +849,13 @@ fn missed_and_crossed_joint_swings_are_refused() {
         let mut failures = Failures::default();
         judge_swings(skip, held, &mut failures);
         assert!(failures.causes().contains(&cause), "{}", failures.report(1));
+        if skip {
+            assert!(
+                failures.causes().contains(&"sink"),
+                "{}",
+                failures.report(1)
+            );
+        }
     }
 }
 
@@ -851,7 +900,7 @@ fn closed_forms_for_fast_rolling_and_polygon_friction() {
             let mut speed_error = (0., 0);
             let mut lift = (0., 0);
             for tick in 0..60 {
-                world.step(tick, (false, false));
+                world.step(tick, Seed::None);
                 let target = f64::from(speed) + acceleration * (tick + 1) as f64 / 60.;
                 let actual = world.velocity().0.dot(direction);
                 see(&mut speed_error, (actual - target).abs() / 0.05, tick);
@@ -871,7 +920,7 @@ fn closed_forms_for_fast_rolling_and_polygon_friction() {
             }
             failures.add("friction", run.name(), "speed", speed_error);
             failures.add("friction", run.name(), "lift", lift);
-            judge_slides(&[run], (false, false), &mut failures);
+            judge_slides(&[run], Seed::None, &mut failures);
         }
         check("rolling and polygon friction", failures, 4);
     }

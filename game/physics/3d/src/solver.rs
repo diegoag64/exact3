@@ -12,6 +12,8 @@ pub(crate) type MapRow = (
 );
 #[derive(Default)]
 pub(crate) struct SolverScratch {
+    #[cfg(test)]
+    pub(crate) probe: crate::support_tests::LoadProbe,
     pub bodies: Vec<Body>,
     /// Where a step is watched for pushes, the contact keys whose normal
     /// impulse was positive in any substep.
@@ -60,7 +62,7 @@ pub(crate) struct SolverScratch {
 }
 /// A swept pair: its key, its bodies' slots, its restitution and its accepted
 /// approach side (zero when none).
-pub(crate) type Sweep = (ManifoldKey, [usize; 2], f32, V, bool);
+pub(crate) type Sweep = (ManifoldKey, [usize; 2], f32, V, ccd::Support);
 /// A row's island, kind, gravity bucket, manifold key and joint, then its index.
 type RowOrder = (usize, bool, i32, ManifoldKey, Option<Entity>, usize);
 fn root(roots: &mut [usize], mut i: usize) -> usize {
@@ -321,6 +323,8 @@ impl SolverScratch {
                 profile_end!(velocity, self.profile, "velocity", sub, _iteration, solved);
             }
             profile_start!(drift);
+            #[cfg(test)]
+            self.probe.before_drift(b, h);
             self.ccd.drift(b, (w, d), sub, c, l)?;
             #[cfg(physics_profile)]
             if self.ccd.sweeps.is_empty() {
@@ -422,6 +426,11 @@ impl SolverScratch {
                 && body.rigid.ccd_mode & NO_SLEEP == 0
                 && below(body.v.length(), c.linear_sleep_speed)
                 && below(body.spin.length(), c.angular_sleep_speed);
+            #[cfg(test)]
+            let quiet = quiet
+                && self.ccd.fault != crate::support_tests::SupportFault::NeverQuiet
+                && !(self.ccd.clamped > 0
+                    && self.ccd.fault == crate::support_tests::SupportFault::ResetOnClamp);
             body.saved.quiet_ticks = u16::from(quiet)
                 * body
                     .saved
@@ -447,6 +456,13 @@ impl SolverScratch {
                 }
                 let asleep = u32::from(count) >= c.quiet_ticks;
                 b.saved.flags = if asleep { FLAG_ASLEEP } else { 0 };
+                #[cfg(test)]
+                if asleep && self.ccd.fault == crate::support_tests::SupportFault::ExtraDrift {
+                    b.drift(h)?;
+                }
+                #[cfg(test)]
+                let asleep =
+                    asleep && self.ccd.fault != crate::support_tests::SupportFault::KeepVelocity;
                 b.saved.linear = array(check_vec3(if asleep { V::ZERO } else { b.v })?);
                 b.saved.angular = array(check_vec3(if asleep { V::ZERO } else { b.spin })?);
             }

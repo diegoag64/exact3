@@ -2,6 +2,7 @@ use super::*;
 use exact_game_spatial::Aabb;
 #[path = "../../core/src/tier_sweep_paths.rs"]
 mod paths;
+pub(crate) use paths::Support;
 
 fn displacement(body: &Body, h: f32) -> Option<(Vec3, f32)> {
     let v = body.v * h;
@@ -164,11 +165,12 @@ fn turning_advance(
 
 fn search(
     (b, flight): (&[Body], &[Flight]),
-    &(key, ids, restitution, approach, supported): &Sweep,
+    &(key, ids, restitution, approach, support): &Sweep,
     d: &Derived,
     (clock, remain, config): (f32, f32, PhysicsConfig),
     budget: u32,
     scratch: &mut GeoScratch,
+    #[cfg(test)] fault: crate::support_tests::SupportFault,
     #[cfg(test)] (work, repeat_distance): (&mut u64, bool),
 ) -> Result<Option<(f32, Option<Hit>, u32)>, StepError> {
     let slop = config.slop;
@@ -179,6 +181,23 @@ fn search(
         *work += 1;
     }
     let allowance = low.parts.sweep_slop(slop).min(high.parts.sweep_slop(slop));
+    #[cfg(test)]
+    let allowance = fault.depth(low.body.dynamic() && high.body.dynamic(), allowance, slop);
+    #[cfg(test)]
+    if fault == crate::support_tests::SupportFault::ClampSupport && support == Support::Manifold {
+        return Ok(Some((0., None, 0)));
+    }
+    let thin = allowance > 0. && allowance < slop;
+    let face_depth = if thin { allowance } else { 0. };
+    let speed_tolerance = face_depth / (config.dt / config.substeps as f32);
+    let supported = support != Support::Open;
+    // A thin solid remains on its surface between the impact and the next
+    // manifold gather. Otherwise gravity consumes its thickness in free drift.
+    let allowance = if thin && support == Support::Impact {
+        allowance.min(f32::EPSILON)
+    } else {
+        allowance
+    };
     let mut time = 0.;
     let mut tiny = false;
     let mut follows_touch = false;
@@ -244,14 +263,16 @@ fn search(
         // keeps its motion, and no body ends a remainder deeper than a
         // resting contact. A mesh region that can pass it advances to it; a
         // convex pair that can is met at contact.
-        let witness = p.points[..p.count]
-            .iter()
-            .filter(|pt| (pt.b - pt.a).dot(p.n) <= eps)
-            .map(|pt| {
+        let mut contacts = paths::ClosingFace::new();
+        for pt in &p.points[..p.count] {
+            let gap = (pt.b - pt.a).dot(p.n);
+            if gap <= eps + face_depth {
                 let arms = [pt.a - a.p, pt.b - z.p];
-                (relative(&a, &z, arms).dot(p.n), arms)
-            })
-            .min_by(|a, b| norm_zero(a.0).total_cmp(&norm_zero(b.0)));
+                let speed = relative(&a, &z, arms).dot(p.n);
+                contacts.add(speed, arms, gap <= eps, thin);
+            }
+        }
+        let witness = contacts.witness(speed_tolerance);
         // The penetration allowance is for resting motion. A closing
         // point on a moving pair is an impact at the geometric surface.
         let moving =
@@ -290,6 +311,9 @@ fn search(
         #[cfg(test)]
         let mut visits = 0;
         let mut region_hit: Option<(f32, V, [V; 2])> = None;
+        let mut region_face = paths::ClosingFace::new();
+        let mut face_normal = None;
+        let mut coplanar = true;
         let mut certify = |n: V, sigma: f32, eps: f32, region: bool, witness: Option<Witness>| {
             #[cfg(test)]
             {
@@ -298,6 +322,10 @@ fn search(
             if let Some(p) = witness {
                 let arms = [p.a - a.p, p.b - z.p];
                 let vn = relative(&a, &z, arms).dot(n);
+                if thin {
+                    coplanar &= *face_normal.get_or_insert(n) == n;
+                    region_face.add(vn, arms, sigma <= eps, true);
+                }
                 if vn < -1e-6 && region_hit.is_none_or(|old| vn < old.0) {
                     region_hit = Some((vn, n, arms));
                     if owes_impact(vn) && advances < budget {
@@ -325,7 +353,9 @@ fn search(
             &pa,
             &pz,
             (travel, approach, slop),
-            nearest.is_none_or(|p| p.0 > eps).then_some(eps),
+            nearest
+                .is_none_or(|p| p.0 > eps)
+                .then_some((eps, face_depth)),
             scratch,
             rank,
             |n, sigma, eps, w| certify(n, sigma, eps, true, w),
@@ -358,6 +388,13 @@ fn search(
         // point of a moving pair calls for a velocity change at contact.
         if bound.is_none() && !moving {
             return Ok(None);
+        }
+        if thin && coplanar {
+            if let Some((n, (vn, arms))) = face_normal.zip(region_face.witness(speed_tolerance)) {
+                if vn < -1e-6 {
+                    region_hit = Some((vn, n, arms));
+                }
+            }
         }
         if let Some((vn, n, arms)) = region_hit.filter(|_| bound.is_some() && advances < budget) {
             let k = effective(&a, &z, arms, n, n);
@@ -432,6 +469,8 @@ fn search(
 }
 #[derive(Default)]
 pub(crate) struct Drift {
+    #[cfg(test)]
+    pub(crate) fault: crate::support_tests::SupportFault,
     pub sweeps: Vec<Sweep>,
     pub impacts: Vec<Impact>,
     pub discovered: Vec<Pair>,
@@ -549,6 +588,8 @@ impl Drift {
                     cap,
                     &mut self.geometry,
                     #[cfg(test)]
+                    self.fault,
+                    #[cfg(test)]
                     (&mut self.phase_sweep, self.repeat_distance),
                 )? {
                     if first.as_ref().is_none_or(|&(best, ..)| t < best) {
@@ -587,7 +628,7 @@ impl Drift {
                             // A supported body can exhaust the resting band at
                             // quiet speed. The ordinary island speed tests still
                             // keep a moving body awake.
-                            b[x].wake |= !sweep.4;
+                            b[x].wake |= sweep.4 == Support::Open;
                             // A body clamped against a prescribed blocker, or against a body
                             // riding one, rides that blocker for the remainder; candidates
                             // along that path are found before its end is placed.
@@ -623,7 +664,7 @@ impl Drift {
                         .ok_or(StepError::Overflow("clamped CCD"))?;
                 }
                 Some(Hit(n, f, vn, k)) => {
-                    sweep.4 = true;
+                    sweep.4.impact();
                     let bounce = f32::from(vn < -c.restitution_threshold) * restitution;
                     let impulse = check_finite(-(1. + bounce) * vn / k)?;
                     // An impact slower than the restitution threshold holds a
@@ -722,7 +763,7 @@ pub(crate) fn certify(
             [1, 0],
         ),
     };
-    let sweep: Sweep = (boundary::key(key, 0, 0), ids, 0., V::ZERO, false);
+    let sweep: Sweep = (boundary::key(key, 0, 0), ids, 0., V::ZERO, Support::Open);
     let flight = [Flight::default(); 2];
     let mut scratch = GeoScratch::default();
     let found = search(
@@ -732,6 +773,7 @@ pub(crate) fn certify(
         (0., remain, PhysicsConfig::default()),
         Limits::default().max_ccd_advances,
         &mut scratch,
+        Default::default(),
         (&mut 0, false),
     )?;
     Ok(found.map(|f| (f.0, f.1.is_some())))

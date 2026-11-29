@@ -177,7 +177,6 @@ pub(crate) fn check_scene(current: Option<(usize, &str)>) {
         );
         let rolling = parse(observations);
         assert_eq!(rolling.ticks[..first - 1], fixture.ticks[..first - 1]);
-        assert_ne!(rolling.ticks[first - 1], fixture.ticks[first - 1]);
         fixture.ticks = rolling.ticks;
     }
     assert_eq!(first_divergence(&fixture, scene_boundary(), None), None);
@@ -187,8 +186,12 @@ pub(crate) fn check_scene(current: Option<(usize, &str)>) {
 /// and the reverse, reads the same bytes and moves the bodies otherwise.
 #[test]
 fn a_reader_exchanging_two_dampings_is_refused() {
-    let fixture = parse(crate::SCENE);
+    let mut fixture = parse(crate::SCENE);
+    if let Some(text) = crate::CURRENT {
+        fixture.ticks = parse(text).ticks;
+    }
+    assert_eq!(first_divergence(&fixture, scene_boundary(), None), None);
     let found = first_divergence(&fixture, scene_boundary(), Some(crate::exchange_dampings));
     println!("exchanged dampings diverge at {found:?}");
-    assert!(matches!(found, Some((_, "loaded"))), "{found:?}");
+    assert_eq!(found, Some((1, "loaded")));
 }

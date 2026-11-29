@@ -191,3 +191,7 @@ mod query_test_shapes;
 #[cfg(all(test, debug_assertions))]
 #[path = "../tests/unit/mesh_cost.rs"]
 mod mesh_cost;
+
+#[cfg(test)]
+#[path = "../tests/unit/support.rs"]
+mod support_tests;

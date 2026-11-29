@@ -749,3 +749,78 @@ pub fn judge_landings(runs: &[Landing], seeds: Seeds, failures: &mut Failures) -
     }
     runs.len()
 }
+
+#[test]
+#[ignore = "hourly: trace the first loss of sliding and landing support"]
+fn first_departure_at_a_clamp_or_crease() {
+    for (index, tick_lost, expected_clamps) in [(270, 1, 2), (282, 2, 1)] {
+        let run = slides(true)[index];
+        let mut w = run.world();
+        let start = D3::of(w.pose().translation);
+        let n = plane(f64::from(run.slope)).0;
+        let spin = w.velocity().1;
+        assert!(spin.length() > 0. && spin.sub(n.scale(n.dot(spin))).length() < 1e-5);
+        let mut first = None;
+        for tick in 1..=run.ticks() {
+            w.sim.step(1);
+            let clamps = w.sim.world().resource::<SolverDiagnostics>().clamped_ccd;
+            let target = run.expected(tick as f64 / 60.);
+            let actual = D3::of(w.pose().translation).sub(start);
+            let tangent = |d: D3| d.sub(n.scale(d.dot(n))).length();
+            if clamps > 0 && tangent(actual.sub(target)) > 0.001 {
+                first = Some((tick, tangent(target), tangent(actual), clamps));
+                break;
+            }
+        }
+        println!("spinning slide {index} first lost drift {first:?}");
+        let (tick, target, travel, clamps) = first.expect("remove the recovered slide pin");
+        assert_eq!((tick, clamps), (tick_lost, expected_clamps));
+        assert!((target - travel - 1.).abs() < 0.001);
+    }
+    let run = landings(false, false)[43];
+    let normals = run.normals();
+    let mut w = run.world();
+    let mut first = None;
+    for tick in 1..=LANDING_TICKS {
+        let before = w.pose();
+        w.sim.step(1);
+        let pose = w.pose();
+        let shallow = separation(w.kind, pose, &normals[..1]);
+        if shallow < -SLOP {
+            let rows = w.sim.world().resource::<ManifoldMetas3D>();
+            let impulses = w.sim.world().resource::<ManifoldImpulses3D>();
+            let mut shallow_push = 0.;
+            for (key, row) in rows.0.iter() {
+                if (f64::from(row.normal[1]) - normals[0].1).abs() < 1e-5 {
+                    shallow_push += impulses.0.get(key).unwrap().jn.iter().sum::<f32>();
+                }
+            }
+            first = Some((
+                tick,
+                separation(w.kind, before, &normals[..1]),
+                shallow,
+                shallow_push,
+            ));
+            break;
+        }
+    }
+    println!("capsule first shallow facet beyond slop {first:?}");
+    let (tick, before, after, impulse) = first.expect("remove the recovered crease pin");
+    assert_eq!(tick, 7);
+    assert!(before > 0.022 && after < -0.014 && impulse > 1.7);
+    let mut seated = Landing {
+        seated: true,
+        ..run
+    }
+    .world();
+    let mut deepest = (0, 0.);
+    for tick in 1..=LANDING_TICKS {
+        seated.sim.step(1);
+        let gap = separation(seated.kind, seated.pose(), &normals[..1]);
+        if gap < deepest.1 {
+            deepest = (tick, gap);
+        }
+    }
+    println!("seated crease minimum {deepest:?}");
+    assert!(deepest.1 >= -0.0107);
+}

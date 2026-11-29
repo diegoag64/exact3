@@ -1,0 +1,121 @@
+//! Energy and position over ten seconds of swept support.
+#[path = "../common/mod.rs"]
+mod common;
+use common::*;
+use exact_game_math::Quat;
+type Tier = Physics2D;
+type Rigid = RigidBody2D;
+
+fn gravity(w: &mut World) {
+    w.insert_resource(Gravity2D {
+        acceleration: [0., -10.],
+    });
+}
+
+fn kinetic(w: exact_game_core::Read<'_>, e: Entity) -> f32 {
+    let v = w.require::<Velocity2D>(e);
+    0.5 * (v.linear.iter().map(|x| x * x).sum::<f32>() + (v.angular * v.angular) / 6.)
+}
+
+#[path = "../../../core/tests/shared/energy.rs"]
+mod energy;
+
+type Velocity = Velocity2D;
+fn speeds(v: &Velocity) -> (f32, f32) {
+    (
+        v.linear.iter().map(|x| x * x).sum::<f32>().sqrt(),
+        v.angular.abs(),
+    )
+}
+fn rolling_spin(v: &Velocity) -> f32 {
+    v.angular
+}
+
+fn rolling_mass(w: &mut World, e: Entity, radius: f32) {
+    let inertia = 2. / (radius * radius);
+    set(
+        w,
+        e,
+        MassProps2D {
+            inv_mass: 1.,
+            inv_inertia: inertia,
+            ..Default::default()
+        },
+    );
+}
+const ROLL_FACTOR: f32 = 2. / 3.;
+#[path = "../../../core/tests/shared/thin.rs"]
+mod thin;
+
+type Mass = MassProps2D;
+type Force = Forces2D;
+type ImpulseMap = ManifoldImpulses2D;
+use crate::math::SoftCoeffs;
+const DIMENSION: usize = 2;
+#[path = "../../../core/tests/shared/loads.rs"]
+mod loads;
+
+#[path = "../../../core/tests/shared/load_probe.rs"]
+mod load_probe;
+pub(crate) use load_probe::Condition;
+pub(crate) use load_probe::{LoadProbe, SupportFault};
+
+fn spin(w: &mut World, e: Entity, axis: usize, rate: f32) {
+    assert_eq!(axis, 2);
+    let mut v = *w.require::<Velocity>(e);
+    v.angular = rate;
+    set(w, e, v);
+}
+
+fn terrain(w: &mut World, offset: f32) {
+    let vertices = [-10., -8., 8., 10.].map(|x| exact_game_math::Vec2::new(offset + x, 0.));
+    w.insert_resource(Shapes2D::seal(vec![], vec![vertices.to_vec()]).unwrap());
+    let e = body(w, 0., 0., MotionKind::STATIC, circle(1.));
+    w.insert(
+        e,
+        ShapeRef {
+            table_kind: 2,
+            ordinal: 0,
+        },
+    );
+}
+
+#[path = "../../../core/tests/shared/plate_drops.rs"]
+mod plate_drops;
+
+#[test]
+#[ignore = "hourly: box support on chain terrain"]
+fn ordinary_box_on_a_chain() {
+    for (x, y, vx, vy, swept) in [
+        (0., 0.5, 0., 0., true),
+        (0., 0.5, 2., 0., true),
+        (0., 1.1, 0., -30., true),
+        (10000., 0.501, 0., 0., false),
+    ] {
+        let mut sim = scene();
+        let e = sim.edit(|w| {
+            gravity(w);
+            terrain(w, x);
+            let e = body(w, x, y, MotionKind::DYNAMIC, block(0.5, 0.5));
+            velocity(w, e, vx, vy);
+            select_sweep(w, e, swept);
+            e
+        });
+        sim.step(240);
+        let p = sim.world().require::<Transform>(e).0.translation;
+        let v = sim.world().require::<Velocity>(e);
+        println!(
+            "chain {x} {y} {vx} {vy} {swept} travel {} gap {} sleep {}",
+            p.x - x,
+            p.y - 0.5,
+            v.flags
+        );
+        assert_eq!(v.flags, FLAG_ASLEEP);
+        assert_eq!(p.x, x);
+        assert!((p.y - 0.5).abs() < 1e-4);
+    }
+}
+
+fn arm(w: &mut World, fault: SupportFault) {
+    w.capability_mut::<Tier>().state.2.ccd.fault = fault;
+}

@@ -51,6 +51,21 @@ pub(crate) fn finalize(
     drop(observed);
     drop(touching_set);
     capacity("touching", count, l.max_touching_pairs)?;
+    #[cfg(test)]
+    if s.ccd.fault == crate::support_tests::SupportFault::PublishSupport {
+        for (key, _, impulses, ..) in &s.maps {
+            let impulse = impulses.jn.iter().sum();
+            if impulse > 0. {
+                s.ccd.impacts.push(Impact {
+                    low: key.low,
+                    high: key.high,
+                    impulse,
+                    normal: [0., 1., 0.],
+                    ..Default::default()
+                });
+            }
+        }
+    }
     let impacts = Impacts::new(std::mem::take(&mut s.ccd.impacts))?;
     let mut diagnostics = *w.resource::<SolverDiagnostics>();
     diagnostics.clamped_ccd = diagnostics

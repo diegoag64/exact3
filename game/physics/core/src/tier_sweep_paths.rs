@@ -2,6 +2,28 @@
 //! adds. The step replays any pair these bounds discover before publication.
 use super::*;
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Support {
+    Open,
+    Impact,
+    Manifold,
+}
+
+impl Support {
+    pub(crate) fn at_gap(gap: f32, slop: f32) -> Self {
+        if gap <= slop {
+            Self::Manifold
+        } else {
+            Self::Open
+        }
+    }
+    pub(super) fn impact(&mut self) {
+        if *self == Self::Open {
+            *self = Self::Impact;
+        }
+    }
+}
+
 /// A closing witness of a moving or rebounding pair requires a response at
 /// geometric contact, including a witness at the substep's end.
 pub(super) fn owes_impact(
@@ -12,6 +34,55 @@ pub(super) fn owes_impact(
 ) -> bool {
     normal_speed < -1e-6
         && (moving || restitution > 0. && normal_speed < -config.restitution_threshold)
+}
+
+/// Contacts on one plane. The fastest geometric contact remains the fallback
+/// when the face cannot stay together during a substep.
+pub(super) struct ClosingFace {
+    fastest: Option<(f32, [V; 2])>,
+    speed_range: [f32; 2],
+    sum: [V; 2],
+    speed_sum: f32,
+    count: u32,
+}
+
+impl ClosingFace {
+    pub(super) fn new() -> Self {
+        Self {
+            fastest: None,
+            speed_range: [f32::INFINITY, f32::NEG_INFINITY],
+            sum: [V::ZERO; 2],
+            speed_sum: 0.,
+            count: 0,
+        }
+    }
+
+    pub(super) fn add(&mut self, speed: f32, arms: [V; 2], touching: bool, share: bool) {
+        if touching && self.fastest.is_none_or(|old| speed < old.0) {
+            self.fastest = Some((speed, arms));
+        }
+        if share {
+            self.speed_range[0] = self.speed_range[0].min(speed);
+            self.speed_range[1] = self.speed_range[1].max(speed);
+            self.speed_sum += speed;
+            self.sum[0] += arms[0];
+            self.sum[1] += arms[1];
+            self.count += 1;
+        }
+    }
+
+    pub(super) fn witness(&self, tolerance: f32) -> Option<(f32, [V; 2])> {
+        let fastest = self.fastest?;
+        if self.count > 1
+            && self.speed_range[1] - self.speed_range[0] <= tolerance
+            && self.speed_range[1] < 0.
+        {
+            let count = self.count as f32;
+            Some((self.speed_sum / count, self.sum.map(|arm| arm / count)))
+        } else {
+            Some(fastest)
+        }
+    }
 }
 
 impl Drift {

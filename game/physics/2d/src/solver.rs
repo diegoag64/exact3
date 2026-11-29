@@ -9,6 +9,8 @@ pub(crate) type MapRow = (
 );
 #[derive(Default)]
 pub(crate) struct SolverScratch {
+    #[cfg(test)]
+    pub(crate) probe: crate::support_tests::LoadProbe,
     pub bodies: Vec<Body>,
     /// Where a step is watched for pushes, the contact keys whose normal
     /// impulse was positive in any substep.
@@ -32,7 +34,7 @@ pub(crate) struct SolverScratch {
     pub seed_skip_row: bool,
     pub ccd: ccd::Drift,
 }
-pub(crate) type Sweep = (ManifoldKey, [usize; 2], f32, bool);
+pub(crate) type Sweep = (ManifoldKey, [usize; 2], f32, ccd::Support);
 // Each coordinate holds the two points along one manifold axis.
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Axis {
@@ -151,7 +153,13 @@ impl Row {
             let near = self.gap.x <= slop || (self.count > 1 && self.gap.y <= slop);
             self.touching = self.swept && self.joint.is_none() && near;
         }
-        if self.touching {
+        let thin = self.joint.is_none() && self.depth > 0. && self.depth < slop;
+        if self.touching || thin {
+            let slop = if thin && !self.touching {
+                f32::EPSILON
+            } else {
+                slop
+            };
             let touch = |g: f32, open: bool| if !open && g > 0. && g <= slop { 0. } else { g };
             self.gap = V::new(
                 touch(self.gap.x, self.closing_gap[0]),
@@ -484,6 +492,8 @@ impl SolverScratch {
                 profile_end!(velocity, self.profile, "velocity", sub, _iteration, solved);
             }
             profile_start!(drift);
+            #[cfg(test)]
+            self.probe.before_drift(b, h);
             self.ccd.drift(b, (w, d), sub, c, l)?;
             #[cfg(physics_profile)]
             if self.ccd.sweeps.is_empty() {
@@ -560,6 +570,11 @@ impl SolverScratch {
                 && body.rigid.ccd_mode & NO_SLEEP == 0
                 && below(body.v.length(), c.linear_sleep_speed)
                 && below(body.spin.abs(), c.angular_sleep_speed);
+            #[cfg(test)]
+            let quiet = quiet
+                && self.ccd.fault != crate::support_tests::SupportFault::NeverQuiet
+                && !(self.ccd.clamped > 0
+                    && self.ccd.fault == crate::support_tests::SupportFault::ResetOnClamp);
             body.saved.quiet_ticks = u16::from(quiet) * body.saved.quiet_ticks.saturating_add(1);
             minimum[roots[i]] = minimum[roots[i]].min(body.saved.quiet_ticks);
         }
@@ -577,6 +592,13 @@ impl SolverScratch {
                 }
                 let asleep = u32::from(count) >= c.quiet_ticks;
                 b.saved.flags = if asleep { FLAG_ASLEEP } else { 0 };
+                #[cfg(test)]
+                if asleep && self.ccd.fault == crate::support_tests::SupportFault::ExtraDrift {
+                    b.drift(h)?;
+                }
+                #[cfg(test)]
+                let asleep =
+                    asleep && self.ccd.fault != crate::support_tests::SupportFault::KeepVelocity;
                 b.saved.linear = array(check_vec2(if asleep { V::ZERO } else { b.v })?);
                 b.saved.angular = check_finite(if asleep { 0. } else { b.spin })?;
             }
