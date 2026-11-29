@@ -391,7 +391,9 @@ async function beforeApproach(page, port, frames, ordinary, distance, first) {
   }
 }
 
-async function wheelApproach(page, port, frames, engine, short = false, ordinary = false, approaches = 3, change) {
+async function wheelApproach(page, port, frames, engine, {
+  short = false, ordinary = false, approaches = 3, change, pause,
+} = {}) {
   await prepare(page, port, short ? 84 : 24);
   await frames(page);
   if (!short && !ordinary) expect(await page.getByTestId('literal').textContent()).toBe(authoredMarkers);
@@ -426,13 +428,17 @@ async function wheelApproach(page, port, frames, engine, short = false, ordinary
         .toBeGreaterThanOrEqual(before.extent);
     }
     const started = performance.now();
+    let heldBeforeLastScroll, heldInPause = 0;
     if (change) await scrollSteps(page, port, travel);
-    else await wheel(page, port, short ? 30 : travel, short ? undefined : engine);
+    else ({ heldBeforeLastScroll, heldInPause } = await wheel(page, port, short ? 30 : travel, short ? undefined : engine, pause));
     await frames(page);
     const after = await portGeometry(page, port);
-    console.info('WINDOW_APPROACH=' + JSON.stringify({ port, short, ordinary, pageNumber, before, after, ms:performance.now() - started }));
+    console.info('WINDOW_APPROACH=' + JSON.stringify({ port, short, ordinary, pageNumber, before, after, heldBeforeLastScroll, heldInPause, ms:performance.now() - started }));
     expect(after.edges, short ? 'a short row does not report early' : 'one wheel reports the approached edge')
       .toBe(short ? 0 : pageNumber + 1);
+    if (pause && engine === 'webkit') {
+      expect(heldInPause, 'the pause ends native scrolling before the next wheel send').toBeGreaterThanOrEqual(1);
+    }
     if (!short) {
       expect(after.leading, 'the approach has a leading row').toBeDefined();
       await page.getByTestId('append').evaluate(button => button.click());
@@ -754,48 +760,116 @@ async function unreadyTail(page, frames, engine, retire) {
   }
 }
 
-async function wheel(page, port, distance, engine) {
-  await page.evaluate(port => {
-    const target = port === 'document' ? document.scrollingElement : document.querySelector('[data-testid=list]');
-    const start = target.scrollTop;
-    const owner = port === 'document' ? document : target;
-    let previous = start, moved = false, settled = 0, passes = 0;
-    const observe = () => { moved ||= target.scrollTop !== start; };
-    owner.addEventListener('scroll', observe);
-    window.wheelSettled = () => new Promise(resolve => {
-      const sample = () => {
-        if (target.scrollTop !== previous) {
-          previous = target.scrollTop;
-          moved = true;
+async function wheel(page, port, distance, engine, pause = 0) {
+  const paced = Boolean(engine && engine !== 'chromium');
+  let heldInPause = 0;
+  try {
+    await page.evaluate(({ port, paced }) => {
+      const target = port === 'document' ? document.scrollingElement : document.querySelector('[data-testid=list]');
+      const start = target.scrollTop;
+      const owner = port === 'document' ? document : target;
+      let previous = start, moved = false, settled = 0, passes = 0;
+      let heldEnds = 0, heldBeforeLastScroll = 0, held = 0;
+      let frame, endTimeout, lastActivity;
+      const observe = () => {
+        moved ||= target.scrollTop !== start;
+        heldBeforeLastScroll += heldEnds;
+        heldEnds = 0;
+        if (paced) {
+          lastActivity = performance.now();
           settled = 0;
-        } else if ((moved && ++settled >= 6) || ++passes === 90) {
-          owner.removeEventListener('scroll', observe);
-          resolve(moved);
-          return;
+          clearTimeout(endTimeout);
+          endTimeout = undefined;
         }
-        requestAnimationFrame(sample);
       };
-      requestAnimationFrame(sample);
-    });
-  }, port);
-  if (engine === 'chromium') {
-    const session = await page.context().newCDPSession(page);
-    try {
-      await session.send('Input.synthesizeScrollGesture', {
-        x: 150, y: 220, yDistance: -distance, speed: 2300, gestureSourceType: 'mouse',
+      const observeEnd = event => {
+        if (event.target === owner && window.holdScrollEnd) {
+          heldEnds++;
+          held++;
+        }
+      };
+      const cleanup = window.wheelCleanup = () => {
+        cancelAnimationFrame(frame);
+        clearTimeout(endTimeout);
+        owner.removeEventListener('scroll', observe);
+        if (paced) {
+          window.removeEventListener('scrollend', observeEnd, true);
+          window.holdScrollEnd = false;
+        }
+        delete window.wheelHeld;
+        delete window.wheelSettled;
+        delete window.wheelCleanup;
+      };
+      owner.addEventListener('scroll', observe);
+      if (paced) {
+        // Capture the native end before the document can stop it.
+        window.addEventListener('scrollend', observeEnd, true);
+        window.holdScrollEnd = true;
+        window.wheelHeld = () => held;
+      }
+      window.wheelSettled = () => new Promise(resolve => {
+        if (paced) lastActivity = performance.now();
+        const finish = () => {
+          cleanup();
+          if (paced && heldEnds) owner.dispatchEvent(new Event('scrollend'));
+          resolve({ moved, heldBeforeLastScroll });
+        };
+        const sample = () => {
+          if (target.scrollTop !== previous) {
+            previous = target.scrollTop;
+            moved = true;
+            settled = 0;
+            clearTimeout(endTimeout);
+            endTimeout = undefined;
+          } else {
+            const quiet = (moved || paced) && ++settled >= 6;
+            const ready = (moved && quiet) || (++passes >= 90 && (!paced || !moved));
+            if (ready && (!paced || (quiet && performance.now() - lastActivity >= 150))) {
+              if (!paced || heldEnds) {
+                finish();
+                return;
+              }
+              endTimeout ??= setTimeout(() => {
+                endTimeout = undefined;
+                if (target.scrollTop === previous) finish();
+              }, 500);
+            }
+          }
+          frame = requestAnimationFrame(sample);
+        };
+        frame = requestAnimationFrame(sample);
       });
-    } finally {
-      await session.detach();
-    }
-  } else if (engine) {
-    const started = performance.now();
-    for (let sent = 0; sent < distance; sent += 115) {
-      const wait = started + (sent / 23) * 10 - performance.now();
-      if (wait > 0) await Bun.sleep(wait);
-      await page.mouse.wheel(0, Math.min(115, distance - sent));
-    }
-  } else await page.mouse.wheel(0, distance);
-  expect(await page.evaluate(() => window.wheelSettled()), 'the trusted wheel moves the scroll port').toBe(true);
+    }, { port, paced });
+    if (engine === 'chromium') {
+      const session = await page.context().newCDPSession(page);
+      try {
+        await session.send('Input.synthesizeScrollGesture', {
+          x: 150, y: 220, yDistance: -distance, speed: 2300, gestureSourceType: 'mouse',
+        });
+      } finally {
+        await session.detach();
+      }
+    } else if (paced) {
+      const started = performance.now();
+      const packet = 115;
+      for (let sent = 0; sent < distance; sent += packet) {
+        // Keep absolute packet times so the pause reproduces the delayed send and burst from the 1,082 ms wheel.
+        if (pause > 0 && sent >= distance / 2 && sent - packet < distance / 2) {
+          const before = await page.evaluate(() => window.wheelHeld());
+          await Bun.sleep(pause);
+          heldInPause = await page.evaluate(() => window.wheelHeld()) - before;
+        }
+        const wait = started + (sent / packet) * 50 - performance.now();
+        if (wait > 0) await Bun.sleep(wait);
+        await page.mouse.wheel(0, Math.min(packet, distance - sent));
+      }
+    } else await page.mouse.wheel(0, distance);
+    const reading = await page.evaluate(() => window.wheelSettled());
+    expect(reading.moved, 'the trusted wheel moves the scroll port').toBe(true);
+    return { ...reading, heldInPause };
+  } finally {
+    await page.evaluate(() => window.wheelCleanup?.()).catch(() => {});
+  }
 }
 
 async function correctionTravel(page, frames, ordinary, idle = false, step, hold = false) {
@@ -1147,7 +1221,7 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
       test(`${port} ${mode} retries a refused measured edge`, () =>
         withPage(port, mode, page => refusedApproach(page, port, frames, false), '-approach-retry', holdScrollEnd));
       test(`${port} ${mode} measured window approaches after append within a gesture`, () =>
-        withPage(port, mode, page => wheelApproach(page, port, frames, engine, false, false, 1, 'append'),
+        withPage(port, mode, page => wheelApproach(page, port, frames, engine, { approaches: 1, change: 'append' }),
           '-approach-tall', holdScrollEnd));
       test(`${port} ${mode} samples the accepted rail before mounting during a held gesture`, () =>
         withPage(port, mode, page => jumpToEnd(page, port, frames, 'held append'), '-approach-tall', holdScrollEnd));
@@ -1162,7 +1236,7 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
         const name = ordinary ? 'ordinary list' : 'measured window';
         for (const change of ordinary ? ['append', 'width', 'font'] : ['font'])
           test(`${mode} ${name} approaches after ${change} within a gesture`, () =>
-            withPage('element', mode, page => wheelApproach(page, 'element', frames, engine, false, ordinary, 1, change),
+            withPage('element', mode, page => wheelApproach(page, 'element', frames, engine, { ordinary, approaches: 1, change }),
               fixture, holdScrollEnd));
         for (const kind of ordinary ? ['fragment', 'task scroll'] : ['fragment'])
           test(`${mode} ${name} reports the end after ${kind}`, () =>
@@ -1348,20 +1422,23 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
   });
   for (const port of ['document', 'element']) for (const mode of ['release', 'development']) {
     test(`${port} ${mode} reports the approached tall edge`, () =>
-      withPage(port, mode, page => wheelApproach(page, port, frames, engine), '-approach-tall'));
+      withPage(port, mode, page => wheelApproach(page, port, frames, engine), '-approach-tall', holdScrollEnd));
     test(`${port} ${mode} a short window does not report early`, () =>
-      withPage(port, mode, page => wheelApproach(page, port, frames, engine, true), '-approach-short'));
+      withPage(port, mode, page => wheelApproach(page, port, frames, engine, { short: true }), '-approach-short', holdScrollEnd));
   }
+  if (engine !== 'chromium') test('element development a late wheel event stays one gesture', () =>
+    withPage('element', 'development', page => wheelApproach(page, 'element', frames, engine, { approaches: 1, pause: 400 }),
+      '-approach-tall', holdScrollEnd));
   for (const mode of ['release', 'development']) test(`${mode} ordinary list reports one edge per wheel approach`, () =>
-    withPage('element', mode, page => wheelApproach(page, 'element', frames, engine, false, true), '-approach-ordinary'));
+    withPage('element', mode, page => wheelApproach(page, 'element', frames, engine, { ordinary: true }), '-approach-ordinary', holdScrollEnd));
   for (const mode of ['release', 'development']) for (const retire of [false, true]) {
     test(`${mode} measured approach waits for its real tail through ${retire ? 'retirement' : 'replacement'}`, () =>
-      withPage('element', mode, page => unreadyTail(page, frames, engine, retire), '-approach-tall', pauseRowMeasurements));
+      withPage('element', mode, page => unreadyTail(page, frames, engine, retire), '-approach-tall', heldMeasurements));
   }
   test('a guessed tail fails the measured edge acceptance', async () => {
     seed('element', 'release', 'guessed-tail', 'const b=w.measured?.(last)===false?0:', 'const b=', '-approach-tall');
     expect(await failure(withPage('element', 'release', page => unreadyTail(page, frames, engine, false),
-      '-guessed-tail', pauseRowMeasurements))).toContain('an unmeasured real tail cannot report the approach');
+      '-guessed-tail', heldMeasurements))).toContain('an unmeasured real tail cannot report the approach');
   });
   for (const port of ['document', 'element']) test(`${port} measured end observation work is bounded per band pass`, async () => {
     for (const size of [8, 64, 4096]) await withPage(port, 'development',
@@ -1374,7 +1451,7 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
   ]) test(`${name} fails the measured edge acceptance`, async () => {
     seed('element', 'release', name, anchor, replacement, '-approach-tall');
     const run = name => withPage('element', 'release',
-      page => wheelApproach(page, 'element', frames, engine, false, false, 1), name);
+      page => wheelApproach(page, 'element', frames, engine, { approaches: 1 }), name, holdScrollEnd);
     expect(await failure(run('-' + name))).toMatch(new RegExp(`one wheel reports the approached edge[\\s\\S]+Received: ${actual}\\b`));
     if (actual === 0) {
       changeDocument('element-release-approach-tall', '-never', neverReport);
