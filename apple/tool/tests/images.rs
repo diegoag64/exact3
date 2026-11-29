@@ -189,7 +189,7 @@ fn loader_product(
         args.extend(["-D".into(), "DEVELOPMENT".into()]);
     }
     let links = out.join("Links.swift");
-    fs::write(&links, links::loader_links(development)).map_err(|error| error.to_string())?;
+    fs::write(&links, links::loader_links()).map_err(|error| error.to_string())?;
     args.push(links.display().to_string());
     for file in [
         "apple/swift/ImageLoader.swift",

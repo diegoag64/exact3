@@ -1,6 +1,8 @@
 check = "cargo test -p exact-apple-tool --test canvas_registry -- --ignored --exact standalone_canvas_registry_links_list_window_and_seek_by_use --nocapture"
 
-builds = "Each standalone Canvas product is linked in release under a name of its own and removed."
+builds = "Builds the Canvas drawer roster and links each standalone release product under a private name."
+
+exclusive = ["cache:carrier"]
 
 prebuilt = ["cache:apple-simulator"]
 
