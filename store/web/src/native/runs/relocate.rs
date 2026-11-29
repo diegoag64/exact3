@@ -20,26 +20,31 @@
 //! moves nothing, stops it until the next ordinary job. It waits for a merge in progress
 //! and for the part streams' cleaning, and they for it.
 use super::hold::Copy;
-use super::read::{Chain, PageIo};
+use super::read::{PageIo, PartRow, RowsOfPart};
 use super::spare::VALUES;
 use super::values::{Change, Pointer};
 use super::write::{Appends, Cause, Encoder};
 use super::{Parts, RunFiles};
 use crate::format::UNIT;
 use crate::maintenance::Job;
-use crate::{required_writer, WebStore};
+use crate::WebStore;
 use exact_store_api::Refusal;
 use exact_store_files::{FileInventory, FileLayer};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::rc::Rc;
 
 use super::super::parts::table::Table;
 use super::super::parts::Part;
 
-/// A row as a relocation reads it: key, value or pointer, key-checksum, and whether it
-/// holds a pointer.
-type Row = (Vec<u8>, Option<Vec<u8>>, Option<u32>, bool);
+/// A summary contains the two pointer fields a choice reads, in key order.
+pub(crate) type Named = (u32, u32);
+type Interval = (u32, u64, Vec<u8>);
+pub(crate) type Summaries = BTreeMap<Interval, Rc<[Named]>>;
+
+fn interval(part: &Part) -> Interval {
+    (part.file, part.offset, part.first.clone())
+}
 
 /// The value file a relocation empties: whether it is the owed merge of a marked file, and
 /// the plan's R and the bound it was taken under.
@@ -72,6 +77,16 @@ pub(crate) struct Moving {
     gone: Vec<(u32, u64)>,
     moved: u64,
     stopped: bool,
+    reader: Option<RowsOfPart>,
+    #[cfg(any(test, feature = "observe"))]
+    duplicate_read: bool,
+}
+
+/// Cold candidates selected once, with at most one part being read at a time.
+pub(crate) struct Confirming {
+    candidates: Vec<super::RunFile>,
+    pending: Vec<Part>,
+    reader: Option<RowsOfPart>,
 }
 
 /// What a choice found.
@@ -194,52 +209,76 @@ impl Parts {
         })
     }
 
-    /// The pointers of `part` within its listed interval, in key order, read once and kept
-    /// by its place and interval.
+    fn summary(&self, part: &Part) -> Option<Rc<[Named]>> {
+        let place = interval(part);
+        self.pending_summaries
+            .borrow()
+            .get(&place)
+            .or_else(|| self.summaries.get(&place))
+            .cloned()
+    }
+
+    pub(crate) fn save_summary(&self, part: &Part, pointers: Vec<Named>) {
+        if part.named != 0 {
+            self.pending_summaries
+                .borrow_mut()
+                .insert(interval(part), Rc::from(pointers.into_boxed_slice()));
+        }
+    }
+
+    pub(crate) fn copy_summary(&self, from: &Part, to: &Part) {
+        if let Some(summary) = self.summary(from) {
+            self.pending_summaries
+                .borrow_mut()
+                .insert(interval(to), summary);
+        }
+    }
+
+    /// The published root takes the summaries of its parts and releases those it dropped.
+    pub(crate) fn publish_summaries(&mut self) {
+        self.confirming = None;
+        self.summaries.append(self.pending_summaries.get_mut());
+        if self.summaries.is_empty() {
+            return;
+        }
+        let mut kept = BTreeSet::new();
+        for run in &self.list {
+            let held = run.held.borrow();
+            let Some(parts) = &*held else { continue };
+            kept.extend(parts.iter().filter(|part| part.named != 0).map(interval));
+        }
+        self.summaries.retain(|place, _| kept.contains(place));
+    }
+
+    pub(crate) fn discard_summaries(&mut self) {
+        self.confirming = None;
+        self.pending_summaries.get_mut().clear();
+    }
+
+    /// Rebuilds one missing summary after reopen. Even if it fits, the call ends here
+    /// before selecting a relocation or reading any of its chosen blocks.
     fn confirm<F: FileLayer + RunFiles>(
         &self,
         files: &mut F,
-        part: &Part,
-    ) -> Result<Rc<Vec<Pointer>>, Refusal> {
-        let place = (part.file, part.offset, part.first.clone());
-        if let Some(named) = self.confirmed.borrow().get(&place) {
-            return Ok(named.clone());
-        }
-        let rows = self.listed_rows(files, part)?;
-        let mut named = Vec::new();
-        for (_, value, _, pointer) in &rows {
-            if let (Some(value), true) = (value, pointer) {
-                named.push(Pointer::decode(value)?);
+        cold: &mut Confirming,
+    ) -> Result<(), Refusal> {
+        let part = cold.pending.last().expect("a candidate without a summary");
+        let reader = cold.reader.get_or_insert_with(|| RowsOfPart::new(part, 0));
+        if let Some(rows) = reader.read(self, files, Bound::Unbounded)? {
+            let mut pointers = Vec::new();
+            for (_, value, _, pointer) in rows {
+                if pointer {
+                    let named = Pointer::decode(value.as_deref().unwrap_or_default())?;
+                    pointers.push((named.file, named.length));
+                }
             }
+            self.save_summary(part, pointers);
+            self.count_values(4, u64::from(part.length));
+            cold.reader = None;
+            cold.pending.pop();
         }
-        let named = Rc::new(named);
-        self.confirmed.borrow_mut().insert(place, named.clone());
-        self.count_values(4, u64::from(part.length));
-        Ok(named)
-    }
-
-    /// The rows of `part` within its listed interval, each with whether it holds a pointer.
-    fn listed_rows<F: FileLayer + RunFiles>(
-        &self,
-        files: &mut F,
-        part: &Part,
-    ) -> Result<Vec<Row>, Refusal> {
-        let bounds = (
-            Bound::Included(part.first.as_slice()),
-            Bound::Included(part.last.as_slice()),
-        );
-        let mut chain = Chain::new(Rc::new(vec![part.clone()]), bounds, false, false, 256 << 10);
-        let mut rows = Vec::new();
-        loop {
-            chain.fill(self, files, bounds)?;
-            let Some((key, value)) = chain.entry() else {
-                break;
-            };
-            let row = (key.to_vec(), value.map(<[u8]>::to_vec), chain.hash());
-            rows.push((row.0, row.1, row.2, chain.pointer()));
-            chain.advance();
-        }
-        Ok(rows)
+        self.read_stalled.set(true);
+        Ok(())
     }
 
     /// The listed parts whose set suggests `file`, in the order a relocation takes them.
@@ -278,33 +317,30 @@ impl Parts {
     /// a tie; else the owed merge of the deadest marked file at least half dead, where the
     /// space bound binds or the value files are over 1.5 times their referenced bytes.
     fn choose<F: FileLayer + RunFiles>(&mut self, files: &mut F) -> Result<Choice, Refusal> {
-        let candidates: Vec<super::RunFile> = self.candidates().copied().collect();
-        // Confirm the parts any candidate's bit suggests, within a slice's reading.
-        let mut read = 0;
-        for f in &candidates {
-            for part in self.suggesting(f.number) {
-                let place = (part.file, part.offset, part.first.clone());
-                if self.confirmed.borrow().contains_key(&place) {
-                    continue;
+        let mut cold = self.confirming.take().unwrap_or_else(|| {
+            let candidates: Vec<_> = self.candidates().copied().collect();
+            let mut missing = BTreeSet::new();
+            let mut pending = Vec::new();
+            for f in &candidates {
+                for part in self.suggesting(f.number) {
+                    if self.summary(&part).is_none() && missing.insert(interval(&part)) {
+                        pending.push(part);
+                    }
                 }
-                // A call reads at most three times its appends of candidates; seeded, a
-                // seal's.
-                #[cfg(any(test, feature = "observe"))]
-                if self.seed == super::Seed::BuiltWhole && read >= self.seal {
-                    return Ok(Choice::Confirming);
-                }
-                if self.paused() {
-                    return Ok(Choice::Confirming);
-                }
-                read += u64::from(part.length);
-                self.confirm(files, &part)?;
             }
+            pending.reverse();
+            Confirming {
+                candidates,
+                pending,
+                reader: None,
+            }
+        });
+        if !cold.pending.is_empty() {
+            self.confirm(files, &mut cold)?;
+            self.confirming = Some(cold);
+            return Ok(Choice::Confirming);
         }
-        let listed: BTreeSet<(u32, u64)> = (self.list.iter())
-            .flat_map(|run| run.held.borrow().clone().expect("a loaded run").to_vec())
-            .map(|p| (p.file, p.offset))
-            .collect();
-        (self.confirmed.get_mut()).retain(|place, _| listed.contains(&(place.0, place.1)));
+        let candidates = cold.candidates;
         self.marked.clear();
         let mut best: Option<(i128, Relocating)> = None;
         let mut marked: Option<(u64, Relocating)> = None;
@@ -370,13 +406,12 @@ impl Parts {
         if self.seed == super::Seed::SetOnlyR {
             return (parts.iter().map(|p| u64::from(p.length)).sum(), 1);
         }
-        let confirmed = self.confirmed.borrow();
         let plan: Vec<(u64, Vec<u64>)> = (parts.iter())
             .filter_map(|p| {
-                let named = confirmed.get(&(p.file, p.offset, p.first.clone()))?;
+                let named = self.summary(p)?;
                 let values: Vec<u64> = (named.iter())
-                    .filter(|n| n.file == file)
-                    .map(|n| u64::from(n.length))
+                    .filter(|&&(number, _)| number == file)
+                    .map(|&(_, length)| u64::from(length))
                     .collect();
                 (!values.is_empty()).then_some((u64::from(p.length), values))
             })
@@ -390,19 +425,17 @@ impl Parts {
         s: &mut WebStore<F>,
     ) -> Result<(), Refusal> {
         let files = s.files.get_mut();
-        required_writer(
-            files,
-            s.state,
-            #[cfg(test)]
-            s.defect,
-        )?;
         for at in 0..self.list.len() {
             self.load(files, at)?;
         }
         let victim = match self.relocating {
             Some(r) if self.files.contains_key(&r.file) => r,
             _ => match self.choose(files)? {
-                Choice::Confirming => return Ok(()),
+                Choice::Confirming => {
+                    self.building =
+                        Some(super::hold::Building::Start(super::hold::Work::Relocation));
+                    return Ok(());
+                }
                 Choice::None => {
                     self.stall_values();
                     return Ok(());
@@ -430,6 +463,9 @@ impl Parts {
             gone: Vec::new(),
             moved: 0,
             stopped: false,
+            reader: None,
+            #[cfg(any(test, feature = "observe"))]
+            duplicate_read: false,
         };
         self.move_values(s, Box::new(moving))
     }
@@ -455,13 +491,15 @@ impl Parts {
                     self.building = Some(super::hold::Building::Relocation(m));
                     return Ok(());
                 }
-                m.index += 1;
-                let names = self.confirm(files, part)?;
-                let names_it = names.iter().any(|n| n.file == m.victim.file);
+                let names = self
+                    .summary(part)
+                    .expect("a relocation has confirmed its candidates");
+                let names_it = names.iter().any(|&(file, _)| file == m.victim.file);
                 // Seeded: every candidate is rewritten, confirmed or not.
                 #[cfg(any(test, feature = "observe"))]
                 let names_it = names_it || self.seed == super::Seed::Unconfirmed;
                 if !names_it {
+                    m.index += 1;
                     continue;
                 }
                 // Seeded: the first part naming the file is passed over, its pointers counted
@@ -469,15 +507,35 @@ impl Parts {
                 #[cfg(any(test, feature = "observe"))]
                 if self.seed == super::Seed::SkipsOnePart && !m.victim.skipped {
                     m.victim.skipped = true;
-                    for n in names.iter().filter(|n| n.file == m.victim.file) {
+                    for &(file, length) in names.iter().filter(|&&(file, _)| file == m.victim.file)
+                    {
                         m.changes.push(Change {
                             key: part.first.clone(),
-                            file: n.file,
-                            bytes: -i64::from(n.length),
+                            file,
+                            bytes: -i64::from(length),
                         });
                     }
+                    m.index += 1;
                     continue;
                 }
+                let reader = m.reader.get_or_insert_with(|| RowsOfPart::new(part, 0));
+                let Some(rows) = reader.read(self, files, Bound::Unbounded)? else {
+                    self.building = Some(super::hold::Building::Relocation(m));
+                    return Ok(());
+                };
+                m.reader = None;
+                self.count_relocation_part(1);
+                #[cfg(any(test, feature = "observe"))]
+                if self.seed == super::Seed::RelocationReadsTwice && !m.duplicate_read {
+                    m.duplicate_read = true;
+                    continue;
+                }
+                #[cfg(any(test, feature = "observe"))]
+                {
+                    m.duplicate_read = false;
+                }
+                self.count_relocation_part(0);
+                m.index += 1;
                 let before = m.out.total();
                 let Moving {
                     victim,
@@ -486,7 +544,7 @@ impl Parts {
                     ..
                 } = &mut *m;
                 let (rewritten, done, count) =
-                    self.relocate(files, out, part, victim.file, changes)?;
+                    self.relocate(files, out, rows, victim.file, changes)?;
                 m.moved += count;
                 if let Some(new) = rewritten {
                     m.victim.rewritten += u64::from(new.length);
@@ -563,14 +621,12 @@ impl Parts {
         &self,
         files: &mut F,
         out: &mut Appends,
-        part: &Part,
+        rows: Vec<PartRow>,
         file: u32,
         changes: &mut Vec<Change>,
     ) -> Result<(Option<Part>, bool, u64), Refusal> {
         let stop = self.stop();
-        let rows = self.listed_rows(files, part)?;
         let (mut encoder, mut moved, mut done) = (Encoder::new(self.wide.clone()), 0, true);
-        let mut named = Vec::new();
         #[cfg(any(test, feature = "observe"))]
         let mut last: Option<Pointer> = None;
         for (key, value, hash, pointer) in rows {
@@ -584,7 +640,7 @@ impl Parts {
                     } else {
                         // Its bytes are read by the call that appends them.
                         let apart = out.apart.as_mut().expect("a relocation appends values");
-                        let copy = Copy::Value(bytes.clone());
+                        let copy = Copy::Value(p);
                         let length = u64::from(p.length);
                         let (to, offset) = apart.copy(files, length, copy, Cause::Value)?;
                         #[allow(unused_mut)]
@@ -617,7 +673,6 @@ impl Parts {
                         moved += 1;
                     }
                 }
-                named.push(Pointer::decode(value.as_deref().unwrap_or_default())?);
             }
             encoder.push(&key, value.as_deref(), hash, pointer)?;
         }
@@ -628,11 +683,10 @@ impl Parts {
         if !rewrite {
             return Ok((None, done, 0));
         }
-        let (bytes, mut new) = encoder.finish(0)?;
+        let (bytes, mut new, summary) = encoder.finish(0)?;
         self.count_built(new.rows);
         (new.file, new.offset) = out.append(files, &bytes, Cause::Part)?;
-        let place = (new.file, new.offset, new.first.clone());
-        self.confirmed.borrow_mut().insert(place, Rc::new(named));
+        self.save_summary(&new, summary);
         Ok((Some(new), done, moved))
     }
 
@@ -651,6 +705,16 @@ impl Parts {
             super::Seed::RelocatedDropped if previous.is_none() => Some(None),
             super::Seed::RelocatedDuplicated => previous.map(Some),
             _ => None,
+        }
+    }
+
+    #[inline]
+    fn count_relocation_part(&self, _kind: usize) {
+        #[cfg(any(test, feature = "observe"))]
+        {
+            let mut counts = self.counts.get();
+            counts.relocation_parts[_kind] += 1;
+            self.counts.set(counts);
         }
     }
 

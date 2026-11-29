@@ -974,7 +974,6 @@ relocation | first | strict reply | the end | 4
 relocation | first | strict reply | write head | 4
 relocation | first | strict reply | write log | 4
 relocation | first | value relocation append | write run | 4
-relocation | first | value relocation preparation | the end | 2
 relocation | first | value relocation root | sync slots | 4
 relocation | first | value relocation root | unlink run | 4
 relocation | first | value relocation root | write head | 4

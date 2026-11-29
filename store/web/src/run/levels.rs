@@ -365,3 +365,111 @@ impl Cursor {
             .is_some_and(|index| self.data.entries[index].0 & TAG != 0)
     }
 }
+
+#[cfg(unix)]
+impl Run {
+    /// A descent from the root cannot read more than one page per level below it.
+    pub(crate) fn index_read_bound(&self) -> u64 {
+        ((real!(self.root.level) - 1) * BLOCK_BYTES) as u64
+    }
+
+    pub(crate) fn open_read_bound() -> u64 {
+        HEADER + (FOOTER + BLOCK_BYTES) as u64
+    }
+}
+
+#[cfg(unix)]
+impl Cursor {
+    /// Positions a forward maintenance cursor before admitting its next block read.
+    /// On a yield the path already names that block, so resumption does not seek again.
+    pub(crate) fn load_forward(
+        &mut self,
+        run: &Run,
+        files: &mut impl FileLayer,
+        (lo, hi): (Bound<&[u8]>, Bound<&[u8]>),
+        positioned: &mut bool,
+        room: impl Fn() -> u64,
+    ) -> Result<bool, Refusal> {
+        if !*positioned {
+            if run.index_read_bound() > room() {
+                return Ok(false);
+            }
+            let (cached, path) = (self.cached, &mut self.path);
+            let mut seek = |seek| {
+                run.seek(
+                    files,
+                    path,
+                    seek,
+                    cached,
+                    #[cfg(test)]
+                    Defect::None,
+                )
+            };
+            let moved = if self.started {
+                run.step(
+                    files,
+                    path,
+                    false,
+                    cached,
+                    #[cfg(test)]
+                    Defect::None,
+                )?
+            } else {
+                let found = match lo {
+                    Bound::Included(key) | Bound::Excluded(key) => seek(Seek::Key(key))?,
+                    Bound::Unbounded => false,
+                };
+                found || seek(Seek::First)?
+            };
+            #[cfg(feature = "observe")]
+            if !self.started {
+                crate::observe::run();
+            }
+            self.started = true;
+            if !moved {
+                self.done = true;
+                return Ok(true);
+            }
+            *positioned = true;
+        }
+        let (block, next) = self.path.block().ok_or_else(invalid)?;
+        let within = match hi {
+            Bound::Included(key) => block.first <= key,
+            Bound::Excluded(key) => block.first < key,
+            Bound::Unbounded => true,
+        };
+        if !within {
+            self.done = true;
+            *positioned = false;
+            return Ok(true);
+        }
+        let at = block.offset;
+        let length = block.length as u64;
+        let Ahead(start, held, most) = &self.ahead;
+        let held_block =
+            length < *most as u64 && at >= *start && at + length <= *start + held.len() as u64;
+        let remaining = room();
+        if !held_block && length > remaining {
+            return Ok(false);
+        }
+        let most = self.ahead.2;
+        if !held_block {
+            self.ahead.2 = most.min(remaining as usize);
+        }
+        let ahead = Some(&mut self.ahead).filter(|ahead| ahead.2 > 0);
+        let read = run.read_block(
+            files,
+            &block,
+            (next, self.wide.as_deref(), ahead),
+            &mut self.data,
+            self.cached,
+            #[cfg(test)]
+            Defect::None,
+        );
+        self.ahead.2 = most;
+        read?;
+        self.index = Some(0);
+        *positioned = false;
+        Ok(true)
+    }
+}

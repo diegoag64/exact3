@@ -19,7 +19,7 @@ use super::read::PageIo;
 use super::write::Cause;
 use super::{Parts, RunFiles};
 use crate::maintenance::Job;
-use crate::{required_writer, WebStore};
+use crate::WebStore;
 use exact_store_api::Refusal;
 use exact_store_files::{FileInventory, FileLayer};
 use std::collections::BTreeMap;
@@ -109,12 +109,6 @@ impl Parts {
             }
         }
         let files = s.files.get_mut();
-        required_writer(
-            files,
-            s.state,
-            #[cfg(test)]
-            s.defect,
-        )?;
         for at in 0..self.list.len() {
             self.load(files, at)?;
         }
@@ -149,6 +143,7 @@ impl Parts {
                         self.count_built(0);
                         let mut copy = part.clone();
                         (copy.file, copy.offset) = out.copy(files, length, source, Cause::Part)?;
+                        self.copy_summary(part, &copy);
                         copied.insert(place, copy.clone());
                         gone.push(place);
                         copy

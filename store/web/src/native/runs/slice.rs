@@ -16,7 +16,7 @@
 //! A slice is charged to pacing as it is written.
 use super::super::parts::table::Table;
 use super::super::parts::Part;
-use super::read::{Chain, PageIo};
+use super::read::{PageIo, PartRow, RowsOfPart};
 use super::walk::{Walk, Written};
 use super::write::Appends;
 use super::{Frozen, Parts, Run};
@@ -39,6 +39,29 @@ pub(crate) struct Merging {
     after: Vec<u8>,
     narrowed: Vec<(u32, u64)>,
     kept: Vec<usize>,
+}
+
+pub(crate) struct Ending {
+    pub(crate) written: Written,
+    pub(crate) tails: Vec<Option<Part>>,
+    reader: Option<RowsOfPart>,
+}
+
+impl Ending {
+    pub(crate) fn new(written: Written) -> Self {
+        Self {
+            written,
+            tails: Vec::new(),
+            reader: None,
+        }
+    }
+}
+
+fn straddling<'a>(list: &'a [Part], boundary: &[u8]) -> Option<&'a Part> {
+    let at = list.partition_point(|p| p.first.as_slice() <= boundary);
+    at.checked_sub(1)
+        .and_then(|i| list.get(i))
+        .filter(|p| p.last.as_slice() > boundary)
 }
 
 impl Parts {
@@ -102,9 +125,10 @@ impl Parts {
         job: Job,
         starts: &[usize],
         resume: Option<Merging>,
-        written: Written,
+        ending: Ending,
         out: &mut Appends,
     ) -> Result<bool, Refusal> {
+        let Ending { written, tails, .. } = ending;
         let full = &lists[job.from..job.to];
         let inputs: Vec<&[Part]> = full.iter().zip(starts).map(|(l, &s)| &l[s..]).collect();
         self.account(&written.changes, written.stopped.as_deref())?;
@@ -118,22 +142,13 @@ impl Parts {
             let taken = stopped.map_or(list.len(), |b| {
                 list.partition_point(|p| p.first.as_slice() <= b)
             });
-            // The part the stop lies within keeps its rows above it.
-            let straddles = stopped.and_then(|b| {
-                let part = taken.checked_sub(1).map(|t| &list[t]);
-                part.filter(|p| p.last.as_slice() > b).map(|p| (p, b))
-            });
             #[cfg(any(test, feature = "observe"))]
-            let (whole, straddles) = match self.seed {
-                super::Seed::Unnarrowed => (straddles.map(|s| s.0), None),
-                _ => (None, straddles),
-            };
+            let whole = stopped
+                .filter(|_| self.seed == super::Seed::Unnarrowed)
+                .and_then(|boundary| straddling(list, boundary));
             #[cfg(not(any(test, feature = "observe")))]
             let whole: Option<&Part> = None;
-            let rest = match straddles {
-                Some((part, b)) => self.narrow(files, part, b)?,
-                None => None,
-            };
+            let rest = tails.get(k).and_then(Option::as_ref);
             let taken_places: BTreeSet<(u32, u64)> =
                 list[..taken].iter().map(|p| (p.file, p.offset)).collect();
             let mut remove = Vec::new();
@@ -165,7 +180,7 @@ impl Parts {
                 }
                 narrowed.push((rest.file, rest.offset));
                 insert.push(rest.clone());
-                parts.push(rest);
+                parts.push(rest.clone());
             }
             parts.extend(list[taken..].iter().cloned());
             if let Some(whole) = whole {
@@ -202,16 +217,43 @@ impl Parts {
         Ok(resume.is_none())
     }
 
-    /// `part` without its rows at or below `after`, listed from its first row above it
-    /// with what the level rules sum of the rest; `None` where no row is above it.
-    fn narrow<F: FileLayer + super::RunFiles>(
+    /// Reads the tails of inputs that straddle the output boundary before changing the
+    /// layout. The reader and the completed tails stay with this merge across calls.
+    pub(crate) fn read_tails<F: FileLayer + super::RunFiles>(
         &self,
         files: &mut F,
-        part: &Part,
-        after: &[u8],
-    ) -> Result<Option<Part>, Refusal> {
-        let bounds = (Bound::Excluded(after), Bound::Unbounded);
-        let mut chain = Chain::new(Rc::new(vec![part.clone()]), bounds, false, false, 256 << 10);
+        lists: &[Rc<Vec<Part>>],
+        starts: &[usize],
+        ending: &mut Ending,
+    ) -> Result<bool, Refusal> {
+        let Some(boundary) = ending.written.stopped.as_deref() else {
+            return Ok(true);
+        };
+        #[cfg(any(test, feature = "observe"))]
+        if self.seed == super::Seed::Unnarrowed {
+            return Ok(true);
+        }
+        for (list, &start) in lists.iter().zip(starts).skip(ending.tails.len()) {
+            let tail = match straddling(&list[start..], boundary) {
+                Some(part) => {
+                    let reader = ending
+                        .reader
+                        .get_or_insert_with(|| RowsOfPart::new(part, super::walk::READ_WINDOW));
+                    let Some(rows) = reader.read(self, files, Bound::Excluded(boundary))? else {
+                        return Ok(false);
+                    };
+                    ending.reader = None;
+                    self.narrow(part, rows)?
+                }
+                None => None,
+            };
+            ending.tails.push(tail);
+        }
+        Ok(true)
+    }
+
+    /// A part's listed tail and the sums of its remaining rows.
+    fn narrow(&self, part: &Part, rows: Vec<PartRow>) -> Result<Option<Part>, Refusal> {
         let mut rest = Part {
             file: part.file,
             offset: part.offset,
@@ -220,16 +262,13 @@ impl Parts {
             ..Part::default()
         };
         let (mut run, mut put) = (0, false);
-        loop {
-            chain.fill(self, files, bounds)?;
-            let Some((key, value)) = chain.entry() else {
-                break;
-            };
+        let mut summary = Vec::new();
+        for (key, value, _, pointed) in rows {
             if rest.rows == 0 {
                 rest.first = key.to_vec();
             }
             rest.last.clear();
-            rest.last.extend_from_slice(key);
+            rest.last.extend_from_slice(&key);
             rest.rows += 1;
             if value.is_none() {
                 rest.deletes += 1;
@@ -241,14 +280,15 @@ impl Parts {
             } else {
                 (run, put) = (0, true);
             }
-            if chain.pointer() {
-                let pointer = super::values::Pointer::decode(value.unwrap_or_default())?;
+            if pointed {
+                let pointer = super::values::Pointer::decode(value.as_deref().unwrap_or_default())?;
                 rest.values += u64::from(pointer.length);
                 rest.named |= pointer.bit();
+                summary.push((pointer.file, pointer.length));
             }
-            chain.advance();
         }
         rest.trailing_deletes = run;
+        self.save_summary(&rest, summary);
         Ok((rest.rows > 0).then_some(rest))
     }
 

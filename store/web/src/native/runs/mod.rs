@@ -32,6 +32,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+mod budget;
 mod clean;
 mod hold;
 #[cfg(feature = "observe")]
@@ -208,7 +209,9 @@ pub(crate) struct Parts {
     /// worker serves requests (LLP 1172.026.004.002.002 §2.6).
     relocating: Option<relocate::Relocating>,
     values_stalled: bool,
-    confirmed: RefCell<BTreeMap<(u32, u64, Vec<u8>), Rc<Vec<values::Pointer>>>>,
+    summaries: relocate::Summaries,
+    pending_summaries: RefCell<relocate::Summaries>,
+    confirming: Option<relocate::Confirming>,
     serving: bool,
     /// The value files the last choice found named by more parts than R allows.
     marked: BTreeSet<u32>,
@@ -256,6 +259,8 @@ pub(crate) struct Parts {
     /// Bytes read from the run files, and their count where the call in progress began.
     read: Cell<u64>,
     call_from: u64,
+    read_stalled: Cell<bool>,
+    job_pages: RefCell<budget::JobPages>,
     /// Set while a seeded second holder's job is built whole.
     #[cfg(any(test, feature = "observe"))]
     whole: bool,
@@ -361,6 +366,9 @@ pub struct Counts {
     /// owed merges, part bytes read to confirm candidates, parts rewritten that moved no
     /// pointer, and slices.
     pub values: [u64; 7],
+    /// Bytes in ordered file-and-length pairs, and rewrite visits and row scans.
+    pub summary_bytes: u64,
+    pub relocation_parts: [u64; 2],
     /// The most a retired file's rewritten part bytes exceeded its plan's R, and the most
     /// a plan's R exceeded the bound it was taken under.
     pub plan: i64,
@@ -511,6 +519,8 @@ pub enum Seed {
     WholeCall,
     /// A relocation appends, syncs and publishes in the call that begins it.
     RelocationInOneCall,
+    /// Reads the chosen relocation part a second time before it is rewritten.
+    RelocationReadsTwice,
     /// A flush begins while another job holds appends.
     TwoHolders,
     /// A holder is kept after a call refused before its first visible write.
@@ -613,7 +623,9 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             stalled: false,
             relocating: None,
             values_stalled: false,
-            confirmed: RefCell::default(),
+            summaries: BTreeMap::new(),
+            pending_summaries: RefCell::default(),
+            confirming: None,
             serving: false,
             marked: BTreeSet::new(),
             frozen_last: None,
@@ -645,6 +657,8 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             building: None,
             read: Cell::new(0),
             call_from: 0,
+            read_stalled: Cell::new(false),
+            job_pages: RefCell::default(),
             #[cfg(any(test, feature = "observe"))]
             whole: false,
             unsynced: BTreeSet::new(),
@@ -720,6 +734,14 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             let queue = p.writes.borrow();
             (counts.built[0], counts.memory) = (queue.pushed(), queue.memory() + p.walk_held());
             counts.building = p.holder_builds();
+            let mut summaries = BTreeSet::new();
+            counts.summary_bytes = p
+                .summaries
+                .values()
+                .chain(p.pending_summaries.borrow().values())
+                .filter(|summary| summaries.insert(Rc::as_ptr(summary).cast::<relocate::Named>()))
+                .map(|summary| std::mem::size_of_val(&summary[..]) as u64)
+                .sum();
             counts
         })
     }
@@ -877,8 +899,16 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
     /// no spare, then the flush of a frozen log, then a merge between levels, then
     /// cleaning. A freeze appends no part, so it goes before the staging and keeps the time
     /// it falls due; no other job begins, and nothing is staged, while a job holds appends.
+    /// The latest job step spent the call on reads and left another step owed.
+    pub fn read_split(&self) -> bool {
+        self.parts
+            .as_ref()
+            .is_some_and(|parts| parts.read_stalled.get())
+    }
+
     fn slice(&mut self, force: bool) -> Result<bool, Refusal> {
         let parts = self.parts.as_mut().expect("a layout");
+        parts.read_stalled.set(false);
         let s = &mut self.store;
         #[cfg(feature = "observe")]
         {
@@ -940,14 +970,13 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
         let ran = if s.state.frozen.is_some() {
             let job = parts.flush_job(&s.options);
             let job = job.or_else(|| parts.merge_job(&s.options)).expect("a job");
-            let kind = if job.frozen { 1 } else { 2 };
-            parts.begin(s, kind, |p, s| p.run_job(s, job))
+            parts.begin(s, hold::Work::Runs(job))
         } else if let Some(job) = parts.merge_job(&s.options) {
-            parts.begin(s, 2, |p, s| p.run_job(s, job))
+            parts.begin(s, hold::Work::Runs(job))
         } else if parts.values_owed() {
-            parts.begin(s, 4, Parts::clean_values)
+            parts.begin(s, hold::Work::Relocation)
         } else if parts.cleaning_owed() {
-            parts.begin(s, 3, Parts::clean)
+            parts.begin(s, hold::Work::Cleaning)
         } else {
             #[cfg(feature = "observe")]
             if parts.maintenance == Maintenance::None {
@@ -1079,6 +1108,7 @@ impl Parts {
         }
         let mut header = [0; super::RUN_HEADER];
         files.read(file, 0, &mut header).map_err(file_error)?;
+        self.read.set(self.read.get() + header.len() as u64);
         #[allow(unused_mut)]
         let (mut store, mut id) = (self.store, named.id);
         #[cfg(any(test, feature = "observe"))]

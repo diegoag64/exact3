@@ -1766,6 +1766,7 @@ grow = [
     [116, "A part's rows hold a value or a 20-byte pointer to a value kept apart (LLP 1172.026.004.002.002 §2.2): the flag, the entry and block encoders and the cursor that read and write a pointer, behind macros that read as format 1's alone where the native store is not built, so the web's modules stay byte-identical. 5,637 to 5,753 counted lines."],
     [31, "CRC-32 by the processor's instructions where it has them for the polynomial: AArch64's CRC extension, detected as CRC-32C's are and known at compile time on Apple arm64 (LLP 1172.026.004.002.001 §6). 5,753 to 5,784 counted lines."],
     [13, "An open of native format 2 hands back no file its layout names, through a host's kept files, so its quota asks no run file's length; the web's build keeps format 1's filter."],
+    [102, "A forward native cursor retains its positioned block across a read yield and admits index and data separately. The web build omits the native cursor. 5797 to 5899 counted lines."],
 ]
 
 [[piece]]
@@ -1784,6 +1785,7 @@ grow = [
     [201, "A checked part-table page exposes its decoded entries and charge to the native reader. A gather groups its keys along one walk and a range retains one path as it visits successive parts."],
     [11, "A part's leaf entry carries its value bytes and the set of value files its pointers name, and a run's sums its value bytes (LLP 1172.026.004.002.002 §5). 1,047 to 1,058 counted lines."],
     [87, "The plan and the cutter are suspended apart from what they read and restored over the same inputs, so a job's walk goes on in a later call (LLP 1172.026.004.002.003 §9). 1,058 to 1,145 counted lines."],
+    [5, "Expose a decoded page's child references to the native job's resumable index walk. 1145 to 1150 counted lines."],
 ]
 
 [[piece]]
@@ -2440,6 +2442,8 @@ grow = [
     [37, "Plan each held append slice's reservation and hand a fresh file number to a physical log replacement. 5206 to 5243 counted lines."],
     [6, "Expose the flush record watermark and the existing append ceiling for the worker's proportional charge. 5,206 to 5,212 counted lines."],
     [5, "Expose the filled table and derive the flush charge from the holder publication steps. 5247 to 5252 counted lines."],
+    [552, "Admit maintenance reads within 512 KiB, carry the cutter and its input reads across calls, and keep eight-byte pointer summaries with published parts. Charge a read-only continuation to its job. 5254 to 5806 counted lines."],
+    [25, "Reserve only the append prefix whose source copies fit the current read allowance. 5806 to 5831 counted lines."],
 ]
 
 # Seeded refusals are kept as tests.

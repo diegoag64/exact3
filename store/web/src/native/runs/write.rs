@@ -13,7 +13,9 @@ use std::rc::Rc;
 
 use super::super::parts::table::{Table, PAGE};
 use super::super::parts::{Cutter, Limits, Out, Part, Source};
-use super::read::{Chain, PageIo};
+#[cfg(any(test, feature = "observe"))]
+use super::read::Chain;
+use super::read::{PageIo, RowsOfPart};
 use super::walk::{Walk, Walking};
 #[cfg(any(test, feature = "observe"))]
 use super::RunFile;
@@ -220,6 +222,7 @@ pub(crate) struct Encoder {
     tree: Tree,
     wide: Rc<crate::format::Wide>,
     part: Part,
+    summary: Vec<super::relocate::Named>,
     max_key: usize,
     /// The deletes at the end so far, and whether a put has been seen.
     run: u64,
@@ -235,6 +238,7 @@ impl Encoder {
             tree,
             wide,
             part: Part::default(),
+            summary: Vec::new(),
             max_key: 0,
             run: 0,
             put: false,
@@ -266,6 +270,7 @@ impl Encoder {
                 let named = super::values::Pointer::decode(bytes)?;
                 self.part.values += u64::from(named.length);
                 self.part.named |= named.bit();
+                self.summary.push((named.file, named.length));
                 self.block.push_pointer(key, bytes, hash, Some(&self.wide));
             }
             _ => self.block.push(key, value, hash, Some(&self.wide)),
@@ -291,7 +296,10 @@ impl Encoder {
     }
 
     /// The part's bytes, and the part as a table lists it but for its place.
-    pub(crate) fn finish(mut self, last: u64) -> Result<(Vec<u8>, Part), Refusal> {
+    pub(crate) fn finish(
+        mut self,
+        last: u64,
+    ) -> Result<(Vec<u8>, Part, Vec<super::relocate::Named>), Refusal> {
         self.end_block()?;
         loop {
             let at = self.bytes.len() as u64;
@@ -310,7 +318,7 @@ impl Encoder {
         self.part.trailing_deletes = self.run;
         self.part.length = u32::try_from(self.bytes.len()).map_err(|_| Refusal::Full)?;
         self.part.checksum = checksum;
-        Ok((self.bytes, self.part))
+        Ok((self.bytes, self.part, self.summary))
     }
 }
 
@@ -323,12 +331,6 @@ impl Parts {
         job: Job,
     ) -> Result<(), Refusal> {
         let files = s.files.get_mut();
-        required_writer(
-            files,
-            s.state,
-            #[cfg(test)]
-            s.defect,
-        )?;
         for at in 0..self.list.len() {
             self.load(files, at)?;
         }
@@ -372,6 +374,7 @@ impl Parts {
             resume,
             log,
             walking: Walking::new(walk),
+            ending: None,
         };
         self.walk_job(s, Box::new(walked))
     }
@@ -385,29 +388,43 @@ impl Parts {
     ) -> Result<(), Refusal> {
         let files = s.files.get_mut();
         let merge = w.job.to > w.job.from;
-        let written = {
-            let frozen = w.job.frozen.then(|| Frozen::of(&s.frozen).from(w.log));
-            let Walked {
-                job,
-                lists,
-                starts,
-                out,
-                walking,
-                ..
-            } = &mut *w;
-            let older: Vec<&[Part]> = (lists[job.to..].iter()).map(|l| &l[..]).collect();
-            let inputs: Vec<&[Part]> = match merge {
-                true => (lists[job.from..job.to].iter().zip(starts.iter()))
-                    .map(|(l, &s)| &l[s..])
-                    .collect(),
-                false => Vec::new(),
+        if w.ending.is_none() {
+            let written = {
+                let frozen = w.job.frozen.then(|| Frozen::of(&s.frozen).from(w.log));
+                let Walked {
+                    job,
+                    lists,
+                    starts,
+                    out,
+                    walking,
+                    ..
+                } = &mut *w;
+                let older: Vec<&[Part]> = (lists[job.to..].iter()).map(|l| &l[..]).collect();
+                let inputs: Vec<&[Part]> = match merge {
+                    true => (lists[job.from..job.to].iter().zip(starts.iter()))
+                        .map(|(l, &s)| &l[s..])
+                        .collect(),
+                    false => Vec::new(),
+                };
+                self.walk(files, &inputs, &older, frozen.as_ref(), out, walking)?
             };
-            self.walk(files, &inputs, &older, frozen.as_ref(), out, walking)?
-        };
-        let Some(written) = written else {
+            let Some(written) = written else {
+                self.building = Some(super::hold::Building::Walk(w));
+                return Ok(());
+            };
+            w.ending = Some(super::slice::Ending::new(written));
+        }
+        if merge
+            && !self.read_tails(
+                files,
+                &w.lists[w.job.from..w.job.to],
+                &w.starts,
+                w.ending.as_mut().unwrap(),
+            )?
+        {
             self.building = Some(super::hold::Building::Walk(w));
             return Ok(());
-        };
+        }
         let Walked {
             job,
             stream,
@@ -415,12 +432,14 @@ impl Parts {
             lists,
             starts,
             resume,
+            ending,
             ..
         } = *w;
+        let ending = ending.expect("a completed walk");
         #[cfg(any(test, feature = "observe"))]
         let kind = w.kind;
         if merge {
-            let started = self.merge_end(files, &lists, job, &starts, resume, written, &mut out)?;
+            let started = self.merge_end(files, &lists, job, &starts, resume, ending, &mut out)?;
             let ended = self.merging.is_none();
             let published = Job {
                 frozen: job.frozen && ended,
@@ -432,6 +451,7 @@ impl Parts {
             let _ = started;
             return Ok(());
         }
+        let written = ending.written;
         self.account(&written.changes, None)?;
         let output = written.output;
         self.count_short(&output);
@@ -619,7 +639,8 @@ impl Parts {
         end.next_multiple_of(UNIT)
     }
 
-    /// Writes the parts the cutter has decided.
+    /// Writes the parts the cutter has decided. A moved input absorbed by the cutter
+    /// keeps its reader and the members already collected if the call ends mid-part.
     pub(crate) fn drain<F: FileLayer + RunFiles>(
         &self,
         files: &mut F,
@@ -627,70 +648,80 @@ impl Parts {
         cutter: &mut Cutter<'_>,
         writer: &mut Writer,
         out: &mut Appends,
-    ) -> Result<(), Refusal> {
-        while let Some(decided) = cutter.take() {
-            match decided {
-                Out::Move(input, index) => {
-                    writer.output.push(inputs[input][index].clone());
-                    self.count_part(1);
-                }
-                Out::Write { from, split } => {
-                    let mut members: Vec<Vec<Row>> = Vec::new();
-                    for source in from {
-                        members.push(match source {
-                            Source::Rows(n) => {
-                                let rows: Vec<Row> = writer.held.drain(..n).collect();
-                                let bytes: u64 = rows.iter().map(Row::bytes).sum();
-                                writer.bytes -= bytes;
-                                rows
-                            }
-                            Source::Part(input, index) => {
-                                let part = inputs[input][index].clone();
-                                let mut charge = Charge::default();
-                                let rows = self.rows(files, &[part])?;
-                                rows.into_iter()
-                                    .map(|(key, value, hash, pointer)| Row {
-                                        charge: charge.of(&key, value.as_deref()),
-                                        key,
-                                        value,
-                                        hash,
-                                        pointer,
-                                    })
-                                    .collect()
-                            }
+    ) -> Result<bool, Refusal> {
+        loop {
+            let mut writing = match writer.writing.take() {
+                Some(writing) => writing,
+                None => match cutter.take() {
+                    Some(Out::Move(input, index)) => {
+                        writer.output.push(inputs[input][index].clone());
+                        self.count_part(1);
+                        continue;
+                    }
+                    Some(Out::Write { from, split }) => Writing {
+                        from,
+                        split,
+                        members: Vec::new(),
+                        reader: None,
+                    },
+                    None => return Ok(true),
+                },
+            };
+            while let Some(source) = writing.from.get(writing.members.len()) {
+                let member = match *source {
+                    Source::Rows(n) => {
+                        let rows: Vec<Row> = writer.held.drain(..n).collect();
+                        writer.bytes -= rows.iter().map(Row::bytes).sum::<u64>();
+                        rows
+                    }
+                    Source::Part(input, index) => {
+                        let reader = writing.reader.get_or_insert_with(|| {
+                            RowsOfPart::new(&inputs[input][index], super::walk::READ_WINDOW)
                         });
+                        let Some(rows) = reader.read(self, files, std::ops::Bound::Unbounded)?
+                        else {
+                            writer.writing = Some(writing);
+                            return Ok(false);
+                        };
+                        writing.reader = None;
+                        let mut charge = Charge::default();
+                        rows.into_iter()
+                            .map(|(key, value, hash, pointer)| Row {
+                                charge: charge.of(&key, value.as_deref()),
+                                key,
+                                value,
+                                hash,
+                                pointer,
+                            })
+                            .collect()
                     }
-                    let rows: usize = members.iter().map(Vec::len).sum();
-                    let bytes: u64 = members.iter().flatten().map(Row::bytes).sum();
-                    let held = (writer.held.len() + rows) as u64;
-                    self.note_held(held, writer.bytes + bytes);
-                    let mut cut = split;
-                    let mut encoder = Encoder::new(self.wide.clone());
-                    let (mut seen, mut charged) = (0, 0);
-                    for member in members {
-                        encoder.end_block()?;
-                        for row in member {
-                            if cut.is_some_and(|split| seen >= split) && encoder.part.rows > 0 {
-                                cut = None;
-                                let done = std::mem::replace(
-                                    &mut encoder,
-                                    Encoder::new(self.wide.clone()),
-                                );
-                                self.place(files, out, done, writer, charged)?;
-                                charged = 0;
-                            }
-                            (seen, charged) = (seen + row.charge, charged + row.charge);
-                            let value = row.value.as_deref();
-                            encoder.push(&row.key, value, row.hash, row.pointer)?;
-                        }
+                };
+                writing.members.push(member);
+            }
+            let rows: usize = writing.members.iter().map(Vec::len).sum();
+            let bytes: u64 = writing.members.iter().flatten().map(Row::bytes).sum();
+            let held = (writer.held.len() + rows) as u64;
+            self.note_held(held, writer.bytes + bytes);
+            let mut cut = writing.split;
+            let mut encoder = Encoder::new(self.wide.clone());
+            let (mut seen, mut charged) = (0, 0);
+            for member in writing.members {
+                encoder.end_block()?;
+                for row in member {
+                    if cut.is_some_and(|split| seen >= split) && encoder.part.rows > 0 {
+                        cut = None;
+                        let done = std::mem::replace(&mut encoder, Encoder::new(self.wide.clone()));
+                        self.place(files, out, done, writer, charged)?;
+                        charged = 0;
                     }
-                    if encoder.part.rows > 0 {
-                        self.place(files, out, encoder, writer, charged)?;
-                    }
+                    (seen, charged) = (seen + row.charge, charged + row.charge);
+                    encoder.push(&row.key, row.value.as_deref(), row.hash, row.pointer)?;
                 }
             }
+            if encoder.part.rows > 0 {
+                self.place(files, out, encoder, writer, charged)?;
+            }
         }
-        Ok(())
     }
 
     fn place<F: FileLayer + RunFiles>(
@@ -701,8 +732,9 @@ impl Parts {
         writer: &mut Writer,
         _charged: u64,
     ) -> Result<(), Refusal> {
-        let (bytes, mut part) = encoder.finish(writer.last)?;
+        let (bytes, mut part, summary) = encoder.finish(writer.last)?;
         (part.file, part.offset) = out.append(files, &bytes, Cause::Part)?;
+        self.save_summary(&part, summary);
         self.count_built(part.rows);
         writer.output.push(part);
         self.count_part(0);
@@ -739,6 +771,7 @@ impl Parts {
 
     /// Every row of `parts`, which follow one another in key order, with whether it holds a
     /// pointer.
+    #[cfg(any(test, feature = "observe"))]
     pub(crate) fn rows<F: FileLayer + RunFiles>(
         &self,
         files: &mut F,
@@ -926,7 +959,15 @@ impl Parts {
 }
 
 /// The rows given to the cutter and not yet written, and the parts written so far.
+struct Writing {
+    from: Vec<Source>,
+    split: Option<u64>,
+    members: Vec<Vec<Row>>,
+    reader: Option<RowsOfPart>,
+}
+
 pub(crate) struct Writer {
+    writing: Option<Writing>,
     pub(crate) held: VecDeque<Row>,
     /// The bytes of keys and values `held` holds.
     pub(crate) bytes: u64,
@@ -940,6 +981,7 @@ impl Writer {
     /// A writer whose parts state the commit `last`.
     pub(crate) fn new(last: u64) -> Self {
         Self {
+            writing: None,
             held: VecDeque::new(),
             bytes: 0,
             output: Vec::new(),
@@ -1000,6 +1042,7 @@ pub(crate) struct Walked {
     resume: Option<super::slice::Merging>,
     log: usize,
     walking: Walking,
+    ending: Option<super::slice::Ending>,
 }
 
 impl Walked {

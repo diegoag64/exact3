@@ -116,6 +116,7 @@ pub(crate) struct Window<'a, F> {
     pub(crate) length: u64,
     /// The layout's count of bytes read from the run files.
     pub(crate) read: &'a Cell<u64>,
+    resident: Option<&'a [u8]>,
 }
 
 impl<F: FileLayer> FileLayer for Window<'_, F> {
@@ -126,6 +127,10 @@ impl<F: FileLayer> FileLayer for Window<'_, F> {
     fn read(&mut self, _: FileNumber, at: u64, out: &mut [u8]) -> Result<(), FileRefusal> {
         if at + out.len() as u64 > self.length {
             return Err(FileRefusal::ShortRead);
+        }
+        if let Some(bytes) = self.resident {
+            out.copy_from_slice(&bytes[at as usize..at as usize + out.len()]);
+            return Ok(());
         }
         self.read.set(self.read.get() + out.len() as u64);
         self.files.read(self.file, self.offset + at, out)
@@ -171,6 +176,9 @@ impl<F: FileLayer + super::RunFiles> Pages for PageIo<'_, F> {
         let hold = self.parts.seed != super::Seed::UnheldTable;
         #[cfg(not(any(test, feature = "observe")))]
         let hold = true;
+        if let Some(page) = self.parts.job_pages.borrow().get(at)? {
+            return Ok(page);
+        }
         if hold {
             if let Some(page) = self.parts.pages.borrow().get(at)? {
                 return Ok(page);
@@ -195,6 +203,7 @@ impl<F: FileLayer + super::RunFiles> Pages for PageIo<'_, F> {
         let sum = u32::from_le_bytes(page[PAGE - 4..].try_into().expect("a page's checksum"));
         let held = Rc::new(Decoded::written(page, sum)?);
         let at = out.append(self.files, page, super::write::Cause::Table)?;
+        self.parts.job_pages.borrow_mut().insert(at, held.clone());
         self.parts.pages.borrow_mut().insert(at, held);
         Ok(at)
     }
@@ -307,6 +316,15 @@ impl Parts {
         files: &mut (impl FileLayer + super::RunFiles),
         part: &Part,
     ) -> Result<Rc<Image>, Refusal> {
+        self.open_from(files, part, None)
+    }
+
+    fn open_from(
+        &self,
+        files: &mut (impl FileLayer + super::RunFiles),
+        part: &Part,
+        resident: Option<&[u8]>,
+    ) -> Result<Rc<Image>, Refusal> {
         let place = (part.file, part.offset);
         if let Some(run) = self.opened.borrow().get(&place) {
             return Ok(run.clone());
@@ -314,6 +332,7 @@ impl Parts {
         self.count_read(1);
         self.check(files, part.file, Some(false))?;
         let mut window = window(files, part, &self.read);
+        window.resident = resident;
         let file = crate::run::File {
             number: part.file,
             length: part.length.into(),
@@ -425,19 +444,27 @@ impl Parts {
         Ok(())
     }
 
-    /// Whether run `at`, or a run after it, may hold `key`: its filter's answer, which is
-    /// never no for a key it holds.
+    /// Steps through older runs without repeating a filter already checked for this key.
     pub(crate) fn may_hold(
         &self,
         files: &mut (impl FileLayer + super::RunFiles),
-        from: usize,
+        at: &mut usize,
         key: &[u8],
-    ) -> Result<bool, Refusal> {
-        for at in from..self.list.len() {
-            let Some(part) = self.find(files, at, key)? else {
+    ) -> Result<Option<bool>, Refusal> {
+        while *at < self.list.len() {
+            let Some(part) = self.find(files, *at, key)? else {
+                *at += 1;
                 continue;
             };
+            if !self.opened.borrow().contains_key(&(part.file, part.offset))
+                && !self.admits_read(Image::open_read_bound() + self.header_read(part.file))
+            {
+                return Ok(None);
+            }
             let run = self.open(files, &part)?;
+            if !self.admits_read(run.index_read_bound()) {
+                return Ok(None);
+            }
             let mut path = crate::run::Path::default();
             if run.may_hold(
                 &mut window(files, &part, &self.read),
@@ -446,10 +473,11 @@ impl Parts {
                 #[cfg(test)]
                 Defect::None,
             )? {
-                return Ok(true);
+                return Ok(Some(true));
             }
+            *at += 1;
         }
-        Ok(false)
+        Ok(Some(false))
     }
 
     pub(crate) fn range(
@@ -595,6 +623,7 @@ pub(crate) fn window<'a, F>(files: &'a mut F, part: &Part, read: &'a Cell<u64>) 
         offset: part.offset,
         length: part.length.into(),
         read,
+        resident: None,
     }
 }
 
@@ -611,6 +640,8 @@ pub(crate) struct Chain {
     most: usize,
     open: Option<(Rc<Image>, Part, Cursor)>,
     ended: bool,
+    positioned: bool,
+    resident: Vec<u8>,
 }
 
 impl Chain {
@@ -640,6 +671,8 @@ impl Chain {
             most,
             open: None,
             ended: false,
+            positioned: false,
+            resident: Vec::new(),
         }
     }
 
@@ -684,6 +717,25 @@ impl Chain {
         files: &mut (impl FileLayer + super::RunFiles),
         bounds: (Bound<&[u8]>, Bound<&[u8]>),
     ) -> Result<(), Refusal> {
+        self.fill_from(parts, files, bounds, false).map(|_| ())
+    }
+
+    pub(crate) fn fill_job(
+        &mut self,
+        parts: &Parts,
+        files: &mut (impl FileLayer + super::RunFiles),
+        bounds: (Bound<&[u8]>, Bound<&[u8]>),
+    ) -> Result<bool, Refusal> {
+        self.fill_from(parts, files, bounds, true)
+    }
+
+    fn fill_from(
+        &mut self,
+        parts: &Parts,
+        files: &mut (impl FileLayer + super::RunFiles),
+        bounds: (Bound<&[u8]>, Bound<&[u8]>),
+        bounded: bool,
+    ) -> Result<bool, Refusal> {
         while !self.ended {
             if self.open.is_none() {
                 let Some(part) = self.next_part(parts, files, bounds)? else {
@@ -707,7 +759,37 @@ impl Chain {
                     self.ended = true;
                     break;
                 }
-                let run = parts.open(files, &part)?;
+                if bounded
+                    && !parts
+                        .opened
+                        .borrow()
+                        .contains_key(&(part.file, part.offset))
+                    && !parts.admits_read(Image::open_read_bound() + parts.header_read(part.file))
+                {
+                    let Source::Listed(_, next) = &mut self.source else {
+                        unreachable!("a maintenance cursor follows a part list");
+                    };
+                    *next -= 1;
+                    return Ok(false);
+                }
+                let resident = if bounded && u64::from(part.length) > super::budget::READ_BYTES {
+                    if !parts.read_chunk(
+                        files,
+                        (part.file, part.offset, u64::from(part.length)),
+                        &mut self.resident,
+                        false,
+                    )? {
+                        let Source::Listed(_, next) = &mut self.source else {
+                            unreachable!("a maintenance cursor follows a part list");
+                        };
+                        *next -= 1;
+                        return Ok(false);
+                    }
+                    Some(&self.resident[..])
+                } else {
+                    None
+                };
+                let run = parts.open_from(files, &part, resident)?;
                 let wide = Some(parts.wide.clone());
                 let cursor =
                     Cursor::new(self.reverse, self.cached, [wide.clone(), wide], self.most);
@@ -718,22 +800,40 @@ impl Chain {
             // part whose lower rows its output already holds.
             let within = clamp(bounds, part);
             if cursor.lacks() {
-                cursor.load(
-                    run,
-                    &mut window(files, part, &parts.read),
-                    within,
-                    #[cfg(test)]
-                    Defect::None,
-                )?;
+                let mut window = window(files, part, &parts.read);
+                window.resident = (!self.resident.is_empty()).then_some(&self.resident[..]);
+                if bounded && window.resident.is_none() {
+                    if !cursor.load_forward(
+                        run,
+                        &mut window,
+                        within,
+                        &mut self.positioned,
+                        || parts.read_room(),
+                    )? {
+                        parts.read_stalled.set(true);
+                        return Ok(false);
+                    }
+                } else {
+                    cursor.load(
+                        run,
+                        &mut window,
+                        within,
+                        #[cfg(test)]
+                        Defect::None,
+                    )?;
+                }
                 continue;
             }
             match cursor.entry() {
                 Some((key, _)) if within.contains(&key) => break,
                 Some((key, _)) if self.reverse != below(within.0, key) => cursor.advance(),
-                _ => self.open = None,
+                _ => {
+                    self.open = None;
+                    self.resident.clear();
+                }
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) fn entry(&self) -> Option<(&[u8], Option<&[u8]>)> {
@@ -748,6 +848,8 @@ impl Chain {
             (&mut self.source, &self.open, self.reverse)
         {
             (*next, self.open) = (*next - 1, None);
+            self.positioned = false;
+            self.resident.clear();
         }
     }
 
@@ -766,6 +868,49 @@ impl Chain {
     pub(crate) fn advance(&mut self) {
         if let Some((_, _, cursor)) = &mut self.open {
             cursor.advance();
+        }
+    }
+}
+
+pub(crate) type PartRow = (Vec<u8>, Option<Vec<u8>>, Option<u32>, bool);
+
+/// Holds one part's rows while a bounded read goes on across calls.
+pub(crate) struct RowsOfPart {
+    chain: Chain,
+    rows: Vec<PartRow>,
+}
+
+impl RowsOfPart {
+    pub(crate) fn new(part: &Part, window: usize) -> Self {
+        Self {
+            chain: Chain::whole(vec![part.clone()], window),
+            rows: Vec::new(),
+        }
+    }
+
+    pub(crate) fn read(
+        &mut self,
+        parts: &Parts,
+        files: &mut (impl FileLayer + super::RunFiles),
+        lower: Bound<&[u8]>,
+    ) -> Result<Option<Vec<PartRow>>, Refusal> {
+        loop {
+            if !self
+                .chain
+                .fill_job(parts, files, (lower, Bound::Unbounded))?
+            {
+                return Ok(None);
+            }
+            let Some((key, value)) = self.chain.entry() else {
+                return Ok(Some(std::mem::take(&mut self.rows)));
+            };
+            self.rows.push((
+                key.to_vec(),
+                value.map(<[u8]>::to_vec),
+                self.chain.hash(),
+                self.chain.pointer(),
+            ));
+            self.chain.advance();
         }
     }
 }

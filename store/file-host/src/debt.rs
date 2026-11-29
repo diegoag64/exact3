@@ -246,10 +246,16 @@ impl Service {
         self.need[usize::from(request.light())] = true;
     }
 
-    /// A slice ran: one owed slice is paid, and none is owed once nothing is.
-    pub fn sliced(&mut self, more: bool) {
+    /// An ordinary step pays one owed call. A job split at its read allowance adds
+    /// another step to that job, which takes this call's payment.
+    pub fn sliced(&mut self, more: bool, read_split: bool) {
         self.jumped.set(0);
-        self.owed = if more { self.owed.saturating_sub(1) } else { 0 };
+        self.owed = if more {
+            let continuation = u64::from(read_split);
+            self.owed.saturating_sub(1) + continuation
+        } else {
+            0
+        };
     }
 
     pub fn needs_room(&self) -> bool {

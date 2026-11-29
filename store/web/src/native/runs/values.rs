@@ -143,6 +143,19 @@ impl Parts {
         pointer: &[u8],
     ) -> Result<Vec<u8>, Refusal> {
         let p = Pointer::decode(pointer)?;
+        self.check_value_range(p)?;
+        self.check(files, p.file, Some(true))?;
+        let mut value = vec![0; p.length as usize];
+        files
+            .read(p.file, p.offset, &mut value)
+            .map_err(file_error)?;
+        self.read.set(self.read.get() + u64::from(p.length));
+        self.count_read(2);
+        self.check_value(&value, p.checksum)?;
+        Ok(value)
+    }
+
+    pub(crate) fn check_value_range(&self, p: Pointer) -> Result<(), Refusal> {
         let named = self.files.get(&p.file).filter(|f| f.values);
         let named = named.ok_or_else(|| damage("a pointer names no listed value file"))?;
         let end = p.offset.checked_add(p.length.into());
@@ -151,20 +164,17 @@ impl Parts {
                 "a pointer names bytes past its value file's published end",
             ));
         }
-        self.check(files, p.file, Some(true))?;
-        let mut value = vec![0; p.length as usize];
-        files
-            .read(p.file, p.offset, &mut value)
-            .map_err(file_error)?;
-        self.read.set(self.read.get() + u64::from(p.length));
-        self.count_read(2);
+        Ok(())
+    }
+
+    pub(crate) fn check_value(&self, value: &[u8], expected: u32) -> Result<(), Refusal> {
         #[cfg(any(test, feature = "observe"))]
         if self.seed == super::Seed::UncheckedValues {
-            return Ok(value);
+            return Ok(());
         }
-        if checksum(&[&value]) != p.checksum {
+        if checksum(&[value]) != expected {
             return Err(damage("a value fails its pointer's checksum"));
         }
-        Ok(value)
+        Ok(())
     }
 }

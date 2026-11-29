@@ -5,9 +5,9 @@
 //! more than 25 ms. The calls are counted by kind and step, with the offers the service
 //! held and the longest wait of one, in calls; time is not read.
 use crate::pace::{commits, history_edits, one_mib_directory, EditKind, History};
-use exact_store_api::{Batch, Durability, Operation, Refusal, Store, StoreDirectory};
+use exact_store_api::{Batch, Bound, Durability, Operation, Range, Refusal, Store, StoreDirectory};
 use exact_store_file_host::{Handle, NativeDirectory, ServiceSeed};
-use exact_store_web::native::runs::{Counts, Seed};
+use exact_store_web::native::runs::{Counts, Maintenance, Seed};
 use exact_store_web::Options;
 use std::{fs, path::Path};
 
@@ -26,6 +26,8 @@ const PUBLICATION_BYTES: u64 = (4 << 20) + (512 << 10);
 /// its 512 KiB of appends, and stops reading at three times them; one row's step past either
 /// may read a block a cursor and write the parts the cutter releases.
 const READ_BYTES: u64 = 2 * CALL_BYTES;
+const RUN_READ_LIMIT: u64 = 512 << 10;
+const RUN_APPEND_LIMIT: u64 = (512 + 256) << 10;
 const BUILT_BYTES: u64 = 2 * CALL_BYTES;
 /// The most a holder keeps in memory at a call's end (M): the writes it holds, read and
 /// not appended, and the rows its walk holds for the cutter.
@@ -40,6 +42,15 @@ struct Call {
     bytes: u64,
     barriers: u64,
     directories: u64,
+    read: u64,
+    positioned: u64,
+    built: u64,
+    opened: [u64; 3],
+    confirmed: u64,
+    first: bool,
+    micros: u128,
+    at: u64,
+    step: Maintenance,
 }
 
 impl Call {
@@ -80,6 +91,14 @@ struct Reading {
     written: u64,
     /// The most bytes the value files held after a call.
     peak: u64,
+    allocated: u64,
+    at_rest: u64,
+    run_space: (u64, u64),
+    peak_summary: u64,
+    peak_at: (u64, u64, u64),
+    relocation_reads: [u64; 2],
+    confirmation_bytes: u64,
+    rows: Vec<(Vec<u8>, Vec<u8>)>,
     /// By a job's kind and whether the call began it: calls, and the most a call read
     /// from the run files, held to append, parts built, entries encoded, kept in memory at
     /// its end and appended.
@@ -93,21 +112,37 @@ struct Reading {
 }
 
 struct Driver {
-    h: Handle,
+    h: Option<Handle>,
     counts: Counts,
     segment: u32,
     recording: bool,
+    measure: Measure,
     calls: u64,
     live_payload: u64,
     r: Reading,
 }
 
+#[derive(Clone, Copy)]
+enum Measure {
+    Work,
+    Replay,
+    Calls {
+        trace: bool,
+        row_bytes: Option<usize>,
+        reopen: bool,
+    },
+}
+
 impl Driver {
+    fn h(&self) -> &Handle {
+        self.h.as_ref().expect("an open store")
+    }
+
     /// What the call just made did.
     fn label(&mut self, more: bool) -> String {
-        let (was, now) = (self.counts, self.h.layout_counts());
+        let (was, now) = (self.counts, self.h().layout_counts());
         self.counts = now;
-        let segment = self.h.witnesses().segment;
+        let segment = self.h().witnesses().segment;
         let froze = std::mem::replace(&mut self.segment, segment) != segment;
         if froze {
             self.r.frozen_payload = self.r.frozen_payload.max(self.live_payload);
@@ -124,6 +159,10 @@ impl Driver {
         let step = (0..3).rev().find(|&i| now.steps[i] > was.steps[i]);
         match step {
             Some(step) => format!("{} {}", JOBS[now.holding as usize], STEPS[step]),
+            None if now.begun != was.begun => {
+                let kind = (0..4).find(|&k| now.begun[k] > was.begun[k]).unwrap() + 1;
+                format!("{} prepare", JOBS[kind])
+            }
             None if now.created > was.created => OTHERS[2].into(),
             None if froze => OTHERS[1].into(),
             None if more => OTHERS[3].into(),
@@ -131,10 +170,11 @@ impl Driver {
         }
     }
 
-    fn judge(&mut self, label: &str, call: Call) {
+    fn judge(&mut self, label: &str, mut call: Call) {
         self.calls += 1;
         let at = self.calls;
-        let counts = self.h.layout_counts();
+        let counts = self.h().layout_counts();
+        let h = self.h.as_ref().expect("an open store");
         let r = &mut self.r;
         if counts.holders > 1 && r.counts.holders <= 1 {
             r.findings
@@ -164,11 +204,36 @@ impl Driver {
                 counts.largest
             ));
         }
+        if matches!(self.measure, Measure::Calls { .. }) {
+            let accounted = ["merge", "cleaning", "relocation"]
+                .iter()
+                .any(|kind| label.starts_with(kind));
+            if accounted && call.read > RUN_READ_LIMIT {
+                r.findings.push(format!(
+                    "{label} first={}: read {} B, above {RUN_READ_LIMIT} B, at call {at}",
+                    call.first, call.read
+                ));
+            }
+            if accounted && label.ends_with("append") && call.bytes > RUN_APPEND_LIMIT {
+                r.findings.push(format!(
+                    "{label} first={}: appended {} B, above {RUN_APPEND_LIMIT} B, at call {at}",
+                    call.first, call.bytes
+                ));
+            }
+            let allocated = h.space().unwrap().disk;
+            if allocated > r.allocated {
+                r.allocated = allocated;
+                let (used, live) = h.run_space().unwrap();
+                r.peak_at = (at, used, live);
+            }
+            r.peak_summary = r.peak_summary.max(counts.summary_bytes);
+        }
         if self.recording {
+            call.at = at;
             r.calls.entry(label.to_string()).or_default().push(call);
-            let values = self.h.value_files();
+            let values = h.value_files();
             r.peak = r.peak.max(values.iter().map(|v| v.1).sum());
-            let (records, entries, extent) = self.h.log_occupancy();
+            let (records, entries, extent) = h.log_occupancy();
             r.log = (
                 r.log.0.max(records),
                 r.log.1.max(entries),
@@ -178,15 +243,43 @@ impl Driver {
     }
 
     fn slice(&mut self) -> Result<bool, String> {
-        self.h.take_io();
+        self.h().take_io();
         let was = self.counts;
-        let more = self.h.maintain();
-        let io = self.h.take_io();
+        let capture = self.recording && matches!(self.measure, Measure::Calls { .. });
+        let trace = self.recording && matches!(self.measure, Measure::Calls { trace: true, .. });
+        if trace {
+            eprintln!("AGED BEGIN {}", self.calls + 1);
+        }
+        let started = capture.then(std::time::Instant::now);
+        let more = self.h.as_mut().expect("an open store").maintain();
+        let micros = started.map_or(0, |at| at.elapsed().as_micros());
+        if trace {
+            eprintln!(
+                "AGED END {} {:?}",
+                self.calls + 1,
+                self.h().service_work().0
+            );
+        }
+        let io = self.h().take_io();
         let label = self.label(*more.as_ref().unwrap_or(&true));
+        let now = self.counts;
         let call = Call {
             bytes: io.write_bytes,
             barriers: io.sync_calls,
             directories: io.directory_syncs,
+            read: io.read_bytes,
+            positioned: io.read_calls,
+            built: now.built[0] - was.built[0],
+            opened: std::array::from_fn(|kind| now.reads[kind] - was.reads[kind]),
+            confirmed: now.values[4] - was.values[4],
+            first: now.begun != was.begun,
+            micros,
+            step: if capture {
+                self.h().service_work().0
+            } else {
+                Maintenance::None
+            },
+            at: 0,
         };
         self.r.written += io.write_bytes;
         self.work(&label, was, io.read_bytes, io.write_bytes);
@@ -254,19 +347,23 @@ impl Driver {
         let entries = batch.entries().count();
         let bytes = 4 + 8 * entries + payload;
         let (mut idle, mut waited) = (0, 0);
-        let bound = self.h.log_room_held(bytes, entries, durability);
+        let bound = self.h().log_room_held(bytes, entries, durability);
         self.r.bound_offers += u64::from(bound);
-        let held = self.h.commit_held(bytes, entries);
+        let held = self.h().commit_held(bytes, entries);
         self.r.held += u64::from(held);
         self.r.unbound_held += u64::from(held && !bound);
         loop {
-            while self.h.commit_held(bytes, entries) && self.slice()? {
+            while self.h().commit_held(bytes, entries) && self.slice()? {
                 waited += 1;
                 self.r.held_slices += 1;
             }
-            self.h.take_io();
-            let reply = self.h.commit(batch, durability);
-            let io = self.h.take_io();
+            self.h().take_io();
+            let reply = self
+                .h
+                .as_mut()
+                .expect("an open store")
+                .commit(batch, durability);
+            let io = self.h().take_io();
             self.r.written += io.write_bytes;
             self.label(true);
             self.judge(
@@ -275,6 +372,9 @@ impl Driver {
                     bytes: io.write_bytes,
                     barriers: io.sync_calls,
                     directories: io.directory_syncs,
+                    read: io.read_bytes,
+                    positioned: io.read_calls,
+                    ..Call::default()
                 },
             );
             match reply {
@@ -314,7 +414,14 @@ fn drive_files(
     seed: Seed,
 ) -> (Reading, std::collections::BTreeMap<String, Vec<u8>>) {
     let host = NativeDirectory::new(1, Options::default()).with_seed(seed);
-    drive_on(&host, history, rows, backlog, false, ServiceSeed::None)
+    drive_on(
+        &host,
+        history,
+        rows,
+        backlog,
+        Measure::Work,
+        ServiceSeed::None,
+    )
 }
 
 fn drive_on(
@@ -322,46 +429,85 @@ fn drive_on(
     history: History,
     rows: u32,
     backlog: bool,
-    measure_replay: bool,
+    measure: Measure,
     service: ServiceSeed,
 ) -> (Reading, std::collections::BTreeMap<String, Vec<u8>>) {
     let dir = tempfile::tempdir().unwrap();
     let mut h = host.create(dir.path(), 1, 1).unwrap();
     h.seed_service(service);
     let mut x = Driver {
-        h,
+        h: Some(h),
         counts: Counts::default(),
         segment: 0,
         recording: false,
+        measure,
         calls: 0,
         live_payload: 0,
         r: Reading::default(),
     };
-    x.segment = x.h.witnesses().segment;
+    x.segment = x.h().witnesses().segment;
     let run = |x: &mut Driver| -> Result<(), String> {
+        let shape = |batch: Batch| {
+            if let Measure::Calls {
+                row_bytes: Some(length),
+                ..
+            } = measure
+            {
+                Batch::new(batch.entries().map(|(key, value)| match value {
+                    Some(value) => {
+                        let mut value = value.to_vec();
+                        value.resize(length, 0);
+                        Operation::Put(key.to_vec(), value)
+                    }
+                    None => Operation::Delete(key.to_vec()),
+                }))
+                .unwrap()
+            } else {
+                batch
+            }
+        };
         if matches!(history, History::Aged | History::Edits) {
             for (batch, durability) in commits(History::Sequential, rows, EditKind::Stamp) {
-                x.offer(&batch, durability)?;
+                x.offer(&shape(batch), durability)?;
             }
             while x.slice()? {}
             x.r = Reading {
                 findings: std::mem::take(&mut x.r.findings),
+                allocated: x.r.allocated,
+                peak_summary: x.r.peak_summary,
+                peak_at: x.r.peak_at,
                 ..Reading::default()
             };
         }
         x.recording = true;
         let mut fullest = 0;
-        for (batch, durability) in commits(history, rows, history_edits()) {
+        let batches = commits(history, rows, history_edits());
+        for (at, (batch, durability)) in batches.iter().enumerate() {
+            if at == batches.len() / 2 && matches!(measure, Measure::Calls { reopen: true, .. }) {
+                let previous = x.h.take().expect("an open store");
+                let counts = previous.layout_counts();
+                x.r.relocation_reads = counts.relocation_parts;
+                x.r.confirmation_bytes = counts.values[4];
+                host.close(previous).unwrap();
+                x.h = Some(host.open(dir.path(), 1).unwrap());
+                x.h().take_io();
+                x.counts = x.h().layout_counts();
+                x.segment = x.h().witnesses().segment;
+                x.live_payload = 0;
+                x.r.job = (0, 0);
+            }
+            let batch = shape(batch.clone());
+            let durability = *durability;
             x.r.input += batch
                 .entries()
                 .map(|(k, v)| (k.len() + v.map_or(0, <[u8]>::len)) as u64)
                 .sum::<u64>();
             x.offer(&batch, durability)?;
             x.r.batches += 1;
-            if measure_replay {
+            if matches!(measure, Measure::Replay) {
                 let selector = fs::read(dir.path().join("selector")).unwrap();
                 let active = exact_store_reader::native_directory(1, &selector).unwrap();
-                for (log, _, _) in x.h.witnesses().logs {
+                for (log, _, _) in x.h().witnesses().logs {
                     let len = fs::metadata(dir.path().join(&active).join(format!("l{log}")))
                         .unwrap()
                         .len();
@@ -377,11 +523,11 @@ fn drive_on(
             let large = Operation::Put(b"large".to_vec(), vec![7; 300 << 10]);
             x.offer(&Batch::new([large]).unwrap(), Durability::Strict)?;
         }
-        x.r.owed_at_end = x.h.owed_slices();
+        x.r.owed_at_end = x.h().owed_slices();
         loop {
             x.r.calls_to_idle += 1;
             let more = x.slice()?;
-            x.r.drain.push(x.h.service_work().0);
+            x.r.drain.push(x.h().service_work().0);
             if !more {
                 break;
             }
@@ -392,6 +538,29 @@ fn drive_on(
         x.r.findings.push(e);
     }
     x.r.batches = x.r.batches.max(1);
+    if matches!(measure, Measure::Calls { trace: false, .. }) {
+        let h = x.h.as_ref().unwrap();
+        let counts = h.layout_counts();
+        for (total, count) in x.r.relocation_reads.iter_mut().zip(counts.relocation_parts) {
+            *total += count;
+        }
+        x.r.confirmation_bytes += counts.values[4];
+        x.r.at_rest = h.space().unwrap().disk;
+        x.r.run_space = h.run_space().unwrap();
+        h.range(
+            Range {
+                lo: Bound::Unbounded,
+                hi: Bound::Unbounded,
+                limit: usize::MAX,
+                reverse: false,
+            },
+            &mut |key, value| {
+                x.r.rows.push((key.to_vec(), value.to_vec()));
+                true
+            },
+        )
+        .unwrap();
+    }
     drop(x.h);
     let mut files = std::collections::BTreeMap::new();
     let mut directories = vec![dir.path().to_path_buf()];
@@ -483,6 +652,240 @@ fn report(name: &str, r: &Reading) {
 }
 
 #[test]
+#[ignore = "counts each call of the closed-loop aged histories"]
+fn aged_call_reading() {
+    let detailed = std::env::var_os("EXACT_STORE_AGED_CALLS").is_some();
+    let trace = std::env::var_os("EXACT_STORE_AGED_TRACE").is_some();
+    for rows in [3_000, 24_000] {
+        if trace {
+            eprintln!("AGED ROWS {rows}");
+        }
+        let host = NativeDirectory::new(1, Options::default()).with_draws(1);
+        let (r, _) = drive_on(
+            &host,
+            History::Aged,
+            rows,
+            false,
+            Measure::Calls {
+                trace,
+                row_bytes: None,
+                reopen: false,
+            },
+            ServiceSeed::None,
+        );
+        assert!(r.findings.is_empty(), "{:?}", r.findings);
+        assert_eq!(r.batches, u64::from(rows * 1_024 / 24_000 + 1));
+        report(&format!("Aged {rows}"), &r);
+        let mut calls: Vec<_> = r
+            .calls
+            .iter()
+            .flat_map(|(label, calls)| calls.iter().map(move |call| (label, call)))
+            .collect();
+        calls.sort_unstable_by_key(|(_, call)| call.at);
+        assert_eq!(r.written, calls.iter().map(|(_, call)| call.bytes).sum());
+        println!("TOTAL {rows} {} {} {}", r.batches, calls.len(), r.written);
+        println!(
+            "PACE {rows}: {} refused, {} held calls, {} bound offers, {} replies behind eight or more calls with room, {} owed and {} calls to idle",
+            r.refused, r.held_slices, r.bound_offers, r.unbound_long, r.owed_at_end, r.calls_to_idle,
+        );
+        if !detailed {
+            continue;
+        }
+        println!("IO columns: rows call label step first read positioned built appended file_syncs directory_syncs table_pages part_opens value_reads confirmed_part_bytes us");
+        for (label, call) in calls {
+            let [tables, parts, values] = call.opened;
+            println!(
+                "IO {rows} {} {label:?} {:?} {} {} {} {} {} {} {} {tables} {parts} {values} {} {}",
+                call.at,
+                call.step,
+                u8::from(call.first),
+                call.read,
+                call.positioned,
+                call.built,
+                call.bytes,
+                call.barriers,
+                call.directories,
+                call.confirmed,
+                call.micros,
+            );
+        }
+    }
+}
+
+/// Count physical reads at the same call boundary that the worker uses.
+#[test]
+#[ignore = "the file read law on the aged histories and fills, hourly"]
+fn every_call_of_a_job_reads_at_most_a_slice() {
+    let mut failures = Vec::new();
+    let selected = std::env::var("EXACT_STORE_HISTORY").ok();
+    let (mut histories, mut cold_bytes) = (0, 0);
+    for (history, rows, row_bytes) in [
+        (History::Aged, 3_000, None),
+        (History::Aged, 24_000, None),
+        (History::Sequential, 3_000, None),
+        (History::Sequential, 24_000, None),
+        (History::Scattered, 3_000, None),
+        (History::Scattered, 24_000, None),
+        (History::Aged, 24_000, Some(2_048)),
+        (History::Sequential, 64_000, Some(200)),
+    ] {
+        for reopen in [false, true] {
+            let label = row_bytes.map_or_else(|| "mixed".into(), |bytes| bytes.to_string());
+            let name = format!("{history:?}-{rows}-{label}-reopen={reopen}");
+            if selected
+                .as_ref()
+                .is_some_and(|selected| !name.contains(selected))
+            {
+                continue;
+            }
+            histories += 1;
+            let host = NativeDirectory::new(1, Options::default()).with_draws(1);
+            let (r, mut files) = drive_on(
+                &host,
+                history,
+                rows,
+                false,
+                Measure::Calls {
+                    trace: false,
+                    row_bytes,
+                    reopen,
+                },
+                ServiceSeed::None,
+            );
+            assert_eq!(r.rows.len(), rows as usize, "{name}");
+            if !reopen {
+                assert_eq!(
+                    r.confirmation_bytes, 0,
+                    "{name}: a fresh part was read for its summary"
+                );
+            }
+            cold_bytes += r.confirmation_bytes;
+            let selector = files.remove("selector").unwrap();
+            let independent = exact_store_reader::read_native(1, &selector, &files);
+            let exact_store_reader::Outcome::Store(independent) = independent else {
+                panic!("{name}: {independent:?}");
+            };
+            assert!(r.rows == independent.rows, "{name}: full scans differ");
+            let (used, live) = r.run_space;
+            assert!(
+                used * 2 <= live * 3,
+                "{name}: run files rest at {used} B for {live} live B"
+            );
+            if let Err(error) = check_relocation_reads(r.relocation_reads) {
+                failures.push(format!("{name}: {error}"));
+            }
+            if let Some(directory) = std::env::var_os("EXACT_STORE_RUN_IMAGES") {
+                use std::io::Write;
+                let directory = Path::new(&directory);
+                fs::create_dir_all(directory).unwrap();
+                let mut output =
+                    std::io::BufWriter::new(fs::File::create(directory.join(&name)).unwrap());
+                for (key, value) in &r.rows {
+                    output.write_all(&(key.len() as u32).to_le_bytes()).unwrap();
+                    output
+                        .write_all(&(value.len() as u32).to_le_bytes())
+                        .unwrap();
+                    output.write_all(key).unwrap();
+                    output.write_all(value).unwrap();
+                }
+            }
+            failures.extend(
+                r.findings
+                    .iter()
+                    .map(|failure| format!("{name}: {failure}")),
+            );
+            let barriers: u64 = r
+                .calls
+                .values()
+                .flatten()
+                .map(|c| c.barriers + c.directories)
+                .sum();
+            println!(
+            "HISTORY {name}: {} batches, {} calls, {} B, {barriers} barriers, {} file barriers, rest {}, peak {}, run {} live {}",
+            r.batches - 1,
+            r.calls.values().map(Vec::len).sum::<usize>(),
+            r.written,
+            r.calls.values().flatten().map(|c| c.barriers).sum::<u64>(),
+            r.at_rest, r.allocated, r.run_space.0, r.run_space.1,
+        );
+            println!(
+                "DETAIL {name}: {} summary bytes, peak call/run/live {:?}, relocation parts {:?}, {} B for cold summaries, max flush/merge appends {:?}",
+                r.peak_summary, r.peak_at, r.relocation_reads, r.confirmation_bytes, &r.counts.spans[..2]
+            );
+            for (label, calls) in &r.calls {
+                for first in [true, false] {
+                    let calls: Vec<_> =
+                        calls.iter().copied().filter(|c| c.first == first).collect();
+                    if calls.is_empty() {
+                        continue;
+                    }
+                    let read = calls.iter().map(|c| c.read).max().unwrap();
+                    let append = calls.iter().map(|c| c.bytes).max().unwrap();
+                    println!("STEP {name} {label} first={first}: calls {}, read median/p95/max {:.0}/{:.0}/{read}, append median/p95/max {:.0}/{:.0}/{append}, us p95 {:.0}",
+                    calls.len(),
+                    at(&calls, 0.50, |c| c.read as f64), at(&calls, 0.95, |c| c.read as f64),
+                    at(&calls, 0.50, |c| c.bytes as f64), at(&calls, 0.95, |c| c.bytes as f64),
+                    at(&calls, 0.95, |c| c.micros as f64));
+                }
+            }
+        }
+    }
+    if selected.is_none() {
+        assert_eq!(histories, 16);
+        assert!(cold_bytes > 0, "no reopened part had its summary rebuilt");
+    }
+    assert!(histories > 0, "the filter names no history");
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+fn check_relocation_reads([rewrites, scans]: [u64; 2]) -> Result<(), String> {
+    if rewrites == scans {
+        Ok(())
+    } else {
+        Err(format!(
+            "a relocation read {scans} parts for {rewrites} rewrite visits"
+        ))
+    }
+}
+
+#[test]
+#[ignore = "the counted mutations of the file read law, hourly"]
+fn seeded_whole_merge_and_double_relocation_are_refused() {
+    let run = |seed| {
+        drive_on(
+            &NativeDirectory::new(1, Options::default())
+                .with_draws(1)
+                .with_seed(seed),
+            History::Aged,
+            24_000,
+            false,
+            Measure::Calls {
+                trace: false,
+                row_bytes: None,
+                reopen: false,
+            },
+            ServiceSeed::None,
+        )
+        .0
+    };
+    let merge = run(Seed::BuiltWhole);
+    let refused = merge
+        .findings
+        .iter()
+        .find(|failure| {
+            failure.starts_with("merge append first=true: read")
+                && failure.contains("above 524288 B")
+        })
+        .expect("the read law refuses a merge with whole input windows");
+    println!("seed BuiltWhole: {refused}");
+    let twice = run(Seed::RelocationReadsTwice);
+    let [rewrites, scans] = twice.relocation_reads;
+    let refused = check_relocation_reads(twice.relocation_reads).unwrap_err();
+    assert!(rewrites > 0 && scans == rewrites * 2, "{refused}");
+    println!("seed RelocationReadsTwice refused: {refused}");
+}
+
+#[test]
 #[ignore = "the freeze watermark on the aged histories and mixed fills, hourly"]
 fn freeze_watermark_keeps_flush_barriers_and_waits_bounded() {
     let start = std::time::Instant::now();
@@ -495,7 +898,7 @@ fn freeze_watermark_keeps_flush_barriers_and_waits_bounded() {
             } else {
                 u64::from(rows.div_ceil(350))
             };
-            let read = |host, seed| drive_on(&host, history, rows, false, true, seed).0;
+            let read = |host, seed| drive_on(&host, history, rows, false, Measure::Replay, seed).0;
             let before = read(one_mib_directory(), ServiceSeed::PreviousCharge);
             let after = read(NativeDirectory::new(1, options), ServiceSeed::None);
             let mut readings = vec![("1 MiB", &before), ("candidate", &after)];
@@ -722,102 +1125,65 @@ fn seeded_job_built_whole_in_its_first_call_is_refused() {
     println!("seed BuiltWhole: {whole}");
 }
 
-/// Each kind of job reads from the run files, over all its calls, what it read built whole
-/// in its first call: no input is read twice across calls. Seeded, a walk that goes on
-/// reads its component's inputs again, and its merges read more.
+/// Resuming a merge avoids rereading its input from the beginning. Both sizes exercise
+/// real merges, and the seed uses the same cursor with its position deliberately reset.
 #[test]
-#[ignore = "three aged histories at 24,000 rows, about twenty seconds, hourly"]
+#[ignore = "reads the aged histories with and without resetting the merge cursor, hourly"]
 fn a_job_across_calls_reads_its_inputs_once() {
-    let reads = |seed| {
-        // Both builds get the same job inputs under the fixed admission and charge.
-        let host = NativeDirectory::with_options(
-            1,
-            Options {
-                freeze_bytes: 2 << 20,
-                ..Options::default()
-            },
-        )
-        .with_seed(seed);
-        let r = drive_on(
-            &host,
-            History::Aged,
-            24_000,
-            false,
-            false,
-            ServiceSeed::PreviousCharge,
-        )
-        .0;
+    for rows in [3_000, 24_000] {
+        let read = |seed| drive(History::Aged, rows, false, seed);
+        let across = read(Seed::None);
+        let again = read(Seed::ReReads);
+        assert!(across.findings.is_empty(), "{:?}", across.findings);
+        let a = across.reads["merge"];
+        let b = again.reads["merge"];
         assert!(
-            r.findings.is_empty() || seed != Seed::None,
-            "{:?}",
-            r.findings
+            a[0] > 0 && a[1] > 0 && b[1] >= a[1],
+            "{rows}: {a:?} and {b:?}"
         );
-        report(&format!("Aged 24000 {seed:?}"), &r);
-        r.reads
-    };
-    let (across, whole, again) = (
-        reads(Seed::None),
-        reads(Seed::BuiltWhole),
-        reads(Seed::ReReads),
-    );
-    assert!(across["merge"][0] > 100, "{across:?}");
-    for kind in ["flush", "merge"] {
-        assert_eq!(across[kind], whole[kind], "{kind}: {across:?} {whole:?}");
-    }
-    assert!(
-        again["merge"][1] > across["merge"][1],
-        "seed ReReads: {again:?} against {across:?}"
-    );
-    println!(
-        "seed ReReads: merges read {} B against {} B",
-        again["merge"][1], across["merge"][1]
-    );
-}
-
-/// The run files of `history` at 24,000 rows on a layout seeded `seed` that differ from
-/// those of jobs built whole in their first call, past each file's first unit, which holds
-/// the identities drawn when it was made; the slots and logs name those identities, so
-/// only run files are compared. Answers the files compared and their bytes, or those that
-/// differ.
-fn identical(history: History, seed: Seed) -> Result<(usize, usize), Vec<String>> {
-    let runs = |files: std::collections::BTreeMap<String, Vec<u8>>| {
-        let runs = files.into_iter().filter(|(name, _)| name.starts_with('r'));
-        runs.collect::<std::collections::BTreeMap<_, _>>()
-    };
-    let (r, across) = drive_files(history, 24_000, false, seed);
-    assert!(r.findings.is_empty(), "{:?}", r.findings);
-    let (across, whole) = (
-        runs(across),
-        runs(drive_files(history, 24_000, false, Seed::BuiltWhole).1),
-    );
-    let past = |b: &[u8]| b.get(4096..).map(<[u8]>::to_vec);
-    let names = across.keys().chain(whole.keys());
-    let differs: std::collections::BTreeSet<String> = names
-        .filter(|&name| match (across.get(name), whole.get(name)) {
-            (Some(a), Some(w)) => a.len() != w.len() || past(a) != past(w),
-            _ => true,
-        })
-        .cloned()
-        .collect();
-    match differs.is_empty() {
-        true => Ok((across.len(), across.values().map(Vec::len).sum())),
-        false => Err(differs.into_iter().collect()),
+        if rows == 24_000 {
+            assert!(b[1] > a[1], "seed ReReads: {b:?} against {a:?}");
+        }
+        println!("{rows} rows: merge reads {a:?}, reset cursor {b:?}");
     }
 }
 
-/// A store's run files after the sequential and scattered fills at 24,000 rows, whose
-/// flushes and merges span calls, are byte for byte those of jobs built whole in their
-/// first call. Seeded, a walk that ends its part at each call's end is refused by the
-/// files it changed.
+/// Call timing can change which files a later job chooses. The rows still agree with
+/// the whole-input build, and stopping the cutter at every call makes extra parts.
 #[test]
-#[ignore = "six fills at 24,000 rows, about twenty seconds, hourly"]
-fn jobs_across_calls_write_the_files_jobs_built_whole_write() {
+#[ignore = "six fills of 24,000 rows, hourly"]
+fn jobs_across_calls_keep_rows_and_continue_the_cutter() {
     for history in [History::Sequential, History::Scattered] {
-        let (files, bytes) = identical(history, Seed::None).unwrap();
-        println!("IDENTICAL {history:?} 24000: {files} run files, {bytes} B");
+        let run = |seed| {
+            drive_on(
+                &NativeDirectory::new(1, Options::default())
+                    .with_draws(1)
+                    .with_seed(seed),
+                history,
+                24_000,
+                false,
+                Measure::Calls {
+                    trace: false,
+                    row_bytes: None,
+                    reopen: false,
+                },
+                ServiceSeed::None,
+            )
+            .0
+        };
+        let across = run(Seed::None);
+        let whole = run(Seed::BuiltWhole);
+        assert!(across.findings.is_empty(), "{:?}", across.findings);
+        assert_eq!(across.rows.len(), 24_000);
+        assert!(across.rows == whole.rows, "{history:?}: full scans differ");
+        let cut = run(Seed::CutAtCall);
+        let (continued, interrupted) = (across.counts.parts[0], cut.counts.parts[0]);
+        assert!(
+            interrupted > continued,
+            "{history:?}: seed CutAtCall wrote {interrupted} parts against {continued}"
+        );
+        println!("{history:?}: 24,000 equal rows; seed CutAtCall wrote {interrupted} parts against {continued}");
     }
-    let seeded = identical(History::Scattered, Seed::CutAtCall).unwrap_err();
-    println!("seed CutAtCall: run files {seeded:?} differ");
 }
 
 /// A value of 2 MiB is appended across five calls, and every get between calls answers

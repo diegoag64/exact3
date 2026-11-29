@@ -172,6 +172,12 @@ impl Decoded {
             .ok_or_else(bad_checksum)
     }
 
+    pub(crate) fn push_children(&self, stack: &mut Vec<Ref>) {
+        if let Node::Inner(children) = &self.node {
+            stack.extend(children.iter().rev().map(|child| child.at));
+        }
+    }
+
     /// Resident allocation, including Rc's two reference counts and owned keys.
     pub(crate) fn bytes(&self) -> usize {
         size_of::<Self>()

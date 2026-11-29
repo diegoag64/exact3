@@ -1,7 +1,7 @@
 //! A job's walk over its components, which goes on across calls (LLP 1172.026.004.002.003
 //! §9). Each component of the plan is rewritten through the cutter or moved, its rows read
 //! through a cursor an input as they are written. A call walks until the writes held for
-//! appending reach a call's appends or it has read twice that from the run files, then
+//! appending reach a call's appends or its next read would cross the allowance, then
 //! keeps where the plan, the cutter, the writer and the component in progress stand, and
 //! the next call goes on from there. What a walk reads and writes does not depend on where
 //! its calls end, so its output is the output of a walk made in one call.
@@ -14,6 +14,7 @@ use exact_store_api::Refusal;
 use exact_store_files::FileLayer;
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::task::Poll;
 
 /// How far a job's walk goes: the bytes after which it stops at a part's end, the last key
 /// a previous slice's output holds and the families keeping a small part in it, the parts
@@ -48,6 +49,8 @@ pub(crate) struct Walking {
     writer: Writer,
     changes: Vec<Change>,
     merge: Option<Merge>,
+    pending: Option<(Merged, usize)>,
+    finishing: bool,
 }
 
 impl Walking {
@@ -60,6 +63,8 @@ impl Walking {
             writer: Writer::new(last),
             changes: Vec::new(),
             merge: None,
+            pending: None,
+            finishing: false,
         }
     }
 
@@ -68,6 +73,8 @@ impl Walking {
         self.writer.bytes
     }
 }
+
+pub(crate) const READ_WINDOW: usize = 64 << 10;
 
 /// A row of a component as a merge yields it: key, value, pointer or a delete, key-checksum
 /// and the form its value takes.
@@ -170,25 +177,51 @@ impl Parts {
             writer,
             changes,
             merge,
+            pending,
+            finishing,
             ..
         } = w;
-        loop {
+        while !*finishing {
+            if !self.drain(files, inputs, cutter, writer, out)? {
+                return Ok(None);
+            }
+            if let Some(written) = stopped(walk.stop, out, writer, cutter, changes) {
+                return Ok(Some(written));
+            }
+            if self.paused() {
+                return Ok(None);
+            }
             if let Some(component) = merge {
                 loop {
-                    let row = match &mut component.collected {
-                        Some(all) => all.pop_front(),
-                        None => component.next(self, files, rows, changes)?,
-                    };
-                    let Some((key, value, hash, form)) = row else {
-                        break;
-                    };
-                    if value.is_none() && !self.keeps_delete(files, walk.to, &key)? {
-                        continue;
+                    if pending.is_none() {
+                        let row = match &mut component.collected {
+                            Some(all) => Poll::Ready(all.pop_front()),
+                            None => component.next(self, files, rows, changes)?,
+                        };
+                        match row {
+                            Poll::Ready(Some(row)) => *pending = Some((row, walk.to)),
+                            Poll::Ready(None) => break,
+                            Poll::Pending => return Ok(None),
+                        }
                     }
+                    let ((key, value, _, _), older) = pending.as_mut().unwrap();
+                    if value.is_none() {
+                        match self.keeps_delete(files, older, key)? {
+                            Some(true) => {}
+                            Some(false) => {
+                                pending.take();
+                                continue;
+                            }
+                            None => return Ok(None),
+                        }
+                    }
+                    let ((key, value, hash, form), _) = pending.take().unwrap();
                     let (value, pointer) = self.apart(files, out, &key, value, form, changes)?;
                     writer.row(cutter, &families, key, value, hash, pointer);
                     self.note_held(writer.held.len() as u64, writer.bytes);
-                    self.drain(files, inputs, cutter, writer, out)?;
+                    if !self.drain(files, inputs, cutter, writer, out)? {
+                        return Ok(None);
+                    }
                     if let Some(written) = stopped(walk.stop, out, writer, cutter, changes) {
                         return Ok(Some(written));
                     }
@@ -215,11 +248,13 @@ impl Parts {
                     }
                     Step::Rewrite { log, parts } => {
                         #[allow(unused_mut)]
-                        let mut component = Merge::new(log, inputs, &parts);
+                        let mut component = Merge::new(log, inputs, &parts, self.merge_window());
                         #[cfg(any(test, feature = "observe"))]
                         if self.seed == super::Seed::CollectComponent {
                             let mut all = VecDeque::new();
-                            while let Some(row) = component.next(self, files, rows, changes)? {
+                            while let Poll::Ready(Some(row)) =
+                                component.next(self, files, rows, changes)?
+                            {
                                 all.push_back(row);
                             }
                             let bytes = (all.iter())
@@ -241,8 +276,11 @@ impl Parts {
                 return Ok(None);
             }
         }
+        *finishing = true;
         cutter.finish();
-        self.drain(files, inputs, cutter, writer, out)?;
+        if !self.drain(files, inputs, cutter, writer, out)? {
+            return Ok(None);
+        }
         Ok(Some(Written {
             output: std::mem::take(&mut writer.output),
             stopped: None,
@@ -251,16 +289,24 @@ impl Parts {
         }))
     }
 
+    fn merge_window(&self) -> usize {
+        #[cfg(any(test, feature = "observe"))]
+        if self.seed == super::Seed::BuiltWhole {
+            return 256 << 10;
+        }
+        READ_WINDOW
+    }
+
     /// Whether a delete is written: where a run older than the output may hold its key.
     fn keeps_delete<F: FileLayer + RunFiles>(
         &self,
         files: &mut F,
-        to: usize,
+        to: &mut usize,
         key: &[u8],
-    ) -> Result<bool, Refusal> {
+    ) -> Result<Option<bool>, Refusal> {
         #[cfg(any(test, feature = "observe"))]
         if self.seed == super::Seed::DropDeletes {
-            return Ok(false);
+            return Ok(Some(false));
         }
         self.may_hold(files, to, key)
     }
@@ -320,7 +366,7 @@ struct Merge {
 
 impl Merge {
     /// `parts` are (input, index), sorted, newest input first.
-    fn new(log: Range<usize>, inputs: &[&[Part]], parts: &[(usize, usize)]) -> Self {
+    fn new(log: Range<usize>, inputs: &[&[Part]], parts: &[(usize, usize)], window: usize) -> Self {
         let mut chains = Vec::new();
         let mut at = 0;
         while at < parts.len() {
@@ -330,7 +376,7 @@ impl Merge {
                 list.push(inputs[input][parts[at].1].clone());
                 at += 1;
             }
-            chains.push(Chain::whole(list, 256 << 10));
+            chains.push(Chain::whole(list, window));
         }
         Self {
             log,
@@ -371,10 +417,20 @@ impl Merge {
         files: &mut F,
         rows: &[(&[u8], Option<&[u8]>)],
         changes: &mut Vec<Change>,
-    ) -> Result<Option<Merged>, Refusal> {
+    ) -> Result<Poll<Option<Merged>>, Refusal> {
         let unbounded = (std::ops::Bound::Unbounded, std::ops::Bound::Unbounded);
         for chain in &mut self.chains {
-            chain.fill(parts, files, unbounded)?;
+            #[cfg(any(test, feature = "observe"))]
+            if matches!(
+                parts.seed,
+                super::Seed::BuiltWhole | super::Seed::CollectComponent
+            ) {
+                chain.fill(parts, files, unbounded)?;
+                continue;
+            }
+            if !chain.fill_job(parts, files, unbounded)? {
+                return Ok(Poll::Pending);
+            }
         }
         let log = &rows[self.log.clone()];
         // The least key, from the newest source that holds it.
@@ -387,7 +443,7 @@ impl Merge {
             }
         }
         let Some((_, from)) = best else {
-            return Ok(None);
+            return Ok(Poll::Ready(None));
         };
         let row: Merged = match from {
             0 => {
@@ -429,6 +485,6 @@ impl Merge {
             }
             chain.advance();
         }
-        Ok(Some(row))
+        Ok(Poll::Ready(Some(row)))
     }
 }

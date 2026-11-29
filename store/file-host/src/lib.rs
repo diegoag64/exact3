@@ -473,7 +473,10 @@ impl Handle {
         let waits = self.service.waits.take();
         let mut result = self.slice(flush_log, !waits);
         if matches!(self.disk, Disk::Two(_)) {
-            self.service.sliced(*result.as_ref().unwrap_or(&true));
+            self.service.sliced(
+                *result.as_ref().unwrap_or(&true),
+                result.is_ok() && self.store.read_split(),
+            );
             // The worker comes to rest: what the rest rule owes is owed now.
             if result == Ok(false) && serving && !self.service.serving() {
                 self.store.serving(false);
