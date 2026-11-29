@@ -8,18 +8,23 @@ fn unit(generation: u64, root: Option<u64>) -> Vec<u8> {
         epoch: 1,
         next: 3,
         logs: [0, 2],
+        files: [0, 2],
+        frames: [0, UNIT as u64],
+        firsts: [0, 1],
+        epochs: [0, 1],
         ids: [0, 6],
         root: root.unwrap_or(0),
         ..Slot::default()
     };
     slot_bytes(s, root.is_some())
 }
-/// Roots of generations 1 and 2 and the two head slots.
+/// Roots of generations 1 and 2 and three head slots, two holding `heads`.
 fn slots(heads: [Option<(u64, u64)>; 2]) -> Vec<u8> {
     let mut b = [unit(1, None), unit(2, None), vec![0; UNIT]].concat();
     for h in heads {
         b.extend(h.map_or(vec![0; UNIT], |(g, r)| unit(g, Some(r))));
     }
+    b.resize(SLOTS * UNIT, 0);
     b
 }
 fn read(b: &[u8], rule: Heads) -> Result<u64, Refusal> {
@@ -41,7 +46,7 @@ fn two_heads_of_one_generation_are_refused() {
 /// A head of either generation in either slot is read; the seeded reading of the first
 /// slot alone misses the newer head in the second.
 #[test]
-fn a_head_in_either_slot_is_read() {
+fn a_head_in_each_slot_is_read() {
     for (heads, newer) in [
         ([Some((5, 2)), Some((4, 1))], 5),
         ([Some((4, 1)), Some((5, 2))], 5),
@@ -50,9 +55,14 @@ fn a_head_in_either_slot_is_read() {
     ] {
         assert_eq!(read(&slots(heads), Heads::Sound), Ok(newer));
     }
-    let seeded = read(&slots([Some((4, 1)), Some((5, 2))]), Heads::FirstSlot);
+    let mut third = slots([Some((4, 1)), None]);
+    third[5 * UNIT..6 * UNIT].copy_from_slice(&unit(5, Some(2)));
+    assert_eq!(read(&third, Heads::Sound), Ok(5));
+    let seeded = read(&third, Heads::FirstSlot);
     assert_eq!(seeded, Ok(4), "the seed must miss the second slot");
-    println!("seed: a reading of the first head slot alone took head 4 under head 5");
+    println!(
+        "seed: a reading of the first head slot alone took head 4 under head 5 in the third slot"
+    );
 }
 
 /// O7: the newest root's slot damaged under a valid head is refused, never read as the

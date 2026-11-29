@@ -7,13 +7,18 @@ type Image = BTreeMap<String, Vec<u8>>;
 const SELECTOR: u8 = 4;
 const ROOT: u8 = 5;
 const HEAD: u8 = 6;
-/// The slots file: three roots, then two heads.
-const SLOTS: usize = 5;
-/// The run files a slot names: what fits a head, whose layout begins at byte 112, at 28
-/// bytes a file.
-const SLOT_FILES: usize = (UNIT - 4 - 212) / 28;
+/// The slots file: three roots, then three heads.
+const SLOTS: usize = 6;
+/// A root's fields before its layout, and a head's, whose layout begins at byte 184.
+const ROOT_FIELDS: usize = 152;
+const HEAD_FIELDS: usize = 184;
+/// The run files a slot names: what fits a head, at 28 bytes a file after the layout's 100.
+const SLOT_FILES: usize = (UNIT - 4 - HEAD_FIELDS - 100) / 28;
 /// The header version of the slots and of every log; the selector and run files state 2.
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
+/// A host frame's data fills its unit after the frame's header; a segment frame's kind is 1.
+const HOST: usize = UNIT - FRAME;
+const SEGMENT: u8 = 1;
 /// A run file's header: format 2's header of a run, its kind at byte 16 (1 for values), the
 /// store and file identities at bytes 36 to 60, as a log's first unit holds them, and a
 /// CRC-32 of the bytes before it.
@@ -22,6 +27,7 @@ const RUN_HEADER: usize = 64;
 const VALUES: u64 = 1 << 63;
 const FRAME: usize = 64;
 const COPY_LIMIT: usize = 65536;
+const EXTENT: usize = 12 << 20;
 const MAX_FRAME: usize = 5 * 1024 * 1024;
 const FIRST: &[u8; 8] = b"ExGroup2";
 const MORE: &[u8; 8] = b"ExEntry2";
@@ -89,25 +95,71 @@ pub fn native_directory(partition: u128, selector: &[u8]) -> Option<String> {
         .then(|| format!("{:032x}", u128::from_le_bytes(store)))
 }
 
+/// A root's segment `i` (0 frozen, 1 live): the engine's log number, the file holding it,
+/// that file's identity, the offset of its frame, its first commit and its epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SegmentName {
+    log: u32,
+    file: u32,
+    id: u64,
+    frame: u64,
+    first: u64,
+    epoch: u64,
+}
+
+fn segment_of(b: &[u8], i: usize) -> SegmentName {
+    let at = 56 + 40 * i;
+    SegmentName {
+        log: u32_at(b, at).unwrap_or(0),
+        file: u32_at(b, at + 4).unwrap_or(0),
+        id: u64_at(b, at + 8).unwrap_or(0),
+        frame: u64_at(b, at + 16).unwrap_or(0),
+        first: u64_at(b, at + 24).unwrap_or(0),
+        epoch: u64_at(b, at + 32).unwrap_or(0),
+    }
+}
+
 /// A valid root's generation: its fields as §2 states them and its layout within the slot.
 fn root_generation(b: &[u8]) -> Option<u64> {
     if b.len() != UNIT || !record_header(b, ROOT) || !closed(b) {
         return None;
     }
-    let l = layout(b)?;
+    slot_generation(b, ROOT_FIELDS)
+}
+
+fn slot_generation(b: &[u8], base: usize) -> Option<u64> {
+    let l = layout(b, base)?;
     let flags = u32_at(b, 52)?;
-    let log = |j: usize| u32_at(b, 56 + 4 * j).unwrap_or(0);
-    let id = |j: usize| u64_at(b, 64 + 8 * j).unwrap_or(0);
-    // The one flag is `selected`.
-    let named = |j: usize| (log(j) == 0) == (id(j) == 0);
+    let (frozen, live) = (segment_of(b, 0), segment_of(b, 1));
+    let named = |s: SegmentName| {
+        if s.log == 0 {
+            return (s.file, s.id, s.frame, s.first, s.epoch) == (0, 0, 0, 0, 0);
+        }
+        s.file != 0
+            && s.id != 0
+            && s.first != 0
+            && (UNIT as u64..=EXTENT as u64).contains(&s.frame)
+            && s.frame.is_multiple_of(UNIT as u64)
+    };
+    let end = u64_at(b, 136)?;
+    let has_frozen = frozen.log != 0;
+    let apart = has_frozen && frozen.file != live.file;
+    let valid_end = if apart {
+        end > frozen.frame && end <= EXTENT as u64 && end.is_multiple_of(UNIT as u64)
+    } else {
+        end == 0 && (!has_frozen || (frozen.id == live.id && frozen.frame < live.frame))
+    };
+    let most = frozen.log.max(live.log).max(frozen.file).max(live.file);
     let generation = u64_at(b, 32)?;
-    // The next file number is above both logs (§15).
+    // The next file number is above every log and file it names (§15).
     (generation >= 1
-        && u32_at(b, 48)? > log(0).max(log(1))
+        && u32_at(b, 48)? > most
         && flags & !1 == 0
-        && log(1) != 0
-        && named(0)
-        && named(1)
+        && live.log != 0
+        && named(frozen)
+        && named(live)
+        && valid_end
+        && (frozen.log == 0 || frozen.log < live.log)
         && l.files.len() <= SLOT_FILES
         && b[l.used..UNIT - 4].iter().all(|v| *v == 0))
     .then_some(generation)
@@ -121,11 +173,17 @@ pub struct NativeHead {
     pub root: u64,
     /// The next file number.
     pub next: u32,
+    /// The engine's logs, frozen then live, and the log file holding each.
     pub logs: [u32; 2],
+    pub files: [u32; 2],
     pub identities: [u64; 2],
-    /// Each log's synced end.
+    /// The offset of each segment's frame in its file.
+    pub frames: [u64; 2],
+    /// The synced end of the file holding each segment.
     pub ends: [u64; 2],
     pub commit: u64,
+    /// The head was synced: a later head is not written over it until a newer one is.
+    pub synced: bool,
 }
 
 /// A head of this store whose generation can still advance; any other is ignored.
@@ -133,26 +191,35 @@ fn head_slot(b: &[u8], store: &[u8; 16]) -> Option<NativeHead> {
     if b.len() != UNIT || !record_header(b, HEAD) || !closed(b) || b[16..32] != store[..] {
         return None;
     }
-    let generation = u64_at(b, 32).filter(|&g| g >= 1 && g != u64::MAX)?;
+    let generation = slot_generation(b, HEAD_FIELDS).filter(|&g| g != u64::MAX)?;
+    let (frozen, live) = (segment_of(b, 0), segment_of(b, 1));
+    let flags = u32_at(b, 176)?;
+    let ends = [u64_at(b, 160)?, u64_at(b, 168)?];
+    if flags & !1 != 0 || u32_at(b, 180)? != 0 || frozen.file == live.file && ends[0] != ends[1] {
+        return None;
+    }
     Some(NativeHead {
         generation,
-        root: u64_at(b, 88)?,
+        root: u64_at(b, 152).filter(|&g| g > 0)?,
         next: u32_at(b, 48)?,
-        logs: [u32_at(b, 56)?, u32_at(b, 60)?],
-        identities: [u64_at(b, 64)?, u64_at(b, 72)?],
-        ends: [u64_at(b, 96)?, u64_at(b, 104)?],
-        commit: u64_at(b, 80)?,
+        logs: [frozen.log, live.log],
+        files: [frozen.file, live.file],
+        identities: [frozen.id, live.id],
+        frames: [frozen.frame, live.frame],
+        ends,
+        commit: u64_at(b, 144)?,
+        synced: flags & 1 != 0,
     })
 }
 
-/// The newer valid head; `Err` when the two valid heads share a generation.
+/// The newest valid head; `Err` when two valid heads share a generation.
 fn newer_head(store: &[u8; 16], slots: &[u8]) -> Result<Option<NativeHead>, Outcome> {
     let mut heads: Vec<NativeHead> = slots[3 * UNIT..SLOTS * UNIT]
         .chunks_exact(UNIT)
         .filter_map(|b| head_slot(b, store))
         .collect();
     heads.sort_by_key(|h| h.generation);
-    if heads.len() == 2 && heads[0].generation == heads[1].generation {
+    if heads.windows(2).any(|w| w[0].generation == w[1].generation) {
         return refuse(Rule::Manifest);
     }
     Ok(heads.pop())
@@ -249,17 +316,19 @@ fn under_head(partition: u128, selector: &[u8], slots: &Image, files: &Image) ->
     };
     if let Some((_, b)) = root {
         for i in 0..2 {
-            let (n, id) = (
-                u32_at(b, 56 + 4 * i).unwrap(),
-                u64_at(b, 64 + 8 * i).unwrap(),
-            );
+            let s = segment_of(b, i);
             let named = head.as_ref().and_then(|h| {
                 (0..2)
-                    .find(|&j| (h.logs[j], h.identities[j]) == (n, id))
+                    .find(|&j| (h.files[j], h.identities[j]) == (s.file, s.id))
                     .map(|j| h.ends[j])
             });
-            let end = usize::try_from(named.unwrap_or(UNIT as u64)).unwrap_or(usize::MAX);
-            if let Some(log) = view.get_mut(&format!("l{n}")) {
+            let minimum = if i == 0 && s.file != segment_of(b, 1).file {
+                u64_at(b, 136).unwrap_or(UNIT as u64)
+            } else {
+                segment_of(b, 1).frame
+            };
+            let end = usize::try_from(named.unwrap_or(minimum)).unwrap_or(usize::MAX);
+            if let Some(log) = view.get_mut(&format!("l{}", s.file)) {
                 log.truncate(end);
             }
         }
@@ -284,11 +353,8 @@ fn decode(
     let owner = selector_store(selector).ok_or(Outcome::CannotRecover(Rule::Missing))?;
     let file = |s: &str| files.get(s).ok_or(Outcome::CannotRecover(Rule::Missing));
     let slots = file("0")?;
-    if slots.len() != SLOTS * UNIT {
-        return refuse(Rule::Manifest);
-    }
     // A slot whose header holds under another version is a format this reader does not
-    // read: version 2's slots named a manifest file (§15).
+    // read, even when the old slots file has a different length (§15).
     let version = |u: &[u8]| {
         let h = u.get(..16).filter(|h| h[..8] == MAGIC)?;
         sealed(h).map(|_| u16::from_le_bytes([h[8], h[9]]))
@@ -296,6 +362,9 @@ fn decode(
     let other = slots.chunks_exact(UNIT).filter_map(version);
     if let Some(format) = other.into_iter().find(|&v| v != u16::from(VERSION)) {
         return Err(Outcome::Unsupported { format });
+    }
+    if slots.len() != SLOTS * UNIT {
+        return refuse(Rule::Manifest);
     }
     // Every valid root is this store's; the newest is selected, and no two share a generation.
     let mut roots = Vec::new();
@@ -324,34 +393,96 @@ fn decode(
     }
     // A counter that cannot advance is damage (§6, Counters): the last commit, the root
     // generation, the epoch and the next file number.
-    let stuck = [u64_at(root, 80), Some(generation), u64_at(root, 40)];
+    let stuck = [u64_at(root, 144), Some(generation), u64_at(root, 40)];
     if stuck.contains(&Some(u64::MAX)) || u32_at(root, 48) == Some(u32::MAX) {
         return refuse(Rule::Sequence);
     }
     parted(root, selector, files)
 }
 
-/// The logs a root names, each unpacked to format 1's log, into `virtual_files`. A log is
-/// `l<n>`, its file number.
+/// The engine's logs a root names, each segment unpacked to format 1's log into
+/// `virtual_files` by its log number (LLP 1172.026.004.002.003 §4, §6): each log file the
+/// root names is walked from the oldest segment frame it names in it, a frozen segment's
+/// file apart from the live one only to the end the root names. The live file's chain may
+/// hold one segment more than the root names, when the root names no frozen one.
 fn logs_of(root: &[u8], files: &Image, virtual_files: &mut Files) -> Result<Vec<u32>, Outcome> {
-    let mut named = Vec::new();
-    for i in 0..2 {
-        let n = u32_at(root, 56 + 4 * i).unwrap();
-        if n == 0 {
+    let (frozen, live) = (segment_of(root, 0), segment_of(root, 1));
+    let named: Vec<SegmentName> = [frozen, live].into_iter().filter(|s| s.log != 0).collect();
+    let apart = frozen.log != 0 && frozen.file != live.file;
+    let mut read: Vec<Segment> = Vec::new();
+    let mut walked: Vec<u32> = Vec::new();
+    for s in &named {
+        if walked.contains(&s.file) {
             continue;
         }
-        let id = u64_at(root, 64 + 8 * i).unwrap();
-        let name = format!("l{n}");
+        walked.push(s.file);
+        let from = named
+            .iter()
+            .filter(|o| o.file == s.file)
+            .map(|o| o.frame)
+            .min()
+            .unwrap_or(UNIT as u64);
+        let until = (apart && s.file == frozen.file).then(|| u64_at(root, 136).unwrap_or(0));
         let bytes = files
-            .get(&name)
+            .get(&format!("l{}", s.file))
             .ok_or(Outcome::CannotRecover(Rule::Missing))?;
         let mut ids = [0; 24];
         ids[..16].copy_from_slice(&root[16..32]);
-        ids[16..].copy_from_slice(&id.to_le_bytes());
-        virtual_files.insert(n, unpack_log(bytes, &ids, Chain::Sound)?);
-        named.push(n);
+        ids[16..].copy_from_slice(&s.id.to_le_bytes());
+        let from = usize::try_from(from).map_err(|_| Outcome::CannotRecover(Rule::Sequence))?;
+        let until = until.map(|u| usize::try_from(u).unwrap_or(usize::MAX));
+        if bytes.len() > EXTENT
+            || from > bytes.len()
+            || until.is_some_and(|to| to > bytes.len() || to <= from)
+        {
+            return refuse(Rule::Sequence);
+        }
+        let (mut segments, end) = unpack_log(bytes, &ids, from, until, Chain::Sound)?;
+        // A live segment whose frame no barrier covered, where its chain ends, is the
+        // root's, empty.
+        let absent = segments.iter().all(|g| g.frame as u64 != live.frame);
+        if absent && s.file == live.file && end as u64 == live.frame {
+            segments.push(Segment {
+                log: live.log,
+                frame: live.frame as usize,
+                view: engine_unit(live.epoch, live.first),
+            });
+        }
+        read.extend(segments);
     }
-    Ok(named)
+    let agrees = named.iter().zip(&read).all(|(n, s)| {
+        (n.log, n.frame, n.epoch, n.first)
+            == (
+                s.log,
+                s.frame as u64,
+                u64_at(&s.view, 16).unwrap_or(0),
+                u64_at(&s.view, 24).unwrap_or(0),
+            )
+    });
+    let extra = read.len().saturating_sub(named.len());
+    if read.len() < named.len() || !agrees || extra > usize::from(frozen.log == 0) {
+        return refuse(Rule::Sequence);
+    }
+    let mut logs = Vec::new();
+    for s in read {
+        logs.push(s.log);
+        virtual_files.insert(s.log, s.view);
+    }
+    Ok(logs)
+}
+
+/// Format 1's first unit of a log begun under `epoch` with first commit `first`.
+fn engine_unit(epoch: u64, first: u64) -> Vec<u8> {
+    let mut b = MAGIC.to_vec();
+    b.extend([1, 0, LOG, 12]);
+    let sum = crc(&b[..12]);
+    b.extend(sum.to_le_bytes());
+    b.extend(epoch.to_le_bytes());
+    b.extend(first.to_le_bytes());
+    let sum = crc(&b[16..32]);
+    b.extend(sum.to_le_bytes());
+    b.resize(UNIT, 0);
+    b
 }
 
 /// `count` bytes from `at`, skipping the eight zero bytes that begin each later unit.
@@ -371,16 +502,29 @@ fn field(data: &[u8], mut at: usize, start: usize, count: usize) -> Option<(usiz
     Some((at, b))
 }
 
+#[derive(Clone)]
 struct Frame {
     tag: [u8; 8],
     session: u64,
     origin: usize,
-    offset: usize,
+    /// The record's offset in its segment's view; none for a host frame.
+    offset: Option<usize>,
     data: Vec<u8>,
     next: usize,
 }
 
-/// A whole frame of this log (`ids`: its store and file identities) at `at`.
+impl Frame {
+    /// A host frame's primary offset, and the copy limit's charge before it in its group.
+    fn primary(&self) -> Option<usize> {
+        usize::try_from(u64_at(&self.data, 8)?).ok()
+    }
+    fn before(&self) -> Option<usize> {
+        usize::try_from(u64_at(&self.data, 16)?).ok()
+    }
+}
+
+/// A whole frame of this log (`ids`: its store and file identities) at `at`. A frame whose
+/// offset is all ones is a host frame: one unit from a unit boundary, a segment's.
 fn frame(b: &[u8], ids: &[u8; 24], at: usize) -> Option<Frame> {
     let (cursor, h) = field(b, at, at, FRAME)?;
     let tag: [u8; 8] = h[..8].try_into().ok()?;
@@ -391,13 +535,32 @@ fn frame(b: &[u8], ids: &[u8; 24], at: usize) -> Option<Frame> {
     if n > MAX_FRAME || n > b.len() - at || (tag == *FLOOR) != (n == 0) {
         return None;
     }
-    let (next, data) = field(b, cursor, at, n)?;
-    let offset = usize::try_from(u64_at(&h, 48)?).ok()?;
-    if crc32(&[&h[..60], &data]) != u32_at(&h, 60)? || (tag != *FLOOR && !one_record(offset, &data))
-    {
+    let (next, mut data) = field(b, cursor, at, n)?;
+    if crc32(&[&h[..60], &data]) != u32_at(&h, 60)? {
         return None;
     }
-    Some(Frame {
+    let raw = u64_at(&h, 48)?;
+    let offset = match raw {
+        u64::MAX => None,
+        _ => Some(usize::try_from(raw).ok()?),
+    };
+    let sound = match offset {
+        None => {
+            tag != *FLOOR
+                && n == HOST
+                && at.is_multiple_of(UNIT)
+                && data[0] == SEGMENT
+                && data[1] <= 1
+                && data[2..8].iter().all(|&x| x == 0)
+                && data[28..32].iter().all(|&x| x == 0)
+                && data[68..].iter().all(|&x| x == 0)
+        }
+        Some(o) => tag == *FLOOR || one_record(o, &data),
+    };
+    if offset.is_none() {
+        data.truncate(68);
+    }
+    sound.then_some(Frame {
         tag,
         session: u64_at(&h, 32)?,
         origin: usize::try_from(u64_at(&h, 40)?).ok()?,
@@ -442,135 +605,246 @@ fn frame_at(b: &[u8], ids: &[u8; 24], at: usize, tag: &[u8; 8]) -> Option<Frame>
 /// What a chain admits as a change of session.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Chain {
-    /// Only at unit 1 or directly after a floor's copy.
+    /// Only at the walk's first group or directly after a floor's copy.
     Sound,
     /// At any place: a seeded chain the session check refuses.
     #[cfg(test)]
     AnySession,
 }
 
-/// A group read at `place`: its session, data at the view offset `start`, whether it was
-/// read whole with its copy where it has one, and the place after it.
+/// The chain may enter a group at a named segment frame after its origin.
+#[derive(Clone, Copy)]
+struct Place {
+    place: usize,
+    origin: usize,
+}
+
 struct Group {
     session: u64,
-    data: Vec<u8>,
+    frames: Vec<Frame>,
     whole: bool,
     next: usize,
+}
+
+/// A record from either leg, or a host frame from the primary leg's adjacent pair.
+#[allow(clippy::too_many_arguments)]
+fn next_frame(
+    b: &[u8],
+    ids: &[u8; 24],
+    base: usize,
+    used: usize,
+    at: Place,
+    session: Option<u64>,
+    hosts: &mut BTreeMap<usize, Option<Frame>>,
+) -> Option<(usize, Frame)> {
+    let tag = if used == 0 && at.place == at.origin {
+        FIRST
+    } else {
+        MORE
+    };
+    let ours = |f: &Frame| {
+        f.tag == *tag && f.origin == at.origin && session.is_none_or(|s| s == f.session)
+    };
+    let pos = base + used;
+    let inside = used == 0 && at.place != at.origin;
+    let raw = b.get(pos + 48..pos + 56);
+    if !inside && (!pos.is_multiple_of(UNIT) || raw != Some(&u64::MAX.to_le_bytes())) {
+        if let Some(f) = frame(b, ids, pos).filter(|f| ours(f) && f.offset.is_some()) {
+            return Some((f.next - base, f));
+        }
+    }
+    let boundary = pos.next_multiple_of(UNIT);
+    let end = if base == at.place {
+        boundary
+    } else {
+        boundary + 2 * UNIT
+    };
+    if b.get(pos..end)?.iter().any(|&x| x != 0) {
+        return None;
+    }
+    let primary = at.place + (boundary - base);
+    let f = hosts
+        .entry(primary)
+        .or_insert_with(|| {
+            [(primary, 0), (primary + UNIT, 1)]
+                .into_iter()
+                .find_map(|(c, copy)| {
+                    let f = frame(b, ids, c)?;
+                    (f.offset.is_none()
+                        && f.data[1] == copy
+                        && f.tag == *tag
+                        && f.origin == at.origin
+                        && f.primary() == Some(primary)
+                        && f.before() == Some(primary - at.origin))
+                    .then_some(f)
+                })
+        })
+        .as_ref()?;
+    ours(f).then(|| (boundary - base + 2 * UNIT, f.clone()))
 }
 
 fn group(
     b: &[u8],
     ids: &[u8; 24],
-    place: usize,
+    at: Place,
     allowed: Option<u64>,
-    start: usize,
 ) -> Result<Option<Group>, Outcome> {
-    let fits = |s: u64, want: Option<u64>| want.is_none_or(|w| w == s);
-    let first =
-        frame_at(b, ids, place, FIRST).filter(|f| f.origin == place && fits(f.session, allowed));
-    let want = first.as_ref().map(|f| f.session).or(allowed);
-    // The copy counts only at the unit boundary after the end its own frames describe.
-    let limit = place.saturating_add(4 * COPY_LIMIT + UNIT);
-    let copy = (place + UNIT..=limit)
+    let mut hosts = BTreeMap::new();
+    let first = next_frame(b, ids, at.place, 0, at, allowed, &mut hosts);
+    let want = first.as_ref().map(|f| f.1.session).or(allowed);
+    // The copy counts only at the unit boundary after the end its own frames describe,
+    // as far past it as `place` is past the group's origin.
+    let limit = at.place.saturating_add(COPY_LIMIT);
+    let copy = (at.place + UNIT..=limit)
         .step_by(UNIT)
         .take_while(|&c| c < b.len())
         .find_map(|c| {
-            let f = frame_at(b, ids, c, FIRST)
-                .filter(|f| f.origin == place && fits(f.session, want))?;
-            let mut used = f.next - c;
-            while let Some(g) = frame(b, ids, c + used)
-                .filter(|g| g.tag == *MORE && g.origin == place && g.session == f.session)
-            {
-                used = g.next - c;
+            let (mut used, f) = next_frame(b, ids, c, 0, at, want, &mut hosts)?;
+            while let Some((n, _)) = next_frame(b, ids, c, used, at, Some(f.session), &mut hosts) {
+                used = n;
             }
-            ((place + used).next_multiple_of(UNIT) == c).then_some((c, f.session))
+            let end = (at.place + used).next_multiple_of(UNIT) + (at.place - at.origin);
+            (end == c).then_some((c, f.session))
         });
-    let Some(session) = first.as_ref().map(|f| f.session).or(copy.map(|c| c.1)) else {
+    let Some(session) = first.as_ref().map(|f| f.1.session).or(copy.map(|c| c.1)) else {
         return Ok(None);
     };
     let copy = copy.map(|c| c.0);
-    let (mut used, mut both, mut data) = (0, true, Vec::new());
+    let (mut used, mut both, mut frames) = (0, true, Vec::new());
+    let mut first = first;
     loop {
-        let tag = if used == 0 { FIRST } else { MORE };
-        let read = |base: usize| {
-            frame(b, ids, base + used)
-                .filter(|f| f.tag == *tag && f.origin == place && f.session == session)
-        };
-        let (left, right) = (read(place), copy.and_then(read));
-        if let (Some(a), Some(c)) = (&left, &right) {
+        let mut read = |base| next_frame(b, ids, base, used, at, Some(session), &mut hosts);
+        let left = first.take().or_else(|| read(at.place));
+        let right = copy.and_then(read);
+        if let (Some((_, a)), Some((_, c))) = (&left, &right) {
             if a.offset != c.offset || a.data != c.data {
                 return refuse(Rule::Sequence);
             }
         }
-        let (f, base) = match (left, right) {
-            (None, None) => break,
-            (Some(a), right) => {
-                both &= right.is_some();
-                (a, place)
-            }
-            (None, Some(c)) => {
-                both = false;
-                (c, copy.unwrap())
-            }
+        both &= left.is_some() == right.is_some();
+        let Some((n, f)) = left.or(right) else {
+            break;
         };
-        if f.offset != start + data.len() {
-            return refuse(Rule::Sequence);
-        }
-        used = f.next - base;
-        data.extend(f.data);
+        used = n;
+        frames.push(f);
     }
-    let boundary = (place + used).next_multiple_of(UNIT);
-    let (whole, next) = if data.len() > COPY_LIMIT {
+    let boundary = (at.place + used).next_multiple_of(UNIT);
+    let span = at.place + used - at.origin;
+    let named = boundary + (at.place - at.origin);
+    let (whole, next) = if span > COPY_LIMIT {
         if copy.is_some() {
             return refuse(Rule::Sequence);
         }
         (true, boundary)
     } else {
-        if copy.is_some_and(|c| c < boundary) {
+        if copy.is_some_and(|c| c < named) {
             return refuse(Rule::Sequence);
         }
-        let next = (boundary + used).next_multiple_of(UNIT);
-        (both && copy == Some(boundary), next)
+        let next = (boundary + span).next_multiple_of(UNIT);
+        (both && copy == Some(named), next)
     };
     Ok(Some(Group {
         session,
-        data,
+        frames,
         whole,
         next,
     }))
 }
 
-/// The chain of §2, from unit 1: groups of the current session, or of any session at unit
-/// 1 or directly after a floor's copy, and floors of the current session after one of its
-/// groups. Past the end, a group's first frame or a floor at its own origin that the
-/// session rule would place is a later barrier's witness, and the log is refused.
-fn walk(b: &[u8], ids: &[u8; 24], out: &mut Vec<u8>, chain: Chain) -> Result<usize, Outcome> {
-    let (mut place, mut session, mut fresh) = (UNIT, None::<u64>, true);
+/// One of the engine's logs read from its segment frame: its log number, the offset of its
+/// frame, and its view in format 1's bytes.
+#[cfg_attr(test, derive(Debug))]
+struct Segment {
+    log: u32,
+    frame: usize,
+    view: Vec<u8>,
+}
+
+/// The chain of §2, from the segment frame at `from` (read from its primary or its copy)
+/// to its end, or to `until`, a frozen segment's end, which it must reach: groups of the
+/// current session, or of any session at the walk's first group or directly after a
+/// floor's copy, and floors of the current session after one of its groups. A walk that
+/// begins at a frame inside a group takes the frames after it that name the group's
+/// origin. Past the end, a group's first frame or a floor at its own origin that the
+/// session rule would place is a later barrier's witness, and the log is refused. A walk
+/// that finds no frame at `from` holds no segment and ends there.
+fn walk(
+    b: &[u8],
+    ids: &[u8; 24],
+    from: usize,
+    until: Option<usize>,
+    chain: Chain,
+) -> Result<(Vec<Segment>, usize), Outcome> {
+    let start = [(from, 0), (from + UNIT, 1)]
+        .into_iter()
+        .find_map(|(c, copy)| {
+            frame(b, ids, c).filter(|f| {
+                f.offset.is_none()
+                    && f.data[1] == copy
+                    && f.primary() == Some(from)
+                    && f.origin <= from
+                    && (f.origin == from) == (f.tag == *FIRST)
+                    && f.before() == Some(from - f.origin)
+            })
+        });
+    let mut at = Place {
+        place: from,
+        origin: start.as_ref().map_or(from, |f| f.origin),
+    };
+    let mut segments: Vec<Segment> = Vec::new();
+    let (mut session, mut fresh) = (None::<u64>, true);
     let (mut since, mut whole) = (false, true);
-    loop {
+    while until.is_none_or(|u| at.place < u) {
         let allowed = if fresh || chain != Chain::Sound {
             None
         } else {
             session
         };
-        let start = out.len().next_multiple_of(UNIT);
-        if let Some(g) = group(b, ids, place, allowed, start)? {
+        if let Some(g) = group(b, ids, at, allowed)? {
             if !whole {
                 return refuse(Rule::LostFlushed);
             }
-            out.resize(start, 0);
-            out.extend(g.data);
-            (session, fresh, since, whole, place) = (Some(g.session), false, true, g.whole, g.next);
+            for (i, f) in g.frames.into_iter().enumerate() {
+                let Some(offset) = f.offset else {
+                    let mut view = f.data[32..68].to_vec();
+                    view.resize(UNIT, 0);
+                    let log = u32_at(&f.data, 24).unwrap_or(0);
+                    let frame = f.primary().unwrap_or(0);
+                    segments.push(Segment { log, frame, view });
+                    continue;
+                };
+                let Some(s) = segments.last_mut() else {
+                    return refuse(Rule::Sequence);
+                };
+                let end = s.view.len();
+                if offset != end && !(i == 0 && offset == end.next_multiple_of(UNIT)) {
+                    return refuse(Rule::Sequence);
+                }
+                s.view.resize(offset, 0);
+                s.view.extend(f.data);
+            }
+            if start.is_some() && segments.first().is_none_or(|s| s.frame != from) {
+                return refuse(Rule::Sequence);
+            }
+            (session, fresh, since, whole) = (Some(g.session), false, true, g.whole);
+            at = Place {
+                place: g.next,
+                origin: g.next,
+            };
             continue;
         }
+        if start.is_some() && segments.is_empty() {
+            return refuse(Rule::Sequence);
+        }
         if since {
-            let length = out.len();
-            let floor = |at: usize| {
-                frame(b, ids, at).filter(|f| {
+            let length = segments.last().map_or(0, |s| s.view.len());
+            let place = at.place;
+            let floor = |c: usize| {
+                frame(b, ids, c).filter(|f| {
                     f.tag == *FLOOR
                         && f.origin == place
                         && Some(f.session) == session
-                        && f.offset == length
+                        && f.offset == Some(length)
                 })
             };
             let stands = floor(place).is_some()
@@ -579,54 +853,73 @@ fn walk(b: &[u8], ids: &[u8; 24], out: &mut Vec<u8>, chain: Chain) -> Result<usi
                 if !whole {
                     return refuse(Rule::LostFlushed);
                 }
-                (place, fresh, since, whole) = (place + 2 * UNIT, true, false, true);
+                let next = place + 2 * UNIT;
+                at = Place {
+                    place: next,
+                    origin: next,
+                };
+                (fresh, since, whole) = (true, false, true);
                 continue;
             }
         }
         break;
     }
-    for at in (place..b.len()).step_by(UNIT) {
+    let place = at.place;
+    if let Some(u) = until {
+        // A frozen segment's chain reaches the end its root names, and its file ends there.
+        return match place == u {
+            true => Ok((segments, place)),
+            false => refuse(Rule::LostFlushed),
+        };
+    }
+    for c in (place..b.len()).step_by(UNIT) {
         let witness = [FIRST, FLOOR].into_iter().any(|tag| {
-            frame_at(b, ids, at, tag)
-                .is_some_and(|f| f.origin == at && (fresh || Some(f.session) == session))
+            frame_at(b, ids, c, tag)
+                .is_some_and(|f| f.origin == c && (fresh || Some(f.session) == session))
         });
         if witness {
             return refuse(Rule::LostFlushed);
         }
     }
-    Ok(place)
+    Ok((segments, place))
 }
 
-/// A log's first unit carries the store and file identities its frames are sealed under,
-/// closed by a CRC-32; the engine's view of it is format 1's unit.
-fn unpack_log(b: &[u8], ids: &[u8; 24], chain: Chain) -> Result<Vec<u8>, Outcome> {
+/// A log file's first unit: format 2's header of a log and the store and file identities
+/// its frames are sealed under, closed by a CRC-32, and nothing else; then its segments.
+fn unpack_log(
+    b: &[u8],
+    ids: &[u8; 24],
+    from: usize,
+    until: Option<usize>,
+    chain: Chain,
+) -> Result<(Vec<Segment>, usize), Outcome> {
     let first = b
         .get(..UNIT)
         .ok_or(Outcome::CannotRecover(Rule::FirstUnit))?;
-    let mut out = common(first.to_vec(), LOG)?;
-    if !closed(first) || first[36..60] != ids[..] || first[60..UNIT - 4].iter().any(|v| *v != 0) {
+    common(first.to_vec(), LOG)?;
+    let empty = first[16..36]
+        .iter()
+        .chain(&first[60..UNIT - 4])
+        .all(|v| *v == 0);
+    if !closed(first) || first[36..60] != ids[..] || !empty {
         return refuse(Rule::FirstUnit);
     }
-    out[36..].fill(0);
-    walk(b, ids, &mut out, chain)?;
-    Ok(out)
+    walk(b, ids, from, until, chain)
 }
 
-/// Where a log's chain ends, and whether every byte from there to the file's end reads
-/// zero: the zero read past the floor that tells a clean log (§2).
-pub fn native_log_end(store: [u8; 16], file: u64, b: &[u8]) -> Result<(usize, bool), Outcome> {
+/// Where a log file's chain ends, walked from the segment frame at `from`, and whether
+/// every byte from there to the file's end reads zero: the zero read past the floor that
+/// tells a clean log (§2).
+pub fn native_log_end(
+    store: [u8; 16],
+    file: u64,
+    from: usize,
+    b: &[u8],
+) -> Result<(usize, bool), Outcome> {
     let mut ids = [0; 24];
     ids[..16].copy_from_slice(&store);
     ids[16..].copy_from_slice(&file.to_le_bytes());
-    let first = b
-        .get(..UNIT)
-        .ok_or(Outcome::CannotRecover(Rule::FirstUnit))?;
-    let mut out = common(first.to_vec(), LOG)?;
-    if !closed(first) || first[36..60] != ids[..] {
-        return refuse(Rule::FirstUnit);
-    }
-    out[36..].fill(0);
-    let end = walk(b, &ids, &mut out, Chain::Sound)?;
+    let (_, end) = unpack_log(b, &ids, from, None, Chain::Sound)?;
     Ok((end, b[end.min(b.len())..].iter().all(|&x| x == 0)))
 }
 
@@ -704,20 +997,20 @@ fn list(
     Some(out)
 }
 
-fn layout(b: &[u8]) -> Option<Layout> {
+fn layout(b: &[u8], base: usize) -> Option<Layout> {
     let mut tables = Vec::new();
-    for at in (88..184).step_by(16) {
+    for at in (base..base + 96).step_by(16) {
         let root = (u32_at(b, at)?, u64_at(b, at + 4)?, u32_at(b, at + 12)?);
         match root {
             (0, 0, 0) => {}
             (0, ..) => return None,
-            _ if 88 + 16 * tables.len() == at => tables.push(root),
+            _ if base + 16 * tables.len() == at => tables.push(root),
             _ => return None,
         }
     }
-    let count = u32_at(b, 184)? as usize;
-    let used = 188usize.checked_add(count.checked_mul(28)?)?;
-    let at = || (188..used.min(UNIT - 4)).step_by(28);
+    let count = u32_at(b, base + 96)? as usize;
+    let used = (base + 100).checked_add(count.checked_mul(28)?)?;
+    let at = || (base + 100..used.min(UNIT - 4)).step_by(28);
     let files = at()
         .map(|at| Some((u32_at(b, at)?, u64_at(b, at + 12)?, u64_at(b, at + 20)?)))
         .collect::<Option<Vec<_>>>()?;
@@ -932,7 +1225,7 @@ fn values_checked(files: &[(u32, u64, u64)], values: &[(u32, u64, u64)]) -> bool
 /// The runs the root slot's layout names, each part read as format 1 reads a run, newest
 /// run first, then the logs the root names.
 fn parted(root: &[u8], selector: &[u8], files: &Image) -> Result<Outcome, Outcome> {
-    let mut l = layout(root).ok_or(Outcome::CannotRecover(Rule::Manifest))?;
+    let mut l = layout(root, ROOT_FIELDS).ok_or(Outcome::CannotRecover(Rule::Manifest))?;
     let mut listed = Vec::new();
     if let Some((at, count)) = l.list {
         let over = list(files, &root[16..32], at, None, &mut listed)
@@ -985,7 +1278,7 @@ fn parted(root: &[u8], selector: &[u8], files: &Image) -> Result<Outcome, Outcom
     if !checked(&l.files, &runs, &pages, &listed, Checks::Sound) {
         return refuse(Rule::RunFooter);
     }
-    let commit = u64_at(root, 80).unwrap();
+    let commit = u64_at(root, 144).unwrap();
     let mut rows = Rows::new();
     let mut values = Vec::new();
     for part in runs.iter().flatten() {
@@ -1094,118 +1387,8 @@ fn parted(root: &[u8], selector: &[u8], files: &Image) -> Result<Outcome, Outcom
 }
 
 #[cfg(test)]
-mod part_checks {
-    use super::*;
-
-    fn part(first: u8, last: u8, file: u32, offset: u64, length: u32) -> Named {
-        Named {
-            first: alloc::vec![first],
-            last: alloc::vec![last],
-            file,
-            offset,
-            length,
-            ..Named::default()
-        }
-    }
-
-    /// Two runs in two files, a table page in each; then each damage §2.6 names.
-    fn cases() -> Vec<(&'static str, Vec<(u32, u64, u64)>, Vec<Vec<Named>>)> {
-        let files = alloc::vec![(2, 20_000, 9_000 + 4_096), (3, 12_000, 7_000 + 4_096)];
-        let runs = alloc::vec![
-            alloc::vec![part(1, 3, 2, 4_096, 4_000), part(5, 9, 2, 8_096, 5_000)],
-            alloc::vec![part(0, 9, 3, 4_096, 7_000)],
-        ];
-        let mut out = alloc::vec![("sound", files.clone(), runs.clone())];
-        let mut damaged =
-            |name, change: &dyn Fn(&mut Vec<(u32, u64, u64)>, &mut Vec<Vec<Named>>)| {
-                let (mut f, mut r) = (files.clone(), runs.clone());
-                change(&mut f, &mut r);
-                out.push((name, f, r));
-            };
-        damaged("a part in a file the slot does not list", &|_, r| {
-            r[1][0].file = 4
-        });
-        damaged("a part past its file's published end", &|f, _| {
-            f[1].1 = 11_000
-        });
-        damaged("two named ranges that overlap", &|f, r| {
-            r[0][1].offset = 7_096;
-            f[0].1 = 20_000;
-        });
-        damaged("intervals out of order in a run", &|_, r| {
-            r[0][1].first = alloc::vec![2]
-        });
-        damaged("referenced bytes the parts do not sum to", &|f, _| {
-            f[0].2 += 1
-        });
-        out
-    }
-
-    fn pages() -> Vec<(u32, u64, u64)> {
-        alloc::vec![(2, 16_000, 4_096), (3, 0x2c00, 4_096)]
-    }
-
-    fn refused(checks: Checks) -> Vec<&'static str> {
-        cases()
-            .into_iter()
-            .filter(|(_, files, runs)| !checked(files, runs, &pages(), &[], checks))
-            .map(|(name, ..)| name)
-            .collect()
-    }
-
-    #[test]
-    fn each_part_check_refuses_its_damage() {
-        let names: Vec<_> = cases().iter().map(|c| c.0).collect();
-        assert_eq!(refused(Checks::Sound), names[1..]);
-    }
-
-    /// A file of parts and a value file with two pointers into it; then each damage §2.7
-    /// names.
-    fn value_cases() -> Vec<(&'static str, Vec<(u32, u64, u64)>, Vec<(u32, u64, u64)>)> {
-        let files = alloc::vec![(2, 20_000, 9_000), (5, 12_000 | VALUES, 7_904)];
-        let values = alloc::vec![(5, 4_096, 4_000), (5, 8_096, 3_904)];
-        let mut out = alloc::vec![("sound", files.clone(), values.clone())];
-        let mut damaged =
-            |name, change: &dyn Fn(&mut Vec<(u32, u64, u64)>, &mut Vec<(u32, u64, u64)>)| {
-                let (mut f, mut v) = (files.clone(), values.clone());
-                change(&mut f, &mut v);
-                out.push((name, f, v));
-            };
-        damaged("a pointer into a file of parts", &|_, v| v[0].0 = 2);
-        damaged("a pointer into a file the slot does not list", &|_, v| {
-            v[0].0 = 7
-        });
-        damaged("a pointer past its file's published end", &|f, _| {
-            f[1].1 = 11_000 | VALUES
-        });
-        damaged("a pointer into the header unit", &|_, v| v[0].1 = 96);
-        damaged("two pointers that overlap", &|_, v| v[1].1 = 7_096);
-        damaged("referenced bytes the pointers do not sum to", &|f, _| {
-            f[1].2 += 1
-        });
-        out
-    }
-
-    #[test]
-    fn each_value_check_refuses_its_damage() {
-        let cases = value_cases();
-        let refused: Vec<_> = (cases.iter())
-            .filter(|(_, files, values)| !values_checked(files, values))
-            .map(|c| c.0)
-            .collect();
-        let names: Vec<_> = cases.iter().map(|c| c.0).collect();
-        assert_eq!(refused, names[1..]);
-    }
-
-    #[test]
-    fn seeded_reader_that_does_not_check_overlap_accepts_two_named_ranges_that_overlap() {
-        let missed = refused(Checks::OverlapUnchecked);
-        assert!(
-            !missed.contains(&"two named ranges that overlap"),
-            "{missed:?}"
-        );
-    }
-}
+#[path = "native_part_tests.rs"]
+mod part_checks;
 
 #[cfg(test)]
 #[path = "native_chain_tests.rs"]

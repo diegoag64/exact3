@@ -2,7 +2,7 @@
 //! its identity, and the count of files a slot holds.
 use super::super::super::runs::{Layout, RunFile};
 use super::super::super::{
-    crc32, fits, layout_slot_bytes, read_layout, read_slot, Slot, SLOT_FILES,
+    crc32, fits, layout_slot_bytes, read_layout, read_slot, Slot, SLOT_FILES, UNIT,
 };
 
 fn layout(files: usize) -> Layout {
@@ -27,6 +27,9 @@ fn slot() -> Slot {
         generation: 3,
         next: 6,
         logs: [0, 4],
+        files: [0, 4],
+        frames: [0, UNIT as u64],
+        firsts: [0, 1],
         ids: [0, 5],
         commit: 9,
         root: 3,
@@ -35,8 +38,8 @@ fn slot() -> Slot {
 }
 
 #[test]
-fn a_slot_holds_138_run_files_with_their_identities() {
-    assert_eq!(SLOT_FILES, 138);
+fn a_slot_holds_136_run_files_with_their_identities() {
+    assert_eq!(SLOT_FILES, 136);
     let full = layout(SLOT_FILES);
     for head in [false, true] {
         let b = layout_slot_bytes(slot(), head, &full);
@@ -50,13 +53,13 @@ fn a_slot_holds_138_run_files_with_their_identities() {
 }
 
 #[test]
-fn a_list_of_139_run_files_is_refused() {
-    // A layout of 139 inline files is not written; a slot whose count says 139, sealed,
+fn a_list_of_137_run_files_is_refused() {
+    // A layout of 137 inline files is not written; a slot whose count says 137, sealed,
     // is not read.
     assert!(!fits(&layout(SLOT_FILES + 1)));
     let mut b = layout_slot_bytes(slot(), true, &layout(SLOT_FILES));
-    // A head's layout begins at byte 112; its count of run files follows six table roots.
-    let count = 112 + 96;
+    // A head's layout begins at byte 184; its count of run files follows six table roots.
+    let count = 184 + 96;
     b[count..count + 4].copy_from_slice(&(SLOT_FILES as u32 + 1).to_le_bytes());
     let sum = crc32(&[&b[..4092]]);
     b[4092..].copy_from_slice(&sum.to_le_bytes());

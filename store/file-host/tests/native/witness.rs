@@ -1,7 +1,8 @@
 //! The witness window (LLP 1172.026.004.002.003 §8): after every call of the service's
 //! histories, each acknowledged uncopied strict group is witnessed, by a barrier on its log
 //! past the group's end or by its log's retirement, or is within eight requests and 4.5 MiB
-//! of maintenance of its reply. The count: floors a strict batch outside freezes. Beside
+//! of maintenance of its reply. A replacement's synced root also witnesses the end
+//! it names in the frozen file. The count: floors a strict batch outside freezes. Beside
 //! it, the freezes' barriers and directory syncs, and the operations on a manifest's name,
 //! which none may make (LLP 1172.026.004.002.003 §4).
 //!
@@ -65,9 +66,17 @@ struct Reading {
     /// Bytes of keys and values the history commits.
     input: u64,
     late: Vec<String>,
-    /// The calls that froze, their barriers, and their directory syncs besides
-    /// retirement's.
-    freeze: [u64; 3],
+    /// Replacements, barriers, and directory syncs besides retirement's.
+    replacement: [u64; 3],
+    /// Idle replacements, their barriers and directory syncs, retirement included.
+    idle_replacement: [u64; 3],
+    idle_replacement_retirement_syncs: u64,
+    idle_log_bytes: u64,
+    compacted: Option<u32>,
+    run_allocation: [u64; 2],
+    freezes: u64,
+    extent: u64,
+    freeze_work: Vec<String>,
     /// Unlinks of logs and of run files.
     unlinks: [u64; 2],
     /// Retirement's work over the history, and its count where the history began.
@@ -100,6 +109,17 @@ impl Explorer {
     /// Counts a call's file operations, `io`, by what made them: a freeze, an unlink, a
     /// manifest's name.
     fn files(&mut self, io: &Io) {
+        self.r.run_allocation[0] += io.run_allocations;
+        self.r.run_allocation[1] += io.run_allocated_bytes;
+        let unit = exact_store_web::native::UNIT as u64;
+        if io.run_allocations > io.write_calls
+            || io.run_allocated_bytes > io.write_bytes + 2 * unit * io.run_allocations
+        {
+            self.r.over.push(format!(
+                "run reservation: {} allocations for {} writes, {} bytes for {} written",
+                io.run_allocations, io.write_calls, io.run_allocated_bytes, io.write_bytes
+            ));
+        }
         let work = NativeDirectory::take_work();
         let m = work.by[3];
         self.r.manifest += m.opens + m.reads + m.lengths + m.listings + m.creates + m.unlinks;
@@ -117,10 +137,59 @@ impl Explorer {
             self.r.over.push(why);
         }
         let idle = (w.retired.idles > self.last.retired.idles).then_some("at idle");
-        if w.live != self.last.live {
-            let f = &mut self.r.freeze;
-            (f[0], f[1]) = (f[0] + 1, f[1] + io.sync_calls);
-            f[2] += io.directory_syncs.saturating_sub(syncs);
+        let dirs = io.directory_syncs.saturating_sub(syncs);
+        self.r.extent = self.r.extent.max(w.extent);
+        if self.last.segment != 0 && (w.segment, w.live) != (self.last.segment, self.last.live) {
+            self.r.freezes += u64::from(w.segment != self.last.segment);
+            let file = work.by[4].creates;
+            let roots = w.root - self.last.root;
+            if w.live == self.last.live {
+                if (file, roots, io.sync_calls, dirs) != (0, 0, 0, 0) {
+                    self.r.freeze_work.push(format!(
+                        "freeze wrote {file} log files, {roots} roots, {} barriers and {dirs} directory syncs",
+                        io.sync_calls,
+                    ));
+                }
+            } else {
+                let r = if idle.is_some() {
+                    let unit = exact_store_web::native::UNIT as u64;
+                    let copy = exact_store_web::native::COPY_LIMIT as u64;
+                    let limit = self.last.live_span + 2 * copy + 6 * unit;
+                    if self.r.compacted == Some(w.segment) || io.idle_log_bytes > limit {
+                        self.r.over.push(format!(
+                            "idle moved segment {} again or wrote {} B against {limit} B",
+                            w.segment, io.idle_log_bytes
+                        ));
+                    }
+                    self.r.compacted = Some(w.segment);
+                    self.r.idle_log_bytes += io.idle_log_bytes;
+                    self.r.idle_replacement_retirement_syncs += syncs;
+                    &mut self.r.idle_replacement
+                } else {
+                    &mut self.r.replacement
+                };
+                let directory = if idle.is_some() {
+                    io.directory_syncs
+                } else {
+                    dirs
+                };
+                (r[0], r[1], r[2]) = (r[0] + 1, r[1] + io.sync_calls, r[2] + directory);
+                let wrong_directory_cost = if idle.is_some() {
+                    directory != 2
+                } else {
+                    dirs > 1
+                };
+                if file != 1
+                    || roots != 1
+                    || !(3..=4).contains(&io.sync_calls)
+                    || wrong_directory_cost
+                {
+                    self.r.freeze_work.push(format!(
+                        "replacement wrote {file} log files, {roots} roots, {} barriers and {dirs} directory syncs",
+                        io.sync_calls,
+                    ));
+                }
+            }
         }
         self.unlinked(&w, idle);
     }
@@ -168,7 +237,8 @@ impl Explorer {
         self.owed.retain_mut(|o| {
             o.requests += u64::from(request);
             o.bytes += bytes;
-            if synced(o.log).is_none_or(|end| end > o.end) {
+            let frozen = w.frozen_end.is_some_and(|(file, end)| file == o.log && end >= o.end);
+            if frozen || synced(o.log).is_none_or(|end| end > o.end) {
                 r.closing = (r.closing.0.max(o.requests), r.closing.1.max(o.bytes));
                 return false;
             }
@@ -321,6 +391,12 @@ fn explore_prefix(shape: Shape, seed: ServiceSeed, skip: usize) -> Reading {
     }
     while x.slice() {}
     let w = x.h.witnesses();
+    if w.dead_prefix > 2 << 20 || w.extent > w.live_span + (3 << 20) {
+        x.r.over.push(format!(
+            "rest-size law: {} B dead prefix, {} B of live frames, {} B allocated",
+            w.dead_prefix, w.live_span, w.extent
+        ));
+    }
     x.unlinked(&w, Some("at rest"));
     x.r.batches = x.r.batches.max(1);
     x.r
@@ -344,10 +420,18 @@ fn judged(shape: Shape, seed: ServiceSeed) -> Result<String, String> {
         r.counts[1..].iter().sum::<u64>() as f64 / mib,
         r.barriers as f64 / mib,
     );
-    let (b, f) = (r.batches as f64, r.freeze);
+    let (b, f) = (r.batches as f64, r.replacement);
+    let [idles, idle_barriers, idle_dirs] = r.idle_replacement;
+    println!(
+        "IDLE {shape:?} {seed:?}: {idles} log replacements, {} B, {idle_barriers} barriers and {idle_dirs} directory syncs; run reservations {} calls, {} B",
+        r.idle_log_bytes,
+        r.run_allocation[0], r.run_allocation[1]
+    );
     let files = format!(
-        "FILES {shape:?} {seed:?}: {} freezes; a batch: freeze barriers {:.3}, freeze directory syncs {:.3}, retirement directory syncs {:.3}; a MiB: {:.3}, {:.3}, {:.3}; {} operations on a manifest's name",
+        "FILES {shape:?} {seed:?}: {} freezes and {} replacements, {} B largest extent; a batch: replacement barriers {:.3}, replacement directory syncs {:.3}, retirement directory syncs {:.3}; a MiB: {:.3}, {:.3}, {:.3}; {} operations on a manifest's name",
+        r.freezes,
         f[0],
+        r.extent,
         f[1] as f64 / b,
         f[2] as f64 / b,
         r.retired.syncs as f64 / b,
@@ -383,10 +467,33 @@ fn judged(shape: Shape, seed: ServiceSeed) -> Result<String, String> {
         ));
     }
     let aged = matches!(shape, Shape::Mixed(History::Aged, _));
-    if aged && t.syncs as f64 / b > RETIREMENT_SYNCS {
+    if matches!(shape, Shape::Mixed(History::Aged, _)) && r.floors() > FLOORS {
+        return Err(format!(
+            "{:.3} floors a batch outside freezes, above {FLOORS}",
+            r.floors()
+        ));
+    }
+    if let Some(first) = r.freeze_work.first() {
+        return Err(format!(
+            "{} freezes or replacements exceed their cost: {first}",
+            r.freeze_work.len()
+        ));
+    }
+    if r.extent > 12 << 20 {
+        return Err(format!("a log reached {} B, above 12 MiB", r.extent));
+    }
+    let replacement_barriers = (f[1] + idle_barriers) as f64 / b;
+    if aged && replacement_barriers > 0.3 {
+        return Err(format!(
+            "{:.3} freeze and replacement barriers a batch, above 0.3",
+            replacement_barriers
+        ));
+    }
+    let ordinary_retirement = t.syncs - r.idle_replacement_retirement_syncs;
+    if aged && ordinary_retirement as f64 / b > RETIREMENT_SYNCS {
         return Err(format!(
             "{:.3} retirement directory syncs a batch, above {RETIREMENT_SYNCS}",
-            t.syncs as f64 / b
+            ordinary_retirement as f64 / b
         ));
     }
     if let Some(late) = r.late.first() {
@@ -395,12 +502,7 @@ fn judged(shape: Shape, seed: ServiceSeed) -> Result<String, String> {
     if r.groups == 0 {
         return Err(format!("{shape:?} acknowledged no uncopied strict group"));
     }
-    if matches!(shape, Shape::Mixed(History::Aged, _)) && r.floors() > FLOORS {
-        return Err(format!(
-            "{:.3} floors a batch outside freezes, above {FLOORS}",
-            r.floors()
-        ));
-    }
+
     Ok(reading)
 }
 

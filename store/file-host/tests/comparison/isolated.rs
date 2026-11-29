@@ -1,7 +1,7 @@
 //! Strict replies at fixed arrival times with the worker free to serve between requests.
 
 use super::{
-    session::Session,
+    session::{Serve, Session},
     split::{emit_windows, Batches, ServiceWindow, STRICT_BATCHES},
     values::Revisions,
     workload::{edit_batch, shape, Reading},
@@ -15,6 +15,7 @@ pub(super) struct NativePace<S> {
     pub snapshot: fn(&S) -> (u64, u64, Vec<u32>),
     pub bound: fn(&S, usize, usize, Durability) -> bool,
     pub seed: fn(&mut S, ServiceSeed),
+    pub unannounced: Serve<S>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,12 +24,13 @@ pub(super) enum Policy {
     Check,
     Previous,
     Uncharged,
+    Unannounced,
 }
 
 impl Policy {
     fn seed(self) -> ServiceSeed {
         match self {
-            Self::Probe | Self::Check => ServiceSeed::None,
+            Self::Probe | Self::Check | Self::Unannounced => ServiceSeed::None,
             Self::Previous => ServiceSeed::PreviousCharge,
             Self::Uncharged => ServiceSeed::NoCharge,
         }
@@ -78,10 +80,13 @@ pub(super) fn measure<S: Store>(
     let mut batches = Batches::default();
     let mut windows = Vec::new();
     let (mut peak_records, mut peak_extent, mut owed) = (0, 0, 0);
-    let (mut bound_replies, mut unbound_wait) = (0, 0);
+    let (mut bound_replies, mut unbound_wait, mut unbound_long) = (0, 0, 0);
     let started = Instant::now();
     if let Some((native, _)) = native {
         (native.seed)(store.inner_mut(), policy.seed());
+        if policy == Policy::Unannounced {
+            store.serve = native.unannounced;
+        }
     }
     for n in 0..count {
         let revision = STRICT_BATCHES + n + 1;
@@ -103,6 +108,14 @@ pub(super) fn measure<S: Store>(
         bound_replies += usize::from(bound);
         if !bound {
             unbound_wait = unbound_wait.max(reply.service_calls());
+            if reply.service_calls() >= 8 {
+                unbound_long += 1;
+                if policy == Policy::Check {
+                    for call in &reply.calls {
+                        println!("reply {} with log room waited through {call}", n + 1);
+                    }
+                }
+            }
         }
         batches.0.push(reply);
         if let Some((native, active)) = native {
@@ -136,7 +149,7 @@ pub(super) fn measure<S: Store>(
             reading.detail(
                 &phase,
                 format_args!(
-                    r#""peak_records":{peak_records},"peak_extent":{peak_extent},"owed":{owed},"calls_to_idle":{calls_to_idle},"bound_replies":{bound_replies},"unbound_wait":{unbound_wait}"#
+                    r#""peak_records":{peak_records},"peak_extent":{peak_extent},"owed":{owed},"calls_to_idle":{calls_to_idle},"bound_replies":{bound_replies},"unbound_wait":{unbound_wait},"unbound_long":{unbound_long}"#
                 ),
             );
             if policy != Policy::Probe {
@@ -148,12 +161,13 @@ pub(super) fn measure<S: Store>(
                     io.sync_calls,
                     io.directory_syncs,
                 ];
-                println!("{} {policy:?}: waits {waits:?}, {bound_replies} met the bound, {unbound_wait} calls with room, debt/idle {owed}/{calls_to_idle}, work {traffic:?}, {:?}", reading.shape, started.elapsed());
+                println!("{} {policy:?}: waits {waits:?}, {bound_replies} met the bound, {unbound_long} replies at eight or more calls with room (max {unbound_wait}), debt/idle {owed}/{calls_to_idle}, work {traffic:?}, {} B of idle copies, {:?}", reading.shape, io.idle_log_bytes, started.elapsed());
                 let share = bound_replies * 20 < batches.0.len();
                 match policy {
                     Policy::Check => {
                         assert!(share, "{bound_replies} replies met the logs' bound");
-                        assert!(waits[1] <= 6 && unbound_wait < 8, "reply wait law failed");
+                        assert!(waits[1] <= 6 && unbound_long == 0, "reply wait law failed");
+                        no_idle_copy(io.idle_log_bytes).unwrap();
                         assert!(
                             owed <= 12 && calls_to_idle <= 12,
                             "closed loop owes more than a flush and a merge"
@@ -176,6 +190,10 @@ pub(super) fn measure<S: Store>(
                             "{policy:?} refused: {bound_replies} of {} replies met the logs' bound",
                             batches.0.len()
                         );
+                    }
+                    Policy::Unannounced => {
+                        let refused = no_idle_copy(io.idle_log_bytes).unwrap_err();
+                        println!("{policy:?} refused: {refused}");
                     }
                     Policy::Probe => unreachable!(),
                 }
@@ -202,4 +220,13 @@ pub(super) fn measure<S: Store>(
     batches.emit(reading, &phase, u64::from(width), count as usize);
     batches.emit_waits(reading);
     emit_windows(reading, &format!("{phase}-between"), &windows);
+}
+
+fn no_idle_copy(bytes: u64) -> Result<(), String> {
+    if bytes != 0 {
+        return Err(format!(
+            "queued replies paid {bytes} bytes of idle log copies"
+        ));
+    }
+    Ok(())
 }

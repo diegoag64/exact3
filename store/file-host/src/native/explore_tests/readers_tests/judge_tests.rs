@@ -36,11 +36,13 @@ pub struct Reading {
     pub independent: Read,
     /// The writer's open, its first maintenance slice and a scan.
     pub written: Result<Rows, String>,
+    pub written_commit: Option<u64>,
 }
 
 /// The writer's leg, with what its open and first slice did to the image.
 pub struct Leg {
     pub reading: Result<Rows, String>,
+    pub commit: Option<u64>,
     /// The partition before the open, with inodes, for a second cut.
     pub before: Option<Tree>,
     /// The open's operations, then the first slice's.
@@ -81,6 +83,8 @@ pub enum Seed {
     /// The reader in another process reads under the newest valid root with the newer
     /// valid head, whatever root that head was written under.
     NewestRoot,
+    /// The writer reports only the commit in its layout and omits accepted replay.
+    SlotCommitOnly,
 }
 
 fn store_of(o: Outcome) -> Read {
@@ -246,6 +250,7 @@ fn leg(before: Tree, host: &NativeDirectory, seed: Seed, through: bool) -> (Leg,
     host.medium.borrow_mut().defect = Defect::None;
     let mut leg = Leg {
         reading: Err(String::new()),
+        commit: None,
         before: Some(before),
         ops: Vec::new(),
         opened: 0,
@@ -276,6 +281,13 @@ fn leg(before: Tree, host: &NativeDirectory, seed: Seed, through: bool) -> (Leg,
     leg.ops = host.events.take();
     leg.opened = leg.ops.len();
     leg.reading = Ok(rows.clone());
+    let Disk::Two(v) = &h.disk else {
+        unreachable!()
+    };
+    leg.commit = Some(match seed {
+        Seed::SlotCommitOnly => v.borrow().root.commit,
+        _ => v.borrow().opened_commit,
+    });
     // The first slice; where `through`, more until a job has published or ended.
     loop {
         let was = cells_tests::service(&h);
@@ -458,6 +470,12 @@ pub fn laws(r: &Reading, p: &Promise, prefix: &Prefixes) -> Vec<(&'static str, S
             } else if returned(rows) > 0 {
                 out.push(("reader-lost-returned", format!("{} rows", returned(rows))));
             }
+            if r.written.is_ok() && r.written_commit != Some(c as u64) {
+                out.push((
+                    "writer-commit-disagrees",
+                    format!("writer {:?}, reader {c}", r.written_commit),
+                ));
+            }
         }
     }
     match &r.written {
@@ -534,6 +552,47 @@ pub fn dead_units(image: &Image) -> Vec<(&'static str, String, usize)> {
                 dir.clone() + &name,
                 u * UNIT,
             ));
+        }
+    }
+    // In a continuous file, both roots can start after the segment the flush retired.
+    // The header remains live, and the earliest named segment bounds the dead prefix.
+    let advertised = headed(&files["0"], &slots, s.store);
+    let roots = [Some(&slots), advertised.as_ref()];
+    for i in (0..2).filter(|&i| root.files[i] != 0) {
+        let file = root.files[i];
+        let name = root.log_name(i);
+        let Some(bytes) = files.get(&name) else {
+            continue;
+        };
+        let start = roots
+            .iter()
+            .flatten()
+            .flat_map(|slots| {
+                (0..2)
+                    .filter(|&j| slots.root.files[j] == file)
+                    .map(|j| slots.root.frames[j])
+            })
+            .min()
+            .unwrap_or(UNIT as u64) as usize;
+        for at in (UNIT..start.min(bytes.len())).step_by(UNIT) {
+            let class = match bytes.get(at + 48..at + 56) {
+                Some(raw) if raw == u64::MAX.to_le_bytes() => "a dropped segment frame",
+                _ => "a flushed record unit",
+            };
+            if !bytes[at..(at + UNIT).min(bytes.len())]
+                .iter()
+                .all(|&b| b == 0)
+                && !out
+                    .iter()
+                    .any(|(_, file, offset)| *offset == at && *file == dir.clone() + &name)
+            {
+                out.push((class, dir.clone() + &name, at));
+                if out.iter().any(|(c, _, _)| *c == "a dropped segment frame")
+                    && out.iter().any(|(c, _, _)| *c == "a flushed record unit")
+                {
+                    break;
+                }
+            }
         }
     }
     let heads: Vec<u64> = slots.heads.iter().flatten().map(|h| h.root).collect();

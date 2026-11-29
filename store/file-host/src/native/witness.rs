@@ -1,8 +1,8 @@
 //! The witness an acknowledged uncopied strict group owes (LLP 1172.026.004.002.003 §8).
 //! It comes before the worker has served eight requests after the group's reply, reads
-//! included, or appended 4 MiB of maintenance after it, whichever is first; at the latest
-//! when the worker reaches idle; at a freeze, after the fresh log's first write and before
-//! the root names it; and at close. A later strict reply's barrier pays it for nothing. A slice writes none of its own.
+//! included, or appended 4 MiB of maintenance after it. The next barrier can cover an
+//! ordinary freeze and its preceding group. Replacement covers the old file before its
+//! root names the frozen end. Idle and close pay any witness still owed.
 use super::volume::{opened, Contents, Volume};
 use super::*;
 #[cfg(any(test, feature = "observe"))]
@@ -16,8 +16,7 @@ const MAINTAINED: u64 = 4 << 20;
 /// Why a witness was written, in the order of `Witness::counts`.
 #[derive(Clone, Copy)]
 enum Cause {
-    Freeze,
-    Deadline,
+    Deadline = 1,
     Idle,
     /// At the start of a maintenance slice: the seed `FloorEverySlice`.
     Slice,
@@ -53,7 +52,7 @@ impl Volume {
 
     /// The live log's owed witness: the file and the end of the uncopied group.
     fn debt(&self) -> Option<(u32, u64)> {
-        let live = self.root.logs[1];
+        let live = self.live_file();
         match self.files.get(&live).map(|e| &e.contents) {
             Some(Contents::Log(l)) if l.stream.owes() => Some((live, l.synced)),
             _ => None,
@@ -101,36 +100,27 @@ impl Volume {
     }
 
     /// The engine writes `b` to file `n`. Maintenance appended past 4 MiB pays the witness
-    /// first. Answers whether `b` is a freeze's fresh log's first write while a witness is
-    /// owed: `frozen` pays it after that write, which a full medium refuses with the writer
-    /// as it was.
-    pub(super) fn maintaining(&mut self, n: u32, b: &[u8]) -> io::Result<bool> {
-        if n == self.root.logs[1] || self.opening {
-            return Ok(false);
+    /// first. Log headers and records leave the maintenance byte count unchanged.
+    pub(super) fn maintaining(&mut self, n: u32, b: &[u8]) -> io::Result<()> {
+        if n == self.live_number() || self.opening {
+            return Ok(());
         }
+        // A freeze's segment frame follows the group in its file, and the next barrier
+        // there witnesses it; a replacement's slot root names the old file's synced end.
         let fresh_log = self.pending.contains(&n) && {
             let mut header = b.get(..16).unwrap_or_default().to_vec();
             change_header(&mut header, 1, 2).ok() == Some(2)
         };
         if fresh_log {
-            return Ok(self.owed().is_some());
+            return Ok(());
         }
         let seeded = self.seeded_with("DeadlineInSlices") || self.seeded_with("FloorAtIdleOnly");
         match self.owed() {
             Some(w) if w.maintained + b.len() as u64 > MAINTAINED && !seeded => {
-                self.witness(Cause::Deadline).map(|()| false)
+                self.witness(Cause::Deadline)
             }
-            Some(w) => Ok(w.maintained += b.len() as u64).map(|()| false),
-            None => Ok(false),
-        }
-    }
-
-    /// A freeze wrote its fresh log's first unit: the witness the old log owes follows,
-    /// before the root names the fresh log.
-    pub(super) fn frozen(&mut self, fresh: bool) -> io::Result<()> {
-        match fresh && self.owed().is_some() {
-            true => self.witness(Cause::Freeze),
-            false => Ok(()),
+            Some(w) => Ok(w.maintained += b.len() as u64),
+            None => Ok(()),
         }
     }
 
@@ -163,9 +153,10 @@ impl Volume {
 
     /// One barrier on the live log that witnesses its owed group.
     fn witness(&mut self, _cause: Cause) -> io::Result<()> {
-        if let Some(e) = self.files.get_mut(&self.root.logs[1]) {
+        let logical = self.live_logical();
+        if let Some(e) = self.files.get_mut(&self.live_file()) {
             if let Contents::Log(l) = &mut e.contents {
-                l.witness(opened(&e.file, &e.path)?, &mut self.names)?;
+                l.witness(opened(&e.file, &e.path)?, &mut self.names, logical)?;
                 e.synced = true;
             }
         }
@@ -191,9 +182,23 @@ impl Volume {
             _ => None,
         });
         let (retired, unlinked) = self.retired();
+        let live = self.live_file();
+        let prefix = self
+            .segs
+            .values()
+            .find(|s| s.file == live)
+            .map_or(0, |s| s.frame);
         crate::Witnesses {
-            live: self.root.logs[1],
+            live,
+            segment: self.live_number(),
+            root: self.root.generation,
+            extent: self.log(live).map_or(0, |log| log.allocated),
+            dead_prefix: prefix,
+            live_span: self
+                .log(live)
+                .map_or(0, |log| log.physical.saturating_sub(prefix)),
             logs: logs.collect(),
+            frozen_end: (self.root.end != 0).then_some((self.root.files[0], self.root.end)),
             counts: self.witness.counts,
             retired,
             unlinked,

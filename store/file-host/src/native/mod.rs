@@ -6,7 +6,7 @@ use exact_store_web::native::runs::Layout;
 use exact_store_web::native::{
     change_header, header_version, layout_slot_bytes, manifest_files, manifest_logs,
     manifest_shown, read_selector, read_slots, run_header, selector_bytes, Group, Ids, Selector,
-    Slot, SELECTED, SLOTS, UNIT, VERSION,
+    Slot, HEADS, SELECTED, SLOTS, UNIT, VERSION,
 };
 use std::{
     collections::BTreeMap,
@@ -23,6 +23,7 @@ mod log;
 mod names;
 mod open;
 mod retire;
+mod segments;
 mod volume;
 mod witness;
 use log::STEP;
@@ -123,7 +124,7 @@ pub(super) fn legacy_guard(dir: &Path, names: bool) -> Result<(), Refusal> {
         let Some(file) = &file else { break };
         let mut b = [0; 16];
         let read = file.read_at(&mut b, at).map_err(host_error)?;
-        found |= matches!(header_version(&b[..read]), Some(2 | 3));
+        found |= matches!(header_version(&b[..read]), Some(2..=4));
     }
     match found {
         true => two,
@@ -490,20 +491,23 @@ impl StoreDirectory for NativeDirectory {
     fn open(&self, path: &Path, epoch: Epoch) -> Result<Handle, Refusal> {
         let lease = self.lock(path)?;
         let s = self.selected(path)?;
-        let dir = active_path(path, s);
-        let held = lease.try_clone().map_err(host_error)?;
-        let v = Volume::load(dir.clone(), s, held, self.names(), epoch)?;
+        let v = Volume::load(active_path(path, s), s, lease, self.names(), epoch)?;
         let (handle, opened) = self.attach(v, epoch, false)?;
         if opened == Opened::Read {
             return Ok(handle);
         }
-        // A recovery published a fresh log: the engine reads the store it left.
+        // The first attachment read these records. Recovery moved their physical
+        // frames; the second attachment uses the kept logical logs and new manifest.
+        let Disk::Two(volume) = handle.disk.clone() else {
+            unreachable!()
+        };
         drop(handle);
-        let v = Volume::load(dir, s, lease, self.names(), epoch)?;
-        match self.attach(v, epoch, true)? {
-            (handle, Opened::Read) => Ok(handle),
-            _ => Err(damage("a recovered log did not open clean")),
-        }
+        let mut v = Rc::try_unwrap(volume)
+            .map_err(|_| damage("the recovered volume is still attached"))?
+            .into_inner();
+        v.show_manifest()?;
+        v.opening = true;
+        self.attach(v, epoch, true).map(|(handle, _)| handle)
     }
     /// A close leaves the store clean (§3); a stopped writer's close answers the stop,
     /// writes nothing and releases the lease.

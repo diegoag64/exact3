@@ -1,15 +1,22 @@
 use super::*;
-use exact_store_web::native::{log_first, replay, Ids, Replay};
+use exact_store_web::native::{log_first, replay, segment_data, Ids, Replay, Segment};
 
 /// A log is allocated in steps of 1 MiB, which read zero until written (LLP
 /// 1172.026.004.002.001 §4).
 pub(super) const STEP: u64 = 1 << 20;
+/// A live log file past this owes its replacement at the next freeze, and no log file
+/// passes `EXTENT`: a commit that would take the live file past `WAIT` waits for the
+/// replacement (LLP 1172.026.004.002.003 §4).
+pub(super) const REPLACE: u64 = 8 << 20;
+pub(super) const EXTENT: u64 = 12 << 20;
+pub(super) const WAIT: u64 = 11 << 20;
+pub(super) const FLOOR_RESERVE: u64 = 2 * UNIT as u64;
+pub(super) const REST_PREFIX: u64 = 2 << 20;
 
+/// One log file: its chain of groups, which holds the engine's logs as segments.
 pub(super) struct Log {
     pub ids: Ids,
     pub stream: Group,
-    pub logical: u64,
-    pub last: u64,
     pub physical: u64,
     /// The end the last successful barrier on the file covered, which a head names.
     pub synced: u64,
@@ -17,69 +24,116 @@ pub(super) struct Log {
     pub durable: u64,
     /// The file's length: its allocated extent.
     pub allocated: u64,
-    pub image: Vec<u8>,
-    /// The chain as an open read it, until the open settles the log.
-    pub repair: Option<Replay>,
+    /// The chain as an open read it, until the open settles the log: where it ended,
+    /// whether all after it reads zero, whether a session may begin there, and the end of
+    /// its first floor's copy.
+    pub repair: Option<Chained>,
     /// The engine's open cut a record the chain holds.
     pub cut: bool,
 }
+
+#[derive(Clone, Copy)]
+pub(super) struct Chained {
+    pub end: u64,
+    pub zero: bool,
+    pub fresh: bool,
+    pub floor: Option<u64>,
+}
+
+/// One of the engine's logs: a segment of a log file, from its segment frame.
+pub(super) struct Seg {
+    /// The log file holding it.
+    pub file: u32,
+    /// The offset of its segment frame's primary.
+    pub frame: u64,
+    pub epoch: u64,
+    pub first: u64,
+    /// The engine's view and its logical end.
+    pub image: Vec<u8>,
+    pub logical: u64,
+    /// Its records and groups as an open read them, until the open settles the log.
+    pub repair: Option<(Vec<(usize, usize)>, Vec<usize>)>,
+    /// Whether its frame is written: a creation's first segment, or one an open found
+    /// absent at its root's named place, writes it before its first record.
+    pub framed: bool,
+}
+
+impl Seg {
+    pub fn read(file: u32, s: Segment) -> Self {
+        Self {
+            file,
+            frame: s.frame as u64,
+            epoch: s.epoch(),
+            first: s.first(),
+            logical: s.logical.len() as u64,
+            repair: Some((s.records, s.group_starts)),
+            image: s.logical,
+            framed: true,
+        }
+    }
+    /// A segment begun by the engine's first unit `b` of log `number`.
+    pub fn begun(file: u32, frame: u64, b: &[u8]) -> Self {
+        let field = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+        Self {
+            file,
+            frame,
+            epoch: field(16),
+            first: field(24),
+            image: b[..UNIT].to_vec(),
+            logical: UNIT as u64,
+            repair: None,
+            framed: true,
+        }
+    }
+    /// A segment frame's data for this segment, the engine's log `number`.
+    pub fn frame_data(&self, number: u32) -> io::Result<Vec<u8>> {
+        segment_data(number, &self.image[..UNIT]).map_err(data_error)
+    }
+    pub fn view(&self) -> &[u8] {
+        &self.image
+    }
+}
+
 impl Log {
-    pub fn new(b: &[u8], ids: Ids) -> Self {
+    pub fn new(ids: Ids) -> Self {
         Self {
             ids,
             stream: Group::new(ids),
-            logical: UNIT as u64,
             physical: UNIT as u64,
             synced: 0,
             durable: 0,
             allocated: 0,
-            last: before(b),
-            image: b.to_vec(),
             repair: None,
             cut: false,
         }
     }
-    /// The log as its chain gives it; `ids` carries the session that would append to it.
-    pub fn load(b: &[u8], ids: Ids) -> Result<Self, Refusal> {
-        let replay = replay(b, &ids)?;
-        let mut l = Self::new(&replay.logical[..UNIT], ids);
-        l.logical = replay.logical.len() as u64;
-        let end = replay.end as u64;
+    /// The log file as its chain gives it from the segment frame at `from`, to `until`
+    /// where it holds a frozen segment alone; `ids` carries the session that would append.
+    pub fn load(
+        b: &[u8],
+        ids: Ids,
+        from: u64,
+        until: Option<u64>,
+    ) -> Result<(Self, Replay), Refusal> {
+        let r = replay(b, &ids, from as usize, until.map(|u| u as usize))?;
+        let mut l = Self::new(ids);
+        let end = r.end as u64;
         (l.physical, l.synced, l.durable, l.allocated) = (end, end, end, b.len() as u64);
-        // A record too short to hold its commit is judged by format 1's record check.
-        if let Some(&(at, n)) = replay.records.last() {
-            l.last = commit_at(&replay.logical[at..at + n], at as u64).unwrap_or(l.last);
-        }
-        l.repair = Some(replay);
-        Ok(l)
-    }
-    /// A copy to rewrite, leaving this log as loaded until the copy is published.
-    pub fn aside(&self) -> Self {
-        Self {
-            ids: self.ids,
-            stream: Group::new(self.ids),
-            logical: self.logical,
-            last: self.last,
-            physical: self.physical,
-            synced: self.synced,
-            durable: self.durable,
-            allocated: self.allocated,
-            image: self.image.clone(),
-            repair: self.repair.clone(),
-            cut: self.cut,
-        }
+        l.repair = Some(Chained {
+            end,
+            zero: r.zero,
+            fresh: r.fresh,
+            floor: r.floor.map(|f| f as u64),
+        });
+        Ok((l, r))
     }
     /// The open found the log clean: its session appends after the chain's end, which a
-    /// head names as synced, and the engine reads what the chain gave it.
+    /// head names as synced.
     pub fn resume(&mut self) {
         if let Some(r) = self.repair.take() {
-            self.stream = Group::at(self.ids, r.end as u64);
-            (self.physical, self.synced, self.durable) = (r.end as u64, r.end as u64, r.end as u64);
-            self.image = r.logical;
+            self.stream = Group::at(self.ids, r.end);
+            (self.physical, self.synced, self.durable) = (r.end, r.end, r.end);
         }
-    }
-    pub fn view(&self) -> &[u8] {
-        self.repair.as_ref().map_or(&self.image, |r| &r.logical)
     }
     fn put(&mut self, file: &File, io: &mut Names, at: u64, b: &[u8]) -> io::Result<()> {
         io.put(file, at, b)?;
@@ -87,13 +141,29 @@ impl Log {
         self.allocated = self.allocated.max(self.physical);
         Ok(())
     }
-    pub fn append(&mut self, file: &File, io: &mut Names, at: u64, b: &[u8]) -> io::Result<()> {
-        let last = commit_at(b, at).ok_or(io::ErrorKind::InvalidData)?;
+    /// The engine's record `b` at `at` in segment `seg`.
+    pub fn append(
+        &mut self,
+        seg: &mut Seg,
+        file: &File,
+        io: &mut Names,
+        at: u64,
+        b: &[u8],
+    ) -> io::Result<()> {
         let (offset, bytes) = self.stream.append(at, b);
         self.put(file, io, offset, &bytes)?;
-        self.logical = at + b.len() as u64;
-        self.last = last;
+        seg.logical = at + b.len() as u64;
+        let end = seg.logical as usize;
+        seg.image.resize(end.max(seg.image.len()), 0);
+        seg.image[at as usize..end].copy_from_slice(b);
         Ok(())
+    }
+    /// A segment frame and its copy in the open group, or opening one: no barrier (LLP
+    /// 1172.026.004.002.003 §4). Answers the frame's offset.
+    pub fn segment(&mut self, file: &File, io: &mut Names, data: Vec<u8>) -> io::Result<u64> {
+        let (at, bytes, primary) = self.stream.host(data);
+        self.put(file, io, at, &bytes)?;
+        Ok(primary)
     }
     pub fn cover(&mut self, file: &File, io: &mut Names) -> io::Result<()> {
         if let Some((at, bytes)) = self.stream.barrier() {
@@ -104,11 +174,13 @@ impl Log {
     /// The barrier on the file succeeded.
     pub fn settled(&mut self) {
         self.stream.settled();
+        self.physical = self.stream.place();
         (self.synced, self.durable) = (self.physical, self.physical);
     }
-    /// The floor an uncopied group owes, with its copy, under a barrier of its own.
-    pub fn seal(&mut self, file: &File, io: &mut Names) -> io::Result<()> {
-        if let Some((at, bytes)) = self.stream.floor(self.logical) {
+    /// The floor an uncopied group owes, with its copy, under a barrier of its own, naming
+    /// the live segment's logical end.
+    pub fn seal(&mut self, file: &File, io: &mut Names, logical: u64) -> io::Result<()> {
+        if let Some((at, bytes)) = self.stream.floor(logical) {
             io.arm();
             self.put(file, io, at, &bytes)?;
             io.barrier(file)?;
@@ -120,9 +192,9 @@ impl Log {
     /// written after the uncopied group, made durable by a barrier that closes nothing, so
     /// the engine's next record continues the group; otherwise the floor (LLP
     /// 1172.026.004.002.003 §8). A barrier writes no byte, so it adds no image a cut reaches.
-    pub fn witness(&mut self, file: &File, io: &mut Names) -> io::Result<()> {
+    pub fn witness(&mut self, file: &File, io: &mut Names, logical: u64) -> io::Result<()> {
         if !self.stream.open() {
-            return self.seal(file, io);
+            return self.seal(file, io, logical);
         }
         io.arm();
         io.barrier(file)?;
@@ -137,14 +209,14 @@ impl Log {
     }
     /// A close: an open group covered as a strict commit's is, then a floor with its copy
     /// under its own barrier after any group since the last floor (§3).
-    pub fn close(&mut self, file: &File, io: &mut Names) -> io::Result<()> {
+    pub fn close(&mut self, file: &File, io: &mut Names, logical: u64) -> io::Result<()> {
         if self.stream.open() {
             io.arm();
             self.cover(file, io)?;
             io.barrier(file)?;
             self.settled();
         }
-        if let Some((at, bytes)) = self.stream.close(self.logical) {
+        if let Some((at, bytes)) = self.stream.close(logical) {
             io.arm();
             self.put(file, io, at, &bytes)?;
             io.barrier(file)?;
@@ -152,78 +224,83 @@ impl Log {
         }
         Ok(())
     }
-    /// The first unit as written: format 2's header, the identities and its CRC-32.
-    pub fn first(&self) -> io::Result<Vec<u8>> {
-        log_first(&self.image, self.ids.store, self.ids.file).map_err(data_error)
+    /// The first unit: format 2's header of a log, the identities and its CRC-32.
+    pub fn first(&self) -> Vec<u8> {
+        log_first(self.ids.store, self.ids.file)
     }
-    /// The kept records in the groups they were read in, each with its copy where it has
-    /// one, then a floor with its copy, as the bytes of a fresh log whose identity is `id`
-    /// (LLP 1172.026.004.002.001 §3, step 4). Keeping none, the first unit alone.
-    pub fn rewrite(&mut self, id: u64, _floor_anyway: bool) -> io::Result<Vec<u8>> {
-        let r = self.repair.take().ok_or(io::ErrorKind::InvalidData)?;
+    /// The kept records of `segs` (log number and segment), each segment after its frame
+    /// opening a group and its records in the groups they were read in, each group with its
+    /// copy where it has one, then a floor with its copy, as the bytes of a fresh log whose
+    /// identity is `id` (LLP 1172.026.004.002.001 §3, step 4; LLP 1172.026.004.002.003 §6,
+    /// Unclean). Each segment's frame is moved to its place in the fresh log.
+    pub fn rewrite(
+        &mut self,
+        id: u64,
+        segs: &mut [(u32, &mut Seg)],
+        _floor_anyway: bool,
+    ) -> io::Result<Vec<u8>> {
         self.ids.file = id;
         self.stream = Group::new(self.ids);
-        self.last = before(&self.image);
-        let mut out = self.first()?;
+        let mut out = self.first();
+        if let [(_, seg)] = segs {
+            if seg
+                .repair
+                .as_ref()
+                .is_some_and(|(records, _)| records.is_empty())
+            {
+                (seg.frame, seg.framed) = (UNIT as u64, false);
+                #[cfg(test)]
+                if _floor_anyway {
+                    let (_, bytes) = self.stream.floor_anyway(UNIT as u64).unwrap();
+                    out.extend(bytes);
+                }
+                self.physical = out.len() as u64;
+                return Ok(out);
+            }
+        }
         let mut put = |at: u64, b: &[u8]| {
             let end = at as usize + b.len();
             out.resize(out.len().max(end), 0);
             out[at as usize..end].copy_from_slice(b);
         };
-        let limit = self.logical;
-        let mut starts = r.group_starts.into_iter().skip(1).peekable();
-        let mut end = 0;
-        for (at, n) in r.records {
-            if (at + n) as u64 > limit {
-                break;
+        let mut end = UNIT as u64;
+        for (number, seg) in segs.iter_mut() {
+            let (records, starts) = seg.repair.as_ref().ok_or(io::ErrorKind::InvalidData)?;
+            let mut starts = starts.iter().peekable();
+            if let Some((at, b)) = self.stream.barrier() {
+                put(at, &b);
             }
-            end = at + n;
-            if starts.next_if_eq(&at).is_some() {
-                if let Some((at, b)) = self.stream.barrier() {
-                    put(at, &b);
+            self.stream.settled();
+            let (at, bytes, primary) = self.stream.host(seg.frame_data(*number)?);
+            put(at, &bytes);
+            (seg.frame, seg.framed) = (primary, true);
+            end = UNIT as u64;
+            for &(at, n) in records {
+                if (at + n) as u64 > seg.logical {
+                    break;
                 }
-                self.stream.settled();
+                if starts.next_if_eq(&&at).is_some() {
+                    if let Some((at, b)) = self.stream.barrier() {
+                        put(at, &b);
+                    }
+                    self.stream.settled();
+                }
+                let data = &seg.image[at..at + n];
+                let (offset, bytes) = self.stream.append(at as u64, data);
+                put(offset, &bytes);
+                end = (at + n) as u64;
             }
-            let data = &r.logical[at..at + n];
-            self.last = commit_at(data, at as u64).ok_or(io::ErrorKind::InvalidData)?;
-            let (offset, bytes) = self.stream.append(at as u64, data);
-            put(offset, &bytes);
+            seg.image.truncate(end as usize);
+            seg.logical = end;
         }
         if let Some((at, b)) = self.stream.barrier() {
             put(at, &b);
         }
         self.stream.settled();
-        if let Some((at, b)) = self.stream.close(end as u64) {
+        if let Some((at, b)) = self.stream.close(end) {
             put(at, &b);
         }
-        // A seeded recovery that keeps nothing still writes a floor.
-        #[cfg(any(test, feature = "observe"))]
-        if _floor_anyway && end == 0 {
-            if let Some((at, b)) = self.stream.floor_anyway(limit) {
-                put(at, &b);
-            }
-        }
         self.physical = self.stream.place();
-        self.logical = limit;
         Ok(out)
     }
-}
-
-/// The commit number before the log's first, from its header.
-fn before(b: &[u8]) -> u64 {
-    u64::from_le_bytes(b[24..32].try_into().unwrap()).saturating_sub(1)
-}
-
-// The engine's commit field can cross a continuation word.
-fn commit_at(b: &[u8], at: u64) -> Option<u64> {
-    let mut prefix = [0; 16];
-    let mut i = 0;
-    for (j, byte) in prefix.iter_mut().enumerate() {
-        if j != 0 && (at + i as u64).is_multiple_of(UNIT as u64) {
-            i += 8;
-        }
-        *byte = *b.get(i)?;
-        i += 1;
-    }
-    Some(u64::from_le_bytes(prefix[8..].try_into().ok()?))
 }

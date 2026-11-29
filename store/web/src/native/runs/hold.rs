@@ -66,6 +66,15 @@ impl Write {
             None => self.bytes.len() as u64,
         }
     }
+
+    fn takes(&self, remaining: u64) -> u64 {
+        let length = self.len();
+        if self.value {
+            length.min(remaining)
+        } else {
+            length
+        }
+    }
 }
 
 /// The writes jobs hold, in the order they made them; the bytes they append, copies
@@ -200,6 +209,9 @@ pub enum Step {
     Sync,
     Root,
 }
+
+/// The publication calls after appends: sync the output and publish its root.
+pub const PUBLICATION_CALLS: u64 = Step::Root as u64 - Step::Append as u64;
 
 /// The job that holds appends: the layout its root names, or while it builds the layout it
 /// is making and the work it goes on with; what its publication does, once it is built;
@@ -458,6 +470,22 @@ impl Parts {
     /// end; a value is cut where the bytes end. Answers the bytes appended.
     fn append(&mut self, files: &mut (impl FileLayer + RunFiles)) -> Result<u64, Refusal> {
         let slice = self.slice_bytes();
+        let mut ends = Vec::<(u32, u64)>::new();
+        let mut planned = 0;
+        for write in &self.writes.borrow().writes {
+            if planned >= slice {
+                break;
+            }
+            let take = write.takes(slice - planned);
+            let end = write.at + take;
+            if let Some((_, previous)) = ends.iter_mut().find(|(file, _)| *file == write.file) {
+                *previous = (*previous).max(end);
+            } else {
+                ends.push((write.file, end));
+            }
+            planned += take;
+        }
+        files.reserve_runs(&ends).map_err(file_error)?;
         let mut wrote = 0;
         loop {
             if wrote >= slice {
@@ -469,10 +497,7 @@ impl Parts {
                 break;
             };
             let length = write.bytes.len() as u64;
-            let take = match write.value {
-                true => length.min(slice - wrote),
-                false => length,
-            };
+            let take = write.takes(slice - wrote);
             let bytes = &write.bytes[..take as usize];
             crate::write_span!(Write, take, files.write(write.file, write.at, bytes))
                 .map_err(file_error)?;

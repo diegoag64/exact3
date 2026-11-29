@@ -1,10 +1,5 @@
-//! Two images on which a reader in another process once paired the newest valid root with
-//! a head written under an older one, each kept as a fixture. A recovery's root is synced
-//! before its first head is written (LLP 1172.026.004.002.001 §3, steps 5 and 6); a
-//! freeze's root can land unsynced beside a torn later head. On both the reader now reads
-//! under the head's own root, the root slot holding the generation the head carries, and
-//! returns the commits that head names (LLP 1172.026.004.002 §4). The old pairing is kept
-//! as the seed `NewestRoot`, which each check refuses by name.
+//! The reader in another process uses the root its head names during recovery, flush
+//! publication and replacement (LLP 1172.026.004.002 §4).
 use super::super::*;
 use super::judge_tests::{independent, synced, Seed};
 
@@ -145,99 +140,95 @@ fn in_a_recoverys_window_a_reader_in_another_process_reads_under_its_heads_root(
     );
 }
 
-/// An image the cut model gives: a store under the small level size ("layout" in
-/// `readers_tests`, identities from `with_draws(0x5eed)`), cut in the maintenance after the
-/// first strict commit before the slots file's sync (the eighth operation that changes what
-/// a cut leaves, image `c6cce3e908d1f706`). The freeze's root, generation 3, naming the
-/// frozen `l2` and the live `l3` and carrying next file number 5, landed unsynced; the
-/// strict commit's later head was torn; the only valid head is generation 2's first, which
-/// names `l2` to its header. The reader reads under that head's root, generation 2, and
-/// returns commit 0, what the head names; commit 1, acknowledged after it, is what a reader
-/// may lack after a cut. The seeded pairing reads the frozen log the newer root says holds
-/// commit 1 to its header and refuses the store.
+/// After a flush's slot root becomes durable and before its first head, the reader
+/// under the earlier head still sees only the strict row.
 #[test]
-fn over_a_freezes_unsynced_root_a_reader_in_another_process_reads_the_older_head() {
-    let image = decode(include_str!("freeze-window.txt"));
-    assert_eq!(answers(&image, Seed::None, 0, 1, "freeze window"), Ok(()));
-    let seeded = answers(&image, Seed::NewestRoot, 0, 1, "freeze window");
-    assert_eq!(
-        seeded,
-        Err("freeze window: the reader in another process answered \
-             Err(\"CannotRecover(Sequence)\"), not commit 0, the one its head names"
-            .into()),
-        "the seeded pairing is refused by name"
-    );
-}
-
-/// An image the cut model gives in the layout history (call 17, maintenance after the ninth
-/// strict commit, cut before the slots file's sync, image `f5cd955d5afea1ac`). The freeze's
-/// root, generation 30 with next file number 30, landed: it names `l27`, frozen, which
-/// holds commit 9 and which the freeze synced before writing that root, and `l28`, live,
-/// whose header begins at commit 10. Its first head was written over the slot holding commit 9's head and torn, so the
-/// one valid head is generation 37, written under root 29 while `l27` was live, and it names
-/// `l27` to its header. Every run file staged and unused (`r11`, `r19`, `r23` to `r26`) is
-/// empty and named by no root.
-const CERTIFY: &str = include_str!("certify-window.txt");
-
-/// The partition after an open of `image` under the layout's host with `defect` seeded,
-/// killed once it returned.
-fn certified(image: &Image, defect: Defect) -> Image {
-    let root = materialize(image);
+fn over_a_flushs_root_a_reader_in_another_process_reads_the_older_head() {
+    let root = tempfile::tempdir().unwrap();
     let host = super::layout_host();
-    host.medium.borrow_mut().defect = defect;
-    drop(host.open(root.path(), 1).unwrap());
-    let after = Tree::take(root.path()).image();
-    after
-        .into_iter()
-        .filter(|(n, _)| !n.ends_with('/'))
-        .collect()
+    let mut h = host.create(root.path(), 11, 1).unwrap();
+    h.commit(&put(&[1], 50), Durability::Strict).unwrap();
+    h.commit(&put(&[2], 50), Durability::Relaxed).unwrap();
+    fail_at_head(&host, root.path(), |_| true);
+    maintain_to_head_failure(&mut h);
+    drop(h);
+    let image = Tree::take(root.path()).image();
+    assert_eq!(answers(&image, Seed::None, 1, 2, "flush window"), Ok(()));
+    let seeded = answers(&image, Seed::NewestRoot, 1, 2, "flush window").unwrap_err();
+    println!("seed NewestRoot: {seeded}");
 }
 
-/// The open finds no head under the selected root and certifies it: the root written again
-/// and its first head, both synced. That head names the frozen log to its chain's end, so
-/// the reader in another process, reading under it, returns commit 9, as the independent
-/// reader does; before the open it returned commit 8, what head 37 names. The same holds
-/// with the staged files removed, as a tree without staging leaves the image. The seeded
-/// certification that names `l27` to head 37's end writes a head under which the frozen log
-/// ends at commit 8 while the live log begins at commit 10, and the reader refuses the store.
-#[test]
-fn a_certification_names_its_frozen_log_to_its_chains_end() {
-    let image = decode(CERTIFY);
-    assert_eq!(synced(&image, Seed::None).map(|r| r.1), Ok(8));
-    let whole = independent(&image).unwrap();
-    assert_eq!(whole.1, 9, "the independent reader holds commit 9");
-    let staged = |n: &String| n.contains("/r") && image[n].is_empty();
-    let bare: Image = (image.iter())
-        .filter(|(n, _)| !staged(n))
-        .map(|(n, b)| (n.clone(), b.clone()))
-        .collect();
-    assert_eq!(image.len() - bare.len(), 6, "six staged files");
-    for (name, image) in [("as cut", &image), ("without staged files", &bare)] {
-        let after = certified(image, Defect::None);
-        assert_eq!(synced(&after, Seed::None), Ok(whole.clone()), "{name}");
-        let seeded = certified(image, Defect::FrozenAtHeadEnd);
-        let refused = synced(&seeded, Seed::None);
-        println!("{name}: certified, the reader in another process answers commit 9; FrozenAtHeadEnd: {refused:?}");
-        assert_eq!(
-            refused,
-            Err("CannotRecover(Sequence)".into()),
-            "{name}: seeded"
-        );
+/// Lets the selected root's barrier complete and fails its first head write.
+fn fail_at_head(host: &NativeDirectory, dir: &Path, select: impl Fn(&[u8]) -> bool + 'static) {
+    let slots = fs::metadata(host.active(dir).unwrap().join("0"))
+        .unwrap()
+        .ino();
+    let mut rooted = false;
+    *host.fault.borrow_mut() = Some(Box::new(move |op| match op {
+        NativeOp::Write(id, at, root) if *id == slots && *at < 3 * UNIT => {
+            rooted = select(root);
+            None
+        }
+        NativeOp::Write(id, _, _) if *id == slots && rooted => Some(io::ErrorKind::Other),
+        _ => None,
+    }));
+}
+
+fn maintain_to_head_failure(h: &mut Handle) {
+    loop {
+        match h.maintain() {
+            Ok(true) => {}
+            Err(Refusal::HostFailure(cause)) if cause.contains("native write") => break,
+            other => panic!("expected a failed head write, got {other:?}"),
+        }
     }
 }
 
-/// A store under the layout's small level size after one strict commit, and after a second
-/// and maintenance to rest, whose publications retired files the first's root names: the
-/// selector, then the partition directory's files at each moment.
+/// A replacement whose old file barrier covered a relaxed row beyond its previous head
+/// and whose first head did not land. Its certifying head uses the frozen file's end.
+#[test]
+pub(super) fn a_certification_names_its_frozen_log_to_its_chains_end() {
+    use super::super::format_tests::{before_replacement, replacement_host};
+    let host = replacement_host();
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, acknowledged, tail) = before_replacement(&host, root.path());
+    let old = h.witnesses().live;
+    h.commit(&tail, Durability::Relaxed).unwrap();
+    fail_at_head(&host, root.path(), move |root| {
+        exact_store_web::native::read_root(root)
+            .is_some_and(|slot| slot.files[0] == old && slot.files[1] != old)
+    });
+    maintain_to_head_failure(&mut h);
+    drop(h);
+    let image = Tree::take(root.path()).image();
+    assert_eq!(synced(&image, Seed::None).map(|r| r.1), Ok(acknowledged));
+    let whole = independent(&image).unwrap();
+    assert_eq!(whole.1, acknowledged + 1);
+    let certify = |defect| {
+        let root = materialize(&image);
+        let host = replacement_host();
+        host.medium.borrow_mut().defect = defect;
+        drop(host.open(root.path(), 1).unwrap());
+        Tree::take(root.path()).image()
+    };
+    assert_eq!(synced(&certify(Defect::None), Seed::None), Ok(whole));
+    let refused = synced(&certify(Defect::FrozenAtHeadEnd), Seed::None).unwrap_err();
+    assert!(refused.starts_with("CannotRecover"), "{refused}");
+    println!("seed FrozenAtHeadEnd: {refused}");
+}
+
+/// The first head's files and a later image in which replacement and flush retired them.
 fn moments() -> (Vec<u8>, Image, Image) {
-    let host = super::layout_host();
+    let host = super::super::format_tests::replacement_host();
     let root = tempfile::tempdir().unwrap();
     let mut h = host.create(root.path(), 11, 1).unwrap();
-    h.commit(&put(&[1], 50), Durability::Strict).unwrap();
+    let row = |n| Batch::new([Operation::Put(vec![1], vec![n; 2850 << 10])]).unwrap();
+    h.commit(&row(1), Durability::Strict).unwrap();
     let early = Tree::take(root.path()).image();
+    while h.maintain().unwrap() {}
     for n in 2..=3 {
+        h.commit(&row(n), Durability::Strict).unwrap();
         while h.maintain().unwrap() {}
-        h.commit(&put(&[n], 50), Durability::Strict).unwrap();
     }
     let late = Tree::take(root.path()).image();
     let (selector, early) = super::super::super::cuts_tests::selected(&early).unwrap();

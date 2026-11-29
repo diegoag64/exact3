@@ -417,15 +417,3 @@ fn seeded_root_naming_a_discarded_holders_unsynced_tails_is_refused() {
     assert!(refusal.contains("invalid data"), "{refusal}");
     println!("seed UnsyncedTails: {refusal}");
 }
-
-/// A restart whose open certifies a root over a frozen log that the newer valid head named
-/// while it was live, inside this history's jobs, names that log to its chain's end; the
-/// seeded certification that names it to that head's end writes a head the reader in
-/// another process refuses.
-#[test]
-#[ignore = "every cut of twenty commits whose jobs append over calls, hourly"]
-fn seeded_certification_short_of_a_frozen_logs_chain_is_refused() {
-    let refusal = held_cuts(Seed::None, Defect::FrozenAtHeadEnd, false).unwrap_err();
-    assert!(refusal.contains("reader in another process"), "{refusal}");
-    println!("certification short of the frozen log: {refusal}");
-}

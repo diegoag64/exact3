@@ -269,7 +269,7 @@ pub(super) struct BatchWork {
     offer: Duration,
     offer_io: FileIo,
     total: FileIo,
-    calls: Vec<Call>,
+    pub(super) calls: Vec<Call>,
     retries: u64,
     background_wait: Duration,
 }

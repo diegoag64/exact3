@@ -1,4 +1,5 @@
 use super::{change_header, crc32, damage, u32_at, u64_at, Refusal, COPY_LIMIT, UNIT, VERSION};
+use std::collections::BTreeMap;
 
 const FIRST: &[u8; 8] = b"ExGroup2";
 const MORE: &[u8; 8] = b"ExEntry2";
@@ -8,7 +9,7 @@ pub const FRAME: usize = 64;
 const MAX_FRAME: usize = 5 * 1024 * 1024;
 /// A copy lies at most this many units past its group's origin: 64 KiB of records, a
 /// header for each record of at least 24 bytes, and a unit.
-const PROBE: usize = 65;
+const PROBE: usize = COPY_LIMIT / UNIT;
 
 /// What a log's frames are read under (LLP 1172.026.004.002.001 §2, §5): the store's and
 /// the file's identities, and the session that writes them.
@@ -19,23 +20,24 @@ pub struct Ids {
     pub session: u64,
 }
 
-/// A log's first unit: format 1's fields under `VERSION`, the store and file identities
-/// at 36 and 52, and a CRC-32 of the unit in its last four bytes.
-pub fn log_first(engine: &[u8], store: u128, file: u64) -> Result<Vec<u8>, Refusal> {
-    let mut b = engine
-        .get(..UNIT)
-        .ok_or_else(|| damage("short log header"))?
-        .to_vec();
-    change_header(&mut b, 1, VERSION)?;
+/// A log file's first unit: format 2's header of a log under `VERSION`, the store and file
+/// identities at 36 and 52, and a CRC-32 of the unit in its last four bytes. The engine's
+/// headers are in its segments' frames (LLP 1172.026.004.002.003 §4).
+pub fn log_first(store: u128, file: u64) -> Vec<u8> {
+    let mut b = super::header(2);
+    b[11] = 12;
+    let sum = super::checksum(&[&b[..12]]);
+    b[12..16].copy_from_slice(&sum.to_le_bytes());
+    b.resize(UNIT, 0);
     b[36..52].copy_from_slice(&store.to_le_bytes());
     b[52..60].copy_from_slice(&file.to_le_bytes());
     let sum = crc32(&[&b[..UNIT - 4]]);
     b[UNIT - 4..].copy_from_slice(&sum.to_le_bytes());
-    Ok(b)
+    b
 }
 
-/// The engine's view of a log's first unit, where it is this store's file `file`.
-pub fn log_view(b: &[u8], store: u128, file: u64) -> Result<Vec<u8>, Refusal> {
+/// Checks a log file's first unit: this store's file `file`, as `log_first` writes it.
+pub fn log_view(b: &[u8], store: u128, file: u64) -> Result<(), Refusal> {
     let mut out = b
         .get(..UNIT)
         .ok_or_else(|| damage("missing initial log unit"))?
@@ -49,19 +51,56 @@ pub fn log_view(b: &[u8], store: u128, file: u64) -> Result<Vec<u8>, Refusal> {
     if out[36..52] != store.to_le_bytes() || out[52..60] != file.to_le_bytes() {
         return Err(damage("log header names another file"));
     }
-    if out[60..UNIT - 4].iter().any(|&x| x != 0) {
+    if out[16..36]
+        .iter()
+        .chain(&out[60..UNIT - 4])
+        .any(|&x| x != 0)
+    {
         return Err(damage("invalid native log header"));
     }
-    out[36..].fill(0);
-    Ok(out)
+    Ok(())
 }
 
-#[derive(Debug)]
+/// A host frame's data: one unit with the frame's header (LLP 1172.026.004.002.003 §4).
+pub const HOST: usize = UNIT - FRAME;
+/// A host frame's logical offset.
+const HOST_OFFSET: u64 = u64::MAX;
+/// The kind of a segment frame.
+const SEGMENT: u8 = 1;
+/// Where a host frame's data says it is its primary's copy, in the next unit.
+const COPY: usize = 1;
+/// A segment's engine header: format 1's header of a log, its epoch, first commit and sum.
+const ENGINE_HEADER: usize = 36;
+/// Where a host frame's data holds the group's charge before it, the engine's log number
+/// and the engine's header.
+const BEFORE: usize = 16;
+const NUMBER: usize = 24;
+const ENGINE: usize = 32;
+/// A walk that finds no segment frame.
+pub const NO_SEGMENT: &str = "a root names a segment frame that is not there";
+
+/// A segment frame's data for the engine's log `number`, whose first unit `engine` the
+/// engine wrote: its kind, then (filled where it is placed) the offset of its primary and
+/// the group's charge before it, the log number and the engine's header.
+pub fn segment_data(number: u32, engine: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let header = engine
+        .get(..ENGINE_HEADER)
+        .ok_or_else(|| damage("short log header"))?;
+    if engine[ENGINE_HEADER..].iter().any(|&x| x != 0) {
+        return Err(damage("an engine log header holds more than its fields"));
+    }
+    let mut data = vec![0; HOST];
+    data[0] = SEGMENT;
+    data[NUMBER..NUMBER + 4].copy_from_slice(&number.to_le_bytes());
+    data[ENGINE..ENGINE + ENGINE_HEADER].copy_from_slice(header);
+    Ok(data)
+}
+
+#[derive(Clone, Debug)]
 pub struct Group {
     ids: Ids,
     start: u64,
     end: u64,
-    payload: usize,
     copy: Vec<u8>,
     /// Whether the group a barrier closed was uncopied, until that barrier succeeds.
     closed: Option<bool>,
@@ -80,7 +119,6 @@ impl Group {
             ids,
             start: place,
             end: place,
-            payload: 0,
             copy: Vec::new(),
             closed: None,
             owes: false,
@@ -94,9 +132,14 @@ impl Group {
     pub fn place(&self) -> u64 {
         self.end
     }
+    /// Unit boundary after the open group and the copy its next barrier will write.
+    pub fn covered_end(&self) -> u64 {
+        (self.end.next_multiple_of(UNIT as u64) + self.copy.len() as u64)
+            .next_multiple_of(UNIT as u64)
+    }
     /// Whether a group is open: records written that no barrier has covered.
     pub fn open(&self) -> bool {
-        self.payload != 0
+        self.end != self.start
     }
 }
 
@@ -139,17 +182,50 @@ impl Group {
         let at = self.end;
         let tag = if self.start == at { FIRST } else { MORE };
         let bytes = frame(&self.ids, tag, self.start, logical, data, at);
-        self.payload += data.len();
-        if self.payload <= COPY_LIMIT {
-            self.copy.extend(&bytes);
-        } else {
-            self.copy.clear();
-        }
-        self.end += bytes.len() as u64;
+        self.charge(bytes.len(), Some(&bytes));
         (at, bytes)
     }
+    fn charge(&mut self, length: usize, record: Option<&[u8]>) {
+        self.end += length as u64;
+        if self.end - self.start > COPY_LIMIT as u64 {
+            self.copy.clear();
+        } else if let Some(record) = record {
+            self.copy.extend(record);
+        } else {
+            // Keep record copies at their original offsets. Host frames have replicas
+            // next to their primaries and are skipped here.
+            self.copy.resize((self.end - self.start) as usize, 0);
+        }
+    }
+    /// A host frame with `data` in the open group, or opening one: zeros to the next unit,
+    /// the frame filling that unit, its copy the next (LLP 1172.026.004.002.003 §4). Its
+    /// data names its primary's offset and the group's charge before it. Answers where its
+    /// bytes begin, the bytes, and the primary's offset.
+    pub fn host(&mut self, mut data: Vec<u8>) -> (u64, Vec<u8>, u64) {
+        let at = self.end;
+        let primary = at.next_multiple_of(UNIT as u64);
+        let tag = if self.start == at { FIRST } else { MORE };
+        data.resize(HOST, 0);
+        data[8..16].copy_from_slice(&primary.to_le_bytes());
+        data[BEFORE..BEFORE + 8].copy_from_slice(&(primary - self.start).to_le_bytes());
+        let one = frame(&self.ids, tag, self.start, HOST_OFFSET, &data, primary);
+        data[COPY] = 1;
+        let copy = frame(
+            &self.ids,
+            tag,
+            self.start,
+            HOST_OFFSET,
+            &data,
+            primary + UNIT as u64,
+        );
+        let mut bytes = vec![0; (primary - at) as usize];
+        bytes.extend(&one);
+        bytes.extend(&copy);
+        self.charge(bytes.len(), None);
+        (at, bytes, primary)
+    }
     pub fn barrier(&mut self) -> Option<(u64, Vec<u8>)> {
-        if self.payload == 0 {
+        if self.end == self.start {
             return None;
         }
         let at = self.end.next_multiple_of(UNIT as u64);
@@ -157,7 +233,6 @@ impl Group {
         self.closed = Some(bytes.is_empty());
         self.start = (at + bytes.len() as u64).next_multiple_of(UNIT as u64);
         self.end = self.start;
-        self.payload = 0;
         (!bytes.is_empty()).then_some((at, bytes))
     }
     /// The group's barrier succeeded: a copied group pays an owed floor, an uncopied one
@@ -184,7 +259,7 @@ impl Group {
         self.floor_if(true, logical)
     }
     fn floor_if(&mut self, due: bool, logical: u64) -> Option<(u64, Vec<u8>)> {
-        if !due || self.payload != 0 {
+        if !due || self.end != self.start {
             return None;
         }
         let at = self.end;
@@ -199,12 +274,61 @@ impl Group {
     }
 }
 
-#[derive(Clone)]
-pub struct Replay {
+/// One of the engine's logs, as a walk read it from its segment frame.
+#[derive(Clone, Debug)]
+pub struct Segment {
+    /// The engine's log number.
+    pub number: u32,
+    /// The offset of its frame's primary.
+    pub frame: usize,
+    /// The engine's view: its first unit, then its records from 4,096.
     pub logical: Vec<u8>,
     /// The logical offset and length of every whole engine record, for fresh-log repair.
     pub records: Vec<(usize, usize)>,
+    /// The logical offset of each group's first record.
     pub group_starts: Vec<usize>,
+}
+
+impl Segment {
+    fn new(p: &Packet) -> Self {
+        let mut logical = p.data[ENGINE..ENGINE + ENGINE_HEADER].to_vec();
+        logical.resize(UNIT, 0);
+        Self {
+            number: u32_at(&p.data, NUMBER).unwrap_or(0),
+            frame: p.primary(),
+            logical,
+            records: Vec::new(),
+            group_starts: Vec::new(),
+        }
+    }
+    /// An empty segment the root describes, whose frame no write reached.
+    pub fn empty(number: u32, frame: usize, epoch: u64, first: u64) -> Result<Self, Refusal> {
+        let mut engine = crate::format::header(2).to_vec();
+        engine.extend(epoch.to_le_bytes());
+        engine.extend(first.to_le_bytes());
+        engine.extend(super::checksum(&[&engine[16..]]).to_le_bytes());
+        engine.resize(UNIT, 0);
+        Ok(Self {
+            number,
+            frame,
+            logical: engine,
+            records: Vec::new(),
+            group_starts: Vec::new(),
+        })
+    }
+    /// The epoch the segment was begun under and its first commit, from its engine header.
+    pub fn epoch(&self) -> u64 {
+        u64_at(&self.logical, 16).unwrap_or(0)
+    }
+    pub fn first(&self) -> u64 {
+        u64_at(&self.logical, 24).unwrap_or(0)
+    }
+}
+
+#[derive(Clone)]
+pub struct Replay {
+    /// The segments read, oldest first.
+    pub segments: Vec<Segment>,
     /// Where the chain ended, and whether every byte from there to the file's end is zero.
     pub end: usize,
     pub zero: bool,
@@ -213,14 +337,45 @@ pub struct Replay {
     /// The end of the first floor's copy, which a barrier covered with all before it.
     pub floor: Option<usize>,
 }
+
+impl Replay {
+    /// Every segment's records, oldest first.
+    pub fn records(&self) -> Vec<(usize, usize)> {
+        self.segments
+            .iter()
+            .flat_map(|s| s.records.clone())
+            .collect()
+    }
+}
+
+#[derive(Clone)]
 struct Packet {
     tag: [u8; 8],
     session: u64,
     origin: usize,
-    logical: usize,
+    /// The record's offset in its segment's view; none for a host frame.
+    logical: Option<usize>,
     data: Vec<u8>,
     end: usize,
 }
+
+impl Packet {
+    fn host(&self) -> bool {
+        self.logical.is_none()
+    }
+    /// Whether a host frame is its primary's copy.
+    fn copy(&self) -> bool {
+        self.data[COPY] == 1
+    }
+    /// A host frame's primary offset and the group's charge before it.
+    fn primary(&self) -> usize {
+        u64_at(&self.data, 8).map_or(usize::MAX, |v| v as usize)
+    }
+    fn before(&self) -> usize {
+        u64_at(&self.data, BEFORE).map_or(usize::MAX, |v| v as usize)
+    }
+}
+
 fn packet(b: &[u8], ids: &Ids, chain: Chain, start: usize) -> Option<Packet> {
     #[cfg(any(test, feature = "observe"))]
     let (any, lengths) = (chain == Chain::ForeignFrames, chain != Chain::AnyLength);
@@ -261,12 +416,33 @@ fn packet(b: &[u8], ids: &Ids, chain: Chain, start: usize) -> Option<Packet> {
     if n > MAX_FRAME || n > b.len() - start || (tag == *FLOOR) != (n == 0) {
         return None;
     }
-    let data = take(n)?;
-    let logical: usize = u64_at(&header, 48)?.try_into().ok()?;
-    if u32_at(&header, 60)? != crc32(&[&header[..60], &data])
-        || (lengths && tag != *FLOOR && !one_record(logical, &data))
-    {
+    let mut data = take(n)?;
+    let raw = u64_at(&header, 48)?;
+    let logical = match raw {
+        HOST_OFFSET => None,
+        _ => Some(usize::try_from(raw).ok()?),
+    };
+    if u32_at(&header, 60)? != crc32(&[&header[..60], &data]) {
         return None;
+    }
+    match logical {
+        // A host frame fills its unit from a boundary, a segment's kind first.
+        None if tag == *FLOOR
+            || n != HOST
+            || !start.is_multiple_of(UNIT)
+            || data[0] != SEGMENT
+            || data[COPY] > 1
+            || data[2..8].iter().any(|&x| x != 0)
+            || data[NUMBER + 4..ENGINE].iter().any(|&x| x != 0)
+            || data[ENGINE + ENGINE_HEADER..].iter().any(|&x| x != 0) =>
+        {
+            return None;
+        }
+        Some(at) if lengths && tag != *FLOOR && !one_record(at, &data) => return None,
+        _ => {}
+    }
+    if logical.is_none() {
+        data.truncate(ENGINE + ENGINE_HEADER);
     }
     Some(Packet {
         tag,
@@ -318,15 +494,19 @@ pub enum Chain {
     /// A copy's frames are read again after the reading that found the copy.
     #[cfg(any(test, feature = "observe"))]
     CopyTwice,
+    /// A walk from a named segment frame inside a group begins at the group's origin.
+    #[cfg(any(test, feature = "observe"))]
+    FromOrigin,
 }
 
-/// Replays the log `ids.file` of store `ids.store` by its chain (§2); the session is
-/// read from the frames.
-pub fn replay(b: &[u8], ids: &Ids) -> Result<Replay, Refusal> {
-    replay_by(b, ids, Chain::Sound)
+/// Replays the log file `ids.file` of store `ids.store` by its chain from the segment frame
+/// at `from` (§2; LLP 1172.026.004.002.003 §4, §6), to `until` where given: a frozen
+/// segment's named end, which its chain must reach. The session is read from the frames.
+pub fn replay(b: &[u8], ids: &Ids, from: usize, until: Option<usize>) -> Result<Replay, Refusal> {
+    replay_by(b, ids, from, until, Chain::Sound)
 }
 
-/// A group read at a place: its records, where it continues, and whether it is whole.
+/// A group read at a place: its frames, where it continues, and whether it is whole.
 struct Read {
     session: u64,
     records: Vec<Packet>,
@@ -334,35 +514,110 @@ struct Read {
     whole: bool,
 }
 
+/// Where a group is read: a segment frame may start the walk inside its group.
+#[derive(Clone, Copy)]
+struct At {
+    place: usize,
+    origin: usize,
+}
+
+/// Reads a record at its primary or group copy. A host frame is read at its original
+/// position even where the rest of the group was read from its copy.
+#[allow(clippy::too_many_arguments)]
+fn item(
+    b: &[u8],
+    ids: &Ids,
+    chain: Chain,
+    base: usize,
+    o: usize,
+    at: At,
+    session: Option<u64>,
+    hosts: &mut BTreeMap<usize, Option<Packet>>,
+) -> Option<(usize, Packet)> {
+    let tag = if o == 0 && at.place == at.origin {
+        FIRST
+    } else {
+        MORE
+    };
+    let fits = |p: &Packet| {
+        p.tag == *tag && p.origin == at.origin && session.is_none_or(|s| s == p.session)
+    };
+    let header = |pos: usize, host: bool| {
+        b.get(pos..pos + FRAME).is_some_and(|h| {
+            h[..8] == tag[..]
+                && h[40..48] == (at.origin as u64).to_le_bytes()
+                && (h[48..56] == HOST_OFFSET.to_le_bytes()) == host
+        })
+    };
+    let pos = base + o;
+    let inside = o == 0 && at.place != at.origin;
+    if !inside && (!pos.is_multiple_of(UNIT) || header(pos, false)) {
+        if let Some(p) = packet(b, ids, chain, pos).filter(|p| !p.host() && fits(p)) {
+            return Some((p.end - base, p));
+        }
+    }
+    let unit = pos.next_multiple_of(UNIT);
+    let padding = if base == at.place {
+        unit
+    } else {
+        unit + 2 * UNIT
+    };
+    if !b.get(pos..padding).is_some_and(zeros) {
+        return None;
+    }
+    let named = at.place + (unit - base);
+    let p = hosts
+        .entry(named)
+        .or_insert_with(|| {
+            [(named, false), (named + UNIT, true)]
+                .into_iter()
+                .find_map(|(c, copy)| {
+                    let p = header(c, true)
+                        .then(|| packet(b, ids, chain, c))
+                        .flatten()?;
+                    (p.copy() == copy && p.primary() == named && p.before() == named - at.origin)
+                        .then_some(p)
+                })
+        })
+        .as_ref()?;
+    fits(p).then(|| (unit - base + 2 * UNIT, p.clone()))
+}
+
 fn group_at(
     b: &[u8],
     ids: &Ids,
     chain: Chain,
-    place: usize,
+    at: At,
     session: Option<u64>,
+    named: Option<Packet>,
 ) -> Result<Option<Read>, Refusal> {
     let bad = || damage("a group's copy disagrees with its primary");
-    let fits = |p: &Packet, tag: &[u8; 8], s: Option<u64>| {
-        p.tag == *tag && p.origin == place && s.is_none_or(|s| s == p.session)
+    // The walk's named segment frame, already read, is its first group's first frame.
+    let mut hosts = BTreeMap::new();
+    let primary = match named {
+        Some(p) => {
+            hosts.insert(at.place, Some(p.clone()));
+            Some((2 * UNIT, p))
+        }
+        None => item(b, ids, chain, at.place, 0, at, session, &mut hosts),
     };
-    let primary = packet(b, ids, chain, place).filter(|p| fits(p, FIRST, session));
-    let known = primary.as_ref().map(|p| p.session).or(session);
-    // A copy is read only where its own frames place it: at their aligned end.
-    // The copy's frames read while finding it are kept by place, so each is summed once.
+    let known = primary.as_ref().map(|p| p.1.session).or(session);
+    // A copy is read only where its own frames place it: at their aligned end, as far past
+    // `place` as `place` is past the group's origin. The copy's frames read while finding
+    // it are kept by offset, so each is summed once.
     let mut kept: Vec<(usize, Packet)> = Vec::new();
     let copy = (1..=PROBE)
-        .map(|k| place + k * UNIT)
+        .map(|k| at.place + k * UNIT)
         .take_while(|&c| c < b.len())
         .find_map(|c| {
-            let p = packet(b, ids, chain, c).filter(|p| fits(p, FIRST, known))?;
-            let (mut end, session) = (p.end, p.session);
-            let mut frames = vec![(c, p)];
-            while let Some(q) = packet(b, ids, chain, end).filter(|q| fits(q, MORE, Some(session)))
-            {
-                let at = std::mem::replace(&mut end, q.end);
-                frames.push((at, q));
+            let (mut o, p) = item(b, ids, chain, c, 0, at, known, &mut hosts)?;
+            let session = p.session;
+            let mut frames = vec![(0, p)];
+            while let Some((next, q)) = item(b, ids, chain, c, o, at, Some(session), &mut hosts) {
+                frames.push((o, q));
+                o = next;
             }
-            let found = (place + end - c).next_multiple_of(UNIT) == c;
+            let found = (at.place + o).next_multiple_of(UNIT) + (at.place - at.origin) == c;
             #[cfg(any(test, feature = "observe"))]
             let found_kept = found && chain != Chain::CopyTwice;
             #[cfg(not(any(test, feature = "observe")))]
@@ -372,53 +627,58 @@ fn group_at(
             }
             found.then_some((c, session))
         });
-    let Some(session) = primary.as_ref().map(|p| p.session).or(copy.map(|c| c.1)) else {
+    let Some(session) = primary.as_ref().map(|p| p.1.session).or(copy.map(|c| c.1)) else {
         return Ok(None);
     };
     let copy = copy.map(|c| c.0);
     let (mut records, mut offset, mut equal) = (Vec::new(), 0, true);
+    let mut first = primary;
     loop {
-        let tag = if offset == 0 { FIRST } else { MORE };
         let mut read = |base: usize| {
-            let at = base + offset;
-            let held = (base != place)
-                .then(|| kept.iter().position(|(k, _)| *k == at))
+            if base == at.place {
+                if let Some(p) = first.take() {
+                    return Some(p);
+                }
+            }
+            let held = (base != at.place)
+                .then(|| kept.iter().position(|(k, _)| *k == offset))
                 .flatten();
-            let p = match held {
-                Some(i) => Some(kept.swap_remove(i).1),
-                None => packet(b, ids, chain, at),
-            };
-            p.filter(|p| fits(p, tag, Some(session)))
+            match held {
+                Some(i) => Some((offset, kept.swap_remove(i).1)).map(|(o, p)| {
+                    let next = match p.logical {
+                        Some(_) => p.end - base,
+                        None => o.next_multiple_of(UNIT) + 2 * UNIT,
+                    };
+                    (next, p)
+                }),
+                None => item(b, ids, chain, base, offset, at, Some(session), &mut hosts),
+            }
         };
-        let one = read(place);
+        let one = read(at.place);
         let two = copy.and_then(&mut read);
-        if let (Some(a), Some(c)) = (&one, &two) {
+        if let (Some((_, a)), Some((_, c))) = (&one, &two) {
             if a.logical != c.logical || a.data != c.data {
                 return Err(bad());
             }
         }
         let both = one.is_some() && two.is_some();
-        let physical = if one.is_some() {
-            place
-        } else {
-            copy.unwrap_or(place)
-        };
-        let Some(p) = one.or(two) else {
+        let Some((next, p)) = one.or(two) else {
             break;
         };
         equal &= both;
-        offset = p.end - physical;
+        offset = next;
         records.push(p);
     }
-    let copy_at = (place + offset).next_multiple_of(UNIT);
-    let data: usize = records.iter().map(|p| p.data.len()).sum();
-    let (next, whole) = if data <= COPY_LIMIT {
+    let copy_at = (at.place + offset).next_multiple_of(UNIT);
+    let span = at.place + offset - at.origin;
+    let named = copy_at + (at.place - at.origin);
+    let (next, whole) = if span <= COPY_LIMIT {
         // An incomplete final copy can begin beyond the last whole primary record.
-        if copy.is_some_and(|at| at < copy_at) {
+        if copy.is_some_and(|c| c < named) {
             return Err(bad());
         }
-        let next = (copy_at + offset).next_multiple_of(UNIT);
-        (next, equal && copy == Some(copy_at))
+        let next = (copy_at + span).next_multiple_of(UNIT);
+        (next, equal && copy == Some(named))
     } else {
         if copy.is_some() {
             return Err(bad());
@@ -437,7 +697,7 @@ fn group_at(
 /// this unit holds no whole frame of the log.
 fn floor_at(b: &[u8], ids: &Ids, chain: Chain, place: usize, session: u64, logical: usize) -> bool {
     let fits = |p: &Packet| {
-        p.tag == *FLOOR && p.origin == place && p.session == session && p.logical == logical
+        p.tag == *FLOOR && p.origin == place && p.session == session && p.logical == Some(logical)
     };
     match packet(b, ids, chain, place) {
         Some(p) => fits(&p),
@@ -445,70 +705,163 @@ fn floor_at(b: &[u8], ids: &Ids, chain: Chain, place: usize, session: u64, logic
     }
 }
 
-pub fn replay_by(b: &[u8], ids: &Ids, chain: Chain) -> Result<Replay, Refusal> {
+/// The segment frame at `from`, from its primary or its copy: the group it lies in and the
+/// charge before it there.
+fn named_frame(b: &[u8], ids: &Ids, chain: Chain, from: usize) -> Option<(At, Packet)> {
+    [(from, false), (from + UNIT, true)]
+        .into_iter()
+        .find_map(|(at, copy)| {
+            let p = packet(b, ids, chain, at)?;
+            let sound = p.host()
+                && p.copy() == copy
+                && p.primary() == from
+                && p.origin <= from
+                && (p.origin == from) == (p.tag == *FIRST)
+                && p.before() == from - p.origin;
+            let at = At {
+                place: from,
+                origin: p.origin,
+            };
+            sound.then_some((at, p))
+        })
+}
+
+pub fn replay_by(
+    b: &[u8],
+    ids: &Ids,
+    from: usize,
+    until: Option<usize>,
+    chain: Chain,
+) -> Result<Replay, Refusal> {
     let witness = || damage("a later barrier witnesses damage before it");
-    let mut logical = log_view(b, ids.store, ids.file)?;
-    let (mut records, mut group_starts) = (Vec::new(), Vec::new());
-    let (mut place, mut session, mut fresh, mut since, mut whole) = (UNIT, None, true, false, true);
+    log_view(b, ids.store, ids.file)?;
+    // A live segment whose frame no barrier covered may be absent: the chain then ends
+    // at `from`, and the root describes the segment, empty.
+    let found = named_frame(b, ids, chain, from);
+    #[cfg(any(test, feature = "observe"))]
+    if chain == Chain::FromOrigin {
+        if let Some((at, _)) = &found {
+            if at.origin < from {
+                let origin = At {
+                    place: at.origin,
+                    origin: at.origin,
+                };
+                let reached = group_at(b, ids, chain, origin, None, None)?
+                    .is_some_and(|g| g.records.iter().any(|p| p.host() && p.primary() == from));
+                if !reached {
+                    return Err(damage("the group origin could not reach the named segment"));
+                }
+            }
+        }
+    }
+    let named = found.as_ref().map(|f| f.1.primary());
+    let (mut at, mut first) = match found {
+        Some((at, p)) => (at, Some(p)),
+        None => (
+            At {
+                place: from,
+                origin: from,
+            },
+            None,
+        ),
+    };
+    let mut segments: Vec<Segment> = Vec::new();
+    let (mut session_of, mut fresh, mut since, mut whole) = (None, true, false, true);
     let mut first_floor = None;
-    loop {
+    while until.is_none_or(|u| at.place < u) {
         #[cfg(any(test, feature = "observe"))]
         let open = fresh || chain == Chain::SessionAnywhere;
         #[cfg(not(any(test, feature = "observe")))]
-        let (open, _) = (fresh, chain);
-        if let Some(g) = group_at(b, ids, chain, place, if open { None } else { session })? {
+        let open = fresh;
+        let session = if open { None } else { session_of };
+        if let Some(g) = group_at(b, ids, chain, at, session, first.take())? {
             if !whole {
                 return Err(witness());
             }
-            let start = logical.len().next_multiple_of(UNIT);
-            group_starts.push(start);
             for (i, p) in g.records.into_iter().enumerate() {
-                let at = if i == 0 { start } else { logical.len() };
-                if p.logical != at {
+                let Some(l) = p.logical else {
+                    segments.push(Segment::new(&p));
+                    continue;
+                };
+                let seg = segments.last_mut().ok_or_else(|| damage(NO_SEGMENT))?;
+                let end = seg.logical.len();
+                let opens = i == 0;
+                if l != end && !(opens && l == end.next_multiple_of(UNIT)) {
                     return Err(damage("a frame's logical offset breaks the log"));
                 }
-                logical.resize(at, 0);
-                records.push((at, p.data.len()));
-                logical.extend(p.data);
+                if opens {
+                    seg.group_starts.push(l);
+                }
+                seg.logical.resize(l, 0);
+                seg.records.push((l, p.data.len()));
+                seg.logical.extend(p.data);
             }
-            (place, session, since, whole) = (g.next, Some(g.session), true, g.whole);
+            if named.is_some() && segments.first().is_none_or(|s| Some(s.frame) != named) {
+                return Err(damage(NO_SEGMENT));
+            }
+            (session_of, since, whole) = (Some(g.session), true, g.whole);
+            at = At {
+                place: g.next,
+                origin: g.next,
+            };
             fresh = false;
             continue;
         }
-        if let Some(s) = session.filter(|_| since) {
-            if floor_at(b, ids, chain, place, s, logical.len()) {
+        if named.is_some() && segments.is_empty() {
+            return Err(damage(NO_SEGMENT));
+        }
+        let logical = segments.last().map_or(0, |s| s.logical.len());
+        if let Some(s) = session_of.filter(|_| since) {
+            if floor_at(b, ids, chain, at.place, s, logical) {
                 if !whole {
                     return Err(witness());
                 }
-                (place, fresh, since) = (place + 2 * UNIT, true, false);
-                first_floor.get_or_insert(place);
+                let next = at.place + 2 * UNIT;
+                (at, fresh, since) = (
+                    At {
+                        place: next,
+                        origin: next,
+                    },
+                    true,
+                    false,
+                );
+                first_floor.get_or_insert(next);
                 continue;
             }
         }
         break;
     }
+    let place = at.place;
+    if let Some(u) = until {
+        if place != u {
+            return Err(damage(
+                "a frozen segment's chain ends short of the end its root names",
+            ));
+        }
+    }
     // Beyond the end, a group's first frame or a floor at its own origin is a later
-    // barrier's witness, where its session could have continued the chain.
+    // barrier's witness, where its session could have continued the chain. A frozen
+    // segment's file ends at its named end.
     #[cfg(any(test, feature = "observe"))]
-    let place = if chain == Chain::NoWitness {
+    let scanned = if chain == Chain::NoWitness || until.is_some() {
         b.len()
     } else {
         place
     };
+    #[cfg(not(any(test, feature = "observe")))]
+    let scanned = if until.is_some() { b.len() } else { place };
     // Bytes that read zero hold no frame, so a zero tail has no witness to look for.
     let zero = b.get(place..).is_none_or(zeros);
-    for at in (place..b.len()).step_by(UNIT).filter(|_| !zero) {
+    for at in (scanned..b.len()).step_by(UNIT).filter(|_| !zero) {
         if let Some(p) = packet(b, ids, chain, at) {
             let own = p.tag != *MORE && p.origin == at;
-            if own && (fresh || Some(p.session) == session) {
+            if own && (fresh || Some(p.session) == session_of) {
                 return Err(witness());
             }
         }
     }
     Ok(Replay {
-        logical,
-        records,
-        group_starts,
+        segments,
         end: place,
         zero,
         fresh,
@@ -525,29 +878,24 @@ fn zeros(b: &[u8]) -> bool {
 
 impl Group {
     /// Additional log extent a commit can occupy, including its copy and continuation words.
-    pub fn reservation(
-        &self,
-        end: u64,
-        extent: u64,
-        batch: &exact_store_api::Batch,
-        strict: bool,
-    ) -> u64 {
-        let start = if self.payload == 0 {
-            end.next_multiple_of(UNIT as u64)
-        } else {
-            end
+    pub fn reservation(&self, end: u64, extent: u64, prefix: u64, record: usize) -> u64 {
+        let at = self.end + prefix;
+        let physical = |logical| {
+            let framed = crate::log::framed_length(logical, record);
+            let size = crate::log::framed_length(at, FRAME + framed) as u64;
+            let written = at + size;
+            let last = if written - self.start <= COPY_LIMIT as u64 {
+                written.next_multiple_of(UNIT as u64) + self.copy.len() as u64 + prefix + size
+            } else {
+                written
+            };
+            last.next_multiple_of(UNIT as u64)
         };
-        let payload = crate::log::framed_length(start, crate::log::measure(batch).0 as usize);
-        let at = self.end;
-        let size = crate::log::framed_length(at, FRAME + payload) as u64;
-        let written = at + size;
-        let last = if strict && self.payload + payload <= COPY_LIMIT {
-            written.next_multiple_of(UNIT as u64) + self.copy.len() as u64 + size
-        } else {
-            written
-        };
-        last.next_multiple_of(UNIT as u64)
-            .saturating_sub(extent.next_multiple_of(UNIT as u64))
+        let mut need = physical(end);
+        if !self.open() {
+            need = need.max(physical(end.next_multiple_of(UNIT as u64)));
+        }
+        need.saturating_sub(extent.next_multiple_of(UNIT as u64))
     }
 }
 

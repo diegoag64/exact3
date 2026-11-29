@@ -95,7 +95,7 @@ struct Reading {
 struct Driver {
     h: Handle,
     counts: Counts,
-    live: u32,
+    segment: u32,
     recording: bool,
     calls: u64,
     live_payload: u64,
@@ -107,8 +107,8 @@ impl Driver {
     fn label(&mut self, more: bool) -> String {
         let (was, now) = (self.counts, self.h.layout_counts());
         self.counts = now;
-        let live = self.h.witnesses().live;
-        let froze = std::mem::replace(&mut self.live, live) != live;
+        let segment = self.h.witnesses().segment;
+        let froze = std::mem::replace(&mut self.segment, segment) != segment;
         if froze {
             self.r.frozen_payload = self.r.frozen_payload.max(self.live_payload);
             self.live_payload = 0;
@@ -331,13 +331,13 @@ fn drive_on(
     let mut x = Driver {
         h,
         counts: Counts::default(),
-        live: 0,
+        segment: 0,
         recording: false,
         calls: 0,
         live_payload: 0,
         r: Reading::default(),
     };
-    x.live = x.h.witnesses().live;
+    x.segment = x.h.witnesses().segment;
     let run = |x: &mut Driver| -> Result<(), String> {
         if matches!(history, History::Aged | History::Edits) {
             for (batch, durability) in commits(History::Sequential, rows, EditKind::Stamp) {
@@ -530,7 +530,7 @@ fn freeze_watermark_keeps_flush_barriers_and_waits_bounded() {
                 println!(
                     "WATERMARK {history:?} {rows} {which}: batches {batches}, freezes {}, flushes {}, \
                      flush barriers {flush}, all file barriers {barriers}, dirs {dirs}, held slices {}, \
-                     offers held {}, max wait {}, end debt {}, drain calls {}, bound offers {}, held with room {}, max wait with room {}, log occupancy {:?}, largest file {}, replay {:?}, \
+                     offers held {}, max wait {}, end debt {}, drain calls {}, bound offers {}, held with room {}, max wait with room {}, eight or more with room {}, log occupancy {:?}, largest file {}, replay {:?}, \
                      flush publication {}, frozen payload {}, holder appends {holder}, findings {:?}, {:?}",
                     count("freeze"),
                     count("flush root"),
@@ -542,6 +542,7 @@ fn freeze_watermark_keeps_flush_barriers_and_waits_bounded() {
                     r.bound_offers,
                     r.unbound_held,
                     r.unbound_wait,
+                    r.unbound_long,
                     r.log,
                     r.log_file,
                     r.replay,
@@ -587,7 +588,8 @@ fn freeze_watermark_keeps_flush_barriers_and_waits_bounded() {
                     // than the flush is charged double near the run files' space bound:
                     // two replies of the 24,000-row history. At the history's end the worker
                     // owes at most the calls of one flush and one merge.
-                    if r.unbound_long > 2
+                    let allowed_long = if rows == 24_000 { 2 } else { 0 };
+                    if r.unbound_long > allowed_long
                         || r.owed_at_end > 12
                         || r.calls_to_idle > 12
                         || r.held_slices > previous.held_slices

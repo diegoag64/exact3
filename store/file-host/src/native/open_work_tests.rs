@@ -19,7 +19,7 @@ const RUN_READS: u64 = 12;
 const RUN_BYTES: u64 = 6 * 4096 + 6 * 64;
 /// What an open after a close that left the log empty reads besides run files: the
 /// selector, the slots, the log's 1 MiB step, and 16 random bytes.
-const EMPTY_BYTES: u64 = 64 + 5 * 4096 + (1 << 20) + 16;
+const EMPTY_BYTES: u64 = 64 + 6 * 4096 + (1 << 20) + 16;
 
 /// The scaled store of the list-page tests: run files sealed at 4 KiB.
 fn host(seed: Seed, defect: Defect) -> NativeDirectory {
@@ -119,10 +119,12 @@ fn law(seed: Seed, defect: Defect) -> Result<String, String> {
                 run.read_bytes
             );
             let i = usize::from(log == "sealed");
-            let others = |w: &Work| [0, 1, 2, 3, 4, 6, 7].map(|k| w.by[k]);
+            let others = |w: &Work| [0, 1, 2, 3, 6, 7].map(|k| w.by[k]);
             let p = pages(files);
             let failure = if others(&w) != others(&base[i]) {
                 Some("the files that are not run files were read otherwise")
+            } else if w.by[4].opens > 2 || w.by[4].reads > 4 || w.by[4].read_bytes > 24 << 20 {
+                Some("log work passed the two-file bound")
             } else if run.opens > RUN_OPENS + p || run.reads > RUN_READS + p {
                 Some("run-file opens or reads grew")
             } else if run.read_bytes > RUN_BYTES + 4096 * p {

@@ -35,7 +35,14 @@ use std::{cell::RefCell, path::Path};
 #[derive(Clone, Debug, Default)]
 pub struct Witnesses {
     pub live: u32,
+    pub segment: u32,
+    pub root: u64,
+    pub extent: u64,
+    pub dead_prefix: u64,
+    pub live_span: u64,
     pub logs: Vec<(u32, u64, bool)>,
+    /// The file and synced end named by the root when the frozen log is apart.
+    pub frozen_end: Option<(u32, u64)>,
     pub counts: [u64; 4],
     /// What retirement did, and the names unlinked and not yet carried, with their lengths.
     pub retired: Retired,
@@ -64,6 +71,10 @@ pub struct Io {
     pub read_bytes: u64,
     pub write_calls: u64,
     pub write_bytes: u64,
+    /// Bytes written when idle copies a live segment and publishes its replacement.
+    pub idle_log_bytes: u64,
+    pub run_allocations: u64,
+    pub run_allocated_bytes: u64,
     pub sync_calls: u64,
     pub renames: u64,
     pub directory_syncs: u64,
@@ -228,14 +239,18 @@ impl Handle {
     }
 
     /// Whether a native bulk request waits: for the slices owed before the next bulk
-    /// commit, or for log room. Pass zero bytes to ask for the owed slices alone. Light
+    /// commit, or for log room. Zero bytes hold the request for debt alone. Light
     /// writes check their actual durability and room when offered.
     pub fn commit_held(&self, request_bytes: usize, entries: usize) -> bool {
-        if !matches!(self.disk, Disk::Two(_)) {
+        let Disk::Two(v) = &self.disk else {
             return false;
-        }
+        };
         if request_bytes == 0 {
-            return self.service.owed > 0;
+            let held = self.service.owed > 0;
+            if held {
+                self.service.waits.set(true);
+            }
+            return held;
         }
         let request = Request {
             bytes: request_bytes as u64,
@@ -244,14 +259,21 @@ impl Handle {
         if request.light() {
             return false;
         }
-        let held = match request.admit(
+        let room = request.admit(
             self.store.log_occupancy(),
             &self.options,
             Durability::Strict,
-        ) {
-            Ok(()) => self.service.owed > 0 || self.over_space(&request),
-            Err(Refusal::Busy) => true,
-            Err(_) => false,
+        );
+        let held = match room {
+            Ok(()) | Err(Refusal::Busy) => {
+                let extent = v.borrow().replacement_blocks(request.record());
+                self.service.wait_for_extent(&request, extent);
+                room == Err(Refusal::Busy)
+                    || self.service.owed > 0
+                    || extent
+                    || self.over_space(&request)
+            }
+            _ => false,
         };
         self.service.waits.set(held);
         held
@@ -271,7 +293,11 @@ impl Handle {
             entries: entries as u64,
         };
         self.service.need[usize::from(request.light())] = false;
+        self.service.wait_for_extent(&request, false);
         self.service.space = false;
+        if !request.light() {
+            self.service.waits.set(false);
+        }
     }
 
     /// Whether the run files are over the space bound `request` is admitted under: twice
@@ -334,6 +360,12 @@ impl Handle {
     #[cfg(any(test, feature = "observe"))]
     pub fn layout_counts(&self) -> exact_store_web::native::runs::Counts {
         self.store.counts()
+    }
+
+    /// Run bytes and the bytes reachable from their current layout, apart from logs.
+    #[cfg(feature = "observe")]
+    pub fn run_space(&self) -> Option<(u64, u64)> {
+        self.store.run_space()
     }
 
     /// Last layout step and cumulative retirements and witnesses by cause.
@@ -415,7 +447,7 @@ impl Handle {
 
     fn waiting(&mut self, bytes: usize) -> Result<(), Refusal> {
         while self.debt.get_mut().state(bytes) == 1 {
-            self.slice(false)?;
+            self.slice(false, false)?;
         }
         Ok(())
     }
@@ -439,7 +471,7 @@ impl Handle {
         self.store.serving(self.service.serving());
         let serving = self.service.serving();
         let waits = self.service.waits.take();
-        let mut result = self.slice(flush_log);
+        let mut result = self.slice(flush_log, !waits);
         if matches!(self.disk, Disk::Two(_)) {
             self.service.sliced(*result.as_ref().unwrap_or(&true));
             // The worker comes to rest: what the rest rule owes is owed now.
@@ -447,21 +479,37 @@ impl Handle {
                 self.store.serving(false);
                 result = Ok(self.store.written().owes);
             }
-            // Idle, with no request waiting: an owed witness is written now.
+            // Idle, with no request waiting: shrink the log before settling its witness.
             if result == Ok(false) && !waits {
-                result = self.disk.idle().map(|()| false);
+                result = self.rest().map(|()| false);
             }
         }
         self.disk.settle(false, result)
     }
 
-    fn slice(&mut self, flush_log: bool) -> Result<bool, Refusal> {
-        self.disk.seal()?;
+    fn slice(&mut self, flush_log: bool, may_idle: bool) -> Result<bool, Refusal> {
+        let (admission, ordinary) = self.disk.seal(self.service.extent_wait())?;
         #[cfg(any(test, feature = "observe"))]
         {
             self.slices.update(|n| n + 1);
         }
-        let more = if flush_log {
+        if let Disk::Two(v) = &self.disk {
+            if v.borrow().replaces_empty() {
+                return self
+                    .store
+                    .move_live_log(|number| {
+                        v.borrow_mut()
+                            .compact_log(number, false)
+                            .map_err(host_error)
+                    })
+                    .map(|()| true);
+            }
+        }
+        let ordinary_freeze = ordinary && may_idle && !self.store.written().owes;
+        #[cfg(any(test, feature = "observe"))]
+        let ordinary_freeze =
+            ordinary_freeze || (ordinary && self.service.seed == debt::ServiceSeed::EagerLogFreeze);
+        let more = if flush_log || admission || ordinary_freeze {
             self.store.maintain_flushing_log()
         } else {
             self.store.maintain()
@@ -481,6 +529,17 @@ impl Handle {
             served.as_ref().err(),
         );
         result
+    }
+
+    fn rest(&mut self) -> Result<(), Refusal> {
+        if let Disk::Two(v) = &self.disk {
+            if v.borrow().owes_idle_replacement() {
+                self.store.move_live_log(|number| {
+                    v.borrow_mut().compact_log(number, true).map_err(host_error)
+                })?;
+            }
+        }
+        self.disk.idle()
     }
 }
 
@@ -519,9 +578,8 @@ impl Store for Handle {
         let native_charge = result.and_then(|charge| self.disk.served().map(|()| charge));
         if let Some((request, owes)) = self.disk.settle(false, native_charge)? {
             let near = self.near_bound();
-            let flush_watermark = self.store.flush_record_watermark();
-            self.service
-                .committed(&request, owes, near, flush_watermark);
+            let flush_records = self.store.flush_records();
+            self.service.committed(&request, owes, near, flush_records);
         }
         Ok(())
     }
@@ -550,14 +608,17 @@ impl Handle {
         let mut bytes = request.bytes as usize;
         if let Disk::Two(v) = &self.disk {
             let room = request.admit(self.store.log_occupancy(), &self.options, durability);
-            if room == Err(Refusal::Busy) {
+            let waiting_for_room = room == Err(Refusal::Busy);
+            if waiting_for_room {
                 self.service.refused(&request);
+            } else {
+                room?;
             }
-            room?;
-            // A commit over the space bound is refused before it writes, and the worker
-            // cleans until it fits.
-            if self.over_space(&request) {
-                self.service.space = true;
+            let over_space = !waiting_for_room && self.over_space(&request);
+            if waiting_for_room || over_space {
+                self.service.space |= over_space;
+                let extent = v.borrow().replacement_blocks(request.record());
+                self.service.wait_for_extent(&request, extent);
                 return Err(Refusal::Busy);
             }
             #[cfg(any(test, feature = "observe"))]
@@ -567,7 +628,10 @@ impl Handle {
             {
                 return Err(Refusal::Busy);
             }
-            v.borrow_mut().admit(batch, durability)?;
+            let room = v.borrow_mut().admit(request.record());
+            self.service
+                .wait_for_extent(&request, room == Err(Refusal::Busy));
+            room?;
             let committed = self.store.commit(batch, durability);
             if committed == Err(Refusal::Busy) {
                 self.service.refused(&request);

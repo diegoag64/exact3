@@ -9,8 +9,9 @@ use exact_store_web::Options;
 
 /// One history's reading under the service.
 fn line(history: History, rows: u32, s: &Served) -> String {
+    let (runs, referenced, logs) = s.disk;
     format!(
-        "{history:?} {rows}: {:.3} written a byte ({} / {}), {} refusals of {} offers, stuck {}, dead value bytes peak {} rest {}, rest {:.3} of live, largest slice {}, values {:?} plan {} admitted {}, files {:?}; {}",
+        "{history:?} {rows}: {:.3} written a byte ({} / {}), {} refusals of {} offers, stuck {}, dead value bytes peak {} rest {}, total rest {:.3} of live, run files {runs} B over {referenced} B referenced and {} B live, log {logs} B, largest slice {}, values {:?} plan {} admitted {}, files {:?}; {}",
         s.written as f64 / s.input as f64,
         s.written,
         s.input,
@@ -20,6 +21,7 @@ fn line(history: History, rows: u32, s: &Served) -> String {
         s.peak_dead,
         s.dead,
         s.rest,
+        s.live,
         s.slice,
         s.counts.values,
         s.counts.plan,
@@ -537,15 +539,23 @@ const AGED: f64 = 4.19;
 
 /// The checks of one history's reading: nothing refused, bytes within the replay's bound
 /// and the ratchet, value files at rest within 1.5 times their referenced bytes and the
-/// rest allowance, the mixed edits and aged histories resting within 1.5 times live, and
-/// no publication over 4 MiB.
+/// rest allowance, the mixed edits and aged run files resting within 1.5 times live,
+/// a separate log allocation, and no publication over 4 MiB.
 fn judged((history, rows, control, replay, ours): Figure, s: &Served) -> Result<String, String> {
     let reading = line(history, rows, s);
     let ratio = s.written as f64 / s.input as f64;
     let (used, referenced) = s.values;
+    let (runs, run_references, _) = s.disk;
     let allowance = (referenced / 8).clamp(2 << 20, 16 << 20);
     let failed: Vec<String> = [
         (s.waits > 0 || s.stuck, "a request was refused".into()),
+        (
+            s.early_replacements != 0,
+            format!(
+                "{} ordinary replacements ahead of owed work",
+                s.early_replacements
+            ),
+        ),
         (
             history == History::Aged && !control && ratio > AGED,
             format!("over the aged history's {AGED}"),
@@ -555,8 +565,15 @@ fn judged((history, rows, control, replay, ours): Figure, s: &Served) -> Result<
             format!("value files rest at {used} B over {referenced} B referenced"),
         ),
         (
-            matches!(history, History::Edits | History::Aged) && !control && s.rest > 1.5,
-            format!("rests at {:.3} of live", s.rest),
+            matches!(history, History::Edits | History::Aged) && !control && runs * 2 > s.live * 3,
+            format!(
+                "run files rest at {:.3} of live",
+                runs as f64 / s.live as f64
+            ),
+        ),
+        (
+            runs * 2 > run_references * 3 + 2 * (16 << 20),
+            format!("run files rest at {runs} B over {run_references} B referenced"),
         ),
         (
             s.counts.largest > 4 << 20,
@@ -630,13 +647,34 @@ fn the_histories_write_within_their_bounds_under_the_service() {
         assert!(
             refusal.contains("ratchet")
                 || refusal.contains("replay")
-                || refusal.contains("rests at"),
+                || refusal.contains("rest at"),
             "{seed:?}: {refusal}"
         );
         println!("{seed:?}: {refusal}");
     }
     let refusal =
         (histories(Seed::FlatRestAllowance, &[(History::Edits, 3_000)]).remove(0)).unwrap_err();
-    assert!(refusal.contains("rests at"), "{refusal}");
+    assert!(refusal.contains("rest at"), "{refusal}");
     println!("FlatRestAllowance: {refusal}");
+    for rows in [3_000, 24_000] {
+        let figure = FIGURES
+            .into_iter()
+            .find(|&(history, size, ..)| (history, size) == (History::Aged, rows))
+            .unwrap();
+        let eager = serve_on(
+            NativeDirectory::new(1, Options::default()),
+            History::Aged,
+            rows,
+            false,
+            None,
+            EditKind::Stamp,
+            ServiceSeed::EagerLogFreeze,
+        );
+        let refusal = judged(figure, &eager).unwrap_err();
+        assert!(
+            refusal.contains("ordinary replacements ahead of owed work"),
+            "{refusal}"
+        );
+        println!("EagerLogFreeze: {refusal}");
+    }
 }

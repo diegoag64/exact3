@@ -10,11 +10,12 @@
 //! first job, so second cuts fall inside it. Exactly the findings pinned in `findings.txt`
 //! under `readers` occur.
 use super::*;
+use exact_store_web::native::{read_head, HEADS, SLOTS};
 use judge_tests::{damaged, dead_units, laws, live_unit, Leg, Prefixes, Promise, Reading, Seed};
 
 mod cells_tests;
 mod hourly_tests;
-mod judge_tests;
+pub(super) mod judge_tests;
 pub(super) mod window_tests;
 
 /// One call of a history.
@@ -177,13 +178,13 @@ struct Track {
     barriered: usize,
     /// The commit count each inode's last write holds, for a log.
     written: BTreeMap<u64, usize>,
-    heads: [usize; 2],
-    pending: [Option<usize>; 2],
+    heads: [usize; SLOTS - HEADS],
+    pending: [Option<usize>; SLOTS - HEADS],
 }
 impl Track {
     /// The newest head made durable that no write since has begun to overwrite.
     fn head(&self) -> usize {
-        (0..2)
+        (0..self.heads.len())
             .filter(|&i| self.pending[i].is_none())
             .map(|i| self.heads[i])
             .max()
@@ -200,10 +201,10 @@ impl Track {
                 self.barriered = self.barriered.max(covered);
             }
             ("write head", NativeOp::Write(_, at, _)) => {
-                self.pending[at / UNIT - 3] = Some(self.barriered);
+                self.pending[at / UNIT - HEADS] = Some(self.barriered);
             }
             ("sync slots", _) => {
-                for i in 0..2 {
+                for i in 0..self.heads.len() {
                     if let Some(c) = self.pending[i].take() {
                         self.heads[i] = c;
                     }
@@ -213,7 +214,7 @@ impl Track {
         }
     }
     /// The heads an image holds, all durable: each names what the reader in another process
-    /// reads under it, with the other head slot cleared.
+    /// reads under it, with the other head slots cleared.
     fn of(image: &Image, chain: usize) -> Self {
         let mut t = Self {
             barriered: chain,
@@ -223,13 +224,23 @@ impl Track {
             return t;
         };
         let dir = exact_store_reader::native_directory(PARTITION, &selector).unwrap() + "/0";
-        if image.get(&dir).is_none_or(|b| b.len() != 5 * UNIT) {
+        let Some(bytes) = image.get(&dir).filter(|b| b.len() == SLOTS * UNIT) else {
             return t;
-        }
-        for i in 0..2 {
+        };
+        let store = read_selector(&selector).unwrap().store;
+        for (i, head) in bytes[HEADS * UNIT..].chunks_exact(UNIT).enumerate() {
+            if read_head(head, store).is_none() {
+                continue;
+            }
             let mut alone = image.clone();
-            let other = (4 - i) * UNIT;
-            alone.get_mut(&dir).unwrap()[other..other + UNIT].fill(0);
+            for (at, other) in alone.get_mut(&dir).unwrap()[HEADS * UNIT..]
+                .chunks_exact_mut(UNIT)
+                .enumerate()
+            {
+                if at != i {
+                    other.fill(0);
+                }
+            }
             if let Ok((_, c)) = judge_tests::synced(&alone, Seed::None) {
                 t.heads[i] = (c as usize).min(chain);
             }
@@ -345,6 +356,7 @@ impl Run<'_> {
             synced: judge_tests::synced(image, self.bounds.seed),
             independent: judge_tests::independent(image),
             written: leg.reading.clone(),
+            written_commit: leg.commit,
         };
         self.counts.writers += 1;
         self.cache.insert(d, reading.clone());
@@ -445,6 +457,7 @@ impl Run<'_> {
             synced: judge_tests::synced(&mutant, self.bounds.seed),
             independent: judge_tests::independent(&mutant),
             written: leg.reading,
+            written_commit: leg.commit,
         };
         for (reader, same) in [
             ("reader in another process", after.synced == reading.synced),
@@ -452,7 +465,10 @@ impl Run<'_> {
                 "independent reader",
                 after.independent == reading.independent,
             ),
-            ("writer", after.written == reading.written),
+            (
+                "writer",
+                after.written == reading.written && after.written_commit == reading.written_commit,
+            ),
         ] {
             if !same {
                 let detail = format!("{class}: {file} at {at}: the {reader} answered otherwise");
@@ -751,7 +767,18 @@ fn reading(history: &History, bounds: Bounds) -> (Vec<Violation>, Counts, String
     let (found, c) = explore(history, bounds);
     let mut line = format!(
         "{}: {} images ({} unique, {} writer legs); by call {:?}; mutated {:?}; {} second cuts of {} images ({} unique); {} files written, {} bytes; {:?}",
-        history.name, c.images, c.unique, c.writers, c.by_call, c.mutated, c.reopened, c.second, c.second_unique, c.files, c.bytes, t.elapsed()
+        history.name,
+        c.images,
+        c.unique,
+        c.writers,
+        c.by_call,
+        c.mutated,
+        c.reopened,
+        c.second,
+        c.second_unique,
+        c.files,
+        c.bytes,
+        t.elapsed()
     );
     let legs = |f: &dyn Fn(&str) -> bool| -> usize {
         (c.cells.0.iter())
@@ -798,6 +825,7 @@ fn readers_reading() {
         "RootBeforeSync" => Seed::RootBeforeSync,
         "SweepKeepsRuns" => Seed::SweepKeepsRuns,
         "NewestRoot" => Seed::NewestRoot,
+        "SlotCommitOnly" => Seed::SlotCommitOnly,
         _ => Seed::None,
     };
     let bounds = Bounds {

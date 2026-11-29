@@ -257,7 +257,11 @@ fn a_delete_of_large_values_owes_a_merge() {
 
 /// The open of a filled store: its run-file reads, writes and listed value files.
 fn opened(rows: u32, seed: Seed) -> (u64, u64, usize) {
-    let (dir, h, _) = filled(rows, Seed::None);
+    let (dir, mut h, _) = filled(rows, Seed::None);
+    let key = b"replay tail";
+    let tail = Batch::new([Operation::Put(key.to_vec(), vec![1])]).unwrap();
+    // An idle replacement may already have closed the log. Leave a tail in both stores.
+    h.commit(&tail, Durability::Relaxed).unwrap();
     drop(h);
     let values = image(dir.path())
         .iter()
@@ -272,18 +276,20 @@ fn opened(rows: u32, seed: Seed) -> (u64, u64, usize) {
         .open(dir.path(), 1)
         .unwrap();
     let run_reads = NativeDirectory::take_work().by[5].reads;
-    (run_reads, h.take_io().write_calls, values)
+    let writes = h.take_io().write_calls;
+    assert_eq!(h.get(key), Ok(Some(vec![1])));
+    (run_reads, writes, values)
 }
 
-/// The opens at both sizes take file kinds from the root and write at most the log's
-/// first record.
+/// The opens at both sizes take file kinds from the root, and write the recovered log, its
+/// slot root and its first head.
 fn opens(seed: Seed) -> Result<String, String> {
     let [small, large] = SIZES.map(|rows| opened(rows, seed));
     assert!(
         small.2 > 0 && large.2 > small.2,
         "value files: {small:?} {large:?}"
     );
-    if large.0 > small.0 || small.1 > 1 || large.1 > 1 {
+    if large.0 > small.0 || small.1 != 3 || large.1 != 3 {
         return Err(format!(
             "the opens read run files {} and {} times and wrote {} and {} for {} and {} value files",
             small.0, large.0, small.1, large.1, small.2, large.2

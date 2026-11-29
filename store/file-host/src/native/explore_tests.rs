@@ -135,7 +135,14 @@ pub fn reader(image: &Image) -> Result<(Rows, u64), String> {
 /// What the writer opens from a copy of an image, and the copy's tree after it closed.
 pub fn writer(image: &Image, epoch: Epoch) -> (Result<Rows, String>, Image) {
     let (rows, after, _) = writer_then(image, epoch, None);
-    (rows, after)
+    (rows.map(|r| r.0), after)
+}
+
+pub fn opened_commit(h: &Handle) -> u64 {
+    let Disk::Two(v) = &h.disk else {
+        unreachable!()
+    };
+    v.borrow().opened_commit
 }
 /// The key a writer that opened commits, to show the open returned a usable writer.
 pub const PROBE: u8 = 250;
@@ -144,7 +151,11 @@ pub fn writer_then(
     image: &Image,
     epoch: Epoch,
     probe: Option<()>,
-) -> (Result<Rows, String>, Image, Option<Result<(), Refusal>>) {
+) -> (
+    Result<(Rows, u64), String>,
+    Image,
+    Option<Result<(), Refusal>>,
+) {
     let root = materialize(image);
     let host = NativeDirectory::new(PARTITION, Default::default());
     // An open below the recorded epoch is superseded; open as the current writer instead.
@@ -155,7 +166,9 @@ pub fn writer_then(
     let mut committed = None;
     let rows = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(open)) {
         Ok(Ok(mut h)) => {
-            let rows = all_rows(&h).map_err(|e| format!("range refused: {e:?}"));
+            let rows = all_rows(&h)
+                .map(|rows| (rows, opened_commit(&h)))
+                .map_err(|e| format!("range refused: {e:?}"));
             // The first slice checks what no read reaches: each run file's length, and the
             // headers of spares and emptied files.
             let slice = std::panic::AssertUnwindSafe(|| h.maintain());

@@ -90,6 +90,17 @@ fn hourly_readers_layout() {
 }
 
 #[test]
+#[ignore = "hourly: second cuts at the first flush"]
+fn the_first_flush_keeps_the_advertised_commit_through_a_second_cut() {
+    let bounds = Bounds {
+        calls: 2,
+        ..every(Seed::None)
+    };
+    let counts = holds("layout", bounds);
+    assert!(counts.second_unique > 0);
+}
+
+#[test]
 #[ignore = "hourly: store-native-readers-hourly"]
 fn hourly_readers_relocation() {
     whole("relocation");
@@ -167,6 +178,19 @@ fn seeded_reader_past_its_head_is_refused() {
 
 #[test]
 #[ignore = "hourly: store-native-readers-hourly"]
+fn seeded_writer_that_omits_replayed_commits_is_refused() {
+    refused(
+        "recovery",
+        1,
+        0,
+        Seed::SlotCommitOnly,
+        "writer-commit-disagrees",
+        "strict",
+    );
+}
+
+#[test]
+#[ignore = "hourly: store-native-readers-hourly"]
 fn seeded_sweep_of_a_named_file_is_refused() {
     let law = "named-file-missing";
     refused("recovery", 1, 0, Seed::SweepNamed, law, "strict");
@@ -197,11 +221,7 @@ fn seeded_unlink_before_its_head_is_refused() {
 #[test]
 #[ignore = "hourly: store-native-readers-hourly"]
 fn seeded_certification_to_the_heads_end_is_refused() {
-    // The recovering open names its frozen log to the newest head's end; a second cut
-    // after that root's head is synced leaves a head under which the reader in another
-    // process finds the frozen log ending before the live log begins.
-    let law = "synced-refused";
-    refused("layout", 2, QUOTA, Seed::FrozenAtHeadEnd, law, "second cut");
+    super::window_tests::a_certification_names_its_frozen_log_to_its_chains_end();
 }
 
 #[test]

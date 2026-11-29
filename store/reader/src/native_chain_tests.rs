@@ -27,7 +27,14 @@ fn lay(
     h.extend(ids);
     h.extend(session.to_le_bytes());
     h.extend((origin as u64).to_le_bytes());
-    h.extend((offset as u64).to_le_bytes());
+    h.extend(
+        (if offset == usize::MAX {
+            u64::MAX
+        } else {
+            offset as u64
+        })
+        .to_le_bytes(),
+    );
     h.extend((data.len() as u32).to_le_bytes());
     let sum = crc32(&[&h, data]);
     h.extend(sum.to_le_bytes());
@@ -48,18 +55,38 @@ fn lay(
 
 fn first_unit(ids: &[u8; 24]) -> Vec<u8> {
     let mut b = MAGIC.to_vec();
-    b.extend([3, 0, LOG, 12]);
+    b.extend([VERSION, 0, LOG, 12]);
     let sum = crc(&b);
     b.extend(sum.to_le_bytes());
-    b.extend(1u64.to_le_bytes());
-    b.extend(1u64.to_le_bytes());
-    let sum = crc(&b[16..32]);
-    b.extend(sum.to_le_bytes());
+    b.resize(36, 0);
     b.extend(ids);
     b.resize(UNIT - 4, 0);
     let sum = crc32(&[&b]);
     b.extend(sum.to_le_bytes());
     b
+}
+
+/// The first segment and its own replica, in an otherwise empty group.
+fn begin(log: &mut Vec<u8>, ids: &[u8; 24], session: u64) -> usize {
+    let mut data = vec![0; HOST];
+    data[0] = SEGMENT;
+    data[8..16].copy_from_slice(&(UNIT as u64).to_le_bytes());
+    data[24..28].copy_from_slice(&2u32.to_le_bytes());
+    data[32..68].copy_from_slice(&engine_unit(1, 1)[..36]);
+    lay(log, UNIT, FIRST, ids, session, UNIT, usize::MAX, &data);
+    data[1] = 1;
+    lay(log, 2 * UNIT, FIRST, ids, session, UNIT, usize::MAX, &data);
+    log.resize(5 * UNIT, 0);
+    5 * UNIT
+}
+
+fn unpacked(log: &[u8], ids: &[u8; 24], chain: Chain) -> Result<Vec<u8>, Outcome> {
+    let (segments, _) = unpack_log(log, ids, UNIT, None, chain)?;
+    let [segment] = segments
+        .try_into()
+        .map_err(|_| Outcome::CannotRecover(Rule::Sequence))?;
+    let Segment { view, .. } = segment;
+    Ok(view)
 }
 
 /// One format 1 record around `fill`: its length and the length's complement, the rest of
@@ -95,7 +122,8 @@ fn sessions(floor: bool) -> Vec<u8> {
     let ids = ids(9);
     let mut log = first_unit(&ids);
     let a = record(&[b'a'; 100]);
-    let mut place = copied(&mut log, &ids, 0xA, UNIT, UNIT, &a);
+    let at = begin(&mut log, &ids, 0xA);
+    let mut place = copied(&mut log, &ids, 0xA, at, UNIT, &a);
     if floor {
         let length = UNIT + a.len();
         lay(&mut log, place, FLOOR, &ids, 0xA, place, length, &[]);
@@ -115,20 +143,20 @@ fn holds(view: &Result<Vec<u8>, Outcome>, text: &[u8]) -> bool {
 #[test]
 fn a_session_changes_only_at_unit_one_or_after_a_floor() {
     let ids = ids(9);
-    let sound = unpack_log(&sessions(false), &ids, Chain::Sound);
+    let sound = unpacked(&sessions(false), &ids, Chain::Sound);
     assert!(holds(&sound, &[b'a'; 100]), "{sound:?}");
     assert!(
         !holds(&sound, b"stale-b"),
         "the sound chain took a stale group"
     );
     assert_eq!(sound.as_ref().map(Vec::len), Ok(UNIT + 132));
-    let after = unpack_log(&sessions(true), &ids, Chain::Sound);
+    let after = unpacked(&sessions(true), &ids, Chain::Sound);
     assert!(
         holds(&after, b"stale-b"),
         "a session after a floor is refused: {after:?}"
     );
     // The seed: a chain that admits a change of session anywhere but after a floor.
-    let seeded = unpack_log(&sessions(false), &ids, Chain::AnySession);
+    let seeded = unpacked(&sessions(false), &ids, Chain::AnySession);
     assert!(
         holds(&seeded, b"stale-b"),
         "the seeded chain must accept the stale group: {seeded:?}"
@@ -156,7 +184,7 @@ fn selector() -> Vec<u8> {
 
 fn slot(kind: u8, store: [u8; 16], generation: u64, root: u64) -> Vec<u8> {
     let mut b = MAGIC.to_vec();
-    b.extend([3, 0, kind, 0]);
+    b.extend([VERSION, 0, kind, 0]);
     let sum = crc(&b);
     b.extend(sum.to_le_bytes());
     b.extend(store);
@@ -165,11 +193,15 @@ fn slot(kind: u8, store: [u8; 16], generation: u64, root: u64) -> Vec<u8> {
     // The next file number and the flags.
     b.extend(3u32.to_le_bytes());
     b.extend(0u32.to_le_bytes());
-    b.extend(0u32.to_le_bytes());
-    b.extend(2u32.to_le_bytes());
-    b.extend(0u64.to_le_bytes());
-    b.extend(6u64.to_le_bytes());
-    b.extend(0u64.to_le_bytes());
+    b.resize(96, 0); // No frozen segment.
+    b.extend(2u32.to_le_bytes()); // Live segment number.
+    b.extend(2u32.to_le_bytes()); // Log file.
+    b.extend(6u64.to_le_bytes()); // File identity.
+    b.extend((UNIT as u64).to_le_bytes()); // Frame.
+    b.extend(1u64.to_le_bytes()); // First commit.
+    b.extend(1u64.to_le_bytes()); // Segment epoch.
+    b.extend(0u64.to_le_bytes()); // Frozen file end.
+    b.extend(0u64.to_le_bytes()); // Last run commit.
     if kind == HEAD {
         b.extend(root.to_le_bytes());
         b.extend(0u64.to_le_bytes());
@@ -181,13 +213,14 @@ fn slot(kind: u8, store: [u8; 16], generation: u64, root: u64) -> Vec<u8> {
     b
 }
 
-/// One root of generation 1 and the two head slots holding `heads`.
+/// One root of generation 1 and three head slots, two holding `heads`.
 fn slots(heads: [Vec<u8>; 2]) -> Vec<u8> {
     let mut b = slot(ROOT, STORE, 1, 0);
     b.resize(3 * UNIT, 0);
     for h in heads {
         b.extend(h);
     }
+    b.resize(SLOTS * UNIT, 0);
     b
 }
 
@@ -229,17 +262,13 @@ fn a_frame_holding_more_than_its_record_is_not_read() {
     let mut log = first_unit(&ids);
     let mut data = record(&[b'a'; 100]);
     data.extend([0; 10]);
-    copied(&mut log, &ids, 0xA, UNIT, UNIT, &data);
+    let at = begin(&mut log, &ids, 0xA);
+    copied(&mut log, &ids, 0xA, at, UNIT, &data);
     log.resize(log.len().next_multiple_of(UNIT), 0);
-    let view = unpack_log(&log, &ids, Chain::Sound);
+    let view = unpacked(&log, &ids, Chain::Sound);
     assert!(!holds(&view, &[b'a'; 100]), "{view:?}");
-    let exact = copied(
-        &mut first_unit(&ids),
-        &ids,
-        0xA,
-        UNIT,
-        UNIT,
-        &record(&[b'a'; 100]),
-    );
-    assert!(exact > UNIT);
+    let mut log = first_unit(&ids);
+    let at = begin(&mut log, &ids, 0xA);
+    copied(&mut log, &ids, 0xA, at, UNIT, &record(&[b'a'; 100]));
+    assert!(holds(&unpacked(&log, &ids, Chain::Sound), &[b'a'; 100]));
 }

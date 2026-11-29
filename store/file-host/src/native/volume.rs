@@ -1,5 +1,5 @@
 pub(super) use super::handles::{opened, Descriptor};
-use super::log::Log;
+use super::log::{Log, Seg};
 use super::*;
 
 pub(super) enum Contents {
@@ -23,13 +23,15 @@ pub(super) struct Entry {
     /// Its length, raised by this session's writes; a run file's is asked by its name at
     /// its first use, not at open (LLP 1172.026.004.002.001 §5).
     pub(super) length: Option<u64>,
+    /// Allocation held past the run's written end by an append slice.
+    pub(super) reserved: u64,
     pub(super) synced: bool,
     pub(super) contents: Contents,
 }
 impl Entry {
     fn len(&self) -> u64 {
         match &self.contents {
-            Contents::Log(l) => l.logical,
+            Contents::Log(l) => l.physical,
             _ => self.length.unwrap_or(0),
         }
     }
@@ -45,11 +47,13 @@ pub(crate) struct Volume {
     /// This open's session, which every frame it writes carries.
     pub(super) session: u64,
     pub(super) root: Slot,
+    #[cfg(test)]
+    pub(super) opened_commit: u64,
     /// The part layout the root names.
     pub(crate) layout: Layout,
     /// What each slot holds as this writer last wrote or read it.
     pub(super) roots: [Option<Slot>; 3],
-    pub(super) heads: [Option<Slot>; 2],
+    pub(super) heads: [Option<Slot>; 3],
     /// The root slot of the anchor, and the head slot holding its first head.
     pub(super) anchor: Option<usize>,
     pub(super) first_head: Option<usize>,
@@ -61,6 +65,14 @@ pub(crate) struct Volume {
     /// this session makes, so no number a root covered is made again after a cut.
     pub(super) next: u32,
     pub(super) files: BTreeMap<u32, Entry>,
+    /// The engine's logs, each a segment of a log file in `files`, by log number: the
+    /// newest is live (LLP 1172.026.004.002.003 §4).
+    pub(super) segs: BTreeMap<u32, Seg>,
+    /// Inside a maintenance slice: a flush of the live log is a freeze's, which makes no
+    /// barrier.
+    pub(super) slicing: bool,
+    /// This slice owes a replacement for a waiting record, even below 8 MiB.
+    pub(super) replace_for_record: bool,
     /// Numbers the engine made that no write has given a kind yet: a file is made at its
     /// final name, `l<n>` or `r<n>`, by its first write.
     pub(super) pending: std::collections::BTreeSet<u32>,
@@ -79,7 +91,7 @@ pub(crate) struct Volume {
     pub(super) swept: bool,
     /// While creation's engine writes its first log under the staging name: the files are
     /// synced, and named and published by creation's own steps (§5).
-    creating: bool,
+    pub(super) creating: bool,
     /// The witness an uncopied strict group owes, and the work served since its reply.
     pub(super) witness: super::witness::Witness,
     /// The run files whose descriptors are open, at most a cap of them.
@@ -127,18 +139,23 @@ impl Volume {
             epoch,
             session,
             root: Slot::default(),
+            #[cfg(test)]
+            opened_commit: 0,
             layout: Layout {
                 store: selector.store,
                 ..Layout::default()
             },
             roots: [None; 3],
-            heads: [None; 2],
+            heads: [None; 3],
             anchor: None,
             first_head: None,
             head_generation: 0,
             manifests: Default::default(),
             next: 0,
             files: BTreeMap::new(),
+            segs: BTreeMap::new(),
+            slicing: false,
+            replace_for_record: false,
             pending: Default::default(),
             uncovered: Default::default(),
             unheaded: BTreeMap::new(),
@@ -167,17 +184,20 @@ impl Volume {
             .map_err(missing)?;
         names::tally(&dir.join("0"), names::Op::Open);
         names::tally(&dir.join("0"), names::Op::Length);
-        if slots.metadata().map_err(host_error)?.len() != (SLOTS * UNIT) as u64 {
-            return Err(damage("invalid slots file length"));
-        }
+        let length = slots.metadata().map_err(host_error)?.len();
         let mut v = Self::blank(dir, selector, lease, names, epoch, slots)?;
         v.opening = true;
-        let mut bytes = vec![0; SLOTS * UNIT];
+        // The units a slots file of any version holds are read first: one of another
+        // version is refused as such before its length is judged.
+        let mut bytes = vec![0; (length.min((SLOTS * UNIT) as u64)) as usize];
         v.names.read(&v.dir.join("0")).map_err(host_error)?;
         v.slots.read_exact_at(&mut bytes, 0).map_err(missing)?;
         names::tally(&v.dir.join("0"), names::Op::Read(bytes.len()));
         if !v.seeded("VersionUnchecked") {
             exact_store_web::native::slots_version(&bytes)?;
+        }
+        if length != (SLOTS * UNIT) as u64 {
+            return Err(damage("invalid slots file length"));
         }
         let slots = read_slots(&bytes, selector.store)?;
         let root = slots.root;
@@ -200,9 +220,9 @@ impl Volume {
         (v.root, v.layout, v.roots, v.heads) = (root, slots.layout, slots.roots, slots.heads);
         v.layout = list_past_slot(&mut v.names, &v.dir, v.layout)?;
         v.anchor = Some(slots.anchor);
-        // The anchor's first head is the older head under it: a later one never overwrites it.
+        // The anchor's first head is the oldest head under it: a later one never overwrites it.
         let anchor = slots.roots[slots.anchor].map(|r| r.generation);
-        v.first_head = (0..2)
+        v.first_head = (0..3)
             .filter(|&i| v.heads[i].is_some_and(|h| Some(h.root) == anchor))
             .min_by_key(|&i| v.heads[i].map(|h| h.generation));
         v.head_generation = v
@@ -220,7 +240,6 @@ impl Volume {
         if v.seeded("OpenReadsManifest") {
             let _ = names::read_whole(&v.dir.join(format!("m{}", root.generation)));
         }
-        let logs = root.logs;
         v.next = root.next;
         #[cfg(test)]
         if v.seeded("NextFromListing") {
@@ -234,60 +253,22 @@ impl Volume {
         if v.seeded("NextBelowRoot") {
             v.next = root.next.saturating_sub(1);
         }
-        let shown = manifest_shown(root.generation, epoch, v.next, logs);
-        v.manifests[((root.generation - 1) % 2) as usize] =
-            shown.ok_or_else(|| damage("the root names no log the engine reads"))?;
         let parted = v.layout.files.iter().map(|f| f.number);
-        let mut files: Vec<(u32, String, Option<u64>)> =
-            parted.map(|n| (n, format!("r{n}"), None)).collect();
-        for i in (0..2).filter(|&i| logs[i] != 0) {
-            files.push((logs[i], root.log_name(i), Some(root.ids[i])));
-        }
-        for (n, leaf, id) in files {
-            let path = v.dir.join(&leaf);
-            let ids = |file| Ids {
-                store: selector.store,
-                file,
-                session: v.session,
-            };
-            // A run file is read first where it is used, not at open (§5).
+        for n in parted.collect::<Vec<_>>() {
+            let path = v.dir.join(format!("r{n}"));
             let named = v.layout.files.iter().find(|f| f.number == n);
-            let file = Descriptor::default();
-            let (contents, length) = match (id, named) {
-                // A run file's length and descriptor wait for its first use.
-                (None, Some(_)) => (Contents::Run(None), None),
-                (Some(id), _) => {
-                    let log = opened(&file, &path).map_err(missing)?;
-                    names::tally(&path, names::Op::Length);
-                    let length = log.metadata().map_err(missing)?.len();
-                    let mut bytes =
-                        vec![0; usize::try_from(length).map_err(|_| damage("log too long"))?];
-                    v.names.read(&path).map_err(host_error)?;
-                    log.read_exact_at(&mut bytes, 0).map_err(missing)?;
-                    names::tally(&path, names::Op::Read(bytes.len()));
-                    let mut hdr: [u8; 16] = bytes
-                        .get(..16)
-                        .ok_or_else(|| damage("short log header"))?
-                        .try_into()
-                        .unwrap();
-                    if change_header(&mut hdr, VERSION, 1)? != 2 {
-                        return Err(damage("root names a file of the wrong kind"));
-                    }
-                    (Contents::Log(Log::load(&bytes, ids(id))?), Some(length))
-                }
-                _ => return Err(damage("root names a file of the wrong kind")),
-            };
-            let id = id.or(named.map(|f| f.id));
+            // A run file's length and descriptor wait for its first use (§5).
             v.files.insert(
                 n,
                 Entry {
-                    length,
+                    length: None,
+                    reserved: 0,
                     synced: true,
-                    file,
+                    file: Descriptor::default(),
                     path,
-                    id: id.unwrap_or(0),
+                    id: named.map_or(0, |f| f.id),
                     named: true,
-                    contents,
+                    contents: Contents::Run(None),
                 },
             );
             // Seeded: the open opens every run file, as many as the cap holds at once.
@@ -295,15 +276,38 @@ impl Volume {
                 v.hold(n).map_err(missing)?;
             }
         }
+        v.load_logs()?;
+        v.show_manifest()?;
         Ok(v)
     }
+    /// The engine sees the selected layout's logical segments. Their numbers need not
+    /// be those of the files that hold them.
+    pub(super) fn show_manifest(&mut self) -> Result<(), Refusal> {
+        let logs = self.engine_logs();
+        let past = self.live_number().saturating_add(1);
+        self.next = self.next.max(past);
+        let generation = self.root.generation;
+        let shown = manifest_shown(generation, self.epoch, self.next, logs)
+            .ok_or_else(|| damage("the root names no log the engine reads"))?;
+        self.manifests = Default::default();
+        self.manifests[((generation - 1) % 2) as usize] = shown;
+        Ok(())
+    }
+    /// The numbers the engine sees: its manifest slots, run files, its logs (segments) and
+    /// the numbers it made. A log file is the host's, not the engine's.
     pub fn present(&self) -> Vec<u32> {
+        let runs = self
+            .files
+            .iter()
+            .filter(|(_, e)| !matches!(e.contents, Contents::Log(_)));
         let mut out: Vec<u32> = [0, 1]
             .into_iter()
-            .chain(self.files.keys().copied())
+            .chain(runs.map(|(&n, _)| n))
+            .chain(self.segs.keys().copied())
             .chain(self.pending.iter().copied())
             .collect();
         out.sort_unstable();
+        out.dedup();
         out
     }
     /// Whether `n` is a run file: at open, exactly the files the root's layout names.
@@ -312,7 +316,11 @@ impl Volume {
         self.files.get(&n).is_some_and(run)
     }
     pub fn has(&self, n: u32) -> bool {
-        n < 2 || self.files.contains_key(&n) || self.pending.contains(&n)
+        let run = self
+            .files
+            .get(&n)
+            .is_some_and(|e| !matches!(e.contents, Contents::Log(_)));
+        n < 2 || run || self.segs.contains_key(&n) || self.pending.contains(&n)
     }
     /// The bytes the files hold, a run file whose length is not yet asked at its published
     /// end, and the retired files whose unlinks no directory sync has carried, which a cut
@@ -334,17 +342,38 @@ impl Volume {
             ends.sum::<u64>() + self.unlinked_bytes()
         }
     }
+    fn needed_extent(&self, record: u64, kept: u64) -> Option<u64> {
+        let segment = self.live_seg()?;
+        let log = self.log(segment.file)?;
+        let prefix = 2 * UNIT as u64 * u64::from(!segment.framed);
+        let delta = log
+            .stream
+            .reservation(segment.logical, log.physical, prefix, record as usize);
+        Some((log.physical.next_multiple_of(UNIT as u64) + delta).saturating_add(kept))
+    }
+
+    /// The worker can pay a replacement before offering a record that waits for it.
+    pub(crate) fn replacement_blocks(&self, record: u64) -> bool {
+        self.needed_extent(record, super::log::FLOOR_RESERVE)
+            .is_some_and(|need| need > super::log::WAIT)
+    }
+
     /// Admits a commit: its group, its copy and two units kept for the next floor fit the
-    /// live log's allocation, which grows by whole steps before the first visible write.
-    pub fn admit(&mut self, batch: &Batch, mode: Durability) -> Result<(), Refusal> {
-        let live = self.root.logs[1];
+    /// live log's allocation, which grows by whole steps before the first visible write. A
+    /// commit that would take the live file past 11 MiB waits for its replacement (LLP
+    /// 1172.026.004.002.003 §4).
+    pub fn admit(&mut self, record: u64) -> Result<(), Refusal> {
+        let live = self.live_file();
         // Two units stay free for the next floor and its copy, owed or a close's.
-        let kept = 2 * UNIT as u64;
+        let kept = super::log::FLOOR_RESERVE;
         #[cfg(test)]
         let kept = match self.names.medium.borrow().defect {
             super::explore_tests::Defect::SpendsKeptUnits => 0,
             _ => kept,
         };
+        let need = self
+            .needed_extent(record, kept)
+            .ok_or_else(|| damage("root has no live log"))?;
         let available = self.available().map_err(host_error)?;
         let Some(Entry {
             contents: Contents::Log(log),
@@ -356,10 +385,16 @@ impl Volume {
             return Err(damage("root has no live log"));
         };
         let file = opened(file, path).map_err(host_error)?;
-        let delta =
-            log.stream
-                .reservation(log.logical, log.physical, batch, mode == Durability::Strict);
-        let need = (log.physical.next_multiple_of(UNIT as u64) + delta).saturating_add(kept);
+        #[cfg(test)]
+        let wait = match self.names.medium.borrow().defect {
+            super::explore_tests::Defect::NoExtentWait => u64::MAX,
+            _ => super::log::WAIT,
+        };
+        #[cfg(not(test))]
+        let wait = super::log::WAIT;
+        if need > wait {
+            return Err(Refusal::Busy);
+        }
         if need > log.allocated {
             let to = need.next_multiple_of(STEP);
             if to - log.allocated > available {
@@ -372,6 +407,7 @@ impl Volume {
     }
     /// A call begins by answering the stop record (LLP 1172.026.004.002.001 §4).
     pub fn begin(&mut self, reading: bool) -> Result<(), Refusal> {
+        self.slicing = false;
         if self.serves_stopped(reading) {
             return Ok(());
         }
@@ -390,6 +426,8 @@ impl Volume {
     /// A call ends: a failure at or after its first visible write stops the writer and is
     /// answered as the stop; one before it unlinks the files the call made.
     pub fn settle<T>(&mut self, reading: bool, result: Result<T, Refusal>) -> Result<T, Refusal> {
+        self.slicing = false;
+        self.replace_for_record = false;
         if self.serves_stopped(reading) {
             return result;
         }
@@ -491,6 +529,7 @@ impl Volume {
                 named: false,
                 synced: false,
                 length: Some(0),
+                reserved: 0,
                 contents: Contents::Empty,
             },
         );
@@ -501,6 +540,16 @@ impl Volume {
         Ok(())
     }
     pub fn remove(&mut self, n: u32) -> Result<(), Refusal> {
+        if self.segs.contains_key(&n) {
+            return self.drop_segment(n).map_err(host_error);
+        }
+        // A log file is retired with its last segment, never by its number.
+        if matches!(
+            self.files.get(&n).map(|e| &e.contents),
+            Some(Contents::Log(_))
+        ) {
+            return Ok(());
+        }
         self.pending.remove(&n);
         self.uncovered.remove(&n);
         self.unheaded.remove(&n);
@@ -513,25 +562,17 @@ impl Volume {
     }
     /// A root naming `logs` and the layout's commit, at the next generation, the open's
     /// epoch and the next file number: the engine's `next` or past every file made since.
-    fn next_root(&self, next: u32, logs: [u32; 2], commit: u64) -> io::Result<Slot> {
-        let mut root = Slot {
+    pub(super) fn next_root(&self, next: u32, logs: [u32; 2], commit: u64) -> io::Result<Slot> {
+        let root = Slot {
             store: self.selector.store,
             generation: (self.root.generation.checked_add(1)).ok_or(io::ErrorKind::StorageFull)?,
             epoch: self.root.epoch.max(self.epoch),
             next: next.max(self.next),
             flags: self.root.flags & SELECTED,
-            logs,
             commit,
             ..Slot::default()
         };
-        for (i, n) in logs.into_iter().enumerate().filter(|(_, n)| *n != 0) {
-            let e = self.files.get(&n).ok_or(io::ErrorKind::NotFound)?;
-            if !e.named || !matches!(e.contents, Contents::Log(_)) {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            root.ids[i] = e.id;
-        }
-        Ok(root)
+        self.naming(root, logs)
     }
     /// Writes `root` to the older of the two root slots not holding the anchor and syncs,
     /// then its first head to the head slot not holding the anchor's first head and syncs:
@@ -548,8 +589,8 @@ impl Volume {
         self.names.put(&self.slots, (slot * UNIT) as u64, &bytes)?;
         self.roots[slot] = Some(root);
         (self.root, self.layout) = (root, layout.clone());
-        let head = self.first_head.map_or_else(|| self.older_head(), |f| 1 - f);
-        self.write_head(head)?;
+        let head = self.head_slot();
+        self.write_head(head, false)?;
         (self.anchor, self.first_head) = (Some(slot), Some(head));
         Ok(())
     }
@@ -563,6 +604,7 @@ impl Volume {
         layout: &Layout,
         sync_head: bool,
     ) -> io::Result<()> {
+        self.cover_named(&root)?;
         let slot = (0..3)
             .filter(|&i| Some(i) != self.anchor)
             .min_by_key(|&i| self.roots[i].map(|r| r.generation))
@@ -583,11 +625,8 @@ impl Volume {
         self.names.barrier(&self.slots)?;
         self.roots[slot] = Some(root);
         (self.root, self.layout) = (root, layout.clone());
-        let head = match self.first_head {
-            Some(f) => 1 - f,
-            None => self.older_head(),
-        };
-        self.write_head(head)?;
+        let head = self.head_slot();
+        self.write_head(head, sync_head)?;
         if sync_head {
             self.names.barrier(&self.slots)?;
         }
@@ -615,7 +654,7 @@ impl Volume {
         let bytes = layout_slot_bytes(root, false, &self.layout);
         self.names.put(&self.slots, 0, &bytes)?;
         (self.root, self.roots[0]) = (root, Some(root));
-        self.write_head(0)?;
+        self.write_head(0, true)?;
         self.names.barrier(&self.slots)?;
         (self.anchor, self.first_head) = (Some(0), Some(0));
         self.sync_directory(self.dir.clone())?;
@@ -640,17 +679,31 @@ impl Volume {
         }
         self.certify_then(false)
     }
-    /// The head slot not holding the newer valid head.
-    pub(super) fn older_head(&self) -> usize {
-        let generation = |i: usize| self.heads[i].map(|h| h.generation);
-        usize::from(generation(1) < generation(0))
+    /// The head slot a head is written to: the oldest of those holding neither the anchor's
+    /// first head nor the newest synced head, the durable view; one always exists (LLP
+    /// 1172.026.004.002.003 §3).
+    pub(super) fn head_slot(&self) -> usize {
+        let durable = (0..3)
+            .filter(|&i| self.heads[i].is_some_and(|h| h.synced))
+            .max_by_key(|&i| self.heads[i].map(|h| h.generation));
+        #[cfg(test)]
+        let durable = durable.filter(|_| !self.seeded("HeadOverSynced"));
+        (0..3)
+            .filter(|&i| Some(i) != self.first_head && Some(i) != durable)
+            .min_by_key(|&i| self.heads[i].map(|h| h.generation))
+            .unwrap_or(0)
     }
-    /// A freeze's publication: a root naming the logs and the next file number of the
-    /// manifest the engine wrote to its slot, which stays in memory; no file is made.
+    /// A manifest's publication. A freeze's writes no root: its segment frame, or the
+    /// replacement its first write made, is all it writes (LLP 1172.026.004.002.003 §4). An
+    /// open's, at a higher epoch, writes a root naming the segments the open read.
     fn publish(&mut self, manifest: &[u8]) -> io::Result<()> {
         let (_, runs, logs, _, next) = manifest_files(manifest).map_err(data_error)?;
         if !runs.is_empty() {
             return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.next = self.next.max(next);
+        if !self.opening && !self.seeded("FreezeSyncs") {
+            return Ok(());
         }
         self.name_files()?;
         let root = self.next_root(next, logs, self.root.commit)?;
@@ -690,7 +743,15 @@ impl Volume {
             }
         }
         let root = self.next_root(next, logs, layout.commit)?;
-        self.write_root(root, layout)
+        self.write_root(root, layout)?;
+        // The flush has published the frozen segment's rows. It may free the
+        // segment now even if the engine's file requests still have run files to retire.
+        if let Some((&frozen, _)) = self.segs.first_key_value() {
+            if !logs.contains(&frozen) {
+                self.drop_segment(frozen)?;
+            }
+        }
+        Ok(())
     }
     /// Stages run files (LLP 1172.026.004.002.003 §10): each made empty at its final name
     /// and its descriptor closed, then one directory sync names them all. A staged file's
@@ -729,26 +790,65 @@ impl Volume {
         }
         Ok(ids)
     }
+
+    /// Holds the bytes of this slice in every file it appends to. No run header,
+    /// append or witness is written until the whole slice has its allocation.
+    pub(crate) fn reserve_runs(&mut self, ends: &[(u32, u64)]) -> io::Result<()> {
+        if self.seeded("UnreservedRunSlice") {
+            return Ok(());
+        }
+        let mut ranges = Vec::with_capacity(ends.len());
+        for &(number, end) in ends {
+            let written = self
+                .len(number)
+                .map_err(|e| io::Error::other(format!("{e:?}")))?;
+            let entry = self.files.get(&number).ok_or(io::ErrorKind::NotFound)?;
+            if !matches!(entry.contents, Contents::Run(_)) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let from = written.next_multiple_of(UNIT as u64).max(entry.reserved);
+            let end = end.next_multiple_of(UNIT as u64);
+            if end > from {
+                ranges.push((number, from, end));
+            }
+        }
+        let needed: u64 = ranges.iter().map(|(_, from, end)| end - from).sum();
+        if needed != 0 && needed > self.available()? {
+            #[cfg(test)]
+            {
+                self.names.medium.borrow_mut().refused = true;
+            }
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        for (number, from, end) in ranges {
+            self.hold(number)?;
+            let entry = self.files.get_mut(&number).ok_or(io::ErrorKind::NotFound)?;
+            let file = opened(&entry.file, &entry.path)?;
+            self.names.reserve_run(file, from, end)?;
+            entry.reserved = end;
+        }
+        Ok(())
+    }
     /// A head under the root naming each log's synced end, written where it changed: to
     /// the slot not holding the anchor's first head.
     pub fn head(&mut self) -> io::Result<()> {
         let slot = match self.first_head {
             Some(f) if self.seeded("HeadOverFirst") => f,
-            Some(f) => 1 - f,
-            None => self.older_head(),
+            _ => self.head_slot(),
         };
         let ends = self.ends()?;
         let newer = self.heads.iter().flatten().max_by_key(|h| h.generation);
         if newer.is_some_and(|h| h.root == self.root.generation && h.ends == ends) {
             return Ok(());
         }
-        self.write_head(slot)
+        self.write_head(slot, false)
     }
+    /// The synced end of the file holding each segment the root names.
     pub(super) fn ends(&self) -> io::Result<[u64; 2]> {
         let mut ends = [0; 2];
         for (i, n) in self
             .root
-            .logs
+            .files
             .into_iter()
             .enumerate()
             .filter(|(_, n)| *n != 0)
@@ -765,7 +865,9 @@ impl Volume {
         }
         Ok(ends)
     }
-    pub(super) fn write_head(&mut self, slot: usize) -> io::Result<()> {
+    /// Writes a head under the root to `slot`; `synced` where a barrier on the slots file
+    /// follows it before anything rests on it.
+    pub(super) fn write_head(&mut self, slot: usize, synced: bool) -> io::Result<()> {
         let generation = self
             .head_generation
             .checked_add(1)
@@ -774,12 +876,13 @@ impl Volume {
             generation,
             root: self.root.generation,
             ends: self.ends()?,
+            synced,
             ..self.root
         };
         self.names.arm();
         self.names.put(
             &self.slots,
-            ((3 + slot) * UNIT) as u64,
+            ((HEADS + slot) * UNIT) as u64,
             &layout_slot_bytes(h, true, &self.layout),
         )?;
         (self.head_generation, self.heads[slot]) = (generation, Some(h));
@@ -787,14 +890,18 @@ impl Volume {
     }
     /// A maintenance slice begins: the session's first removes the files no root names
     /// (LLP 1172.026.004.002.001 §3). It writes no floor (LLP 1172.026.004.002.003 §8).
-    pub fn seal(&mut self) -> io::Result<()> {
+    pub fn seal(&mut self, record: Option<u64>) -> io::Result<(bool, bool)> {
         self.names.check()?;
+        self.slicing = true;
         if !self.swept && !self.seeded("NoSweep") {
             self.sweep()?;
             self.sweep_partition()?;
             self.swept = true;
         }
-        self.slicing()
+        self.slicing()?;
+        self.replace_for_record = record.is_some_and(|bytes| self.replacement_blocks(bytes))
+            && !self.seeded("ExtentWithoutReplacement");
+        Ok((self.replace_for_record, self.owes_ordinary_replacement()))
     }
     /// Once the root records that the selector naming this incarnation is durable, every
     /// other incarnation in the partition, staged or not, and a staged selector are what
@@ -838,6 +945,9 @@ impl Volume {
         if self.pending.contains(&n) {
             return Ok(());
         }
+        if self.segs.contains_key(&n) {
+            return self.flush_segment(n);
+        }
         // Seeded: a staged file's first use is published without its sync.
         let unsynced =
             self.seeded("FirstUseUnsynced") && !self.layout.files.iter().any(|f| f.number == n);
@@ -847,24 +957,11 @@ impl Volume {
             e.synced = true;
             return Ok(());
         }
-        if let Contents::Log(l) = &mut e.contents {
-            // The engine's open certifies its live log; the open decides what that writes.
-            if l.repair.is_some() {
-                return match self.opening {
-                    true => Ok(()),
-                    false => Err(io::ErrorKind::InvalidData.into()),
-                };
-            }
-            if e.named {
-                self.names.arm();
-            }
-            l.cover(opened(&e.file, &e.path)?, &mut self.names)?;
+        if matches!(e.contents, Contents::Log(_)) {
+            return Err(io::ErrorKind::InvalidData.into());
         }
         self.names.barrier(opened(&e.file, &e.path)?)?;
         e.synced = true;
-        if let Contents::Log(l) = &mut e.contents {
-            l.settled();
-        }
         // A file this session made is named, its directory synced, before a root names it.
         if !e.named && !self.creating {
             self.sync_directory(self.dir.clone())?;
@@ -883,6 +980,9 @@ impl FileLayer for Volume {
         if self.pending.contains(&n) {
             return Ok(0);
         }
+        if let Some(s) = self.segs.get(&n) {
+            return Ok(s.logical);
+        }
         let e = self.files.get_mut(&n).ok_or(FileError::NotFound)?;
         if let (Contents::Run(_), None) = (&e.contents, e.length) {
             names::tally(&e.path, names::Op::Length);
@@ -900,11 +1000,13 @@ impl FileLayer for Volume {
         }
         let bytes = if n < 2 {
             &self.manifests[n as usize][..]
+        } else if let Some(s) = self.segs.get(&n) {
+            s.view()
         } else {
             self.hold(n).map_err(file_error)?;
             let e = self.files.get(&n).ok_or(FileError::NotFound)?;
             match &e.contents {
-                Contents::Log(l) => l.view(),
+                Contents::Log(_) => return Err(FileError::NotFound),
                 _ => {
                     self.names.read(&e.path).map_err(file_error)?;
                     let file = opened(&e.file, &e.path).map_err(file_error)?;
@@ -935,16 +1037,22 @@ impl FileLayer for Volume {
         if self.names.medium.borrow().defect == super::explore_tests::Defect::FloorFirst {
             self.idle().map_err(|e| FileError::Host(e.to_string()))?;
         }
-        let fresh = self.maintaining(n, b).map_err(file_error)?;
-        // A file's first write gives its kind, and so its name.
+        self.maintaining(n, b).map_err(file_error)?;
+        if self.segs.contains_key(&n) {
+            return self.append_segment(n, at, b).map_err(file_error);
+        }
+        // A file's first write gives its kind: a log's begins a segment, a run's makes `r<n>`.
         if self.pending.contains(&n) {
             let mut bytes = b.get(..16).ok_or(FileError::ShortRead)?.to_vec();
             let kind = change_header(&mut bytes, 1, 2).map_err(|e| FileError::Host(e.to_string()));
-            let name = match kind? {
-                2 => format!("l{n}"),
-                _ => format!("r{n}"),
-            };
-            self.make(n, &name).map_err(file_error)?;
+            if kind? == 2 {
+                if at != 0 || b.len() != UNIT {
+                    return Err(FileError::Host("a log begins with its first unit".into()));
+                }
+                self.pending.remove(&n);
+                return self.begin_segment(n, b).map_err(file_error);
+            }
+            self.make(n, &format!("r{n}")).map_err(file_error)?;
         }
         self.hold(n).map_err(file_error)?;
         let e = self.files.get_mut(&n).ok_or(FileError::NotFound)?;
@@ -963,31 +1071,16 @@ impl FileLayer for Volume {
         if at == 0 && matches!(e.contents, Contents::Empty) {
             let mut bytes = b.to_vec();
             match change_header(&mut bytes, 1, 2).map_err(|e| FileError::Host(e.to_string()))? {
-                2 if b.len() == UNIT => {
-                    let ids = Ids {
-                        store: self.selector.store,
-                        file: e.id,
-                        session: self.session,
-                    };
-                    let mut l = Log::new(b, ids);
-                    bytes = l.first().map_err(file_error)?;
-                    // A fresh log's extent reads zero: a commit's writes land inside it.
-                    self.names.resize(file, STEP).map_err(file_error)?;
-                    l.allocated = STEP;
-                    e.contents = Contents::Log(l);
-                }
                 3 => e.contents = Contents::Run(b[..16].try_into().ok()),
-                _ => return Err(FileError::Host("expected a log or run header".into())),
+                _ => return Err(FileError::Host("expected a run header".into())),
             }
-            if matches!(e.contents, Contents::Run(_)) {
-                arm_run(&mut self.names);
-            }
+            arm_run(&mut self.names);
             self.names.put(file, 0, &bytes)
-        } else if let Contents::Log(l) = &mut e.contents {
-            if e.named {
-                self.names.arm();
-            }
-            l.append(file, &mut self.names, at, b)
+        } else if let Contents::Log(_) = &e.contents {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "a write to a log file by number",
+            ))
         } else {
             arm_run(&mut self.names);
             self.names.put(file, at, b)
@@ -996,22 +1089,32 @@ impl FileLayer for Volume {
         if let Some(length) = &mut e.length {
             *length = (*length).max(at + b.len() as u64);
         }
-        self.frozen(fresh).map_err(file_error)
+        Ok(())
     }
     fn truncate(&mut self, n: u32, len: u64) -> Result<(), FileError> {
-        self.hold(n).map_err(file_error)?;
-        let e = self.files.get_mut(&n).ok_or(FileError::NotFound)?;
-        if let Contents::Log(l) = &mut e.contents {
-            let Some(r) = &mut l.repair else {
+        if let Some(s) = self.segs.get_mut(&n) {
+            let Some((records, _)) = &mut s.repair else {
                 return Err(FileError::Host("cannot truncate a published log".into()));
             };
             // A cut drops the records past it; a later extension adds only zeros.
             let end = usize::try_from(len).map_err(|_| FileError::NoSpace)?;
-            let kept = r.records.len();
-            r.records.retain(|&(at, n)| at + n <= end);
-            l.cut |= r.records.len() != kept || end < r.logical.len();
-            r.logical.resize(end, 0);
-            l.logical = len;
+            let kept = records.len();
+            records.retain(|&(at, n)| at + n <= end);
+            let cut = records.len() != kept || end < s.image.len();
+            s.image.resize(end, 0);
+            s.logical = len;
+            let file = s.file;
+            if let Some(Contents::Log(l)) = self.files.get_mut(&file).map(|e| &mut e.contents) {
+                l.cut |= cut;
+            }
+            return Ok(());
+        }
+        self.hold(n).map_err(file_error)?;
+        let e = self.files.get_mut(&n).ok_or(FileError::NotFound)?;
+        if let Contents::Log(_) = &e.contents {
+            return Err(FileError::Host(
+                "cannot truncate a log file by number".into(),
+            ));
         } else if !e.named {
             self.names
                 .resize(opened(&e.file, &e.path).map_err(file_error)?, len)

@@ -5,7 +5,10 @@ use exact_store_api::Refusal;
 mod group;
 pub mod parts;
 pub mod runs;
-pub use group::{log_first, log_view, replay, replay_by, Chain, Group, Ids, Replay, FRAME};
+pub use group::{
+    log_first, log_view, replay, replay_by, segment_data, Chain, Group, Ids, Replay, Segment,
+    FRAME, HOST, NO_SEGMENT,
+};
 pub const UNIT: usize = 4096;
 pub const COPY_LIMIT: usize = 65536;
 
@@ -48,9 +51,10 @@ pub fn header_version(b: &[u8]) -> Option<u16> {
 }
 
 /// The header version of the slots file and of every log (LLP 1172.026.004.002.003 §15):
-/// 3 since a root carries the next file number and no manifest file exists. The selector
-/// and run files keep version 2.
-pub const VERSION: u8 = 3;
+/// 4 since one log file holds the engine's logs as segments, a root names each segment
+/// by its frame, and the slots file holds three heads. The selector and run files keep
+/// version 2.
+pub const VERSION: u8 = 4;
 
 /// The version a file of `kind` states: the slots' (5, 6) and a log's (2) `VERSION`.
 fn version_of(kind: u8) -> u8 {
@@ -188,7 +192,11 @@ pub fn read_selector(b: &[u8]) -> Result<Selector, Refusal> {
     })
 }
 
-/// A root, or with `root` set a head written under the root of that generation.
+/// A root, or with `root` set a head written under the root of that generation. A root
+/// names two segments, frozen and live (LLP 1172.026.004.002.003 §4): each by the engine's
+/// log number, the log file holding it and that file's identity, the offset of its segment
+/// frame, its first commit and the epoch it was begun under; and a frozen segment in a file
+/// other than the live one by the end of its chain.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Slot {
     pub store: u128,
@@ -198,22 +206,40 @@ pub struct Slot {
     /// number repeats after a cut (LLP 1172.026.004.002.003 §4).
     pub next: u32,
     pub flags: u32,
+    /// The engine's log numbers, frozen then live; 0 for none.
     pub logs: [u32; 2],
+    /// The log file holding each segment, and that file's identity.
+    pub files: [u32; 2],
     pub ids: [u64; 2],
+    /// The offset of each segment's frame in its file.
+    pub frames: [u64; 2],
+    pub firsts: [u64; 2],
+    pub epochs: [u64; 2],
+    /// The end of a frozen segment's chain where it lies in a file other than the live one.
+    pub end: u64,
     pub commit: u64,
     pub root: u64,
+    /// A head's synced end of the file holding each segment.
     pub ends: [u64; 2],
+    /// A head synced after it was written, which a later head is never written over until a
+    /// newer one is synced (LLP 1172.026.004.002.003 §3).
+    pub synced: bool,
 }
 /// The root's flag that its store's selector is durable (LLP 1172.026.004.002.001 §5).
 pub const SELECTED: u32 = 1;
-pub const SLOTS: usize = 5;
-const ROOT: usize = 88;
-const HEAD: usize = 112;
+/// Three root slots and three head slots.
+pub const SLOTS: usize = 6;
+/// The first head slot.
+pub const HEADS: usize = 3;
+const ROOT: usize = 152;
+const HEAD: usize = 184;
+/// The head's flag that it was synced.
+const SYNCED: u32 = 1;
 
 impl Slot {
-    /// A log's name within its incarnation: its file number.
+    /// A log file's name within its incarnation: its file number.
     pub fn log_name(&self, i: usize) -> String {
-        format!("l{}", self.logs[i])
+        format!("l{}", self.files[i])
     }
 }
 
@@ -221,10 +247,13 @@ pub fn slot_bytes(s: Slot, head: bool) -> Vec<u8> {
     layout_slot_bytes(s, head, &runs::Layout::default())
 }
 
-/// A root's 88 bytes, then the part layout (LLP 1172.026.004.002.000 §2.6): six table
+/// A root's 152 bytes, then the part layout (LLP 1172.026.004.002.000 §2.6): six table
 /// roots of 16 bytes (file, offset, checksum; file 0 for none), the count of run files,
 /// and each run file's number, identity, published end and referenced bytes, 28 bytes. A
-/// head puts the root's generation and the logs' synced ends before the same layout.
+/// root's fields after its flags are its two segments of 40 bytes (log number, file,
+/// identity, frame offset, first commit, epoch), the frozen segment's end and the last
+/// commit. A head puts the root's generation, the synced ends and its flags, 32 bytes,
+/// before the same layout.
 pub fn layout_slot_bytes(s: Slot, head: bool, layout: &runs::Layout) -> Vec<u8> {
     let mut b = header(if head { 6 } else { 5 });
     b.extend(s.store.to_le_bytes());
@@ -232,15 +261,21 @@ pub fn layout_slot_bytes(s: Slot, head: bool, layout: &runs::Layout) -> Vec<u8> 
     b.extend(s.epoch.to_le_bytes());
     b.extend(s.next.to_le_bytes());
     b.extend(s.flags.to_le_bytes());
-    b.extend(s.logs[0].to_le_bytes());
-    b.extend(s.logs[1].to_le_bytes());
-    for n in s.ids.into_iter().chain([s.commit]) {
-        b.extend(n.to_le_bytes());
+    for i in 0..2 {
+        b.extend(s.logs[i].to_le_bytes());
+        b.extend(s.files[i].to_le_bytes());
+        for n in [s.ids[i], s.frames[i], s.firsts[i], s.epochs[i]] {
+            b.extend(n.to_le_bytes());
+        }
     }
+    b.extend(s.end.to_le_bytes());
+    b.extend(s.commit.to_le_bytes());
     if head {
         for n in [s.root, s.ends[0], s.ends[1]] {
             b.extend(n.to_le_bytes());
         }
+        b.extend(u32::from(s.synced).to_le_bytes());
+        b.extend(0u32.to_le_bytes());
     }
     for at in 0..6 {
         let root = layout.tables.get(at).copied();
@@ -270,7 +305,7 @@ pub fn layout_slot_bytes(s: Slot, head: bool, layout: &runs::Layout) -> Vec<u8> 
     finish(b, UNIT)
 }
 
-/// Whether a slot holds the files `layout` lists inline: at most 138, or 137 beside the
+/// Whether a slot holds the files `layout` lists inline: at most 136, or 135 beside the
 /// reference to the list's overflow.
 pub fn fits(layout: &runs::Layout) -> bool {
     let overflow = layout.list.count as usize;
@@ -286,13 +321,12 @@ pub fn fits(layout: &runs::Layout) -> bool {
 /// A run file's entry in the layout.
 const RUN_ENTRY: usize = 28;
 /// The most run files a slot names: what fits a head between its list and the checksum,
-/// 138. A head's fields take 112 bytes, the next file number 4 of them, so 16 bytes are
-/// left after the 138th entry.
+/// 136. A head's fields take 184 bytes, so 0 bytes are left after the 136th entry.
 pub const SLOT_FILES: usize = (UNIT - 4 - HEAD - 100) / RUN_ENTRY;
 /// The reference to the list's overflow: its root's file, offset and checksum, and the
 /// count of entries beneath it.
 const LIST_REF: usize = 20;
-/// The most a slot names beside that reference, 137.
+/// The most a slot names beside that reference, 135.
 pub const LISTED_FILES: usize = (UNIT - 4 - HEAD - 100 - LIST_REF) / RUN_ENTRY;
 
 /// Where a slot's layout ends: its inline entries, and the overflow's reference where the
@@ -325,7 +359,7 @@ fn layout_at(b: &[u8], base: usize) -> Option<runs::Layout> {
     let (_, list) = layout_end(b, base)?;
     let mut layout = runs::Layout {
         store: u128::from_le_bytes(word(b, 16)?),
-        commit: u64_at(b, 80)?,
+        commit: u64_at(b, 144)?,
         ..runs::Layout::default()
     };
     for at in (base..base + 96).step_by(16) {
@@ -376,29 +410,59 @@ pub fn read_slot(b: &[u8], head: bool) -> Option<Slot> {
         return None;
     }
     layout_at(b, base)?;
+    let at = |i: usize, k: usize| 56 + 40 * i + k;
+    let head_flags = if head { u32_at(b, 176)? } else { 0 };
     let s = Slot {
         store: u128::from_le_bytes(word(b, 16)?),
         generation: u64_at(b, 32)?,
         epoch: u64_at(b, 40)?,
         next: u32_at(b, 48)?,
         flags: u32_at(b, 52)?,
-        logs: [u32_at(b, 56)?, u32_at(b, 60)?],
-        ids: [u64_at(b, 64)?, u64_at(b, 72)?],
-        commit: u64_at(b, 80)?,
-        root: if head { u64_at(b, 88)? } else { 0 },
+        logs: [u32_at(b, at(0, 0))?, u32_at(b, at(1, 0))?],
+        files: [u32_at(b, at(0, 4))?, u32_at(b, at(1, 4))?],
+        ids: [u64_at(b, at(0, 8))?, u64_at(b, at(1, 8))?],
+        frames: [u64_at(b, at(0, 16))?, u64_at(b, at(1, 16))?],
+        firsts: [u64_at(b, at(0, 24))?, u64_at(b, at(1, 24))?],
+        epochs: [u64_at(b, at(0, 32))?, u64_at(b, at(1, 32))?],
+        end: u64_at(b, 136)?,
+        commit: u64_at(b, 144)?,
+        root: if head { u64_at(b, 152)? } else { 0 },
         ends: if head {
-            [u64_at(b, 96)?, u64_at(b, 104)?]
+            [u64_at(b, 160)?, u64_at(b, 168)?]
         } else {
             [0; 2]
         },
+        synced: head_flags & SYNCED != 0,
     };
-    let named = |i: usize| (s.logs[i] == 0) == (s.ids[i] == 0);
-    let flags = s.flags & !SELECTED == 0;
+    let named = |i: usize| {
+        if s.logs[i] == 0 {
+            return (s.files[i], s.ids[i], s.frames[i], s.firsts[i], s.epochs[i])
+                == (0, 0, 0, 0, 0);
+        }
+        s.files[i] != 0
+            && s.ids[i] != 0
+            && s.firsts[i] != 0
+            && (UNIT as u64..=12 << 20).contains(&s.frames[i])
+            && s.frames[i].is_multiple_of(UNIT as u64)
+    };
+    let frozen = s.logs[0] != 0;
+    let apart = frozen && s.files[0] != s.files[1];
+    let end = if apart {
+        s.end > s.frames[0] && s.end <= 12 << 20 && s.end.is_multiple_of(UNIT as u64)
+    } else {
+        s.end == 0 && (!frozen || (s.ids[0] == s.ids[1] && s.frames[0] < s.frames[1]))
+    };
+    let flags = s.flags & !SELECTED == 0 && head_flags & !SYNCED == 0;
+    let head_shape = !head || u32_at(b, 180)? == 0 && (!frozen || apart || s.ends[0] == s.ends[1]);
+    let most = s.logs[0].max(s.logs[1]).max(s.files[0]).max(s.files[1]);
     (s.generation > 0
-        && s.next > s.logs[0].max(s.logs[1])
+        && s.next > most
         && s.logs[1] != 0
         && named(0)
         && named(1)
+        && end
+        && (s.logs[0] == 0 || s.logs[0] < s.logs[1])
+        && head_shape
         && flags)
         .then_some(s)
 }
@@ -420,7 +484,7 @@ pub struct Slots {
     pub root: Slot,
     pub layout: runs::Layout,
     pub roots: [Option<Slot>; 3],
-    pub heads: [Option<Slot>; 2],
+    pub heads: [Option<Slot>; 3],
     pub anchor: usize,
 }
 
@@ -468,8 +532,8 @@ pub fn read_slots_by(b: &[u8], store: u128, rule: Heads) -> Result<Slots, Refusa
     );
     #[cfg(not(any(test, feature = "observe")))]
     let (twins, first, above) = (false, false, rule != Heads::Sound);
-    let heads: [Option<Slot>; 2] =
-        std::array::from_fn(|i| read_head(unit(3 + i), store).filter(|_| !(first && i == 1)));
+    let heads: [Option<Slot>; 3] =
+        std::array::from_fn(|i| read_head(unit(HEADS + i), store).filter(|_| !(first && i != 0)));
     let newest = (0..3)
         .filter_map(|i| Some((roots[i]?, i)))
         .max_by_key(|r| r.0.generation)

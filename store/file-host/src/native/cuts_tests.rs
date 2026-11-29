@@ -177,9 +177,9 @@ fn schedule(
 /// unsynced head. The writer's open must keep the synced rows within the replay bound.
 fn fullest_mixed_replay(host: &NativeDirectory, batches: u32) -> Result<(usize, u64, u64), String> {
     // Five 825,232-byte batches fit beside the reserved light edit. A sixth does not.
-    // The frozen three and the live two occupy three and two 1 MiB steps. Recovery
-    // can read the five steps once more, applying at most 500 entries in each pass.
-    const READ_BOUND: u64 = 10 << 20;
+    // Both files the root names fit in their 12 MiB extents. Recovery reuses the kept
+    // records, applying at most 500 entries in each pass.
+    const READ_BOUND: u64 = 24 << 20;
     let root = tempfile::tempdir().unwrap();
     let mut h = host.create(root.path(), 11, 1).unwrap();
     let mixed = |batch: u32| {
@@ -205,17 +205,16 @@ fn fullest_mixed_replay(host: &NativeDirectory, batches: u32) -> Result<(usize, 
     let mut most = (0, 0, 0);
     let mut rejected = None;
     model.images(root.path(), |image| {
+        let (selector, files) = selected(&image).unwrap();
+        let store = read_selector(&selector).unwrap().store;
+        let before = read_slots(&files["0"], store).unwrap().root.files[1];
         let image = super::explore_tests::materialize(&image);
         NativeDirectory::take_work();
         let h = host.open(image.path(), 1).unwrap();
         let io = NativeDirectory::take_work().by[4];
         let (records, entries, _) = h.log_occupancy();
-        // The loader reads each named log once per pass. A recovery replaces the
-        // live log, preserves the frozen one, and replays the same strict prefix.
-        let logs = h.witnesses().logs.len() as u64;
-        assert_eq!(io.reads % logs, 0);
-        let passes = io.reads / logs;
-        assert!((1..=2).contains(&passes));
+        assert!(io.reads <= 4);
+        let passes = 1 + u64::from(h.witnesses().live != before);
         let applied = passes * entries;
         most = (most.0 + 1, most.1.max(io.read_bytes), most.2.max(applied));
         if io.read_bytes > READ_BOUND || records > 4 << 20 || applied > 1_000 || entries > 500 {
@@ -487,15 +486,11 @@ fn flush_publication_pays_for_its_new_and_retired_names() {
                 break;
             }
         }
-        // Freeze publishes a log, made at its final name, and syncs one root carrying the
-        // next file number and its first head; it makes no manifest. The flush syncs what it
-        // appended and then the root alone and its first head (LLP 1172.026.004.002.000
-        // §2.6), and retires the frozen log. One staging makes two spares for each of the
-        // four streams, the value stream's among them, and the flush's stream keeps one.
-        // Nothing is renamed.
+        // A strict commit already covered the next segment's starting offset. The
+        // flush syncs the run, the slot root and its first head.
         assert_eq!(
             (counted, spares),
-            ([6, 0, 2, 1], 1),
+            ([3, 0, 0, 0], 1),
             "freeze and flush barriers"
         );
         let [syncs, renamed, directories, retired] = counted;
@@ -664,6 +659,8 @@ fn an_earlier_logs_bytes_in_new_units_never_return() {
     let host = NativeDirectory::new(7, Default::default());
     let mut h = host.create(root.path(), 11, 1).unwrap();
     put(&mut h, 1, Durability::Strict);
+    let synced = h.witnesses();
+    let second = synced.logs.iter().find(|l| l.0 == synced.live).unwrap().1 as usize;
     // A relaxed commit holds no promise; a cut may leave part of it.
     let lost = Batch::new([Operation::Put(vec![2], vec![9; 50])]).unwrap();
     h.commit(&lost, Durability::Relaxed).unwrap();
@@ -682,7 +679,6 @@ fn an_earlier_logs_bytes_in_new_units_never_return() {
         panic!("one log")
     };
     let earlier = fs::read(log).unwrap();
-    let second = 3 * UNIT;
     assert_eq!(&earlier[second..second + 8], b"ExGroup2");
     let torn = second as u64 + 40;
     fs::OpenOptions::new()
@@ -1122,9 +1118,9 @@ fn publications(seed: exact_store_web::native::runs::Seed) -> Result<String, Str
             let more = h.maintain().map_err(|e| format!("{e:?}"))?;
             let root_call = h.layout_counts().steps[2] > roots;
             let ops = events(&h);
-            let (mut appended, mut renames, mut dirs, mut unlinks, mut syncs) =
+            let (mut appended, mut renames, mut dirs, mut unlinks, mut slot_syncs) =
                 (BTreeSet::new(), 0, 0, 0, 0);
-            let (mut slot, mut made) = (false, 0);
+            let mut made = 0;
             for op in &ops {
                 match op {
                     NativeOp::Create(id, to) if run_file(to) => {
@@ -1136,8 +1132,7 @@ fn publications(seed: exact_store_web::native::runs::Seed) -> Result<String, Str
                         appended.insert(*id);
                     }
                     NativeOp::Sync(id) => {
-                        syncs += 1;
-                        slot |= *id == slots;
+                        slot_syncs += usize::from(*id == slots);
                         held_syncs += usize::from(held.contains(id) || appended.contains(id));
                     }
                     NativeOp::Directory(_) => dirs += 1,
@@ -1160,9 +1155,9 @@ fn publications(seed: exact_store_web::native::runs::Seed) -> Result<String, Str
             if root_call && !held.is_empty() {
                 plain += 1;
                 // Each appended file, then the root and the root's first head.
-                if held_syncs != held.len() || !slot || syncs != 2 {
+                if held_syncs != held.len() || slot_syncs != 2 {
                     return Err(format!(
-                        "a publication appending to {} files made {held_syncs} barriers on them and {syncs} in its root call",
+                        "a publication appending to {} files made {held_syncs} barriers on them and {slot_syncs} on the slots file",
                         held.len(),
                     ));
                 }

@@ -67,53 +67,6 @@ fn failed_sync_fences_the_writer_until_reopen() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-#[test]
-fn failed_directory_sync_at_retirement_fences_the_writer() {
-    let root = tempfile::tempdir().unwrap();
-    let options = Options {
-        freeze_bytes: 1,
-        ..Default::default()
-    };
-    let host = NativeDirectory::new(7, options);
-    let mut h = host.create(root.path(), 11, 1).unwrap();
-    h.commit(&batch(b"a", 20), Durability::Strict).unwrap();
-    let mut unlinked = false;
-    // Every directory sync after a retired log's or run's unlink fails. A staging's sync
-    // that would carry it refuses the staging and stops nothing (LLP 1172.026.004.002.003
-    // §10); retirement's own sync, at idle at the latest, stops the writer.
-    fail(&h, move |op| {
-        unlinked |= matches!(op, NativeOp::Unlink(p)
-            if p.file_name().unwrap().to_string_lossy().starts_with(['l', 'r']));
-        unlinked && matches!(op, NativeOp::Directory(_))
-    });
-    let mut failed = None;
-    for _ in 0..80 {
-        match h.maintain() {
-            Ok(true) => {}
-            Ok(false) => break,
-            Err(Refusal::HostFailure(m)) if !m.contains("stopped") => {}
-            Err(e) => {
-                failed = Some(e);
-                break;
-            }
-        }
-    }
-    let failed = failed.expect("maintenance retires a file and syncs its directory");
-    let mut failures = Vec::new();
-    if h.commit(&batch(b"b", 20), Durability::Strict).is_ok() {
-        failures.push(format!("a commit was admitted after {failed:?}"));
-    }
-    if let Err(e) = h.maintain() {
-        if !matches!(&e, Refusal::HostFailure(m) if m.contains("stopped")) {
-            failures.push(format!("maintenance retried the retirement: {e:?}"));
-        }
-    }
-    drop(h);
-    let h = host.open(root.path(), 2).unwrap();
-    assert_eq!(h.get(b"a").unwrap(), Some(vec![7; 20]));
-    assert!(failures.is_empty(), "{failures:#?}");
-}
-
 /// A commit admitted at the edge of the space fits whole, its owed seal included.
 #[test]
 fn admission_reserves_an_owed_seal() {

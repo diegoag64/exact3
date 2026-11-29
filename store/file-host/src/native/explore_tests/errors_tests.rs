@@ -1054,6 +1054,32 @@ fn hourly_every_failed_operation_keeps_the_api_promises() {
     assert!(failures.is_empty(), "{}", report(&found, &failures));
 }
 
+#[test]
+fn a_full_run_slice_refuses_before_the_first_append() {
+    let histories = histories();
+    let long = histories.iter().find(|h| h.name == "long").unwrap();
+    let reproduction = "long 0 space#263 full";
+    let (_, step, class, nth, kind) = parse(reproduction);
+    let (found, runs) = explore(long, Some(&[(step, class, nth, kind)]), Some(1));
+    assert_eq!(runs, 1);
+    assert!(found.is_empty(), "{}", report(&found, &[]));
+
+    let plan = plan(long);
+    let mut seeded = Run::new(long, None, &Cache::default());
+    seeded.space = Some(nth as u64);
+    seeded.host.medium.borrow_mut().defect = Defect::UnreservedRunSlice;
+    let (found, _) = seeded.go(&plan.bytes, true);
+    let (_, detail) = found
+        .iter()
+        .find(|(law, _)| *law == "full-after-write")
+        .expect("the unreserved slice must stop the writer");
+    assert!(
+        found.iter().any(|(law, _)| *law == "reopen-refused"),
+        "{found:?}"
+    );
+    println!("seed UnreservedRunSlice, image {reproduction}: {detail}");
+}
+
 /// The histories the gate explores whole, without the cut; the hourly test explores
 /// every history and cuts each image.
 const IN_GATE: [&str; 3] = ["create", "edge", "relaxed-strict"];

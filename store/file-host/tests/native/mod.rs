@@ -42,17 +42,8 @@ fn final_strict_group_is_required() {
             .commit(&row("strict", 20), Durability::Strict)
             .unwrap();
         drop(writer);
-        let active = host.active(root.path()).unwrap();
-        let log = fs::read_dir(&active)
-            .unwrap()
-            .map(Result::unwrap)
-            .find(|e| {
-                fs::read(e.path())
-                    .ok()
-                    .is_some_and(|b| b.get(8..12) == Some(&[3, 0, 2, 12]))
-            })
-            .expect("format 2 has a named log");
-        let mut bytes = fs::read(log.path()).unwrap();
+        let log = live_log(root.path());
+        let mut bytes = fs::read(&log).unwrap();
         let markers: Vec<_> = bytes
             .windows(6)
             .enumerate()
@@ -65,7 +56,7 @@ fn final_strict_group_is_required() {
             "strict group needs its copy before the reply"
         );
         bytes[markers[usize::from(copy)]] ^= 1;
-        fs::write(log.path(), bytes).unwrap();
+        fs::write(&log, bytes).unwrap();
         let exact_store_reader::Outcome::Store(r) = reference(root.path()) else {
             panic!("reader refused one damaged copy")
         };
@@ -125,7 +116,7 @@ fn missing_files_never_create_a_partition() {
     let active = host.active(root.path()).unwrap();
     let slots = active.join("0");
     let original = fs::read(&slots).unwrap();
-    assert_eq!(original.len(), 5 * 4096);
+    assert_eq!(original.len(), 6 * 4096);
     fs::remove_file(&slots).unwrap();
     let damaged = image(root.path());
     assert!(
@@ -169,7 +160,11 @@ fn fixed_records_detect_torn_fields() {
         epoch: 3,
         next: 7,
         logs: [0, 2],
+        files: [0, 2],
         ids: [0, 9],
+        frames: [0, UNIT as u64],
+        firsts: [0, 2],
+        epochs: [0, 3],
         commit: 1,
         ..Slot::default()
     };
@@ -178,7 +173,7 @@ fn fixed_records_detect_torn_fields() {
             false => root,
             true => Slot {
                 root: 2,
-                ends: [0, 4132],
+                ends: [0, 8192],
                 ..root
             },
         };
@@ -597,8 +592,15 @@ fn both_decoders_read_the_frozen_format_two_bytes() {
     h.commit(&row("strict", 20), Durability::Strict).unwrap();
     drop(h);
     let actual = image(dir.path());
+    if std::env::var_os("FORMAT_WRITE_FIXTURE").is_some() {
+        let encoded: String = actual
+            .iter()
+            .map(|(name, bytes)| format!("@{name}\n{}", super::fixture::encode(bytes)))
+            .collect();
+        fs::write("tests/fixtures/format-2/strict.txt", encoded).unwrap();
+    }
     let expected = copied_fixture();
-    assert_eq!(actual, expected, "the provisional format 2 image changed");
+    assert!(actual == expected, "the format 2 image changed");
     let dir = tempfile::tempdir().unwrap();
     for (name, b) in expected {
         let path = dir.path().join(name);
@@ -714,8 +716,8 @@ fn two_groups(incarnation: u128, size: usize, fill: u8) -> (tempfile::TempDir, V
 #[test]
 fn stale_frame_at_the_copy_place_is_never_a_group() {
     const UNIT: usize = 4096;
-    // The second group begins at the third unit; its copy follows at the fourth.
-    let (origin, copy) = (3 * UNIT, 4 * UNIT);
+    // Header, segment pair, first small group with its shadow and record copy.
+    let (origin, copy) = (7 * UNIT, 8 * UNIT);
     let mut failures = Vec::new();
     for (name, incarnation, size) in [
         ("another file's frame", 12, 20),
@@ -870,10 +872,19 @@ fn creation_cut_before_its_selector_can_be_created_again() {
     assert_eq!(image(root.path()), before, "creation discarded a record");
 }
 
+/// The original segment pair at the head of a group that tests mutate.
+fn initial_group(log: &[u8]) -> exact_store_web::native::Group {
+    use exact_store_web::native::{Group, FRAME, HOST, UNIT};
+    let mut g = Group::new(log_ids(log));
+    let start = UNIT + FRAME;
+    g.host(log[start..start + HOST].to_vec());
+    g
+}
+
 /// Replaces the last of `count` relaxed records with one whose frame holds but whose
 /// format 1 record does not, and returns the store's root.
 fn rejected_tail(count: u8) -> tempfile::TempDir {
-    use exact_store_web::native::{Group, UNIT};
+    use exact_store_web::native::UNIT;
     let root = tempfile::tempdir().unwrap();
     let host = NativeDirectory::new(7, Default::default());
     let mut h = host.create(root.path(), 11, 1).unwrap();
@@ -884,8 +895,8 @@ fn rejected_tail(count: u8) -> tempfile::TempDir {
     drop(h);
     let path = live_log(root.path());
     let mut log = fs::read(&path).unwrap();
-    let mut g = Group::new(log_ids(&log));
-    let (mut at, mut logical, mut frame) = (UNIT, UNIT as u64, (0, Vec::new()));
+    let mut g = initial_group(&log);
+    let (mut at, mut logical, mut frame) = (3 * UNIT, UNIT as u64, (0, Vec::new()));
     for i in 1..=count {
         let len = u32::from_le_bytes(log[at + 56..at + 60].try_into().unwrap()) as usize;
         let mut data = log[at + 64..at + 64 + len].to_vec();
@@ -962,7 +973,7 @@ fn decoders(
 
 #[test]
 fn writer_and_reader_judge_each_slot_and_frame_alike() {
-    use exact_store_web::native::{read_slot, slot_bytes, Group, UNIT};
+    use exact_store_web::native::{read_slot, slot_bytes, UNIT};
     let host = NativeDirectory::new(7, Default::default());
     let mut failures = Vec::new();
     for case in [
@@ -1017,9 +1028,10 @@ fn writer_and_reader_judge_each_slot_and_frame_alike() {
             _ => {
                 let path = live_log(root.path());
                 let mut log = fs::read(&path).unwrap();
-                let mut g = Group::new(log_ids(&log));
-                let len = u32::from_le_bytes(log[UNIT + 56..UNIT + 60].try_into().unwrap());
-                let data = log[UNIT + 64..UNIT + 64 + len as usize].to_vec();
+                let mut g = initial_group(&log);
+                let first = 3 * UNIT;
+                let len = u32::from_le_bytes(log[first + 56..first + 60].try_into().unwrap());
+                let data = log[first + 64..first + 64 + len as usize].to_vec();
                 g.append(UNIT as u64, &data);
                 let (at, frame) = g.append((UNIT + data.len()) as u64, &[0x55; 10]);
                 let end = at as usize + frame.len();
@@ -1069,7 +1081,7 @@ fn a_frame_never_takes_another_logs_record_under_its_header() {
         drop(h);
         fs::read(live_log(root.path())).unwrap()
     };
-    for at in [3 * UNIT, 4 * UNIT] {
+    for at in [7 * UNIT, 8 * UNIT] {
         assert_eq!(&log[at..at + 8], b"ExGroup2");
         let end = (at + UNIT).min(log.len());
         log[at + SECTOR..end].copy_from_slice(&earlier[at + SECTOR..end]);

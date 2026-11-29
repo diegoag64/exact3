@@ -2,7 +2,7 @@
 //! only for itself, slices are owed by the records committed, and at most eight requests
 //! go ahead of owed work.
 use super::*;
-use debt::{Request, SLICE_RECORDS};
+use debt::{Request, CALL_UNITS, SLICE_RECORDS};
 use exact_store_api::Operation;
 use exact_store_web::native::{FRAME, UNIT};
 
@@ -27,15 +27,56 @@ struct Calls {
 }
 
 /// A mixed strict batch writes an engine record, framing for both logs, and one head
-/// unit. The engine record can start mid-unit, while the strict host frame starts at
-/// a tear unit. At the three-batch cadence the engine can cross one more boundary.
-fn strict_write_bound(request: &Request) -> u64 {
+/// unit. The first record in an unframed log also writes its segment and adjacent copy,
+/// at two tear units, and starts at a unit boundary. Later engine records can start
+/// mid-unit even when the strict host frame starts at a tear unit.
+fn strict_write_bound(request: &Request, unframed: bool) -> u64 {
     let unit = UNIT as u64;
     let continuation = 8;
     let record = request.record();
-    let framed = record + continuation * record.div_ceil(unit - continuation) + FRAME as u64;
+    let first = if unframed { unit } else { 1 };
+    let engine = continuation * record.saturating_sub(first).div_ceil(unit - continuation);
+    let framed = record + engine + FRAME as u64;
     let host = continuation * framed.saturating_sub(unit).div_ceil(unit - continuation);
-    framed + host + unit
+    framed + host + unit + 2 * unit * u64::from(unframed)
+}
+
+fn check_strict_write(io: Io, request: &Request, unframed: bool) -> Result<(), String> {
+    let bound = strict_write_bound(request, unframed);
+    if io.write_bytes > bound || io.sync_calls != 1 || io.directory_syncs != 0 {
+        return Err(format!(
+            "a strict batch of 100 wrote {} B (bound {bound}), with {} file barriers and {} directory syncs",
+            io.write_bytes, io.sync_calls, io.directory_syncs
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_strict_commit_on_an_empty_segment_writes_one_frame_pair() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = NativeDirectory::new(1, Options::default())
+        .create(root.path(), 1, 1)
+        .unwrap();
+    let batch = Batch::new((0..100).map(|key| mixed(key, 0))).unwrap();
+    let request = Request::measure(&batch);
+    assert_eq!(h.witnesses().live_span, 0);
+    h.take_io();
+    h.commit(&batch, Durability::Strict).unwrap();
+    let io = h.take_io();
+    check_strict_write(io, &request, true).unwrap();
+    assert_eq!(io.write_bytes, strict_write_bound(&request, true));
+    assert_eq!(
+        (io.write_calls, io.maintenance_slices, io.run_allocations),
+        (3, 0, 0)
+    );
+    let extra = Io {
+        write_bytes: io.write_bytes + 2 * UNIT as u64,
+        ..io
+    };
+    let refused = check_strict_write(extra, &request, true).unwrap_err();
+    assert!(refused.contains("bound 840808"), "{refused}");
+    println!("extra segment frame pair refused: {refused}");
 }
 
 /// One request offered at one worker opportunity an offer, the least supply: a slice,
@@ -49,6 +90,7 @@ fn offer(h: &mut Handle, batch: &Batch, mode: Durability, calls: &mut Calls) -> 
         let room = request.admit(h.store.log_occupancy(), &h.options, mode);
         let (before, owed) = (h.store.written().maintained, h.owed_slices());
         let written = h.layout_counts().written;
+        let unframed = h.witnesses().live_span == 0;
         h.take_io();
         let reply = h.commit(batch, mode);
         let io = h.take_io();
@@ -63,11 +105,15 @@ fn offer(h: &mut Handle, batch: &Batch, mode: Durability, calls: &mut Calls) -> 
                 calls.owed += h.owed_slices() - owed;
                 if h.store.written().owes {
                     let multiplier = if h.near_bound() { 2 } else { 1 };
-                    if h.store.flush_record_watermark().is_some() {
-                        // The default watermark takes four appends, a freeze, a sync and a root.
-                        let units = calls.fraction + multiplier * 7 * request.record();
-                        calls.units += units / (2 << 20);
-                        calls.fraction = units % (2 << 20);
+                    if let Some(filled) = h.store.flush_records() {
+                        // A freeze, the filled table's appends, a sync and a root.
+                        let steps = 3 + filled.div_ceil(512 << 10);
+                        let charge = (u128::from(multiplier * steps * request.record())
+                            * u128::from(CALL_UNITS)
+                            / u128::from(filled)) as u64;
+                        let units = calls.fraction + charge;
+                        calls.units += units / CALL_UNITS;
+                        calls.fraction = units % CALL_UNITS;
                     } else {
                         calls.units += multiplier * request.record().div_ceil(SLICE_RECORDS);
                     }
@@ -75,13 +121,7 @@ fn offer(h: &mut Handle, batch: &Batch, mode: Durability, calls: &mut Calls) -> 
                 if entries == 100 && mode == Durability::Strict {
                     calls.strict.0 = calls.strict.0.max(io.write_bytes);
                     calls.strict.1 = calls.strict.1.max(io.sync_calls);
-                    let bound = strict_write_bound(&request);
-                    if io.write_bytes > bound || io.sync_calls != 1 || io.directory_syncs != 0 {
-                        return Err(format!(
-                            "a strict batch of 100 wrote {} B (bound {bound}), with {} file barriers and {} directory syncs",
-                            io.write_bytes, io.sync_calls, io.directory_syncs
-                        ));
-                    }
+                    check_strict_write(io, &request, unframed)?;
                 }
                 return Ok(());
             }

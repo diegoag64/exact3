@@ -65,7 +65,16 @@ fn heads_within_chains(base: &Base, ops: &[NativeOp]) -> Result<usize, String> {
                 return;
             };
             for i in (0..2).filter(|&i| head.logs[i] != 0) {
-                let (n, id) = (head.logs[i], head.identities[i]);
+                let (n, id) = (head.files[i], head.identities[i]);
+                let from = (0..2)
+                    .filter(|&j| head.files[j] == n && head.logs[j] != 0)
+                    .map(|j| head.frames[j] as usize)
+                    .min()
+                    .unwrap_or(UNIT);
+                // A frozen segment's file apart is read to the end its root names.
+                if i == 0 && n != head.files[1] {
+                    continue;
+                }
                 let Some(log) = files
                     .get(&format!("l{n}"))
                     .or_else(|| files.get(&format!("l{n}-{id:016x}")))
@@ -78,8 +87,8 @@ fn heads_within_chains(base: &Base, ops: &[NativeOp]) -> Result<usize, String> {
                     session: 0,
                 };
                 // Both decoders find the same end and the same zero tail past it.
-                let reader = native_log_end(store.to_le_bytes(), id, log).ok();
-                let writer = replay(log, &ids).ok();
+                let reader = native_log_end(store.to_le_bytes(), id, from, log).ok();
+                let writer = replay(log, &ids, from, None).ok();
                 if writer.as_ref().map(|r| (r.end, r.zero)) != reader && error.is_none() {
                     error = Some(format!("the decoders end log {n} apart: {reader:?}"));
                 }

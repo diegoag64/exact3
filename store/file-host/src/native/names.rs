@@ -310,6 +310,20 @@ impl Names {
             file.set_len(len)
         })
     }
+    pub fn reserve_run(&mut self, file: &File, from: u64, end: u64) -> io::Result<()> {
+        self.latch(|_n| {
+            #[cfg(any(test, feature = "observe"))]
+            {
+                _n.io.run_allocations += 1;
+                _n.io.run_allocated_bytes += end - from;
+            }
+            #[cfg(test)]
+            if _n.medium.borrow().free.is_some() {
+                return _n.medium.borrow_mut().grow(file, end);
+            }
+            allocate_run(file, from, end)
+        })
+    }
     pub fn mkdir(&mut self, dir: &Path) -> io::Result<()> {
         self.latch(|_n| {
             #[cfg(test)]
@@ -415,4 +429,36 @@ impl Names {
     pub fn draw64(&mut self) -> io::Result<u64> {
         Ok(self.draw()? as u64)
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn allocate_run(file: &File, from: u64, end: u64) -> io::Result<()> {
+    use rustix::fs::{fallocate, FallocateFlags};
+    fallocate(file, FallocateFlags::KEEP_SIZE, from, end - from).map_err(Into::into)
+}
+
+#[cfg(target_vendor = "apple")]
+fn allocate_run(file: &File, from: u64, end: u64) -> io::Result<()> {
+    use nix::fcntl::{fcntl, FcntlArg};
+    use nix::libc::{fstore_t, F_ALLOCATEALL, F_PEOFPOSMODE};
+    let mut request = fstore_t {
+        fst_flags: F_ALLOCATEALL,
+        fst_posmode: F_PEOFPOSMODE,
+        fst_offset: 0,
+        fst_length: (end - from)
+            .try_into()
+            .map_err(|_| io::ErrorKind::InvalidInput)?,
+        fst_bytesalloc: 0,
+    };
+    fcntl(file, FcntlArg::F_PREALLOCATE(&mut request))
+        .map(|_| ())
+        .map_err(|e| io::Error::from_raw_os_error(e as i32))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+fn allocate_run(_file: &File, _from: u64, _end: u64) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "native run reservations need a supported file allocator",
+    ))
 }

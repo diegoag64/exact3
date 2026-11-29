@@ -36,6 +36,7 @@ mod clean;
 mod hold;
 #[cfg(feature = "observe")]
 pub use hold::Step as JobStep;
+pub use hold::PUBLICATION_CALLS;
 pub use hold::SLICE as APPEND_BYTES;
 pub mod list;
 mod policy;
@@ -153,6 +154,12 @@ pub trait RunFiles {
         &mut self,
         files: &[(FileNumber, bool)],
     ) -> Result<Vec<u64>, exact_store_files::Refusal>;
+    /// Reserves the append slice's ends, including a staged file's header, before any
+    /// append. The file lengths and published ends are unchanged.
+    fn reserve_runs(
+        &mut self,
+        ends: &[(FileNumber, u64)],
+    ) -> Result<(), exact_store_files::Refusal>;
 }
 
 /// A listed run: its parts in key order, its table's root and sums, and its figure of
@@ -785,6 +792,20 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
         self.store.log_occupancy()
     }
 
+    /// Replaces the physical live file while retaining the engine's log number and offsets.
+    /// The host consumes a fresh file number only on successful publication.
+    pub fn move_live_log(
+        &mut self,
+        publish: impl FnOnce(FileNumber) -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        let s = &mut self.store;
+        let file = s.ahead;
+        let next = file.checked_add(1).ok_or(Refusal::Full)?;
+        publish(file)?;
+        s.ahead = next;
+        s.requests.needed = vec![next];
+        Ok(())
+    }
     pub fn backpressure_count(&self) -> u64 {
         self.store.backpressure_count()
     }
@@ -803,11 +824,12 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             || parts.cleaning_owed()
     }
 
-    /// The byte watermark when a full log, live or frozen, needs a flush.
-    pub fn flush_record_watermark(&self) -> Option<u64> {
+    /// Record bytes in the full table awaiting a flush, frozen before live.
+    pub fn flush_records(&self) -> Option<u64> {
         let s = &self.store;
-        let watermark = s.options.freeze_bytes;
-        (s.log.record_bytes.max(s.frozen_records) > watermark).then_some(watermark.max(1))
+        [s.frozen_records, s.log.record_bytes]
+            .into_iter()
+            .find(|&bytes| bytes > s.options.freeze_bytes)
     }
 
     /// Whether the worker serves requests: value cleaning then takes files half dead and

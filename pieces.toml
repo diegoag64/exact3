@@ -1720,6 +1720,7 @@ grow = [
     [91, "The independent reader reads the run-file list past the root slot (LLP 1172.026.004.002.000 §2.6): the slot's 20-byte reference to the overflow's root and count, each list page's level, count, store identity, zero tail and checksum against its reference, children's first numbers, each page within a listed file's published end and apart from every named range, and file entries merged with the slot's, checked against their files as before. 1,576 to 1,667 counted lines."],
     [147, "The independent reader checks values kept apart (LLP 1172.026.004.002.002 §2.7): a run file's kind in its header and root entry, each pointer within a listed value file's published end past its header unit, no two overlapping, each value's CRC-32C, each value file's referenced bytes and each part's value bytes and value-file set, and no part or page in a value file; with its six cases. 1,667 to 1,814 counted lines."],
     [51, "The reader in another process reads under the newest valid head's own root, the root slot holding that head's generation, never a newer root no head is under, and over a partition a writer moves it retries with a newer head at most eight times and refuses after an unchanged second read (LLP 1172.026.004.002 §4). 1,814 to 1,865 counted lines."],
+    [122, "Read format 4 slots and independent segment walks with separate file and engine log identities. 1865 to 1987 counted lines."],
 ]
 
 [[piece]]
@@ -2364,6 +2365,9 @@ grow = [
     [53, "The root slot's layout names the run-file list's overflow after at most 137 inline files: the 20-byte reference written and read by both slot readers, and the rule for whether a layout fits the slot (LLP 1172.026.004.002.000 §2.6). 888 to 941 counted lines."],
     [7, "A run file's header and root entry state its kind, parts or values, and an open refuses them differing (LLP 1172.026.004.002.002 §2.3, §5). 941 to 948 counted lines."],
     [85, "Native format 2's CRC-32 takes eight bytes a step or the processor's instructions, and a replay sums each stored frame once by keeping the copy's frames it read to find the copy, tests a zero tail a word at a time and searches it for no witness, with the seeded chain that reads a copy twice (LLP 1172.026.004.002.001 §2, §6). 948 to 1,033 counted lines."],
+    [338, "Encode continuous segment frames and their adjacent replicas and replay from the frame a slot names. 1033 to 1371 counted lines."],
+    [5, "Check each named segment replica's origin and reject heads with inconsistent shared ends or nonzero padding. 1371 to 1376 counted lines."],
+    [-7, "Take the already measured record length when charging a group, so commit admission and worker preflight share the same framing calculation. 1376 to 1369 counted lines."],
 ]
 
 [[piece]]
@@ -2398,7 +2402,12 @@ grow = [
     [2, "A certifying open names the frozen log to its chain's end, with the seed of the head's end it replaces (LLP 1172.026.004.002.001 §3, step 2). 2,824 to 2,826 counted lines."],
     [46, "An unlink makes no directory sync of its own: the next directory sync carries it, the cap of 4 files and 16 MiB, a file over 16 MiB, idle and close sync, an uncarried length counts as held, with the development counts and the seeds its checks refuse (LLP 1172.026.004.002.003 §10, slice 2). 2,763 to 2,872 counted lines, 63 of them under the limit before."],
     [6, "The native directory selects the 2 MiB freeze watermark and accepts explicit overrides (LLP 1172.026.004.002.003 §11). 2,763 to 2,769 counted lines."],
+    [474, "Keep segment offsets in the slot roots, protect the newest synced head, replace the live file at 8 MiB and carry the accepted logical logs through recovery. 2878 to 3352 counted lines."],
+    [13, "Observe the accepted writer commit in the cut explorers so an unchanged row cannot hide omitted replay. 3352 to 3365 counted lines."],
+    [13, "Share the exact file extent calculation between commit admission and the worker's preflight for a due replacement. 3365 to 3378 counted lines."],
+    [181, "Replace a log owed by admission or at idle, reserve each run append slice before its first write, and count the work of idle replacement. 3378 to 3559 counted lines."],
     [4, "Select the native replay bound alongside the native freeze watermark while preserving explicit options. 2,878 to 2,882 counted lines."],
+    [1, "Observe the frozen end named by a synced replacement root. 3563 to 3564 counted lines."],
 ]
 
 [[piece]]
@@ -2428,7 +2437,9 @@ grow = [
     [6, "The count of retired files' table pages counts a staged spare a holder first used as listed by the holder's layout. 4,573 to 4,579 counted lines."],
     [547, "A job reads and builds across its calls what it appends (LLP 1172.026.004.002.003 §9): a flush's or a merge's walk kept between calls with its plan, cutter, writer and component, a relocation that goes on from the part it reached, part and value copies read by the call that appends them, a call's read count, and development counts of what each call reads, builds and keeps with four seeds. 4,579 to 5,126 counted lines."],
     [80, "A merge of main, not this lane's growth: the native maintenance labels each call selects, under the observe feature, landed in main beside the work across calls. 5,126 to 5,206 counted lines."],
+    [37, "Plan each held append slice's reservation and hand a fresh file number to a physical log replacement. 5206 to 5243 counted lines."],
     [6, "Expose the flush record watermark and the existing append ceiling for the worker's proportional charge. 5,206 to 5,212 counted lines."],
+    [5, "Expose the filled table and derive the flush charge from the holder publication steps. 5247 to 5252 counted lines."],
 ]
 
 # Seeded refusals are kept as tests.

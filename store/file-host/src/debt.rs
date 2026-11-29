@@ -1,6 +1,6 @@
 use crate::pool::UNIT;
 use exact_store_api::{Batch, Durability, Refusal, ENTRY_HEADER_BYTES, MAX_BATCH_BYTES};
-use exact_store_web::native::runs::APPEND_BYTES;
+use exact_store_web::native::runs::{APPEND_BYTES, PUBLICATION_CALLS};
 use exact_store_web::Options;
 
 pub(crate) const LIGHT_BYTES: u64 = exact_store_web::native::COPY_LIMIT as u64;
@@ -9,8 +9,8 @@ const LIGHT_ENTRIES: u64 = 32;
 const RECORD_OVERHEAD: u64 = 32;
 const REQUEST_COUNT: u64 = 4;
 const REQUEST_HEADER: u64 = 8;
-const MAX_RECORD: u64 = MAX_BATCH_BYTES as u64 + RECORD_OVERHEAD;
-const LIGHT_RECORD: u64 =
+pub(crate) const MAX_RECORD: u64 = MAX_BATCH_BYTES as u64 + RECORD_OVERHEAD;
+pub(crate) const LIGHT_RECORD: u64 =
     LIGHT_BYTES - REQUEST_COUNT - (REQUEST_HEADER - ENTRY_HEADER_BYTES as u64) + RECORD_OVERHEAD;
 
 pub(crate) fn native_options(mut options: Options) -> Options {
@@ -116,6 +116,8 @@ fn charge(record: u64, durability: Durability) -> u64 {
 
 /// Records committed for each slice owed by work other than a flush.
 pub(crate) const SLICE_RECORDS: u64 = 256 << 10;
+/// Fractional calls share one denominator even when tables freeze at different sizes.
+pub(crate) const CALL_UNITS: u64 = 1 << 32;
 /// Light commits, reads and refills served in a row before owed work.
 pub(crate) const JUMPS: u32 = 8;
 
@@ -129,6 +131,8 @@ pub(crate) struct Service {
     pub jumped: std::cell::Cell<u32>,
     /// A bulk and a light request refused at the logs' bound, until admitted or withdrawn.
     pub need: [bool; 2],
+    /// A waiting record that can fit only after replacing the physical log.
+    pub extent: std::cell::Cell<[Option<u64>; 2]>,
     /// A request refused at the space bound, until admitted or withdrawn: the worker runs
     /// slices until it fits.
     pub space: bool,
@@ -171,9 +175,21 @@ pub enum ServiceSeed {
     FifthUnlinked,
     /// Idle and close leave an outstanding unlink uncarried.
     IdleKeepsUnlinked,
+    /// The ordinary log threshold interrupts work ahead of a waiting request.
+    EagerLogFreeze,
 }
 
 impl Service {
+    pub fn wait_for_extent(&self, request: &Request, waits: bool) {
+        let mut extent = self.extent.get();
+        extent[usize::from(request.light())] = waits.then(|| request.record());
+        self.extent.set(extent);
+    }
+
+    pub fn extent_wait(&self) -> Option<u64> {
+        self.extent.get().into_iter().flatten().max()
+    }
+
     /// An admitted commit: its need is met, a bulk commit ends a run of jumps, and while
     /// work is owed its records owe slices, twice as many `near` a bound.
     pub fn committed(
@@ -181,13 +197,15 @@ impl Service {
         request: &Request,
         owes: bool,
         near: bool,
-        flush_watermark: Option<u64>,
+        flush_records: Option<u64>,
     ) {
         let light = request.light();
+        self.wait_for_extent(request, false);
         self.need[usize::from(light)] = false;
         self.space = false;
         if !light {
             self.jumped.set(0);
+            self.waits.set(false);
         }
         if owes {
             #[cfg(any(test, feature = "observe"))]
@@ -200,18 +218,19 @@ impl Service {
                 return;
             }
             #[cfg(any(test, feature = "observe"))]
-            let flush_watermark =
-                flush_watermark.filter(|_| self.seed != ServiceSeed::PreviousCharge);
+            let flush_records = flush_records.filter(|_| self.seed != ServiceSeed::PreviousCharge);
             let records = request.record();
             let multiplier = 1 << u8::from(near);
-            self.owed += if let Some(watermark) = flush_watermark {
-                // A freeze, the table's appends, a sync and a root.
-                let calls = 3 + watermark.div_ceil(APPEND_BYTES);
-                let units = u128::from(records) * u128::from(calls) * multiplier
-                    + u128::from(self.fraction);
-                let whole = units / u128::from(watermark);
-                self.fraction = (units % u128::from(watermark)) as u64;
-                whole as u64
+            self.owed += if let Some(filled) = flush_records {
+                // Replacement at a freeze fits in the freeze call. A move without a
+                // freeze belongs to extent admission or idle.
+                let calls = 1 + filled.div_ceil(APPEND_BYTES) + PUBLICATION_CALLS;
+                let units =
+                    u128::from(records) * u128::from(calls) * multiplier * u128::from(CALL_UNITS)
+                        / u128::from(filled)
+                        + u128::from(self.fraction);
+                self.fraction = (units % u128::from(CALL_UNITS)) as u64;
+                (units / u128::from(CALL_UNITS)) as u64
             } else {
                 records.div_ceil(SLICE_RECORDS) << u8::from(near)
             };
@@ -239,7 +258,7 @@ impl Service {
 
     /// Whether the worker serves requests: slices owed, or a request waiting for room.
     pub fn serving(&self) -> bool {
-        self.owed > 0 || self.needs_room() || self.space
+        self.owed > 0 || self.needs_room() || self.extent_wait().is_some() || self.space
     }
 
     /// Whether one more light commit, read or refill goes before owed work: eight in a

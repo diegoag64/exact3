@@ -86,6 +86,24 @@ pub enum Defect {
     /// A sweep removes logs and staged spares and leaves every written run file no root
     /// names: a retired one a cut returned.
     SweepKeepsRuns,
+    /// A freeze syncs: its flush of the frozen log makes a barrier and its manifest a root
+    /// and its first head, as a freeze into a new file did.
+    FreezeSyncs,
+    /// A replacement's slot root names the frozen segment's end past the old file's synced
+    /// end: no barrier on the old file first.
+    FrozenEndUncovered,
+    /// A live file is replaced past 16 MiB, not 8.
+    ReplaceAtSixteen,
+    /// A commit never waits for the replacement: the live file passes 12 MiB.
+    NoExtentWait,
+    /// A commit waits at admission and owes only the ordinary replacement.
+    ExtentWithoutReplacement,
+    /// Idle leaves a log's dead prefix in place.
+    IdleKeepsLog,
+    /// A holder appends its slice before reserving space.
+    UnreservedRunSlice,
+    /// A commit's head is written over the newest synced head, a close's.
+    HeadOverSynced,
 }
 
 pub struct Medium {

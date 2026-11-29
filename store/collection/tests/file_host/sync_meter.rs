@@ -100,6 +100,10 @@ impl<'a, S> Metered<'a, S> {
             read_bytes,
             write_calls,
             write_bytes,
+            idle_log_bytes,
+            // The storage witness counts run reservations, which write no bytes here.
+            run_allocations: _,
+            run_allocated_bytes: _,
             sync_calls,
             renames,
             directory_syncs,
@@ -117,6 +121,7 @@ impl<'a, S> Metered<'a, S> {
         calls.total.read_bytes += read_bytes;
         calls.total.write_calls += write_calls;
         calls.total.write_bytes += write_bytes;
+        calls.total.idle_log_bytes += idle_log_bytes;
         calls.total.sync_calls += sync_calls;
         calls.total.renames += renames;
         calls.total.directory_syncs += directory_syncs;

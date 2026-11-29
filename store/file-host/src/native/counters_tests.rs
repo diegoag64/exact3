@@ -28,7 +28,7 @@ fn at_maximum(active: &Path, counter: &str) {
         .unwrap();
     let (at, bytes) = match counter {
         "epoch" => (40, u64::MAX.to_le_bytes().to_vec()),
-        "last commit" => (80, u64::MAX.to_le_bytes().to_vec()),
+        "last commit" => (144, u64::MAX.to_le_bytes().to_vec()),
         _ => (48, u32::MAX.to_le_bytes().to_vec()),
     };
     let unit = &mut slots[selected * UNIT..(selected + 1) * UNIT];

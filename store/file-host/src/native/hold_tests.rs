@@ -1,7 +1,7 @@
 //! A holder of unpublished appends and a refused append (LLP 1172.026.004.002.003 §9, C6).
-//! On this host a failed append is visible and stops the writer (O3): the session ends
-//! between publications, and a reopen finds every acknowledged row. A host that answers a
-//! definite `Full` at an append, as the medium's absorbed-write mode does, makes the
+//! A failed visible append stops the writer (O3): the session ends between publications,
+//! and a reopen finds every acknowledged row. A slice that cannot reserve its appends
+//! answers a definite `Full` before writing, which makes the
 //! engine discard the holder: no job holds appends after the call, the file it appended to
 //! is sealed with its tail dead at its physical length or, where it was a staged spare,
 //! leaves its stream and is removed as a file no root names, and once space returns the job
@@ -65,8 +65,8 @@ fn refused_append(defect: Defect, seed: Seed) -> Result<String, String> {
         counts.holds, counts.discarded
     );
     match (defect, &answer) {
-        (Defect::None, Err(Refusal::HostFailure(_))) => {}
-        (Defect::RunWriteAbsorbed, Err(Refusal::Full)) => {
+        (Defect::UnreservedRunSlice, Err(Refusal::HostFailure(_))) => {}
+        (Defect::None | Defect::RunWriteAbsorbed, Err(Refusal::Full)) => {
             if counts.holds != 0 {
                 return Err(format!("the holder outlived a definite Full: {seen}"));
             }
@@ -103,11 +103,11 @@ fn refused_append(defect: Defect, seed: Seed) -> Result<String, String> {
 fn a_refused_append_ends_the_session_or_discards_the_holder() {
     println!(
         "stops: {}",
-        refused_append(Defect::None, Seed::None).unwrap()
+        refused_append(Defect::UnreservedRunSlice, Seed::None).unwrap()
     );
     println!(
         "definite: {}",
-        refused_append(Defect::RunWriteAbsorbed, Seed::None).unwrap()
+        refused_append(Defect::None, Seed::None).unwrap()
     );
 }
 

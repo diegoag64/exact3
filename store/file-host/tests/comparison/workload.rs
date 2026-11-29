@@ -307,6 +307,7 @@ pub(super) fn count_io(total: &mut FileIo, io: FileIo) {
     total.read_bytes += io.read_bytes;
     total.write_calls += io.write_calls;
     total.write_bytes += io.write_bytes;
+    total.idle_log_bytes += io.idle_log_bytes;
     total.sync_calls += io.sync_calls;
     total.directory_syncs += io.directory_syncs;
     total.renames += io.renames;
@@ -1084,6 +1085,12 @@ fn dispatch_work(
                     },
                     bound: Handle::log_room_held,
                     seed: Handle::seed_service,
+                    unannounced: |store, _, maintain| {
+                        while store.owed_slices() > 0 {
+                            maintain(store)?;
+                        }
+                        Ok(())
+                    },
                 }),
             )
         }
@@ -1153,6 +1160,7 @@ fn modes(args: &[String]) {
                 for policy in [
                     isolated::Policy::Previous,
                     isolated::Policy::Uncharged,
+                    isolated::Policy::Unannounced,
                     isolated::Policy::Check,
                 ] {
                     let path = tempfile::tempdir_in(root.path()).unwrap();

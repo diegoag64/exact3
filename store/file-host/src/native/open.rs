@@ -46,39 +46,47 @@ impl Volume {
             .count()
             == 1
     }
-    fn log(&self, n: u32) -> Option<&Log> {
+    pub(super) fn log(&self, n: u32) -> Option<&Log> {
         match &self.files.get(&n)?.contents {
             Contents::Log(l) => Some(l),
             _ => None,
         }
     }
-    /// The ends a certifying head names (§3, step 2): the frozen log's chain's end, which
-    /// its freeze synced before any root named it frozen; for the live log, the newer valid
-    /// head's end for the same file, clamped to the chain's end; for a live log this root
-    /// introduced that no head names, the end of its first floor's copy or of its header;
-    /// else the header's end.
+    /// The ends a certifying head names (§3, step 2), for the file holding each segment: a
+    /// frozen segment's file apart from the live one, its chain's end, which its root names
+    /// as synced; for the live file, the newer valid head's end for the same file, clamped
+    /// to the chain's end; for a live file this root introduced that no head names, the end
+    /// of its first floor's copy or of its header; else the header's end.
     fn certified_ends(&self) -> [u64; 2] {
         let (root, newer) = (self.root, self.newer());
         let mut ends = [0; 2];
-        for i in (0..2).filter(|&i| root.logs[i] != 0) {
-            let (n, id) = (root.logs[i], root.ids[i]);
-            let names = |s: &Slot| (0..2).find(|&j| s.logs[j] == n && s.ids[j] == id);
+        for i in (0..2).filter(|&i| root.files[i] != 0) {
+            let (n, id) = (root.files[i], root.ids[i]);
+            let names = |s: &Slot| (0..2).find(|&j| s.files[j] == n && s.ids[j] == id);
             let Some(l) = self.log(n) else { continue };
-            let chain = l.repair.as_ref().map_or(l.physical, |r| r.end as u64);
+            let chain = l.repair.as_ref().map_or(l.physical, |r| r.end);
             let older = self.roots.iter().flatten();
             let introduced = !older
                 .filter(|r| r.generation != root.generation)
                 .any(|r| names(r).is_some());
-            // A head written while this file was live names an end its freeze passed.
-            let frozen = i == 0 && !self.seeded("FrozenAtHeadEnd");
+            // A frozen segment's file apart was synced to its end before a root named it.
+            let apart = i == 0 && n != root.files[1] && !self.seeded("FrozenAtHeadEnd");
             ends[i] = match newer.and_then(|h| names(&h).map(|j| h.ends[j])) {
-                _ if frozen => chain,
+                _ if apart => chain,
                 Some(end) => end.min(chain),
-                None if introduced => {
-                    l.repair.as_ref().and_then(|r| r.floor).unwrap_or(UNIT) as u64
-                }
+                None if introduced => l
+                    .repair
+                    .as_ref()
+                    .and_then(|r| r.floor)
+                    .unwrap_or(UNIT as u64),
                 None => UNIT as u64,
-            };
+            }
+            .max(root.frames[i])
+            .max(if n == root.files[1] {
+                root.frames[1]
+            } else {
+                0
+            });
         }
         ends
     }
@@ -90,7 +98,7 @@ impl Volume {
     /// As `certify`; creation's last step leaves the first head unsynced (§5, step 6).
     pub(super) fn certify_then(&mut self, sync_head: bool) -> io::Result<()> {
         let ends = self.certified_ends();
-        for (i, n) in self.root.logs.into_iter().enumerate() {
+        for (i, n) in self.root.files.into_iter().enumerate() {
             if let Some(Contents::Log(l)) = self.files.get_mut(&n).map(|e| &mut e.contents) {
                 l.synced = ends[i];
             }
@@ -116,20 +124,24 @@ impl Volume {
     /// past it to the allocated end reads zero, the engine kept every record, and the
     /// newer valid head, under the selected root, names this file synced to that end.
     fn clean(&self) -> bool {
-        let (root, live) = (self.root, self.root.logs[1]);
+        let (root, live) = (self.root, self.root.files[1]);
         let Some(l) = self.log(live) else {
             return false;
         };
         let Some(r) = &l.repair else {
             return false;
         };
+        let cut = self
+            .files
+            .values()
+            .any(|e| matches!(&e.contents, Contents::Log(l) if l.cut));
         self.newer().is_some_and(|h| {
             (h.root == root.generation || self.seeded("AnyRootsHead"))
-                && (h.logs[1], h.ids[1]) == (live, root.ids[1])
-                && h.ends[1] == r.end as u64
+                && (h.files[1], h.ids[1]) == (live, root.ids[1])
+                && h.ends[1] == r.end
         }) && r.fresh
             && r.zero
-            && !l.cut
+            && !cut
     }
     /// After the engine read the store: what the open writes, in the design's order.
     /// `rested` says this process synced the newest head, so a first head is not redone.
@@ -167,14 +179,25 @@ impl Volume {
                 || self.seeded("OpenWritesHead")
             {
                 // A later head with the same ends, synced, before the open rests on it.
-                let slot = 1 - self.first_head.unwrap_or_else(|| 1 - self.older_head());
-                self.write_head(slot)?;
+                let slot = self.head_slot();
+                self.write_head(slot, true)?;
                 self.names.barrier(&self.slots)?;
             }
-            let live = self.root.logs[1];
-            if let Some(Contents::Log(l)) = self.files.get_mut(&live).map(|e| &mut e.contents) {
-                l.resume();
+            for e in self.files.values_mut() {
+                if let Contents::Log(l) = &mut e.contents {
+                    l.resume();
+                }
             }
+            #[cfg(test)]
+            {
+                self.opened_commit = self.live_seg().map_or(self.root.commit, |s| {
+                    s.first - 1
+                        + s.repair
+                            .as_ref()
+                            .map_or(0, |(records, _)| records.len() as u64)
+                });
+            }
+            self.segs.values_mut().for_each(|s| s.repair = None);
             return Ok(Opened::Read);
         }
         if rested && !self.seeded("RecoverAgain") {
@@ -228,21 +251,22 @@ impl Volume {
         Ok(removed)
     }
     /// The unclean open's steps 3 to 7 (§3): remove what no root names, write the kept
-    /// records to `l<k>` at the next file number with a floor and sync its name; publish a
-    /// root naming it and carrying the number after it; its first head; then retire the
-    /// replaced log.
+    /// records of every segment to `l<k>` at the next file number, each after its frame,
+    /// with a floor, and sync its name; publish a root naming it and carrying the number
+    /// after it; its first head; then retire the replaced log files.
     fn recover(&mut self) -> io::Result<()> {
         let early = self.seeded("AllocateBeforeRemove");
         if !early {
             self.sweep()?;
         }
-        let (root, live) = (self.root, self.root.logs[1]);
+        let (root, live) = (self.root, self.live_file());
         let named = root
-            .logs
+            .files
             .into_iter()
             .chain(self.layout.files.iter().map(|f| f.number));
         let k = named
             .chain(self.files.keys().copied())
+            .chain(self.segs.keys().copied())
             .max()
             .unwrap_or(0)
             .max(self.next.saturating_sub(1))
@@ -252,14 +276,35 @@ impl Volume {
         let Contents::Log(replaced) = &old.contents else {
             return Err(io::ErrorKind::InvalidData.into());
         };
-        let mut log = replaced.aside();
-        log.ids.session = self.session;
+        let mut log = Log::new(Ids {
+            session: self.session,
+            ..replaced.ids
+        });
         self.make(k, &format!("l{k}"))?;
         let id = self.files[&k].id;
-        let bytes = log.rewrite(id, self.seeded("EmptyFloor"))?;
+        let mut segs = std::mem::take(&mut self.segs);
+        let mut order: Vec<(u32, &mut super::log::Seg)> = segs
+            .iter_mut()
+            .filter(|(_, s)| s.file == live)
+            .map(|(&n, s)| (n, s))
+            .collect();
+        let bytes = log.rewrite(id, &mut order, self.seeded("EmptyFloor"))?;
+        drop(order);
+        for s in segs.values_mut() {
+            if s.file == live {
+                s.file = k;
+            }
+        }
+        self.segs = segs;
         // The fresh log's allocation: whole steps for its contents and two units for the
         // floor the next close writes, made before anything is written.
         log.allocated = (bytes.len() as u64 + 2 * UNIT as u64).next_multiple_of(STEP);
+        if log.allocated > super::log::EXTENT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "recovery log exceeds 12 MiB",
+            ));
+        }
         let made = &self.files[&k];
         let mut file = opened(&made.file, &made.path)?.try_clone()?;
         if self.seeded("RewriteInPlace") {
@@ -276,7 +321,12 @@ impl Volume {
         self.names.barrier(&file)?;
         log.settled();
         log.synced = log.physical;
-        let logs = [root.logs[0], k];
+        log.repair = Some(super::log::Chained {
+            end: log.physical,
+            zero: true,
+            fresh: true,
+            floor: None,
+        });
         let next = k.checked_add(1).ok_or(io::ErrorKind::StorageFull)?;
         self.sync_directory(self.dir.clone())?;
         if let Some(e) = self.files.get_mut(&k) {
@@ -284,6 +334,7 @@ impl Volume {
             e.contents = Contents::Log(log);
         }
         let new = Slot {
+            store: root.store,
             generation: root
                 .generation
                 .checked_add(1)
@@ -291,21 +342,26 @@ impl Volume {
             epoch: root.epoch.max(self.epoch),
             next: next.max(self.next),
             flags: root.flags | SELECTED,
-            logs,
-            ids: [root.ids[0], id],
-            ..root
+            commit: root.commit,
+            ..Slot::default()
         };
+        let new = self.naming(new, self.engine_logs())?;
         let layout = self.layout.clone();
         if self.seeded("RewriteInPlace") {
             // The seed names the old file by its number and leaves it in place.
-            let new = Slot {
-                logs: [root.logs[0], live],
-                ..new
-            };
+            let mut new = new;
+            new.files = new.files.map(|f| if f == k { live } else { f });
+            new.ids = new.ids.map(|i| if i == id { old.id } else { i });
             let mut e = self.files.remove(&k).ok_or(io::ErrorKind::NotFound)?;
             let file = opened(&old.file, &old.path)?.try_clone()?;
-            (e.file, e.path) = (file.into(), old.path.clone());
+            (e.file, e.path, e.id) = (file.into(), old.path.clone(), old.id);
+            if let Contents::Log(l) = &mut e.contents {
+                l.ids.file = old.id;
+            }
             self.files.insert(live, e);
+            for s in self.segs.values_mut().filter(|s| s.file == k) {
+                s.file = live;
+            }
             self.write_root(new, &layout)?;
             self.names.unlink(&self.dir.join(format!("l{k}")))?;
             return self.sync_directory(self.dir.clone());
@@ -322,10 +378,10 @@ impl Volume {
     pub fn close(&mut self) -> io::Result<()> {
         self.names.check()?;
         self.rest_unlinked()?;
-        let live = self.root.logs[1];
+        let (live, logical) = (self.live_file(), self.live_logical());
         if let Some(e) = self.files.get_mut(&live) {
             if let Contents::Log(l) = &mut e.contents {
-                l.close(opened(&e.file, &e.path)?, &mut self.names)?;
+                l.close(opened(&e.file, &e.path)?, &mut self.names, logical)?;
             }
         }
         let ends = self.ends()?;
@@ -336,11 +392,10 @@ impl Volume {
         }
         let slot = match self.first_head {
             Some(f) if self.seeded("HeadOverFirst") => f,
-            Some(f) => 1 - f,
-            None => self.older_head(),
+            _ => self.head_slot(),
         };
         self.names.arm();
-        self.write_head(slot)?;
+        self.write_head(slot, true)?;
         self.names.barrier(&self.slots)
     }
     /// Seeded: the run files kept are those of the oldest valid root slot.

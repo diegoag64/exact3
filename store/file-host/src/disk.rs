@@ -490,6 +490,12 @@ impl exact_store_web::native::runs::RunFiles for Disk {
             Self::Two(v) => v.borrow_mut().stage_runs(files).map_err(file_error),
         }
     }
+    fn reserve_runs(&mut self, ends: &[(FileNumber, u64)]) -> Result<(), FileError> {
+        match self {
+            Self::One(_) => Err(FileError::Host("format 1 lists no parts".into())),
+            Self::Two(v) => v.borrow_mut().reserve_runs(ends).map_err(file_error),
+        }
+    }
 }
 
 impl Disk {
@@ -563,10 +569,10 @@ impl Disk {
             Self::Two(v) => v.borrow_mut().witnesses(seed),
         }
     }
-    pub fn seal(&self) -> Result<(), Refusal> {
-        if let Self::Two(v) = self {
-            v.borrow_mut().seal().map_err(host_error)?;
+    pub fn seal(&self, record: Option<u64>) -> Result<(bool, bool), Refusal> {
+        match self {
+            Self::Two(v) => v.borrow_mut().seal(record).map_err(host_error),
+            Self::One(_) => Ok((false, false)),
         }
-        Ok(())
     }
 }

@@ -87,6 +87,39 @@ fn outstanding(host: NativeDirectory, wanted: fn(&str) -> bool, from: u8) -> Out
     panic!("no maintenance call left a retired file's unlink outstanding");
 }
 
+/// An unlink has already happened when its directory sync fails. The stop keeps every
+/// acknowledged row on reopening and fences further calls on the old handle.
+#[test]
+fn failed_directory_sync_at_retirement_fences_the_writer() {
+    let Outstanding {
+        root,
+        host,
+        mut h,
+        rows: acknowledged,
+        ..
+    } = outstanding(layout_host(), |name| name.starts_with('r'), 1);
+    volume(&h)
+        .borrow_mut()
+        .names
+        .inject(|op| matches!(op, NativeOp::Directory(_)).then_some(std::io::ErrorKind::Other));
+    let stopped = (0..80)
+        .find_map(|_| match h.maintain() {
+            Err(Refusal::HostFailure(m)) if m.contains("stopped") => Some(m),
+            Ok(true) | Err(Refusal::HostFailure(_)) => None,
+            other => panic!("expected a retirement sync: {other:?}"),
+        })
+        .expect("maintenance syncs the directory carrying the retired run");
+    let batch = Batch::new([Operation::Put(vec![0], vec![7; 20])]).unwrap();
+    assert_eq!(
+        h.commit(&batch, Durability::Strict),
+        Err(Refusal::HostFailure(stopped.clone()))
+    );
+    assert_eq!(h.maintain(), Err(Refusal::HostFailure(stopped)));
+    drop(h);
+    let reopened = host.open(root.path(), 2).unwrap();
+    assert_eq!(rows(&reopened), acknowledged);
+}
+
 /// The held bytes and the disk `space` reports fall by the outstanding unlinked lengths
 /// once a directory sync carries them, and not before.
 fn held_until_carried(defect: Defect) -> Result<String, String> {

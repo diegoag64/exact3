@@ -238,7 +238,7 @@ fn reopen_without_space_writes_no_head_and_no_selector() {
         let lease = host.lock(path).unwrap();
         let s = host.selected(path).unwrap();
         let mut v = Volume::load(active_path(path, s), s, lease, host.names(), 1_000).unwrap();
-        let live = v.root.logs[1];
+        let (live, number) = (v.root.files[1], v.live_number());
         let state = |v: &Volume| match &v.files[&live] {
             Entry {
                 path,
@@ -249,8 +249,8 @@ fn reopen_without_space_writes_no_head_and_no_selector() {
                 path.clone(),
                 *id,
                 l.physical,
-                l.logical,
-                l.last,
+                v.segs[&number].logical,
+                v.segs[&number].view().to_vec(),
                 l.repair.is_some(),
             ),
             _ => unreachable!(),
@@ -258,7 +258,7 @@ fn reopen_without_space_writes_no_head_and_no_selector() {
         let loaded = state(&v);
         fail_at(&host.fault, k, io::ErrorKind::StorageFull, allocates());
         // Once a synced root names the new log, the volume holds that log.
-        if v.flush(live).is_err() && v.root.ids[1] == loaded.1 && state(&v) != loaded {
+        if v.flush(number).is_err() && v.root.ids[1] == loaded.1 && state(&v) != loaded {
             failures.push(format!(
                 "operation {k}: a refused rewrite replaced the loaded log"
             ));

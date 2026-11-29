@@ -383,6 +383,8 @@ pub(crate) struct Served {
     /// owed them.
     pub(crate) owed: (u64, u64),
     pub(crate) rest: f64,
+    /// At rest: run file bytes, referenced run bytes and log file allocation.
+    pub(crate) disk: (u64, u64, u64),
     /// The most one worker slice wrote: the most a request waited behind.
     pub(crate) slice: u64,
     /// Each strict batch's time from its enqueueing to its reply, in nanoseconds.
@@ -402,6 +404,8 @@ pub(crate) struct Served {
     pub(crate) space: (u64, u64, u64),
     /// Worker slices run.
     pub(crate) slices: u64,
+    /// Ordinary freezes with log room and other work already owed.
+    pub(crate) early_replacements: u64,
     /// At rest, the value files' bytes past their header units and their referenced bytes.
     pub(crate) values: (u64, u64),
     /// At rest, the files of parts by kind (`at_rest`).
@@ -508,9 +512,22 @@ pub(crate) fn serve_on(
         if s.stuck {
             return false;
         }
+        // A mixed aged batch fits below both log bounds here. A physical log past
+        // 8 MiB can owe ordinary replacement, but the worker already has work.
+        let ordinary = (history == History::Aged
+            && !control
+            && h.pace().owes
+            && h.log_occupancy().0 <= 2 << 20)
+            .then(|| h.witnesses())
+            .filter(|w| ((8 << 20)..=(10 << 20)).contains(&(w.dead_prefix + w.live_span)));
         let io = h.take_io();
         s.slices += 1;
         let more = h.maintain().unwrap();
+        if let Some(before) = ordinary {
+            let after = h.witnesses();
+            s.early_replacements +=
+                u64::from(before.segment != after.segment && before.live != after.live);
+        }
         let wrote = h.take_io().write_bytes;
         s.written += io.write_bytes + wrote;
         s.slice = s.slice.max(wrote);
@@ -599,21 +616,29 @@ pub(crate) fn serve_on(
     s.counts = h.layout_counts();
     s.values = (h.value_files().iter()).fold((0, 0), |(u, r), f| (u + f.1, r + f.2));
     s.parts = at_rest(&h, 16 << 20);
-    let disk: u64 = std::fs::read_dir(dir.path())
+    let disk = std::fs::read_dir(dir.path())
         .unwrap()
         .flat_map(|e| {
             let e = e.unwrap();
             match e.file_type().unwrap().is_dir() {
                 true => std::fs::read_dir(e.path())
                     .unwrap()
-                    .map(|f| f.unwrap().metadata().unwrap().len())
+                    .map(Result::unwrap)
                     .collect(),
-                false => vec![e.metadata().unwrap().len()],
+                false => vec![e],
             }
         })
-        .sum();
+        .fold((0, 0, 0), |(runs, logs, other), f| {
+            let len = f.metadata().unwrap().len();
+            match f.file_name().as_encoded_bytes().first() {
+                Some(b'r') => (runs + len, logs, other),
+                Some(b'l') => (runs, logs + len, other),
+                _ => (runs, logs, other + len),
+            }
+        });
     s.live = live.values().sum::<usize>() as u64;
-    s.rest = disk as f64 / s.live as f64;
+    s.disk = (disk.0, h.run_space().map_or(0, |space| space.1), disk.1);
+    s.rest = (disk.0 + disk.1 + disk.2) as f64 / s.live as f64;
     s
 }
 

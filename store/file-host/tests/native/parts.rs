@@ -328,11 +328,10 @@ fn every_get_and_range_agrees_with_a_map_through_every_job() {
 #[test]
 #[ignore = "a seed refused only late in its history, hourly"]
 fn seeded_cleaning_that_leaves_a_table_naming_its_retired_file_is_refused() {
-    let seed = exact_store_web::native::runs::Seed::PartsOnly;
-    // The replayed second history counts the calls a product without held appends took;
-    // under held appends a cleaned file holding a table page no changed part's path
-    // reaches comes in the history that follows this product's calls.
-    let refusal = agrees_paced(seed, 0x1172_026e, &MULTI_PAGE, true).unwrap_err();
+    use exact_store_web::native::runs::Seed;
+    let history = 0x1172_026f;
+    agrees_paced(Seed::None, history, &MULTI_PAGE, true).unwrap();
+    let refusal = agrees_paced(Seed::PartsOnly, history, &MULTI_PAGE, true).unwrap_err();
     assert!(refusal.contains("the reader refused"), "{refusal}");
     println!("{refusal}");
 }

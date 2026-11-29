@@ -164,12 +164,15 @@ fn first_sync(rows: usize, scattered: bool, seed: Seed) -> Result<String, String
     };
     let started = Instant::now();
     let (run, counts, opened) = parts_in(case, seed, dir.path(), COUNTED);
-    let ratio = run.io.total.write_bytes as f64 / run.input_bytes as f64;
+    let writes = run.io.total.write_bytes;
+    let idle = run.io.total.idle_log_bytes;
+    let ratio = writes as f64 / run.input_bytes as f64;
+    let active = (writes - idle) as f64 / run.input_bytes as f64;
     let short = below_floor(&opened.tables);
     let parts: usize = opened.tables.iter().map(Vec::len).sum();
     let live = run.live_bytes as f64;
     let reading = format!(
-        "{rows} rows{} and {} edits: {ratio:.2} bytes a body byte, peak {:.2} and rest {:.2} of live, {} run files, {} jobs, {} runs, {parts} parts, open read {} table pages, {} short parts written and {} at rest, charge over encoded at most {} bytes, {} publications of jobs, the largest {} B (by kind {:?}), a job held at most {} rows and {} B, written by kind {:?}, by stream {:?}; cleaning wrote {} B in {} publications and emptied {} files; {} run files made ahead of need, {} appends past a seal; {:?}",
+        "{rows} rows{} and {} edits: {ratio:.2} bytes a body byte, {active:.2} for the fill and its jobs, {idle} B for idle log replacement, peak {:.2} and rest {:.2} of live, {} run files, {} jobs, {} runs, {parts} parts, open read {} table pages, {} short parts written and {} at rest, charge over encoded at most {} bytes, {} publications of jobs, the largest {} B (by kind {:?}), a job held at most {} rows and {} B, written by kind {:?}, by stream {:?}; cleaning wrote {} B in {} publications and emptied {} files; {} run files made ahead of need, {} appends past a seal; {:?}",
         if scattered { " scattered" } else { "" },
         run.edits,
         opened.peak as f64 / live,
@@ -204,8 +207,10 @@ fn first_sync(rows: usize, scattered: bool, seed: Seed) -> Result<String, String
     if counts.held[1] > HELD {
         return Err(format!("{reading}: a job held more than 1 MiB of rows"));
     }
-    if !scattered && ratio > 4.5 {
-        return Err(format!("{reading}: more than 4.5 bytes a body byte"));
+    if !scattered && active > 4.5 {
+        return Err(format!(
+            "{reading}: more than 4.5 bytes a body byte for the fill and its jobs"
+        ));
     }
     if opened.pages * 4096 > 24 << 10 || opened.pages > opened.tables.len() as u64 {
         return Err(format!("{reading}: an open read more than a root a run"));

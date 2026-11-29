@@ -3,7 +3,7 @@
 //! frame, a field at zero, one or its maximum, a file cut short, a name added, missing
 //! or made a directory), each opened by the writer and the independent reader.
 use super::*;
-use exact_store_web::native::{read_head, read_root, read_selector};
+use exact_store_web::native::{read_head, read_root, read_selector, HEADS, SLOTS};
 
 /// A valid store, an earlier image of it, the same history in another partition, the same
 /// history's keys and lengths with other values in a third (a twin whose run files have the
@@ -719,48 +719,68 @@ fn mutants(base: &Base, stride: usize, want: &dyn Fn(&str) -> bool, each: &mut d
     }
     // Slot and selector fields at zero, one and their maximum, resealed.
     let slots = active(image) + "0";
-    let fields: [(&str, &str, usize, usize, usize); 12] = [
-        ("slot", "generation", 32, 8, UNIT),
-        ("slot", "epoch", 40, 8, UNIT),
-        ("slot", "next file number", 48, 4, UNIT),
-        ("slot", "flags", 52, 4, UNIT),
-        ("slot", "frozen log", 56, 4, UNIT),
-        ("slot", "live log", 60, 4, UNIT),
-        ("slot", "frozen identity", 64, 8, UNIT),
-        ("slot", "live identity", 72, 8, UNIT),
-        ("slot", "commit", 80, 8, UNIT),
-        ("slot", "root generation or first table", 88, 8, UNIT),
-        ("slot", "live end or table", 104, 8, UNIT),
-        ("selector", "store", 32, 8, 64),
+    let fields = [
+        ("generation", 32, 8, 0..SLOTS),
+        ("epoch", 40, 8, 0..SLOTS),
+        ("next file number", 48, 4, 0..SLOTS),
+        ("flags", 52, 4, 0..SLOTS),
+        ("frozen log", 56, 4, 0..SLOTS),
+        ("frozen file", 60, 4, 0..SLOTS),
+        ("frozen identity", 64, 8, 0..SLOTS),
+        ("frozen frame", 72, 8, 0..SLOTS),
+        ("live log", 96, 4, 0..SLOTS),
+        ("live file", 100, 4, 0..SLOTS),
+        ("live identity", 104, 8, 0..SLOTS),
+        ("live frame", 112, 8, 0..SLOTS),
+        ("frozen end", 136, 8, 0..SLOTS),
+        ("commit", 144, 8, 0..SLOTS),
+        ("first table root", 152, 8, 0..HEADS),
+        ("root generation", 152, 8, HEADS..SLOTS),
+        ("frozen synced end", 160, 8, HEADS..SLOTS),
+        ("live synced end", 168, 8, HEADS..SLOTS),
+        ("synced flag", 176, 4, HEADS..SLOTS),
+        ("head padding", 180, 4, HEADS..SLOTS),
+        ("first table root", 184, 8, HEADS..SLOTS),
     ];
-    for (kind, field, offset, width, size) in fields {
-        let targets: Vec<(String, usize)> = if kind == "slot" {
-            (0..5).map(|s| (slots.clone(), s * UNIT)).collect()
-        } else {
-            vec![("selector".into(), 0)]
+    for (v, value) in [("zero", 0u64), ("one", 1), ("maximum", u64::MAX)] {
+        let mut edit = |class: String, name: &str, start, size, field, offset, width| {
+            let mut m = image.clone();
+            let f = &mut m.get_mut(name).unwrap()[start..start + size];
+            f[offset..offset + width].copy_from_slice(&value.to_le_bytes()[..width]);
+            let sum = crc32(&[&f[..size - 4]]);
+            f[size - 4..].copy_from_slice(&sum.to_le_bytes());
+            push(class, format!("{name} at {start} {field} {v}"), m);
         };
-        for (name, start) in targets {
-            for (v, value) in [("zero", 0u64), ("one", 1), ("maximum", u64::MAX)] {
-                let mut m = image.clone();
-                let f = &mut m.get_mut(&name).unwrap()[start..start + size];
-                f[offset..offset + width].copy_from_slice(&value.to_le_bytes()[..width]);
-                let sum = crc32(&[&f[..size - 4]]);
-                f[size - 4..].copy_from_slice(&sum.to_le_bytes());
-                let which = if kind == "slot" {
-                    ["root", "root", "root", "head", "head"][start / UNIT]
-                } else {
-                    ""
-                };
-                push(
-                    format!("{kind} {which} {field} at {v}"),
-                    format!("{name} at {start} {field} {v}"),
-                    m,
+        for (field, offset, width, targets) in &fields {
+            for s in targets.clone() {
+                let which = if s < HEADS { "root" } else { "head" };
+                edit(
+                    format!("slot {which} {field} at {v}"),
+                    &slots,
+                    s * UNIT,
+                    UNIT,
+                    *field,
+                    *offset,
+                    *width,
                 );
             }
         }
+        edit(
+            format!("selector store at {v}"),
+            "selector",
+            0,
+            64,
+            "store",
+            32,
+            8,
+        );
     }
-    // The two heads given one generation, resealed (§6, Counters).
-    for (from, to) in [(3, 4), (4, 3)] {
+    // Each pair of heads given one generation, resealed (§6, Counters).
+    for (from, to) in (HEADS..SLOTS).flat_map(|from| {
+        (HEADS..SLOTS)
+            .filter(move |&to| to != from)
+            .map(move |to| (from, to))
+    }) {
         let mut m = image.clone();
         let f = m.get_mut(&slots).unwrap();
         let generation: [u8; 8] = f[from * UNIT + 32..from * UNIT + 40].try_into().unwrap();
@@ -848,11 +868,15 @@ fn judge(base: &Base, image: &Image, reader: Reader) -> Vec<(&'static str, Strin
         return out;
     }
     match (&read, &written) {
-        (Ok((r, end)), Ok(w)) => {
-            if r != w {
+        (Ok((r, end)), Ok((w, written_end))) => {
+            if r != w || end != written_end {
                 out.push((
                     "decoders-disagree",
-                    format!("reader {} rows, writer {}", r.len(), w.len()),
+                    format!(
+                        "reader {} rows at {end}, writer {} at {written_end}",
+                        r.len(),
+                        w.len()
+                    ),
                 ));
             }
             if let Some((k, _)) = w.iter().find(|(k, v)| base.rows.get(k) != Some(v)) {
@@ -875,17 +899,18 @@ fn judge(base: &Base, image: &Image, reader: Reader) -> Vec<(&'static str, Strin
                     .filter(|(k, _)| k[..] != [PROBE])
                     .collect::<Rows>()
             };
-            match (reader(&after), writer(&after, 101).0) {
-                (Ok((again, later)), Ok(second))
+            match (reader(&after), writer_then(&after, 101, None).0) {
+                (Ok((again, later)), Ok((second, second_end)))
                     if own(again.clone()) == *w
                         && own(second.clone()) == *w
+                        && later == second_end
                         && later == end + u64::from(probed) => {}
                 (a, s) => out.push((
                     "unstable",
                     format!(
                         "after the writer's open: reader {:?}, writer {:?}, first end {end}",
                         a.map(|(r, e)| (r.len(), e)),
-                        s.map(|r| r.len())
+                        s.map(|(r, e)| (r.len(), e))
                     ),
                 )),
             }
@@ -894,7 +919,7 @@ fn judge(base: &Base, image: &Image, reader: Reader) -> Vec<(&'static str, Strin
             "decoders-disagree",
             format!("reader {} rows, writer refused: {e}", r.len()),
         )),
-        (Err(e), Ok(w)) => out.push((
+        (Err(e), Ok((w, _))) => out.push((
             "decoders-disagree",
             format!("writer {} rows, reader refused: {e}", w.len()),
         )),
@@ -1088,22 +1113,23 @@ fn explore(stride: usize, only: Option<&[&str]>) -> (Vec<Violation>, usize) {
                                 .iter()
                                 .all(|(k, v)| *k == slots || base.image.get(k) == Some(v))
                             && m.image.get(&slots).is_some_and(|v| {
-                                v.len() == 5 * UNIT
-                                    && v[..3 * UNIT] == base.image[&slots][..3 * UNIT]
+                                v.len() == SLOTS * UNIT
+                                    && v[..HEADS * UNIT] == base.image[&slots][..HEADS * UNIT]
                             });
                         let refused = heads_only && {
                             let v = &m.image[&slots];
                             let store = read_selector(&m.image["selector"]).unwrap().store;
                             let unit = |s: usize| &v[s * UNIT..(s + 1) * UNIT];
-                            let heads: Vec<_> =
-                                (3..5).filter_map(|s| read_head(unit(s), store)).collect();
-                            let newest = (0..3)
+                            let mut heads: Vec<_> = (HEADS..SLOTS)
+                                .filter_map(|s| read_head(unit(s), store))
+                                .collect();
+                            heads.sort_by_key(|h| h.generation);
+                            let newest = (0..HEADS)
                                 .filter_map(|s| read_root(unit(s)))
                                 .map(|r| r.generation)
                                 .max();
-                            let head = heads.iter().max_by_key(|h| h.generation);
-                            (heads.len() == 2 && heads[0].generation == heads[1].generation)
-                                || head.is_some_and(|h| Some(h.root) > newest)
+                            heads.windows(2).any(|h| h[0].generation == h[1].generation)
+                                || heads.last().is_some_and(|h| Some(h.root) > newest)
                         };
                         let read = super::reader(&m.image).map(|r| r.0);
                         if heads_only
@@ -1230,6 +1256,51 @@ fn damaged_images_find_exactly_the_pinned_findings() {
     let (found, _) = explore(1, Some(&only));
     let failures = compare("images", &found, &|_| true);
     assert!(failures.is_empty(), "{}", report(&found, &failures));
+}
+
+#[test]
+fn both_decoders_check_a_heads_shared_end_and_padding() {
+    use exact_store_web::native::{selector_bytes, slot_bytes, Selector, Slot};
+    let store = 9;
+    let selector = selector_bytes(Selector {
+        partition: PARTITION,
+        store,
+    });
+    let head = slot_bytes(
+        Slot {
+            store,
+            generation: 2,
+            root: 1,
+            next: 4,
+            logs: [2, 3],
+            files: [2, 2],
+            ids: [9, 9],
+            frames: [UNIT as u64, 3 * UNIT as u64],
+            firsts: [1, 2],
+            ends: [5 * UNIT as u64; 2],
+            ..Slot::default()
+        },
+        true,
+    );
+    let mut slots = vec![0; SLOTS * UNIT];
+    slots[HEADS * UNIT..(HEADS + 1) * UNIT].copy_from_slice(&head);
+    assert!(read_head(&head, store).is_some());
+    assert!(exact_store_reader::native_head(&selector, &slots).is_some());
+    for (field, at) in [("shared end", 161), ("reserved bytes", 180)] {
+        let b = &mut slots[HEADS * UNIT..(HEADS + 1) * UNIT];
+        b.copy_from_slice(&head);
+        b[at] ^= 0x10;
+        let sum = crc32(&[&b[..UNIT - 4]]);
+        b[UNIT - 4..].copy_from_slice(&sum.to_le_bytes());
+        assert!(
+            read_head(b, store).is_none(),
+            "writer accepted malformed {field}"
+        );
+        assert!(
+            exact_store_reader::native_head(&selector, &slots).is_none(),
+            "reader accepted malformed {field}"
+        );
+    }
 }
 
 /// The decoders' comparison refuses a seeded reader that accepts what the writer refuses.

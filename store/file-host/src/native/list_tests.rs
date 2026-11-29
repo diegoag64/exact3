@@ -315,7 +315,7 @@ fn a_store_past_the_slot_publishes_and_reopens_at_139_and_500_run_files() {
 #[test]
 fn seeded_host_refusing_a_list_past_the_slot_is_refused() {
     let refusal = sizes(Seed::SlotOnly, &[139]).unwrap_err();
-    assert!(refusal.contains("at 138 run files"), "{refusal}");
+    assert!(refusal.contains("at 136 run files"), "{refusal}");
     assert!(refusal.contains("invalid data"), "{refusal}");
     println!("{refusal}");
 }

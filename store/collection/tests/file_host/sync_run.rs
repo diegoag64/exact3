@@ -153,10 +153,18 @@ pub(super) fn reclaim<S: Store>(
     ledger: &mut Ledger,
     work: &mut Work,
 ) -> bool {
+    try_reclaim(engine, ledger, work).unwrap()
+}
+
+fn try_reclaim<S: Store>(
+    engine: &mut Session<S>,
+    ledger: &mut Ledger,
+    work: &mut Work,
+) -> Result<bool, Refusal> {
     let Archive::Detached(first) = ledger.archive else {
         panic!("no detached archive to reclaim");
     };
-    let more = engine.reclaim().unwrap();
+    let answer = engine.reclaim();
     let counts = engine.store().take();
     let (r, c) = (counts.order_reads, counts.cut_reads);
     assert!(r + c <= 1_000);
@@ -168,15 +176,23 @@ pub(super) fn reclaim<S: Store>(
     // The cut that governed a preceding slice is carried in its cursor. It
     // can be retired by this slice without another read.
     let carried_cut = usize::from(first != 0);
-    work.record("reclaim slice", counts, Limit::reclaim(r, c + carried_cut))
-        .unwrap();
+    let mut bound = Limit::reclaim(r, c + carried_cut);
+    if answer == Err(Refusal::Busy) {
+        // The engine may offer the planned slice, its smaller delete-only batch and
+        // that batch's retry. The queue owns the store slices between accepted calls.
+        assert!((1..=3).contains(&counts.commits));
+        bound.submitted *= counts.commits;
+        work.record("held reclaim slice", counts, bound).unwrap();
+    }
+    let more = answer?;
+    work.record("reclaim slice", counts, bound).unwrap();
     ledger.archive = if more {
         Archive::Detached(first + r)
     } else {
         assert_eq!(first + r, RETIRED);
         Archive::Drained
     };
-    more
+    Ok(more)
 }
 
 pub(super) struct Run<Io> {
@@ -641,7 +657,15 @@ impl<S: Store> Driver<S> {
             match self.ledger.archive {
                 Archive::Loaded => hole(&mut self.engine, &mut self.ledger, &mut self.work),
                 Archive::Detached(_) => {
-                    reclaim(&mut self.engine, &mut self.ledger, &mut self.work);
+                    match try_reclaim(&mut self.engine, &mut self.ledger, &mut self.work) {
+                        Ok(_) => self.idle = false,
+                        Err(Refusal::Busy) if self.worker.is_some() => {
+                            assert!(!self.idle, "reclaim still busy at rest");
+                            self.maintenance(false);
+                            return true;
+                        }
+                        Err(error) => panic!("reclaim refused {error:?}"),
+                    }
                 }
                 Archive::Drained => return self.maintenance(false),
             }
