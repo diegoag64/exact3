@@ -21,6 +21,10 @@ use exact_gpu_device::{Command, Frame};
 /// Supplies the game's drawing capabilities before the renderer first reads it.
 pub trait WebGame: Game {
     fn producers(renderer: &mut Renderer);
+    /// Constructs the page's renderer before its other producers are added.
+    fn renderer(generation: u32, lifetime: u64) -> Renderer {
+        Renderer::new(Default::default(), generation, lifetime)
+    }
     /// The digests of the game's logic and simulation content (LLP 1183.000 F7),
     /// which its saves carry and a load checks: the identity its crate states,
     /// which its window's `main` gives too. There is no default, so two games
@@ -147,13 +151,16 @@ impl Session {
     #[inline]
     pub fn make<G: WebGame>(&mut self) -> u32 {
         let bytes = &self.bytes;
-        let done = self.session.make(|| {
-            let at = bytes.len().checked_sub(8);
-            let at = at.ok_or_else(refusal::missing_seed)?;
-            let seed = u64::from_le_bytes(bytes[at..].try_into().expect("eight bytes"));
-            let args = bytes[..at].to_vec();
-            Ok(Origin::of::<G>(G::identity(), args, seed, G::producers))
-        });
+        let done = self.session.make_with(
+            || {
+                let at = bytes.len().checked_sub(8);
+                let at = at.ok_or_else(refusal::missing_seed)?;
+                let seed = u64::from_le_bytes(bytes[at..].try_into().expect("eight bytes"));
+                let args = bytes[..at].to_vec();
+                Ok(Origin::of::<G>(G::identity(), args, seed, G::producers))
+            },
+            G::renderer,
+        );
         if done.is_ok() {
             self.inspect = G::inspect;
         }
@@ -181,14 +188,17 @@ impl Session {
     #[inline]
     pub fn make_supplied<G: WebGame>(&mut self) -> u32 {
         let bytes = &self.bytes;
-        let done = self.session.make(|| {
-            let at = bytes.len().checked_sub(8);
-            let at = at.ok_or_else(refusal::missing_seed)?;
-            let seed = u64::from_le_bytes(bytes[at..].try_into().expect("eight bytes"));
-            let args = bytes[..at].to_vec();
-            let identity = G::identity();
-            Ok(Origin::supplied::<G>(identity, args, seed, G::producers))
-        });
+        let done = self.session.make_with(
+            || {
+                let at = bytes.len().checked_sub(8);
+                let at = at.ok_or_else(refusal::missing_seed)?;
+                let seed = u64::from_le_bytes(bytes[at..].try_into().expect("eight bytes"));
+                let args = bytes[..at].to_vec();
+                let identity = G::identity();
+                Ok(Origin::supplied::<G>(identity, args, seed, G::producers))
+            },
+            G::renderer,
+        );
         if done.is_ok() {
             self.inspect = G::inspect;
         }

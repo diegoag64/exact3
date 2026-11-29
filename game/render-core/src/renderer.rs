@@ -135,6 +135,7 @@ pub struct Renderer {
     pub(crate) capabilities: Capabilities,
     pub(crate) slots: Vec<Slot>,
     pub(crate) deadlines: Vec<(usize, crate::producer::Deadline)>,
+    pub(crate) plain: Option<&'static crate::frame::PlainFrame>,
     /// The optional producer that installs post scheduling.
     pub(crate) post: Option<(usize, &'static crate::post::PostHooks)>,
     /// The producer that draws each look, by the look's id.
@@ -197,7 +198,28 @@ impl Renderer {
     /// reusing it while any token from that lifetime can remain. It is independent
     /// of the device generation and is never encoded in a frame.
     pub fn new(capabilities: Capabilities, generation: u32, identity: u64) -> Renderer {
+        Self::empty(
+            capabilities,
+            generation,
+            identity,
+            Some(&crate::frame::PLAIN),
+        )
+    }
+
+    /// A renderer that draws through its post producer. Register that producer
+    /// before drawing or uploading. A page that always does so links only its schedule.
+    pub fn for_post(capabilities: Capabilities, generation: u32, identity: u64) -> Self {
+        Self::empty(capabilities, generation, identity, None)
+    }
+
+    fn empty(
+        capabilities: Capabilities,
+        generation: u32,
+        identity: u64,
+        plain: Option<&'static crate::frame::PlainFrame>,
+    ) -> Self {
         Renderer {
+            plain,
             identity,
             capabilities,
             slots: Vec::new(),
@@ -344,20 +366,21 @@ impl Renderer {
     /// declares is already drawn by another producer; and, once the session
     /// installed shader keys, when the table refuses its shader, as `try_add`
     /// refuses it, with the renderer as it was.
+    #[inline]
     pub fn add<P: Producer>(&mut self, producer: P) {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Err(refusal) = self.add_boxed(Box::new(producer)) {
+        if let Err(refusal) = self.add_boxed(producer.into_boxed()) {
             panic!("{refusal}");
         }
         #[cfg(target_arch = "wasm32")]
-        self.add_boxed(Box::new(producer));
+        self.add_boxed(producer.into_boxed());
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     /// Adds a capability as `add` does, and refuses as a value, with the renderer
     /// as it was, a shader the installed keys refuse (LLP 1187 D3).
     pub fn try_add<P: Producer>(&mut self, producer: P) -> Result<(), String> {
-        self.add_boxed(Box::new(producer))
+        self.add_boxed(producer.into_boxed())
     }
 
     #[inline(never)]

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve, win32 } from 'node:path';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { describe, test } from 'bun:test';
+import { checkColumns } from '../fixture/tests/probes/columns.mjs';
 import { assertNoPost } from '../../post/tests/linked.mjs';
 import {
   splitFixtureDirect,
@@ -443,7 +444,7 @@ const ALLOWANCES = {
   'drift-kept-stable': [20480, STABLE],
   'sounding-kept-stable': [25600, STABLE],
   'host-count-stable': [19456, STABLE],
-  'plant-life-stable': [49152, STABLE],
+  'plant-life-stable': [52224, `${STABLE}, and the bloom and the garden's glow this game registers`],
 };
 const recordOf = row => row.total + row.grow.reduce((n, g) => n + g.bytes, 0);
 async function recordedPages() {
@@ -604,6 +605,7 @@ describe('stable delivery name checking through the build path', () => {
     const clean = await runBuild(['--game', 'drift', '--toolchain', 'stable', '--check'], async dir => {
       const names = JSON.parse(await readFile(join(dir, 'names.json'), 'utf8'));
       const wasm = await readFile(join(dir, 'fixture.wasm'));
+      await checkColumns('stable', join(dir, 'check/probes.wasm'));
       assert(Object.values(names).includes('Glow'), 'Glow is owned by the drift sidecar');
       assert.throws(
         () => assertNoNames(wasm, names, [...driftHeldStable, 'Glow']),

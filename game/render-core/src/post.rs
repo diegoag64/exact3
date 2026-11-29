@@ -9,6 +9,8 @@ use exact_gpu_device::{Frame, PresentTarget};
 
 pub(crate) struct PostHooks {
     pub draw: fn(&mut Renderer, &Sim, &View, f32, PresentTarget, &[ScheduledPass]) -> Frame,
+    pub scheduled: Option<crate::phases::Draw>,
+    pub prepare_upload: fn(&mut Renderer, &mut Writer),
     pub filter: Option<crate::producer::TargetFilter>,
     pub check: fn(&mut Renderer, &Sim, &View, &mut Seat) -> (bool, bool),
     pub schedule: fn(&mut Renderer, ViewId, &mut Seat),
@@ -18,17 +20,19 @@ pub(crate) struct PostHooks {
 }
 
 pub(crate) const HOOKS: PostHooks = PostHooks {
-    draw: Renderer::frame_with::<false>,
+    draw: Renderer::draw_schedule::<false, false>,
+    scheduled: None,
+    prepare_upload: Renderer::prepare_upload::<false>,
     filter: None,
     check,
-    schedule,
+    schedule: schedule::<false>,
     frame,
     prepare,
     forget,
 };
 
 pub(crate) const LIT: PostHooks = PostHooks {
-    draw: Renderer::frame_with::<true>,
+    draw: Renderer::draw_schedule::<true, false>,
     filter: Some(matches_target),
     check: |renderer, sim, view, seat| {
         let configured = seat.linear_scene != Some(view.linear_scene());
@@ -44,6 +48,21 @@ pub(crate) const LIT: PostHooks = PostHooks {
     },
     ..HOOKS
 };
+pub(crate) const MULTI: PostHooks = PostHooks {
+    draw: Renderer::draw_schedule::<false, true>,
+    schedule: schedule::<true>,
+    scheduled: Some(Renderer::draw_schedule::<true, true>),
+    prepare_upload: Renderer::prepare_upload::<true>,
+    ..HOOKS
+};
+pub(crate) const MULTI_LIT: PostHooks = PostHooks {
+    draw: Renderer::draw_schedule::<true, true>,
+    schedule: schedule::<true>,
+    scheduled: Some(Renderer::draw_schedule::<true, true>),
+    prepare_upload: Renderer::prepare_upload::<true>,
+    ..LIT
+};
+
 fn matches_target(
     registered: &crate::producer::Registered,
     mut id: u32,
@@ -87,7 +106,7 @@ fn check(renderer: &mut Renderer, sim: &Sim, view: &View, seat: &mut Seat) -> (b
     (reset, changed)
 }
 
-fn schedule(renderer: &mut Renderer, id: ViewId, seat: &mut Seat) {
+fn schedule<const MULTI: bool>(renderer: &mut Renderer, id: ViewId, seat: &mut Seat) {
     let reversed = renderer.fault(RenderFault::PostReversed);
     let skipped = renderer.fault(RenderFault::PostSkipped);
     let post = renderer.post.unwrap().0;
@@ -97,8 +116,14 @@ fn schedule(renderer: &mut Renderer, id: ViewId, seat: &mut Seat) {
             .producer
             .schedule(id, seat.pixels, reversed, skipped)
     {
+        let retire = had_post
+            && (schedule.is_empty()
+                || MULTI
+                    && seat.schedule.iter().any(|old| {
+                        old.color_only && !schedule.iter().any(|new| new.target == old.target)
+                    }));
         seat.schedule = schedule;
-        if had_post && seat.schedule.is_empty() {
+        if retire {
             renderer.retired_post_views.push(id.0);
         }
     }

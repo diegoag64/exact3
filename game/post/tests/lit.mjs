@@ -15,6 +15,7 @@ async function run(args, more = {}) {
 }
 await mkdir(`${dist}/shared`, { recursive: true });
 await run(['cargo','test','--manifest-path','game/Cargo.toml','-p','exact-game-post','--test','lit','native_lit_frames_match_the_look_report'], { LIT_RECORD: `${dist}/native.json` });
+await run(['cargo','test','--manifest-path','game/Cargo.toml','-p','exact-game-post','--test','bloom','radiance_threshold_and_order','--','--ignored'], { BLOOM_RECORD: `${dist}/bloom.json` });
 await run(['cargo','test','--manifest-path','gpu/Cargo.toml','-p','exact-gpu-wgpu','--test','render_modes','depth_bias_moves'], { BIAS_RECORD: `${dist}/bias.hex` });
 const litModule=await cargoArtifact(['build','--release','--manifest-path','game/Cargo.toml','-p','exact-game-post','--example','lit_wasm','--target','wasm32-unknown-unknown'],{name:'lit_wasm',kind:'example',extension:'wasm'},{env});
 const ringModule=await cargoArtifact(['build','--release','--manifest-path','gpu/Cargo.toml','-p','exact-gpu-ring-fixture','--target','wasm32-unknown-unknown'],{name:'exact_gpu_ring_fixture',kind:'cdylib',extension:'wasm'},{env:{...env,CARGO_TARGET_DIR:resolve('gpu/target/lit-ring'),CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS:'true'}});
@@ -54,7 +55,7 @@ export async function check() {
   const {memory,lit_frames}=instance.exports, at=lit_frames(), view=new DataView(memory.buffer);
   const end=at+4+view.getUint32(at,true), frames=[];
   for(let p=at+4;p<end;) { const n=view.getUint32(p,true);p+=4;frames.push(new Uint8Array(memory.buffer,p,n).slice());p+=n; }
-  const native=await (await fetch('./native.json')).json(), failures=[], digests=[];
+  const native=(await (await fetch('./native.json')).json()).concat(await (await fetch('./bloom.json')).json()), failures=[], digests=[];
   for(const [i,frame] of frames.entries()) {
     const a=hash(frame),b=hash(hex(native[i].frame));digests.push(a);
     if(a!==b) failures.push('frame digest '+i+': '+a+' != '+b);

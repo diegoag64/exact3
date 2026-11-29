@@ -327,9 +327,11 @@ impl Renderer {
     pub fn upload(&mut self) -> Frame {
         let mut w = Writer::default();
         if self.writing() {
-            let (poses, slots) = (&mut self.poses, &mut self.slots);
-            self.gpu
-                .prepare(&mut w, poses, slots, self.pixel.as_deref_mut());
+            let prepare = match self.post {
+                Some((_, hooks)) => hooks.prepare_upload,
+                None => self.plain.expect("add the renderer's post producer").upload,
+            };
+            prepare(self, &mut w);
             if let Some(write) = self.gpu.layer_write {
                 write(self, &mut w);
             }
@@ -338,6 +340,15 @@ impl Renderer {
             commands: w.commands,
             bytes: w.bytes,
         }
+    }
+
+    pub(crate) fn prepare_upload<const MULTI: bool>(&mut self, w: &mut Writer) {
+        self.gpu.prepare::<MULTI>(
+            w,
+            &mut self.poses,
+            &mut self.slots,
+            self.pixel.as_deref_mut(),
+        );
     }
 
     /// Whether rows of layers are asked for and not yet in a frame.

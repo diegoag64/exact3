@@ -3,6 +3,7 @@
 //! [`PlantLife`] does: its ticks run the same rules, and until a player chooses how
 //! the garden is shown, it holds the same state and hashes alike.
 
+use crate::picture::GardenLight;
 use crate::{picture, published, Args, PlantLife};
 use exact_game_core::*;
 use exact_game_input::Bindings;
@@ -32,6 +33,7 @@ impl Shown {
 
 components! {
     saved: [Shown],
+    derived: [GardenLight],
 }
 
 /// What a scope sees as the player's choice, recording that it read it.
@@ -92,6 +94,7 @@ impl Game for Drawn {
             .list(publish::list())
             .list(exact_game_render_core::list())
             .list(exact_game_3d::list())
+            .list(exact_game_post::bloom_list())
             .list(exact_game_post::grade_list())
             .list(exact_game_post::tone_map_list())
             .list(exact_game_audio::list())
@@ -99,6 +102,7 @@ impl Game for Drawn {
 
     fn setup(w: &mut World, args: &Args) {
         PlantLife::setup(w, args);
+        picture::GardenLight::update(w, 0);
     }
 
     fn tick(w: &mut World, input: &Input, args: &Args) {
@@ -112,6 +116,7 @@ impl Game for Drawn {
         if player.pressed("overview") {
             choose(w, |shown| shown.overview = !shown.overview);
         }
+        picture::GardenLight::update(w, 1);
         if player.pressed("smooth") {
             choose(w, |shown| shown.smooth = !shown.smooth);
         }

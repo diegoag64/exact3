@@ -31,8 +31,48 @@ pub struct PixelView {
     pub snapping: bool,
 }
 
+/// Attachment and sampler requirements of a pipeline registered by a multi-pass effect.
+#[derive(Clone, Copy, Default)]
+pub struct StepPipeline {
+    pub color_only: bool,
+    pub filter_binding: Option<u32>,
+}
+
+/// Per-pipeline requirements allocated by producers that register fractional passes.
+#[derive(Default)]
+pub struct StepPipelines(Vec<StepPipeline>);
+
+impl StepPipelines {
+    pub fn insert(&mut self, id: PipelineId, requirements: StepPipeline) {
+        let at = id.0 as usize;
+        if self.0.len() <= at {
+            self.0.resize(at + 1, StepPipeline::default());
+        }
+        self.0[at] = requirements;
+    }
+
+    pub(crate) fn get(table: Option<&Self>, id: u32) -> StepPipeline {
+        table
+            .and_then(|steps| steps.0.get(id as usize))
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
 /// Something that draws looks: sprites, meshes, text.
 pub trait Producer: 'static {
+    /// Selects the implementation for the capabilities this producer registered.
+    #[doc(hidden)]
+    fn into_boxed(self) -> Box<dyn Producer>
+    where
+        Self: Sized,
+    {
+        Box::new(self)
+    }
+    #[doc(hidden)]
+    fn step_pipelines(&self) -> Option<&StepPipelines> {
+        None
+    }
     /// Called once, when the producer is added. Declares the looks it draws, its
     /// shader text, what its bind group holds, the size of its payload record, its
     /// geometry, and its pipelines, each for one pass role.
@@ -434,6 +474,11 @@ impl Registrar<'_> {
         self.registered.looks.push((L::ID, name));
     }
 
+    /// Declares a look by the public name its producer uses in reports and refusals.
+    pub fn named_look<L: Look>(&mut self, name: &'static str) {
+        self.registered.looks.push((L::ID, name));
+    }
+
     /// Registers participation in frame deadlines through `Producer::until`.
     pub fn deadline(&mut self) {
         self.registered.deadline = Some(|producer, view| producer.until(view));
@@ -687,6 +732,28 @@ impl Registrar<'_> {
         }
         self.registered.pipelines.push(pipeline);
         PipelineId(self.registered.pipelines.len() as u32 - 1)
+    }
+
+    /// Installs the fractional target and filtered input paths for this post producer.
+    pub fn multi_post(&mut self) {
+        if self
+            .registered
+            .post
+            .is_some_and(|hooks| hooks.filter.is_some())
+        {
+            self.post_steps::<true>();
+        } else {
+            self.post_steps::<false>();
+        }
+    }
+
+    /// Selects the step schedule for the scene format a producer declares.
+    pub fn post_steps<const LIT: bool>(&mut self) {
+        self.registered.post = Some(if LIT {
+            &crate::post::MULTI_LIT
+        } else {
+            &crate::post::MULTI
+        });
     }
 
     /// Registers a pipeline for a declared target; refuses a colour format mismatch.

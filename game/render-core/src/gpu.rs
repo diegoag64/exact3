@@ -107,6 +107,7 @@ struct Made {
     textures: Vec<(u32, Handle<Texture>, Handle<TextureView>)>,
     arrays: Vec<Handle<Texture>>,
     samplers: Vec<(u32, Handle<Sampler>)>,
+    input_sampler: Option<Handle<Sampler>>,
     /// Each geometry's vertex buffer, and its index buffer when it has one, with
     /// their sizes in bytes.
     geometry: Vec<(Sized, Option<Sized>)>,
@@ -289,7 +290,7 @@ impl Gpu {
     /// Makes what does not exist yet and what a table outgrew, then writes every
     /// run a sync marked.
     #[inline(never)]
-    pub fn prepare(
+    pub fn prepare<const MULTI: bool>(
         &mut self,
         w: &mut Writer,
         poses: &mut Poses,
@@ -360,11 +361,16 @@ impl Gpu {
         let pose_bytes = (want.0 + want.1) as u64 * POSE_BYTES as u64;
         for (i, slot) in slots.iter_mut().enumerate() {
             if self.made.len() == i {
-                let made = self.make(
+                let made = self.make::<MULTI>(
                     w,
                     layout,
                     i,
                     &mut slot.registered,
+                    if MULTI {
+                        slot.producer.step_pipelines()
+                    } else {
+                        None
+                    },
                     &slot.shader.text,
                     #[cfg(not(target_arch = "wasm32"))]
                     slot.key,
@@ -542,12 +548,13 @@ impl Gpu {
     /// the shader's key where one is installed.
     #[cfg_attr(not(target_arch = "wasm32"), allow(clippy::too_many_arguments))]
     #[inline(never)]
-    fn make(
+    fn make<const MULTI: bool>(
         &mut self,
         w: &mut Writer,
         core: Handle<BindGroupLayout>,
         i: usize,
         registered: &mut Registered,
+        steps: Option<&crate::StepPipelines>,
         text: &str,
         #[cfg(not(target_arch = "wasm32"))] key: Option<exact_gpu_device::ShaderKey>,
         pixel: Option<&mut dyn PixelHook>,
@@ -644,7 +651,13 @@ impl Gpu {
         w.push(Command::CreateBindGroupLayout(layout, entries));
         w.push(Command::CreatePipelineLayout(plain, vec![core, layout]));
         let mut pipelines = Vec::new();
-        for pipeline in &registered.pipelines {
+        let mut input_sampler = None;
+        for (id, pipeline) in registered.pipelines.iter().enumerate() {
+            let step = if MULTI {
+                crate::StepPipelines::get(steps, id as u32)
+            } else {
+                crate::StepPipeline::default()
+            };
             let mut groups = (plain, None);
             if !pipeline.samples.is_empty() {
                 let (inputs, sampling) = (self.handle(), self.handle());
@@ -659,6 +672,29 @@ impl Gpu {
                         },
                     });
                 }
+                if MULTI {
+                    if let Some(binding) = step.filter_binding {
+                        input_sampler.get_or_insert_with(|| {
+                            let sampler = self.handle();
+                            w.push(Command::CreateSampler(
+                                sampler,
+                                SamplerDesc {
+                                    address: AddressMode::ClampToEdge,
+                                    mag: Filter::Linear,
+                                    min: Filter::Linear,
+                                    mipmap: Filter::Nearest,
+                                    compare: None,
+                                },
+                            ));
+                            sampler
+                        });
+                        sample_entries.push(BindingLayout {
+                            binding,
+                            visibility: Stages::Fragment,
+                            kind: BindingKind::Sampler,
+                        });
+                    }
+                }
                 w.push(Command::CreateBindGroupLayout(inputs, sample_entries));
                 w.push(Command::CreatePipelineLayout(
                     sampling,
@@ -667,7 +703,7 @@ impl Gpu {
                 groups = (sampling, Some(inputs));
             }
             let handle = self.handle();
-            let desc = self.describe(w, pipeline, groups.0, shader);
+            let desc = self.describe::<MULTI>(w, pipeline, groups.0, shader, step.color_only);
             w.push(Command::CreateRenderPipeline(handle, desc));
             pipelines.push((handle, groups.1));
         }
@@ -677,6 +713,7 @@ impl Gpu {
             textures,
             arrays,
             samplers,
+            input_sampler,
             geometry,
             buffers: [None; 3],
             groups: None,
@@ -687,12 +724,13 @@ impl Gpu {
 
     /// The device's description of a producer's pipeline.
     #[inline(never)]
-    fn describe(
+    fn describe<const MULTI: bool>(
         &self,
         w: &mut Writer,
         pipeline: &Pipeline,
         layout: Handle<PipelineLayout>,
         shader: Handle<ShaderModule>,
+        color_only: bool,
     ) -> PipelineDesc {
         let over = BlendComponent {
             src: BlendFactor::SrcAlpha,
@@ -778,7 +816,7 @@ impl Gpu {
                 .map(|entry| w.arena(entry.as_bytes())),
             vertices,
             targets,
-            depth: Some(depth),
+            depth: (!(MULTI && color_only)).then_some(depth),
             topology: Topology::TriangleList,
             strip_index: None,
             samples: SampleCount::One,
@@ -889,18 +927,22 @@ impl Gpu {
     /// The view of the texture a schedule names, made when there is none of that
     /// name, size and format. A group that held the one before goes with it.
     #[inline(never)]
-    pub fn named(
+    pub fn named<const MULTI: bool>(
         &mut self,
         w: &mut Writer,
         view_id: u32,
         name: &'static str,
         size: [u32; 2],
         format: Format,
+        color_only: bool,
     ) -> (Handle<TextureView>, Handle<TextureView>) {
         let shared = self.fault(RenderFault::SharedDepth);
         let depth = format == Format::Depth32Float;
         if let Some((_, n)) = self.named.iter().find(|(key, named)| {
-            *key == (view_id, name) && named.size == size && named.format == format
+            *key == (view_id, name)
+                && named.size == size
+                && named.format == format
+                && (!MULTI || depth || named.attachment.is_none() == color_only)
         }) {
             return (n.view, n.attachment.map_or(n.view, |p| p.1));
         }
@@ -918,7 +960,7 @@ impl Gpu {
             format,
             TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING,
         );
-        let attachment = if depth {
+        let attachment = if depth || MULTI && color_only {
             None
         } else if shared {
             let view = self.depth(w, size);
@@ -965,36 +1007,36 @@ impl Gpu {
     /// # Panics
     /// When a texture it samples is not of the kind the pipeline declared.
     #[inline(never)]
-    pub fn inputs(
+    pub fn inputs<const MULTI: bool>(
         &mut self,
         w: &mut Writer,
         view: u32,
         i: usize,
         p: u32,
-        pipeline: &Pipeline,
-        name: &'static str,
+        slot: &Slot,
     ) {
+        let pipeline = &slot.registered.pipelines[p as usize];
+        let name = slot.registered.name;
         let resolve = |texture: &'static str, kind: Sampled| {
             self.named
                 .iter()
                 .find(|(key, _)| key.0 == view && key.1 == texture)
                 .map(|(_, n)| n)
                 .filter(|named| named.depth == (kind == Sampled::Depth))
+                .map(|named| named.view)
+                .unwrap_or_else(|| {
+                    crate::refusal::gpu_missing_sample(
+                        name,
+                        texture,
+                        crate::refusal::sampled_name(kind),
+                    )
+                })
         };
-        for &(_, texture, kind) in &pipeline.samples {
-            if resolve(texture, kind).is_none() {
-                crate::refusal::gpu_missing_sample(
-                    name,
-                    texture,
-                    crate::refusal::sampled_name(kind),
-                );
-            }
-        }
         if self.fault(RenderFault::PostInputsAllocateBeforeCompare) {
             let seeded: Vec<_> = pipeline
                 .samples
                 .iter()
-                .map(|&(_, texture, kind)| resolve(texture, kind).unwrap().view)
+                .map(|&(_, texture, kind)| resolve(texture, kind))
                 .collect();
             std::hint::black_box(seeded);
         }
@@ -1010,16 +1052,14 @@ impl Gpu {
                     .samples
                     .iter()
                     .zip(held)
-                    .all(|(&(_, texture, kind), held)| {
-                        resolve(texture, kind).unwrap().view == *held
-                    })
+                    .all(|(&(_, texture, kind), held)| resolve(texture, kind) == *held)
         }) {
             return;
         }
         let views: Vec<_> = pipeline
             .samples
             .iter()
-            .map(|&(_, texture, kind)| resolve(texture, kind).unwrap().view)
+            .map(|&(_, texture, kind)| resolve(texture, kind))
             .collect();
         if let Some(at) = at {
             let (_, (old, _)) = self.made[i].inputs.swap_remove(at);
@@ -1035,6 +1075,20 @@ impl Gpu {
                 binding,
                 resource: BindingResource::Texture(view),
             });
+        }
+        if MULTI {
+            if let Some(binding) =
+                crate::StepPipelines::get(slot.producer.step_pipelines(), p).filter_binding
+            {
+                entries.push(Binding {
+                    binding,
+                    resource: BindingResource::Sampler(
+                        self.made[i]
+                            .input_sampler
+                            .expect("registered input sampler"),
+                    ),
+                });
+            }
         }
         w.push(Command::CreateBindGroup(group, layout, entries));
         self.made[i].inputs.push((key, (group, views)));

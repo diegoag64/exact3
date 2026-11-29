@@ -100,7 +100,8 @@ pub use looks::{list, Place};
 pub use producer::{
     Batch, Blend, Changes, Draw, Fitted, FrameAt, GeometryId, OrderedChange, Pass, PayloadId,
     Pipeline, PipelineId, PixelView, Placed, PoseRange, Posed, Producer, Records, Registrar,
-    Rejected, Reported, Role, Sampled, Seen, INPUT_GROUP, PRODUCER_GROUP,
+    Rejected, Reported, Role, Sampled, Seen, StepPipeline, StepPipelines, INPUT_GROUP,
+    PRODUCER_GROUP,
 };
 pub use records::Record;
 pub use renderer::{RenderCounters, RenderFault, Renderer};

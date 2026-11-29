@@ -39,13 +39,28 @@ impl ShaderSnippet {
         source: &'static str,
         fields: &'static [SnippetField],
     ) -> Self {
-        validate_fields::<T>(name, fields);
         validate(name, source, true);
+        Self::module::<T>(name, source, fields)
+    }
+
+    /// Packs and reports parameters for a complete shader module. The producer
+    /// validates the module with its globals and entry points at registration.
+    pub fn module<T: Data>(
+        name: &'static str,
+        source: &'static str,
+        fields: &'static [SnippetField],
+    ) -> Self {
+        validate_fields::<T>(name, fields);
         Self {
             name,
             source,
             fields,
         }
+    }
+
+    /// The source before the producer adds its globals or namespace.
+    pub fn source(&self) -> &'static str {
+        self.source
     }
 
     pub fn fields(&self) -> &'static [SnippetField] {

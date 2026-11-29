@@ -120,7 +120,7 @@ impl Pass<'_> {
 
     /// This full-screen pass's effect ordinal, when it is a post pass.
     pub fn post(&self) -> Option<u32> {
-        self.pass.post
+        self.pass.effect_ordinal()
     }
 
     /// Whether the pass reads the named target.

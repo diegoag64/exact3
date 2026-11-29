@@ -55,13 +55,18 @@ const frameTarget = resolve('game/fixtures/plant-life/target/frame');
 const frameBinary = await cargoArtifact(['build', '-q', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--example', 'frame'], { name: 'frame', kind: 'example', executable: true }, { env: { CARGO_TARGET_DIR: frameTarget } });
 /** The SHA-256 of the first, opening, night, storm, grown, twilight, rain, snow and overview frames native sessions draw from the assets served in `directory`, attached at a view's CSS size and ratio and then resized to where the page settled. */
 function native(directory, attached, settled) {
-  const out = ['first', 'opening', 'night', 'storm', 'grown', 'twilight', 'rain', 'snow', 'overview'].map(name => join(frameTarget, `native-${name}.frame`));
+  const out = ['first', 'opening', 'night', 'storm', 'grown', 'twilight', 'rain', 'snow', 'overview', 'dusk-change', 'storm-change'].map(name => join(frameTarget, `native-${name}.frame`));
   execFileSync(frameBinary, [join(directory, 'assets'), ...[...attached, ...settled].map(String), ...out], { stdio: 'inherit' });
   if (SEED === 'native-grown-opening') writeFileSync(out[4], readFileSync(out[1]));
   return out.map(file => createHash('sha256').update(readFileSync(file)).digest('hex'));
 }
 /** The SHA-256 of each encoded frame: opening, night, storm, grown, twilight, rain, snow and overview, the same on every build, and with `--seed crop-late`. */
-const PINS = { overview: 'c9b46a4bed0626df6d5ee2fcfd289eca2219ea44e838ead7e5d9ef3b4ac72be1', opening: '41bb7d5cc6c658deb14e9a5325089a0618af0af85a0a9ea4d6d8e9f6d3c2e114', night: '71d0a2bcc529d32913bf08ed54e1e980026e2b77ac23a1879776639509ea5ed6', storm: 'a8772af894d7283ca1d604a8f6687529b5c4cd18b93c0af7b5adb72c78f99377', grown: '5c039d31301b389516d54a30c7978309f2cea98adb69f14f0dcbf05850749b62', twilight: '11c76fcc499d32dac3c492f4280459b917be0d2f16eb44db44ce9c685373f4dc', rain: '957e3a1d7bb02de1952c37da2b045037fc3eaf27ea876a5d25e15eb6d2e1bd81', snow: '4b42a791731e62298fef531e8d8854e79fbb312801158b972a1209da0ee06fe3' };
+const PINS = { overview: '6c246afb25d0a548206be57c490f06064c5ace3fecae168b8d730202b91e5119', opening: 'a5b75dffe49b68d4e6c668cacb5a98a036d9e547117672227a5104ce934de672', night: '8548659ef00115e9e891fd981772f099af3a1c6da25827bda482104b02e44dd9', storm: 'e13b6a99dc8541fec5b4be03503fb1488358ae9dc878b3b0fcaf5019ded1e6c1', grown: '32a29ff1eb01d8fea98aaada1f8d9934cd43ae23c0c92d4344f49cc834c3cd0f', twilight: '3857977fbd8a1a9bb41053d5d036ae833e83d38b3189d88ea64c5938de5e28a7', rain: '11f31b0a57443c37765e050bfa777d032fce1da6dba99e177d066b3f88bed57c', snow: '89ff7e14c455cf8a234486bf746245f421541d99072d1548a45077cd07f05c26' };
+// The first dark frame carries the material uploads. Each host has its own preceding draws.
+const DARK_PINS = {
+  twilight: { window: '4d2badfb7fdd1fd12b467ed5fb1ed978f7b2522d0a8abff86da59b271fa12dd9', page: '3b1a5e7e6fc45e3a11b1c804858e5787a4b97ed303848abb25b85a76b8d7665d' },
+  storm: { window: '74b0a2b8bac082e7fe226a12824beb1945fe439f4c8765ff18638310d4cbd867', page: 'f414ff91b04d12ee59c349cf06457b55f0ed4e8c11a27718c941ad8b45bfb1c3' },
+};
 // The native replay keeps its renderer; the page reloads halfway through play.
 const NATIVE_GROWN = readFileSync(new URL('../tests/fixtures/native-grown.sha256', import.meta.url), 'utf8').trim();
 const KEPT = 'game.keep()';
@@ -185,7 +190,7 @@ async function play(browser, origin, profile, directory, owner) {
     await open();
     await page.waitForFunction(() => document.querySelector('#error').textContent.includes('not kept aside'));
   };
-  const advance = async n => { await call(page, 'advance', n); await call(page, 'draw', 1); };
+  const advance = async n => { await call(page, 'advance', n); return call(page, 'draw', 1); };
   const key = async (code, edge) => { await page.focus('canvas'); await page.keyboard[edge](code); await call(page, 'barrier'); };
   const shot = async (name, picture) => {
     const dir = process.env.PLANT_LIFE_EVIDENCE;
@@ -218,7 +223,7 @@ async function play(browser, origin, profile, directory, owner) {
     // A frame after each step: the HUD reads what it published.
     return call(page, 'draw', 1);
   };
-  const command = async value => { await page.evaluate(v => window.game.then(g => g.send('plant-life.command', v)), value); await advance(1); };
+  const command = async value => { await page.evaluate(v => window.game.then(g => g.send('plant-life.command', v)), value); return advance(1); };
   try {
     await page.goto(`${origin}/index.html?held`);
     await page.evaluate(() => window.game.then(g => g.forget()));
@@ -256,16 +261,19 @@ async function play(browser, origin, profile, directory, owner) {
     // attached its view, the first frame drawn, resized to where the page's layout settled, and the next drawn.
     const [attached, settled, firstShown] = await page.evaluate(() => { const c = document.querySelector('canvas'), b = c.getBoundingClientRect(); return [window.attachedAt, [b.width, b.height, devicePixelRatio], c.dataset.first]; });
     found.native = native(directory, attached, settled);
+    assert.deepEqual(found.native.splice(9), [DARK_PINS.twilight.window, DARK_PINS.storm.window]);
     found.sizes = { attached, settled };
     assert.equal(found.native[4], NATIVE_GROWN, `${profile}: the native grown garden retains its literal-frame pin`);
     await command({ name: 'Away', 0: 500n * 30n });
     found.night = await shot('night', await call(page, 'draw', 1));
     await page.evaluate(() => window.game.then(g => g.forget())); await open();
-    await command({ name: 'Away', 0: 5416n * 30n });
+    const stormChange = await command({ name: 'Away', 0: 5416n * 30n });
     found.storm = await shot('storm', await call(page, 'draw', 1));
+    assert.equal(stormChange.digest, DARK_PINS.storm.page);
     for (const [name, ticks] of [['twilight', 7210], ['rain', 19000], ['snow', 40050]]) {
       await page.evaluate(() => window.game.then(g => g.forget())); await open();
-      await command({ name: 'Away', 0: BigInt(ticks) });
+      const changed = await command({ name: 'Away', 0: BigInt(ticks) });
+      if (name === 'twilight') assert.equal(changed.digest, DARK_PINS.twilight.page);
       found[name] = await shot(name, await call(page, 'draw', 1));
     }
     await page.evaluate(() => window.game.then(g => g.forget())); await open();

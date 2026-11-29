@@ -8,7 +8,7 @@
 //! and snow, followed by the overview. Each encoded frame is written for the browser check to compare
 //! with the page's.
 //!
-//! `cargo run -p exact-game-plant-life --example frame -- <assets> <width> <height> <ratio> <width> <height> <ratio> <first> <opening> <night> <storm> <grown> <twilight> <rain> <snow> <overview>`
+//! `cargo run -p exact-game-plant-life --example frame -- <assets> <width> <height> <ratio> <width> <height> <ratio> <first> <opening> <night> <storm> <grown> <twilight> <rain> <snow> <overview> [<twilight change> <storm change>]`
 #![forbid(unsafe_code)]
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -19,10 +19,15 @@ fn main() {
     use std::path::Path;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [assets, width, height, ratio, w, h, r, first, opening, night, storm, grown, twilight, rain, snow, overview] =
+    let [assets, width, height, ratio, w, h, r, first, opening, night, storm, grown, twilight, rain, snow, overview, changes @ ..] =
         &args[..]
     else {
         panic!("give the assets a page's bake wrote, the view's width, height and ratio as attached and as settled, and where to write each frame");
+    };
+    let changes = match changes {
+        [] => None,
+        [twilight, storm] => Some((twilight, storm)),
+        _ => panic!("supply both dark transition paths"),
     };
     let number = |s: &String| s.parse::<f32>().expect("a number");
     let assets = Path::new(assets);
@@ -76,8 +81,11 @@ fn main() {
     s.frame(ViewId(0), 1.0)
         .expect("the opening frame is presented");
     away(&mut s, 5_416 * 30);
-    s.frame(ViewId(0), 1.0)
-        .expect("the post-advance frame is presented");
+    if let Some((_, path)) = changes {
+        write(path, &mut s);
+    } else {
+        s.frame(ViewId(0), 1.0).expect("the post-advance frame");
+    }
     write(storm, &mut s);
     let mut s = start();
     s.frame(ViewId(0), 1.0).expect("the first frame");
@@ -102,7 +110,11 @@ fn main() {
             )
         })
         .unwrap();
-        s.frame(ViewId(0), 1.0).expect("the post-advance frame");
+        if let Some((change, _)) = changes.filter(|_| path == twilight) {
+            write(change, &mut s);
+        } else {
+            s.frame(ViewId(0), 1.0).expect("the post-advance frame");
+        }
         write(path, &mut s);
     }
     let mut s = start();

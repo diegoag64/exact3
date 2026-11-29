@@ -71,6 +71,21 @@ pub fn compare(g: &mut Garden) -> Result<(), String> {
         ),
         ("camera.lens", lens(actual.lens), lens(expected.lens)),
         (
+            "bloom",
+            data::encode(
+                view.looks()
+                    .instances::<exact_game_post::Bloom>()
+                    .next()
+                    .expect("the bloom")
+                    .1,
+            ),
+            data::encode(&exact_game_post::Bloom {
+                threshold: 0.9,
+                intensity: 0.22,
+                radius: 1.8,
+            }),
+        ),
+        (
             "grade",
             data::encode(
                 view.looks()

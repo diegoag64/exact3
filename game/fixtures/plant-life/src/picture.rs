@@ -146,7 +146,12 @@ fn present_growth(read: &Read, present: &mut Present, grow: impl Fn(&Read, u64, 
             0.5
         };
         let size = exact_game_core::math::sqrt(f.weight / crop(f.kind).weight);
-        let mut piece = look::fruit(f.kind, f.ripe, f.muts, size, ripened);
+        let gate = if f.ripe && f.muts & (balance::GOLD | balance::RAINBOW) == balance::GOLD {
+            GardenLight::read(read).gate()
+        } else {
+            0.0
+        };
+        let mut piece = look::fruit(f.kind, f.ripe, f.muts, size, ripened, gate);
         unstood(seeded, f.kind, std::slice::from_mut(&mut piece));
         draw(out, e, fruit_frame(read, e, f), &[piece]);
     });
@@ -232,7 +237,7 @@ fn scatter(i: u32, k: u32) -> f32 {
 /// The fence at the bounds the gardener walks within, a post every two metres
 /// with a rail between, and a lantern every fourth post hung over the garden;
 /// tufts of grass and flowers and patches of long grass outside it.
-fn fence(span: f32, pieces: &mut Vec<Piece>) {
+fn fence(span: f32, light: Option<[f32; 3]>, pieces: &mut Vec<Piece>) {
     let posts = (span as u32).max(1);
     let model = |m, at, yaw| Piece::model(m, at, yaw, Vec3::ONE);
     for side in 0..4u32 {
@@ -246,7 +251,12 @@ fn fence(span: f32, pieces: &mut Vec<Piece>) {
             pieces.push(model(art::FENCE_RAIL, post + along, -turn));
             if n % 4 == 2 {
                 let facing = core::f32::consts::FRAC_PI_2 - turn;
-                pieces.push(model(art::LANTERN, post, facing));
+                let mut lantern = model(art::LANTERN, post, facing);
+                if let (Piece::Model(_, glass), Some(emission)) = (&mut lantern, light) {
+                    glass.material = 0;
+                    glass.emissive = Some(emission);
+                }
+                pieces.push(lantern);
             }
         }
         for n in 0..posts {
@@ -267,9 +277,11 @@ fn fence(span: f32, pieces: &mut Vec<Piece>) {
     }
 }
 
-fn scenery(read: &Read, present: &mut Present) {
+/// Draws the scenery at the current garden size and lantern brightness step.
+pub fn scenery(read: &Read, present: &mut Present) {
     present.global(|out| {
-        let size = out.resource::<Plots>(read).size;
+        let lighting = GardenLight::read(read);
+        let size = lighting.size;
         let span = f32::from(size) * TILE;
         let half = (f32::from(size) - 1.0) * TILE / 2.0;
         let middle = v(half, 0.0, -half);
@@ -307,7 +319,13 @@ fn scenery(read: &Read, present: &mut Present) {
             let at = STALL + v(1.8 + 1.1 * n as f32, 0.01, 0.4 * n as f32);
             pieces.push(Piece::model(path, at, n as f32, Vec3::ONE));
         }
-        fence(span, &mut pieces);
+        let light = (lighting.step > 0).then(|| {
+            let night = out.look_row::<Night>("night");
+            night
+                .lantern_colour
+                .map(|c| c * night.lantern_strength * lighting.gate())
+        });
+        fence(span, light, &mut pieces);
         let (x0, x1, z0, z1) = (-span, span, -span, span);
         for (n, &(kind, side, t, out_of, scale)) in ORCHARD.iter().enumerate() {
             let at = match side {
@@ -332,6 +350,63 @@ fn day(now: u64) -> f32 {
     ((now % day + day / 12) % day) as f32 / day as f32
 }
 
+/// The part of the clock, weather and garden extent that scenery draws.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GardenLight {
+    size: u16,
+    step: u8,
+}
+
+impl Rebuild for GardenLight {
+    const READS: &'static [u64] = &[Weather::ID, GardenClock::ID, Gardener::ID, Plots::ID];
+    fn rebuild(w: &mut World, _: Cleared<'_>) {
+        Self::update(w, 0);
+    }
+}
+
+fn sun_position(now: u64) -> (f32, f32, f32) {
+    let d = (day(now) * 3600.0).floor() / 3600.0;
+    let (sin, cos) = sin_cos(d * core::f32::consts::TAU);
+    (sin, cos, (sin.max(0.0) * 4.0).min(1.0))
+}
+
+impl GardenLight {
+    pub(crate) fn update(w: &mut World, tick_offset: u64) {
+        let now = crate::schedule::now(w) + tick_offset;
+        let dark = if w.resource::<Weather>().sky == Sky::Storm {
+            1.0
+        } else {
+            1.0 - sun_position(now).2
+        };
+        let next = Self {
+            size: w.resource::<Plots>().size,
+            step: (dark * 4.0).round() as u8,
+        };
+        let owner = w
+            .query::<&Gardener>()
+            .iter()
+            .next()
+            .expect("the garden has a gardener")
+            .0;
+        if w.get::<Self>(owner).is_none_or(|held| *held != next) {
+            w.insert(owner, next);
+        }
+    }
+
+    fn read(read: &Read) -> Self {
+        *read
+            .query::<&Self>()
+            .iter()
+            .next()
+            .expect("the gardener carries the light step")
+            .1
+    }
+
+    fn gate(self) -> f32 {
+        f32::from(self.step) * 0.25
+    }
+}
+
 fn sky(read: &Read, present: &mut Present) {
     present.global(|out| {
         let now = read.tick().0 + out.resource::<GardenClock>(read).away;
@@ -344,12 +419,8 @@ fn sky(read: &Read, present: &mut Present) {
         };
         let light = out.look_row::<Daylight>(key);
         let night = out.look_row::<Night>("night");
-        // A step of a 3,600th of a day: about every five ticks.
-        let d = (day(now) * 3600.0).floor() / 3600.0;
-        let (sin, cos) = sin_cos(d * core::f32::consts::TAU);
-        let up = sin.max(0.0);
+        let (sin, cos, daylight) = sun_position(now);
         let overcast = 1.0 - light.cloud_cover;
-        let daylight = (up * 4.0).min(1.0);
         let towards_sun = Vec3::new(cos, sin, 0.35);
         let between = |a: [f32; 3], b: [f32; 3]| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * daylight);
         let sun = if sin > night.begins_below_horizon {
@@ -447,6 +518,7 @@ pub fn view(read: &Read, view: &mut ViewTick) {
         pose,
         Lens::perspective(framing.lens_angle, framing.near_plane),
     ));
+    view.post(tone.bloom);
     view.post(Grade {
         exposure: tone.exposure,
         contrast: tone.contrast,

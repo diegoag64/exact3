@@ -70,6 +70,8 @@ pub fn compare(text: &str) -> Result<(), String> {
         &part,
         "night",
         Night {
+            lantern_colour: [1., 0.625, 0.25],
+            lantern_strength: 3.2,
             moon_strength: 0.25,
             moon_colour: [0.6, 0.7, 1.0],
             begins_below_horizon: -0.05,
@@ -94,6 +96,11 @@ pub fn compare(text: &str) -> Result<(), String> {
         &part,
         "default",
         Tone {
+            bloom: exact_game_post::Bloom {
+                threshold: 0.9,
+                intensity: 0.22,
+                radius: 1.8,
+            },
             curve: ToneCurve::Filmic,
             exposure: 0.0,
             contrast: 1.0,

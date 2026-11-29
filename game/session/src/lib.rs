@@ -431,6 +431,18 @@ impl Session {
     /// what `of` or the core refuses.
     #[inline]
     pub fn make(&mut self, of: impl FnOnce() -> Result<Origin, Refusal>) -> Result<(), Refusal> {
+        self.make_with(of, |generation, lifetime| {
+            Renderer::new(Capabilities::default(), generation, lifetime)
+        })
+    }
+
+    /// Makes a world with the renderer its host constructs, under the same session guard.
+    #[inline]
+    pub fn make_with(
+        &mut self,
+        of: impl FnOnce() -> Result<Origin, Refusal>,
+        renderer: impl FnOnce(u32, u64) -> Renderer,
+    ) -> Result<(), Refusal> {
         call!(self, |s| {
             if s.sim.is_some() {
                 return Err(refusal::world_exists());
@@ -441,7 +453,7 @@ impl Session {
             }
             let dropped = s.seeded(Seed::IdentityDropped);
             let identity = [origin.identity, Identity::default()][usize::from(dropped)];
-            let mut renderer = Renderer::new(Capabilities::default(), s.generation, s.lifetime);
+            let mut renderer = renderer(s.generation, s.lifetime);
             #[cfg(not(target_arch = "wasm32"))]
             if s.record_selections {
                 let new = renderer.record_selections();

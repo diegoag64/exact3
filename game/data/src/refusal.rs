@@ -227,8 +227,8 @@ mod last {
 pub use last::raised;
 
 macro_rules! refusals {
-    ($( $name:ident ($($arg:ident : $ty:ty),*) = $code:literal : $message:literal; )*) => {
-        $( #[inline(never)] #[cfg_attr(debug_assertions, track_caller)] pub(crate) fn $name($($arg: $ty),*) -> ! {
+    ($( $vis:vis $name:ident ($($arg:ident : $ty:ty),*) = $code:literal : $message:literal; )*) => {
+        $( #[inline(never)] #[cfg_attr(debug_assertions, track_caller)] $vis fn $name($($arg: $ty),*) -> ! {
             let _ = ($(&$arg),*);
             #[cfg(not(any(exact_delivery_refusals, all(target_arch = "wasm32", not(debug_assertions)))))]
             panic!($message);
@@ -240,9 +240,11 @@ macro_rules! refusals {
 
 // The web build reads this declaration to emit the same templates and argument names.
 refusals! {
-    clamp_f32_bounds(lo: f32, hi: f32) = "E0010": "min > max, or either was NaN. min = {lo:?}, max = {hi:?}";
-    clamp_f64_bounds(lo: f64, hi: f64) = "E0011": "min > max, or either was NaN. min = {lo:?}, max = {hi:?}";
-    index_full(limit: u32) = "E0012": "an ordered index holds at most {limit} entries; keep a collection this large in a paged resource";
+    pub(crate) clamp_f32_bounds(lo: f32, hi: f32) = "E0010": "min > max, or either was NaN. min = {lo:?}, max = {hi:?}";
+    pub(crate) clamp_f64_bounds(lo: f64, hi: f64) = "E0011": "min > max, or either was NaN. min = {lo:?}, max = {hi:?}";
+    pub column_mismatch(index: u32) = "E1201": "the component at list index {index} has another type; register the matching component list";
+    pub column_missing(index: u32) = "E1202": "the entity has no component at list index {index}; insert it before requiring it";
+    pub(crate) index_full(limit: u32) = "E0012": "an ordered index holds at most {limit} entries; keep a collection this large in a paged resource";
 }
 
 /// Clamps `x` to `[lo, hi]`, refusing NaN or inverted bounds unconditionally in every profile.

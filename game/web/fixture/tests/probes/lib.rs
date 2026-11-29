@@ -25,7 +25,26 @@ struct ProbeDraw;
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct OverflowDraw;
 
+#[derive(Clone, Copy, Debug, PartialEq, Data)]
+struct FirstColumn;
+
+#[derive(Clone, Copy, Debug, PartialEq, Data)]
+struct ReceiptColumn(u32);
+
+#[derive(Clone)]
+struct WrongColumn;
+
+impl Component for WrongColumn {
+    const ID: u64 = ReceiptColumn::ID;
+    const LIST: ListId = ReceiptColumn::LIST;
+    const INDEX: u32 = ReceiptColumn::INDEX;
+    const CLASS: Class = Class::Saved;
+    const LISTED: Listed = Listed::by_the_list_macro();
+}
+impl Stored for WrongColumn {}
+
 components! {
+    saved: [FirstColumn, ReceiptColumn],
     resources: [ProbeMode, ProbeContent],
     looks: [ProbeDraw, OverflowDraw],
 }
@@ -141,9 +160,18 @@ impl Game for Probe {
             .computed::<ProbeContent, Args>(|_| ProbeContent(7))
     }
 
-    fn setup(w: &mut World, _: &Args) {
+    fn setup(w: &mut World, args: &Args) {
         w.insert_resource(ProbeMode(0));
-        w.spawn(Transform(Pose::IDENTITY));
+        let entity = w.spawn(Transform(Pose::IDENTITY));
+        match args.panic_at {
+            104 => {
+                w.get::<WrongColumn>(entity);
+            }
+            105 => {
+                w.require::<ReceiptColumn>(entity);
+            }
+            _ => {}
+        }
     }
 
     fn tick(w: &mut World, _: &Input, args: &Args) {

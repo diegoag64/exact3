@@ -12,7 +12,7 @@ export default {
   // looks declared by type name; stable also keeps panic messages' type names. Each only falls.
   namesHeld: {
     nightly: ['Colour', 'Entity', 'Entry', 'Frame', 'Layer', 'Number', 'PagedMap', 'Pose', 'Quat', 'Rotation', 'Shape', 'Sprite', 'Text', 'TileLayer', 'Vec2', 'Vec3'],
-    stable: ['Bell', 'Cell', 'Cinder', 'Climber', 'Colour', 'Entity', 'Entry', 'Frame', 'InHierarchy', 'Layer', 'Number', 'PagedMap', 'Pose', 'Quat', 'Rotation', 'RunState', 'Shape', 'Spark', 'Sprite', 'Text', 'TileLayer', 'TowerAnchor', 'Transform', 'Updraft', 'Vec2', 'Vec3', 'WorldMatrix', 'WorldPose'],
+    stable: ['Cell', 'Colour', 'Entity', 'Entry', 'Frame', 'Layer', 'Number', 'PagedMap', 'Pose', 'Quat', 'Rotation', 'RunState', 'Shape', 'Sprite', 'Text', 'TileLayer', 'Vec2', 'Vec3', 'WorldPose'],
   },
   allowances: { stable: { sort: 25_858 } },
 };

@@ -10,5 +10,5 @@ export default {
   shaders: 'One sprite atlas and its shader in fixture.wasm',
   start: options => ({}),
   keys: {},
-  namesHeld: { nightly: ['Args', 'Entity', 'Pose', 'Quat', 'Sprite', 'Vec3'], stable: ['Args', 'Body', 'Entity', 'InHierarchy', 'Pose', 'Quat', 'Sprite', 'Transform', 'Vec3', 'WorldMatrix', 'WorldPose'] },
+  namesHeld: { nightly: ['Args', 'Entity', 'Pose', 'Quat', 'Sprite', 'Vec3'], stable: ['Args', 'Entity', 'Pose', 'Quat', 'Sprite', 'Vec3', 'WorldPose'] },
 };

@@ -13,7 +13,7 @@ use exact_game_core::*;
 use exact_game_fx::{effects, Effect, Emit};
 use exact_game_input::{AxisConfig, Bindings, Composite};
 use exact_game_physics_kinematic::{self as kinematic, touching, Character};
-use exact_game_post::{Post, ViewPost, Vignette};
+use exact_game_post::{ViewPost, Vignette};
 use exact_game_render_core::Place;
 #[cfg(exact_post_seed)]
 use exact_game_render_core::RenderFault;
@@ -916,9 +916,15 @@ pub const IDENTITY: Identity = Identity {
     content: 0,
 };
 impl WebGame for LanternField {
+    fn renderer(generation: u32, lifetime: u64) -> Renderer {
+        Renderer::for_post(Default::default(), generation, lifetime)
+    }
     fn producers(renderer: &mut Renderer) {
         renderer.add(sprites());
-        renderer.add(Post::new().effect::<Vignette>());
+        #[cfg(not(exact_post_seed_bloom))]
+        renderer.add(exact_game_post::post!(Vignette));
+        #[cfg(exact_post_seed_bloom)]
+        renderer.add(exact_game_post::post!(Vignette, exact_game_post::Bloom));
         #[cfg(exact_post_seed)]
         renderer.inject(RenderFault::PostSkipped);
     }

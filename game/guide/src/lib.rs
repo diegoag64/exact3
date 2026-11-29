@@ -852,10 +852,10 @@ mod tests {
     #[test]
     fn every_guide_example_is_compiled_and_current() {
         check_examples(GUIDE, &format!("{SOURCE}{PHYSICS}")).unwrap();
-        // 1,050 lines, and the physics chapter's 186.
+        // 1,050 lines, 186 for the physics chapter and two for bloom.
         assert!(
-            GUIDE.lines().count() <= 1_236,
-            "GUIDE.md exceeds 1,236 lines"
+            GUIDE.lines().count() <= 1_238,
+            "GUIDE.md exceeds 1,238 lines"
         );
         assert!(
             SOURCE.lines().count() <= 1_100,

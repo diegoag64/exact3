@@ -154,7 +154,7 @@ pub fn with_heard<R>(unread: Unread<'_>, take: impl FnOnce(Unread<'_>) -> R) -> 
 pub fn producers(renderer: &mut exact_game_render_core::Renderer) {
     // A page built with the seed `unlit-post` has no lit post, so its lit view is refused at attach.
     #[cfg(not(plant_life_seed_unlit))]
-    renderer.add(exact_game_post::Post::builtins().lit());
+    renderer.add(exact_game_post::post!(lit; builtins, exact_game_post::Bloom));
     // Both hosts attach the garden's view as view 0.
     renderer.light(exact_game_core::ViewId(0));
 }
@@ -201,6 +201,10 @@ pub fn upload(s: &mut exact_game_web::Session) -> u32 {
 }
 
 impl exact_game_web::WebGame for crate::Drawn {
+    #[cfg(not(plant_life_seed_unlit))]
+    fn renderer(generation: u32, lifetime: u64) -> exact_game_web::Renderer {
+        exact_game_web::Renderer::for_post(Default::default(), generation, lifetime)
+    }
     fn producers(renderer: &mut exact_game_web::Renderer) {
         producers(renderer);
     }

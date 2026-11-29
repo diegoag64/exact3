@@ -133,6 +133,7 @@ fn boundaries(seed: bool, gesture: gardener::Gesture) -> [bool; 3] {
                         f.muts,
                         sqrt(f.weight / balance::crop(f.kind).weight),
                         stepped(tick + away, f.set_at, f.ripe_at - f.set_at),
+                        0.0,
                     );
                     matching[1] &= values(&g.sim, fruit, fruit_frame, &[piece]);
                     let who = r.require::<Gardener>(gardener);

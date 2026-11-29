@@ -31,7 +31,8 @@
       {"bytes": 120, "for": "typed particle frame selection with the region and report evaluators omitted from the drawing page"},
       {"bytes": 246, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 129, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
-      {"bytes": 273, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
+      {"bytes": 273, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 251, "for": "a stored type's mismatch and absence refuse by a code and the column's index in a delivery, so that a stable delivery holds no type name"}
     ],
     "tierAllowance": {"bytes": 8192, "for": "every capability crate the tier admits, linked with Lantern Field's own rules and content, reads over the tier's budget for those crates"}
   },
@@ -51,7 +52,8 @@
       {"bytes": 431, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
       {"bytes": 303, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 168, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
-      {"bytes": 268, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
+      {"bytes": 268, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 289, "for": "a stored type's mismatch and absence refuse by a code and the column's index in a delivery, so that a stable delivery holds no type name"}
     ]
   },
   "sounding-stable": {
@@ -105,7 +107,8 @@
       {"bytes": 453, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
       {"bytes": 125, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 195, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
-      {"bytes": 249, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
+      {"bytes": 249, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 254, "for": "a stored type's mismatch and absence refuse by a code and the column's index in a delivery, so that a stable delivery holds no type name"}
     ]
   },
   "drift-kept-stable": {
@@ -169,7 +172,8 @@
     "grow": [
       {"bytes": 294, "for": "the reset prompt only while a refused save is held and the page's declared time away, captured with its save and admitted before the next tick"},
       {"bytes": 1826, "for": "the look-row reader and the picture's daylight, night, framing and tone rows"},
-      {"bytes": 1226, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
+      {"bytes": 1226, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 3159, "for": "bloom, which this game registers before its grade and tone map, and its lanterns and ripe gold fruit glowing when the garden is dark"}
     ]
   },
   "plant-life-stable": {
@@ -177,9 +181,10 @@
     "grow": [
       {"bytes": 18, "for": "the reset prompt only while a refused save is held and the page's declared time away, captured with its save and admitted before the next tick"},
       {"bytes": 2412, "for": "the look-row reader and the picture's daylight, night, framing and tone rows"},
-      {"bytes": 338, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
+      {"bytes": 338, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 3635, "for": "bloom, which this game registers before its grade and tone map, and its lanterns and ripe gold fruit glowing when the garden is dark"}
     ],
-    "tierAllowance": {"bytes": 49152, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
+    "tierAllowance": {"bytes": 52224, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the bloom and the garden's glow this game registers"}
   },
   "look-rows-nightly": {
     "total": 140252,
@@ -187,7 +192,8 @@
       {"bytes": 604, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
       {"bytes": 147, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 154, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
-      {"bytes": 207, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
+      {"bytes": 207, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 197, "for": "a stored type's mismatch and absence refuse by a code and the column's index in a delivery, so that a stable delivery holds no type name"}
     ]
   },
   "look-rows-plain-nightly": {
@@ -195,7 +201,8 @@
     "grow": [
       {"bytes": 301, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
       {"bytes": 256, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
-      {"bytes": 320, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"}
+      {"bytes": 320, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
+      {"bytes": 351, "for": "a stored type's mismatch and absence refuse by a code and the column's index in a delivery, so that a stable delivery holds no type name"}
     ]
   },
   "look-rows-plain-stable": {

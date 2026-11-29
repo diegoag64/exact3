@@ -353,3 +353,117 @@ fn seeded_all_scopes_on_a_tuning_edit_is_refused() {
         "{message}"
     );
 }
+
+#[test]
+fn daylight_dusk_and_storm_light_the_glass_and_ripe_gold() {
+    use exact_game_3d::ModelLook;
+    let mut g = Garden::of(Sim::new::<Drawn>(Args::default(), SEED, IDENTITY).unwrap());
+    g.edit(|w| {
+        let plant = garden::plant(w, 0, [0, 0], 0);
+        w.require_mut::<Plant>(plant).stage = 3;
+        let due = w.require::<Plant>(plant).next_stage();
+        garden::grow(w, Seeded::None, plant, due);
+        let fruit = w.require::<Plant>(plant).fruits[0].unwrap();
+        let due = w.require::<Fruit>(fruit).ripe_at;
+        garden::ripen_due(w, Seeded::None, fruit, due);
+        w.require_mut::<Fruit>(fruit).muts = balance::GOLD;
+    });
+    for (now, weather, gate) in [
+        (0, Sky::Clear, 0.),
+        (7211, Sky::Clear, 0.5),
+        (15001, Sky::Clear, 1.),
+        (0, Sky::Storm, 1.),
+    ] {
+        g.edit(|w| {
+            w.resource_mut::<GardenClock>().away = now;
+            w.resource_mut::<Weather>().sky = weather;
+        });
+        g.sim.rebuild_derived();
+        g.sim.present(&Settings::default());
+        let emission = |model| {
+            let look = g
+                .sim
+                .looks()
+                .instances::<ModelLook>()
+                .find(|(_, l)| l.model == model)
+                .unwrap()
+                .1;
+            assert_eq!(look.material, 0);
+            look.emissive.unwrap_or([0.; 3])
+        };
+        let glass = emission(art::LANTERN);
+        assert_eq!(glass, [3.2, 2., 0.8].map(|c| c * gate), "{now} {weather:?}");
+        let gold = emission(art::FRUIT[0])[0];
+        assert!((gold - (0.077 + (1.4 - 0.077) * gate)).abs() < 0.001);
+    }
+}
+
+#[cfg(debug_assertions)]
+mod lantern_work {
+    use super::*;
+    use exact_game_core::{Game, Input, Present, Read, Registration, World};
+
+    struct Fenced<const EVERY_TICK: bool>;
+    impl<const EVERY_TICK: bool> Game for Fenced<EVERY_TICK> {
+        type Args = Args;
+        fn registration() -> Registration {
+            Drawn::registration()
+        }
+        fn setup(w: &mut World, args: &Args) {
+            Drawn::setup(w, args);
+            w.insert_resource(Schedule::default());
+        }
+        fn tick(w: &mut World, input: &Input, args: &Args) {
+            Drawn::tick(w, input, args);
+        }
+        fn present(read: &Read, out: &mut Present, _: &Settings) {
+            if EVERY_TICK {
+                read.tick();
+            }
+            picture::scenery(read, out);
+        }
+    }
+
+    fn count<const EVERY_TICK: bool>(size: u16, ticks: u64) -> (u64, usize) {
+        let mut g =
+            Garden::of(Sim::new::<Fenced<EVERY_TICK>>(Args::default(), SEED, IDENTITY).unwrap());
+        g.edit(|w| w.resource_mut::<Plots>().size = size);
+        g.sim.rebuild_derived();
+        let settings = Settings::default();
+        let mut runs = g.sim.present(&settings).scopes_rerun;
+        let lanterns = g
+            .sim
+            .looks()
+            .instances::<exact_game_3d::ModelLook>()
+            .filter(|(_, l)| l.model == art::LANTERN)
+            .count();
+        for _ in 0..ticks {
+            g.sim.step(1);
+            runs += g.sim.present(&settings).scopes_rerun;
+            if runs > 9 {
+                break;
+            }
+        }
+        (runs, lanterns)
+    }
+
+    #[test]
+    fn steady_daylight_keeps_the_lanterns() {
+        assert_eq!(count::<false>(6, 32), (1, 12));
+        assert!(count::<true>(6, 32).0 > 9);
+    }
+
+    #[test]
+    fn a_day_has_at_most_nine_lantern_presentations() {
+        let day = balance::seconds(balance::DAY_S);
+        for (size, lanterns) in [(6, 12), (48, 96)] {
+            let got = count::<false>(size, day);
+            println!(
+                "{size} plots per side, {} lanterns, {} scope runs",
+                got.1, got.0
+            );
+            assert_eq!(got, (9, lanterns));
+            assert!(count::<true>(size, day).0 > 9);
+        }
+    }
+}

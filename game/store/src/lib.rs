@@ -360,14 +360,20 @@ impl Store {
             C::INDEX,
             exact_game_data::shown(type_name::<C>()),
         );
-        assert!(
-            self.columns
-                .get(slot)
-                .is_some_and(|c| c.kind().type_id == TypeId::of::<C>()),
-            "`{}` is not the component its list registered at index {}",
-            type_name::<C>(),
-            C::INDEX
-        );
+        if !self
+            .columns
+            .get(slot)
+            .is_some_and(|c| c.kind().type_id == TypeId::of::<C>())
+        {
+            #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+            exact_game_data::refusal::column_mismatch(C::INDEX);
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            panic!(
+                "`{}` is not the component its list registered at index {}",
+                type_name::<C>(),
+                C::INDEX
+            );
+        }
         slot
     }
 
@@ -593,13 +599,21 @@ impl Store {
     }
 
     #[track_caller]
-    fn missing<C>(&self, entity: Entity) -> ! {
-        let state = if self.alive(entity) {
-            "has no"
-        } else {
-            "is not alive, so it has no"
-        };
-        panic!("entity {entity} {state} `{}`", type_name::<C>())
+    fn missing<C: Component>(&self, entity: Entity) -> ! {
+        #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+        {
+            let _ = entity;
+            exact_game_data::refusal::column_missing(C::INDEX)
+        }
+        #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+        {
+            let state = if self.alive(entity) {
+                "has no"
+            } else {
+                "is not alive, so it has no"
+            };
+            panic!("entity {entity} {state} `{}`", type_name::<C>())
+        }
     }
 
     /// As [`Store::get`], for a component that must be there.

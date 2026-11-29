@@ -270,13 +270,16 @@ fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 
 /// A ripe fruit's skin (material 0) under its strongest mutation: its colour
 /// and its light, or none for a plain fruit.
-fn mutation(kind: u8, muts: u8) -> Option<([f32; 3], [f32; 3])> {
+fn mutation(kind: u8, muts: u8, gate: f32) -> Option<([f32; 3], [f32; 3])> {
     let base = FRUIT_ART[kind as usize].0.map(|c| c * c);
     if muts & RAINBOW != 0 {
         let c = hsv(f32::from(kind) / KINDS as f32, 0.7, 1.0);
         Some((c, c.map(|v| v * 0.7)))
     } else if muts & GOLD != 0 {
-        Some(([1.0, 0.7, 0.16], [0.14, 0.09, 0.012].map(|v| v * 0.55)))
+        Some((
+            [1.0, 0.7, 0.16],
+            [0.14, 0.09, 0.012].map(|v| v * (0.55 + 9.45 * gate)),
+        ))
     } else if muts & SHOCKED != 0 {
         Some(([1.0, 0.95, 0.55], [2.4, 2.1, 0.5]))
     } else if muts & FROZEN != 0 {
@@ -300,14 +303,14 @@ fn unripe(kind: u8) -> [f32; 3] {
 /// `ripened` of the way from set (0) to ripe (1): the crop's fruit, its skin
 /// (material 0) green while unripe, a metal when gold, and recoloured by its
 /// mutation once ripe; a ball of its skin's colour until its group has arrived.
-pub fn fruit(kind: u8, ripe: bool, muts: u8, size: f32, ripened: f32) -> Piece {
+pub fn fruit(kind: u8, ripe: bool, muts: u8, size: f32, ripened: f32, gate: f32) -> Piece {
     let grown = if ripe {
         1.0
     } else {
         0.35 + 0.55 * ripened.clamp(0.0, 1.0)
     };
     let skin = match ripe {
-        true => mutation(kind, muts),
+        true => mutation(kind, muts, gate),
         false => Some((unripe(kind), [0.0; 3])),
     };
     let [r, g, b] = skin.map_or(FRUIT_ART[kind as usize].0.map(|c| c * c), |s| s.0);

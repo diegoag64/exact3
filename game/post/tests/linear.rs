@@ -123,6 +123,7 @@ impl Game for Greys {
             .list(list())
             .list(exact_game_2d::list())
             .list(exact_game_post::list())
+            .list(exact_game_post::bloom_list())
             .list(exact_game_post::grade_list())
             .list(exact_game_post::tone_map_list())
             .list(exact_game_render_core::list())
@@ -199,6 +200,16 @@ impl Game for Greys {
                 v.post(Fielded);
             }
             10 => v.post(Shadow),
+            11 | 12 => {
+                if chain.kind == 12 {
+                    v.post(Grade::default());
+                }
+                v.post(Bloom {
+                    threshold: 0.5,
+                    intensity: 0.5,
+                    radius: 0.0,
+                });
+            }
             _ => {}
         }
     }
@@ -668,4 +679,24 @@ fn seeded_narrow_targets_are_refused() {
 #[should_panic(expected = "invalid field accessor `post_0_x`")]
 fn seeded_unscoped_namespacing_is_refused() {
     scene(7, Post::new().effect::<Gain>().seeded(PostSeed::Unscoped));
+}
+
+#[test]
+#[ignore = "hourly bloom colour-space pixels"]
+fn first_unlit_bloom_reads_encoded_greys() {
+    let mut device = open_device("bloom on encoded greys").unwrap();
+    let expected = |n: u8| {
+        let t = (2.0 * f64::from(n) / 255.0 - 1.0).clamp(0.0, 1.0);
+        let weight = t * t * (3.0 - 2.0 * t);
+        grey((f64::from(n) * (1.0 + 0.5 * weight)).round() as u8)
+    };
+    let post = || Post::new().effect::<Grade>().effect::<Bloom>();
+    let encoded = scene(11, post()).picture(&mut device, 1.0);
+    assert!(misses(&encoded, expected).is_empty());
+    #[cfg(debug_assertions)]
+    {
+        let mut device = open_device("a grade ahead of the bloom").unwrap();
+        let linear = scene(12, post()).picture(&mut device, 1.0);
+        assert!(!misses(&linear, expected).is_empty());
+    }
 }

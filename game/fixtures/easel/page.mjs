@@ -17,6 +17,6 @@ export default {
   // Names a delivery still holds until their owners change, as Drift's do. Each only falls.
   namesHeld: {
     nightly: ['Args', 'Entity', 'Entry', 'Layer', 'PagedMap', 'Pose', 'Quat', 'Sprite', 'Text', 'TileLayer', 'Vec3'],
-    stable: ['Args', 'Cell', 'Entity', 'Entry', 'InHierarchy', 'Keeper', 'Layer', 'PagedMap', 'Pose', 'Prop', 'Quat', 'Sprite', 'Text', 'TileLayer', 'Transform', 'Vec3', 'WorldMatrix', 'WorldPose'],
+    stable: ['Args', 'Cell', 'Entity', 'Entry', 'Layer', 'PagedMap', 'Pose', 'Quat', 'Sprite', 'Text', 'TileLayer', 'Vec3', 'WorldPose'],
   },
 };

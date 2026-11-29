@@ -2,6 +2,8 @@
 #[allow(dead_code)]
 #[path = "../tests/lit_scene/mod.rs"]
 mod lit_scene;
+#[path = "../tests/patch/mod.rs"]
+mod patch;
 #[no_mangle]
 pub extern "C" fn lit_frames() -> u32 {
     let frames = [
@@ -10,7 +12,10 @@ pub extern "C" fn lit_frames() -> u32 {
         lit_scene::options::<true>(false).0,
     ];
     let mut bytes = Vec::new();
-    for frame in frames {
+    for frame in frames
+        .into_iter()
+        .chain(patch::CASES.map(|(r, o)| patch::frame([64, 64], r, o)))
+    {
         let frame = exact_gpu_device::encode(&frame);
         bytes.extend((frame.len() as u32).to_le_bytes());
         bytes.extend(frame);

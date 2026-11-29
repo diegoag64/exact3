@@ -176,6 +176,8 @@ fn garden_look_rows() -> exact_game_core::LookRows {
     rows.set(
         "night",
         Night {
+            lantern_colour: [1., 0.625, 0.25],
+            lantern_strength: 3.2,
             moon_strength: 0.25,
             moon_colour: [0.6, 0.7, 1.0],
             begins_below_horizon: -0.05,

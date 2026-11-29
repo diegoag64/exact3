@@ -960,3 +960,4 @@
 {"command":"cargo test -j 4 --manifest-path game/physics/2d/Cargo.toml --lib --test tumble -- --skip torque_free_family","seconds":0.398,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/physics/3d/Cargo.toml --lib --test tumble -- --test-threads=1 --skip torque_free_family","seconds":0.538,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test --locked --release -p exact-layout-parity --test parity -- --exact --test-threads=1 recorded_geometry_full","seconds":55.859262,"build_seconds":0.36062,"evidence":"measured"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-post --test bloom --test linear -- --ignored --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}

@@ -47,6 +47,10 @@ pub struct Daylight {
 /// Moonlight and the point below the horizon where it replaces sunlight.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Data)]
 pub struct Night {
+    #[hint(0.0..=1.0, step = 0.025, group = "lantern", colour)]
+    pub lantern_colour: [f32; 3],
+    #[hint(0.0..=8.0, step = 0.1, group = "lantern")]
+    pub lantern_strength: f32,
     #[hint(0.0..=2.0, step = 0.01, group = "moon")]
     pub moon_strength: f32,
     #[hint(0.0..=1.0, step = 0.01, group = "moon", colour)]
@@ -75,6 +79,7 @@ pub struct Framing {
 /// The view's tone curve and linear colour grade.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Data)]
 pub struct Tone {
+    pub bloom: exact_game_post::Bloom,
     #[hint(group = "tone")]
     pub curve: ToneCurve,
     #[hint(-8.0..=8.0, step = 0.1, group = "grade")]

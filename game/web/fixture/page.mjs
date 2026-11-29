@@ -15,6 +15,6 @@ export default {
   // producer declares by `type_name`. Stable keeps panic messages' type names. Each only falls.
   namesHeld: {
     nightly: ['Args', 'Entity', 'Mesh', 'PartTint', 'Pose', 'Quat', 'Sprite', 'Tint', 'Vec2', 'Vec3'],
-    stable: ['Args', 'Body', 'Drifter', 'Entity', 'InHierarchy', 'Mesh', 'PartTint', 'Pose', 'Quat', 'Reach', 'Receipt', 'Sprite', 'Tint', 'Transform', 'Vec2', 'Vec3', 'Wind', 'WorldMatrix', 'WorldPose'],
+    stable: ['Args', 'Entity', 'Mesh', 'PartTint', 'Pose', 'Quat', 'Receipt', 'Sprite', 'Tint', 'Vec2', 'Vec3', 'Wind', 'WorldPose'],
   },
 };

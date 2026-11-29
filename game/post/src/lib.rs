@@ -1,6 +1,6 @@
 //! Typed full-screen effects a view declares in the order they run.
 //!
-//! An effect function receives linear-light colour and returns linear-light
+//! A single-pass effect function receives linear-light colour and returns linear-light
 //! colour. The wrapper applies the exact piecewise sRGB transfer once on entry to
 //! a chain and once on exit. An identity chain therefore preserves every stored
 //! colour byte.
@@ -16,6 +16,11 @@ use exact_game_render_core::{
     ScheduledPass, ShaderSnippet, VertexFormat, ViewMath,
 };
 pub use exact_game_render_core::{FieldBlend as ParameterKind, SnippetField};
+
+mod bloom;
+mod steps;
+pub use bloom::{bloom_list, Bloom};
+pub use steps::{EffectStep, EffectSteps};
 
 const SLOTS: usize = 8;
 const PAYLOAD_BYTES: usize = SLOTS * 16 * 2 + 16;
@@ -71,17 +76,20 @@ impl Parameters {
     }
 }
 
-/// Typed parameters and one WGSL function named `effect` over the fixed post
+/// Typed parameters and either a pass declaration or a WGSL function named `effect` over the post
 /// interface. The type is also a view-local look so `ViewPost::post` can declare it.
 ///
-/// The function's module is private to the effect: its functions, structs,
+/// A single-pass function's module is private to the effect: its functions, structs,
 /// aliases and module-scope `const`, `override` and `var` are namespaced. A
 /// function's parameter or local named like one of those is refused at
-/// registration (E0276): rename one.
+/// registration (E0276): rename one. Multi-pass modules use their own unique entry and helper names.
 pub trait Effect: Look + Data {
     const NAME: &'static str;
     /// Whether this effect reads scene depth.
     const DEPTH: bool = false;
+    /// Ordered fractional passes, when this effect needs neighbouring pixels.
+    const STEPS: Option<&'static EffectSteps> = None;
+    /// A namespaced effect function, or the complete step module when STEPS is set.
     const WGSL: &'static str;
     const FIELDS: &'static [SnippetField];
     fn parameters(&self, out: &mut Parameters);
@@ -336,6 +344,7 @@ impl Effect for Outline {
 }
 
 struct Entry {
+    steps: Option<Box<steps::RegisteredSteps>>,
     depth: bool,
     id: u64,
     name: &'static str,
@@ -348,14 +357,36 @@ struct Entry {
 
 impl Entry {
     fn new<E: Effect>() -> Self {
+        let minimum = const {
+            match E::STEPS {
+                Some(steps) => steps.minimum_output_level(),
+                None => None,
+            }
+        };
+        let steps = E::STEPS.map(|steps| {
+            let level = minimum.unwrap_or_else(|| {
+                panic!(
+                    "effect `{}`: declare at least one step with target None to write the chain output",
+                    E::NAME
+                )
+            });
+            Box::new(steps::RegisteredSteps::new(steps, level))
+        });
         Self {
+            steps,
             depth: E::DEPTH,
             id: E::ID,
             name: E::NAME,
             pipelines: None,
             scene_pipelines: None,
-            snippet: ShaderSnippet::new::<E>(E::NAME, E::WGSL, E::FIELDS),
-            look: |r| r.look::<E>(),
+            snippet: match E::STEPS {
+                Some(_) => ShaderSnippet::module::<E>(E::NAME, E::WGSL, E::FIELDS),
+                None => ShaderSnippet::new::<E>(E::NAME, E::WGSL, E::FIELDS),
+            },
+            look: |r| match E::STEPS {
+                Some(_) => r.named_look::<E>(E::NAME),
+                None => r.look::<E>(),
+            },
             encode: |snippet, change, starts_over| {
                 let (now, before) = change.pair::<E>()?;
                 Some(encoded(
@@ -393,7 +424,13 @@ fn encoded<E: Effect>(snippet: &ShaderSnippet, before: &E, now: &E) -> Vec<u8> {
 }
 
 impl Entry {
-    fn register(&mut self, r: &mut Registrar<'_>, number: usize, source: &mut String, seed: bool) {
+    fn register<const MULTI: bool>(
+        &mut self,
+        r: &mut Registrar<'_>,
+        number: usize,
+        source: &mut String,
+        seed: bool,
+    ) {
         (self.look)(r);
         // Selected by what its text is assembled from, and named for a refusal. A
         // page records no selection.
@@ -401,6 +438,9 @@ impl Entry {
         {
             let digest = self.snippet.digest();
             r.shader_part_named(2, &[digest as u32, (digest >> 32) as u32], self.name);
+        }
+        if MULTI && self.steps.is_some() {
+            return;
         }
         let function = numbered("post_", number, "_effect");
         source.push_str(&match seed {
@@ -504,9 +544,14 @@ struct ViewState {
     scheduled: Option<(usize, [u32; 2], bool, bool)>,
 }
 
+type BoxPost = fn(Post) -> Box<dyn Producer>;
+
 /// A producer containing the effects a game permits. `builtins` contains the four
 /// effects shipped by this crate; `effect` adds a game's own public effect type.
 pub struct Post {
+    box_steps: Option<BoxPost>,
+    box_lit: Option<BoxPost>,
+    multi: Option<Box<exact_game_render_core::StepPipelines>>,
     lit: Option<&'static LitHooks>,
     entries: Vec<Entry>,
     views: KeyMap<u32, ViewState>,
@@ -515,8 +560,12 @@ pub struct Post {
 }
 
 impl Post {
+    #[inline]
     pub fn new() -> Self {
         Self {
+            box_steps: None,
+            box_lit: None,
+            multi: None,
             lit: None,
             entries: Vec::new(),
             views: KeyMap::new(),
@@ -526,12 +575,18 @@ impl Post {
     }
 
     /// Enables float scenes for views that request them.
+    #[inline]
     pub fn lit(mut self) -> Self {
+        self.box_lit = Some(|post| Box::new(RegisteredPost::<false, true>(post)));
+        self.enable_lit();
+        self
+    }
+
+    fn enable_lit(&mut self) {
         self.lit = Some(&LIT);
         if !self.entries.iter().any(|entry| entry.id == ToneMap::ID) {
-            self = self.effect::<ToneMap>();
+            self.entries.push(Entry::new::<ToneMap>());
         }
-        self
     }
 
     /// Breaks one behaviour, for a check to refuse.
@@ -553,6 +608,7 @@ impl Post {
         self.views.get_mut(view.0).unwrap()
     }
 
+    #[inline]
     pub fn builtins() -> Self {
         Self::new()
             .effect::<Vignette>()
@@ -561,15 +617,69 @@ impl Post {
             .effect::<Outline>()
     }
 
+    #[inline]
     pub fn effect<E: Effect>(mut self) -> Self {
+        if E::STEPS.is_some() {
+            self.box_steps = Some(|post| {
+                if post.lit.is_some() {
+                    Box::new(RegisteredPost::<true, true>(post))
+                } else {
+                    Box::new(RegisteredPost::<true, false>(post))
+                }
+            });
+        }
+        self.declare::<E>();
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn declare<E: Effect>(&mut self) {
         assert!(
             !self.entries.iter().any(|entry| entry.id == E::ID),
             "effect `{}` was registered twice",
             E::NAME
         );
+        if E::STEPS.is_some() {
+            assert!(
+                !E::DEPTH,
+                "effect `{}` reads depth: use a single-pass effect or declare colour-only steps",
+                E::NAME
+            );
+            self.multi.get_or_insert_with(Default::default);
+        }
         self.entries.push(Entry::new::<E>());
-        self
     }
+
+    #[doc(hidden)]
+    pub fn registered<const MULTI: bool, const LIT: bool>(mut self) -> impl Producer {
+        assert_eq!(
+            MULTI,
+            self.multi.is_some(),
+            "declare the steps of every effect"
+        );
+        if LIT {
+            self.enable_lit();
+        }
+        assert_eq!(
+            LIT,
+            self.lit.is_some(),
+            "declare the scene format of the post producer"
+        );
+        RegisteredPost::<MULTI, LIT>(self)
+    }
+}
+
+/// Declares a fixed post producer. Each effect supplies its own pass requirements.
+#[macro_export]
+macro_rules! post {
+    (lit; builtins $(, $effect:ty)* $(,)?) => { $crate::post!(@ true, builtins; $($effect),*) };
+    (lit; $($effect:ty),* $(,)?) => { $crate::post!(@ true, new; $($effect),*) };
+    ($($effect:ty),* $(,)?) => { $crate::post!(@ false, new; $($effect),*) };
+    (@ $lit:literal, $initial:ident; $($effect:ty),*) => {{
+        let mut post = $crate::Post::$initial();
+        $(post.declare::<$effect>();)*
+        post.registered::<{false $(|| <$effect as $crate::Effect>::STEPS.is_some())*}, $lit>()
+    }};
 }
 
 impl Default for Post {
@@ -578,58 +688,8 @@ impl Default for Post {
     }
 }
 
-impl Producer for Post {
-    fn scene(&mut self, view: exact_game_core::ViewId, linear: bool) {
-        if let Some(hooks) = self.lit {
-            (hooks.scene)(self, view, linear);
-        }
-    }
-
-    fn register(&mut self, r: &mut Registrar<'_>) {
-        r.name("post");
-        r.post();
-        r.payload(PAYLOAD_BYTES);
-        self.geometry = Some(r.geometry(&[VertexFormat::Float32], vec![0; 12], None));
-        let mut source = String::from(
-            r#"struct PostPayload { before: array<vec4f, 8>, now: array<vec4f, 8>, stepped: vec4u }
-@group(1) @binding(0) var<storage, read> post_payloads: array<PostPayload>;
-@group(2) @binding(0) var post_colour: texture_2d<f32>;
-@group(2) @binding(1) var post_depth: texture_depth_2d;
-struct PostVertex {
-    @builtin(position) position: vec4f,
-    @location(0) @interpolate(flat) payload: u32,
-}
-@vertex fn post_vertex(@builtin(vertex_index) i: u32, @builtin(instance_index) instance: u32) -> PostVertex {
-    let p = array(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
-    var out: PostVertex;
-    out.position = vec4f(p[i], 1.0, 1.0);
-    out.payload = exact_record(instance).payload;
-    return out;
-}
-fn post_srgb_to_linear(x: vec3f) -> vec3f {
-    return select(x / 12.92, pow((x + vec3f(0.055)) / 1.055, vec3f(2.4)), x > vec3f(0.04045));
-}
-fn post_linear_to_srgb(x: vec3f) -> vec3f {
-    return select(x * 12.92, 1.055 * pow(max(x, vec3f(0.0)), vec3f(1.0 / 2.4)) - vec3f(0.055), x > vec3f(0.0031308));
-}
-"#,
-        );
-        let seed = self.seeded_with(PostSeed::Unscoped);
-        // The shader's selection: whether it is lit and seeded, then each effect by
-        // its snippet's digest, in order; an effect a game writes is selected as a
-        // built-in is.
-        r.shader_part(1, &[u32::from(self.lit.is_some()), u32::from(seed)]);
-        for (number, entry) in self.entries.iter_mut().enumerate() {
-            entry.register(r, number, &mut source, seed);
-        }
-        if let Some(hooks) = self.lit {
-            (hooks.register)(&mut self.entries, r, &mut source);
-        }
-        validate_shader("post", &source);
-        r.shader(source);
-    }
-
-    fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
+impl Post {
+    fn sync_with<const LIT: bool>(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
         let Some(view) = out.view() else {
             return;
         };
@@ -706,7 +766,7 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
             if invalidate {
                 state.scheduled = None;
             }
-            if let Some(hooks) = self.lit {
+            if let Some(hooks) = self.lit.filter(|_| LIT) {
                 (hooks.sync)(state, &self.entries, out);
             }
             exact_game_core::data::shared_sort_by_key(&mut state.active, |active| {
@@ -737,7 +797,63 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
         }
     }
 
-    fn schedule(
+    fn register_with<const MULTI: bool, const LIT: bool>(&mut self, r: &mut Registrar<'_>) {
+        r.name("post");
+        if MULTI {
+            r.passes(&["post"]);
+            r.post_steps::<LIT>();
+        } else if LIT {
+            r.passes(&["post"]);
+            r.lit();
+        } else {
+            r.post();
+        }
+        r.payload(PAYLOAD_BYTES);
+        self.geometry = Some(r.geometry(&[VertexFormat::Float32], vec![0; 12], None));
+        let mut source = String::from(
+            r#"struct PostPayload { before: array<vec4f, 8>, now: array<vec4f, 8>, stepped: vec4u }
+@group(1) @binding(0) var<storage, read> post_payloads: array<PostPayload>;
+@group(2) @binding(0) var post_colour: texture_2d<f32>;
+@group(2) @binding(1) var post_depth: texture_depth_2d;
+struct PostVertex {
+    @builtin(position) position: vec4f,
+    @location(0) @interpolate(flat) payload: u32,
+}
+@vertex fn post_vertex(@builtin(vertex_index) i: u32, @builtin(instance_index) instance: u32) -> PostVertex {
+    let p = array(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+    var out: PostVertex;
+    out.position = vec4f(p[i], 1.0, 1.0);
+    out.payload = exact_record(instance).payload;
+    return out;
+}
+fn post_srgb_to_linear(x: vec3f) -> vec3f {
+    return select(x / 12.92, pow((x + vec3f(0.055)) / 1.055, vec3f(2.4)), x > vec3f(0.04045));
+}
+fn post_linear_to_srgb(x: vec3f) -> vec3f {
+    return select(x * 12.92, 1.055 * pow(max(x, vec3f(0.0)), vec3f(1.0 / 2.4)) - vec3f(0.055), x > vec3f(0.0031308));
+}
+"#,
+        );
+        let seed = self.seeded_with(PostSeed::Unscoped);
+        // The shader's selection: whether it is lit and seeded, then each effect by
+        // its snippet's digest, in order; an effect a game writes is selected as a
+        // built-in is.
+        r.shader_part(1, &[u32::from(self.lit.is_some()), u32::from(seed)]);
+        for (number, entry) in self.entries.iter_mut().enumerate() {
+            entry.register::<MULTI>(r, number, &mut source, seed);
+        }
+        if LIT {
+            (self.lit.unwrap().register)(&mut self.entries, r, &mut source);
+        }
+        if MULTI {
+            let pipelines = self.multi.as_mut().unwrap();
+            steps::register(&mut self.entries, &mut source, r, pipelines);
+        }
+        validate_shader("post", &source);
+        r.shader(source);
+    }
+
+    fn schedule_with<const MULTI: bool, const LIT: bool>(
         &mut self,
         view: exact_game_core::ViewId,
         pixels: [u32; 2],
@@ -752,7 +868,7 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
             return None;
         }
         state.scheduled = Some(next);
-        Some(match self.lit {
+        let mut passes = match self.lit.filter(|_| LIT) {
             Some(hooks) => (hooks.schedule)(state, &self.entries, narrow, producer_depth),
             None => post_schedule::<false>(
                 state.active.len() as u32,
@@ -763,9 +879,143 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
                 false,
                 true,
             ),
-        })
+        };
+        if MULTI {
+            steps::expand(state, &self.entries, &mut passes);
+        }
+        Some(passes)
     }
 
+    fn draw_with<const MULTI: bool, const LIT: bool>(&self, _: Role, pass: &mut Pass<'_>) {
+        let (Some(view), Some(order)) = (pass.view(), pass.post()) else {
+            return;
+        };
+        let Some(state) = self.views.get(view.0) else {
+            return;
+        };
+        let pipeline = match if MULTI { pass.step() } else { None } {
+            Some(pipeline) => pipeline,
+            None => {
+                let Some(active) = state.active.get(order as usize) else {
+                    return;
+                };
+                let source = SOURCES
+                    .iter()
+                    .position(|name| pass.reads(name))
+                    .expect("an effect reads a post target");
+                let linear = matches!(pass.target(), PassTarget::Linear(..));
+                let entry = &self.entries[active.entry];
+                let pipelines =
+                    if LIT && state.linear || self.seeded_with(PostSeed::ProducerChoosesDepth) {
+                        entry.scene_pipelines.or(entry.pipelines)
+                    } else {
+                        entry.pipelines
+                    };
+                pipelines.unwrap()[source * 2 + usize::from(linear)]
+            }
+        };
+        pass.draw(
+            Batch::new(pipeline, self.geometry.expect("registered post geometry"))
+                .range(0, 3)
+                .keys(order as u64..order as u64 + 1),
+        );
+    }
+}
+
+// The boxed producer carries only the draw, schedule and registration its declaration uses.
+struct RegisteredPost<const MULTI: bool, const LIT: bool>(Post);
+
+impl<const MULTI: bool, const LIT: bool> Producer for RegisteredPost<MULTI, LIT> {
+    fn step_pipelines(&self) -> Option<&exact_game_render_core::StepPipelines> {
+        if MULTI {
+            self.0.step_pipelines()
+        } else {
+            None
+        }
+    }
+    fn scene(&mut self, view: exact_game_core::ViewId, linear: bool) {
+        if LIT {
+            self.0.scene(view, linear);
+        }
+    }
+    fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
+        self.0.sync_with::<LIT>(changes, out);
+    }
+    fn view_moving(&self, view: exact_game_core::ViewId) -> bool {
+        self.0.view_moving(view)
+    }
+    fn forget_view(&mut self, view: exact_game_core::ViewId) {
+        self.0.forget_view(view);
+    }
+    fn report(&self, view: &ViewMath, out: &mut Reported<'_>) {
+        self.0.report(view, out);
+    }
+    fn register(&mut self, r: &mut Registrar<'_>) {
+        self.0.register_with::<MULTI, LIT>(r);
+    }
+    fn schedule(
+        &mut self,
+        view: exact_game_core::ViewId,
+        pixels: [u32; 2],
+        reversed: bool,
+        skipped: bool,
+    ) -> Option<Vec<ScheduledPass>> {
+        self.0
+            .schedule_with::<MULTI, LIT>(view, pixels, reversed, skipped)
+    }
+    fn draw(&self, role: Role, pass: &mut Pass<'_>) {
+        self.0.draw_with::<MULTI, LIT>(role, pass);
+    }
+}
+
+impl Producer for Post {
+    fn step_pipelines(&self) -> Option<&exact_game_render_core::StepPipelines> {
+        self.multi.as_deref()
+    }
+    #[inline]
+    fn into_boxed(self) -> Box<dyn Producer> {
+        match self.box_steps.or(self.box_lit) {
+            Some(boxed) => boxed(self),
+            None => Box::new(RegisteredPost::<false, false>(self)),
+        }
+    }
+    fn register(&mut self, r: &mut Registrar<'_>) {
+        match (self.multi.is_some(), self.lit.is_some()) {
+            (true, true) => self.register_with::<true, true>(r),
+            (true, false) => self.register_with::<true, false>(r),
+            (false, true) => self.register_with::<false, true>(r),
+            (false, false) => self.register_with::<false, false>(r),
+        }
+    }
+    fn schedule(
+        &mut self,
+        view: exact_game_core::ViewId,
+        pixels: [u32; 2],
+        reversed: bool,
+        skipped: bool,
+    ) -> Option<Vec<ScheduledPass>> {
+        if self.multi.is_some() {
+            self.schedule_with::<true, true>(view, pixels, reversed, skipped)
+        } else {
+            self.schedule_with::<false, true>(view, pixels, reversed, skipped)
+        }
+    }
+    fn draw(&self, role: Role, pass: &mut Pass<'_>) {
+        if self.multi.is_some() {
+            self.draw_with::<true, true>(role, pass)
+        } else {
+            self.draw_with::<false, true>(role, pass)
+        };
+    }
+    fn scene(&mut self, view: exact_game_core::ViewId, linear: bool) {
+        if let Some(hooks) = self.lit {
+            (hooks.scene)(self, view, linear);
+        }
+    }
+
+    fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
+        self.sync_with::<true>(changes, out);
+    }
     fn view_moving(&self, view: exact_game_core::ViewId) -> bool {
         self.views
             .get(view.0)
@@ -776,33 +1026,6 @@ fn post_linear_to_srgb(x: vec3f) -> vec3f {
         if let Some(state) = self.views.get_mut(view.0) {
             state.retiring = true;
         }
-    }
-
-    fn draw(&self, _: Role, pass: &mut Pass<'_>) {
-        let (Some(view), Some(order)) = (pass.view(), pass.post()) else {
-            return;
-        };
-        let Some(state) = self.views.get(view.0) else {
-            return;
-        };
-        let Some(active) = state.active.get(order as usize) else {
-            return;
-        };
-        let source = SOURCES.iter().position(|name| pass.reads(name));
-        let linear = matches!(pass.target(), PassTarget::Linear(..));
-        let entry = &self.entries[active.entry];
-        let pipelines = if state.linear || self.seeded_with(PostSeed::ProducerChoosesDepth) {
-            entry.scene_pipelines.or(entry.pipelines)
-        } else {
-            entry.pipelines
-        };
-        let pipeline = pipelines.unwrap()
-            [source.expect("an effect reads a post target") * 2 + usize::from(linear)];
-        pass.draw(
-            Batch::new(pipeline, self.geometry.expect("registered post geometry"))
-                .range(0, 3)
-                .keys(order as u64..order as u64 + 1),
-        );
     }
 
     fn report(&self, _: &ViewMath, out: &mut Reported<'_>) {
@@ -888,9 +1111,12 @@ struct LitHooks {
 }
 const LIT: LitHooks = LitHooks {
     register: |entries, r, source| {
-        r.lit();
         let count = entries.len();
-        for (number, entry) in entries.iter_mut().enumerate().filter(|(_, e)| !e.depth) {
+        for (number, entry) in entries
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, e)| !e.depth && e.steps.is_none())
+        {
             let function = numbered("post_", number, "_effect");
             let variant = count + number;
             source.push_str(&shader_stage::<false>(variant, &function));

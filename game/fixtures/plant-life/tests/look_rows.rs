@@ -16,7 +16,13 @@ fn every_tuning_field_has_an_editor_hint() {
         let Node::Record(_, _, _, members) = &description.nodes[tool.node as usize] else {
             panic!("{} is not a record", tool.path);
         };
-        for member in members {
+        for member in members
+            .iter()
+            .flat_map(|m| match &description.nodes[m.node as usize] {
+                Node::Record(_, _, _, nested) => nested.as_slice(),
+                _ => std::slice::from_ref(m),
+            })
+        {
             assert!(
                 matches!(description.nodes[member.node as usize], Node::Hint { .. }),
                 "{}::{} has no hint",
@@ -26,7 +32,7 @@ fn every_tuning_field_has_an_editor_hint() {
             fields += 1;
         }
     }
-    assert_eq!(fields, 32);
+    assert_eq!(fields, 37);
 
     let Daylight {
         sun_strength: _,
@@ -49,6 +55,8 @@ fn every_tuning_field_has_an_editor_hint() {
         fog_base: _,
     } = Daylight::default();
     let Night {
+        lantern_colour: _,
+        lantern_strength: _,
         moon_strength: _,
         moon_colour: _,
         begins_below_horizon: _,
@@ -61,6 +69,12 @@ fn every_tuning_field_has_an_editor_hint() {
         near_plane: _,
     } = Framing::default();
     let Tone {
+        bloom:
+            exact_game_post::Bloom {
+                threshold: _,
+                intensity: _,
+                radius: _,
+            },
         curve: _,
         exposure: _,
         contrast: _,
@@ -121,6 +135,37 @@ fn saved_hints(description: exact_game_core::authoring::Description) -> Result<u
         };
         for (key, row) in part.rows {
             for member in members {
+                // The saved Bloom record is checked against its three literal values
+                // in lighting/rows; each scalar uses the effect's own hint.
+                if let Node::Record(_, _, _, nested) = &description.nodes[member.node as usize] {
+                    let field = row
+                        .fields
+                        .iter()
+                        .find(|field| field.tag == member.tag)
+                        .unwrap();
+                    let bloom: exact_game_post::Bloom = exact_game_core::data::decode(
+                        &row.bytes[field.bytes.0 as usize..field.bytes.1 as usize],
+                    )
+                    .unwrap();
+                    for (value, member) in [bloom.threshold, bloom.intensity, bloom.radius]
+                        .into_iter()
+                        .zip(nested)
+                    {
+                        let Node::Hint {
+                            extent: Some([min, max]),
+                            step: Some(step),
+                            ..
+                        } = description.nodes[member.node as usize]
+                        else {
+                            return Err(format!("{} has no extent or step", member.name));
+                        };
+                        let v = f64::from(value);
+                        assert!(min < v && v < max);
+                        assert_eq!(value, (min + ((v - min) / step).round() * step) as f32);
+                        scalars += 1;
+                    }
+                    continue;
+                }
                 let Node::Hint {
                     node,
                     extent,

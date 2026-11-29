@@ -1,0 +1,7 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-post --test bloom --test linear -- --ignored --nocapture"
+
+gate = false
+
+paths = ["game/post", "game/render-core"]
+
+reason = "Native bloom pixels, view order, target memory, and resolution checks run hourly."
