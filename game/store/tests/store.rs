@@ -769,3 +769,162 @@ fn seeded_derive_metadata_failures_are_refused() {
         println!("{found}");
     }
 }
+
+/// A stale handle must never read, replace or remove the new occupant of its index.
+fn reused_handle(bundle_target: impl FnOnce(&Store, Entity) -> Entity) -> [bool; 4] {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    let mut s = store(64);
+    let old = s.spawn(Place(1));
+    assert!(s.despawn(old));
+    let new = s.spawn((Place(2), Speed(3.)));
+    assert_eq!(new.index, old.index);
+    assert_ne!(new.generation, old.generation);
+    assert!(!s.alive(old) && !s.has::<Place>(old));
+    assert!(s.get::<Place>(old).is_none() && s.get_mut::<Place>(old).is_none());
+    assert!(s.remove::<Place>(old).is_none() && !s.despawn(old));
+    s.for_each_with::<Place>(|_, _, others| assert!(others.get(old).is_none()));
+    macro_rules! refuses {
+        ($call:expr) => {
+            catch_unwind(AssertUnwindSafe(|| {
+                let _ = $call;
+            }))
+            .is_err()
+        };
+    }
+    assert!(refuses!(s.require::<Place>(old)));
+    assert!(refuses!(s.require_mut::<Place>(old)));
+    assert!(refuses!(s.insert(old, Place(4))));
+    let target = bundle_target(&s, old);
+    let single = refuses!(Bundle::insert(Place(5), &mut s, target));
+    let tuple = refuses!(Bundle::insert((Speed(6.), Place(7)), &mut s, target));
+    let empty = refuses!(Bundle::insert((), &mut s, target));
+    let unchanged = *s.require::<Place>(new) == Place(2) && *s.require::<Speed>(new) == Speed(3.);
+    [single, tuple, empty, unchanged]
+}
+
+#[test]
+fn reused_entity_is_refused_at_every_store_door() {
+    assert_eq!(reused_handle(|_, old| old), [true; 4]);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_index_only_bundle_target_overwrites_the_replacement() {
+    assert_eq!(reused_handle(|s, old| s.at(old.index).unwrap()), [false; 4]);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn spawn_needs_no_allocator_probes_for_its_bundle() {
+    for n in [16, 128] {
+        for extra in [false, true] {
+            let mut s = store(64);
+            s.work().reset();
+            for i in 0..n {
+                if extra {
+                    let e = s.spawn(());
+                    Bundle::insert((Place(i), Speed(1.)), &mut s, e);
+                } else {
+                    s.spawn((Place(i), Speed(1.)));
+                }
+            }
+            assert_eq!(s.work().counters().allocator_probes() == 0, !extra);
+        }
+    }
+}
+
+fn late_column(n: u32) -> (Store, Entity) {
+    let mut s = store(64);
+    for _ in 0..n {
+        s.spawn(Speed(0.));
+    }
+    let e = s.spawn((Place(77), Speed(1.)));
+    (s, e)
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn sparse_scans_probe_only_the_required_suffix() {
+    for n in [1024, 8192] {
+        let (s, e) = late_column(n);
+        for extra in [false, true] {
+            if extra {
+                s.work().inject(Fault::QueryScanFromZero);
+            }
+            for mode in 0..6 {
+                s.work().reset();
+                let mut seen = Vec::new();
+                match mode {
+                    0 => s.query::<&Place>().for_each(|v| seen.push(v.0)),
+                    1 => seen.extend(s.query::<&Place>().iter().map(|(id, v)| {
+                        assert_eq!(id, e);
+                        v.0
+                    })),
+                    2 => s.query::<&Place>().for_each_run(|_, v| seen.push(v[0].0)),
+                    3 => s
+                        .query::<&mut Place>()
+                        .for_each_run(|_, v| seen.push(v[0].0)),
+                    4 => s
+                        .query::<(&Place, &Speed)>()
+                        .for_each(|(v, _)| seen.push(v.0)),
+                    _ => s
+                        .query::<&Speed>()
+                        .with::<Place>()
+                        .for_each(|v| seen.push(76 + v.0 as u32)),
+                }
+                assert_eq!(seen, [77]);
+                let probes = s.work().counters().query_pages_probed();
+                eprintln!("entities={n} mode={mode} extra={extra} probes={probes}");
+                assert_eq!(probes <= 2, !extra);
+            }
+        }
+    }
+}
+
+#[test]
+fn sparse_pages_follow_allocations_and_capture_installation() {
+    let mut s = store(64);
+    let first = s.spawn(Place(1));
+    for _ in 0..128 {
+        s.spawn(());
+    }
+    let empty = s.capture();
+    let late = s.spawn((Place(2), Speed(3.)));
+    let snapshot = s.capture();
+    s.insert(first, Speed(4.));
+    assert_eq!(
+        s.query::<&Speed>()
+            .iter()
+            .map(|(e, _)| e)
+            .collect::<Vec<_>>(),
+        [first, late]
+    );
+    s.restore(&snapshot);
+    for store in [&s, &Store::open(&snapshot)] {
+        assert_eq!(store.query::<&Speed>().one().0, late);
+        assert_eq!(store.query::<&Place>().without::<Speed>().one().0, first);
+        assert_eq!(store.query::<(&Place, Option<&Speed>)>().iter().count(), 2);
+    }
+    s.restore(&empty);
+    assert_eq!(s.query::<&Speed>().iter().count(), 0);
+    s.insert(first, Speed(5.));
+    assert_eq!(s.query::<&Speed>().one().0, first);
+}
+
+#[test]
+#[ignore = "release sparse query measurement"]
+fn measure_one_late_page() {
+    for n in [1024, 8192] {
+        let (s, _) = late_column(n);
+        let start = std::time::Instant::now();
+        for _ in 0..100_000 {
+            std::hint::black_box(&s).query::<&Place>().for_each(|v| {
+                std::hint::black_box(v.0);
+            });
+        }
+        eprintln!(
+            "sparse {n} ns/query {}",
+            start.elapsed().as_nanos() / 100_000
+        );
+    }
+}

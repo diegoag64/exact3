@@ -187,3 +187,42 @@ fn full_mark_walk_is_refused_even_with_correct_indexes() {
         .is_err()
     );
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn push_and_swap_removal_use_the_prepared_leaves() {
+    for n in [1024, 8192] {
+        let mut v: PagedVec<u32> = (0..n).collect();
+        let work = v.work();
+        for extra in [false, true] {
+            work.reset();
+            if extra {
+                std::hint::black_box(v.get(n - 1));
+            }
+            v.push(n);
+            let push = work.counters().mark_pages_probed();
+            work.reset();
+            if extra {
+                std::hint::black_box(v.get(1));
+            }
+            assert!(v.swap_remove(1).is_some());
+            let remove = work.counters().mark_pages_probed();
+            eprintln!("rows={n} extra={extra} push={push} remove={remove}");
+            assert_eq!([push, remove].map(|n| n == 0), [!extra; 2]);
+        }
+    }
+}
+
+#[test]
+fn erased_rows_never_supply_the_tail_of_a_dense_removal() {
+    for (size, dst) in [(4, 1), (513, 1)] {
+        let mut v: PagedVec<u32> = (0..size).collect();
+        v.erase(size - 1);
+        assert_eq!(v.swap_remove(size - 1), None);
+        let before = v.clone();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| v.swap_remove(dst)));
+        assert!(result.is_err());
+        assert_eq!(v.len(), size);
+        assert_eq!(v.get(dst), before.get(dst));
+    }
+}

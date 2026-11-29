@@ -96,7 +96,7 @@ impl Schedule {
     /// The next event, if it is due by `until`. Reading writes nothing, so a tick
     /// with nothing due leaves the schedule unchanged.
     pub fn next_due(&self, until: u64) -> Option<Due> {
-        let (&due, _) = self.queue.iter().next()?;
+        let &due = self.queue.first_key()?;
         (due.at <= until).then_some(due)
     }
 }
@@ -132,12 +132,17 @@ pub struct Ran {
 /// Runs every event due at or before garden tick `until`, in order: what each tick
 /// does, and what bringing a closed garden forward does over its whole span.
 pub fn run_due(w: &mut World, seeded: Seeded, until: u64) -> Ran {
+    if w.resource::<Schedule>().next_due(until).is_none() {
+        return Ran::default();
+    }
     let mut ran = Ran::default();
     loop {
-        let next = w.resource::<Schedule>().next_due(until);
-        let Some(due) = next else { break };
-        let event = w.resource_mut::<Schedule>().queue.remove(&due);
-        let (at, event) = (due.at, event.expect("the event just read"));
+        let next = w
+            .resource_mut::<Schedule>()
+            .queue
+            .pop_first_if(|d| d.at <= until);
+        let Some((due, event)) = next else { break };
+        let at = due.at;
         ran.events += 1;
         match event {
             Event::Grow(plant) => crate::garden::grow(w, seeded, plant, at),

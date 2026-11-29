@@ -163,32 +163,48 @@ pub trait Bundle: bundle::Sealed {
 }
 
 mod bundle {
-    /// Implemented by the bundles this crate provides, and by no other.
-    pub trait Sealed {}
+    use super::Store;
+
+    /// Constructed only after the store has established that the entity is live.
+    pub struct Destination<'a> {
+        pub(super) store: &'a mut Store,
+        pub(super) index: u32,
+    }
+
+    pub trait Sealed {
+        fn write(self, destination: Destination<'_>);
+    }
 }
 
-impl bundle::Sealed for () {}
-impl<C: Stored> bundle::Sealed for C {}
-
-impl Bundle for () {
-    fn insert(self, _: &mut Store, _: Entity) {}
-}
-
-impl<C: Stored> Bundle for C {
+impl<B: bundle::Sealed> Bundle for B {
     fn insert(self, store: &mut Store, entity: Entity) {
-        store.insert(entity, self);
+        store.live(entity);
+        self.write(bundle::Destination {
+            store,
+            index: entity.index,
+        });
+    }
+}
+
+impl bundle::Sealed for () {
+    fn write(self, _: bundle::Destination<'_>) {}
+}
+
+impl<C: Stored> bundle::Sealed for C {
+    #[inline]
+    fn write(self, dst: bundle::Destination<'_>) {
+        dst.store.insert_live(dst.index, self);
     }
 }
 
 macro_rules! bundle {
     ($($T:ident),+) => {
-        impl<$($T: Stored),+> bundle::Sealed for ($($T,)+) {}
-
-        impl<$($T: Stored),+> Bundle for ($($T,)+) {
+        impl<$($T: Stored),+> bundle::Sealed for ($($T,)+) {
             #[allow(non_snake_case)]
-            fn insert(self, store: &mut Store, entity: Entity) {
+            #[inline]
+            fn write(self, dst: bundle::Destination<'_>) {
                 let ($($T,)+) = self;
-                $(store.insert(entity, $T);)+
+                $(dst.store.insert_live(dst.index, $T);)+
             }
         }
     };
@@ -464,7 +480,7 @@ impl Store {
             index,
             generation: self.generation(index),
         };
-        bundle.insert(self, entity);
+        bundle.write(bundle::Destination { store: self, index });
         entity
     }
 
@@ -502,9 +518,15 @@ impl Store {
     #[track_caller]
     pub fn insert<C: Stored>(&mut self, entity: Entity, value: C) {
         self.live(entity);
+        self.insert_live(entity.index, value);
+    }
+
+    #[inline]
+    #[track_caller]
+    fn insert_live<C: Stored>(&mut self, index: u32, value: C) {
         let slot = self.slot::<C>();
         // SAFETY: `slot` checked that the column holds `C`.
-        unsafe { self.columns[slot].insert(entity.index, value) };
+        unsafe { self.columns[slot].insert(index, value) };
     }
 
     /// Takes a component off an entity.

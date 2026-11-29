@@ -116,7 +116,7 @@ impl<Q: Dense> Query<'_, Q> {
             }
         }
         let mut words = [0u64; 8];
-        for page in 0..cursor.last {
+        for page in cursor.first_page..cursor.last {
             if !(cursor.enter(page, false) && cursor.page_words(&mut words)) {
                 continue;
             }
@@ -259,7 +259,7 @@ impl Drop for Publish<'_> {
             None => return,
         };
         let (cursor, mut words) = (&mut self.cursor, [0u64; 8]);
-        for page in 0..self.pages {
+        for page in cursor.first_page..self.pages {
             if cursor.enter(page, false) && cursor.page_words(&mut words) {
                 let words = &words[..cursor.words];
                 cursor

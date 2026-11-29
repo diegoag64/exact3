@@ -5,7 +5,8 @@
       {"bytes": 344, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
       {"bytes": 208, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 294, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
-      {"bytes": 328, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
+      {"bytes": 328, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 245, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
     ]
   },
   "stable": {
@@ -32,7 +33,8 @@
       {"bytes": 246, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 129, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
       {"bytes": 273, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
-      {"bytes": 251, "for": "a stored type's mismatch and absence refuse by a code and the column's index in a delivery, so that a stable delivery holds no type name"}
+      {"bytes": 251, "for": "a stored type's mismatch and absence refuse by a code and the column's index in a delivery, so that a stable delivery holds no type name"},
+      {"bytes": 791, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
     ],
     "tierAllowance": {"bytes": 8192, "for": "every capability crate the tier admits, linked with Lantern Field's own rules and content, reads over the tier's budget for those crates"}
   },
@@ -42,7 +44,8 @@
       {"bytes": 52, "for": "typed particle frame selection with the region and report evaluators omitted from the drawing page"},
       {"bytes": 221, "for": "The shared clip interpolation and bounded model admission define the delivery bytes."},
       {"bytes": 208, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
-      {"bytes": 473, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
+      {"bytes": 473, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 797, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
     ],
     "tierAllowance": {"bytes": 48128, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, over Lantern Field's own excess on nightly"}
   },
@@ -70,7 +73,8 @@
     "total": 277127,
     "grow": [
       {"bytes": 600, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
-      {"bytes": 465, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"}
+      {"bytes": 465, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
+      {"bytes": 1011, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
     ]
   },
   "belfry-stable": {
@@ -79,7 +83,8 @@
       {"bytes": 163, "for": "The shared clip interpolation and bounded model admission define the delivery bytes."},
       {"bytes": 533, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
       {"bytes": 482, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
-      {"bytes": 271, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
+      {"bytes": 271, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 154, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
     ],
     "tierAllowance": {"bytes": 16384, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
   },
@@ -89,7 +94,8 @@
       {"bytes": 273, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
       {"bytes": 3061, "for": "late pictures for sprites and tiles: the pictures example has file pictures that arrive after its first frame, and carries the pending record, the shelf wait and the resolution for them"},
       {"bytes": 249, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
-      {"bytes": 317, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
+      {"bytes": 317, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 603, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
     ]
   },
   "easel-stable": {
@@ -98,7 +104,8 @@
       {"bytes": 457, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
       {"bytes": 3196, "for": "late pictures for sprites and tiles: the pictures example has file pictures that arrive after its first frame, and carries the pending record, the shelf wait and the resolution for them"},
       {"bytes": 300, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
-      {"bytes": 319, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
+      {"bytes": 319, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 481, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
     ]
   },
   "drift-kept-nightly": {
@@ -135,7 +142,8 @@
     "grow": [
       {"bytes": 596, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
       {"bytes": 269, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
-      {"bytes": 278, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
+      {"bytes": 278, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 469, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
     ]
   },
   "sounding-kept-stable": {
@@ -154,7 +162,8 @@
       {"bytes": 349, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
       {"bytes": 181, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 288, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
-      {"bytes": 422, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
+      {"bytes": 422, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 156, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
     ]
   },
   "host-count-stable": {
@@ -173,7 +182,8 @@
       {"bytes": 294, "for": "the reset prompt only while a refused save is held and the page's declared time away, captured with its save and admitted before the next tick"},
       {"bytes": 1826, "for": "the look-row reader and the picture's daylight, night, framing and tone rows"},
       {"bytes": 1226, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
-      {"bytes": 3159, "for": "bloom, which this game registers before its grade and tone map, and its lanterns and ripe gold fruit glowing when the garden is dark"}
+      {"bytes": 3159, "for": "bloom, which this game registers before its grade and tone map, and its lanterns and ripe gold fruit glowing when the garden is dark"},
+      {"bytes": 1436, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
     ]
   },
   "plant-life-stable": {
@@ -182,7 +192,8 @@
       {"bytes": 18, "for": "the reset prompt only while a refused save is held and the page's declared time away, captured with its save and admitted before the next tick"},
       {"bytes": 2412, "for": "the look-row reader and the picture's daylight, night, framing and tone rows"},
       {"bytes": 338, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
-      {"bytes": 3635, "for": "bloom, which this game registers before its grade and tone map, and its lanterns and ripe gold fruit glowing when the garden is dark"}
+      {"bytes": 3635, "for": "bloom, which this game registers before its grade and tone map, and its lanterns and ripe gold fruit glowing when the garden is dark"},
+      {"bytes": 895, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
     ],
     "tierAllowance": {"bytes": 52224, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the bloom and the garden's glow this game registers"}
   },
@@ -202,7 +213,8 @@
       {"bytes": 301, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
       {"bytes": 256, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 320, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
-      {"bytes": 351, "for": "a stored type's mismatch and absence refuse by a code and the column's index in a delivery, so that a stable delivery holds no type name"}
+      {"bytes": 351, "for": "a stored type's mismatch and absence refuse by a code and the column's index in a delivery, so that a stable delivery holds no type name"},
+      {"bytes": 141, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
     ]
   },
   "look-rows-plain-stable": {

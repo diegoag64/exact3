@@ -105,6 +105,7 @@ pub trait Stored: Component + Clone {}
 
 /// Finds a declared list's slot; an absent list names the registration fix.
 #[doc(hidden)]
+#[inline]
 pub fn listed_slot(bases: &[(ListId, u32)], list: ListId, index: u32, name: &str) -> usize {
     let base = bases.iter().find(|(id, _)| *id == list).unwrap_or_else(|| {
         panic!("`{name}` belongs to a list this game does not register; add its crate's `list()` to the game's registration")

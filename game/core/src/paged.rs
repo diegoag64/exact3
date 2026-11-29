@@ -202,14 +202,13 @@ impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> PagedMap<K, V> {
         old
     }
     fn insert_row(&mut self, key: K, value: V) -> Option<V> {
-        if let Some((_, &at)) = self.index.get(&key) {
+        let next = self.rows.as_ref().map_or(0, |rows| rows.len());
+        if let Some(at) = self.index.insert_if_absent(key, next) {
             Some(match Self::SET {
                 true => self.unit.replace(value).expect("a set's value"),
                 false => std::mem::replace(&mut self.rows_mut().get_mut(at).unwrap().value, value),
             })
         } else {
-            self.index
-                .insert(key, self.rows.as_ref().map_or(0, |rows| rows.len()));
             assert!(!self.fault_is(2), "seeded allocation failure");
             let _shared = self.fault_is(3).then(|| self.rows.clone());
             match Self::SET {
@@ -219,34 +218,55 @@ impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> PagedMap<K, V> {
             None
         }
     }
+    fn remove_slot(&mut self, stored: K, at: u32) -> V {
+        if Self::SET {
+            return *self.at(&stored, at).1;
+        }
+        let _shared = self.fault_is(3).then(|| self.rows.clone());
+        assert!(!self.fault_is(2), "seeded allocation failure");
+        if self.fault_is(1) {
+            let value = *self.at(&stored, at).1;
+            self.rows_mut().erase(at);
+            return value;
+        }
+        let (removed, moved) = self.rows_mut().swap_remove_pair(at).unwrap();
+        if let Some(tail) = moved {
+            self.index.update_slot(&tail.key, at);
+        }
+        removed.value
+    }
     pub fn remove(&mut self, key: &K) -> Option<V> {
         self.check();
         self.poisoned = true;
-        let old = if let Some((stored, &at)) = self.index.get(key) {
-            let value = *self.at(stored, at).1;
-            self.index.remove(key);
-            if !Self::SET {
-                let last = self.rows().len() - 1;
-                if at != last && !self.fault_is(1) {
-                    self.index.insert(self.rows().get(last).unwrap().key, at);
-                }
-                let _shared = self.fault_is(3).then(|| self.rows.clone());
-                assert!(!self.fault_is(2), "seeded allocation failure");
-                if self.fault_is(1) {
-                    self.rows_mut().erase(at);
-                } else {
-                    self.rows_mut().swap_remove(at);
-                }
-            }
-            Some(value)
-        } else {
-            None
-        };
+        let old = self
+            .index
+            .remove_entry(key)
+            .map(|(stored, at)| self.remove_slot(stored, at));
         self.poisoned = false;
         old
     }
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.entries(None)
+    }
+    /// The least key in the map, if any.
+    pub fn first_key(&self) -> Option<&K> {
+        self.check();
+        self.index.first_key()
+    }
+    /// Removes and returns the least entry when `pred` accepts its key, leaving
+    /// the map untouched otherwise.
+    pub fn pop_first_if(&mut self, pred: impl FnOnce(&K) -> bool) -> Option<(K, V)> {
+        self.check();
+        if !pred(self.index.first_key()?) {
+            return None;
+        }
+        self.poisoned = true;
+        let popped = self.index.pop_first().map(|(stored, at)| {
+            let value = self.remove_slot(stored, at);
+            (stored, value)
+        });
+        self.poisoned = false;
+        popped
     }
     fn entries(&self, from: Option<&K>) -> impl Iterator<Item = (&K, &V)> {
         self.check();

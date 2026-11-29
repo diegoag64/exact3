@@ -95,8 +95,8 @@ fn fruit_frame(read: &Read, e: Entity, f: &Fruit) -> Pose {
             .compose(at(look::fruit_offset(f.kind, f.slot)))
             .translation)
     });
-    let world = read.get::<WorldPose>(e).map(|p| at(p.0.translation));
-    on.or(world).unwrap_or(Pose::IDENTITY)
+    on.or_else(|| read.get::<WorldPose>(e).map(|p| at(p.0.translation)))
+        .unwrap_or(Pose::IDENTITY)
 }
 
 /// Every look of the picture.

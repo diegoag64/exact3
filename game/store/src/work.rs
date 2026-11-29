@@ -128,6 +128,8 @@ counts! {
     mark_passes = MarkPasses;
     /// Directory cells a staging made or walked.
     staged_cells = StagedCells;
+    /// Page entries a query attempted, including pages absent from a required column.
+    query_pages_probed = QueryPagesProbed;
 }
 
 impl Counters {
@@ -303,6 +305,8 @@ pub enum Fault {
     StagedByIndex,
     /// A commit panics after its first row lands.
     CommitPanics,
+    /// A query enters every page before the first allocated required page.
+    QueryScanFromZero,
 }
 
 impl Fault {

@@ -176,6 +176,8 @@ pub struct Column {
     retired: RefCell<Vec<Slot>>,
     pub(crate) shared: Rc<Shared>,
     shift: u32,
+    /// Least allocated page, or usize::MAX when the table is empty.
+    pub(crate) first_page: usize,
 }
 
 /// A whole column held for reading while it is hashed, saved or read by pages. No
@@ -215,9 +217,13 @@ impl Column {
             retired: RefCell::default(),
             shared,
             shift,
+            first_page: usize::MAX,
         };
         let revision = column.shared.advance();
         for page in 0..column.table.slots.len() {
+            if !column.table.slot(page).ptr.is_null() {
+                column.first_page = column.first_page.min(page);
+            }
             column.ready(page);
             column.replaced(page, revision);
         }
@@ -607,6 +613,7 @@ impl Column {
         if self.page(page).is_null() {
             let slot = self.table.kind.alloc(self.work());
             self.table.slots[page].set(slot);
+            self.first_page = self.first_page.min(page);
         }
     }
 
@@ -776,8 +783,13 @@ impl Column {
     pub(crate) fn install(&mut self, table: Table, revision: u64) -> (Table, u64) {
         self.close();
         let mut changed = 0;
+        self.first_page = usize::MAX;
         for page in 0..self.sides.len() {
-            if self.table.slot(page).ptr != table.slot(page).ptr {
+            let incoming = table.slot(page).ptr;
+            if !incoming.is_null() {
+                self.first_page = self.first_page.min(page);
+            }
+            if self.table.slot(page).ptr != incoming {
                 self.replaced(page, revision);
                 changed += 1;
             }

@@ -160,22 +160,40 @@ pub fn grow(w: &mut World, seeded: Seeded, e: Entity, at: u64) {
         return;
     }
     p.stage = (p.stage + 1).min(MATURE);
-    *w.require_mut::<Plant>(e) = p;
     if p.stage < MATURE {
+        *w.require_mut::<Plant>(e) = p;
         w.resource_mut::<Schedule>()
             .push(p.next_stage(), Event::Grow(e));
         return;
     }
-    for slot in 0..crop(p.kind).slots {
-        bear(w, seeded, e, slot, at);
+    let placement = w.resource::<crate::Rules>().placement;
+    let slots = crop(p.kind).slots;
+    for slot in 0..slots {
+        bear_with(w, seeded, e, &mut p, placement, slot, at);
     }
-    w.require_mut::<Plant>(e).fed = false;
+    p.fed = false;
+    *w.require_mut::<Plant>(e) = p;
 }
 
 /// Sets an unripe fruit in a plant's slot and schedules its ripening; a
 /// single-harvest crop's fruit ripens as it appears.
 pub fn bear(w: &mut World, seeded: Seeded, plant: Entity, slot: u8, at: u64) -> Entity {
-    let p = *w.require::<Plant>(plant);
+    let mut p = *w.require::<Plant>(plant);
+    let placement = w.resource::<crate::Rules>().placement;
+    let e = bear_with(w, seeded, plant, &mut p, placement, slot, at);
+    w.require_mut::<Plant>(plant).fruits[slot as usize] = Some(e);
+    e
+}
+
+fn bear_with(
+    w: &mut World,
+    seeded: Seeded,
+    plant: Entity,
+    p: &mut Plant,
+    placement: Placement,
+    slot: u8,
+    at: u64,
+) -> Entity {
     let c = crop(p.kind);
     let ripe_at = at + seconds(u64::from(c.fruit_s));
     let fruit = Fruit {
@@ -191,7 +209,6 @@ pub fn bear(w: &mut World, seeded: Seeded, plant: Entity, slot: u8, at: u64) -> 
         muts: 0,
     };
     let offset = fruit_offset(p.kind, slot);
-    let placement = w.resource::<crate::Rules>().placement;
     let e = match placement {
         Placement::World => w.spawn((fruit, placed(plant_anchor(p.tile) + offset))),
         Placement::Child => {
@@ -201,7 +218,7 @@ pub fn bear(w: &mut World, seeded: Seeded, plant: Entity, slot: u8, at: u64) -> 
             e
         }
     };
-    w.require_mut::<Plant>(plant).fruits[slot as usize] = Some(e);
+    p.fruits[slot as usize] = Some(e);
     w.resource_mut::<Census>().fruit += 1;
     if ripe_at <= at {
         ripen(w, seeded, e, at);

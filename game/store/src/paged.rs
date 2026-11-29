@@ -233,7 +233,6 @@ impl<T: Data + Copy + 'static> PagedVec<T> {
     }
     fn prepare(&mut self, index: u32) -> (*mut T, &mut Node) {
         let row = index as usize % self.kind.rows;
-        let work = self.work.clone();
         #[cfg(debug_assertions)]
         let serial = {
             let serial = self
@@ -248,6 +247,7 @@ impl<T: Data + Copy + 'static> PagedVec<T> {
         let skip = self.fault == Some(PagedFault::SkipCopy);
         #[cfg(not(debug_assertions))]
         let skip = false;
+        self.work.add(Count::RowsWritten, 1);
         let leaf = self.leaf_mut(index);
         #[cfg(debug_assertions)]
         {
@@ -257,14 +257,13 @@ impl<T: Data + Copy + 'static> PagedVec<T> {
         let mut slot = table.slot(0);
         if !skip && table.kind.shared(slot.id) {
             // SAFETY: the old table holds the source; the new page is exclusively owned.
-            let copied = unsafe { table.kind.copy(slot, &work) };
+            let copied = unsafe { table.kind.copy(slot, &leaf.work) };
             table.slots[0].set(copied);
             table.kind.release(slot);
             slot = copied;
-            work.add(Count::PagesCopied, 1);
-            work.add(Count::BytesCopied, table.kind.page_bytes());
+            leaf.work.add(Count::PagesCopied, 1);
+            leaf.work.add(Count::BytesCopied, table.kind.page_bytes());
         }
-        work.add(Count::RowsWritten, 1);
         // SAFETY: row is within the page; the caller initializes or accesses it under &mut self.
         let ptr = unsafe { table.kind.row(slot.ptr, row).cast() };
         (ptr, leaf)
@@ -298,13 +297,12 @@ impl<T: Data + Copy + 'static> PagedVec<T> {
             self.levels += 1;
         }
         let index = self.len;
-        let ptr = self.prepare(index).0;
-        // SAFETY: prepare owns the page and the appended row is absent; Copy has no destructor.
-        unsafe { ptr.write(value) };
-        let table = self.leaf(index).table.as_ref().unwrap();
         let row = index as usize % self.kind.rows;
-        // SAFETY: the initialized row's presence is set in this vector's owned page.
+        let (ptr, leaf) = self.prepare(index);
+        let table = leaf.table.as_ref().unwrap();
+        // SAFETY: prepare owns the page and the appended row is absent; Copy has no destructor.
         unsafe {
+            ptr.write(value);
             let mask = &Kind::mask(table.slot(0).ptr)[row / 64];
             mask.set(mask.get() | (1 << (row % 64)));
         }
@@ -316,9 +314,9 @@ impl<T: Data + Copy + 'static> PagedVec<T> {
         if self.get(index).is_none() {
             return;
         }
-        self.prepare(index);
-        let table = self.leaf(index).table.as_ref().unwrap();
         let row = index as usize % self.kind.rows;
+        let (_, leaf) = self.prepare(index);
+        let table = leaf.table.as_ref().unwrap();
         // SAFETY: the page is owned and the row is Copy, so clearing presence drops no resource.
         unsafe {
             let mask = &Kind::mask(table.slot(0).ptr)[row / 64];
@@ -327,21 +325,54 @@ impl<T: Data + Copy + 'static> PagedVec<T> {
     }
     /// Removes a dense row, moving the last into its slot and retiring empty tail pages.
     pub fn swap_remove(&mut self, index: u32) -> Option<T> {
-        let value = *self.get(index)?;
-        let last = self.len - 1;
-        let tail = *self.get(last).unwrap();
-        self.prepare(last);
-        let destination = (index != last).then(|| self.prepare(index).0);
-        let table = self.leaf(last).table.as_ref().unwrap();
-        let row = last as usize % self.kind.rows;
-        // SAFETY: both paths and pages are owned before any write; Copy rows run no user code.
-        unsafe {
-            let mask = &Kind::mask(table.slot(0).ptr)[row / 64];
-            if let Some(ptr) = destination {
-                ptr.write(tail);
-            }
-            mask.set(mask.get() & !(1 << (row % 64)));
+        self.swap_remove_pair(index).map(|(removed, _)| removed)
+    }
+    /// Also returns the moved row so a keyed caller can update its directory.
+    #[doc(hidden)]
+    pub fn swap_remove_pair(&mut self, index: u32) -> Option<(T, Option<T>)> {
+        if index >= self.len {
+            return None;
         }
+        let last = self.len - 1;
+        let rows = self.kind.rows as u32;
+        let (dst_row, tail_row) = (index % rows, last % rows);
+        let (dst, leaf) = self.prepare(index);
+        let table = leaf.table.as_ref().unwrap();
+        if !table.has(dst_row) {
+            return None;
+        }
+        let tail_table = if index / rows == last / rows {
+            #[cfg(debug_assertions)]
+            {
+                leaf.marks[tail_row as usize] = leaf.marks[dst_row as usize];
+            }
+            table
+        } else {
+            self.prepare(last).1.table.as_ref().unwrap()
+        };
+        assert!(
+            tail_table.has(tail_row),
+            "dense removal requires a present tail"
+        );
+        let page = tail_table.slot(0).ptr;
+        // SAFETY: both rows have presence bits. Each page is exclusively owned.
+        // Preparing a different leaf cannot move the destination's pooled allocation.
+        // Both reads precede either write, including when the two rows coincide.
+        let (value, moved) = unsafe {
+            let value = dst.read();
+            let moved = (index != last).then(|| {
+                let tail = tail_table
+                    .kind
+                    .row(page, tail_row as usize)
+                    .cast::<T>()
+                    .read();
+                dst.write(tail);
+                tail
+            });
+            let mask = &Kind::mask(page)[tail_row as usize / 64];
+            mask.set(mask.get() & !(1 << (tail_row % 64)));
+            (value, moved)
+        };
         self.len = last;
         if last > 0 && (last as usize).is_multiple_of(self.kind.rows) {
             fn trim(node: &mut Rc<Node>, page: u32, levels: u32) {
@@ -362,7 +393,7 @@ impl<T: Data + Copy + 'static> PagedVec<T> {
                 self.levels -= 1;
             }
         }
-        Some(value)
+        Some((value, moved))
     }
     pub fn iter(&self) -> impl Iterator<Item = &T> {
         (0..self.len).filter_map(|i| self.get(i))

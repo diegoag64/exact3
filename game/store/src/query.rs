@@ -392,8 +392,8 @@ impl<'w, Q: Fetch> Query<'w, Q> {
             (cursor, shuffled)
         };
         Iter {
+            page: cursor.first_page.wrapping_sub(1),
             cursor,
-            page: usize::MAX,
             word: usize::MAX - 1,
             bits: 0,
             low: 0,
@@ -510,6 +510,8 @@ pub(crate) struct Cursor<'q> {
     gens_page: *mut u8,
     /// The index of the current page's first row.
     pub(crate) first: u32,
+    /// No required match is possible on an earlier page.
+    pub(crate) first_page: usize,
     /// The pages to scan: no required column has a page at or past it.
     pub(crate) last: usize,
     pub(crate) words: usize,
@@ -537,15 +539,20 @@ impl<'q> Cursor<'q> {
             }
         }
         holding.take(store, plan, at, whole);
+        let mut first_page = 0;
         let mut last = usize::MAX;
+        let mut require = |column: &Column| {
+            first_page = first_page.max(column.first_page);
+            last = last.min(column.pages());
+        };
         for i in 0..plan.len {
             if plan.required >> i & 1 == 1 {
-                last = last.min(plan.column(i).pages());
+                require(plan.column(i));
             }
         }
         for i in 0..plan.filtered {
             if plan.excluded >> i & 1 == 0 {
-                last = last.min(plan.filter_column(i).pages());
+                require(plan.filter_column(i));
             }
         }
         let gens = store.generations();
@@ -557,6 +564,11 @@ impl<'q> Cursor<'q> {
             filters: [std::ptr::null_mut(); FILTERS],
             gens_page: std::ptr::null_mut(),
             first: 0,
+            first_page: if store.work().fault(Fault::QueryScanFromZero) {
+                0
+            } else {
+                first_page.min(last)
+            },
             last,
             words: gens.kind().rows / 64,
             shift: gens.kind().rows.trailing_zeros(),
@@ -565,7 +577,7 @@ impl<'q> Cursor<'q> {
 
     #[inline(always)]
     fn scan_rows(&mut self, entities: bool, mut row: impl FnMut(&Self, usize)) {
-        for page in 0..self.last {
+        for page in self.first_page..self.last {
             if !self.enter(page, entities) {
                 continue;
             }
@@ -584,6 +596,7 @@ impl<'q> Cursor<'q> {
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
     pub(crate) fn enter(&mut self, page: usize, entities: bool) -> bool {
+        self.work.add(Count::QueryPagesProbed, 1);
         if entities {
             self.gens_page = self.gens.page(page);
             if self.gens_page.is_null() {
