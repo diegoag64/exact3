@@ -1,0 +1,7 @@
+check = "bun game/3d/tests/page.mjs --animated"
+
+gate = false
+
+paths = ["game/3d", "game/render-core", "game/clips", "game/asset", "game/post", "game/web", "gpu"]
+
+reason = "The lamp-free animated page contains sockets in both native and browser frames and meets the delivery ceilings under both toolchains."

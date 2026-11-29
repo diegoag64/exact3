@@ -112,6 +112,7 @@ struct State {
 }
 
 pub trait Motion {
+    fn sockets(&self) -> bool;
     fn admit(
         &self,
         arrival: &mut Arrival,
@@ -127,6 +128,26 @@ pub trait Motion {
     fn row(&mut self, scope: Option<ViewId>, owner: &Owner, model: Option<u64>) -> Option<u32>;
     fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>);
     fn frame(&mut self, at: &FrameAt, out: &mut exact_game_render_core::FrameData<'_>);
+    fn until(&self, view: ViewId) -> Option<exact_game_core::Tick>;
+    fn lamps(
+        &mut self,
+        lamps: &mut crate::lamps::Lamps,
+        hooks: &crate::lamps::Hooks,
+        at: &FrameAt,
+        out: &mut exact_game_render_core::FrameData<'_>,
+        splits: Option<crate::Shadows>,
+    ) {
+        (hooks.frame)(lamps, at, out, splits);
+    }
+    fn light(
+        &mut self,
+        _scope: Option<ViewId>,
+        _owner: &Owner,
+        _time: (exact_game_core::Tick, f32),
+    ) -> Option<Option<exact_game_asset::skeleton::Matrix>> {
+        None
+    }
+    fn stand(&mut self, _scope: Option<ViewId>, _owner: &Owner, _blended: bool) {}
     fn forget(&mut self, view: ViewId);
     fn report(
         &mut self,
@@ -136,7 +157,7 @@ pub trait Motion {
         at: (Option<ViewId>, (exact_game_core::Tick, f32)),
         view: &ViewMath,
     ) -> Option<Option<Placed>>;
-    fn refusals(&self, out: &mut Reported<'_>);
+    fn refusals(&mut self, out: &mut Reported<'_>);
 }
 
 /// Checked catalogue places shared by the lit producer and group arrival.
@@ -371,6 +392,55 @@ macro_rules! attached {
 }
 attached!((););
 attached!(M; <M: Moving>);
+
+impl Solids {
+    pub(crate) fn sockets(&self) -> bool {
+        false
+    }
+}
+impl<M: Moving> Solids<M> {
+    pub(crate) fn sockets(&self) -> bool {
+        self.models
+            .as_ref()
+            .is_some_and(|(m, _)| m.motion.animation().borrow().sockets())
+    }
+}
+impl<M: Moving> Attached<M> {
+    pub(super) fn stand(&self, scope: Option<ViewId>, owner: &Owner, blended: bool) {
+        self.motion
+            .animation()
+            .borrow_mut()
+            .stand(scope, owner, blended);
+    }
+
+    pub(super) fn until(&self, view: ViewId) -> Option<exact_game_core::Tick> {
+        self.motion.animation().borrow().until(view)
+    }
+    pub(super) fn lamps(
+        &self,
+        lamps: &mut crate::lamps::Lamps,
+        hooks: &crate::lamps::Hooks,
+        at: &FrameAt,
+        out: &mut exact_game_render_core::FrameData<'_>,
+        splits: Option<crate::Shadows>,
+    ) {
+        self.motion
+            .animation()
+            .borrow_mut()
+            .lamps(lamps, hooks, at, out, splits);
+    }
+    pub(super) fn light(
+        &self,
+        scope: Option<ViewId>,
+        owner: &Owner,
+        time: (exact_game_core::Tick, f32),
+    ) -> Option<Option<exact_game_asset::skeleton::Matrix>> {
+        self.motion
+            .animation()
+            .borrow_mut()
+            .light(scope, owner, time)
+    }
+}
 
 macro_rules! models {
     ($mode:ty, $hooks:path; $($generic:tt)*) => {

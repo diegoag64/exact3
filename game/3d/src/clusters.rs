@@ -11,6 +11,7 @@ pub(crate) struct Light {
     pub data: [f32; 16],
 }
 impl Light {
+    #[inline(always)]
     pub fn new(l: Lamp, cone: [f32; 2], p: Pose) -> Self {
         let d = p.rotation.rotate(-Vec3::Z);
         let p = p.translation;
@@ -127,6 +128,7 @@ impl Projection {
         }
         b
     }
+    #[inline(always)]
     fn score(&self, cell: usize, l: &Light, p: Vec3, direction: Vec3) -> f32 {
         let z = cell / 144;
         let far = if !self.ortho && z == 23 {
@@ -163,6 +165,7 @@ impl Projection {
         l.data[4].max(l.data[5]).max(l.data[6]) * l.data[7] * window * window / d2.max(0.0001)
             * cone
     }
+    #[inline(always)]
     fn header(&self, splits: [f32; 4]) -> [f32; 16] {
         let p = self.camera.pose.translation;
         let f = self.camera.pose.rotation.rotate(-Vec3::Z);
@@ -207,6 +210,7 @@ pub(crate) struct Grid {
     pub work: ClusterWork,
 }
 impl Grid {
+    #[inline(always)]
     pub fn new() -> Self {
         Self {
             camera: None,
@@ -221,6 +225,7 @@ impl Grid {
             work: ClusterWork::default(),
         }
     }
+    #[inline(always)]
     pub fn update(
         &mut self,
         at: &FrameAt,
@@ -394,6 +399,7 @@ impl Grid {
     }
 }
 
+#[inline(always)]
 pub(crate) fn nearest(at: &FrameAt, lights: &mut Vec<Light>) {
     let projection = Projection::new(at);
     lights.retain(|l| projection.bounds(l) != [0; 6]);

@@ -20,6 +20,9 @@ x86_ran() {
     *) return 1 ;;
   esac
 }
+x86_agrees() {
+  [ -n "$2" ] && [ "$1" = "$2" ]
+}
 
 if [ "${1:-}" = --status-test ]; then
   omitted=$(status_line arm64 no)
@@ -30,9 +33,12 @@ if [ "${1:-}" = --status-test ]; then
   status_valid "$complete" || exit 1
   if x86_ran "$omitted"; then exit 1; fi
   x86_ran "$complete" || exit 1
+  x86_agrees '1 abc' '1 abc' || exit 1
+  if x86_agrees '1 abc' '1 def'; then exit 1; fi
+  if x86_agrees '1 abc' ''; then exit 1; fi
   if status_valid 'architecture-status ran-and-agreed=arm64 did-not-run=x86_64'; then exit 1; fi
   if status_valid 'architecture-status ran-and-agreed=arm64,wasm32 did-not-run=x86_64'; then exit 1; fi
-  echo 'architecture-status-test passed; seeded missing wasm32 leg was refused'
+  echo 'architecture-status-test passed; seeded missing x86-64 and wasm32 legs, empty x86-64 output and differing x86-64 hash were refused'
   exit 0
 fi
 
@@ -64,10 +70,15 @@ bun "$root/scripts/optimizer.mjs" "$temporary/compiler.wasm" "$temporary/optimiz
 
 native_arch=$(uname -m)
 ran_x86=no
-if [ "$native_arch" != x86_64 ]; then
-  echo "x86-64: unavailable on this machine; not a pass" >&2
-else
+if arch -x86_64 /usr/bin/true 2>/dev/null; then
+  x86=$(CARGO_BUILD_JOBS=4 cargo run --quiet --release --manifest-path "$root/Cargo.toml" -p "$package" --example "$drive" --target x86_64-apple-darwin -- run "$encoded")
+  if ! x86_agrees "$native" "$x86"; then
+    printf 'x86-64 architecture hashes differ or did not run\nnative:\n%s\nx86-64:\n%s\n' "$native" "$x86" >&2
+    exit 1
+  fi
   ran_x86=yes
+else
+  echo "x86-64: unavailable on this machine; not a pass" >&2
 fi
 for leg in compiler optimized; do
   if [ "$leg" = compiler ]; then path="$temporary/compiler.wasm"; else path="$temporary/optimized.wasm"; fi

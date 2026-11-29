@@ -27,6 +27,23 @@ mod upload;
 #[path = "animate_clock.rs"]
 mod clock;
 use clock::ClockPair;
+#[path = "socket_motion.rs"]
+mod socket_motion;
+
+#[inline(always)]
+pub(crate) fn socket_models<A: Into<ModelAssets>>(
+    solids: Solids,
+    assets: A,
+    instances: u32,
+    rows: u32,
+) -> Result<(Solids<crate::Animated>, AnimationState), &'static str> {
+    if solids.lamps.is_some() {
+        return Err("A-socket-lamps-order: call socket_models(...), then socket_lamps()");
+    }
+    solids.build_models(assets.into(), instances, rows, |p| {
+        Rc::new(RefCell::new(socket_motion::Sockets::<true>::new(p)))
+    })
+}
 
 /// The playback state left by a tick. Frames sample between the last two ticks
 /// with the named sampler's loop, direction, blend remainder and fade rules.
@@ -53,6 +70,12 @@ pub struct AnimationWork {
     pub nodes: u64,
     pub written: u64,
     pub bytes: u64,
+    pub socket_composed: u64,
+    pub socket_candidates: u64,
+    pub socket_pending: u64,
+    pub socket_visited: u64,
+    pub socket_resolved: u64,
+    pub socket_written: u64,
 }
 
 struct Model {
@@ -89,6 +112,7 @@ struct Palettes {
     playback: Vec<((Option<ViewId>, Owner), ClockPair)>,
     refused: Vec<(Option<ViewId>, Owner)>,
     playing: Vec<usize>,
+    deadlines: Vec<(Option<ViewId>, usize)>,
     views: Vec<View>,
     weights: Vec<u8>,
     weight_revision: u64,
@@ -101,6 +125,8 @@ struct Palettes {
     pipelines: Vec<(PipelineId, PipelineId)>,
     #[cfg(debug_assertions)]
     work: AnimationWork,
+    #[cfg(debug_assertions)]
+    socket_retained: [usize; 2],
 }
 
 impl AnimationState {
@@ -130,6 +156,10 @@ impl AnimationState {
         self.0.borrow().work
     }
     #[cfg(debug_assertions)]
+    pub fn socket_retained(&self) -> [usize; 2] {
+        self.0.borrow().socket_retained
+    }
+    #[cfg(debug_assertions)]
     pub fn clear_work(&self) {
         self.0.borrow_mut().work = AnimationWork::default();
     }
@@ -144,7 +174,17 @@ impl Solids {
         instances: u32,
         rows: u32,
     ) -> Result<(Solids<crate::Animated>, AnimationState), &'static str> {
-        let assets = assets.into();
+        self.build_models(assets.into(), instances, rows, |p| p)
+    }
+    fn build_models(
+        self,
+        assets: ModelAssets,
+        instances: u32,
+        rows: u32,
+        extension: impl FnOnce(
+            Rc<RefCell<Palettes>>,
+        ) -> Rc<RefCell<dyn crate::producer::models::Motion>>,
+    ) -> Result<(Solids<crate::Animated>, AnimationState), &'static str> {
         self.unregistered("animated models", 0);
         let (models_count, vertices) = assets.animation_counts().ok_or("A-animate-capacity")?;
         let matrix_bytes = instances
@@ -184,6 +224,7 @@ impl Solids {
             playback: Vec::new(),
             refused: Vec::new(),
             playing: Vec::new(),
+            deadlines: Vec::new(),
             views: Vec::new(),
             weights: vec![0; 4 + first as usize * 20],
             weight_revision: 1,
@@ -196,14 +237,38 @@ impl Solids {
             pipelines: Vec::new(),
             #[cfg(debug_assertions)]
             work: AnimationWork::default(),
+            #[cfg(debug_assertions)]
+            socket_retained: [0; 2],
         }));
-        let assets = assets.animated(crate::Animated(palettes.clone()));
+        let assets = assets.animated(crate::Animated(extension(palettes.clone())));
         let state = AnimationState(palettes, assets.clone());
         Ok((self.moving_models(assets), state))
     }
 }
 
 impl Palettes {
+    fn active(&mut self, i: usize, playing: bool) {
+        let scope = self.instances[i].as_ref().expect("live instance").scope;
+        let delta = match (self.playing.binary_search(&i), playing) {
+            (Err(at), true) => {
+                self.playing.insert(at, i);
+                true
+            }
+            (Ok(at), false) => {
+                self.playing.remove(at);
+                false
+            }
+            _ => return,
+        };
+        match self.deadlines.binary_search_by_key(&scope, |s| s.0) {
+            Ok(at) if delta => self.deadlines[at].1 += 1,
+            Ok(at) if self.deadlines[at].1 > 1 => self.deadlines[at].1 -= 1,
+            Ok(at) => {
+                self.deadlines.remove(at);
+            }
+            Err(at) => self.deadlines.insert(at, (scope, 1)),
+        }
+    }
     fn find(&self, scope: Option<ViewId>, owner: &Owner) -> Option<usize> {
         self.keys
             .binary_search_by(|(k, _)| (k.0, &k.1).cmp(&(scope, owner)))
@@ -266,13 +331,8 @@ impl Palettes {
         }
         let playing = instance.error.iter().any(Option::is_none)
             && instance.clips.is_some_and(|c| c.active());
-        match (self.playing.binary_search(&i), playing) {
-            (Err(at), true) => self.playing.insert(at, i),
-            (Ok(at), false) => {
-                self.playing.remove(at);
-            }
-            _ => {}
-        }
+        let playing = playing && self.models[instance.model].record.is_some();
+        self.active(i, playing);
         self.dirty(i);
     }
     fn evaluate(&mut self, i: usize, (tick, phase): (Tick, f32)) {
@@ -282,12 +342,12 @@ impl Palettes {
             instance.error[0] = instance.error[1];
             instance.revision = instance.revision.wrapping_add(1);
             instance.sampled = None;
-            if !instance.clips.is_some_and(|c| c.active()) {
-                if let Ok(at) = self.playing.binary_search(&i) {
-                    self.playing.remove(at);
-                }
-            }
         }
+        let playing = instance.error.iter().any(Option::is_none)
+            && instance.clips.is_some_and(|c| c.active())
+            && self.models[instance.model].record.is_some();
+        self.active(i, playing);
+        let instance = self.instances[i].as_mut().expect("live instance");
         let Some(clips) = instance.clips else {
             return;
         };
@@ -346,6 +406,9 @@ impl Palettes {
 }
 
 impl crate::producer::models::Motion for Palettes {
+    fn sockets(&self) -> bool {
+        false
+    }
     fn admit(&self, a: &mut Arrival, digest: u64, bytes: Vec<u8>) -> Result<(), Missed> {
         a.animated_record(digest, bytes)
     }
@@ -450,6 +513,7 @@ impl crate::producer::models::Motion for Palettes {
     }
     fn register(&mut self, r: &mut Registrar<'_>) {
         r.look::<Animate>();
+        r.deadline();
         r.frame_buffer(
             12,
             (u64::from(self.capacity) + self.models.len() as u64) * u64::from(self.stride) * 48,
@@ -499,6 +563,7 @@ impl crate::producer::models::Motion for Palettes {
         let Some(handle) = model else {
             if let Ok(at) = at {
                 let i = self.keys.remove(at).1;
+                self.active(i, false);
                 self.instances[i] = None;
                 self.free.push(i);
                 for view in &mut self.views {
@@ -509,9 +574,6 @@ impl crate::producer::models::Motion for Palettes {
                     if let Some(marked) = view.marked.get_mut(i) {
                         *marked = false;
                     }
-                }
-                if let Ok(at) = self.playing.binary_search(&i) {
-                    self.playing.remove(at);
                 }
             }
             return None;
@@ -590,6 +652,18 @@ impl crate::producer::models::Motion for Palettes {
     fn frame(&mut self, at: &FrameAt, out: &mut FrameData<'_>) {
         draw::frame(self, at, out);
     }
+    fn until(&self, view: ViewId) -> Option<Tick> {
+        [None, Some(view)]
+            .into_iter()
+            .any(|scope| self.deadlines.binary_search_by_key(&scope, |s| s.0).is_ok())
+            .then_some(Tick(u64::MAX))
+            .or_else(|| {
+                self.views
+                    .iter()
+                    .find(|v| v.id == view && !v.dirty.is_empty())
+                    .map(|_| Tick(u64::MAX))
+            })
+    }
     fn forget(&mut self, view: ViewId) {
         self.views.retain(|v| v.id != view);
     }
@@ -603,7 +677,7 @@ impl crate::producer::models::Motion for Palettes {
     ) -> Option<Option<Placed>> {
         draw::report(self, handle, part, posed, at, view)
     }
-    fn refusals(&self, out: &mut Reported<'_>) {
+    fn refusals(&mut self, out: &mut Reported<'_>) {
         let scope = out.view();
         for (view, owner) in &self.refused {
             if *view == scope {

@@ -4,13 +4,19 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'bun:test';
 
-test('architecture comparisons require both wasm legs and refuse either changed digest', async () => {
+test('architecture comparisons run executable x86 on an arm host and both wasm legs', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'game-architecture-legs-'));
   const driver = resolve('game/scripts/architectures');
   const script = async (name, text) => writeFile(join(dir, name), '#!/bin/sh\n' + text, { mode: 0o755 });
   try {
-    await script('cargo', 'case "$*" in *"run "*" -- run "*) echo "0 0x1234 0x5678";; esac\n');
-    await script('uname', 'echo x86_64\n');
+    await script('cargo', `case "$*" in
+      *--target*x86_64*) echo x86_64 >> "$TRACE"
+        [ "$FAULT" != x86-missing ] || exit 1
+        if [ "$FAULT" = x86-changed ]; then echo '0 0x9999 0x5678'; else echo '0 0x1234 0x5678'; fi;;
+      *"run "*" -- run "*) echo '0 0x1234 0x5678';;
+    esac\n`);
+    await script('uname', 'echo arm64\n');
+    await script('arch', '[ "$*" = "-x86_64 /usr/bin/true" ]\n');
     await script('bun', `case "$1" in
       */artifact.mjs) printf '%s\n' "$MODULE"; exit 0;;
       */optimizer.mjs) echo optimized >> "$TRACE"; exit 0;;
@@ -19,20 +25,33 @@ test('architecture comparisons require both wasm legs and refuse either changed 
     echo "$leg" >> "$TRACE"
     if [ "$FAULT" = "$leg" ]; then echo "0 0x9999 0x5678"; else echo "0 0x1234 0x5678"; fi
     `);
-    const accept = async fault => {
+    const accept = async (fault, path = driver) => {
       const trace = join(dir, 'trace');
       const module = join(dir, 'module.wasm');
       await writeFile(trace, '');
       await writeFile(module, 'module');
-      const child = Bun.spawn(['sh', driver, 'fixture', 'drive'], {
+      const child = Bun.spawn(['sh', path, 'fixture', 'drive'], {
         stdout: 'pipe', stderr: 'pipe', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, TRACE: trace, FAULT: fault, MODULE: module },
       });
       const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
       return { code, text: out + err, legs: (await readFile(trace, 'utf8')).trim().split('\n') };
     };
-    const good = await accept('');
-    assert.equal(good.code, 0, good.text);
-    assert(good.legs.includes('compiler') && good.legs.includes('optimized'), 'missing optimized comparison');
+    const check = good => {
+      assert.equal(good.code, 0, good.text);
+      for (const leg of ['x86_64', 'compiler', 'optimized']) assert(good.legs.includes(leg), `missing ${leg} comparison`);
+    };
+    check(await accept(''));
+    const source = await readFile(driver, 'utf8');
+    const skipped = source.replace('if arch -x86_64 /usr/bin/true 2>/dev/null; then', 'if false; then');
+    assert.notEqual(skipped, source);
+    const mutant = join(dir, 'skipped-x86');
+    await writeFile(mutant, skipped);
+    const skippedReading = await accept('', mutant);
+    assert.throws(() => check(skippedReading), /missing x86_64 comparison/);
+    for (const fault of ['x86-missing', 'x86-changed']) {
+      const bad = await accept(fault);
+      assert.notEqual(bad.code, 0, `${fault} mutation was accepted`);
+    }
     for (const fault of ['compiler', 'optimized']) {
       const bad = await accept(fault);
       assert.notEqual(bad.code, 0, `${fault} mutation was accepted`);
@@ -54,7 +73,7 @@ test('the architecture status self-check refuses helpers changed to accept every
     } finally { await rm(dir, { recursive: true, force: true }); }
   };
   assert.equal(await run(original), 0);
-  for (const helper of ['status_valid', 'x86_ran']) {
+  for (const helper of ['status_valid', 'x86_ran', 'x86_agrees']) {
     const seeded = original.replace(new RegExp(`${helper}\\(\\) \\{[\\s\\S]*?\\n\\}`), `${helper}() { return 0;\n}`);
     assert.notEqual(seeded, original, `${helper} seed changes the helper`);
     assert.notEqual(await run(seeded), 0, `${helper} accepting everything passed its self-check`);

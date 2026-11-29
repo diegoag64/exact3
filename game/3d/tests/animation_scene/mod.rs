@@ -155,6 +155,20 @@ pub fn renderer_many(
     Option<AnimationState>,
     Option<exact_game_asset::Missed>,
 ) {
+    renderer_options::<false, false>(args, records, animate, capacity, rows)
+}
+
+pub fn renderer_options<const LAMPS: bool, const SOCKETS: bool>(
+    args: Args,
+    records: Vec<(u64, Vec<u8>)>,
+    animate: bool,
+    capacity: u32,
+    rows: u32,
+) -> (
+    Renderer,
+    Option<AnimationState>,
+    Option<exact_game_asset::Missed>,
+) {
     let entries: Vec<_> = records
         .iter()
         .map(|(handle, bytes)| entry(*handle, bytes))
@@ -162,6 +176,9 @@ pub fn renderer_many(
     let catalogue = exact_game_asset::catalogue::write(256, [0; 2], &entries, &[]);
     let assets = ModelAssets::new(Shelf::default(), &catalogue).unwrap();
     let mut solids = Solids::new();
+    if LAMPS && !SOCKETS {
+        solids.lamps();
+    }
     if args.shadows {
         solids.shape(exact_game_3d::Shape {
             vertices: [(-2.0, -1.4), (2.0, -1.4), (2.0, 1.4), (-2.0, 1.4)]
@@ -174,7 +191,15 @@ pub fn renderer_many(
     }
     let mut r = Renderer::new(Default::default(), 1, 1);
     let (state, refusal) = if animate {
-        let (solids, state) = solids.animated_models(assets, capacity, rows).unwrap();
+        let (mut solids, state) = if SOCKETS {
+            solids.socket_models(assets, capacity, rows)
+        } else {
+            solids.animated_models(assets, capacity, rows)
+        }
+        .unwrap();
+        if LAMPS && SOCKETS {
+            solids.socket_lamps();
+        }
         r.add(solids);
         r.add(Post::builtins().lit());
         let mut arrival = state.assets().group("start", 65536).unwrap();
@@ -203,7 +228,7 @@ pub fn renderer_many(
     (r, state, refusal)
 }
 
-fn entry(handle: u64, bytes: &[u8]) -> Entry {
+pub fn entry(handle: u64, bytes: &[u8]) -> Entry {
     let geometry = if bytes[5] == 2 {
         let len = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         &bytes[40..40 + len]

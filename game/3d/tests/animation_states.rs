@@ -132,7 +132,10 @@ fn a_new_owner_holds_its_clock_until_the_next_tick() {
         1,
         8,
     );
-    let first = state.node(None, &owner(), (sim.tick(), 0.0), 1).unwrap();
+    let first = state.node(None, &owner(), (sim.tick(), 0.5), 1).unwrap();
+    let wrist = first.point(Vec3::ZERO);
+    assert!((wrist.x - core::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
+    assert!((wrist.y - core::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
     for phase in [0.25, 0.75, 1.0] {
         assert_eq!(
             state.node(None, &owner(), (sim.tick(), phase), 1),

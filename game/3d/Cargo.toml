@@ -46,5 +46,9 @@ crate-type = ["cdylib"]
 name = "animated_wasm"
 crate-type = ["cdylib"]
 
+[[example]]
+name = "socket_lamps_wasm"
+crate-type = ["cdylib"]
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_3d_seed_host)', 'cfg(exact_3d_empty_clusters)'] }

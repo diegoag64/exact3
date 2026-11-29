@@ -92,6 +92,18 @@ pub(super) fn report(
     at: (Option<ViewId>, (Tick, f32)),
     view: &ViewMath,
 ) -> Option<Option<Placed>> {
+    report_at(p, handle, part, posed, at, view, Matrix::of(posed.pose))
+}
+
+pub(super) fn report_at(
+    p: &mut Palettes,
+    handle: u64,
+    part: usize,
+    posed: &Posed<'_>,
+    at: (Option<ViewId>, (Tick, f32)),
+    view: &ViewMath,
+    world: Matrix,
+) -> Option<Option<Placed>> {
     let model_index = p.models.binary_search_by_key(&handle, |m| m.handle).ok()?;
     p.models[model_index].record.as_ref()?;
     let i = p.find(at.0, posed.owner);
@@ -120,7 +132,7 @@ pub(super) fn report(
                     * weights.weights[n]
             })
         };
-        let Some([x, y, z]) = view.project(posed.pose.transform(position)) else {
+        let Some([x, y, z]) = view.project(world.point(position)) else {
             return Some(None);
         };
         rect = [

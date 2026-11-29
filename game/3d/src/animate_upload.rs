@@ -86,9 +86,6 @@ pub(super) fn frame(p: &mut Palettes, at: &FrameAt, out: &mut FrameData<'_>) {
         let instance = p.instances[i].as_ref().expect("live instance");
         let key = Some((instance.revision, instance.sampled.map_or(0, |s| s.1)));
         let drawn = &mut p.views[n].drawn[i];
-        if drawn.is_some() && *drawn != key {
-            out.moving();
-        }
         let write = fresh || *drawn != key;
         *drawn = key;
         if write {

@@ -23,6 +23,8 @@
 #![forbid(unsafe_code)]
 
 mod animate;
+mod sockets;
+pub use sockets::{list as socket_list, AtJoint};
 mod cascade;
 pub use animate::{animation_list, Animate, AnimationState};
 mod clusters;

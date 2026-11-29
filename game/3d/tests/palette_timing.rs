@@ -16,20 +16,21 @@ fn palette_stages() {
     println!("stage {stage}; frames {frames}; checksum {check}; elapsed {:?}; processor time is read by the caller", started.elapsed());
 }
 
-mod animation_scene;
 mod device;
+mod socket_scene;
+use socket_scene::animation_scene;
 
 #[test]
 #[ignore = "crowd GPU submission and readback timing runs hourly"]
 fn crowd_device_frames() {
-    let (sim, view, mut r, _) = animation_scene::setup(
-        animation_scene::Args {
+    let (sim, view, mut r, _) = socket_scene::setup_record(
+        socket_scene::Args {
             count: 64,
             playing: 64,
-            shadows: false,
+            crowd: true,
+            ..socket_scene::Args::default()
         },
         animation_scene::unhex(include_str!("crowd.hex")),
-        true,
     );
     let frames: Vec<_> = (0..120)
         .map(|n| animation_scene::frame(&sim, &view, &mut r, (n % 100) as f32 / 100.0, n == 0))
@@ -38,7 +39,7 @@ fn crowd_device_frames() {
     let started = std::time::Instant::now();
     let pictures = device::draw(&mut gpu, &frames);
     println!(
-        "64 characters x 64 entries, {} completed frames including submission and readback: {:?}",
+        "64 characters x 64 entries and 64 sockets, {} completed frames including submission and readback: {:?}",
         pictures.len(),
         started.elapsed()
     );

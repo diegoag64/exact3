@@ -459,6 +459,42 @@ pub(super) mod animated {
                 a.missing.push(pipeline(p));
             }
         }
+        if !a.motion.animation().borrow().sockets() {
+            return;
+        }
+        for sun in 0..=usize::from(solids.shadows.is_some()) {
+            for depth in [false, true] {
+                for kind in 0..6 {
+                    let mut p = if depth {
+                        solids.depth(kind.min(3))
+                    } else {
+                        solids.colour(
+                            kind,
+                            if kind >= 4 {
+                                ["lit_blended", "lit_blended_sun"][sun]
+                            } else {
+                                [
+                                    ["lit_opaque", "lit_cutout"],
+                                    ["lit_opaque_sun", "lit_cutout_sun"],
+                                ][sun][kind / 2]
+                            },
+                        )
+                    };
+                    if !depth && kind >= 4 {
+                        p = p.blend(Blend::Alpha).depth_write(false).back_to_front();
+                    }
+                    if sun == 1 {
+                        let (shadows, parts) = solids.shadows.expect("shadows");
+                        p = if depth {
+                            p.depth_bias(crate::cascade::BIAS.0, crate::cascade::BIAS.1)
+                        } else {
+                            (parts.read)(p, &shadows)
+                        };
+                    }
+                    a.missing.push(pipeline(p));
+                }
+            }
+        }
     }
 
     pub(in crate::producer::models) fn draw<M: Moving>(
@@ -475,7 +511,44 @@ pub(super) mod animated {
             // Owners whose stand-in was written draw it until the model has arrived.
             if !m.ready || a.seeded(SolidsFault::StandInKept) {
                 let key = STAND << 56 | (i as u64) << 40;
-                given += solids.batches((role, &mut *pass), at, key, m.stands.iter().map(|e| e.0));
+                if !a.motion.animation().borrow().sockets() {
+                    given +=
+                        solids.batches((role, &mut *pass), at, key, m.stands.iter().map(|e| e.0));
+                } else {
+                    let drawn = solids.drawn.as_ref().expect("registered producer");
+                    for &((class, shape), _) in &m.stands {
+                        if !colour && (class & (BLENDED | NO_CAST) != 0) {
+                            continue;
+                        }
+                        let kind = if class & BLENDED != 0 {
+                            4 | class as usize & 1
+                        } else {
+                            class as usize & 3
+                        };
+                        let offset = 2 + 2 * usize::from(solids.shadows.is_some());
+                        let p = a.missing[offset
+                            + (if colour { lit } else { sun }) * 12
+                            + usize::from(!colour) * 6
+                            + kind];
+                        let p = a.motion.animation().borrow().pick(p, u64::MAX);
+                        let held = &solids.shapes[shape].1;
+                        let first = key | class << 56 | (shape as u64) << 32;
+                        pass.draw(
+                            Batch::new(p, drawn.solids)
+                                .range(
+                                    if class & MIRRORED == 0 {
+                                        held.first_index
+                                    } else {
+                                        held.reversed
+                                    },
+                                    held.count,
+                                )
+                                .base_vertex(held.base_vertex)
+                                .keys(first..first + (1 << 32)),
+                        );
+                        given += 1;
+                    }
+                }
             }
             // And their parts once it has: the placeholder is drawn of the others.
             let stood = m.ready && !a.seeded(SolidsFault::StoodUndrawn)
@@ -497,13 +570,9 @@ pub(super) mod animated {
                         (false, _) => a.pipelines[a.at[sun][1] + kind],
                     }
                 };
-                let pipeline = a
-                    .motion
-                    .motion()
-                    .filter(|_| m.ready)
-                    .map_or(pipeline, |motion| {
-                        motion.borrow().pick(pipeline, m.entry.handle)
-                    });
+                let pipeline = a.motion.motion().map_or(pipeline, |motion| {
+                    motion.borrow().pick(pipeline, m.entry.handle)
+                });
                 // A class and winding no owner draws the model in is not submitted.
                 for (w, mirrored) in [0, MIRRORED].into_iter().enumerate() {
                     let (geometry, start, count, base) = if m.ready {
@@ -617,7 +686,7 @@ pub(super) mod animated {
         let s = a.assets.0.borrow();
         let at = (out.view(), out.frame_time());
         if let Some(motion) = a.motion.motion() {
-            motion.borrow().refusals(out);
+            motion.borrow_mut().refusals(out);
         }
         out.each(|posed| {
             let class = posed.record.sort >> 56;
@@ -625,7 +694,25 @@ pub(super) mod animated {
                 let m = &s.models[(posed.record.sort >> 40 & 0xffff) as usize];
                 let kept = a.seeded(SolidsFault::StandInKept);
                 let shown = (!m.ready || kept) && !a.seeded(SolidsFault::StandInUnreported);
-                return solids.place(view, posed).filter(|_| shown);
+                if !shown {
+                    return None;
+                }
+                if let Some(matrix) =
+                    a.motion
+                        .animation()
+                        .borrow_mut()
+                        .light(at.0, posed.owner, at.1)
+                {
+                    let (low, high) = solids.shapes[(posed.record.words[1] & SHAPE) as usize]
+                        .1
+                        .bounds;
+                    return bounds_at(
+                        view,
+                        [[low.x, low.y, low.z], [high.x, high.y, high.z]],
+                        matrix?,
+                    );
+                }
+                return solids.place(view, posed);
             }
             if class & !(MIRRORED | STOOD) != CLASS {
                 return None;
@@ -651,6 +738,14 @@ pub(super) mod animated {
             } else {
                 [[-0.5; 3], [0.5; 3]]
             };
+            if let Some(matrix) = a
+                .motion
+                .animation()
+                .borrow_mut()
+                .light(at.0, posed.owner, at.1)
+            {
+                return bounds_at(view, bounds, matrix?);
+            }
             let pose = solids.drawn(posed);
             let mut rect = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
             for corner in 0..8 {
@@ -672,5 +767,32 @@ pub(super) mod animated {
                 * 0.5;
             Some(Placed::new(rect, view.project(pose.transform(centre))?[2]))
         });
+    }
+    fn bounds_at(
+        view: &ViewMath,
+        bounds: [[f32; 3]; 2],
+        matrix: exact_game_asset::skeleton::Matrix,
+    ) -> Option<Placed> {
+        let mut rect = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for corner in 0..8 {
+            let v = Vec3::new(
+                bounds[corner & 1][0],
+                bounds[corner >> 1 & 1][1],
+                bounds[corner >> 2 & 1][2],
+            );
+            let [x, y, _] = view.project(matrix.point(v))?;
+            rect = [
+                rect[0].min(x),
+                rect[1].min(y),
+                rect[2].max(x),
+                rect[3].max(y),
+            ];
+        }
+        let low = Vec3::new(bounds[0][0], bounds[0][1], bounds[0][2]);
+        let high = Vec3::new(bounds[1][0], bounds[1][1], bounds[1][2]);
+        Some(Placed::new(
+            rect,
+            view.project(matrix.point((low + high) * 0.5))?[2],
+        ))
     }
 }

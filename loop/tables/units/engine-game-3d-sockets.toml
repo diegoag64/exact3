@@ -1,0 +1,7 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-3d --test sockets --test socket_changes --test socket_fallbacks --test socket_blended --test socket_work --test socket_bounds --test socket_mirrors -- --ignored --nocapture"
+
+gate = false
+
+paths = ["game/3d", "game/render-core", "game/clips", "game/asset", "game/post"]
+
+reason = "Socket colour, sun depth, carried light, playback changes, fallback placement, capacity and blended refusals, conservative bounds, every mirror axis and scale sign pair, and work and retention beside unrelated populations run on the hourly lane."

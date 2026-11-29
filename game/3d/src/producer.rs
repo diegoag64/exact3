@@ -75,6 +75,23 @@ fn mirrors(s: Vec3) -> bool {
     (s.x < 0.0) ^ (s.y < 0.0) ^ (s.z < 0.0)
 }
 
+// Expanding the rule preserves the rigid producer's delivery body.
+macro_rules! drawn_scale {
+    ($pose:ident, $before:ident, $now:ident, $($after:tt)*) => {
+        if mirrors($before.scale) != mirrors($now.scale) {
+            $pose.scale = $now.scale;
+            $($after)*
+        }
+    };
+}
+
+/// The scale follows the current winding class across a handedness break.
+#[inline(always)]
+pub(crate) fn drawn_pose(mut pose: Pose, before: Pose, now: Pose) -> Pose {
+    drawn_scale!(pose, before, now,);
+    pose
+}
+
 /// The rule a seed puts in its place: every solid is drawn as unmirrored.
 fn unhanded(sort: u64, _: &Pose) -> u64 {
     sort & !(MIRRORED << 56)
@@ -668,12 +685,11 @@ impl $($generic)* Solids<$mode> {
     fn drawn(&self, posed: &Posed<'_>) -> Pose {
         let (before, now) = posed.pair();
         let mut pose = posed.pose;
-        if mirrors(before.scale) != mirrors(now.scale) {
-            pose.scale = now.scale;
+        drawn_scale!(pose, before, now, {
             if self.fault(SolidsFault::FlipWhole) {
                 pose = now;
             }
-        }
+        });
         pose
     }
 
@@ -1062,8 +1078,88 @@ fn refuse_light(direction: Vec3, colour: [f32; 3], illuminance: f32, name: &str)
     );
 }
 
+macro_rules! motion_until {
+    (rigid) => {};
+    (moving) => {
+        fn until(&self, view: ViewId) -> Option<exact_game_core::Tick> {
+            self.models
+                .as_ref()
+                .and_then(|(models, _)| models.until(view))
+        }
+    };
+}
+macro_rules! motion_lamps {
+    (rigid, $this:ident, $lamps:ident, $hooks:ident, $at:ident, $out:ident, $splits:ident) => {
+        ($hooks.frame)($lamps, $at, $out, $splits)
+    };
+    (moving, $this:ident, $lamps:ident, $hooks:ident, $at:ident, $out:ident, $splits:ident) => {
+        if let Some((models, _)) = &$this.models {
+            models.lamps($lamps, $hooks, $at, $out, $splits);
+        } else {
+            ($hooks.frame)($lamps, $at, $out, $splits);
+        }
+    };
+}
+macro_rules! motion_time {
+    (rigid, $out:ident, $scope:ident, $time:ident) => {};
+    (moving, $out:ident, $scope:ident, $time:ident) => {
+        let $scope = $out.view();
+        let $time = $out.frame_time();
+    };
+}
+macro_rules! motion_report {
+    (rigid, $this:ident, $posed:ident, $view:ident, $scope:ident, $time:ident) => {};
+    (moving, $this:ident, $posed:ident, $view:ident, $scope:ident, $time:ident) => {
+        if $posed.record.sort >> 56 == crate::lamps::CLASS {
+            if let Some((models, _)) = &$this.models {
+                if let Some(matrix) = models.light($scope, $posed.owner, $time) {
+                    let [x, y, depth] = $view.project(matrix?.point(Vec3::ZERO))?;
+                    return Some(Placed::new([x - 2.0, y - 2.0, x + 2.0, y + 2.0], depth));
+                }
+            }
+        }
+    };
+}
+
+macro_rules! motion_stand {
+    (rigid, $this:ident, $out:ident, $owner:ident, $part:ident) => {};
+    (moving, $this:ident, $out:ident, $owner:ident, $part:ident) => {
+        if let Some((models, _)) = &$this.models {
+            let blended = $out
+                .record($owner, $part)
+                .is_some_and(|r| r.sort >> 56 & BLENDED != 0);
+            models.stand($out.view(), $owner, blended);
+        }
+        if let (Some(model), Some(stand)) = ($out.record($owner, 1), $out.record($owner, $part)) {
+            let words = [
+                model.payload.expect("model payload").index(),
+                stand.words[1] & !(1 << 29) | model.words[1] & (1 << 29),
+            ];
+            if stand.words != words {
+                $out.set(
+                    $owner,
+                    $part,
+                    Draw::new(stand.sort)
+                        .ordered_by_pose(true)
+                        .payload(stand.payload.expect("stand payload"))
+                        .words(words),
+                );
+            }
+        }
+    };
+}
+
+macro_rules! motion_stand_changes {
+    (rigid, $this:ident, $changes:ident, $out:ident, $part:ident) => {};
+    (moving, $this:ident, $changes:ident, $out:ident, $part:ident) => {
+        for (owner, _) in $changes.of::<crate::AtJoint>() {
+            motion_stand!(moving, $this, $out, owner, $part);
+        }
+    };
+}
+
 macro_rules! producer {
-    ($mode:ty; $($generic:tt)*) => {
+    ($kind:ident, $mode:ty; $($generic:tt)*) => {
 impl $($generic)* Producer for Solids<$mode> {
     fn register(&mut self, r: &mut Registrar<'_>) {
         r.name("solids");
@@ -1184,9 +1280,11 @@ impl $($generic)* Producer for Solids<$mode> {
         }
         let splits = self.shadows.map(|s| s.0);
         if let Some((lamps, hooks)) = &mut self.lamps {
-            (hooks.frame)(lamps, at, out, splits);
+            motion_lamps!($kind, self, lamps, hooks, at, out, splits);
         }
     }
+
+    motion_until!($kind);
 
     fn forget_view(&mut self, view: ViewId) {
         if let Some((models, _)) = &self.models {
@@ -1253,6 +1351,7 @@ impl $($generic)* Producer for Solids<$mode> {
         for (owner, solid, key) in &stand_ins {
             let old = stand(out, owner);
             self.put(changes, out, (owner, part), solid.as_ref(), *key);
+            motion_stand!($kind, self, out, owner, part);
             if let Some((models, hooks)) = &self.models {
                 (hooks.count)(models, old, stand(out, owner));
             }
@@ -1265,6 +1364,7 @@ impl $($generic)* Producer for Solids<$mode> {
                 }
             }
         }
+        motion_stand_changes!($kind, self, changes, out, part);
         for (owner, solid) in changes.of::<Solid>() {
             self.put(changes, out, (owner, SOLID_PART), solid, 0);
         }
@@ -1298,8 +1398,10 @@ impl $($generic)* Producer for Solids<$mode> {
         if let Some((models, hooks)) = &self.models {
             (hooks.report)(models, self, view, out);
         }
+        motion_time!($kind, out, scope, time);
         out.each(|posed| {
             if let Some((_, hooks)) = &self.lamps {
+                motion_report!($kind, self, posed, view, scope, time);
                 if let Some(placed) = (hooks.report)(posed, view) {
                     return Some(placed);
                 }
@@ -1318,5 +1420,5 @@ impl $($generic)* Producer for Solids<$mode> {
 }
     };
 }
-producer!((););
-producer!(M; <M: models::Moving>);
+producer!(rigid, (););
+producer!(moving, M; <M: models::Moving>);

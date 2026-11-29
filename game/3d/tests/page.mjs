@@ -20,8 +20,9 @@ assert(['', 'host-constant'].includes(seed), `unknown seed ${seed}; fix: name ho
 const models = process.argv.includes('--models');
 const animated = process.argv.includes('--animated');
 const clusters = process.argv.includes('--clusters');
-const example = animated ? 'animated_wasm' : clusters ? 'clusters_wasm' : models ? 'models_wasm' : 'lit3d_wasm';
-const dist = resolve(animated ? 'game/target/animated-page' : clusters ? 'game/target/clusters-page' : models ? 'game/target/models-page' : 'game/target/lit3d-page');
+const socketLamps = process.argv.includes('--socket-lamps');
+const example = socketLamps ? 'socket_lamps_wasm' : animated ? 'animated_wasm' : clusters ? 'clusters_wasm' : models ? 'models_wasm' : 'lit3d_wasm';
+const dist = resolve(socketLamps ? 'game/target/socket-lamps-page' : animated ? 'game/target/animated-page' : clusters ? 'game/target/clusters-page' : models ? 'game/target/models-page' : 'game/target/lit3d-page');
 const base = { ...process.env, CARGO_BUILD_JOBS: '4', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0' };
 async function run(args, more = {}) {
   const child = Bun.spawn(args, { stdout: 'inherit', stderr: 'inherit', env: { ...base, ...more } });
@@ -29,13 +30,14 @@ async function run(args, more = {}) {
 }
 await rm(dist, { recursive: true, force: true });
 await mkdir(`${dist}/shared`, { recursive: true });
-await run(['cargo', 'test', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-3d', '--test', animated ? 'animated' : clusters ? 'cluster_pixels' : models ? 'models' : 'example', animated ? 'the_arm_turns_on_a_device' : clusters ? 'room_picture' : models ? 'three_lit_models_draw_and_an_override_changes_only_its_instance' : 'the_example_is_its_kept_picture', ...(animated ? ['--', '--ignored'] : [])], { [animated ? 'ANIMATED_RECORD' : clusters ? 'CLUSTER_RECORD' : models ? 'MODEL_RECORD' : 'LIT3D_RECORD']: `${dist}/native.json` });
+await run(['cargo', 'test', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-3d', '--test', socketLamps ? 'sockets' : animated ? 'animated' : clusters ? 'cluster_pixels' : models ? 'models' : 'example', socketLamps ? 'the_carried_light_is_clustered_and_lights_pixels_under_the_hand' : animated ? 'the_arm_turns_on_a_device' : clusters ? 'room_picture' : models ? 'three_lit_models_draw_and_an_override_changes_only_its_instance' : 'the_example_is_its_kept_picture', ...((animated || socketLamps) ? ['--', '--ignored'] : [])], { [socketLamps ? 'SOCKET_LAMPS_RECORD' : animated ? 'ANIMATED_RECORD' : clusters ? 'CLUSTER_RECORD' : models ? 'MODEL_RECORD' : 'LIT3D_RECORD']: `${dist}/native.json` });
 if (models) await run(['cargo', 'test', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-3d', '--test', 'sampling', 'repeating_and_clamped_mip_edges_draw_together'], { MODEL_SAMPLING_RECORD: `${dist}/sampling.json` });
 if (models) await run(['cargo', 'test', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-3d', '--test', 'sampling', 'model_shader_addresses_each_axis_at_each_mip'], { MODEL_MIP_RECORD: `${dist}/model-mips.json` });
 // Each page is the example's wasm as a delivery builds it: stable as is, and the
 // pinned nightly with the rebuilt library and panics that abort.
 const remaps = [[homedir(), '/home'], [resolve('.'), '/src']].map(([a, b]) => `--remap-path-prefix=${a}=${b}`);
 const cfg = seed ? ['--cfg=exact_3d_seed_host'] : [];
+const linkageFailures = [];
 const pages = [['stable', [], [], {}], ['nightly', NIGHTLY_CARGO, NIGHTLY_RUSTC, { RUSTUP_TOOLCHAIN: NIGHTLY }]];
 for (const [name, cargo, rustc, more] of pages) {
   const target = resolve(`game/target/lit3d-${name}`);
@@ -44,9 +46,30 @@ for (const [name, cargo, rustc, more] of pages) {
     CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z', CARGO_PROFILE_RELEASE_STRIP: 'debuginfo',
   } });
   await copyFile(module, `${dist}/${name}.wasm`);
-  if (models || animated) assertNoRefusalSentences(await readFile(`${dist}/${name}.wasm`));
+  if (models || animated || socketLamps) assertNoRefusalSentences(await readFile(`${dist}/${name}.wasm`));
+  const measured = ledger(await readFile(`${dist}/${name}.wasm`));
+  await writeFile(`${dist}/${name}-functions.json`, JSON.stringify(measured, null, 2));
+  if (animated || clusters) {
+    // A page without lamps holds no lamp behaviour: no method of `Lamps` or of the clusters' `Grid`, and no
+    // free function or closure of their modules. It does hold what a producer holds for its optional lamp
+    // field and for asking whether a look is a lamp: the standard library's cleanup and storage of those
+    // types, and a look type's identity, none of which is a function of the two modules' own.
+    const forbidden = animated ? /^<exact_game_3d::(?:lamps::Lamps|clusters::Grid)>::|^exact_game_3d::(?:lamps|clusters)::/ : /socket/i;
+    const check = functions => assert.deepEqual(functions.filter(f => forbidden.test(f.name)), [], 'unused capability is linked');
+    try { check(measured.functions); } catch (error) { linkageFailures.push(`${name}: ${error.message}`); }
+    assert.throws(() => check([...measured.functions, { name: animated ? '<exact_game_3d::lamps::Lamps>::frame' : 'socket_frame', bytes: 1 }]), /unused capability/);
+  }
+  if (socketLamps) {
+    const check = functions => {
+      assert(functions.some(f => /Lamps.*frame_with/.test(f.name)), 'socket frame is missing');
+      assert.deepEqual(functions.filter(f => /Lamps.*::frame(?:>|$)/.test(f.name)), [], 'ordinary lamp frame is linked');
+    };
+    try { check(measured.functions); } catch (error) { linkageFailures.push(`${name}: ${error.message}`); }
+    assert.throws(() => check(measured.functions.filter(f => !/frame_with/.test(f.name))), /socket frame is missing/);
+    assert.throws(() => check([...measured.functions, { name: '<Lamps>::frame', bytes: 1 }]), /ordinary lamp frame is linked/);
+  }
   if (animated) {
-    const { functions } = ledger(await readFile(`${dist}/${name}.wasm`)), kinds = {};
+    const { functions } = measured, kinds = {};
     assertNoOrderedMap(functions);
     for (const f of functions) {
       const kind = functionKind(f.name);
@@ -54,6 +77,7 @@ for (const [name, cargo, rustc, more] of pages) {
       kinds[kind].bytes += f.bytes;
     }
     assertKindCeilings(kinds, { ordered: 0 });
+    console.log(JSON.stringify({ page: name, capability: 'sockets without lamps', kinds }));
   }
   if (models || animated) await run([process.execPath, 'game/scripts/optimizer.mjs', `${dist}/${name}.wasm`, `${dist}/${name}-optimized.wasm`]);
   if (models) {
@@ -69,7 +93,7 @@ const ring = await cargoArtifact(['build', '--release', '--manifest-path', 'gpu/
 await copyFile(ring, `${dist}/fixture.wasm`);
 for (const name of ['command-reader.mjs', 'reply-schema.mjs', 'page.mjs', 'ring.mjs']) await copyFile(`gpu/ring/${name}`, `${dist}/${name}`);
 await copyFile('gpu/web/shared/replies.mjs', `${dist}/shared/replies.mjs`);
-for (const name of clusters ? ['room'] : models || animated ? [] : ['example', 'shadowed']) {
+for (const name of clusters ? ['room'] : models || animated || socketLamps ? [] : ['example', 'shadowed']) {
   const kept = (await readFile(`game/3d/tests/${name}.hex`, 'utf8')).replace(/\s/g, '');
   await writeFile(`${dist}/${name}.hex`, kept);
 }
@@ -80,6 +104,7 @@ const hash = bytes => { let h = 0xcbf29ce484222325n; for (const b of bytes) h = 
 const band = (a, b) => a.length !== b.length ? Infinity : Math.max(...a.map((v, p) => Math.abs(v - b[p])));
 // Each example's two frames are a renderer's, drawn on a device of their own.
 async function pictures(frames) {
+  if (${socketLamps}) return drawn(frames);
   const read = [];
   for (let at = 0; at < frames.length; at += 2) read.push(...await drawn(frames.slice(at, at + 2)));
   return read;
@@ -134,7 +159,7 @@ export async function check(name) {
     const d = band(picture, hex(native[i].picture)); bands.push(d);
     if (d > 2) failures.push(name + ' picture ' + i + ' is ' + d + ' from native');
   }
-  for (const [i, file] of ${clusters ? JSON.stringify([[0, 'room']]) : models || animated ? '[]' : JSON.stringify([[0, 'example'], [2, 'shadowed']])}) {
+  for (const [i, file] of ${clusters ? JSON.stringify([[0, 'room']]) : models || animated || socketLamps ? '[]' : JSON.stringify([[0, 'example'], [2, 'shadowed']])}) {
     const k = band(read[i], hex(await (await fetch('./' + file + '.hex')).text())); kept.push(k);
     if (k > 2) failures.push(name + ' picture ' + i + ' is ' + k + ' from the kept ' + file);
   }
@@ -154,7 +179,13 @@ export async function check(name) {
     for (let pair=0; pair<6; pair++) {
       const run = n => { const t=performance.now(); bench(n); return performance.now()-t; };
       const short=run(40), long=run(240);
-      cpu.push({ characters:64, entries:64, microseconds:(long-short)*5 });
+      cpu.push({ characters:64, entries:64, sockets:64, microseconds:(long-short)*5 });
+    }
+    for (const [stage, name] of ['sample', 'compose', 'write'].entries()) {
+      instance.exports.palette_stage(stage, 10);
+      const run = n => { const t=performance.now(); instance.exports.palette_stage(stage,n); return performance.now()-t; };
+      const short=run(100), long=run(1100);
+      cpu.push({ stage:name, characters:64, entries:64, sockets:64, microseconds:long-short });
     }
   }
   return { digests, bands, kept, cpu, gpu: 'unread: device commands expose no timestamp query', failures };
@@ -179,4 +210,4 @@ try {
     failures = failures.concat(result.failures);
   }
 } finally { await browser.close(); server.stop(true); }
-assert.deepEqual(failures, []);
+assert.deepEqual([...failures, ...linkageFailures], []);

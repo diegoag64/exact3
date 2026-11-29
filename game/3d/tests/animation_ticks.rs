@@ -344,6 +344,50 @@ fn repeating(first: u32) {
 fn a_loop_first_seen_in_its_repeating_state_still_moves() {
     repeating(32768);
 }
+
+#[test]
+fn a_repeating_clock_requests_frames_before_it_is_evaluated() {
+    let mut run = Run::new(Args {
+        length: 1,
+        repeating: true,
+        first: 32768,
+        ..once()
+    });
+    run.draw(1.0, run.playing(), 0.0);
+    run.draw(1.0, run.playing(), 0.0);
+    run.advance(1);
+    let before = run.renderer.wants_frame(&run.sim, &run.view);
+    run.draw(1.0, run.playing(), 0.0);
+    run.draw(1.0, run.playing(), 0.0);
+    let after = run.renderer.wants_frame(&run.sim, &run.view);
+    assert_eq!((before, after), (true, true));
+}
+
+#[test]
+fn a_finished_clock_releases_its_frame_deadline() {
+    let mut run = Run::new(once());
+    for _ in 0..4 {
+        run.advance(1);
+        assert!(run.renderer.wants_frame(&run.sim, &run.view));
+        run.draw(1.0, run.playing(), 0.0);
+    }
+    run.advance(1);
+    run.draw(1.0, run.playing(), 0.0);
+    assert!(!run.renderer.wants_frame(&run.sim, &run.view));
+}
+
+#[test]
+fn a_zero_rate_clock_holds_no_frame_deadline() {
+    let mut run = Run::new(once());
+    run.sim
+        .edit(|w| w.require_mut::<Playing>(entity()).set_rate(0));
+    run.advance(1);
+    run.draw(1.0, run.playing(), 0.0);
+    run.advance(1);
+    run.draw(1.0, run.playing(), 0.0);
+    run.draw(1.0, run.playing(), 0.0);
+    assert!(!run.renderer.wants_frame(&run.sim, &run.view));
+}
 #[test]
 fn a_loop_retires_an_earlier_distinct_interval() {
     let mut run = Run::new(Args {

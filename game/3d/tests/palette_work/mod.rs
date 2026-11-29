@@ -1,4 +1,4 @@
-//! The palette's three stages, over 64 characters of 64 entries.
+//! The palette's three stages, over 64 characters of 64 entries and 64 sockets.
 use exact_game_asset::animation::AnimatedModel;
 use exact_game_asset::skeleton::{compose, Matrix};
 use exact_game_clips_indexed::{sample_nodes, InPlay};
@@ -34,7 +34,9 @@ pub fn run(stage: u32, frames: u32) -> u32 {
         let (worlds, palette) = rows[i * 128..(i + 1) * 128].split_at_mut(64);
         compose(model, &poses[i * 64..(i + 1) * 64], worlds, palette).unwrap();
     }
-    let mut device_rows = vec![0; 64 * 64 * 48];
+    let mut sockets = [Matrix::IDENTITY; 64];
+    let palette_bytes = 64 * 64 * 48;
+    let mut device_rows = vec![0; palette_bytes + 64 * 64];
     let mut check = 0u32;
     for n in 0..frames {
         match stage {
@@ -55,6 +57,10 @@ pub fn run(stage: u32, frames: u32) -> u32 {
                     let (worlds, palette) = rows.split_at_mut(64);
                     compose(black_box(model), black_box(poses), worlds, palette).unwrap();
                 }
+                for (i, row) in sockets.iter_mut().enumerate() {
+                    *row = Matrix::of(Pose::IDENTITY).times(rows[i * 128 + 1]);
+                }
+                black_box(&sockets);
                 check =
                     check.wrapping_add(black_box(&rows)[n as usize % rows.len()].0[0][0].to_bits());
             }
@@ -65,16 +71,34 @@ pub fn run(stage: u32, frames: u32) -> u32 {
                         &mut device_rows[i * 64 * 48..(i + 1) * 64 * 48],
                     );
                 }
+                for (i, row) in sockets.iter().enumerate() {
+                    let start = palette_bytes + i * 64;
+                    bytes::encode_into(
+                        black_box(std::iter::once(row)),
+                        &mut device_rows[start..start + 48],
+                    );
+                    device_rows[start + 48..start + 52].copy_from_slice(&1.0f32.to_le_bytes());
+                }
                 let mut staged = Vec::with_capacity(device_rows.len());
                 staged.extend_from_slice(&device_rows);
-                let commands = vec![Command::WriteBuffer {
+                let mut commands = vec![Command::WriteBuffer {
                     buffer: Handle::new(0, 1),
                     offset: 0,
                     bytes: ByteRange {
                         offset: 0,
-                        length: staged.len() as u32,
+                        length: palette_bytes as u32,
                     },
                 }];
+                for i in 0..64 {
+                    commands.push(Command::WriteBuffer {
+                        buffer: Handle::new(1, 1),
+                        offset: i * 64,
+                        bytes: ByteRange {
+                            offset: palette_bytes as u32 + i as u32 * 64,
+                            length: 64,
+                        },
+                    });
+                }
                 check = check.wrapping_add(staged.len() as u32);
                 black_box((commands, staged));
             }

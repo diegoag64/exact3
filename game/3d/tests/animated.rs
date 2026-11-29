@@ -3,13 +3,14 @@ use exact_game_asset::animation::AnimatedModel;
 use exact_game_asset::{Cells, Entry, Kind, Place, Sampling, Shelf, START};
 use exact_game_core::data::Hasher;
 use exact_game_render_core::Renderer;
-mod animation_scene;
+use socket_scene::animation_scene;
 mod device;
+mod socket_scene;
 
 #[test]
 #[ignore = "animation device laws run hourly"]
 fn the_arm_turns_on_a_device() {
-    let frames = animation_scene::frames();
+    let frames = socket_scene::frames();
     let mut gpu = device::device().expect("animation needs an adapter");
     let images = device::draw(&mut gpu, &frames);
     assert_eq!(images.len(), 2);

@@ -1,10 +1,10 @@
 //! Animated model frames shared with native device acceptance.
-#[path = "../tests/animation_scene/mod.rs"]
-mod scene;
+#[path = "../tests/socket_scene/mod.rs"]
+mod socket_scene;
 #[no_mangle]
 pub extern "C" fn lit3d_frames() -> u32 {
     let mut bytes = Vec::new();
-    for frame in scene::frames() {
+    for frame in socket_scene::frames() {
         let frame = exact_gpu_device::encode(&frame);
         bytes.extend((frame.len() as u32).to_le_bytes());
         bytes.extend(frame);
@@ -16,7 +16,7 @@ pub extern "C" fn lit3d_frames() -> u32 {
 
 #[no_mangle]
 pub extern "C" fn animation_cpu(loops: u32) -> u32 {
-    scene::benchmark(loops)
+    socket_scene::benchmark(loops)
 }
 
 #[path = "../tests/palette_work/mod.rs"]

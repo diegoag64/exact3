@@ -47,7 +47,8 @@ components! { looks: [Lamp, Spot] }
 pub(crate) const CLASS: u64 = 127;
 type Row = (Option<ViewId>, Owner, u32, Lamp, [f32; 2]);
 #[derive(Default)]
-pub(crate) struct Lamps {
+#[doc(hidden)]
+pub struct Lamps {
     rows: Vec<Row>,
     views: Vec<(ViewId, Grid)>,
     #[cfg(debug_assertions)]
@@ -78,13 +79,19 @@ pub enum ClusterFault {
     NoCone,
     IntensitySquared,
 }
-pub(crate) struct Hooks {
+type SocketPose<'a> =
+    dyn FnMut(Option<ViewId>, &Owner) -> Option<Option<exact_game_asset::skeleton::Matrix>> + 'a;
+type SocketFrame =
+    fn(&mut Lamps, &FrameAt, &mut FrameData<'_>, Option<crate::Shadows>, &mut SocketPose<'_>);
+#[doc(hidden)]
+pub struct Hooks {
     pub register: fn(&mut Registrar<'_>),
     pub sync: fn(&mut Lamps, &Changes<'_>, &mut Records<'_>),
     pub frame: fn(&mut Lamps, &FrameAt, &mut FrameData<'_>, Option<crate::Shadows>),
     pub text: fn(&Lamps, &mut String),
     pub report: fn(&Posed<'_>, &ViewMath) -> Option<Placed>,
     pub forget: fn(&mut Lamps, ViewId),
+    pub socket_frame: Option<SocketFrame>,
 }
 pub(crate) static HOOKS: Hooks = Hooks {
     register: |r| {
@@ -95,6 +102,7 @@ pub(crate) static HOOKS: Hooks = Hooks {
     },
     sync: Lamps::sync,
     frame: Lamps::frame,
+    socket_frame: None,
     text: |lamps, text| {
         text.push_str(crate::text::shader!("clusters.wgsl"));
         *text = text.replace(
@@ -134,13 +142,35 @@ pub(crate) static HOOKS: Hooks = Hooks {
     },
     forget: |s, v| s.views.retain(|row| row.0 != v),
 };
+impl<M: crate::producer::models::Moving> Solids<M> {
+    /// Enables local lights on socketed models before registration.
+    /// Refuses a producer without sockets; call `socket_models`, then `socket_lamps`.
+    pub fn socket_lamps(&mut self) {
+        self.unregistered("socket_lamps", 0);
+        assert!(
+            self.sockets(),
+            "A-socket-lamps-missing: call socket_models(...), then socket_lamps()"
+        );
+        const SOCKET_HOOKS: Hooks = Hooks {
+            register: HOOKS.register,
+            sync: HOOKS.sync,
+            text: HOOKS.text,
+            report: HOOKS.report,
+            forget: HOOKS.forget,
+            frame: |_, _, _, _| debug_assert!(false, "A-socket-lamps-frame: use the socket frame"),
+            socket_frame: Some(Lamps::frame_with::<true>),
+        };
+        self.lamps = Some((Lamps::default(), &SOCKET_HOOKS));
+    }
+}
 macro_rules! lamps {
     ($mode:ty; $($generic:tt)*) => {
         impl $($generic)* Solids<$mode> {
             /// Enables local light looks and their per-view grid before registration.
-            /// A producer that does not enable them links no clustering code or buffers.
+            /// Refuses sockets; enable those lights with `socket_lamps()` instead.
             pub fn lamps(&mut self) {
                 self.unregistered("lamps", 0);
+                assert!(!self.sockets(), "A-socket-lamps: use socket_lamps()");
                 self.lamps = Some((Lamps::default(), &HOOKS));
             }
             #[cfg(debug_assertions)]
@@ -165,6 +195,98 @@ macro_rules! lamps {
 }
 lamps!((););
 lamps!(M; <M: crate::producer::models::Moving>);
+macro_rules! frame_light {
+    ($light:expr) => {
+        $light
+    };
+    ($light:expr, $socket:ident, $scope:expr, $owner:expr) => {{
+        let mut light = $light;
+        match $socket($scope, $owner) {
+            Some(Some(matrix)) => {
+                let position = matrix.point(exact_game_core::math::Vec3::ZERO);
+                let direction =
+                    (matrix.point(-exact_game_core::math::Vec3::Z) - position).normalize_or_zero();
+                light.data[0..3].copy_from_slice(&[position.x, position.y, position.z]);
+                light.data[8..11].copy_from_slice(&[direction.x, direction.y, direction.z]);
+            }
+            Some(None) => continue,
+            None => {}
+        }
+        light
+    }};
+}
+// The ordinary frame expands without a callback or a matrix path.
+macro_rules! lamp_frame {
+    ($name:ident $(<$enabled:ident>)? $(, $socket:ident)?) => {
+        fn $name $(<const $enabled: bool>)?(
+            &mut self,
+            at: &FrameAt,
+            out: &mut FrameData<'_>,
+            shadows: Option<crate::Shadows>
+            $(, $socket: &mut SocketPose<'_>)?
+        ) {
+            let splits = shadows.map_or([0.0; 4], |s| crate::cascade::splits(&at.camera, &s));
+            let mut lights = Vec::with_capacity(self.rows.len());
+            for (scope, owner, part, lamp, cone) in &self.rows {
+                if lamp.range == 0.0 || scope.is_some_and(|v| v != at.view) {
+                    continue;
+                }
+                if let Some((before, now)) = out.pair(*scope, owner, *part) {
+                    if before != now && at.phase < 1.0 {
+                        out.moving();
+                    }
+                    let mut pose = before.lerp(now, at.phase);
+                    #[cfg(debug_assertions)]
+                    if self.seed == Some(ClusterFault::TickPose) {
+                        pose = now;
+                    }
+                    let _ = &mut pose;
+                    lights.push(frame_light!(Light::new(*lamp, *cone, pose) $(, $socket, *scope, owner)?));
+                }
+            }
+            if lights.len() > 256 {
+                crate::clusters::nearest(at, &mut lights);
+                #[cfg(debug_assertions)]
+                if lights.len() > 256 {
+                    eprintln!(
+                        "local lights: {} past 256; reduce lights reaching this view",
+                        lights.len() - 256
+                    );
+                }
+                lights.truncate(256);
+            }
+            let n = self
+                .views
+                .iter()
+                .position(|v| v.0 == at.view)
+                .unwrap_or_else(|| {
+                    self.views.push((at.view, Grid::new()));
+                    self.views.len() - 1
+                });
+            let force = out.fresh();
+            #[cfg(debug_assertions)]
+            let force = force || self.seed == Some(ClusterFault::EveryFrame);
+            self.views[n].1.update(at, lights, splits, out, force);
+            #[cfg(debug_assertions)]
+            {
+                let work = self.views[n].1.work;
+                self.work.visited += work.visited;
+                self.work.reached += work.reached;
+                self.work.written += work.written;
+                self.work.bytes += work.bytes;
+                self.work.candidates += work.candidates;
+                self.work.allocations += work.allocations;
+                self.work.writes += work.writes;
+                if self.seed == Some(ClusterFault::Instances) {
+                    for n in 0..out.records() {
+                        std::hint::black_box(n);
+                        self.work.visited += 1;
+                    }
+                }
+            }
+        }
+    };
+}
 impl Lamps {
     fn sync(&mut self, c: &Changes<'_>, out: &mut Records<'_>) {
         let lamps = c
@@ -237,65 +359,90 @@ impl Lamps {
             }
         }
     }
-    fn frame(&mut self, at: &FrameAt, out: &mut FrameData<'_>, shadows: Option<crate::Shadows>) {
-        let splits = shadows.map_or([0.0; 4], |s| crate::cascade::splits(&at.camera, &s));
-        let mut lights = Vec::with_capacity(self.rows.len());
-        for (scope, owner, part, lamp, cone) in &self.rows {
-            if lamp.range == 0.0 || scope.is_some_and(|v| v != at.view) {
-                continue;
+    lamp_frame!(frame);
+    lamp_frame!(frame_with<ENABLED>, socket);
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+    fn assets() -> crate::ModelAssets {
+        crate::ModelAssets::new(
+            exact_game_asset::Shelf::default(),
+            &exact_game_asset::catalogue::write(256, [0; 2], &[], &[]),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn lamps_before_sockets_are_refused() {
+        let mut solids = Solids::new();
+        solids.lamps();
+        assert_eq!(
+            solids.socket_models(assets(), 1, 1).err(),
+            Some("A-socket-lamps-order: call socket_models(...), then socket_lamps()")
+        );
+    }
+
+    #[test]
+    fn ordinary_lamps_on_sockets_are_refused_before_installing_hooks() {
+        let (mut solids, _) = Solids::new().socket_models(assets(), 1, 1).unwrap();
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| solids.lamps()));
+        assert!(solids.lamps.is_none());
+        let refused = refused.expect_err("ordinary lamps must refuse sockets");
+        let message = refused
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| refused.downcast_ref::<String>().map(String::as_str))
+            .unwrap();
+        assert_eq!(message, "A-socket-lamps: use socket_lamps()");
+    }
+
+    #[test]
+    fn ordinary_lamps_install_only_the_ordinary_table() {
+        assert!(HOOKS.socket_frame.is_none());
+        let mut rigid = Solids::new();
+        rigid.lamps();
+        assert!(std::ptr::eq(rigid.lamps.unwrap().1, &HOOKS));
+        for lamps_first in [false, true] {
+            let mut solids = Solids::new();
+            if lamps_first {
+                solids.lamps();
             }
-            if let Some((before, now)) = out.pair(*scope, owner, *part) {
-                if before != now && at.phase < 1.0 {
-                    out.moving();
-                }
-                let mut pose = before.lerp(now, at.phase);
-                #[cfg(debug_assertions)]
-                if self.seed == Some(ClusterFault::TickPose) {
-                    pose = now;
-                }
-                let _ = &mut pose;
-                lights.push(Light::new(*lamp, *cone, pose));
+            let (mut solids, _) = solids.animated_models(assets(), 1, 1).unwrap();
+            if !lamps_first {
+                solids.lamps();
             }
+            assert!(std::ptr::eq(solids.lamps.unwrap().1, &HOOKS));
         }
-        if lights.len() > 256 {
-            crate::clusters::nearest(at, &mut lights);
-            #[cfg(debug_assertions)]
-            if lights.len() > 256 {
-                eprintln!(
-                    "local lights: {} past 256; reduce lights reaching this view",
-                    lights.len() - 256
-                );
-            }
-            lights.truncate(256);
-        }
-        let n = self
-            .views
-            .iter()
-            .position(|v| v.0 == at.view)
-            .unwrap_or_else(|| {
-                self.views.push((at.view, Grid::new()));
-                self.views.len() - 1
-            });
-        let force = out.fresh();
-        #[cfg(debug_assertions)]
-        let force = force || self.seed == Some(ClusterFault::EveryFrame);
-        self.views[n].1.update(at, lights, splits, out, force);
-        #[cfg(debug_assertions)]
-        {
-            let work = self.views[n].1.work;
-            self.work.visited += work.visited;
-            self.work.reached += work.reached;
-            self.work.written += work.written;
-            self.work.bytes += work.bytes;
-            self.work.candidates += work.candidates;
-            self.work.allocations += work.allocations;
-            self.work.writes += work.writes;
-            if self.seed == Some(ClusterFault::Instances) {
-                for n in 0..out.records() {
-                    std::hint::black_box(n);
-                    self.work.visited += 1;
-                }
-            }
-        }
+    }
+
+    #[test]
+    fn socket_lamps_require_sockets_before_installing_hooks() {
+        let (mut solids, _) = Solids::new().animated_models(assets(), 1, 1).unwrap();
+        let refused =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| solids.socket_lamps()));
+        assert!(solids.lamps.is_none());
+        let refused = refused.expect_err("socket lamps must require sockets");
+        let message = refused
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| refused.downcast_ref::<String>().map(String::as_str))
+            .unwrap();
+        assert_eq!(
+            message,
+            "A-socket-lamps-missing: call socket_models(...), then socket_lamps()"
+        );
+    }
+
+    #[test]
+    fn socket_lamps_install_only_the_socket_table() {
+        let (mut solids, _) = Solids::new().socket_models(assets(), 1, 1).unwrap();
+        assert!(solids.lamps.is_none());
+        solids.socket_lamps();
+        let hooks = solids.lamps.unwrap().1;
+        assert!(hooks.socket_frame.is_some());
+        assert!(!std::ptr::eq(hooks, &HOOKS));
+        assert!(!std::ptr::fn_addr_eq(hooks.frame, HOOKS.frame));
     }
 }
