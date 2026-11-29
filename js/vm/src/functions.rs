@@ -309,8 +309,22 @@ impl Realm {
             }
             let registry = self.state.globals.get(4).copied();
             if registry.is_some_and(|r| self.kind_matches(r, K::Object)) {
-                let symbol = self.well_known_symbol(b"hasInstance")?;
-                let handler = self.get_value(target, Key::Word(symbol), host)?;
+                // A remembered check spends what the lookups spent.
+                let remembered = self.remembered_check(target);
+                let handler = if let Some((handler, fuel)) = remembered.map(|check| check.handler())
+                {
+                    #[cfg(debug_assertions)]
+                    counts::bump(&self.state.counts.instance_checks, 1);
+                    debit(&mut self.remaining, &mut self.state.fuel, fuel)?;
+                    handler
+                } else {
+                    let (fuel, reservations) = (self.state.fuel, self.reservations);
+                    let symbol = self.well_known_symbol(b"hasInstance")?;
+                    let handler = self.get_value(target, Key::Word(symbol), host)?;
+                    let spent = self.state.fuel - fuel;
+                    self.remember_check(target, symbol, handler, spent, reservations)?;
+                    handler
+                };
                 let ordinary = V::builtin("function-keyed", b"[Symbol.hasInstance]");
                 if self.fuel_version() >= 7
                     && !self.seeded(counts::Seed::InstanceOfCall)
@@ -329,7 +343,7 @@ impl Realm {
                         target = self.bound_target(target)?;
                         continue;
                     }
-                    return self.ordinary_has_instance(target, value, host);
+                    return self.ordinary_has_instance_from(target, value, remembered, host);
                 }
                 if !matches!(handler, V::UNDEFINED | V::NULL) && Some(handler) != ordinary {
                     if !self.is_callable(handler) {
@@ -356,6 +370,18 @@ impl Realm {
 
     /// OrdinaryHasInstance (ECMA-262 §7.3.21).
     pub(super) fn ordinary_has_instance(&mut self, c: V, o: V, host: &mut dyn Host) -> Run<bool> {
+        self.ordinary_has_instance_from(c, o, None, host)
+    }
+
+    /// OrdinaryHasInstance, given the remembered check of `c` the caller
+    /// found holding, if any.
+    fn ordinary_has_instance_from(
+        &mut self,
+        c: V,
+        o: V,
+        check: Option<instance_checks::Check>,
+        host: &mut dyn Host,
+    ) -> Run<bool> {
         if !self.is_callable(c) {
             return Ok(false);
         }
@@ -367,7 +393,27 @@ impl Realm {
         if !o.is_object() {
             return Ok(false);
         }
-        let proto = self.get_value(c, Key::Name(b"prototype"), host)?;
+        let check = check.or_else(|| self.remembered_check(c));
+        let mut remembered = None;
+        if let Some((storage, slot, fuel)) = check.and_then(|check| check.prototype()) {
+            // A `prototype` redefined as an accessor keeps its slot and the
+            // layout; the general path calls its getter or throws.
+            let word = self.slot_value(storage, slot)?;
+            if word.handle_id(K::Getter).is_none() {
+                debit(&mut self.remaining, &mut self.state.fuel, fuel)?;
+                remembered = Some(word);
+            }
+        }
+        let proto = match remembered {
+            Some(proto) => proto,
+            None => {
+                let (fuel, reservations) = (self.state.fuel, self.reservations);
+                let proto = self.get_value(c, Key::Name(b"prototype"), host)?;
+                let spent = self.state.fuel - fuel;
+                self.remember_prototype(c, spent, reservations);
+                proto
+            }
+        };
         if !proto.is_object() {
             return Err(type_error());
         }

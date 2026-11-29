@@ -267,6 +267,15 @@ impl Realm {
                 let mut end = span;
                 // A string constant made earlier in the turn, while no
                 // collection has run since, is the answer the general path gives.
+                #[cfg(debug_assertions)]
+                let span_seeds = (
+                    self.seeded(counts::Seed::SpanReads),
+                    self.seeded(counts::Seed::SpanAbsenceUnguarded),
+                    self.seeded(counts::Seed::PrototypeIdentity),
+                    self.seeded(counts::Seed::SiblingParent),
+                    self.seeded(counts::Seed::DictionarySlotShaped),
+                    self.seeded(counts::Seed::SiteMiss),
+                );
                 let turn_strings = state_strings_current(self)
                     .then_some((&self.constant_strings[..], self.string_generation));
                 let state = &mut self.state;
@@ -277,6 +286,8 @@ impl Realm {
                     &mut self.feedback,
                     body.site_row,
                     turn_strings,
+                    #[cfg(debug_assertions)]
+                    span_seeds,
                 );
                 let globals = &mut state.globals;
                 let regs = &mut self.regs[base..];
@@ -333,6 +344,9 @@ impl Realm {
                 self.spend(used as u64 + extra)?;
                 let Some(word) = cold else { continue };
                 self.frames.last_mut().unwrap().pc = pc;
+                if self.store_hit(word, base, body.site_row)? {
+                    continue;
+                }
                 let inst = body.unpack(word);
                 #[cfg(debug_assertions)]
                 counts::bump(&self.state.counts.general[inst.op as usize], 1);

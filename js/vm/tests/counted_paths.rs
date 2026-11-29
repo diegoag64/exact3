@@ -519,14 +519,15 @@ const LAWS: &[Law] = &[
     // A class field defined under a new key on a plain instance is an
     // ordinary add, and from fuel schedule 7 the key found new is not looked
     // up again: constructing an instance with two fields and reading one
-    // takes at most 60 handle lookups (57 measured; looking the key up again
-    // takes 63, the general define path 85).
+    // takes at most 57.5 handle lookups (56.4 measured, the empty shape
+    // answering before its key's bytes are read; looking the key up again
+    // takes 59.4, the general define path 82.4).
     Law {
         name: "handle lookups of two class fields",
         sizes: [64, 512],
         read: |n, seed| {
             let lookups = counted(FIELDS, n, seed, |c| c.handle_lookups.get());
-            (lookups, 60 * n as u64 + 64)
+            (lookups, 115 * n as u64 / 2 + 64)
         },
         seeds: &[Seed::FieldDefine, Seed::FieldLookup],
     },
@@ -543,8 +544,8 @@ const LAWS: &[Law] = &[
         seeds: &[Seed::InstanceRead],
     },
     // A computed string key's bytes are read with one lookup: an iteration
-    // takes at most 5.75 lookups (5.5 measured; checking the key's kind
-    // first takes 6).
+    // takes at most 5.75 lookups (5.1 measured; checking the key's kind
+    // first takes 6.1).
     Law {
         name: "handle lookups of a computed string key",
         sizes: [64, 512],

@@ -187,12 +187,13 @@ impl Realm {
     /// object, each after the first is `Object.prototype` or has a prototype
     /// cell (so a change to it moves the prototype epoch), and the first
     /// edge is the one a cache hit compares.
-    /// The lookup without `GUARD` compiles as the plain walk.
+    /// The lookup without `GUARD` compiles as the plain walk. Last, the
+    /// ordinary storage and slot where the walk found the key, if it did.
     pub(super) fn lookup_walk<const GUARD: bool>(
         &mut self,
         mut obj: V,
         key: Key<'_>,
-    ) -> Run<(internal_methods::Lookup, bool)> {
+    ) -> Run<(internal_methods::Lookup, bool, Option<(V, usize)>)> {
         use internal_methods::Lookup::{Exotic, Ordinary};
         let mut guarded = GUARD;
         let mut first = true;
@@ -203,22 +204,26 @@ impl Realm {
             if self.kind_matches(obj, K::Array) {
                 if let Some(index) = self.element_index(v)? {
                     if let Some(value) = self.element(obj, index)? {
-                        return Ok((Ordinary(Some(value)), false));
+                        return Ok((Ordinary(Some(value)), false, None));
                     }
                 }
             } else if self.kind_matches(obj, K::TypedArray) {
                 if let Some(index) = self.element_index(v)? {
-                    return Ok((Ordinary(self.typed()?.read_value(self, obj, index)?), false));
+                    return Ok((
+                        Ordinary(self.typed()?.read_value(self, obj, index)?),
+                        false,
+                        None,
+                    ));
                 }
             }
         }
         let key = self.property_key(key)?;
         loop {
             if obj.handle_id(K::ModuleNamespace).is_some() {
-                return Ok((internal_methods::Lookup::Namespace(obj), false));
+                return Ok((internal_methods::Lookup::Namespace(obj), false, None));
             }
             if obj.handle_id(K::Proxy).is_some() {
-                return Ok((Exotic(obj), false));
+                return Ok((Exotic(obj), false, None));
             }
             let base = self.primitive_value(obj)?;
             let kind = obj.reference().map(|(k, _)| k);
@@ -228,14 +233,19 @@ impl Realm {
                 self.own_object(obj)?
             };
             if GUARD && guarded {
+                // Past the receiver a dictionary prototype is guarded as a
+                // shaped one is, by the epoch every change to it advances.
                 guarded = matches!(kind, Some(K::Object | K::Instance))
                     && self.kind_matches(own, K::Object)
-                    && self.object_shape(own)? != shape::DICTIONARY
-                    && (first || own == self.state.object_proto || self.has_cell(own));
+                    && (!first || self.object_shape(own)? != shape::DICTIONARY)
+                    && (first
+                        || ((own == self.state.object_proto || self.has_cell(own))
+                            && (self.object_shape(own)? != shape::DICTIONARY
+                                || !self.seeded(counts::Seed::DictionaryPrototypes))));
             }
             if self.kind_matches(own, K::Object) {
-                if let Some((_, value)) = self.property(own, key)? {
-                    return Ok((Ordinary(Some(value)), false));
+                if let Some((slot, value)) = self.property(own, key)? {
+                    return Ok((Ordinary(Some(value)), false, Some((own, slot))));
                 }
             }
             let name = match key {
@@ -255,36 +265,42 @@ impl Realm {
                         return Ok((
                             Ordinary(Some(V::number(self.array_length(obj)? as f64))),
                             false,
+                            None,
                         ));
                     }
                     if let Some(i) = index() {
                         if let Some(value) = self.element(obj, i as usize)? {
-                            return Ok((Ordinary(Some(value)), false));
+                            return Ok((Ordinary(Some(value)), false, None));
                         }
                     }
                 } else if self.kind_matches(base, K::String) {
                     let (bytes, offsets) = self.str_parts(base)?;
                     if name == b"length" {
-                        return Ok((Ordinary(Some(V::number(offsets.len as f64))), false));
+                        return Ok((Ordinary(Some(V::number(offsets.len as f64))), false, None));
                     }
                     if let Some(i) = index() {
                         let unit = offsets.units(bytes, i).next();
                         if let Some(unit) = unit {
                             let unit = self.text(&string::encode(std::iter::once(unit)))?;
-                            return Ok((Ordinary(Some(unit)), false));
+                            return Ok((Ordinary(Some(unit)), false, None));
                         }
                     }
                 } else if matches!(kind, Some(K::TypedArray | K::ArrayBuffer)) {
                     let typed = self.typed()?;
                     if let Some(i) = index() {
                         if kind == Some(K::TypedArray) {
-                            return Ok((Ordinary(typed.read_value(self, obj, i as usize)?), false));
+                            return Ok((
+                                Ordinary(typed.read_value(self, obj, i as usize)?),
+                                false,
+                                None,
+                            ));
                         }
                     }
                 } else if matches!(kind, Some(K::Map | K::Set)) && name == b"size" {
                     return Ok((
                         Ordinary(Some(V::number(self.collection_size(obj)? as f64))),
                         false,
+                        None,
                     ));
                 }
             }
@@ -294,7 +310,7 @@ impl Realm {
             }
             first = false;
             if prototype == V::NULL {
-                return Ok((Ordinary(None), guarded));
+                return Ok((Ordinary(None), guarded, None));
             }
             self.spend(1)?;
             obj = prototype;

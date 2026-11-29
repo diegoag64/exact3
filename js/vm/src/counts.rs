@@ -95,6 +95,16 @@ pub struct Counts {
     /// Prototype steps taken to decide whether a read site may remember an
     /// absence, beyond the lookup that found it.
     pub admission_steps: Cell<u64>,
+    /// Shape lookups answered by a remembered walk.
+    pub remembered_walks: Cell<u64>,
+    /// Stores the span left that a site's remembered own slot answered.
+    pub store_hits: Cell<u64>,
+    /// `instanceof` handlers taken from a remembered check.
+    pub instance_checks: Cell<u64>,
+    /// Computed reads answered by what the realm remembers.
+    pub keyed_hits: Cell<u64>,
+    /// Entries of a dictionary a lookup read to find a key.
+    pub dictionary_entries: Cell<u64>,
 }
 
 #[cfg(debug_assertions)]
@@ -134,6 +144,11 @@ impl Default for Counts {
             dictionary_transitions: Cell::new(0),
             shape_nodes: Cell::new(0),
             admission_steps: Cell::new(0),
+            remembered_walks: Cell::new(0),
+            store_hits: Cell::new(0),
+            instance_checks: Cell::new(0),
+            keyed_hits: Cell::new(0),
+            dictionary_entries: Cell::new(0),
         }
     }
 }
@@ -368,6 +383,52 @@ pub enum Seed {
     ShapeTableScan,
     /// A class field found new is looked up again before it is added.
     FieldLookup,
+    /// A shape walk compares names' bytes rather than their atoms.
+    NameBytes,
+    /// A shape walk pays nothing for a name of the same length (wrong).
+    NameUnpaid,
+    /// A name is looked up in a shape by walking the shape at every use.
+    ShapeWalk,
+    /// A remembered shape walk answers without spending its fuel (wrong).
+    WalkUnpaid,
+    /// The span answers a read site only from an inline slot: an overflow
+    /// slot and a remembered absence take the general path.
+    SpanReads,
+    /// The span answers a remembered absence without checking the
+    /// prototype epoch (wrong).
+    SpanAbsenceUnguarded,
+    /// A read site's inherited or absent entry answers only for the
+    /// prototype it recorded.
+    PrototypeIdentity,
+    /// An entry answers for a prototype of the recorded one's shape whatever
+    /// that prototype's own prototype (wrong).
+    SiblingParent,
+    /// A dictionary prototype ends what a read site remembers.
+    DictionaryPrototypes,
+    /// The span reads a remembered dictionary holder's slot as a shaped
+    /// object's (wrong).
+    DictionarySlotShaped,
+    /// A store takes the general path at every hit.
+    GeneralStores,
+    /// A store the span left writes a remembered slot of an object with an
+    /// attribute row, frozen or read-only (wrong).
+    StoreUnchecked,
+    /// `instanceof` looks up `@@hasInstance` and `prototype` at every check.
+    InstanceLookups,
+    /// A remembered `instanceof` check holds whatever became of the
+    /// prototypes its lookup visited (wrong).
+    InstanceChainUnchecked,
+    /// A computed key is looked up by walking at every read.
+    KeyedWalk,
+    /// A remembered computed read through a prototype ignores the epoch
+    /// (wrong).
+    KeyedUnguarded,
+    /// A transition by a long name copies it into a key to probe the
+    /// edges, as the property path first did (unpaid work).
+    LongEdgeKey,
+    /// A read site's remembered entry and the span's remembered reads miss,
+    /// so every named read and store takes the general path's walk.
+    SiteMiss,
 }
 
 impl super::Realm {
@@ -400,6 +461,39 @@ impl super::Realm {
         ] {
             self.seed(site)
         }
+    }
+
+    /// Development only: every remembered answer of the property path
+    /// misses (a read site's entry, the span's reads, a shape walk, a store,
+    /// a computed key and an `instanceof` check), and names are compared by
+    /// their bytes, so the general path answers every access.
+    #[cfg(debug_assertions)]
+    pub fn refuse_remembered(&mut self) {
+        for site in [
+            Seed::SiteMiss,
+            Seed::NameBytes,
+            Seed::ShapeWalk,
+            Seed::GeneralStores,
+            Seed::InstanceLookups,
+            Seed::KeyedWalk,
+        ] {
+            self.seed(site)
+        }
+    }
+
+    /// Development only: the bytes of the names hashed to find their atoms,
+    /// the work a lookup does before any walk pays.
+    #[cfg(debug_assertions)]
+    pub fn hashed_name_bytes(&self) -> u64 {
+        self.state.shapes.hashed_bytes()
+    }
+
+    /// Development only: the bytes of names longer than 256 bytes the
+    /// realm's shape transitions compared and copied without fuel, and the
+    /// base's own share of them.
+    #[cfg(debug_assertions)]
+    pub fn long_name_work(&self) -> super::LongNameWork {
+        self.state.shapes.long_name_work()
     }
 
     /// Development only: makes every string a turn needs anew, as fuel

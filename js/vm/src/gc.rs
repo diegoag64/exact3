@@ -387,6 +387,8 @@ impl Realm {
             let generation = self.generations.get().saturating_add(1);
             self.generations.set(generation);
             self.feedback.forget_shapes(generation);
+            self.walks.clear();
+            self.keyed.clear();
         }
 
         let mut retained = 0;

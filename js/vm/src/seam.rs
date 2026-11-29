@@ -65,6 +65,8 @@ impl Realm {
                 while let Some(name) = words.next() {
                     let value = words.next().ok_or_else(heap::type_error)?;
                     debit(&mut self.remaining, &mut self.state.fuel, 1)?;
+                    #[cfg(debug_assertions)]
+                    counts::bump(&self.state.counts.dictionary_entries, 1);
                     if name == symbol {
                         return Ok(Some((index, value)));
                     }
@@ -86,6 +88,8 @@ impl Realm {
         let mut i = 2;
         while let Some(name) = words.next() {
             let val = words.next().ok_or_else(heap::type_error)?;
+            #[cfg(debug_assertions)]
+            counts::bump(&self.state.counts.dictionary_entries, 1);
             if name.reference().is_some_and(|(k, _)| k == K::Symbol) {
                 debit(&mut self.remaining, &mut self.state.fuel, 1)?;
                 i += 2;

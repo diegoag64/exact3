@@ -162,6 +162,11 @@ fn word_at(bytes: &[u8], index: usize) -> Option<V> {
     Some(V::word(u64::from_le_bytes(*word)))
 }
 
+/// The shape word of a dictionary object.
+fn dictionary_word() -> V {
+    V::number(f64::from(DICTIONARY.0))
+}
+
 /// The offset of a site entry that records a property's absence.
 pub(crate) const ABSENT: usize = usize::MAX;
 
@@ -176,6 +181,10 @@ pub(super) struct InlineReads<'a> {
     record: Option<InlineRecord<'a>>,
     /// The turn's string constants and the generation that made them.
     turn_strings: Option<(&'a [(V, u64)], u64)>,
+    /// Development only: the seeded span, answering inline slots alone, or
+    /// absences without the epoch.
+    #[cfg(debug_assertions)]
+    seeds: (bool, bool, bool, bool, bool, bool),
 }
 
 impl<'a> InlineReads<'a> {
@@ -186,8 +195,11 @@ impl<'a> InlineReads<'a> {
         feedback: &'a mut Feedback,
         row: u32,
         turn_strings: Option<(&'a [(V, u64)], u64)>,
+        #[cfg(debug_assertions)] seeds: (bool, bool, bool, bool, bool, bool),
     ) -> Self {
         Self {
+            #[cfg(debug_assertions)]
+            seeds,
             heap,
             attributes,
             object_proto,
@@ -230,6 +242,10 @@ impl<'a> InlineReads<'a> {
     }
 
     fn property(&mut self, receiver: V, key: u32, site: u32) -> Option<(V, u64)> {
+        #[cfg(debug_assertions)]
+        if self.seeds.5 {
+            return None;
+        }
         let site = self.sites?.get(site as usize)?;
         if site.mega || site.entries.is_empty() {
             return None;
@@ -248,29 +264,103 @@ impl<'a> InlineReads<'a> {
             [slot] => (0, matches(slot).then_some(slot)?),
             entries => entries.iter().enumerate().find(|(_, slot)| matches(slot))?,
         };
-        if slot.shapes_generation != self.generation || slot.offset / 2 > shape::INLINE {
+        if slot.shapes_generation != self.generation {
+            return None;
+        }
+        #[cfg(debug_assertions)]
+        if self.seeds.0 && (slot.offset / 2 > shape::INLINE) {
             return None;
         }
         let bytes = if let Some((prototype, owner, epoch)) = slot.prototype {
-            if (epoch >> 32) as u32 != self.epoch {
+            #[cfg(debug_assertions)]
+            let unguarded = self.seeds.1 && slot.offset == ABSENT;
+            #[cfg(not(debug_assertions))]
+            let unguarded = false;
+            if (epoch >> 32) as u32 != self.epoch && !unguarded {
                 return None;
             }
             let actual = match record.prototype {
                 Some(proto) => proto,
                 None => object::proto_for(self.attributes, self.object_proto, receiver),
             };
+            let mut owner = owner;
             if actual != prototype {
-                return None;
+                // A prototype of the recorded one's shape and parent answers
+                // as it did, from its own slot if the recorded one held it.
+                let (storage, recorded) = self.sibling(prototype, actual)?;
+                if owner == recorded {
+                    owner = storage;
+                }
+            }
+            // A remembered absence: the receiver's shape, its prototype and
+            // the epoch every object the walk visited advances are as they
+            // were, so the read answers `undefined`, as the general path does.
+            if slot.offset == ABSENT {
+                self.hit(site, position);
+                return Some((V::UNDEFINED, slot.fuel));
             }
             heap.entry_bytes(heap.entry_for(owner.handle_id(K::Object)?, K::Object)?)
                 .ok()?
         } else {
             record.bytes
         };
-        let value = word_at(bytes, slot.offset / 2)?;
+        // A dictionary holder's value word, an inline slot, or one of the
+        // overflow record the last inline word names.
+        let index = slot.offset / 2;
+        #[cfg(debug_assertions)]
+        let dictionary = !self.seeds.4 && word_at(bytes, 0)? == dictionary_word();
+        #[cfg(not(debug_assertions))]
+        let dictionary = word_at(bytes, 0)? == dictionary_word();
+        let value = if dictionary {
+            word_at(bytes, slot.offset)?
+        } else if index <= shape::INLINE {
+            word_at(bytes, index)?
+        } else {
+            let overflow = word_at(bytes, shape::INLINE + 1)?;
+            let entry = heap.entry_for(overflow.handle_id(K::Slots)?, K::Slots)?;
+            word_at(heap.entry_bytes(entry).ok()?, index - shape::INLINE - 1)?
+        };
         if value == V::UNDEFINED || value.handle_id(K::Getter).is_some() {
             return None;
         }
+        self.hit(site, position);
+        Some((value, slot.fuel))
+    }
+
+    /// The own storage of `actual` and of `recorded`, two prototypes, if
+    /// `actual` is an ordinary object or instance whose storage has the
+    /// shape (not a dictionary's) of the storage of `recorded`, and the same
+    /// prototype: a lookup through either finds the same names at the same
+    /// slots, and reaches the same objects past them. Development builds
+    /// seeded to answer only for the recorded prototype refuse it.
+    fn sibling(&self, recorded: V, actual: V) -> Option<(V, V)> {
+        #[cfg(debug_assertions)]
+        if self.seeds.2 {
+            return None;
+        }
+        let heap = self.heap;
+        let parts = |v: V| -> Option<(V, V, V)> {
+            let (storage, proto) = if let Some(id) = v.handle_id(K::Instance) {
+                let bytes = heap.entry_bytes(heap.entry_for(id, K::Instance)?).ok()?;
+                (word_at(bytes, 0)?, word_at(bytes, 1)?)
+            } else {
+                v.handle_id(K::Object)?;
+                (v, object::proto_for(self.attributes, self.object_proto, v))
+            };
+            let entry = heap.entry_for(storage.handle_id(K::Object)?, K::Object)?;
+            Some((storage, word_at(heap.entry_bytes(entry).ok()?, 0)?, proto))
+        };
+        let (storage, shape, proto) = parts(actual)?;
+        let (recorded, recorded_shape, recorded_proto) = parts(recorded)?;
+        #[cfg(debug_assertions)]
+        let parent = self.seeds.3 || proto == recorded_proto;
+        #[cfg(not(debug_assertions))]
+        let parent = proto == recorded_proto;
+        (shape == recorded_shape && shape != dictionary_word() && parent)
+            .then_some((storage, recorded))
+    }
+
+    fn hit(&mut self, site: &Site, position: usize) {
         self.stats.shape_comparisons += position as u64 + 1;
         #[cfg(test)]
         {
@@ -281,7 +371,6 @@ impl<'a> InlineReads<'a> {
         } else {
             self.stats.polymorphic_hits += 1;
         }
-        Some((value, slot.fuel))
     }
 }
 
@@ -292,6 +381,8 @@ impl Realm {
     pub(crate) fn invalidate_prototypes(&mut self) {
         if self.feedback.epoch == u32::MAX {
             self.feedback.clear_prototype_slots();
+            self.instance_checks.clear();
+            self.keyed.clear();
         }
         self.feedback.epoch = self.feedback.epoch.wrapping_add(1);
     }
@@ -306,8 +397,6 @@ impl Realm {
     ) -> Run<Option<(V, usize)>> {
         let own = self.own_object(obj)?;
         let shape = self.object_shape(own)?;
-        let proto = self.proto_of(obj)?;
-        let validity = self.prototype_epoch(proto);
         let func = self.frames.last().ok_or_else(heap::type_error)?.func;
         let program = self.program()?;
         let body = &program.functions[func as usize];
@@ -328,6 +417,7 @@ impl Realm {
                 rows + u64::from(body.sites),
             );
         }
+        let miss = self.seeded(counts::Seed::SiteMiss);
         let slots = self.feedback.functions.sites(row, body.sites);
         let cache = &slots[site as usize];
         let cached = if cache.mega {
@@ -340,28 +430,43 @@ impl Realm {
                 s.shape == shape && s.key == key
             })
         };
-        if let Some(s) = cached.filter(|s| s.shapes_generation == self.feedback.shapes_generation) {
-            let owner = match s.prototype {
+        let hit = cached
+            .filter(|s| s.shapes_generation == self.feedback.shapes_generation && !miss)
+            .map(|s| (s.prototype, s.offset, s.fuel));
+        let (mega, entries) = (cache.mega, cache.entries.len());
+        // An own slot needs neither the prototype nor its epoch.
+        if let Some((prototype, offset, fuel)) = hit {
+            let owner = match prototype {
                 None => Some(own),
-                Some((p, owner, epoch)) if inherit && proto == p && Some(epoch) == validity => {
-                    Some(owner)
+                Some((p, owner, epoch)) if inherit => {
+                    let proto = self.proto_of(obj)?;
+                    if proto == p {
+                        (Some(epoch) == self.prototype_epoch(proto)).then_some(owner)
+                    } else if (epoch >> 32) as u32 == self.feedback.epoch {
+                        self.sibling(p, proto)?.map(
+                            |(storage, recorded)| if owner == recorded { storage } else { owner },
+                        )
+                    } else {
+                        None
+                    }
                 }
                 _ => None,
             };
             if let Some(owner) = owner {
-                if cache.mega {
+                if mega {
                     self.feedback.stats.megamorphic_hits += 1
-                } else if cache.entries.len() == 1 {
+                } else if entries == 1 {
                     self.feedback.stats.monomorphic_hits += 1
                 } else {
                     self.feedback.stats.polymorphic_hits += 1
                 }
-                let (offset, fuel) = (s.offset, s.fuel);
                 self.spend(fuel)?;
                 return Ok(Some((owner, offset)));
             }
         }
         self.feedback.stats.misses += 1;
+        let proto = self.proto_of(obj)?;
+        let validity = self.prototype_epoch(proto);
         let verify::Literal::String(name) = &program.constants[key as usize] else {
             return Err(heap::type_error());
         };
@@ -374,8 +479,19 @@ impl Realm {
                 return Ok(None);
             }
             let owner_shape = self.object_shape(owner)?;
-            eligible &= owner_shape != DICTIONARY;
+            // A dictionary past the receiver is remembered while the epoch
+            // holds when it is a prototype the epoch guards: every change to
+            // its keys or slots (an addition, a deletion, a conversion, a
+            // freeze or a new prototype) advances the epoch.
+            eligible &= owner_shape != DICTIONARY
+                || (owner != own
+                    && !self.seeded(counts::Seed::DictionaryPrototypes)
+                    && (owner == self.state.object_proto || self.has_cell(owner)));
             let offset = if owner_shape == DICTIONARY {
+                // A record view's field is imported at its first read, which
+                // this fuel would include; such a holder is not remembered.
+                eligible &= self.state.views.is_empty()
+                    || !self.state.views.contains_key(&owner.reference().unwrap().1);
                 self.property(owner, seam::Key::Name(name))?
                     .map(|(offset, _)| offset)
             } else {
@@ -413,6 +529,152 @@ impl Realm {
         }
     }
 
+    /// The own storage of `actual` and of `recorded`, two prototypes, if
+    /// `actual` is an ordinary object or instance whose storage has the
+    /// shape (not a dictionary's) of the storage of `recorded`, and the same
+    /// prototype (`InlineReads::sibling`). The caller has checked that no
+    /// prototype has changed and no collection has run since `recorded`
+    /// was remembered, so it is live and as it was.
+    fn sibling(&self, recorded: V, actual: V) -> Run<Option<(V, V)>> {
+        if self.seeded(counts::Seed::PrototypeIdentity) {
+            return Ok(None);
+        }
+        let parts = |v: V| -> Run<Option<(V, ShapeId, V)>> {
+            if !matches!(v.reference(), Some((K::Object | K::Instance, _))) {
+                return Ok(None);
+            }
+            let storage = self.own_object(v)?;
+            if !self.kind_matches(storage, K::Object) {
+                return Ok(None);
+            }
+            Ok(Some((
+                storage,
+                self.object_shape(storage)?,
+                self.proto_of(v)?,
+            )))
+        };
+        let (Some((storage, shape, proto)), Some((recorded, recorded_shape, recorded_proto))) =
+            (parts(actual)?, parts(recorded)?)
+        else {
+            return Ok(None);
+        };
+        let parent = proto == recorded_proto || self.seeded(counts::Seed::SiblingParent);
+        Ok((shape == recorded_shape && shape != DICTIONARY && parent)
+            .then_some((storage, recorded)))
+    }
+
+    /// A store the span left: when the site remembers the receiver's own
+    /// data slot for its key, the receiver's storage has no attribute row
+    /// (so the slot is writable and the object is not a prototype the epoch
+    /// guards), it is not `Object.prototype` and no record view backs it,
+    /// and the slot holds no accessor, the store spends the entry's fuel and
+    /// writes the slot, as the general path's hit does; otherwise it leaves
+    /// the store to the general path.
+    pub(crate) fn store_hit(&mut self, word: dispatch::Word, base: usize, row: u32) -> Run<bool> {
+        use exact_js_vm_api::bytecode::Op;
+        let Some([a, key, c, site]) = word.packed_operands(Op::SetProp) else {
+            return Ok(false);
+        };
+        if self.seeded(counts::Seed::GeneralStores) {
+            return Ok(false);
+        }
+        let (obj, value) = (self.regs[base + a as usize], self.regs[base + c as usize]);
+        let heap = &self.state.heap;
+        let own = if let Some(id) = obj.handle_id(K::Instance) {
+            let Some(entry) = heap.entry_for(id, K::Instance) else {
+                return Ok(false);
+            };
+            match word_at(heap.entry_bytes(entry)?, 0) {
+                Some(own) => own,
+                None => return Ok(false),
+            }
+        } else {
+            obj
+        };
+        let Some(id) = own.handle_id(K::Object) else {
+            return Ok(false);
+        };
+        let unchecked = self.seeded(counts::Seed::StoreUnchecked);
+        if own == self.state.object_proto
+            || (self.state.attributes.contains_key(&id) && !unchecked)
+            || (!self.state.views.is_empty() && self.state.views.contains_key(&id))
+        {
+            return Ok(false);
+        }
+        let Some(entry) = heap.entry_for(id, K::Object) else {
+            return Ok(false);
+        };
+        let record = heap.entry_bytes(entry)?;
+        let Some(shape) = word_at(record, 0) else {
+            return Ok(false);
+        };
+        let Some(site) = self
+            .feedback
+            .functions
+            .get(&row)
+            .and_then(|sites| sites.get(site as usize))
+        else {
+            return Ok(false);
+        };
+        let matches = |s: &Slot| s.key == key && s.shape_word == shape;
+        let (position, slot) = if site.mega {
+            let Some(id) = shape.as_number().map(|n| ShapeId(n as u32)) else {
+                return Ok(false);
+            };
+            match self.feedback.mega.get(&(id, key)).filter(|s| matches(s)) {
+                Some(slot) => (None, *slot),
+                None => return Ok(false),
+            }
+        } else {
+            match site.entries.iter().position(matches) {
+                Some(at) => (Some((at, site.entries.len())), site.entries[at]),
+                None => return Ok(false),
+            }
+        };
+        if slot.prototype.is_some()
+            || slot.offset == ABSENT
+            || slot.shapes_generation != self.feedback.shapes_generation
+        {
+            return Ok(false);
+        }
+        // The slot inline, or in the overflow record the last inline word names.
+        let index = slot.offset / 2;
+        let (holder, at, current) = if index <= shape::INLINE {
+            (own, index, word_at(record, index))
+        } else {
+            let Some(overflow) = word_at(record, shape::INLINE + 1) else {
+                return Ok(false);
+            };
+            let Some(entry) = overflow
+                .handle_id(K::Slots)
+                .and_then(|id| heap.entry_for(id, K::Slots))
+            else {
+                return Ok(false);
+            };
+            let at = index - shape::INLINE - 1;
+            (overflow, at, word_at(heap.entry_bytes(entry)?, at))
+        };
+        if current.is_none_or(|v| v.handle_id(K::Getter).is_some()) {
+            return Ok(false);
+        }
+        match position {
+            None => self.feedback.stats.megamorphic_hits += 1,
+            Some((at, 1)) => {
+                self.feedback.stats.shape_comparisons += at as u64 + 1;
+                self.feedback.stats.monomorphic_hits += 1
+            }
+            Some((at, _)) => {
+                self.feedback.stats.shape_comparisons += at as u64 + 1;
+                self.feedback.stats.polymorphic_hits += 1
+            }
+        }
+        #[cfg(debug_assertions)]
+        counts::bump(&self.state.counts.store_hits, 1);
+        self.spend(slot.fuel)?;
+        self.state.heap.set_word(holder, at, value)?;
+        Ok(true)
+    }
+
     /// After a read at `site` found no property `key` on `obj` or its
     /// prototypes, by a lookup that found every object it visited guarded
     /// (`lookup_walk`), the site remembers the absence with the fuel the read
@@ -434,7 +696,9 @@ impl Realm {
             while current != V::NULL {
                 counts::bump(&self.state.counts.admission_steps, 1);
                 let owner = self.own_object(current)?;
-                if !self.kind_matches(owner, K::Object) || self.object_shape(owner)? == DICTIONARY {
+                if !self.kind_matches(owner, K::Object)
+                    || (current == obj && self.object_shape(owner)? == DICTIONARY)
+                {
                     return Ok(());
                 }
                 current = self.proto_of(current)?;

@@ -192,7 +192,7 @@ impl Realm {
         // From fuel schedule 7 a symbol key enters a shape transition as a
         // string key does; earlier schedules make the object a dictionary.
         let next = if self.kind_matches(key, K::String) {
-            self.transition(parent, &self.state.heap.bytes(key)?.to_vec())?
+            self.transition_string(parent, key)?
         } else if self.fuel_version() >= 7
             && !self.seeded(counts::Seed::SymbolDictionary)
             && self
@@ -381,8 +381,20 @@ impl Realm {
                 let named =
                     op == GetProp && matches!(obj.reference(), Some((K::Object | K::Instance, _)));
                 let before = self.state.fuel;
+                // A computed string or symbol key the realm may remember.
+                let keyed = match k {
+                    Key::Word(v)
+                        if op == GetElem
+                            && matches!(obj.reference(), Some((K::Object | K::Instance, _))) =>
+                    {
+                        Some(v)
+                    }
+                    _ => None,
+                };
                 let slot = if named {
                     self.named_slot(obj, c, d, true)?
+                } else if let Some(key) = keyed {
+                    self.keyed_slot(obj, key)?
                 } else {
                     None
                 };
@@ -392,11 +404,24 @@ impl Realm {
                         Lookup::Ordinary(Some(self.slot_value(owner, offset)?))
                     }
                     None => {
-                        let (found, guarded) = if named {
+                        let reservations = self.reservations;
+                        let (found, guarded, place) = if named {
                             self.lookup_walk::<true>(obj, k)?
                         } else {
                             self.lookup_walk::<false>(obj, k)?
                         };
+                        if let (Some(key), Lookup::Ordinary(value)) = (keyed, &found) {
+                            let fuel = self.state.fuel - before;
+                            let place = match (value, place) {
+                                (None, _) => Some(None),
+                                (Some(_), Some(place)) => Some(Some(place)),
+                                // Found other than in an ordinary slot.
+                                (Some(_), None) => None,
+                            };
+                            if let Some(place) = place {
+                                self.remember_keyed(obj, key, fuel, reservations, place)?;
+                            }
+                        }
                         let guarded =
                             guarded || (named && self.seeded(counts::Seed::AdmissionWalk));
                         if guarded && matches!(found, Lookup::Ordinary(None)) {

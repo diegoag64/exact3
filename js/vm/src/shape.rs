@@ -1,8 +1,9 @@
 //! Shape zero is empty. Dictionary objects retain their ordered key/value slots.
 use super::*;
+use atoms::{Atoms, NO_ATOM};
 use std::sync::Arc;
 use wire::{invalid, require, Checked, Reader, WriteWire};
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct ShapeId(pub u32);
 pub(crate) const DICTIONARY: ShapeId = ShapeId(u32::MAX);
 pub(super) const INLINE: usize = 4;
@@ -51,14 +52,90 @@ impl ShapeKey {
 struct Node {
     parent: ShapeId,
     key: ShapeKey,
+    /// The name's atom, or `NO_ATOM` for a symbol or retired node.
+    atom: u32,
     count: u8,
     /// Whether this node or an ancestor is keyed by a symbol.
     symbols: bool,
 }
+/// Transitions by a name longer than `atoms::LONGEST`, by parent, each
+/// parent's in order of length and then bytes. A probe compares the name in
+/// place with the names of its length it passes, and builds no key; the only
+/// copy of a long name is the one a new node retains. Neither is paid for,
+/// as the base pays for neither (LLP 1189, awaited under the next fuel
+/// schedule).
+#[derive(Default, Clone)]
+struct LongEdges {
+    by_parent: BTreeMap<ShapeId, Vec<(Arc<[u8]>, ShapeId)>>,
+    /// Development only: the bytes of long names compared and copied.
+    #[cfg(debug_assertions)]
+    work: std::cell::Cell<LongNameWork>,
+}
+/// Development only: what the transitions by long names did unpaid.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LongNameWork {
+    /// Bytes compared by probes of the long-name edges.
+    pub compared: u64,
+    /// Bytes copied, the retained name of each new node among them.
+    pub copied: u64,
+    /// The base's own unpaid work, which this path does no more of: for
+    /// each transition by a long name, its length (the copy a new node
+    /// retains, or the comparison that finds the edge).
+    pub awaited: u64,
+}
+impl LongEdges {
+    #[cfg(debug_assertions)]
+    fn count(&self, f: impl FnOnce(&mut LongNameWork)) {
+        let mut work = self.work.get();
+        f(&mut work);
+        self.work.set(work);
+    }
+    /// Where `name` is or would be among `list`, comparing in place.
+    fn search(&self, list: &[(Arc<[u8]>, ShapeId)], name: &[u8]) -> Result<usize, usize> {
+        list.binary_search_by(|(own, _)| {
+            own.len().cmp(&name.len()).then_with(|| {
+                let same = own.iter().zip(name).take_while(|(a, b)| a == b).count();
+                #[cfg(debug_assertions)]
+                self.count(|w| w.compared += (same + 1).min(name.len()) as u64);
+                own.get(same).cmp(&name.get(same))
+            })
+        })
+    }
+    fn get(&self, parent: ShapeId, name: &[u8]) -> Option<ShapeId> {
+        let list = self.by_parent.get(&parent)?;
+        self.search(list, name).ok().map(|at| list[at].1)
+    }
+    fn insert(&mut self, parent: ShapeId, name: Arc<[u8]>, id: ShapeId) {
+        let list = self.by_parent.remove(&parent).unwrap_or_default();
+        let mut list = list;
+        match self.search(&list, &name) {
+            Ok(at) => list[at].1 = id,
+            Err(at) => list.insert(at, (name, id)),
+        }
+        self.by_parent.insert(parent, list);
+    }
+    fn remove(&mut self, parent: ShapeId, name: &[u8]) {
+        let Some(mut list) = self.by_parent.remove(&parent) else {
+            return;
+        };
+        if let Ok(at) = self.search(&list, name) {
+            list.remove(at);
+        }
+        if !list.is_empty() {
+            self.by_parent.insert(parent, list);
+        }
+    }
+}
 #[derive(Default, Clone)]
 pub(crate) struct Shapes {
     nodes: Vec<Node>,
-    edges: BTreeMap<(ShapeId, ShapeKey), ShapeId>,
+    /// Name transitions, by parent and the name's atom.
+    edges: atoms::Map<(ShapeId, u32), ShapeId>,
+    /// Symbol transitions, by parent and the symbol's value word.
+    symbol_edges: BTreeMap<(ShapeId, u64), ShapeId>,
+    /// Transitions by a name longer than `atoms::LONGEST`.
+    long_edges: LongEdges,
+    atoms: Atoms,
     pub charge: usize,
     /// The nodes keyed by a symbol or below one, in identity order: the only
     /// ones the collector visits.
@@ -89,6 +166,68 @@ impl Shapes {
             .flatten()
     }
 
+    /// The slot of `name` in shape `id`, `atom` its atom if a live node
+    /// names it, walking from the newest key and paying what comparing the
+    /// names' bytes pays: a unit a node, and a name of the same length its
+    /// length, compared by atom unless it has none (`atoms::LONGEST`).
+    pub(super) fn name_slot(
+        &self,
+        mut id: ShapeId,
+        name: &[u8],
+        atom: Option<u32>,
+        meter: &mut work::Meter<'_>,
+    ) -> Run<Option<usize>> {
+        while let Some(n) = self.node(id) {
+            meter.pay(1)?;
+            if let ShapeKey::Name(candidate) = &n.key {
+                if candidate.len() == name.len() {
+                    let found = if name.is_empty() {
+                        true
+                    } else if name.len() <= atoms::LONGEST {
+                        meter.pay(name.len())?;
+                        atom == Some(n.atom)
+                    } else {
+                        meter.equal_bytes(candidate, name)?
+                    };
+                    if found {
+                        return Ok(Some(n.count as usize * 2));
+                    }
+                }
+            }
+            id = n.parent;
+        }
+        Ok(None)
+    }
+    /// The atom of `name`, if a live node names it.
+    #[inline]
+    pub(super) fn atom(&self, name: &[u8]) -> Option<u32> {
+        self.atoms.get(name)
+    }
+    /// Development only: the bytes of the names looked up for an atom.
+    #[cfg(debug_assertions)]
+    pub(super) fn hashed_bytes(&self) -> u64 {
+        self.atoms.hashed.get()
+    }
+    /// Development only: what transitions by long names did unpaid.
+    #[cfg(debug_assertions)]
+    pub(super) fn long_name_work(&self) -> LongNameWork {
+        self.long_edges.work.get()
+    }
+    /// The transition from `parent` by `name`.
+    pub(super) fn name_edge(&self, parent: ShapeId, name: &[u8]) -> Option<ShapeId> {
+        if name.len() > atoms::LONGEST {
+            return self.long_edges.get(parent, name);
+        }
+        let atom = self.atoms.get(name)?;
+        self.edges.get(&(parent, atom)).copied()
+    }
+    fn edge(&self, parent: ShapeId, key: &ShapeKey) -> Option<ShapeId> {
+        match key {
+            ShapeKey::Name(name) => self.name_edge(parent, name),
+            ShapeKey::Symbol(bits) => self.symbol_edges.get(&(parent, *bits)).copied(),
+            ShapeKey::Retired => None,
+        }
+    }
     pub(super) fn find_slot(
         &self,
         mut id: ShapeId,
@@ -131,11 +270,27 @@ impl Shapes {
             Node {
                 parent: ShapeId(0),
                 key,
+                atom: NO_ATOM,
                 count: 0,
                 symbols: false,
             }
         } else {
-            self.edges.insert((parent, key.clone()), id);
+            let atom = match &key {
+                ShapeKey::Name(name) => {
+                    let atom = self.atoms.hold(name);
+                    if atom == NO_ATOM {
+                        self.long_edges.insert(parent, Arc::clone(name), id);
+                    } else {
+                        self.edges.insert((parent, atom), id);
+                    }
+                    atom
+                }
+                ShapeKey::Symbol(bits) => {
+                    self.symbol_edges.insert((parent, *bits), id);
+                    NO_ATOM
+                }
+                ShapeKey::Retired => NO_ATOM,
+            };
             let symbols = matches!(key, ShapeKey::Symbol(_)) || self.has_symbols(parent);
             if symbols {
                 ordered_insert(&mut self.bearing, id.0);
@@ -144,6 +299,7 @@ impl Shapes {
                 parent,
                 symbols,
                 key,
+                atom,
                 count: count as u8 + 1,
             }
         };
@@ -201,10 +357,23 @@ impl Shapes {
             let node = &mut self.nodes[id as usize - 1];
             let key = std::mem::replace(&mut node.key, ShapeKey::Retired);
             let parent = std::mem::replace(&mut node.parent, ShapeId(0));
+            let atom = std::mem::replace(&mut node.atom, NO_ATOM);
             node.count = 0;
             node.symbols = false;
             self.charge = self.charge.saturating_sub(key.charge().unwrap_or(0));
-            self.edges.remove(&(parent, key));
+            match &key {
+                ShapeKey::Name(name) if atom == NO_ATOM => {
+                    self.long_edges.remove(parent, name);
+                }
+                ShapeKey::Name(name) => {
+                    self.edges.remove(&(parent, atom));
+                    self.atoms.release(name, atom);
+                }
+                ShapeKey::Symbol(bits) => {
+                    self.symbol_edges.remove(&(parent, *bits));
+                }
+                ShapeKey::Retired => {}
+            }
             ordered_insert(&mut self.free, id);
             retired += 1;
         }
@@ -223,8 +392,8 @@ impl Shapes {
         if parent == DICTIONARY {
             return Ok(parent);
         }
-        if let Some(id) = self.edges.get(&(parent, ShapeKey::Name(Arc::from(key)))) {
-            return Ok(*id);
+        if let Some(id) = self.name_edge(parent, key) {
+            return Ok(id);
         }
         if self.full() || self.count(parent) == Some(64) {
             return Ok(DICTIONARY);
@@ -305,7 +474,7 @@ impl Shapes {
                 .flatten()
                 .is_some();
             require(
-                count < 64 && !t.edges.contains_key(&(parent, key.clone())) && !duplicate,
+                count < 64 && t.edge(parent, &key).is_none() && !duplicate,
                 "shape transition",
             )?;
             t.place(id, parent, key, count)
@@ -323,9 +492,8 @@ impl Shapes {
                     let verify::Literal::String(bytes) = &p.0.constants[k as usize] else {
                         return Err(invalid("shape key"));
                     };
-                    let key = ShapeKey::Name(Arc::from(bytes.as_slice()));
-                    if let Some(next) = self.edges.get(&(id, key)) {
-                        id = *next
+                    if let Some(next) = self.name_edge(id, bytes) {
+                        id = next
                     } else if self.count(id) == Some(64) || self.nodes.len() + 1 >= CAP {
                         id = DICTIONARY;
                         break;
@@ -359,6 +527,10 @@ impl Shapes {
 }
 impl Realm {
     pub(super) fn shaped_slot(&mut self, shape: ShapeId, key: seam::Key<'_>) -> Run<Option<usize>> {
+        // The empty shape holds nothing; its walk visits no node and pays nothing.
+        if shape.0 == 0 {
+            return Ok(None);
+        }
         let name = match key {
             seam::Key::Name(name) => name,
             // A shape without symbol keys answers a symbol at once, as every
@@ -384,18 +556,121 @@ impl Realm {
                 Err(_) => return Ok(None),
             },
         };
-        let mut meter = meter!(self);
-        self.state.shapes.find_slot(shape, |candidate| {
-            meter.pay(1)?;
-            match candidate {
-                ShapeKey::Name(candidate) => meter.equal_bytes(candidate, name),
-                ShapeKey::Symbol(_) | ShapeKey::Retired => Ok(false),
+        #[cfg(debug_assertions)]
+        if self.seeded(counts::Seed::NameBytes) {
+            let mut meter = meter!(self);
+            return self.state.shapes.find_slot(shape, |candidate| {
+                meter.pay(1)?;
+                match candidate {
+                    ShapeKey::Name(candidate) => meter.equal_bytes(candidate, name),
+                    ShapeKey::Symbol(_) | ShapeKey::Retired => Ok(false),
+                }
+            });
+        }
+        let atom = self.state.shapes.atom(name);
+        let key = match atom {
+            Some(atom) => Some(atom),
+            None => u32::try_from(name.len())
+                .ok()
+                .filter(|&len| len as usize <= atoms::LONGEST)
+                .map(|len| atoms::UNINTERNED | len),
+        }
+        .filter(|_| !self.seeded(counts::Seed::ShapeWalk));
+        if let Some(key) = key {
+            if let Some((slot, fuel)) = self.walks.get(shape.0, key) {
+                #[cfg(debug_assertions)]
+                counts::bump(&self.state.counts.remembered_walks, 1);
+                #[cfg(debug_assertions)]
+                if self.seeded(counts::Seed::WalkUnpaid) {
+                    return Ok(slot);
+                }
+                debit(&mut self.remaining, &mut self.state.fuel, fuel)?;
+                return Ok(slot);
             }
-        })
+        }
+        let before = self.state.fuel;
+        #[cfg(debug_assertions)]
+        if self.seeded(counts::Seed::NameUnpaid) {
+            let mut meter = meter!(self);
+            return self.state.shapes.find_slot(shape, |candidate| {
+                meter.pay(1)?;
+                Ok(matches!(candidate, ShapeKey::Name(own) if **own == *name))
+            });
+        }
+        let mut meter = meter!(self);
+        let slot = self.state.shapes.name_slot(shape, name, atom, &mut meter)?;
+        if let Some(key) = key {
+            self.walks.put(shape.0, key, slot, self.state.fuel - before);
+        }
+        Ok(slot)
     }
 
     pub(crate) fn transition(&mut self, parent: ShapeId, name: &[u8]) -> Run<ShapeId> {
-        self.transition_key(parent, ShapeKey::Name(name.into()))
+        match self.name_transition(parent, name)? {
+            Ok(next) => Ok(next),
+            Err(count) => self.add_name(parent, name.into(), count),
+        }
+    }
+
+    /// The transition from `parent` by the string `key`, probing the edges
+    /// with its bytes in place and copying them only to make a new node.
+    pub(crate) fn transition_string(&mut self, parent: ShapeId, key: V) -> Run<ShapeId> {
+        let name = self.state.heap.bytes(key)?;
+        match self.name_transition(parent, name)? {
+            Ok(next) => Ok(next),
+            Err(count) => {
+                let name: Arc<[u8]> = self.state.heap.bytes(key)?.into();
+                self.add_name(parent, name, count)
+            }
+        }
+    }
+
+    /// The existing transition from `parent` by `name`, or the dictionary,
+    /// or else the parent's key count for a new node.
+    fn name_transition(&self, parent: ShapeId, name: &[u8]) -> Run<Result<ShapeId, usize>> {
+        #[cfg(debug_assertions)]
+        if name.len() > atoms::LONGEST {
+            self.state
+                .shapes
+                .long_edges
+                .count(|w| w.awaited += name.len() as u64);
+        }
+        let Some(count) = self.state.shapes.count(parent) else {
+            return Ok(Ok(DICTIONARY));
+        };
+        node_charge(name.len()).ok_or_else(oom)?;
+        #[cfg(debug_assertions)]
+        if name.len() > atoms::LONGEST && self.seeded(counts::Seed::LongEdgeKey) {
+            let key: Arc<[u8]> = name.into();
+            self.state
+                .shapes
+                .long_edges
+                .count(|w| w.copied += key.len() as u64);
+            if let Some(id) = self.state.shapes.name_edge(parent, &key) {
+                return Ok(Ok(id));
+            }
+        }
+        if let Some(id) = self.state.shapes.name_edge(parent, name) {
+            return Ok(Ok(id));
+        }
+        if count >= 64 || !self.state.shapes.has_room(parent) {
+            return Ok(Ok(DICTIONARY));
+        }
+        Ok(Err(count))
+    }
+
+    /// A new node from `parent` by `name`, which it retains.
+    fn add_name(&mut self, parent: ShapeId, name: Arc<[u8]>, count: usize) -> Run<ShapeId> {
+        #[cfg(debug_assertions)]
+        if name.len() > atoms::LONGEST {
+            self.state
+                .shapes
+                .long_edges
+                .count(|w| w.copied += name.len() as u64);
+        }
+        let key = ShapeKey::Name(name);
+        self.reserve(key.charge().ok_or_else(oom)?)?;
+        self.state.shapes.insert(parent, key, count)
     }
 
     pub(crate) fn transition_key(&mut self, parent: ShapeId, key: ShapeKey) -> Run<ShapeId> {
@@ -403,7 +678,7 @@ impl Realm {
             return Ok(DICTIONARY);
         };
         let charge = key.charge().ok_or_else(oom)?;
-        if let Some(&id) = self.state.shapes.edges.get(&(parent, key.clone())) {
+        if let Some(id) = self.state.shapes.edge(parent, &key) {
             return Ok(id);
         }
         if count >= 64 || !self.state.shapes.has_room(parent) {
@@ -443,8 +718,7 @@ impl Realm {
             if shape != DICTIONARY && self.shaped_slot(shape, seam::Key::Word(key))?.is_some() {
                 return Err(Refusal::new("Shape", "duplicate record field").into());
             }
-            let bytes = self.state.heap.bytes(key)?.to_vec();
-            shape = self.transition(shape, &bytes)?;
+            shape = self.transition_string(shape, key)?;
         }
         let mut words = vec![V::number(shape.0 as f64)];
         words.extend_from_slice(&self.roots[start..]);
@@ -593,6 +867,10 @@ mod tests {
             shapes.insert(ShapeId(0), ShapeKey::Name(Arc::from(&b"x"[..])), 0),
             Err(oom())
         );
-        assert!(shapes.nodes.is_empty() && shapes.edges.is_empty());
+        assert!(
+            shapes.nodes.is_empty()
+                && shapes.edges.is_empty()
+                && shapes.long_edges.by_parent.is_empty()
+        );
     }
 }

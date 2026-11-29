@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 //! Session-owned register VM (LLP 1189).
+mod atoms;
 mod bytecode;
 mod call;
 mod classes;
@@ -14,6 +15,8 @@ mod gc;
 mod generators;
 mod host_shapes;
 mod ic;
+mod instance_checks;
+mod keyed;
 mod literals;
 mod shape;
 #[cfg(all(test, debug_assertions))]
@@ -48,6 +51,8 @@ pub use counts::Seed;
 pub use counts::CALLS;
 #[cfg(debug_assertions)]
 pub use counts::{Breakdown, Counts};
+#[cfg(debug_assertions)]
+pub use shape::LongNameWork;
 mod intl;
 mod intrinsics;
 mod iter;
@@ -215,6 +220,12 @@ struct Construction {
 pub struct Realm {
     _holder: Option<heap::Holder>,
     feedback: ic::Feedback,
+    walks: atoms::Walks,
+    instance_checks: instance_checks::Checks,
+    keyed: keyed::Keyed,
+    /// Reservations made so far, so a remembered answer can tell that the
+    /// lookups it stands for made none.
+    reservations: u64,
     /// The string each string constant of the program last evaluated to,
     /// by constant index, with the string generation it was made in. An
     /// entry of an earlier generation is empty: the generation advances at
@@ -355,6 +366,10 @@ impl Realm {
         Ok(Self {
             _holder: None,
             feedback: ic::Feedback::for_shapes(generation),
+            walks: Default::default(),
+            instance_checks: Default::default(),
+            keyed: Default::default(),
+            reservations: 0,
             constant_strings: state
                 .program
                 .as_ref()
@@ -456,6 +471,7 @@ impl Realm {
         old: Option<V>,
         additional: impl Fn(&Self) -> usize,
     ) -> Run<()> {
+        self.reservations = self.reservations.wrapping_add(1);
         #[cfg(debug_assertions)]
         if self.gc_stress {
             self.stress_collect(extra, old)?;

@@ -1,7 +1,7 @@
 use super::*;
 
 const WORK_PER_FUEL: u64 = 4;
-const BATCH: usize = 4096;
+pub(super) const BATCH: usize = 4096;
 
 #[cfg(debug_assertions)]
 #[derive(Clone, Copy, Debug, Default)]
