@@ -29,6 +29,11 @@ export CARGO_BUILD_JOBS=4
 
 CUBES="8000 64000 128000"
 CELLS="all one-percent still"
+MAX_CELL_ATTEMPTS=3
+
+one_minute_load() {
+	printf '%s\n' "$1" | awk '{ value = $(NF - 2); gsub(",", "", value); print value }'
+}
 
 reported_executable() {
 	name=$1
@@ -142,8 +147,58 @@ cell() {
 	n=$1
 	c=$2
 	for run in 1 2 3 4 5; do
-		"$exact2_bin" frame "$n" "$c" >"$readings/frame-exact2-$n-$c-run$run.txt"
-		"$exact3_bin" frame "$n" "$c" >"$readings/frame-exact3-$n-$c-run$run.txt"
+		attempt=1
+		while :; do
+			before_text=$(uptime)
+			before_load=$(one_minute_load "$before_text")
+			"$exact2_bin" frame "$n" "$c" >"$readings/frame-exact2-$n-$c-run$run.txt"
+			"$exact3_bin" frame "$n" "$c" >"$readings/frame-exact3-$n-$c-run$run.txt"
+			after_text=$(uptime)
+			after_load=$(one_minute_load "$after_text")
+			quiet=$(awk -v ending="$after_load" 'BEGIN { print (ending <= 10 ? 1 : 0) }')
+			{
+				printf 'attempt %s\n' "$attempt"
+				printf 'before_load %s\n' "$before_load"
+				printf 'after_load %s\n' "$after_load"
+				printf 'quiet %s\n' "$quiet"
+				printf 'before %s\n' "$before_text"
+				printf 'after %s\n' "$after_text"
+			} >"$readings/load-frame-$n-$c-run$run.txt"
+			if [ "$quiet" -eq 1 ] || [ "$attempt" -eq "$MAX_CELL_ATTEMPTS" ]; then
+				break
+			fi
+			echo "frame $n $c run $run ended at load $after_load; retaking ($attempt/$MAX_CELL_ATTEMPTS)" >&2
+			attempt=$((attempt + 1))
+		done
+	done
+}
+
+exact3_cell() {
+	n=$1
+	c=$2
+	for run in 1 2 3 4 5; do
+		attempt=1
+		while :; do
+			before_text=$(uptime)
+			before_load=$(one_minute_load "$before_text")
+			"$exact3_bin" frame "$n" "$c" >"$readings/frame-exact3-$n-$c-run$run.txt"
+			after_text=$(uptime)
+			after_load=$(one_minute_load "$after_text")
+			quiet=$(awk -v ending="$after_load" 'BEGIN { print (ending <= 10 ? 1 : 0) }')
+			{
+				printf 'attempt %s\n' "$attempt"
+				printf 'before_load %s\n' "$before_load"
+				printf 'after_load %s\n' "$after_load"
+				printf 'quiet %s\n' "$quiet"
+				printf 'before %s\n' "$before_text"
+				printf 'after %s\n' "$after_text"
+			} >"$readings/load-frame-$n-$c-run$run.txt"
+			if [ "$quiet" -eq 1 ] || [ "$attempt" -eq "$MAX_CELL_ATTEMPTS" ]; then
+				break
+			fi
+			echo "frame $n $c run $run ended at load $after_load; retaking ($attempt/$MAX_CELL_ATTEMPTS)" >&2
+			attempt=$((attempt + 1))
+		done
 	done
 }
 
@@ -152,9 +207,7 @@ measure() {
 	mkdir -p "$readings"
 	for n in $CUBES; do
 		for c in $CELLS; do cell "$n" "$c"; done
-        for run in 1 2 3 4 5; do
-            "$exact3_bin" frame "$n" spin-reads >"$readings/frame-exact3-$n-spin-reads-run$run.txt"
-        done
+		exact3_cell "$n" spin-reads
 	done
 }
 
@@ -165,6 +218,8 @@ report() {
 
 steps=${*:-build coverage measure report}
 for step in $steps; do
+	before=$(uptime)
+	echo "$step load before: $before" >&2
 	case $step in
 	build | coverage | measure | report) $step ;;
 	*)
@@ -172,4 +227,6 @@ for step in $steps; do
 		exit 2
 		;;
 	esac
+	after=$(uptime)
+	echo "$step load after: $after" >&2
 done

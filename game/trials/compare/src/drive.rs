@@ -4,6 +4,7 @@
 use crate::cubes::{Cubes, CubesArgs};
 use crate::forest::camp::{Cycle, DAY};
 use crate::forest::{fell_first, Forest, Options};
+use crate::garden::{Picture as GardenPicture, State as GardenState};
 use crate::stats::median;
 use crate::{Stopwatch, Timed};
 use exact_game_core::{
@@ -45,6 +46,7 @@ impl Kind {
 pub enum Cell {
     Cubes(CubesArgs),
     Forest(Options, Kind),
+    Garden(u32, GardenState),
 }
 
 impl Cell {
@@ -70,6 +72,15 @@ pub struct Driver {
     delivery: Delivery,
     /// What the cell does from outside before each tick.
     edit: Option<fn(&mut World)>,
+}
+
+/// One drawn host step split at the game, propagation, and presentation boundaries.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TickPhases {
+    pub whole: u64,
+    pub game: u64,
+    pub after_game: u64,
+    pub present: u64,
 }
 
 impl Driver {
@@ -103,6 +114,27 @@ impl Driver {
                 }
                 d
             }
+            Cell::Garden(plants, state) => {
+                Driver::garden(plants, state, GardenPicture::Stepped, timed)
+            }
+        }
+    }
+
+    pub fn garden(plants: u32, state: GardenState, picture: GardenPicture, timed: bool) -> Driver {
+        Driver::garden_ticks(plants, state.ticks(), picture, timed)
+    }
+
+    pub fn garden_ticks(plants: u32, ticks: u64, picture: GardenPicture, timed: bool) -> Driver {
+        use exact_game_plant_life::drawn::Drawn;
+        let sim = match timed {
+            true => crate::garden::start_drawn_ticks::<Timed<Drawn>>(plants, ticks, picture),
+            false => crate::garden::start_drawn_ticks::<Drawn>(plants, ticks, picture),
+        };
+        let delivery = Delivery::new(sim.lifetime());
+        Driver {
+            sim,
+            delivery,
+            edit: None,
         }
     }
 
@@ -127,6 +159,26 @@ impl Driver {
             .deliver(&mut self.delivery, Policy::Live)
             .expect("this history's delivery");
         ns
+    }
+
+    /// One tick of a [`Timed`] game, with delivery after every timed phase.
+    pub fn phased_tick(&mut self) -> TickPhases {
+        let start = Instant::now();
+        self.sim.step(1);
+        let stepped = start.elapsed().as_nanos() as u64;
+        let start = Instant::now();
+        self.sim.present(&Settings::default());
+        let present = start.elapsed().as_nanos() as u64;
+        self.sim
+            .deliver(&mut self.delivery, Policy::Live)
+            .expect("this history's delivery");
+        let game = self.sim.edit(|w| w.capability::<Stopwatch>().last);
+        TickPhases {
+            whole: stepped + present,
+            game,
+            after_game: stepped.saturating_sub(game),
+            present,
+        }
     }
 
     /// Runs the cell's edit, if it has one; its nanoseconds.

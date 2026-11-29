@@ -26,6 +26,7 @@ use exact_game_compare::forest::Options;
 use exact_game_compare::frame::gpu::{self, SIDE, SIZE};
 use exact_game_compare::frame::table::{self, Mask};
 use exact_game_compare::frame::{DrawnArgs, Turning};
+use exact_game_compare::garden::{self, State as GardenState};
 use exact_game_compare::{agree, report};
 use std::path::Path;
 
@@ -68,6 +69,10 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("cubes" | "forest") => drive::cell(cell(&args)),
         Some("checkpoint") => drive::checkpoint(number(1)),
+        Some("garden") => garden::cell(number(1), GardenState::parse(&args[2])),
+        Some("garden-work") => garden::work(number(1), false),
+        Some("garden-work-seeded") => garden::work(number(1), true),
+        Some("garden-checkpoint") => garden::checkpoint(number(1), GardenState::parse(&args[2])),
         Some("count") => drive::count(cell(&args[1..])),
         Some("count-once") => drive::count_once(number(1)),
         Some("profile") => drive::profile(number(1), number(2) as usize),
@@ -86,6 +91,20 @@ fn main() {
                 ..Options::default()
             })
         ),
+        Some("agree-garden") => {
+            print!("{}", garden::state(number(1), GardenState::parse(&args[2])))
+        }
+        Some("compare-garden") => {
+            let exact2 = std::fs::read_to_string(&args[1]).expect("exact2 garden state");
+            let exact3 = std::fs::read_to_string(&args[2]).expect("exact3 garden state");
+            match garden::compare(&exact2, &exact3) {
+                Ok(agreement) => println!("compared {}", agreement.compared),
+                Err(refusal) => {
+                    eprintln!("{refusal}");
+                    std::process::exit(1);
+                }
+            }
+        }
         Some("frame") => {
             let args = drawn(number(1), Turning::parse(&args[2]), Seeded::None);
             if let Err(error) = gpu::cell(args) {
@@ -132,6 +151,7 @@ fn main() {
         },
         Some("report") => match report::report(Path::new(&args[1])) {
             Ok((tables, verdicts)) => {
+                println!("{tables}");
                 println!("## Margins\n");
                 println!("| margin | verdict | reading |");
                 println!("|---|---|---|");
@@ -139,7 +159,6 @@ fn main() {
                     let met = if v.met { "met" } else { "**missed**" };
                     println!("| {} | {met} | {} |", v.margin, v.reading);
                 }
-                println!("\n{tables}");
             }
             Err(refusal) => {
                 eprintln!("the ports disagree, so no timing is reported: {refusal}");
@@ -147,9 +166,11 @@ fn main() {
             }
         },
         _ => panic!(
-            "usage: cubes <n> | forest <trees> <day|night|fell> | checkpoint <entities> | \
+            "usage: cubes <n> | forest <trees> <day|night|fell> | garden <n> <state> | garden-work <n> | garden-work-seeded <n> | \
+             checkpoint <entities> | garden-checkpoint <n> <state> | \
              count <cubes|forest> … | count-once <n> | profile <n> <ticks> | arithmetic <n> | \
-             agree-cubes <n> | agree-forest <trees> | report <dir> | \
+             agree-cubes <n> | agree-forest <trees> | agree-garden <n> <state> | \
+             compare-garden <exact2> <exact3> | report <dir> | \
              frame <n> <cell> | frame-coverage <n> <file> … | frame-mask <file> <w> <h> | \
              frame-report <dir>"
         ),

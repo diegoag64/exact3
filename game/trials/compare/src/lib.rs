@@ -34,6 +34,7 @@ pub mod cubes;
 pub mod drive;
 pub mod forest;
 pub mod frame;
+pub mod garden;
 pub mod geom;
 pub mod report;
 pub mod stats;
@@ -74,6 +75,16 @@ pub struct Timed<G>(PhantomData<G>);
 
 impl<G: Game> Game for Timed<G> {
     type Args = G::Args;
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    fn finalize_description(description: &mut exact_game_core::authoring::Description) {
+        G::finalize_description(description)
+    }
+    fn look_bake() -> Result<
+        Option<exact_game_core::authoring::LookBake>,
+        exact_game_core::data::refusal::Fragment,
+    > {
+        G::look_bake()
+    }
     fn registration() -> Registration {
         G::registration().capability(None, |_| Box::new(Stopwatch::default()))
     }
