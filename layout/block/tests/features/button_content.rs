@@ -3,10 +3,36 @@ use common::*;
 use exact_layout::*;
 use exact_layout_block::configure_button_content;
 
+#[test]
+fn button_contents_and_host_measured_sizing_have_distinct_offers() {
+    for sizing in [
+        LeafSizing::Block { em: [10, 1] },
+        LeafSizing::Replaced {
+            ratio_from_host: true,
+        },
+    ] {
+        let mut style = BoxStyle {
+            display: Display::Block,
+            leaf_sizing: sizing,
+            ..Default::default()
+        };
+        let before = style.clone();
+        assert_eq!(
+            configure_button_content(&mut style),
+            Err("button-content-layout")
+        );
+        assert_eq!(style, before);
+    }
+}
+
 fn button(children: u32, edit: Option<u32>) -> (SimpleTree, NodeKey, Vec<NodeKey>) {
     let mut tree = SimpleTree::default();
     let mut style = sized(300., 360.);
     configure_button_content(&mut style).unwrap();
+    assert!(
+        style.columns.is_none(),
+        "a button without column properties allocated a column style"
+    );
     let root = tree.insert(None, style);
     let keys = (0..children)
         .map(|i| {

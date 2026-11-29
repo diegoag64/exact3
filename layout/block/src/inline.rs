@@ -260,14 +260,7 @@ impl Paragraph {
                     f.hold(ctx, id);
                     self.fragments.insert(n, id);
                     let h = a.size.height + m.top + m.bottom;
-                    // An inline-block aligns its last baseline, a flex or grid
-                    // container its first (CSS Box Alignment 3 §9.1).
-                    let baseline = match s.display {
-                        Display::InlineFlex | Display::InlineGrid => {
-                            a.baselines.first.or(a.baselines.last)
-                        }
-                        _ => a.baselines.last,
-                    };
+                    let baseline = super::alignment_baseline(s.display, a.baselines);
                     let base = if s.overflow == [Overflow::Visible; 2] {
                         baseline.map_or(h, |v| m.top + v)
                     } else {
@@ -637,7 +630,12 @@ impl Paragraph {
                 } else {
                     self.committed += 1;
                     if f.intrinsic() {
-                        self.intrinsic_width = self.intrinsic_width.max(line.used);
+                        let width = if self.min_pass {
+                            p.minimum_line_width(&line)
+                        } else {
+                            line.used
+                        };
+                        self.intrinsic_width = self.intrinsic_width.max(width);
                     } else {
                         #[cfg(debug_assertions)]
                         {

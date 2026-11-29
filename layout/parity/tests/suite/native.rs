@@ -53,7 +53,6 @@ impl Host {
         data: &Native,
         style: &mut BoxStyle,
         em: f32,
-        paint_button: bool,
     ) -> Result<Option<Box<dyn MeasureLeaf>>, &'static str> {
         let ty = NodeType::from_name(&n.kind).unwrap();
         let declared = |key: &str| {
@@ -136,9 +135,6 @@ impl Host {
             }
             NodeType::Pressable if props.str(PropId::Href).is_some() => return Ok(None),
             NodeType::Pressable => {
-                if !paint_button {
-                    return Err("button-content-layout");
-                }
                 exact_layout_block::configure_button_content(style)?;
                 return Ok(None);
             }

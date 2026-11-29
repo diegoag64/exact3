@@ -154,9 +154,8 @@ const FAMILIES: &[Family] = &[
     Family {
         path: &["exact_layout_block"],
         users: &["style", "scroll", "link", "flex", "branch", "keyed"],
-        // The measured maximum includes line clamping, button content boxes, alignment from style and
-        // the scroll bounds that open no start side for content alignment.
-        bound: Some(114_446),
+        // The block solver measures a minimum text segment between its rounded run endpoints.
+        bound: Some(114_648),
     },
     Family {
         path: &["exact_layout_flex"],
@@ -673,7 +672,7 @@ fn a_family_over_its_bound_is_refused() {
     };
     for (product, path, bytes) in [
         ("style", "exact_text", 139_997),
-        ("style", "exact_layout_block", 114_446),
+        ("style", "exact_layout_block", 114_648),
         ("source", "exact_core_data", 112_000),
         ("source", "exact_core_data::lower", 32_768),
         ("source", "exact_core_plan::state::data", 24_576),

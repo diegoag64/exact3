@@ -168,12 +168,14 @@ pub fn digest(page: &str) -> u64 {
 pub enum Reading {
     Exact,
     WholePixel(Option<f64>),
+    MinimumOffset,
 }
 
 impl Reading {
     pub fn name(self) -> String {
         match self {
             Self::Exact => "exact".into(),
+            Self::MinimumOffset => "minimum-scroll-offset".into(),
             Self::WholePixel(None) => "whole-pixel@unknown".into(),
             Self::WholePixel(Some(f)) => format!("whole-pixel@{f}"),
         }
@@ -182,30 +184,13 @@ impl Reading {
     fn parse(name: &str) -> Option<Self> {
         match name {
             "exact" => Some(Self::Exact),
+            "minimum-scroll-offset" => Some(Self::MinimumOffset),
             "whole-pixel@unknown" => Some(Self::WholePixel(None)),
             _ => {
                 let f = name.strip_prefix("whole-pixel@")?.parse::<f64>().ok()?;
                 (0.0..1.0).contains(&f).then_some(Self::WholePixel(Some(f)))
             }
         }
-    }
-
-    /// The scroll getter reports a rounded extent. The two candidates
-    /// must also have different snapped sizes at the measured offset.
-    pub fn distinguishes(self, a: f64, b: f64) -> bool {
-        match self {
-            Self::Exact => true,
-            Self::WholePixel(None) => (a - b).abs() >= 1.,
-            Self::WholePixel(Some(f)) => snapped_size(f, a) != snapped_size(f, b),
-        }
-    }
-}
-
-pub fn snapped_size(f: f64, size: f64) -> f64 {
-    if size == 0. {
-        0.
-    } else {
-        ((f + size).round() - f.round()).max(1.)
     }
 }
 
@@ -221,8 +206,7 @@ pub enum Side {
 /// departures alike. An exact reading agrees in binary32 or, for a
 /// recording off the 1/64 px grid, at its nearest grid value (the
 /// recording's own arithmetic, `Recording units` in the awaited record). A
-/// DOM scroll-size getter rounds the extent itself. At a disputed extent
-/// `distinguishes` additionally checks the two snapped endpoints.
+/// DOM scroll-size getter rounds the extent itself.
 pub fn reads(browser: f64, value: f64, reading: Reading, side: Side) -> bool {
     match reading {
         Reading::Exact => {
@@ -230,6 +214,7 @@ pub fn reads(browser: f64, value: f64, reading: Reading, side: Side) -> bool {
                 || (side == Side::Recording
                     && super::ComparisonRule::recording_unit(browser, value))
         }
+        Reading::MinimumOffset => value.trunc() == browser,
         Reading::WholePixel(_) => value >= 0. && value.round() == browser,
     }
 }
@@ -329,8 +314,7 @@ impl Departures {
             Some((expected, got.parse::<f64>().ok()?))
         });
         let departs = values.is_some_and(|(recorded, solver)| {
-            row.reading.distinguishes(solver, recorded)
-                && reads(row.browser, solver, row.reading, Side::Solver)
+            reads(row.browser, solver, row.reading, Side::Solver)
                 && !reads(row.browser, recorded, row.reading, Side::Recording)
         });
         if row.difference != *difference || page != Some(row.page) || !departs {

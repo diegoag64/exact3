@@ -105,7 +105,7 @@ impl Layout {
         let s = ctx.tree.style(node);
         let c = Container::new(s, &space, ctx.tree.calc_table())?;
         let admission = Admission::new(node, s, c, &space, ctx.tree.calc_table());
-        let empty = ctx.tree.children(node).is_empty();
+        let empty = ctx.tree.children(node).is_empty() && !rendered_text(ctx.tree, node);
         let intrinsic_ratio = s.aspect_ratio.is_some()
             && c.inner[1].is_none()
             && !space.ignore_own_size[0]
@@ -386,7 +386,12 @@ impl Layout {
         });
         let aligned = item.align == AlignItems::Baseline && !item.auto[before] && !item.auto[after];
         let block_start = flow_offset.y;
-        if self.line == 0 && (self.baselines.first.is_none() || aligned && !self.first_aligned) {
+        // With no aligned participant, a reversed row exports the
+        // fallback of the item at its inline start, visited last.
+        let reverse_row = c.main == 0 && c.flex_reverse[0];
+        if self.line == 0
+            && (self.baselines.first.is_none() || !self.first_aligned && (aligned || reverse_row))
+        {
             self.baselines.first = Some(block_start + f.baselines.first.unwrap_or(size[1]));
             self.first_aligned = aligned;
         }

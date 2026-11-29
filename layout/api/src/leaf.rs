@@ -18,6 +18,9 @@ pub enum LeafSizing {
     Replaced {
         ratio_from_host: bool,
     },
+    /// HTML button sizing uses the anonymous content box and keeps it
+    /// monolithic in an enclosing fragmentation context.
+    Button,
 }
 impl LeafSizing {
     pub fn is_replaced(self) -> bool {
@@ -470,8 +473,10 @@ impl LeafFrame {
                 size = size_for(revised[0], revised[1])?;
             }
         }
-        if style.leaf_sizing == LeafSizing::Intrinsic
-            && style.aspect_ratio.is_some()
+        if matches!(
+            style.leaf_sizing,
+            LeafSizing::Intrinsic | LeafSizing::Button
+        ) && style.aspect_ratio.is_some()
             && style.size[1] == LengthValue::Auto
             && style.min_size[1] == LengthValue::Auto
             && matches!(style.overflow[1], Overflow::Visible | Overflow::Clip)

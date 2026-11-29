@@ -9,6 +9,12 @@ use exact_layout::*;
 /// Prepare a button's computed style: a block or inline-block button centres
 /// its content; a flex or grid button keeps its formatting context.
 pub fn configure_button_content(style: &mut BoxStyle) -> Result<(), &'static str> {
+    if !matches!(
+        style.leaf_sizing,
+        LeafSizing::Intrinsic | LeafSizing::Button
+    ) {
+        return Err("button-content-layout");
+    }
     match style.display {
         Display::Block | Display::InlineBlock => style.align_content = AlignContent::Center,
         Display::None
@@ -18,6 +24,7 @@ pub fn configure_button_content(style: &mut BoxStyle) -> Result<(), &'static str
         | Display::InlineGrid => (),
         _ => return Err("button-content-layout"),
     }
+    style.leaf_sizing = LeafSizing::Button;
     Ok(())
 }
 
@@ -63,6 +70,7 @@ pub struct ButtonFrame {
     make: MakeFrame,
     pass: Pass,
     widths: Vec<LayoutUnit>,
+    checked: bool,
 }
 
 impl ButtonFrame {
@@ -99,6 +107,7 @@ impl ButtonFrame {
             make,
             pass: measure.map_or(Pass::Final, Pass::Measure),
             widths: Vec::new(),
+            checked: false,
         }
     }
 
@@ -134,6 +143,12 @@ impl ButtonFrame {
 
 impl SolverFrame for ButtonFrame {
     fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
+        if !self.checked {
+            if let Err(reason) = crate::check_button_contents(ctx.tree, ctx.node) {
+                return FrameStep::Refuse(reason);
+            }
+            self.checked = true;
+        }
         let step = self.inner.step(ctx, budget);
         let FrameStep::Finish(FrameAnswer::Layout(id)) = step else {
             return step;

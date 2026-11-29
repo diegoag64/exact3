@@ -46,6 +46,8 @@ pub struct Reading {
     pub units: usize,
     pub turns: usize,
     pub layouts: usize,
+    pub reference_layouts: usize,
+    pub reference_boxes: usize,
     pub most_layouts_per_turn: usize,
     pub digest: Digest,
     pub columns: column_census::Uses,
@@ -201,6 +203,12 @@ pub fn walk_to(
     turn: usize,
     visit: impl FnOnce(&Case),
 ) {
+    let kernel = kernel_at((family, seed, rounds, baseline), turn);
+    visit(&kernel_case(&kernel));
+}
+
+pub(super) fn kernel_at(world: (&str, u64, usize, bool), turn: usize) -> Kernel {
+    let (family, seed, rounds, baseline) = world;
     let ProofCounts {
         mut world, first, ..
     } = inputs(family, seed, rounds, baseline);
@@ -216,7 +224,7 @@ pub fn walk_to(
             applied += 1;
         }
     }
-    visit(&kernel_case(&k));
+    k
 }
 
 /// Each turn of a generated world with its case and the recording's frames.
@@ -373,6 +381,7 @@ fn judge(
     let mut units = 0;
     let mut visited = 0;
     let mut layouts = 0;
+    let (mut reference_layouts, mut reference_boxes) = (0, 0);
     let mut most_layouts_per_turn = 0;
     let mut recording_turns = 0;
     let mut recording_difference = false;
@@ -396,7 +405,11 @@ fn judge(
         let publication = replay.publication(&case);
         let result = match &publication.frames {
             Ok(frames) => {
-                let expected = reference.get_or_insert_with(|| kernel_frames(k, &case.nodes));
+                let expected = reference.get_or_insert_with(|| {
+                    reference_layouts += 1;
+                    reference_boxes += case.nodes.len();
+                    kernel_frames(k, &case.nodes)
+                });
                 engine::compare(&case, expected, frames, 0.)
             }
             Err(outcome) => outcome.clone(),
@@ -485,6 +498,8 @@ fn judge(
         turns: visited,
         layouts,
         most_layouts_per_turn,
+        reference_layouts,
+        reference_boxes,
         digest,
         columns,
         styles,
@@ -712,23 +727,16 @@ fn generated_relative_root_is_placed_by_its_margins() {
 }
 
 #[test]
-fn generated_scroll_extent_names_unsupported_projection_inputs() {
-    for (css, feature) in [
-        ("direction:rtl", "scroll extent writing mode"),
-        ("writing-mode:vertical-rl", "UnsupportedWritingMode"),
-        (
-            "border-style-right:solid;border-width-right:3px",
-            "scroll extent end border",
-        ),
-        (
-            "border-style-bottom:solid;border-width-bottom:3px",
-            "scroll extent end border",
-        ),
-    ] {
-        let mut case = kernel_case(&sized_kernel(20., Dimension::Points(20.), None));
-        case.nodes[0].css.push(';');
-        case.nodes[0].css.push_str(css);
-        assert_eq!(evaluate(&case), Outcome::unsupported(feature));
+fn generated_scroll_extents_use_the_direction_and_both_border_edges() {
+    for direction in ["ltr", "rtl"] {
+        let mut case = document_case();
+        case.nodes.push(Node::view(1, None, format!("direction:{direction};width:20px;height:30px;border-width-right:3px;border-style-right:solid;border-width-bottom:4px;border-style-bottom:solid;padding-left:2px")));
+        let solved = engine::solved(&case).expect("horizontal scroll projection");
+        assert_eq!(solved.nodes[&1].0[2..], [25., 34., 22., 30.]);
+        case.nodes[0].css.push_str(";writing-mode:vertical-rl");
+        assert!(
+            matches!(engine::solved(&case), Err(Outcome::Unsupported(reason)) if reason == "UnsupportedWritingMode")
+        );
     }
 }
 

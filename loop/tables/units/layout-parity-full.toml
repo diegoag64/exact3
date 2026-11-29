@@ -1,7 +1,7 @@
-check = "cargo test --locked --release -p exact-layout-parity --test parity recorded_geometry_full -- --exact --nocapture"
-measured_ms = 43559
-budget_ms = 48000
-readings_ms = [42640, 42210, 41890, 42769, 43559]
+check = "cargo test --locked --release -p exact-layout-parity --test parity -- --exact --test-threads=1 recorded_geometry_full"
+measured_ms = 48965
+budget_ms = 55200
+readings_ms = [45197, 44899, 48499, 48965, 46251]
 
 gate = false
 package = "exact-layout-parity"
@@ -40,4 +40,4 @@ paths = [
     "kernel/tests/it/support/reader.rs",
 ]
 
-reason = "The full replay admits 75,451 of 115,969 generated turns, including button contents and nested column geometry. It starts 75,926 solver layouts, at most one per turn. The budget allows ten percent above the largest of five processor-time readings, rounded up to 100 ms."
+reason = "Each full reading starts 106,126 solver layouts over 115,969 generated turns. It admits 75,977 turns and projects 1,045,523 boxes from 70,415 recording layouts. It checks every recorded world and asserts the workload."

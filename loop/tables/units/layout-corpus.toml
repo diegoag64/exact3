@@ -1,4 +1,8 @@
-check = "cargo test --locked --release -p exact-layout-corpus -- --nocapture"
+check = "cargo test --locked --release -p exact-layout-corpus -- --nocapture --test-threads=4"
+measured_ms = 47199
+budget_ms = 94400
+readings_ms = [47199, 34969, 35852, 36483, 39552]
+
 gate = false
 package = "exact-layout-corpus"
 paths = [
@@ -14,4 +18,4 @@ paths = [
     "text/tables",
 ]
 
-reason = "Replay both generated Chrome seed sets and check the development ledger and held-out counts without a browser."
+reason = "The processor budget is twice the largest of five readings, rounded up to 100 ms. Replay both generated Chrome seed sets and check the development ledger and held-out counts without a browser."

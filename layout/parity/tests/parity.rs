@@ -302,6 +302,7 @@ fn check(stride: usize, refresh: bool) {
     let mut replay = generated::Replay::default();
     let mut stale_clamps = Vec::new();
     let mut solver_layouts = 0;
+    let (mut reference_layouts, mut reference_boxes) = (0, 0);
     let mut agreements = 0;
     let mut unattributed = Vec::new();
     // The stored departures whose first difference and page are current.
@@ -332,6 +333,8 @@ fn check(stride: usize, refresh: bool) {
                     stale_clamps.push(why);
                 }
                 solver_layouts += world.layouts;
+                reference_layouts += world.reference_layouts;
+                reference_boxes += world.reference_boxes;
                 assert!(
                     world.most_layouts_per_turn <= 1,
                     "{}: repeated turn layout",
@@ -469,7 +472,7 @@ fn check(stride: usize, refresh: bool) {
         }
     }
     assert!(stale_clamps.is_empty(), "{}", stale_clamps.join("\n"));
-    println!("{solver_layouts} generated solver layouts in {turns} turns");
+    println!("{solver_layouts} generated solver layouts in {turns} turns; {reference_layouts} recording layouts projecting {reference_boxes} boxes");
     for (rule, outcomes) in &rules {
         println!("adapter rule {rule}: {outcomes:?}");
     }
@@ -508,7 +511,16 @@ fn check(stride: usize, refresh: bool) {
         unattributed.len(),
         unattributed.join("\n")
     );
-    let acceptance_floor = if stride == 1 { 75_451 } else { 3_631 };
+    let (acceptance_floor, workload) = if stride == 1 {
+        (75_977, (106_126, 115_969, 70_415, 1_045_523))
+    } else {
+        (3_633, (5_463, 5_804, 3_385, 49_929))
+    };
+    assert_eq!(
+        (solver_layouts, turns, reference_layouts, reference_boxes),
+        workload,
+        "generated layouts, turns, recording layouts and projected boxes"
+    );
     assert!(
         accepted >= acceptance_floor,
         "generated input acceptance fell: {accepted} < {acceptance_floor}"

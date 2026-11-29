@@ -1,29 +1,32 @@
 # family	matched	differs	refused	trapped	unpublished
-columns	354	20	126	0	0
-all	354	20	126	0	0
+columns	354	18	128	0	0
+all	354	18	128	0	0
 # differing documents that also hold an unpublished inline box	0
 # variety	documents	layout shapes	topologies
 columns	500	308	276
 # stratum	matched	differs	refused	trapped	unpublished
 one visible box	0	0	0	0	0
 an authored zero width or height	0	0	0	0	0
-an empty leaf box	353	20	126	0	0
+an empty leaf box	353	18	128	0	0
 text at line-height: normal	0	0	0	0	0
-a percentage that is not a binary fraction	95	5	43	0	0
-right-to-left	195	12	87	0	0
+a percentage that is not a binary fraction	95	4	44	0	0
+right-to-left	195	11	88	0	0
 a reversed flex axis	0	0	0	0	0
 # scenario	matched	differs	refused	trapped	unpublished
 fixed-blocks	100	0	0	0	0
 balanced-blocks	100	0	0	0	0
 text-and-breaks	75	8	17	0	0
-mixed-content	54	7	39	0	0
-nested-contexts	25	5	70	0	0
+mixed-content	54	6	40	0	0
+nested-contexts	25	4	71	0	0
 # refusal reason	count
 UnsupportedFragmentation("a cloned box decoration across a column boundary")	28
-UnsupportedFragmentation("a float across a column boundary")	26
-UnsupportedFragmentation("a nested multi-column container across a column boundary")	8
+UnsupportedFragmentation("a float across a column boundary")	24
+UnsupportedFragmentation("a nested multi-column container across a column boundary")	7
 UnsupportedFragmentation("a nested multi-column container in a balanced row")	25
-UnsupportedFragmentation("side-by-side flex or grid items across a column boundary")	39
+UnsupportedFragmentation("column break before the first paragraph line")	1
+UnsupportedFragmentation("leading margin and populated monolithic box across a column end")	2
+UnsupportedFragmentation("leading margin beyond an unbroken column")	3
+UnsupportedFragmentation("side-by-side flex or grid items across a column boundary")	38
 # seed	family	outcome	first difference or diagnostic
 14000	columns	matched
 14001	columns	matched
@@ -184,7 +187,7 @@ UnsupportedFragmentation("side-by-side flex or grid items across a column bounda
 14156	columns	matched
 14157	columns	refused	UnsupportedFragmentation("a cloned box decoration across a column boundary")
 14158	columns	refused	UnsupportedFragmentation("a float across a column boundary")
-14159	columns	refused	UnsupportedFragmentation("a nested multi-column container across a column boundary")
+14159	columns	refused	UnsupportedFragmentation("leading margin and populated monolithic box across a column end")
 14160	columns	matched
 14161	columns	matched
 14162	columns	matched
@@ -248,7 +251,7 @@ UnsupportedFragmentation("side-by-side flex or grid items across a column bounda
 14220	columns	matched
 14221	columns	matched
 14222	columns	refused	UnsupportedFragmentation("a cloned box decoration across a column boundary")
-14223	columns	differs	16 fragments 50 1
+14223	columns	refused	UnsupportedFragmentation("leading margin beyond an unbroken column")
 14224	columns	refused	UnsupportedFragmentation("a nested multi-column container in a balanced row")
 14225	columns	matched
 14226	columns	matched
@@ -334,7 +337,7 @@ UnsupportedFragmentation("side-by-side flex or grid items across a column bounda
 14306	columns	matched
 14307	columns	matched
 14308	columns	matched
-14309	columns	differs	2 fragments 15 16
+14309	columns	refused	UnsupportedFragmentation("column break before the first paragraph line")
 14310	columns	matched
 14311	columns	matched
 14312	columns	refused	UnsupportedFragmentation("a cloned box decoration across a column boundary")
@@ -388,7 +391,7 @@ UnsupportedFragmentation("side-by-side flex or grid items across a column bounda
 14360	columns	matched
 14361	columns	matched
 14362	columns	matched
-14363	columns	refused	UnsupportedFragmentation("a float across a column boundary")
+14363	columns	refused	UnsupportedFragmentation("leading margin and populated monolithic box across a column end")
 14364	columns	refused	UnsupportedFragmentation("side-by-side flex or grid items across a column boundary")
 14365	columns	matched
 14366	columns	matched
@@ -429,7 +432,7 @@ UnsupportedFragmentation("side-by-side flex or grid items across a column bounda
 14401	columns	matched
 14402	columns	matched
 14403	columns	refused	UnsupportedFragmentation("side-by-side flex or grid items across a column boundary")
-14404	columns	refused	UnsupportedFragmentation("a float across a column boundary")
+14404	columns	refused	UnsupportedFragmentation("leading margin beyond an unbroken column")
 14405	columns	matched
 14406	columns	matched
 14407	columns	matched
@@ -479,7 +482,7 @@ UnsupportedFragmentation("side-by-side flex or grid items across a column bounda
 14451	columns	matched
 14452	columns	matched
 14453	columns	matched
-14454	columns	refused	UnsupportedFragmentation("side-by-side flex or grid items across a column boundary")
+14454	columns	refused	UnsupportedFragmentation("leading margin beyond an unbroken column")
 14455	columns	matched
 14456	columns	matched
 14457	columns	matched

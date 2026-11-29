@@ -367,3 +367,454 @@ fn seeded_break_rules_are_refused_by_the_browser_captures() {
         println!("{family} {name}: {refused:?}");
     }
 }
+
+fn later_static() -> Vec<(String, Node)> {
+    use exact_layout::Position;
+    let mut cases = Vec::new();
+    for dir in [Direction::Ltr, Direction::Rtl] {
+        for prior in [39, 40, 41, 83] {
+            for nested in [false, true] {
+                let mut positioned = leaf(12)
+                    .with(P::Width(Size::Px(20)))
+                    .with(P::Position(Position::Absolute));
+                positioned.children.push(leaf(5));
+                let mut root =
+                    container(dir, 300, 3, Some(40)).with(P::Position(Position::Relative));
+                let mut flow = vec![leaf(prior), positioned, leaf(51)];
+                if nested {
+                    flow = vec![Node {
+                        children: flow,
+                        ..Node::default()
+                    }];
+                }
+                root.children = flow;
+                cases.push((format!("{dir:?} prior {prior} nested {nested}"), root));
+            }
+        }
+    }
+    for dir in [Direction::Ltr, Direction::Rtl] {
+        for margin in [0, 20, 53] {
+            let mut positioned = leaf(12)
+                .with(P::Width(Size::Px(20)))
+                .with(P::Position(Position::Absolute));
+            positioned.children.push(leaf(5));
+            let mut before = leaf(30);
+            let mut wrapper = Node::default();
+            if margin == 0 {
+                before.set(P::BreakAfter(BreakBetween::Column));
+            } else {
+                wrapper.set(P::MarginTop(crate::property::Length::Px(margin)));
+            }
+            wrapper.children = vec![positioned, leaf(20)];
+            let mut root = container(dir, 300, 3, Some(40)).with(P::Position(Position::Relative));
+            root.children = vec![before, wrapper, leaf(51)];
+            cases.push((format!("{dir:?} break margin {margin}"), root));
+        }
+    }
+    cases
+}
+
+#[test]
+#[ignore = "requires the pinned browser and font"]
+fn browser_later_column_static() {
+    browser_matches_capture_for(corpus(), "column-later-static", &later_static());
+}
+
+#[test]
+fn later_column_static() {
+    let cases = later_static();
+    let compare = |seed: fn(&mut crate::geometry::Frames)| {
+        super::column_short::differing("column-later-static", &cases, seed)
+    };
+    assert_eq!(compare(|_| {}), Vec::<String>::new());
+    // Seed the unbroken position: the preceding box starts in the first
+    // track, and its block size is the hypothetical top before any cuts.
+    let unbroken = compare(|frames| {
+        let i = frames.len() - 3;
+        let flow = frames[i - 1].as_ref().unwrap();
+        let prior_height = flow.scroll[1] * 64;
+        frames[i].as_mut().unwrap().rect[1] = prior_height;
+    });
+    assert_eq!(unbroken.len(), 14, "{unbroken:?}");
+}
+
+fn nested_balance() -> Vec<(String, Node)> {
+    let mut cases = Vec::new();
+    for dir in [Direction::Ltr, Direction::Rtl] {
+        for before in [13, 43] {
+            for children in [0, 3] {
+                let mut inner = container(dir, 100, 2, None);
+                inner.children = (0..children).map(|_| leaf(31)).collect();
+                let mut outer = container(dir, 250, 2, None);
+                outer.children = vec![leaf(before), inner, leaf(48)];
+                cases.push((
+                    format!("{dir:?} before {before} children {children}"),
+                    outer,
+                ));
+            }
+        }
+    }
+    cases
+}
+
+#[test]
+#[ignore = "requires the pinned browser and font"]
+fn browser_inner_column_balance() {
+    browser_matches_capture_for(corpus(), "inner-column-balance", &nested_balance());
+}
+
+#[test]
+fn inner_column_balance() {
+    let differences =
+        super::column_short::differing("inner-column-balance", &nested_balance(), |_| {});
+    for (name, _) in nested_balance() {
+        let refusal = format!("{name}: Refused(\"UnsupportedFragmentation(\\\"a nested multi-column container in a balanced row\\\")\")");
+        assert_eq!(
+            differences.contains(&refusal),
+            name.ends_with("children 3"),
+            "{differences:#?}"
+        );
+    }
+    assert_eq!(differences.len(), 4, "{differences:#?}");
+}
+
+fn positioned_contents() -> Vec<(String, Node)> {
+    use crate::property::{Length, Template, Track};
+    use exact_layout::{Display, Position};
+    let mut cases = Vec::new();
+    for dir in [Direction::Ltr, Direction::Rtl] {
+        for display in [Display::Block, Display::Flex, Display::Grid] {
+            for (top, second) in [(5, 15), (35, 15), (47, 15), (5, 55)] {
+                let mut positioned = leaf(15)
+                    .with(P::Position(Position::Absolute))
+                    .with(P::Top(Length::Px(top)))
+                    .with(P::Left(Length::Px(3)))
+                    .with(P::Width(Size::Px(12)));
+                positioned.children.push(leaf(10));
+                let mut relative = leaf(80)
+                    .with(P::Position(Position::Relative))
+                    .with(P::Display(display));
+                if display == Display::Grid {
+                    relative.set(P::GridColumns(Template::Tracks(vec![Track::fixed(20); 2])));
+                }
+                relative.children = vec![
+                    leaf(60).with(P::Width(Size::Px(20))),
+                    leaf(second).with(P::Width(Size::Px(20))),
+                    positioned,
+                ];
+                let mut root = container(dir, 260, 3, Some(40));
+                root.children.push(relative);
+                cases.push((
+                    format!("{dir:?} {display:?} top {top} second {second}"),
+                    root,
+                ));
+            }
+        }
+    }
+    cases
+}
+
+#[test]
+#[ignore = "requires the pinned browser and font"]
+fn browser_fragmented_positioned_contents() {
+    browser_matches_capture_for(
+        corpus(),
+        "column-positioned-contents",
+        &positioned_contents(),
+    );
+}
+
+#[test]
+fn fragmented_positioned_contents() {
+    let cases = positioned_contents();
+    let differences = super::column_short::differing("column-positioned-contents", &cases, |_| {});
+    let mut expected = Vec::new();
+    for (name, _) in &cases {
+        let key = if name.contains("Block") && name.ends_with("second 55") {
+            "positioned subtree in fragmented flow"
+        } else {
+            continue;
+        };
+        expected.push(format!(
+            r#"{name}: Refused("UnsupportedFragmentation(\"{key}\")")"#
+        ));
+    }
+    assert_eq!(differences, expected);
+    let unset = super::column_short::compare_as(
+        corpus(),
+        "column-positioned-contents",
+        &cases,
+        |root| {
+            let mut root = root.clone();
+            root.children[0].children[2].set(P::Top(crate::property::Length::Px(0)));
+            root
+        },
+        |_| {},
+    );
+    assert_eq!(unset.len(), cases.len());
+}
+
+fn balanced_static_anchors() -> Vec<(String, Node)> {
+    use crate::property::Length;
+    use exact_layout::{Overflow, Position};
+    let mut cases = Vec::new();
+    for dir in [Direction::Ltr, Direction::Rtl] {
+        for before in [0, 30, 61] {
+            for clipped in [false, true] {
+                for definite in [false, true] {
+                    let mut child = Node::default().with(P::Position(Position::Absolute));
+                    if definite {
+                        child.set(P::Width(Size::Px(14)));
+                        child.set(P::Height(Size::Px(11)));
+                    }
+                    let mut anchor = Node {
+                        children: vec![child],
+                        ..Node::default()
+                    }
+                    .with(P::MarginTop(Length::Px(33)));
+                    if clipped {
+                        anchor.set(P::Overflow(Overflow::Hidden));
+                    }
+                    let root = Node {
+                        children: vec![leaf(before), anchor, leaf(19)],
+                        ..container(dir, 230, 2, None)
+                    }
+                    .with(P::Position(Position::Relative));
+                    cases.push((
+                        format!("{dir:?} before {before} clipped {clipped} definite {definite}"),
+                        root,
+                    ));
+                }
+            }
+        }
+    }
+    cases
+}
+
+#[test]
+#[ignore = "requires the pinned browser and font"]
+fn browser_balanced_static_anchors() {
+    browser_matches_capture_for(
+        corpus(),
+        "balanced-static-anchor",
+        &balanced_static_anchors(),
+    );
+}
+
+#[test]
+fn balanced_static_anchor_matches() {
+    let differences = super::column_short::differing(
+        "balanced-static-anchor",
+        &balanced_static_anchors(),
+        |_| {},
+    );
+    assert!(differences.is_empty(), "{differences:#?}");
+    let seed = super::column_short::differing(
+        "balanced-static-anchor",
+        &balanced_static_anchors(),
+        |frames| {
+            let p = frames[3].as_mut().unwrap();
+            p.rect[0] = 0;
+            p.rect[1] = 0;
+        },
+    );
+    assert!(
+        !seed.is_empty(),
+        "untranslated or unresolved rectangles must differ"
+    );
+}
+
+fn nested_track_sizes() -> Vec<(String, Node)> {
+    use crate::property::Length;
+    use exact_layout::Overflow;
+    let mut cases = Vec::new();
+    for before in [0, 31] {
+        for margin in [0, 53] {
+            for padding in [0, 6] {
+                for scroller in [false, true] {
+                    let mut inner = container(Direction::Ltr, 120, 2, None)
+                        .with(P::Width(Size::Percent(75)))
+                        .with(P::MarginTop(Length::Percent(margin)))
+                        .with(P::PaddingTop(Extent::Px(padding)));
+                    if scroller {
+                        inner.set(P::Overflow(Overflow::Hidden));
+                        inner
+                            .children
+                            .push(leaf(19).with(P::MarginTop(Length::Px(7))));
+                    }
+                    let outer = Node {
+                        children: vec![leaf(before), inner, leaf(37)],
+                        ..container(Direction::Ltr, 280, 3, None)
+                    };
+                    cases.push((
+                        format!(
+                            "prior {before} margin {margin} padding {padding} scroller {scroller}"
+                        ),
+                        outer,
+                    ));
+                }
+            }
+        }
+    }
+    cases
+}
+#[test]
+#[ignore = "requires the pinned browser and font"]
+fn browser_nested_track_sizes() {
+    browser_matches_capture_for(corpus(), "nested-track-sizes", &nested_track_sizes());
+}
+#[test]
+fn nested_track_sizes_match() {
+    let differences =
+        super::column_short::differing("nested-track-sizes", &nested_track_sizes(), |_| {});
+    assert!(differences.is_empty(), "{differences:#?}");
+    let seed =
+        super::column_short::differing("nested-track-sizes", &nested_track_sizes(), |frames| {
+            let p = frames[2].as_mut().unwrap();
+            p.rect[2] = 280 * 64;
+        });
+    assert!(
+        !seed.is_empty(),
+        "untranslated or unresolved rectangles must differ"
+    );
+}
+
+fn inner_sequential_extent() -> Vec<(String, Node)> {
+    use exact_layout::Overflow;
+    let mut cases = Vec::new();
+    for height in [None, Some(70)] {
+        for outer_fill in [ColumnFill::Auto, ColumnFill::Balance] {
+            for inner_fill in [ColumnFill::Auto, ColumnFill::Balance] {
+                for surrounding in [
+                    None,
+                    Some((0, 0)),
+                    Some((0, 55)),
+                    Some((17, 0)),
+                    Some((17, 55)),
+                ] {
+                    for (padding, clipped) in
+                        [(0, false), (6, false), (6, true), (0, true), (9, false)]
+                    {
+                        let mut inner = container(Direction::Ltr, 90, 2, None)
+                            .with(P::ColumnFill(inner_fill))
+                            .with(P::PaddingTop(Extent::Px(padding)));
+                        if padding == 9 {
+                            inner.set(P::PaddingBottom(Extent::Px(4)));
+                            inner.set(P::BorderTop(Border(2)));
+                            inner.set(P::BorderBottom(Border(3)));
+                        }
+                        if clipped {
+                            inner.set(P::Overflow(Overflow::Hidden));
+                        }
+                        let mut root = container(Direction::Ltr, 240, 2, height)
+                            .with(P::ColumnFill(outer_fill));
+                        if let Some((prior, after)) = surrounding {
+                            root.children = vec![leaf(prior), inner, leaf(after)];
+                        } else {
+                            root.children = vec![inner];
+                        }
+                        cases.push((format!("{height:?} outer {outer_fill:?} inner {inner_fill:?} surrounding {surrounding:?} padding {padding} clipped {clipped}"),root));
+                    }
+                }
+            }
+        }
+    }
+    cases
+}
+#[test]
+#[ignore = "requires the pinned browser and font"]
+fn browser_inner_sequential_extent() {
+    browser_matches_capture_for(
+        corpus(),
+        "inner-sequential-extent",
+        &inner_sequential_extent(),
+    );
+}
+#[test]
+fn inner_sequential_extent_matches() {
+    let cases = inner_sequential_extent();
+    let compare = |seed: fn(&mut crate::geometry::Frames)| {
+        super::column_short::differing("inner-sequential-extent", &cases, seed)
+    };
+    let refused = compare(|_| {});
+    assert_eq!(refused.len(), 9, "{refused:#?}");
+    assert!(refused.iter().all(|r| r.ends_with(r#": Refused("UnsupportedFragmentation(\"an inner column track ending in its block-end border\")")"#)), "{refused:#?}");
+    let truncated = compare(|frames| {
+        let inner = if frames.len() == 2 { 1 } else { 2 };
+        let frame = frames[inner].as_mut().unwrap();
+        frame.scroll[1] = frame.rect[3] / 64;
+    });
+    assert!(truncated.len() > refused.len(), "{truncated:#?}");
+}
+
+fn parallel_positioned_percent() -> Vec<(String, Node)> {
+    use crate::property::{Length, Template, Track};
+    use exact_layout::{Display, Position};
+    let mut cases = Vec::new();
+    for display in [Display::Flex, Display::Grid] {
+        for parent_height in [None, Some(80)] {
+            for top in [6, 35, 53] {
+                for height in [25, 60] {
+                    let mut row = Node::default()
+                        .with(P::Position(Position::Relative))
+                        .with(P::Display(display));
+                    if let Some(h) = parent_height {
+                        row.set(P::Height(Size::Px(h)));
+                    }
+                    if display == Display::Grid {
+                        row.set(P::GridColumns(Template::Tracks(vec![Track::fixed(22); 2])));
+                    }
+                    row.children = vec![
+                        leaf(76).with(P::Width(Size::Px(22))),
+                        leaf(54).with(P::Width(Size::Px(22))),
+                        Node::default()
+                            .with(P::Position(Position::Absolute))
+                            .with(P::Top(Length::Px(top)))
+                            .with(P::Left(Length::Px(4)))
+                            .with(P::Width(Size::Px(12)))
+                            .with(P::Height(Size::Percent(height))),
+                    ];
+                    let outer = Node {
+                        children: vec![row],
+                        ..container(Direction::Ltr, 250, 3, Some(40))
+                    };
+                    cases.push((
+                        format!("{display:?} parent {parent_height:?} top {top} height {height}%"),
+                        outer,
+                    ));
+                }
+            }
+        }
+    }
+    cases
+}
+#[test]
+#[ignore = "requires the pinned browser and font"]
+fn browser_parallel_positioned_percent() {
+    browser_matches_capture_for(
+        corpus(),
+        "parallel-positioned-percent",
+        &parallel_positioned_percent(),
+    );
+}
+#[test]
+fn parallel_positioned_percent_matches() {
+    let differences = super::column_short::differing(
+        "parallel-positioned-percent",
+        &parallel_positioned_percent(),
+        |_| {},
+    );
+    assert!(differences.is_empty(), "{differences:#?}");
+    let seeded = super::column_short::compare_as(
+        corpus(),
+        "parallel-positioned-percent",
+        &parallel_positioned_percent(),
+        |n| {
+            let mut n = n.clone();
+            n.children[0].children[2].set(P::Height(Size::Px(0)));
+            n
+        },
+        |_| {},
+    );
+    assert_eq!(seeded.len(), 24);
+}

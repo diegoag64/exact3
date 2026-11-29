@@ -179,7 +179,7 @@ pub fn reconstruct(case: &Case, boxes: &HashMap<u32, Measured>) -> Vec<Placed> {
         // Inside a multi-column container the browser places the box by
         // the fragmentation, which this reconstruction does not model.
         let mut up = by_id[&cb].parent;
-        let mut fragmented = b.rects > 1;
+        let mut fragmented = b.rects > 1 || boxes.get(&n.id).is_some_and(|b| b.rects > 1);
         while let Some(a) = up {
             let css = &by_id[&a].css;
             let display = declared(css, "display").unwrap_or("block");
@@ -287,6 +287,8 @@ pub fn recorded(case: &Case, expected: &super::Expected) -> HashMap<u32, Measure
         .filter_map(|(id, e)| {
             let frame = [e[0]?, e[1]?, e[2]?, e[3]?];
             let measured = Measured {
+                pieces: Vec::new(),
+                minimum: None,
                 frame: Some(frame),
                 offset: None,
                 scroll: [e[4].unwrap_or(0.), e[5].unwrap_or(0.)],

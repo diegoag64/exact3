@@ -81,8 +81,14 @@ impl Balancer {
         match &mut self.stage {
             Stage::Runs { at, runs } => {
                 if let Some(from) = at.take() {
-                    let column =
-                        cut::column_in(ctx, content, &from, U::MAX, self.segment.clone(), false)?;
+                    let column = cut::column_in(
+                        ctx,
+                        content,
+                        &from,
+                        U::MAX,
+                        self.segment.clone(),
+                        cut::CutPurpose::Balance,
+                    )?;
                     let next = column.next.clone();
                     column.release(&ctx.arena);
                     let run_end = next.as_ref().map_or(self.end, Resume::start);
@@ -102,7 +108,14 @@ impl Balancer {
                 least,
                 violated,
             } => {
-                let cut = cut::column_in(ctx, content, at, *low, self.segment.clone(), false)?;
+                let cut = cut::column_in(
+                    ctx,
+                    content,
+                    at,
+                    *low,
+                    self.segment.clone(),
+                    cut::CutPurpose::Balance,
+                )?;
                 let next = cut.next.clone();
                 if let Some(shortage) = cut.shortage {
                     *least = Some(least.map_or(shortage, |l| l.min(shortage)));
@@ -166,7 +179,28 @@ impl Balancer {
         let i = tallest_share(&runs);
         let share = unit((runs[i].0 + runs[i].1 - 1) / runs[i].1);
         let tallest = cut::tallest_unbreakable(ctx, content, self.segment.clone())?;
-        let low = share.max(tallest).max(pixel);
+        let mut low = share.max(tallest).max(pixel);
+        if self.segment == (0..1) {
+            if let Some(child) = cut::leading::leaf(ctx, content) {
+                let margin = child.offset.y;
+                if margin >= low {
+                    let height = i64::from(ctx.arena.get(child.fragment).size.height.raw());
+                    // Each empty trial lacks the complete first box. Skip
+                    // equally spaced trial heights until its border starts inside.
+                    low = if height == 0 {
+                        margin
+                    } else {
+                        let first = low.max(unit(height));
+                        if first > margin {
+                            first
+                        } else {
+                            let trials = i64::from((margin - first).raw()) / height + 1;
+                            first + unit(trials * height)
+                        }
+                    };
+                }
+            }
+        }
         if low >= self.maximum {
             return Ok(Some(self.maximum));
         }

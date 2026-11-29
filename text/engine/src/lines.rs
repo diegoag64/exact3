@@ -386,6 +386,37 @@ impl Prepared {
     pub fn min_content_width(&self, shaper: &mut dyn Shaper) -> LayoutUnit {
         self.intrinsic(true, shaper)
     }
+    /// A word cut from one shaped text run uses the distance between
+    /// its two rounded advances in that run for its minimum contribution.
+    #[inline(always)]
+    pub fn minimum_line_width(&self, line: &Line) -> LayoutUnit {
+        let [run] = self.runs.as_slice() else {
+            return line.used;
+        };
+        let first = self.trim_start[self.flow.index(line.bytes.start)];
+        let end = self.trim_end[self.flow.index(line.bytes.end)];
+        if first >= end
+            || self.flow.byte(first) < run.run.bytes.start
+            || self.flow.byte(end) > run.run.bytes.end
+            || !self.tabs.is_empty()
+            || !self.edge_prefix.is_empty()
+            || run.run.level.0 & 1 != 0
+        {
+            return line.used;
+        }
+        let scale = f64::from(LayoutUnit::SCALE);
+        let run_start = self.prefix[self.flow.index(run.run.bytes.start)];
+        let start = (self.prefix[first] - run_start) * scale;
+        let end = (self.prefix[end] - run_start) * scale;
+        // Rounding the two ends can save one unit. A reshaped segment
+        // or a line with another contribution keeps its measured width.
+        let measured = f64::from(line.used.raw());
+        if (end - start).ceil() == measured && end.ceil() - start.ceil() < measured {
+            line.used - LayoutUnit::from_raw(1)
+        } else {
+            line.used
+        }
+    }
     fn intrinsic(&self, min: bool, shaper: &mut dyn Shaper) -> LayoutUnit {
         let mut width: f64 = 0.;
         let mut start = 0;
@@ -405,8 +436,13 @@ impl Prepared {
             } else {
                 0.
             };
-            let (_, used) = self.paint(start, b, LayoutUnit::ZERO, indent, 0., shaper);
-            width = width.max(indent + used);
+            let (line, used) = self.paint(start, b, LayoutUnit::ZERO, indent, 0., shaper);
+            let contribution = if min && unit(used, Rounding::Ceil) == line.used {
+                self.minimum_line_width(&line).to_f64()
+            } else {
+                used
+            };
+            width = width.max(indent + contribution);
             start = end;
         }
         unit(width, Rounding::Ceil)

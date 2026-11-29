@@ -415,7 +415,8 @@ impl Child {
             f.dirty_exclusions = true;
         } else {
             f.measured &= frag.proof != HeightProof::Unproved;
-            f.baseline(frag.baselines.first, frag.baselines.last, visual.y);
+            let last = super::alignment_baseline(style.display, frag.baselines);
+            f.baseline(frag.baselines.first, last, visual.y);
             // A self-collapsing box that clears a float, moved or not, ends
             // the collapse at its border edge (the pinned browser's margins
             // seeds 10142 and 10374).

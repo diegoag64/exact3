@@ -553,12 +553,21 @@ pub fn line_boxes(bytes: &[u8]) -> Vec<(U, U)> {
 /// The line records whose line box top lies in `[from, to)`, each block
 /// coordinate moved by `dy`.
 pub fn cut_lines(bytes: &[u8], from: U, to: U, dy: U) -> Vec<u8> {
+    cut_lines_with_baselines(bytes, from, to, dy).0
+}
+
+/// The kept lines carry their baselines in the fragment's coordinates.
+pub fn cut_lines_with_baselines(bytes: &[u8], from: U, to: U, dy: U) -> (Vec<u8>, Baselines) {
     let mut out = Vec::new();
+    let mut baselines = Baselines::default();
     for (range, coordinates) in line_records(bytes) {
         let top = read_unit(bytes, range.start + 36);
         if top < from || top >= to {
             continue;
         }
+        let baseline = top + dy + read_unit(bytes, range.start + 44);
+        baselines.first.get_or_insert(baseline);
+        baselines.last = Some(baseline);
         let base = out.len();
         out.extend_from_slice(&bytes[range.clone()]);
         for at in coordinates {
@@ -567,7 +576,7 @@ pub fn cut_lines(bytes: &[u8], from: U, to: U, dy: U) -> Vec<u8> {
             out[at..at + 4].copy_from_slice(&moved.raw().to_le_bytes());
         }
     }
-    out
+    (out, baselines)
 }
 
 /// Each line box's inline start and used inline size, in record order.

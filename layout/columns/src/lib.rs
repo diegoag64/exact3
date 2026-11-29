@@ -7,6 +7,7 @@ mod cut;
 mod intrinsic;
 mod positioned_flow;
 mod record;
+mod scope;
 
 use cut::Resume;
 use exact_layout::*;
@@ -14,6 +15,13 @@ use exact_layout_block::BlockMetrics;
 
 type U = LayoutUnit;
 const ZERO: U = U::ZERO;
+
+fn fixed_static_block(style: &BoxStyle) -> bool {
+    style.display == Display::Block
+        && !style.is_scroll_container()
+        && !style.establishes_columns()
+        && style.size.iter().all(|s| matches!(s, LengthValue::Px(_)))
+}
 
 pub fn register_columns(registry: &mut SolverRegistry) {
     registry.columns = columns_factory;
@@ -174,13 +182,26 @@ struct Columns {
     children: Vec<PlacedChild>,
     flow_containers: std::collections::HashMap<NodeKey, PlacedChild>,
     placed_containers: Vec<(usize, u32)>,
+    static_anchors: std::collections::HashMap<NodeKey, (usize, LayoutPoint)>,
     refs: Vec<FragmentId>,
     arena: Option<FragmentArena>,
     scroll: ScrollContent,
     /// A scrolling container's placed children, folded into its scroll
     /// bounds at publication.
     scrolled: Vec<(LayoutRect, LayoutPoint)>,
+    baselines: Baselines,
     root: Option<FragmentId>,
+}
+
+fn include_baselines(group: &mut Baselines, child: &Fragment, style: &BoxStyle, y: U) {
+    if style.float == FloatSide::None && !exact_layout_block::positioned(style) {
+        if group.first.is_none() {
+            group.first = child.baselines.first.map(|b| y + b);
+        }
+        if let Some(last) = child.baselines.last {
+            group.last = Some(y + last);
+        }
+    }
 }
 
 fn alignment_divisor(style: &BoxStyle) -> i32 {
@@ -217,10 +238,12 @@ impl Columns {
             children: Vec::new(),
             flow_containers: Default::default(),
             placed_containers: Vec::new(),
+            static_anchors: Default::default(),
             refs: Vec::new(),
             arena: None,
             scroll: ScrollContent::default(),
             scrolled: Vec::new(),
+            baselines: Baselines::default(),
             root: None,
         }
     }
@@ -256,6 +279,7 @@ impl Columns {
 
     fn start(&mut self, ctx: &StepContext<'_>) -> Result<FrameStep, LayoutRefusal> {
         let style = ctx.tree.style(ctx.node);
+        scope::column_item(ctx.tree, ctx.node)?;
         if self.space.fragmentainer.is_some() {
             return Err(LayoutRefusal::UnsupportedFragmentation(
                 "nested column offer",
@@ -316,7 +340,12 @@ impl Columns {
                 let f = ctx.arena.get(c.fragment);
                 let child_style = ctx.tree.style(f.node);
                 let mut height = f.size.height;
-                if self.segments.len() == 1 && positioned_flow::can_place(child_style) {
+                if style.column_style().fill == ColumnFill::Auto && self.metrics.inner(1).is_none()
+                {
+                    let visible = f.overflow_for_parent(child_style);
+                    height = height.max(visible.y + visible.height);
+                }
+                if self.segments.len() == 1 && positioned_flow::can_place(child_style, style) {
                     let end = f
                         .children
                         .iter()
@@ -355,20 +384,7 @@ impl Columns {
             });
         }
         if natural == ZERO {
-            let nested_sequential = content
-                .children
-                .iter()
-                .skip(segment.start)
-                .take(segment.len())
-                .any(|c| {
-                    let inner = ctx.tree.style(ctx.arena.get(c.fragment).node);
-                    inner.establishes_columns()
-                        && inner.column_style().fill == ColumnFill::Auto
-                        && inner.size[1] == LengthValue::Auto
-                });
-            if !nested_sequential {
-                return Ok(ZERO);
-            }
+            return Ok(ZERO);
         }
         Err(balance::Balancer::new(
             segment.clone(),
@@ -473,6 +489,8 @@ impl Columns {
             for (_, offset) in &mut self.scrolled {
                 offset.y = offset.y + shift;
             }
+            self.baselines.first = self.baselines.first.map(|b| b + shift);
+            self.baselines.last = self.baselines.last.map(|b| b + shift);
             self.scroll.shift_block(shift);
             self.row = self.row + shift;
         }
@@ -510,7 +528,7 @@ impl Columns {
                                 self.available_block.min((extent - self.row).max(ZERO))
                             })
                     } else {
-                        self.available_block
+                        used
                     },
                 },
                 LayoutSides::default(),
@@ -558,7 +576,7 @@ impl Columns {
 
     /// Places a spanner across the full content width below its row, and
     /// starts the row after it.
-    fn place_spanner(&mut self, ctx: &StepContext<'_>) -> FrameStep {
+    fn place_spanner(&mut self, ctx: &StepContext<'_>, budget: &mut Budget) -> FrameStep {
         let Some(Ok(FrameAnswer::Layout(id))) = ctx.child else {
             unreachable!()
         };
@@ -582,7 +600,7 @@ impl Columns {
             offset: LayoutPoint::default(),
             fragment: id,
         };
-        self.place(ctx, origin, placed);
+        self.place(ctx, origin, placed, budget);
         self.row = self.row + margin.top + fragment.size.height + margin.bottom;
         self.segment += 1;
         self.start_row(ctx)
@@ -601,7 +619,13 @@ impl Columns {
         }
     }
 
-    fn place(&mut self, ctx: &StepContext<'_>, offset: LayoutPoint, child: PlacedChild) {
+    fn place(
+        &mut self,
+        ctx: &StepContext<'_>,
+        offset: LayoutPoint,
+        child: PlacedChild,
+        _budget: &mut Budget,
+    ) {
         let fragment = ctx.arena.get(child.fragment);
         if let Some(height) = &mut self.sequential_extent {
             *height = (*height).max(child.offset.y + fragment.size.height);
@@ -612,9 +636,27 @@ impl Columns {
             x: offset.x + child.offset.x,
             y: offset.y + child.offset.y,
         };
+        include_baselines(&mut self.baselines, &fragment, child_style, offset.y);
         ctx.arena.retain(child.fragment);
         self.refs.push(child.fragment);
         self.children.push(PlacedChild { offset, ..child });
+        if fragment.index == 0 && child_style.display == Display::Block {
+            for entry in &fragment.out_of_flow {
+                if ctx.tree.parent(entry.node) == Some(fragment.node)
+                    && entry.containing_block.is_none()
+                    && (fragment.size.height == ZERO
+                        || entry.static_position.y == ZERO
+                            && fixed_static_block(ctx.tree.style(entry.node)))
+                {
+                    #[cfg(debug_assertions)]
+                    {
+                        _budget.layout_work.column_static_anchors += 1;
+                    }
+                    self.static_anchors
+                        .insert(entry.node, (self.children.len() - 1, entry.static_position));
+                }
+            }
+        }
         let style = ctx.tree.style(ctx.node);
         if child_style.position == Position::Relative
             && self.flow_containers.contains_key(&fragment.node)
@@ -656,12 +698,71 @@ impl Columns {
             }
             let mut e = e.clone();
             let y = e.static_position.y;
-            if auto(0, 2) || auto(1, 3) {
+            let anchor = (auto(0, 2)
+                && auto(1, 3)
+                && e.containing_block.is_none()
+                && ((ctx.tree.children(e.node).is_empty() && ctx.tree.text(e.node).is_empty())
+                    || fixed_static_block(ctx.tree.style(e.node)))
+                && !ctx.tree.style(e.node).establishes_columns()
+                && !ctx
+                    .tree
+                    .style(e.node)
+                    .size
+                    .iter()
+                    .any(|v| v.is_percentage())
+                && ctx
+                    .tree
+                    .parent(e.node)
+                    .is_none_or(|p| !ctx.tree.style(p).establishes_columns()))
+            .then(|| self.static_anchors.get(&e.node))
+            .flatten();
+            if let Some(&(index, local)) = anchor {
+                #[cfg(debug_assertions)]
+                {
+                    _budget.layout_work.column_static_anchors += 1;
+                }
+                let anchor = self.children[index].offset;
+                e.static_position = LayoutPoint {
+                    x: anchor.x + local.x,
+                    y: anchor.y + local.y,
+                };
+            } else if auto(0, 2) || auto(1, 3) {
                 // A static position exactly at a break belongs to the preceding column.
-                let plain_child = ctx.tree.parent(e.node) == Some(ctx.node)
-                    && ctx.tree.text(e.node).is_empty()
-                    && ctx.tree.children(e.node).is_empty();
-                let column = if plain_child {
+                let tree = ctx.tree;
+                let direct = tree.parent(e.node) == Some(ctx.node);
+                let plain =
+                    direct && tree.children(e.node).is_empty() && tree.text(e.node).is_empty();
+                let positioned = tree.style(e.node);
+                if positioned.establishes_columns()
+                    && !tree.children(e.node).is_empty()
+                    && auto(0, 2)
+                    && auto(1, 3)
+                    && style.size[1] == LengthValue::Auto
+                    && positioned.size[1] == LengthValue::Auto
+                {
+                    return FrameStep::Refuse(LayoutRefusal::UnsupportedFragmentation(
+                        "automatic static position of an intrinsically balanced column container",
+                    ));
+                }
+                if positioned.establishes_columns()
+                    && positioned.size[1] == LengthValue::Auto
+                    && auto(0, 2)
+                    && auto(1, 3)
+                    && scope::nested_positioned_height(tree, e.node)
+                {
+                    return FrameStep::Refuse(LayoutRefusal::UnsupportedFragmentation(
+                        "static column position with a nested position-dependent track height",
+                    ));
+                }
+                let block_static = fixed_static_block(positioned)
+                    && style.column_style().fill == ColumnFill::Auto
+                    && auto(0, 2)
+                    && auto(1, 3)
+                    && e.containing_block.is_none()
+                    && tree
+                        .parent(e.node)
+                        .is_some_and(|p| tree.style(p).display == Display::Block);
+                let column = if plain || block_static {
                     self.record
                         .partition_point(|r| {
                             #[cfg(debug_assertions)]
@@ -702,7 +803,7 @@ impl Columns {
         FrameStep::Continue
     }
 
-    fn position_step(&mut self, ctx: &StepContext<'_>) -> FrameStep {
+    fn position_step(&mut self, ctx: &StepContext<'_>, budget: &mut Budget) -> FrameStep {
         use exact_layout_block::positioned::{PositionedBox, PositionedStep};
         if self.position.is_none() {
             let Some(e) = self.positioned.pop_front() else {
@@ -742,7 +843,7 @@ impl Columns {
                     offset: LayoutPoint::default(),
                     fragment: id,
                 };
-                self.place(ctx, offset, placed);
+                self.place(ctx, offset, placed, budget);
                 FrameStep::Continue
             }
         }
@@ -750,6 +851,9 @@ impl Columns {
 
     fn publish(&mut self, ctx: &StepContext<'_>) -> FrameStep {
         let style = ctx.tree.style(ctx.node);
+        if let Err(reason) = scope::column_baseline(ctx, &self.record) {
+            return FrameStep::Refuse(reason);
+        }
         let reverse = style.writing.reversed_physical_axes();
         for (rect, offset) in std::mem::take(&mut self.scrolled) {
             let port = style.scrollport(self.size);
@@ -787,6 +891,7 @@ impl Columns {
             node: ctx.node,
             key: ctx.key.unwrap(),
             size: self.size,
+            baselines: self.baselines,
             children: std::mem::take(&mut self.children).into(),
             padding: self.metrics.padding,
             border: style.border,
@@ -836,7 +941,7 @@ impl Columns {
         let _ = &budget;
         let position = self.position(ctx.tree.style(ctx.node));
         for child in &column.pieces {
-            self.place(ctx, position, *child);
+            self.place(ctx, position, *child, budget);
         }
         self.record.push(column);
         Some(match next {
@@ -928,7 +1033,21 @@ impl SolverFrame for Columns {
                     &self.resume,
                     self.available_block,
                     segment,
-                    true,
+                    if self.metrics.inner(1).is_none()
+                        && style.column_style().fill == ColumnFill::Auto
+                    {
+                        cut::CutPurpose::PlaceNaturalSequential
+                    } else if self.metrics.definite[1]
+                        && style.column_style().fill == ColumnFill::Auto
+                        && self.segment + 1 == self.segments.len()
+                    {
+                        cut::CutPurpose::PlaceDefiniteSequential
+                    } else {
+                        cut::CutPurpose::Place {
+                            balanced_tracks: style.column_style().fill == ColumnFill::Balance
+                                && self.tracks.as_ref().unwrap().count > 1,
+                        }
+                    },
                 );
                 let column = match column {
                     Ok(column) => column,
@@ -941,7 +1060,7 @@ impl SolverFrame for Columns {
                 }
                 let position = self.position(style);
                 for child in &column.children {
-                    self.place(ctx, position, *child);
+                    self.place(ctx, position, *child, budget);
                 }
                 let next = column.next.clone();
                 self.record.push(RecordedColumn {
@@ -963,8 +1082,8 @@ impl SolverFrame for Columns {
                     None => self.end_row(ctx, budget),
                 }
             }
-            Phase::Spanner => self.place_spanner(ctx),
-            Phase::Position => self.position_step(ctx),
+            Phase::Spanner => self.place_spanner(ctx, budget),
+            Phase::Position => self.position_step(ctx, budget),
             Phase::Release => {
                 if let Some(id) = self.refs.pop() {
                     ctx.arena.release(id);

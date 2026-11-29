@@ -266,7 +266,12 @@ impl Default for FragmentArena {
     }
 }
 impl FragmentArena {
-    pub fn insert(&self, f: Fragment) -> FragmentId {
+    pub fn insert(&self, mut f: Fragment) -> FragmentId {
+        if f.scroll.is_some() {
+            let clamp = |baseline: LayoutUnit| baseline.clamp(LayoutUnit::ZERO, f.size.height);
+            f.baselines.first = f.baselines.first.map(clamp);
+            f.baselines.last = f.baselines.last.map(clamp);
+        }
         let mut s = self.store.borrow_mut();
         s.spaces.retain(f.key.0);
         s.retain_space_edges(f.key.0);

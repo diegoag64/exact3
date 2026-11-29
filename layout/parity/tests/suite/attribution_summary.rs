@@ -8,6 +8,7 @@ pub(super) struct Summary {
     reasons: BTreeMap<String, usize>,
     recording_differs: usize,
     sizes: [usize; 5],
+    first_counts: usize,
     worlds: BTreeSet<String>,
     large_worlds: BTreeSet<String>,
     all_small: usize,
@@ -46,8 +47,13 @@ impl Summary {
             let first_size = (expected.parse::<f64>().unwrap() - got.parse::<f64>().unwrap()).abs();
             let mut largest: f64 = 0.;
             let mut later_large = false;
+            let mut count_differs = false;
             for entry in recording.split("; ").filter(|v| *v != "-") {
                 let (key, values) = entry.split_once(" browser ").unwrap();
+                if key.ends_with(" fragments") || key.ends_with(" count") {
+                    count_differs = true;
+                    continue;
+                }
                 let (browser, published) = values.split_once(" recording ").unwrap();
                 let delta =
                     (browser.parse::<f64>().unwrap() - published.parse::<f64>().unwrap()).abs();
@@ -62,17 +68,21 @@ impl Summary {
             }
             let world = id.rsplit_once('/').unwrap().0;
             summary.worlds.insert(world.to_owned());
-            if first_size >= 1. {
-                summary.large_worlds.insert(world.to_owned());
+            if field.ends_with(" fragments") || field.ends_with(" count") {
+                summary.first_counts += 1;
+            } else {
+                if first_size >= 1. {
+                    summary.large_worlds.insert(world.to_owned());
+                }
+                let small = first_size <= 1. / 64.;
+                let bucket = [small, first_size < 1., first_size < 4., first_size < 16.]
+                    .iter()
+                    .position(|&yes| yes)
+                    .unwrap_or(4);
+                summary.sizes[bucket] += 1;
+                summary.all_small += usize::from(small && !count_differs && largest <= 1. / 64.);
+                summary.small_then_large += usize::from(small && later_large);
             }
-            let small = first_size <= 1. / 64.;
-            let bucket = [small, first_size < 1., first_size < 4., first_size < 16.]
-                .iter()
-                .position(|&yes| yes)
-                .unwrap_or(4);
-            summary.sizes[bucket] += 1;
-            summary.all_small += usize::from(small && largest <= 1. / 64.);
-            summary.small_then_large += usize::from(small && later_large);
             if advances != "-" {
                 summary.modelled += 1;
                 let (_, control) = advances.split_once("; 1em ").unwrap();
@@ -139,7 +149,7 @@ impl Summary {
         let count = |key: &str| self.classes.get(key).copied().unwrap_or(0);
         [
             format!("The browser attribution has {} departure rows, {} solver rows, {} neither and {} unattributable. Each world contributes one row per generator mode that departs. The {} departing worlds include {} with a first difference of at least 1 px.", count("departs"), count("solver"), count("neither"), count("unattributable"), self.worlds.len(), self.large_worlds.len()),
-            format!("The first difference is at most 1/64 px in {a} departure rows, over 1/64 and under 1 px in {b}, 1 to under 4 px in {c}, 4 to under 16 px in {d}, and at least 16 px in {e}. In {} rows every measured disagreement is at most 1/64 px. In {} a first difference that small accompanies another measured disagreement of at least 16 px. In {} unattributable rows the solver agrees throughout and another measured field differs from the recording by at least 16 px.", self.all_small, self.small_then_large, self.unresolved_large),
+            format!("The first difference is at most 1/64 px in {a} departure rows, over 1/64 and under 1 px in {b}, 1 to under 4 px in {c}, 4 to under 16 px in {d}, and at least 16 px in {e}. In {} departure rows the first difference is a rectangle count. In {} rows every measured disagreement is at most 1/64 px. In {} a first difference that small accompanies another measured disagreement of at least 16 px. In {} unattributable rows the solver agrees throughout and another measured field differs from the recording by at least 16 px.", self.first_counts, self.all_small, self.small_then_large, self.unresolved_large),
             format!("Of the departure rows, {} use modelled advances for visible text and {} change class when the advance changes from 0.6em to 1em. The recording engine makes columns only for views and text and lays out text as a leaf regardless of its flex properties. The first differing node is text in {} departure rows ({} with flex properties, including {} with `display:flex`), a block scroll view declaring columns in {}, and another block excluded from columns in {}.", self.modelled, self.sensitive, self.text, self.text_with_flex, self.flex_text, self.column_scrollers, self.other_column_boxes),
         ]
     }

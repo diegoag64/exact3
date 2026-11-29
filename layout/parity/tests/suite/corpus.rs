@@ -320,7 +320,14 @@ pub fn rust_case(line: &str) -> RecordedCase {
             .into_iter()
             .map(|(id, edges)| (id, geometry(edges)))
             .collect(),
-        extra,
+        // A receipt assertion adds no edge. The same case still compares
+        // every dimension recorded before the equal report.
+        extra: match extra.as_str() {
+            "source asserts an unchanged receipt after an equal report, not geometry" => {
+                String::new()
+            }
+            _ => extra,
+        },
         scroll_sizes: options.scroll_sizes,
         anonymous: options.anonymous,
         rule: options.rule,

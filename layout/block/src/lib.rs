@@ -2,6 +2,20 @@
 #![forbid(unsafe_code)]
 mod bands;
 mod button;
+mod button_scope;
+pub use button_scope::check_button_contents;
+
+// CSS Box Alignment 3 §9.1: flex and grid containers contribute their first
+// baseline to the surrounding flow when one is available.
+fn alignment_baseline(display: Display, baselines: Baselines) -> Option<LayoutUnit> {
+    match display {
+        Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => {
+            baselines.first.or(baselines.last)
+        }
+        _ => baselines.last,
+    }
+}
+
 mod clamp;
 mod content_alignment;
 mod flow;
@@ -24,7 +38,9 @@ use geometry::*;
 pub use geometry::{is_inline, positioned, sides, solver};
 /// The published line records, read and cut by the columns crate.
 pub mod lines {
-    pub use super::line_output::{cut_lines, line_boxes, line_inline_extents};
+    pub use super::line_output::{
+        cut_lines, cut_lines_with_baselines, line_boxes, line_inline_extents,
+    };
 }
 use inline::InlineStep;
 use positioned::{PositionedBox, PositionedStep};

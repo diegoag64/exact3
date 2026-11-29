@@ -7,6 +7,7 @@ pub struct Effect {
     /// Paragraph, kept lines, and lines with just this limit removed.
     witness: Option<(u32, usize, usize)>,
     own_box: bool,
+    delta: Option<f64>,
     pub cause: Option<&'static str>,
 }
 
@@ -50,12 +51,14 @@ impl Controls {
             }
             effect.witness = Some((paragraph, lines, unbounded));
             if let Some((id, field)) = field {
-                if id != paragraph
-                    && actual.nodes.get(&id) == full.nodes.get(&id)
-                    && actual.scroll_origins.get(&id) == full.scroll_origins.get(&id)
-                {
+                let Some((kept, restored)) = actual.field(id, field).zip(full.field(id, field))
+                else {
+                    continue;
+                };
+                if kept == restored {
                     continue;
                 }
+                effect.delta = Some(restored - kept);
                 effect.own_box = id == paragraph;
                 effect.cause = Some(match field {
                     "height" | "content-height" if id == paragraph => "paragraph height",
@@ -71,6 +74,75 @@ impl Controls {
         }
         effect
     }
+}
+
+/// Compare the same field before and after removing the limit in the
+/// recording engine. Its padding-box floor is the one used by the ledger.
+fn recorded_delta(
+    world: (&str, u64, usize, bool),
+    turn: usize,
+    paragraph: u32,
+    difference: &str,
+) -> f64 {
+    use exact_kernel::{Kernel, Offer, Op, StyleId, StyleProps};
+    let (id, rest) = difference
+        .strip_prefix('#')
+        .unwrap()
+        .split_once(' ')
+        .unwrap();
+    let id = id.parse().unwrap();
+    let field = rest.split_once(" expected ").unwrap().0;
+    let read = |world: &Kernel| {
+        let mut k = world.rehydrate(Box::new(exact_kernel::MonospaceMeasurer::default()));
+        k.compute_layout(1, Offer::definite(320., 480.)).unwrap();
+        let node = k.node(id).unwrap();
+        let [top, right, bottom, left] = node.style.border_widths();
+        let frame = node.frame;
+        let port = [frame.width - left - right, frame.height - top - bottom];
+        f64::from(match field {
+            "x" => frame.x,
+            "y" => frame.y,
+            "width" => frame.width,
+            "height" => frame.height,
+            "content-width" => node.content.0.max(port[0]),
+            "content-height" => node.content.1.max(port[1]),
+            "scrollport width" => port[0],
+            "scrollport height" => port[1],
+            "scrollport x" => left,
+            "scrollport y" => top,
+            "overflow x" | "overflow y" => 0.,
+            "fragments" => 1.,
+            _ => panic!("unknown field {field}"),
+        })
+    };
+    let mut kernel = generated::kernel_at(world, turn);
+    let kept = read(&kernel);
+    let expected: f64 = rest
+        .split_once(" expected ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        kept, expected,
+        "the clamped recording must reproduce the ledger field"
+    );
+    let mut patch = Box::<StyleProps>::default();
+    patch.mask.set(StyleId::LineClamp);
+    kernel
+        .apply(
+            0,
+            (turn + 1) as u64,
+            &[Op::SetStyle {
+                id: paragraph,
+                patch,
+            }],
+        )
+        .unwrap();
+    read(&kernel) - kept
 }
 
 #[test]
@@ -89,7 +161,9 @@ fn every_recording_comparison_has_a_line_removed_at_its_difference() {
         .collect();
     let entries = corpus::inventory();
     let mut counts = BTreeMap::new();
+    let mut changes = BTreeMap::new();
     let mut failures = 0;
+    let mut browser = None;
     for line in std::fs::read_to_string(super::ledger_path())
         .unwrap()
         .lines()
@@ -102,8 +176,52 @@ fn every_recording_comparison_has_a_line_removed_at_its_difference() {
         if matches!(old.split('\t').next(), Some("differs" | "departs"))
             && !matches!(class, "differs" | "departs" | "matched" | "recording")
         {
-            failures += 1;
-            println!("{id} lost its browser verdict: {old} to {class}");
+            let difference = old.split_once('\t').unwrap().1;
+            let entry = entries.iter().find(|e| e.id == id).unwrap();
+            let verified = match &entry.input {
+                corpus::Input::Fixture(row, variant) if entry.file == "browser_columns.tsv" => {
+                    let c = corpus::fixture(&entry.file, row, *variant);
+                    c.columns
+                        .as_ref()
+                        .is_some_and(|capture| capture.divides_text(&c))
+                        && matches!(engine::solved(&c), Err(super::Outcome::Unsupported(reason))
+                            if reason == "anonymous flex paragraph across a column break")
+                }
+                corpus::Input::Generated(f, seed, rounds, baseline) => {
+                    let turn = attribution::difference_turn(difference).unwrap();
+                    let drawn = attribution::draw(id, (f, *seed, *rounds, *baseline), turn, None);
+                    let browser =
+                        browser.get_or_insert_with(|| attribution::Browser::start().unwrap());
+                    match engine::solved(&drawn.case) {
+                        Err(super::Outcome::Unsupported(reason))
+                            if matches!(
+                                reason.as_str(),
+                                "leading margin beyond an unbroken column"
+                                    | "flex or grid box after a discarded column margin"
+                            ) =>
+                        {
+                            let page = browser.measure(&[drawn.page]).unwrap();
+                            if let Some((field, prior)) = difference.split_once("; browser ") {
+                                let (prior, _) = prior.split_once("; control ").unwrap();
+                                attribution::browser_value(field, &page[0]).map(|v| v.0)
+                                    == Ok(prior.parse::<f64>().unwrap())
+                            } else {
+                                matches!(
+                                    attribution::at_field(difference, &page[0]),
+                                    attribution::AtField::Read { .. }
+                                )
+                            }
+                        }
+                        Ok(_) => super::columns::confirmed_division(browser, drawn),
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
+            if class != "unsupported" || !verified {
+                failures += 1;
+                println!("{id} lost its browser verdict: {old} to {class}");
+            }
         }
         if class != "recording" {
             continue;
@@ -121,6 +239,30 @@ fn every_recording_comparison_has_a_line_removed_at_its_difference() {
                 turn.parse().unwrap(),
                 |case| {
                     observed = effect(case, Some(difference));
+                    if let Some((paragraph, _, _)) = observed.witness {
+                        let delta = recorded_delta(
+                            (family, seed, rounds, baseline),
+                            turn.parse().unwrap(),
+                            paragraph,
+                            difference,
+                        );
+                        if let Some(solver) = observed.delta {
+                            let agreement = if delta == solver {
+                                "equal change"
+                            } else if delta == 0. {
+                                "solver only"
+                            } else {
+                                "unequal changes"
+                            };
+                            *changes
+                                .entry((observed.cause.unwrap(), agreement))
+                                .or_insert(0) += 1;
+                            println!(
+                                "{id} {} recording change {delta} solver change {solver}",
+                                observed.cause.unwrap()
+                            );
+                        }
+                    }
                 },
             );
         } else {
@@ -137,7 +279,7 @@ fn every_recording_comparison_has_a_line_removed_at_its_difference() {
             .or_insert(0) += 1;
         failures += usize::from(observed.cause.is_none());
     }
-    println!("recording controls {counts:?}");
+    println!("recording controls {counts:?}; field changes {changes:?}");
     assert_eq!(failures, 0, "recording comparisons without a causal clamp");
 }
 
@@ -229,6 +371,8 @@ fn only_removed_lines_and_affected_boxes_supply_recording_evidence() {
         assert_eq!(own.own_box, active);
         assert_eq!(sibling.cause, active.then_some("other geometry"));
         assert_eq!(unrelated.cause, None);
+        assert_eq!(effect(&case, Some("#3 x expected 4 got 0")).cause, None);
+        assert_eq!(effect(&case, Some("#2 width expected 4 got 0")).cause, None);
         assert_eq!(unrelated.witness, active.then_some((2, 1, 2)));
     }
 }

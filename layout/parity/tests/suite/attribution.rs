@@ -6,8 +6,7 @@
 //! the solver and not the recording, `solver` when it agrees with the
 //! recording and not the solver, `neither` when it agrees with neither, and
 //! `unattributable` when the page cannot tell them apart. The browser's
-//! scroll getters round the extent. At a disputed scroll field the two
-//! candidates must also be distinguishable at the snapped box offset. A box with no client rectangle (`display: none`) agrees with
+//! scroll getters round the extent. A box with no client rectangle (`display: none`) agrees with
 //! a zero size anywhere. `attribution.tsv` stores a row a case with the
 //! page's digest; the replay refuses a row whose page or difference changed.
 pub use super::departures::{reads, Reading, Side};
@@ -28,9 +27,11 @@ use std::{
 pub struct Measured {
     pub frame: Option<[f64; 4]>,
     pub scroll: [f64; 2],
+    pub minimum: Option<[f64; 2]>,
     pub offset: Option<[f64; 2]>,
     pub border: [f64; 4],
     pub rects: usize,
+    pub pieces: Vec<[f64; 4]>,
 }
 
 impl Measured {
@@ -99,6 +100,13 @@ impl Browser {
         serde_json::from_str(&self.line().unwrap()).unwrap()
     }
 
+    pub(super) fn fragments(&mut self, page: &str) -> Vec<(u32, Vec<[f64; 4]>)> {
+        let request = serde_json::json!({"pages": [page], "fragments": true});
+        writeln!(self.input.as_mut().unwrap(), "{request}").unwrap();
+        let [rectangles] = serde_json::from_str(&self.line().unwrap()).unwrap();
+        rectangles
+    }
+
     /// Each page's elements by node id.
     pub fn measure(&mut self, pages: &[String]) -> Result<Vec<HashMap<u32, Measured>>, String> {
         self.measure_advances(pages, false)
@@ -155,10 +163,16 @@ impl Browser {
                             id,
                             Measured {
                                 frame,
+                                minimum: match b.get("minimum").ok_or("missing scroll minimum")? {
+                                    Value::Null => None,
+                                    v => Some(numbers(v, 2)?.try_into().unwrap()),
+                                },
                                 scroll,
                                 offset,
                                 border,
                                 rects: rects as usize,
+                                pieces: serde_json::from_value(b["pieces"].clone())
+                                    .map_err(|e| e.to_string())?,
                             },
                         ))
                     })
@@ -177,11 +191,13 @@ impl Drop for Browser {
 
 /// The values one side gives a node: border box, extents and, for a scroll
 /// container, its port (`None` when the side published none).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Values {
+    pub pieces: Vec<[f64; 4]>,
     pub frame: [Option<f64>; 4],
     pub extents: [Option<f64>; 2],
     pub port: Option<[f64; 4]>,
+    pub origin: Option<[f64; 2]>,
 }
 
 const BOX: [&str; 4] = ["x", "y", "width", "height"];
@@ -206,8 +222,7 @@ pub struct Compared {
 /// input's computed overflow makes scroll containers: each has a port to
 /// compare, and a side that publishes none disagrees. A box with no client
 /// rectangle (`display: none`) agrees with a zero size, and its position is
-/// unresolved; a box in several client rectangles has one frame the page
-/// does not read; a scroll container's overflow origin is never read.
+/// unresolved. For a divided box each side must supply the observed rectangles. Scroll minima are reachable element offsets at scale one.
 pub fn compare(
     order: &[u32],
     browser: &HashMap<u32, Measured>,
@@ -235,6 +250,30 @@ pub fn compare(
             ))
         };
         let scroller = scrollers.contains(id);
+        if b.rects > 1 && b.pieces.len() != b.rects {
+            differ(
+                "measured rectangles",
+                b.rects as f64,
+                Some(b.pieces.len() as f64),
+            );
+        }
+        if b.rects > 1 || !v.pieces.is_empty() {
+            let count = v.pieces.len().max(1);
+            if b.rects != count {
+                differ("fragments", b.rects as f64, Some(count as f64));
+            }
+            for (i, (observed, published)) in b.pieces.iter().zip(&v.pieces).enumerate() {
+                for axis in 0..4 {
+                    if !reads(observed[axis], published[axis], Reading::Exact, side) {
+                        differ(
+                            &format!("fragment {i} {}", BOX[axis]),
+                            observed[axis],
+                            Some(published[axis]),
+                        );
+                    }
+                }
+            }
+        }
         match (b.frame, b.rects) {
             (None, _) => {
                 for i in 2..4 {
@@ -268,8 +307,6 @@ pub fn compare(
                 }
             }
             _ => {
-                out.unresolved
-                    .push(format!("#{id} frame ({} client rectangles)", b.rects));
                 if scroller {
                     out.unresolved
                         .push(format!("#{id} scrollport (fragmented)"));
@@ -280,7 +317,18 @@ pub fn compare(
             }
         }
         if scroller {
-            out.unresolved.push(format!("#{id} overflow origin"));
+            if let Some(minimum) = b.minimum {
+                for (axis, field) in ["overflow x", "overflow y"].into_iter().enumerate() {
+                    let origin = v.origin.map(|o| o[axis]);
+                    if !origin
+                        .is_some_and(|n| reads(minimum[axis], n, Reading::MinimumOffset, side))
+                    {
+                        differ(field, minimum[axis], origin);
+                    }
+                }
+            } else {
+                out.unresolved.push(format!("#{id} overflow origin"));
+            }
         }
         for i in 0..2 {
             match v.extents[i] {
@@ -322,8 +370,10 @@ pub fn recorded_values(
                 Some([left, top, e[2]? - left - right, e[3]? - top - bottom])
             });
             let values = Values {
+                pieces: Vec::new(),
                 frame: [e[0], e[1], e[2], e[3]],
                 extents: [e[4], e[5]],
+                origin: port.map(|_| [0.; 2]),
                 port,
             };
             (*id, values)
@@ -331,14 +381,17 @@ pub fn recorded_values(
         .collect()
 }
 
-pub fn solver_values(solved: &HashMap<u32, ([f64; 6], Option<[f64; 4]>)>) -> HashMap<u32, Values> {
+pub fn solver_values(solved: &engine::Solved) -> HashMap<u32, Values> {
     solved
+        .nodes
         .iter()
         .map(|(id, (e, port))| {
             let values = Values {
+                pieces: solved.pieces.get(id).cloned().unwrap_or_default(),
                 frame: [e[0], e[1], e[2], e[3]].map(Some),
                 extents: [e[4], e[5]].map(Some),
                 port: *port,
+                origin: solved.scroll_origins.get(id).copied(),
             };
             (*id, values)
         })
@@ -356,9 +409,30 @@ pub fn browser_value(
     let (id, rest) = rest.split_once(' ').ok_or(unparsed)?;
     let field = rest.split(" expected ").next().ok_or(unparsed)?;
     let id: u32 = id.parse().map_err(|_| unparsed)?;
-    let b = browser.get(&id).ok_or("a box absent from the page")?;
+    measured_field(browser.get(&id).ok_or("a box absent from the page")?, field)
+}
+
+pub(super) fn measured_field(b: &Measured, field: &str) -> Result<(f64, Reading), &'static str> {
+    if let Some((index, axis)) = fragment_field(field) {
+        return b
+            .pieces
+            .get(index)
+            .map(|r| (r[axis], Reading::Exact))
+            .ok_or("an unmeasured fragment rectangle");
+    }
+    if field == "fragments" {
+        return Ok((b.rects as f64, Reading::Exact));
+    }
     if matches!(field, "overflow x" | "overflow y") {
-        return Err("an overflow origin, which the page does not read");
+        return b
+            .minimum
+            .map(|v| {
+                (
+                    v[usize::from(field == "overflow y")],
+                    Reading::MinimumOffset,
+                )
+            })
+            .ok_or("an overflow origin without a scrollable client rectangle");
     }
     if matches!(field, "content-width" | "content-height") {
         let axis = usize::from(field == "content-height");
@@ -391,6 +465,14 @@ pub fn browser_value(
     Ok((value, Reading::Exact))
 }
 
+pub(super) fn fragment_field(field: &str) -> Option<(usize, usize)> {
+    let (index, axis) = field.strip_prefix("fragment ")?.split_once(' ')?;
+    Some((
+        index.parse().ok()?,
+        BOX.iter().position(|&name| name == axis)?,
+    ))
+}
+
 /// The two values of a ledger difference: the recording's and the solver's.
 fn values(difference: &str) -> Option<(f64, f64)> {
     let (head, got) = difference.rsplit_once(" got ")?;
@@ -402,7 +484,6 @@ fn values(difference: &str) -> Option<(f64, f64)> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AtField {
     Unread(&'static str),
-    AmbiguousScroll,
     Read {
         solver: bool,
         recording: bool,
@@ -417,11 +498,6 @@ pub fn at_field(difference: &str, browser: &HashMap<u32, Measured>) -> AtField {
         (Ok((b, reading)), Some((recorded, solver))) => {
             let s = reads(b, solver, reading, Side::Solver);
             let r = reads(b, recorded, reading, Side::Recording);
-            if !reading.distinguishes(solver, recorded)
-                && (s != r || reading == Reading::WholePixel(None))
-            {
-                return AtField::AmbiguousScroll;
-            }
             AtField::Read {
                 solver: s,
                 recording: r,
@@ -456,10 +532,6 @@ pub fn classify(
             "unfair",
             "a matched turn the page does not reproduce".into(),
         ),
-        (Some(_), _, _, AtField::AmbiguousScroll) => (
-            "unattributable",
-            "the differing scroll sizes cannot be distinguished at the box offset".into(),
-        ),
         (
             Some(_),
             false,
@@ -484,6 +556,19 @@ pub fn classify(
             "unattributable",
             "both values of the differing scroll size fall in the browser's whole-pixel window"
                 .into(),
+        ),
+        (
+            Some(_),
+            false,
+            _,
+            AtField::Read {
+                solver: true,
+                recording: true,
+                reading: Reading::MinimumOffset,
+            },
+        ) => (
+            "unattributable",
+            "both overflow origins reach the same whole-pixel scroll offset".into(),
         ),
         (
             Some(_),
@@ -581,6 +666,9 @@ pub fn cluster(case: &Case, disagreement: &str) -> String {
     let field = rest[..at].join(" ");
     let number = |i: usize| rest.get(i).and_then(|w| w.parse::<f64>().ok());
     let size = match (number(at + 1), number(at + 3)) {
+        (Some(b), Some(v)) if field == "fragments" || field == "scrollport count" => {
+            format!("browser {b}, solver {v}")
+        }
         (Some(b), Some(v)) => {
             let d = v - b;
             let magnitude = d.abs();
@@ -742,7 +830,7 @@ pub fn attribute_one(d: &Drawn, measured: &HashMap<u32, Measured>) -> Attributio
         .map_or(AtField::Unread("no difference"), |f| at_field(f, measured));
     let mut attribution = match engine::solved(&d.case) {
         Ok(solved) => {
-            let s = solver_values(&solved.nodes);
+            let s = solver_values(&solved);
             let r = recorded_values(&d.expected, &solved.scrollers, measured);
             let scrollers = &solved.scrollers;
             classify(

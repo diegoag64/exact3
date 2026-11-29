@@ -584,3 +584,103 @@ fn positioned_continuations_survive_restart_and_refusal() {
     assert_eq!(live.accepted_root(), Some(settled));
     assert_eq!(geometry(&live, settled, child), end);
 }
+
+/// An empty block supplies its placed origin once, regardless of how many
+/// retained column starts precede it.
+#[test]
+#[ignore = "hourly: static anchors with and without retained columns"]
+fn a_static_anchor_uses_its_published_parent() {
+    for count in [16u16, 128] {
+        for positioned in [false, true] {
+            let mut t = SimpleTree::default();
+            let mut style = container(count, Some(40.), ColumnFill::Auto);
+            style.position = Position::Relative;
+            let root = t.insert(None, style);
+            t.insert(Some(root), block(Some(f32::from(count - 1) * 40. + 15.)));
+            let parent = t.insert(Some(root), block(Some(0.)));
+            let mut child = block(Some(0.));
+            if positioned {
+                child.position = Position::Absolute;
+            }
+            let child = t.insert(Some(parent), child);
+            let mut job = LayoutJob::new(1, 1, t, registry());
+            job.start(root, ConstraintSpace::default(), Solver::Block)
+                .unwrap();
+            let now = std::time::Instant::now();
+            let mut charges = 0;
+            let id = loop {
+                let mut b = Budget::new(64);
+                let p = job.step(&mut b);
+                #[cfg(debug_assertions)]
+                {
+                    charges += b.layout_work.column_static_anchors;
+                }
+                match p {
+                    Poll::Done(a) => break a.root,
+                    Poll::Yielded => (),
+                    e => panic!("{e:?}"),
+                }
+            };
+            let root = job.arena().get(id);
+            let p = root
+                .children
+                .iter()
+                .find(|c| job.arena().get(c.fragment).node == parent)
+                .unwrap();
+            if positioned {
+                let abs = root
+                    .children
+                    .iter()
+                    .find(|c| job.arena().get(c.fragment).node == child)
+                    .unwrap();
+                assert_eq!(abs.offset, p.offset);
+            }
+            let bound = 2 * u32::from(positioned);
+            if cfg!(debug_assertions) {
+                assert_eq!(charges, bound);
+                if positioned {
+                    let scan = root
+                        .children
+                        .iter()
+                        .take_while(|c| job.arena().get(c.fragment).node != parent)
+                        .count();
+                    assert!(scan as u32 > bound);
+                }
+            }
+            println!(
+                "{count} tracks, positioned {positioned}: {charges} anchor operations, {:?}",
+                now.elapsed()
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "hourly: leading margin balancing and retained answers"]
+fn a_leading_margin_does_not_probe_each_missing_pixel() {
+    for distance in [128, 1024] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut style = block(Some(1.));
+        style.margin[0] = LengthValue::Px(distance as f32);
+        tree.insert(Some(root), style);
+        let mut job = LayoutJob::new(1, 1, tree, registry());
+        let now = std::time::Instant::now();
+        let (frame, cuts) = run(&mut job, root);
+        let frame = job.arena().get(frame.unwrap());
+        assert!(frame.size.height.to_f64() > f64::from(distance));
+        if cfg!(debug_assertions) {
+            // One run, at most three trial cuts and three published cuts, plus the initial height.
+            let bound = 8;
+            assert!(cuts <= bound, "{cuts}");
+            let mut height = (distance + 1) / 3;
+            let mut probes = 0;
+            while height <= distance {
+                height += 1;
+                probes += 1;
+            }
+            assert!(probes > bound);
+        }
+        println!("{distance}px margin: {cuts} cuts, {:?}", now.elapsed());
+    }
+}

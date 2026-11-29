@@ -1,7 +1,21 @@
-check = "cargo test --locked -p exact-layout-parity --test parity attribution_checks:: -- --nocapture"
-measured_ms = 245
+prepare = "cargo test --locked -p exact-layout-parity --test parity attribution_checks:: --no-run --message-format=json > target/layout-parity-evidence-tests.jsonl"
+check = """
+python3 - <<'TESTS'
+import json
+import os
+
+with open('target/layout-parity-evidence-tests.jsonl') as artifacts:
+    tests = [r['executable'] for r in map(json.loads, artifacts)
+             if r.get('executable') and r['target']['name'] == 'parity'
+             and r['target']['kind'] == ['test']]
+if len(tests) != 1:
+    raise SystemExit('Build the parity integration tests')
+os.execv(tests[0], [tests[0], 'attribution_checks::', '--nocapture'])
+TESTS"""
+measured_ms = 201
 budget_ms = 500
-readings_ms = [245, 237, 239, 244, 238]
+readings_ms = [190, 196, 201, 196, 180]
+
 gate = true
 package = "exact-layout-parity"
 paths = ["layout/parity", "kernel/tests/it/fixtures", "llp/1186-css-layoutng-and-unified-text-engine.rfc.md"]

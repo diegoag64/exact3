@@ -54,6 +54,8 @@ mod flex_contribution;
 #[cfg(test)]
 mod floats;
 #[cfg(test)]
+mod fragment_baseline;
+#[cfg(test)]
 mod grid_block_constraint;
 mod grid_span_limits;
 #[cfg(test)]

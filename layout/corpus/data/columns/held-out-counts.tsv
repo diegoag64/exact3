@@ -1,28 +1,30 @@
 # family	matched	differs	refused	trapped	unpublished	recoverable
-columns	359	29	112	0	0	0
-all	359	29	112	0	0	0
+columns	360	25	115	0	0	0
+all	360	25	115	0	0	0
 # differing documents that also hold an unpublished inline box	0
 # variety	documents	layout shapes	topologies
 columns	500	307	279
 # stratum	matched	differs	refused	trapped	unpublished	recoverable
 one visible box	0	0	0	0	0	0
 an authored zero width or height	0	0	0	0	0	0
-an empty leaf box	358	29	112	0	0	0
+an empty leaf box	359	25	115	0	0	0
 text at line-height: normal	0	0	0	0	0	0
-a percentage that is not a binary fraction	87	7	42	0	0	0
-right-to-left	197	8	59	0	0	0
+a percentage that is not a binary fraction	87	6	43	0	0	0
+right-to-left	197	7	60	0	0	0
 a reversed flex axis	0	0	0	0	0	0
 # scenario	matched	differs	refused	trapped	unpublished	recoverable
 fixed-blocks	100	0	0	0	0	0
 balanced-blocks	100	0	0	0	0	0
 text-and-breaks	71	6	23	0	0	0
-mixed-content	57	11	32	0	0	0
-nested-contexts	31	12	57	0	0	0
+mixed-content	58	10	32	0	0	0
+nested-contexts	31	9	60	0	0	0
 # refusal reason	count
 UnsupportedFragmentation("a cloned box decoration across a column boundary")	37
-UnsupportedFragmentation("a float across a column boundary")	16
-UnsupportedFragmentation("a nested multi-column container across a column boundary")	10
+UnsupportedFragmentation("a float across a column boundary")	15
+UnsupportedFragmentation("a nested multi-column container across a column boundary")	9
 UnsupportedFragmentation("a nested multi-column container in a balanced row")	20
+UnsupportedFragmentation("column break before the first paragraph line")	2
+UnsupportedFragmentation("leading margin beyond an unbroken column")	3
 UnsupportedFragmentation("side-by-side flex or grid items across a column boundary")	29
 # matched seeds (first and last of each run)
 14500	14502
@@ -104,7 +106,7 @@ UnsupportedFragmentation("side-by-side flex or grid items across a column bounda
 14880	14883
 14885	14886
 14889	14892
-14895	14902
+14895	14903
 14905	14908
 14910	14912
 14915	14917

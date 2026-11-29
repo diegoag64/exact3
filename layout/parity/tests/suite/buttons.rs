@@ -1,91 +1,28 @@
 //! The recorded web button resets its control font and inherits the page face.
 use super::{attribution::Browser, departures, engine, generated, Node};
 
-pub(super) fn admit_contents(
+/// A source without the control font cannot supply a text measurement.
+pub(super) fn check_font(
     case: &super::Case,
-    inputs: &std::collections::BTreeMap<u32, super::corpus::native::Native>,
-    computed: &std::collections::HashMap<u32, super::style::Computed>,
+    tree: &dyn exact_layout::LayoutTree,
+    keys: &std::collections::HashMap<u32, exact_layout::NodeKey>,
     hidden: &std::collections::HashSet<u32>,
 ) -> Result<(), super::Outcome> {
-    use super::Outcome;
-    use exact_layout::{Display, LengthValue, Position};
-    use std::collections::HashMap;
-    if !case.nodes.iter().any(|n| n.kind == "Pressable") {
+    if case.inherit_button_font {
         return Ok(());
     }
-    #[derive(Clone, Copy, Default)]
-    struct Scope {
-        button: Option<u32>,
-        columns: bool,
-        items: bool,
-    }
-    let has_columns = computed
-        .iter()
-        .any(|(id, c)| !hidden.contains(id) && c.style.establishes_columns());
-    let mut scopes = HashMap::<u32, Scope>::new();
     for n in &case.nodes {
-        if n.parent.is_some_and(|p| hidden.contains(&p)) {
-            continue;
-        }
-        let style = &computed[&n.id].style;
-        let parent = n
-            .parent
-            .and_then(|p| scopes.get(&p))
-            .copied()
-            .unwrap_or_default();
-        let button = n.kind == "Pressable" && inputs.get(&n.id).is_none_or(|data| !data.is_link());
-        if hidden.contains(&n.id) {
-            if button && has_columns && (parent.columns || parent.items) {
-                return Err(Outcome::unsupported(
-                    "hidden control in a mixed fragmented recording",
-                ));
-            }
-            continue;
-        }
-        if button
-            && style.establishes_columns()
-            && (parent.columns
-                || n.parent.is_some_and(|p| {
-                    matches!(computed[&p].style.display, Display::Flex | Display::Grid)
-                }))
+        let key = keys[&n.id];
+        if hidden.contains(&n.id)
+            || n.text.is_empty() && !exact_layout_block::is_inline(tree.style(key))
         {
-            return Err(Outcome::unsupported(
-                "column button in a flex, grid or fragmented flow",
-            ));
-        }
-        let owner = if button { Some(n.id) } else { parent.button };
-        scopes.insert(
-            n.id,
-            Scope {
-                button: owner,
-                columns: parent.columns || style.establishes_columns(),
-                items: parent.items || matches!(style.display, Display::Flex | Display::Grid),
-            },
-        );
-        let Some(owner) = owner else { continue };
-        let inline = matches!(
-            style.display,
-            Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid
-        );
-        if n.text.is_empty() && !(n.id != owner && inline) {
             continue;
         }
-        if !case.inherit_button_font {
-            return Err(Outcome::unsupported("button-text-font"));
-        }
-        // The reset control supplies the strut of its own label. A nested
-        // formatting context needs its own intrinsic and baseline answers.
-        if n.id != owner
-            && (parent.columns
-                || n.parent != Some(owner)
-                || style.display != Display::Block
-                || !matches!(style.position, Position::Static | Position::Relative)
-                || style.size != [LengthValue::Auto; 2]
-                || computed[&n.id].paragraph_limit.is_some())
-        {
-            return Err(Outcome::unsupported(
-                "button label in a nested formatting context",
-            ));
+        if std::iter::successors(Some(key), |&k| tree.parent(k)).any(|k| {
+            tree.style(k).leaf_sizing == exact_layout::LeafSizing::Button
+                && (k != key || !n.text.is_empty())
+        }) {
+            return Err(super::Outcome::unsupported("button-text-font"));
         }
     }
     Ok(())
@@ -180,21 +117,18 @@ fn browser_button_columns() {
                 }
                 let observed = browser.measure(&[departures::page(&case)]).unwrap();
                 let verdict = engine::solved(&case).map(|s| {
-                    observed[0]
-                        .iter()
-                        .filter_map(|(id, v)| {
-                            let got = &s.nodes[id].0[..4];
-                            let want = v.frame?;
-                            (got != want).then(|| format!("#{id}: {got:?} != {want:?}"))
-                        })
-                        .collect::<Vec<_>>()
+                    super::attribution::compare(
+                        &case.nodes.iter().map(|n| n.id).collect::<Vec<_>>(),
+                        &observed[0],
+                        &super::attribution::solver_values(&s),
+                        &s.scrollers,
+                        super::attribution::Side::Solver,
+                        "solver",
+                    )
+                    .disagreements
                 });
                 let divided = observed[0].values().any(|v| v.rects > 1);
-                let agrees = if divided {
-                    matches!(&verdict,Err(super::Outcome::Unsupported(s)) if s=="a box divided across columns, which the recording holds as one frame")
-                } else {
-                    matches!(&verdict,Ok(d) if d.is_empty())
-                };
+                let agrees = matches!(&verdict, Ok(d) if d.is_empty());
                 if !divided && width == "auto" {
                     let expected_width = observed[0][&2].frame.unwrap()[2];
                     case.nodes[1].kind = "View".into();
@@ -258,4 +192,159 @@ fn browser_recorded_button_measurements() {
         count += 1;
     }
     assert_eq!(count, 2);
+}
+
+#[test]
+#[ignore = "requires the pinned browser and font"]
+fn browser_nested_button_labels() {
+    let mut browser = Browser::start().unwrap();
+    let mut failures = Vec::new();
+    let mut seeded = 0;
+    let mut flattened = 0;
+    for outer_size in [";width:96px;height:56px", ""] {
+        for display in ["block", "inline-block", "flex", "grid"] {
+            for inner in ["block", "flex", "grid"] {
+                for label in ["block", "flex", "grid"] {
+                    for font in [10, 20] {
+                        for size in ["", ";width:31px", ";height:19px", ";width:29px;height:18px"] {
+                            if outer_size.is_empty() && !size.is_empty() {
+                                continue;
+                            }
+                            let mut case = generated::document_case();
+                            case.nodes = vec![
+                                Node::view(1, None, format!("width:180px;font-size:{font}")),
+                                Node {
+                                    kind: "Pressable".into(),
+                                    ..Node::view(
+                                        2,
+                                        Some(1),
+                                        format!("display:{display}{outer_size}"),
+                                    )
+                                },
+                                Node::view(3, Some(2), format!("display:{inner}")),
+                                Node {
+                                    kind: "Text".into(),
+                                    text: "xx xx".into(),
+                                    ..Node::view(4, Some(3), format!("display:{label}{size}"))
+                                },
+                                Node::view(5, Some(3), "width:12px;height:7px".into()),
+                                Node::view(6, Some(1), "height:9px".into()),
+                            ];
+                            let observed = browser.measure(&[departures::page(&case)]).unwrap();
+                            match engine::solved(&case) {
+                                Ok(s) => {
+                                    let fields = super::attribution::compare(
+                                        &[1, 2, 3, 4, 5, 6],
+                                        &observed[0],
+                                        &super::attribution::solver_values(&s),
+                                        &s.scrollers,
+                                        super::attribution::Side::Solver,
+                                        "solver",
+                                    );
+                                    failures.extend(fields.disagreements.into_iter().map(|e| {
+                                    format!("{display}{outer_size} {inner} {label}{size} {font}: {e}")
+                                }));
+                                }
+                                Err(reason) => failures.push(format!(
+                                "{display}{outer_size} {inner} {label}{size} {font}: {reason:?}"
+                            )),
+                            }
+                            let mut flat = super::attribution::clone_case(&case);
+                            flat.nodes[2].css = "display:block".into();
+                            let flat = engine::solved(&flat).unwrap();
+                            flattened +=
+                                usize::from([3, 4, 5].iter().any(|id| {
+                                    flat.nodes[id].0[..4] != observed[0][id].frame.unwrap()
+                                }));
+                            case.inherit_button_font = false;
+                            seeded += usize::from(
+                                matches!(engine::solved(&case), Err(super::Outcome::Unsupported(reason)) if reason == "button-text-font"),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "{flattened} of 360 buttons changed when their inner formatting context was flattened"
+    );
+    assert!(flattened > 0);
+    assert_eq!(seeded, 360);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+#[ignore = "requires the pinned browser and font"]
+fn browser_positioned_button_contents() {
+    let mut browser = Browser::start().unwrap();
+    let mut failures = Vec::new();
+    let mut dependent = 0;
+    for columns in [2, 3] {
+        for before in [14, 49] {
+            for width in [17, 29] {
+                let mut case = generated::document_case();
+                case.nodes = vec![
+                    Node::view(
+                        1,
+                        None,
+                        format!("width:240px;height:52px;column-count:{columns};column-fill:auto"),
+                    ),
+                    Node::view(2, Some(1), format!("height:{before}px")),
+                    Node {
+                        kind: "Pressable".into(),
+                        ..Node::view(
+                            3,
+                            Some(1),
+                            "position:relative;display:flex;width:63px;height:30px".into(),
+                        )
+                    },
+                    Node::view(
+                        4,
+                        Some(3),
+                        format!("position:absolute;top:4px;width:{width}px;overflow-y:hidden"),
+                    ),
+                    Node::view(5, Some(4), "width:8px;height:9px".into()),
+                ];
+                let page = browser.measure(&[departures::page(&case)]).unwrap();
+                let solved = engine::solved(&case).unwrap();
+                failures.extend(
+                    super::attribution::compare(
+                        &[1, 2, 3, 4, 5],
+                        &page[0],
+                        &super::attribution::solver_values(&solved),
+                        &solved.scrollers,
+                        super::attribution::Side::Solver,
+                        "solver",
+                    )
+                    .disagreements,
+                );
+                case.nodes[3].css = "position:absolute;top:4px;width:50%;overflow-y:hidden".into();
+                dependent += usize::from(
+                    matches!(engine::solved(&case), Err(super::Outcome::Unsupported(reason)) if reason == "positioned subtree in fragmented flow"),
+                );
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(dependent, 8);
+}
+
+#[test]
+fn rectangle_capture_lays_out_the_same_button() {
+    let mut case = super::Case::default();
+    case.nodes.push(Node::view(1, None, "width:120px".into()));
+    case.nodes.push(Node {
+        id: 2,
+        parent: Some(1),
+        kind: "Pressable".into(),
+        css: "display:block;width:60px;height:24px".into(),
+        text: String::new(),
+    });
+    let ordinary = engine::solved(&case).unwrap().nodes[&2];
+    case.columns = Some(super::columns::Capture::from_rectangles(vec![(
+        2,
+        vec![[0., 0., 60., 24.]],
+    )]));
+    assert_eq!(engine::solved(&case).unwrap().nodes[&2], ordinary);
 }

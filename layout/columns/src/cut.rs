@@ -5,6 +5,11 @@
 //! its border box inside the band, fills to the column's end when it
 //! continues, and its block-start and block-end decorations stay with its
 //! first and last pieces (`box-decoration-break: slice`).
+mod edges;
+mod resume;
+mod scope;
+use edges::{edge_break, following_margin};
+pub(super) mod leading;
 use exact_layout::*;
 use exact_layout_block::{is_inline, lines as line_output, positioned, sides};
 
@@ -31,145 +36,6 @@ pub struct Resume {
     start: U,
     after: Option<Break>,
     open: Vec<(NodeKey, u32)>,
-}
-
-impl Resume {
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        let after = self.after;
-        let words = [
-            self.column,
-            self.start.raw() as u32,
-            u32::from(after.is_some()),
-            after.map_or(0, |at| at.owner.index),
-            after.map_or(0, |at| at.owner.generation),
-            after.map_or(0, |at| at.ordinal),
-            after.map_or(0, |at| u32::from(at.forced)),
-        ];
-        let open = self
-            .open
-            .iter()
-            .flat_map(|(node, index)| [node.index, node.generation, *index]);
-        for word in words.into_iter().chain(open) {
-            bytes.extend(word.to_le_bytes());
-        }
-        bytes
-    }
-
-    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() % 4 != 0 {
-            return None;
-        }
-        let words: Vec<u32> = bytes
-            .chunks(4)
-            .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
-            .collect();
-        let [column, start, has_after, index, generation, ordinal, forced, open @ ..] =
-            words.as_slice()
-        else {
-            return None;
-        };
-        if open.len() % 3 != 0 {
-            return None;
-        }
-        Some(Self {
-            column: *column,
-            start: U::from_raw(*start as i32),
-            after: (*has_after != 0).then_some(Break {
-                owner: NodeKey {
-                    index: *index,
-                    generation: *generation,
-                },
-                ordinal: *ordinal,
-                forced: *forced != 0,
-            }),
-            open: open
-                .chunks(3)
-                .map(|e| {
-                    let node = NodeKey {
-                        index: e[0],
-                        generation: e[1],
-                    };
-                    (node, e[2])
-                })
-                .collect(),
-        })
-    }
-
-    /// This continuation moved by `delta` in block offset, with top-level
-    /// children renumbered by `shift` (`root` is the content's node).
-    pub fn moved(&self, delta: U, root: NodeKey, shift: i64) -> Resume {
-        let after = self.after.map(|at| Break {
-            ordinal: if at.owner == root {
-                (i64::from(at.ordinal) + shift) as u32
-            } else {
-                at.ordinal
-            },
-            ..at
-        });
-        Resume {
-            column: self.column,
-            start: self.start + delta,
-            after,
-            open: self.open.clone(),
-        }
-    }
-
-    /// Whether this continuation is `old` moved by `delta` in block offset,
-    /// with the top-level children after the change renumbered by `shift`
-    /// (`root` is the content's node): the columns after both are the same.
-    pub fn moved_from(&self, old: &Resume, delta: U, root: NodeKey, shift: i64) -> bool {
-        let after = match (self.after, old.after) {
-            (Some(new), Some(old)) => {
-                let ordinal = if new.owner == root {
-                    i64::from(old.ordinal) + shift
-                } else {
-                    i64::from(old.ordinal)
-                };
-                new.owner == old.owner
-                    && new.forced == old.forced
-                    && i64::from(new.ordinal) == ordinal
-            }
-            (None, None) => true,
-            _ => false,
-        };
-        after && self.start == old.start + delta && self.open == old.open
-    }
-
-    /// The block offset in the unbroken content where the column starts.
-    pub fn start(&self) -> U {
-        self.start
-    }
-
-    /// The first column of the run of top-level children that starts at
-    /// `index`, after a column spanner: like a forced break, it keeps the
-    /// child's block-start margin.
-    pub fn segment(
-        ctx: &StepContext<'_>,
-        content: &Fragment,
-        index: usize,
-    ) -> Result<Self, LayoutRefusal> {
-        let Some(c) = content.children.get(index) else {
-            return Ok(Self::default());
-        };
-        let style = ctx.tree.style(ctx.arena.get(c.fragment).node);
-        let margin = sides(
-            style.margin,
-            Some(content.size.width),
-            ctx.tree.calc_table(),
-        )
-        .map_err(|_| refuse("margin across a break"))?;
-        Ok(Self {
-            column: 0,
-            start: c.offset.y - margin.top.max(Z),
-            after: Some(Break {
-                owner: content.node,
-                ordinal: index as u32,
-                forced: true,
-            }),
-            open: Vec::new(),
-        })
-    }
 }
 
 /// A break's identity, which its position alone does not give when boxes
@@ -258,7 +124,8 @@ fn inner_flow(tree: &dyn LayoutTree, node: NodeKey) -> bool {
 /// one it is taller than.
 pub(crate) fn monolithic(tree: &dyn LayoutTree, node: NodeKey) -> bool {
     let style = tree.style(node);
-    style.is_scroll_container()
+    style.leaf_sizing == LeafSizing::Button
+        || style.is_scroll_container()
         || style.leaf_sizing.is_replaced()
         || tree.has_measured_leaf(node)
         || !matches!(
@@ -299,90 +166,6 @@ fn first_reaching(ctx: &StepContext<'_>, frag: &Fragment, top: U, y: U) -> usize
         .unwrap_or(frag.children.len())
 }
 
-/// The break property a box carries at its block-start (`side` 0) or
-/// block-end edge, with what its first or last in-flow child carries there
-/// (CSS Fragmentation 3 §3.1): a forced value wins, then avoid.
-fn edge_break(ctx: &StepContext<'_>, id: FragmentId, side: usize) -> ColumnBreak {
-    let mut value = ColumnBreak::Auto;
-    let mut frag = ctx.arena.get(id);
-    let mut current = Some(frag.node);
-    for _ in 0..MAX_DEPTH {
-        let Some(node) = current else { break };
-        let own = ctx.tree.style(node).column_style().breaks[side];
-        value = match (value, own) {
-            (ColumnBreak::Force, _) | (_, ColumnBreak::Force) => ColumnBreak::Force,
-            (ColumnBreak::Avoid, _) | (_, ColumnBreak::Avoid) => ColumnBreak::Avoid,
-            _ => ColumnBreak::Auto,
-        };
-        current = None;
-        if frag.lines.is_some() || monolithic(ctx.tree, node) {
-            break;
-        }
-        let edge = {
-            let mut in_flow = frag.children.iter().filter(|c| {
-                let style = ctx.tree.style(ctx.arena.get(c.fragment).node);
-                style.float == FloatSide::None && !positioned(style)
-            });
-            if side == 0 {
-                in_flow.next()
-            } else {
-                in_flow.last()
-            }
-            .map(|c| c.fragment)
-        };
-        if let Some(id) = edge {
-            frag = ctx.arena.get(id);
-            current = Some(frag.node);
-        }
-    }
-    value
-}
-
-/// At a forced break the following box keeps the adjoining margins on
-/// its side of the break. The preceding sibling's margin is discarded.
-fn following_margin(
-    ctx: &StepContext<'_>,
-    mut frag: std::rc::Rc<Fragment>,
-    own: U,
-) -> Result<U, LayoutRefusal> {
-    let (mut positive, mut negative) = (own.max(Z), own.min(Z));
-    for _ in 0..MAX_DEPTH {
-        let style = ctx.tree.style(frag.node);
-        if style.display != Display::Block
-            || monolithic(ctx.tree, frag.node)
-            || style.align_content != AlignContent::Normal
-            || frag.padding.top != Z
-            || frag.border.top != Z
-            || frag.lines.is_some()
-        {
-            break;
-        }
-        let Some(c) = frag.children.iter().find(|c| {
-            let s = ctx.tree.style(ctx.arena.get(c.fragment).node);
-            !positioned(s) && s.float == FloatSide::None
-        }) else {
-            break;
-        };
-        if c.offset.y != Z {
-            break;
-        }
-        let child = ctx.arena.get(c.fragment);
-        let s = ctx.tree.style(child.node);
-        let width = frag.size.width
-            - frag.padding.left
-            - frag.padding.right
-            - frag.border.left
-            - frag.border.right;
-        let margin = resolve_length(s.margin[0], Some(width), ctx.tree.calc_table())
-            .map_err(|_| refuse("margin across a break"))?
-            .unwrap_or_default();
-        positive = positive.max(margin);
-        negative = negative.min(margin);
-        frag = child;
-    }
-    Ok((positive + negative).max(Z))
-}
-
 impl Cutter<'_, '_> {
     fn push(&mut self, candidate: Candidate, holds_content: bool) {
         if self.done {
@@ -418,17 +201,29 @@ impl Cutter<'_, '_> {
     /// Refuses what the cutter cannot place; `Ok(false)` for a box outside
     /// the flow (an absolute box the columns solver places, at the top level
     /// only).
-    fn check(&self, node: NodeKey, parent: NodeKey) -> Result<bool, LayoutRefusal> {
+    fn check(&self, node: NodeKey, parent: &Fragment) -> Result<bool, LayoutRefusal> {
         let style = self.ctx.tree.style(node);
-        let top_level = parent == self.ctx.node;
+        let top_level = parent.node == self.ctx.node;
+        super::scope::fragment_child(self.ctx.tree, self.ctx.node, node, parent.node)?;
         if positioned(style) {
             if !top_level {
                 let tree = self.ctx.tree;
-                let direct = tree.parent(parent) == Some(self.ctx.node)
-                    && super::positioned_flow::can_place(tree.style(parent));
+                let direct = tree.parent(parent.node) == Some(self.ctx.node)
+                    && super::positioned_flow::can_place(
+                        tree.style(parent.node),
+                        tree.style(self.ctx.node),
+                    );
+                let indefinite_item = tree.style(parent.node).display != Display::Block
+                    && !(matches!(style.inset[0], LengthValue::Px(_))
+                        && matches!(style.inset[3], LengthValue::Px(_)));
                 if !direct
-                    || !tree.text(node).is_empty()
-                    || !tree.children(node).is_empty()
+                    || indefinite_item
+                    || ((!tree.text(node).is_empty() || !tree.children(node).is_empty())
+                        && !(parent.overflow.y + parent.overflow.height <= parent.size.height
+                            && style.position == Position::Absolute
+                            && matches!(style.inset[0], LengthValue::Px(_))
+                            && matches!(style.inset[3], LengthValue::Px(_))
+                            && style.size.iter().all(|s| matches!(s, LengthValue::Px(_)))))
                     || style.size.iter().any(|s| s.is_percentage())
                     || (style.inset[0] == LengthValue::Auto
                         && style.inset[2] == LengthValue::Auto
@@ -465,6 +260,8 @@ impl Cutter<'_, '_> {
             let item_top = top + c.offset.y;
             let crossed = item_top < self.end && self.end < bottom(&item, item_top);
             !crossed
+                || (positioned(ctx.tree.style(item.node))
+                    && super::positioned_flow::aligned_leaf(ctx, &item).is_some())
                 || (item.children.is_empty()
                     && item.lines.is_none()
                     && !monolithic(ctx.tree, item.node)
@@ -500,6 +297,34 @@ impl Cutter<'_, '_> {
         result
     }
 
+    fn block_end(&mut self, frag: &Fragment, top: U, content_end: U, avoid: bool) {
+        let ctx = self.ctx;
+        // The column's end inside the box's own block size and past its
+        // last child: the box divides there.
+        let floor = (top + frag.border.top + frag.padding.top).max(self.start);
+        let ceiling = bottom(frag, top) - frag.border.bottom - frag.padding.bottom;
+        if self.end >= content_end
+            && floor < self.end
+            && self.end < ceiling
+            && frag.node != ctx.node
+        {
+            let avoid = avoid || ctx.tree.style(frag.node).column_style().avoid_inside;
+            let at = Break {
+                owner: frag.node,
+                ordinal: u32::MAX,
+                forced: false,
+            };
+            let candidate = Candidate {
+                pos: self.end,
+                fit: self.end,
+                appeal: if avoid { VIOLATES_AVOID } else { PERFECT },
+                forced: false,
+                at,
+            };
+            self.push(candidate, false);
+        }
+    }
+
     fn scan_box(&mut self, frag: &Fragment, top: U, avoid: bool) -> Result<(), LayoutRefusal> {
         let ctx = self.ctx;
         if let Some(lines) = frag.lines {
@@ -515,6 +340,9 @@ impl Cutter<'_, '_> {
             let [orphans, widows] = [text.orphans, text.widows].map(|n| usize::from(n.0.get()));
             let boxes = line_output::line_boxes(&ctx.arena.lines(lines));
             self.tallest = boxes.iter().fold(self.tallest, |t, &(_, h)| t.max(h));
+            if let Some(&(first_top, first_height)) = boxes.first() {
+                self.tallest = self.tallest.max(first_top + first_height);
+            }
             // A paragraph too short to keep `orphans` lines before a break
             // and `widows` after it keeps `orphans`: a break with as many
             // before it is no violation, as the pinned browser balances.
@@ -557,7 +385,17 @@ impl Cutter<'_, '_> {
                     return Ok(());
                 }
             }
+            let last = boxes.last().map_or(content_top, |&(y, h)| top + y + h);
+            self.block_end(frag, top, last, avoid);
             return Ok(());
+        }
+        if frag.children.is_empty() {
+            // An empty content box has no break between its two decorated edges.
+            let edges =
+                frag.border.top + frag.padding.top + frag.padding.bottom + frag.border.bottom;
+            if frag.size.height == edges {
+                self.tallest = self.tallest.max(edges);
+            }
         }
         let start = first_reaching(ctx, frag, top, self.start);
         let mut content_end = U::MIN;
@@ -567,7 +405,7 @@ impl Cutter<'_, '_> {
                 continue;
             }
             let child = ctx.arena.get(c.fragment);
-            if !self.check(child.node, frag.node)? {
+            if !self.check(child.node, frag)? {
                 continue;
             }
             let style = ctx.tree.style(child.node);
@@ -576,6 +414,39 @@ impl Cutter<'_, '_> {
             // A float is beside the flow: the only break point between it
             // and the sibling before it is a forced one.
             let float = style.float != FloatSide::None;
+            if previous.is_none()
+                && frag.node == ctx.node
+                && !float
+                && child_top > top
+                && self.after.is_none()
+                && child.lines.is_none()
+                && monolithic(ctx.tree, child.node)
+                && ((index == 0 && child.children.is_empty() && child.out_of_flow.is_empty())
+                    || (self.segment.start == 0
+                        && child.size.height == Z
+                        && ctx.tree.style(ctx.node).column_style().fill == ColumnFill::Balance))
+            {
+                // A first monolithic box and its leading margin set a
+                // balancing floor. Under a smaller cap the margin ends the
+                // first column and the box moves whole to the next.
+                self.tallest = self.tallest.max(child_bottom - top);
+                if child_bottom > self.end {
+                    self.push(
+                        Candidate {
+                            pos: child_top,
+                            fit: top,
+                            appeal: PERFECT,
+                            forced: false,
+                            at: Break {
+                                owner: frag.node,
+                                ordinal: index as u32,
+                                forced: false,
+                            },
+                        },
+                        false,
+                    );
+                }
+            }
             if let Some((id, fit, holds_content)) = previous {
                 let before = edge_break(ctx, id, 1);
                 let after = if float {
@@ -635,13 +506,42 @@ impl Cutter<'_, '_> {
                 return Ok(());
             }
             content_end = content_end.max(child_bottom);
+            if style.leaf_sizing == LeafSizing::Button && !style.is_scroll_container() {
+                for p in child.children.iter() {
+                    let node = ctx.arena.get(p.fragment).node;
+                    let item = ctx.tree.style(node);
+                    // An independent subtree moves with the control. A percentage
+                    // still needs the containing fragment that supplied its basis.
+                    if positioned(item) && item.size.iter().any(|size| size.is_percentage()) {
+                        self.check(node, &child)?;
+                    }
+                }
+            }
             let parallel = style.display != Display::Block && !stacked(&ctx.arena, &child);
             if parallel
                 && child.children.iter().any(|p| {
                     let item = ctx.arena.get(p.fragment);
                     let s = ctx.tree.style(item.node);
-                    positioned(s)
-                        && (s.size.iter().any(|v| v.is_percentage()) || s.establishes_columns())
+                    if !positioned(s) {
+                        return false;
+                    }
+                    let contained = frag.node == ctx.node
+                        && style.position == Position::Relative
+                        && !style.is_scroll_container()
+                        && item.children.is_empty()
+                        && item.lines.is_none()
+                        && s.position == Position::Absolute
+                        && matches!(s.inset[0], LengthValue::Px(_))
+                        && matches!(s.inset[3], LengthValue::Px(_))
+                        && matches!(s.size[0], LengthValue::Px(_))
+                        && p.offset.y >= Z
+                        && (p.offset.y + item.size.height <= child.size.height
+                            || super::positioned_flow::can_place(style, ctx.tree.style(ctx.node)));
+                    (ctx.tree.parent(item.node) != Some(child.node)
+                        && s.inset[0] == LengthValue::Auto
+                        && s.inset[2] == LengthValue::Auto)
+                        || s.establishes_columns()
+                        || (s.size.iter().any(|v| v.is_percentage()) && !contained)
                 })
             {
                 return Err(refuse("positioned contents of parallel column flows"));
@@ -652,28 +552,16 @@ impl Cutter<'_, '_> {
                 && !monolithic(ctx.tree, child.node)
                 && child_bottom > self.start
             {
+                if scope::parallel_items(ctx, &child, style) {
+                    scope::check_parallel_edges(ctx, &child, &child, Z, self.depth, [true; 2])?;
+                }
                 self.slice_parallel(&child, child_top, avoid);
                 if self.done {
                     return Ok(());
                 }
             }
             if style.establishes_columns() {
-                let direct = frag.node == ctx.node;
-                let independently_sized = matches!(style.size[1], LengthValue::Px(_));
-                self.nested |= !direct
-                    || !independently_sized
-                    || style.size[0].is_percentage()
-                    || style.margin.iter().any(|v| v.is_percentage())
-                    || (inner_flow(ctx.tree, child.node)
-                        && ctx
-                            .tree
-                            .children(child.node)
-                            .iter()
-                            .any(|&n| positioned(ctx.tree.style(n))))
-                    || (inner_flow(ctx.tree, child.node)
-                        && !style.is_scroll_container()
-                        && (!style.column_style().avoid_inside
-                            || style.column_style().breaks.contains(&ColumnBreak::Force)));
+                self.check_nested_column(frag, &child, child_top, previous)?;
             }
             if parallel || monolithic(ctx.tree, child.node) {
                 self.tallest = self.tallest.max(child.size.height);
@@ -704,30 +592,7 @@ impl Cutter<'_, '_> {
                 }
             }
         }
-        // The column's end inside the box's own block size and past its
-        // last child: the box divides there.
-        let floor = (top + frag.border.top + frag.padding.top).max(self.start);
-        let ceiling = bottom(frag, top) - frag.border.bottom - frag.padding.bottom;
-        if self.end >= content_end
-            && floor < self.end
-            && self.end < ceiling
-            && frag.node != ctx.node
-        {
-            let avoid = avoid || ctx.tree.style(frag.node).column_style().avoid_inside;
-            let at = Break {
-                owner: frag.node,
-                ordinal: u32::MAX,
-                forced: false,
-            };
-            let candidate = Candidate {
-                pos: self.end,
-                fit: self.end,
-                appeal: if avoid { VIOLATES_AVOID } else { PERFECT },
-                forced: false,
-                at,
-            };
-            self.push(candidate, false);
-        }
+        self.block_end(frag, top, content_end, avoid);
         Ok(())
     }
 }
@@ -761,6 +626,14 @@ pub fn tallest_unbreakable(
     Ok(cutter.tallest)
 }
 
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(super) enum CutPurpose {
+    Balance,
+    Place { balanced_tracks: bool },
+    PlaceNaturalSequential,
+    PlaceDefiniteSequential,
+}
+
 struct Pieces<'a, 'b> {
     single_row: bool,
     ctx: &'a StepContext<'b>,
@@ -773,9 +646,10 @@ struct Pieces<'a, 'b> {
     next: Vec<(NodeKey, u32)>,
     inserted: Vec<FragmentId>,
     depth: u32,
-    publish: bool,
+    purpose: CutPurpose,
     /// Whether the chosen break is a forced one.
     stop_forced: bool,
+    stop_perfect: bool,
     /// The first column, which also holds what a negative margin lifts
     /// above the content's top.
     first: bool,
@@ -794,62 +668,6 @@ impl Drop for Pieces<'_, '_> {
 }
 
 impl Pieces<'_, '_> {
-    /// Refuses, by name, a box placed across the column end whose division
-    /// the cutter does not implement: a float, a nested multi-column
-    /// container, or a flex or grid container whose items stand side by
-    /// side (each a flow of its own that would resume independently). A
-    /// grid row of empty items, divided at the column end, is implemented.
-    fn refuse_crossing(
-        &self,
-        frag: &Fragment,
-        style: &BoxStyle,
-        continues: bool,
-    ) -> Result<(), LayoutRefusal> {
-        if style.float != FloatSide::None {
-            return Err(refuse("a float across a column boundary"));
-        }
-        if inner_flow(self.ctx.tree, frag.node) && !style.is_scroll_container() {
-            return Err(refuse(
-                "a nested multi-column container across a column boundary",
-            ));
-        }
-        let parallel = matches!(style.display, Display::Flex | Display::Grid)
-            && !stacked(&self.ctx.arena, frag);
-        let simple_flex_slice = || {
-            frag.children.iter().all(|c| {
-                let item = self.ctx.arena.get(c.fragment);
-                item.children.is_empty()
-                    && item.lines.is_none()
-                    && !monolithic(self.ctx.tree, item.node)
-            })
-        };
-        // A row of empty items may be sliced in parallel within a direct
-        // block sequence. Text, floats and forced breaks in adjacent flows
-        // have competing break points the unbroken row cannot propagate.
-        let direct_sequence = || {
-            self.ctx.tree.parent(frag.node) == Some(self.ctx.node)
-                && self.ctx.tree.children(self.ctx.node).iter().all(|&node| {
-                    let tree = self.ctx.tree;
-                    let s = tree.style(node);
-                    node == frag.node
-                        || (s.display == Display::Block
-                            && s.float == FloatSide::None
-                            && tree.children(node).is_empty()
-                            && tree.text(node).is_empty()
-                            && s.column_style().breaks == [ColumnBreak::Auto; 2])
-                })
-        };
-        if parallel
-            && (!continues
-                || style.display == Display::Flex && !(simple_flex_slice() && direct_sequence()))
-        {
-            return Err(refuse(
-                "side-by-side flex or grid items across a column boundary",
-            ));
-        }
-        Ok(())
-    }
-
     /// A float or positioned box, whose place is not in flow order.
     fn beside(&self, c: &PlacedChild) -> bool {
         let style = self.ctx.tree.style(self.ctx.arena.get(c.fragment).node);
@@ -868,10 +686,13 @@ impl Pieces<'_, '_> {
         let absolute = positioned(style);
         if absolute
             && (parent == self.ctx.node
-                || !self.publish
+                || self.purpose == CutPurpose::Balance
                 || self.single_row
                     && self.ctx.tree.parent(parent) == Some(self.ctx.node)
-                    && super::positioned_flow::can_place(self.ctx.tree.style(parent)))
+                    && super::positioned_flow::can_place(
+                        self.ctx.tree.style(parent),
+                        self.ctx.tree.style(self.ctx.node),
+                    ))
         {
             return Ok(None);
         }
@@ -891,7 +712,8 @@ impl Pieces<'_, '_> {
                     offset: point(c.offset.x, top - parent_top),
                 }));
             }
-            if !frag.children.is_empty()
+            if (!frag.children.is_empty()
+                && super::positioned_flow::aligned_leaf(self.ctx, &frag).is_none())
                 || frag.lines.is_some()
                 || monolithic(self.ctx.tree, frag.node)
                 || style.column_style().clone_decorations
@@ -934,12 +756,80 @@ impl Pieces<'_, '_> {
         // next column only because it crosses this one's end, is divided
         // there by the browser: refused by name.
         let pushed = later && !self.stop_forced && top >= self.start && top < self.end;
-        if self.publish
+        if self.purpose != CutPurpose::Balance
             && pushed
             && bottom > self.end
             && !(style.establishes_columns() && style.column_style().avoid_inside)
         {
             self.refuse_crossing(&frag, style, false)?;
+        }
+        if self.purpose != CutPurpose::Balance && !earlier && !absolute {
+            if !later && self.overlapping_forced_flex_items(&frag, style) {
+                return Err(refuse("forced break between overlapping column flex items"));
+            }
+            if parent == self.ctx.node
+                && !later
+                && !holds_break
+                && top > self.start
+                && top >= self.end
+                && bottom > top
+            {
+                return Err(refuse("leading margin beyond an unbroken column"));
+            }
+            if later
+                && !self.stop_forced
+                && self.stop == Some(top)
+                && top > self.end
+                && matches!(style.display, Display::Flex | Display::Grid)
+                && self.ctx.tree.text(frag.node).is_empty()
+                && frag
+                    .children
+                    .iter()
+                    .all(|c| monolithic(self.ctx.tree, self.ctx.arena.get(c.fragment).node))
+                && self
+                    .stop_at
+                    .is_some_and(|b| b.owner == parent && b.ordinal == index)
+            {
+                return Err(refuse("flex or grid box after a discarded column margin"));
+            }
+            if self.stop_forced
+                && holds_break
+                && style.display == Display::Block
+                && self.purpose == CutPurpose::PlaceNaturalSequential
+                && self.ctx.tree.parent(self.ctx.node).is_some_and(|n| {
+                    matches!(
+                        self.ctx.tree.style(n).display,
+                        Display::Flex | Display::Grid
+                    )
+                })
+            {
+                return Err(refuse(
+                    "forced break within an intrinsically sized sequential column item",
+                ));
+            }
+            if self.stop_forced && holds_break && style.display == Display::Flex {
+                return Err(refuse(
+                    "forced break inside a fragmented flex item container",
+                ));
+            }
+            if self.stop_forced
+                && later
+                && top < self.end
+                && self.end < bottom
+                && matches!(style.display, Display::Grid | Display::Flex)
+                && !stacked(&self.ctx.arena, &frag)
+                && frag.children.iter().any(|p| {
+                    let item = self.ctx.arena.get(p.fragment);
+                    self.ctx.tree.style(item.node).column_style().breaks[0] == ColumnBreak::Force
+                        && item.scroll.is_some_and(|s| {
+                            top + p.offset.y + s.overflow.y + s.overflow.height > self.end
+                        })
+                })
+            {
+                return Err(refuse(
+                    "forced scrolling flex or grid item across a column boundary",
+                ));
+            }
         }
         if later || earlier {
             return Ok(None);
@@ -962,19 +852,85 @@ impl Pieces<'_, '_> {
         if whole && before_start {
             return Ok(None);
         }
-        if self.publish && bottom > self.end && top < self.end {
+        if self.purpose != CutPurpose::Balance && bottom > self.end && top < self.end {
+            if whole
+                && parent == self.ctx.node
+                && index == 0
+                && self.first
+                && top > self.start
+                && (!frag.children.is_empty() || frag.lines.is_some())
+            {
+                return Err(refuse(
+                    "leading margin and populated monolithic box across a column end",
+                ));
+            }
+            if !continues
+                && !whole
+                && style.display == Display::Block
+                && frag.children.iter().any(|c| {
+                    let child = self.ctx.arena.get(c.fragment);
+                    let y = top + c.offset.y;
+                    !positioned(self.ctx.tree.style(child.node))
+                        && y < self.end
+                        && y + child.size.height > self.end
+                        && monolithic(self.ctx.tree, child.node)
+                })
+            {
+                return Err(refuse(
+                    "uncut block containing an indivisible box across the column end",
+                ));
+            }
             self.refuse_crossing(&frag, style, continues)?;
         }
         if !before_start && (whole || !continues) && open.is_none() {
+            if self.purpose != CutPurpose::Balance
+                && parent == self.ctx.node
+                && self.displaced_positioned_overflow(&frag)
+            {
+                return Err(refuse(
+                    "positioned inline overflow in a later scrolling column",
+                ));
+            }
+            let mut fragment = c.fragment;
+            if self.purpose != CutPurpose::Balance
+                && parent == self.ctx.node
+                && style.establishes_columns()
+                && style.column_style().fill == ColumnFill::Auto
+                && style.size[1] == LengthValue::Auto
+                && !style.is_scroll_container()
+            {
+                // The empty inner track consumes the rest of this outer
+                // fragmentainer for overflow only. Its border box stays natural.
+                let extent = (self.end.max(self.start + U::from_raw(64)) - top).max(Z);
+                if inner_flow(self.ctx.tree, frag.node) {
+                    if frag.overflow.y + frag.overflow.height < extent {
+                        return Err(refuse(
+                            "unfilled sequential track inside a populated column",
+                        ));
+                    }
+                } else if extent <= frag.size.height
+                    && extent > frag.size.height - frag.border.bottom
+                {
+                    return Err(refuse(
+                        "an inner column track ending in its block-end border",
+                    ));
+                }
+                if frag.overflow.y + frag.overflow.height < extent {
+                    let mut piece = (*frag).clone();
+                    piece.overflow.height = extent - piece.overflow.y;
+                    fragment = self.ctx.arena.insert(piece);
+                    self.inserted.push(fragment);
+                }
+            }
             return Ok(Some(PlacedChild {
                 offset: point(c.offset.x, top - parent_top),
-                fragment: c.fragment,
+                fragment,
             }));
         }
-        if self.publish
+        if self.purpose != CutPurpose::Balance
             && !(self.single_row
                 && parent == self.ctx.node
-                && super::positioned_flow::can_place(style))
+                && super::positioned_flow::can_place(style, self.ctx.tree.style(self.ctx.node)))
             && frag.children.iter().any(|p| {
                 let child = self.ctx.arena.get(p.fragment);
                 positioned(self.ctx.tree.style(child.node))
@@ -985,14 +941,73 @@ impl Pieces<'_, '_> {
                 "positioned box outside its fragmented containing block",
             ));
         }
+        if self.purpose != CutPurpose::Balance
+            && continues
+            && style.display == Display::Block
+            && self.early_inline_overflow(&frag, top)
+        {
+            return Err(refuse("zero-height inline overflow in a divided block"));
+        }
         let piece_top = if lifted { top } else { top.max(self.start) };
         let piece_bottom = if continues {
             self.end.max(piece_top)
         } else {
             bottom
         };
-        if self.publish && style.column_style().clone_decorations && (continues || open.is_some()) {
+        if self.purpose != CutPurpose::Balance
+            && style.column_style().clone_decorations
+            && (continues || open.is_some())
+        {
             return Err(refuse("a cloned box decoration across a column boundary"));
+        }
+        if self.purpose != CutPurpose::Balance && continues && !self.stop_forced {
+            if style.display == Display::Flex
+                && !self.ctx.tree.text(frag.node).is_empty()
+                && !self.empty_flex_tail(&frag, parent)
+                && !self.shares_line_cut(&frag, style)
+            {
+                return Err(refuse("anonymous flex paragraph across a column break"));
+            }
+            if !absolute
+                && style.size[1].is_percentage_in(self.ctx.tree.calc_table())
+                && !self.supported_percentage(&frag, parent)
+            {
+                return Err(refuse("percentage block size across a column break"));
+            }
+            if frag.lines.is_some()
+                && self.ctx.tree.text_style(frag.node).white_space == WhiteSpace::Normal
+                && style.size[1] != LengthValue::Auto
+                && self.stop_at.is_some_and(|at| {
+                    at.owner == frag.node && at.ordinal > 0 && at.ordinal != u32::MAX
+                })
+            {
+                return Err(refuse(
+                    "line break within a paragraph of independent block size",
+                ));
+            }
+            if frag.lines.is_some()
+                && self.ctx.tree.text_style(frag.node).white_space == WhiteSpace::Normal
+                && bottom <= self.end
+                && self.stop_at.is_some_and(|at| {
+                    at.owner == frag.node && at.ordinal > 0 && at.ordinal != u32::MAX
+                })
+            {
+                return Err(refuse(
+                    "interior line break in a paragraph that fits the column",
+                ));
+            }
+            if frag.lines.is_some()
+                && (self.stop == Some(top)
+                    && top > self.start
+                    && self.ctx.tree.text_style(frag.node).white_space == WhiteSpace::Normal
+                    || self.stop.is_some_and(|stop| stop >= self.end)
+                    || style.size[1] != LengthValue::Auto)
+                && self
+                    .stop_at
+                    .is_some_and(|at| at.owner == frag.node && at.ordinal == 0)
+            {
+                return Err(refuse("column break before the first paragraph line"));
+            }
         }
         let index = match open {
             Some(index) => index,
@@ -1027,13 +1042,15 @@ impl Pieces<'_, '_> {
         }
         self.depth -= 1;
         self.lifted = outer;
+        let mut baselines = Baselines::default();
         let lines = frag.lines.map(|lines| {
-            let bytes = line_output::cut_lines(
+            let (bytes, kept) = line_output::cut_lines_with_baselines(
                 &self.ctx.arena.lines(lines),
                 self.start - top,
                 self.stop.map_or(U::MAX, |stop| stop - top),
                 top - piece_top,
             );
+            baselines = kept;
             self.ctx.arena.intern_lines(bytes)
         });
         // A continuing piece reaches the column end, or the end of a line
@@ -1079,7 +1096,9 @@ impl Pieces<'_, '_> {
         }
         for placed in &children {
             let child = self.ctx.arena.get(placed.fragment);
-            let rect = child.overflow_for_parent(self.ctx.tree.style(child.node));
+            let style = self.ctx.tree.style(child.node);
+            super::include_baselines(&mut baselines, &child, style, placed.offset.y);
+            let rect = child.overflow_for_parent(style);
             overflow = union(
                 overflow,
                 LayoutRect {
@@ -1106,7 +1125,7 @@ impl Pieces<'_, '_> {
             overflow,
             border,
             padding,
-            baselines: Baselines::default(),
+            baselines,
             break_token: None,
             scroll: None,
             ..(*frag).clone()
@@ -1135,17 +1154,21 @@ pub(super) fn union(a: LayoutRect, b: LayoutRect) -> LayoutRect {
 
 /// Cuts a column from the top-level children in `segment` only.
 ///
-/// `publish` is set for the cut a layout publishes; a balancing probe
-/// leaves it clear, so content refused only where it is cut across is
-/// judged at the height actually used.
+/// Balancing probes search for the height. Publication judges unsupported
+/// divisions at the height actually used.
 pub fn column_in(
     ctx: &StepContext<'_>,
     content: &Fragment,
     resume: &Resume,
     limit: U,
     segment: std::ops::Range<usize>,
-    publish: bool,
+    purpose: CutPurpose,
 ) -> Result<Column, LayoutRefusal> {
+    if segment == (0..1) {
+        if let Some(column) = leading::split(ctx, content, resume, limit) {
+            return Ok(column);
+        }
+    }
     let start = resume.start;
     let end = start + limit;
     let mut cutter = Cutter {
@@ -1241,12 +1264,13 @@ pub fn column_in(
         stop,
         stop_at: chosen.map(|c| c.at),
         stop_forced: chosen.is_some_and(|c| c.forced),
+        stop_perfect: chosen.is_some_and(|c| c.appeal == PERFECT),
         after: resume.after,
         open: &resume.open,
         next: Vec::new(),
         inserted: Vec::new(),
         depth: 0,
-        publish,
+        purpose,
         first: resume.after.is_none() && resume.open.is_empty() && start == Z,
         lifted: false,
     };

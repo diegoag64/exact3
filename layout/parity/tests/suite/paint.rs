@@ -202,7 +202,19 @@ impl Layers {
     pub fn new(
         case: &super::Case,
         keys: &std::collections::HashMap<u32, exact_layout::NodeKey>,
+        surfaces: impl Iterator<Item = u32>,
     ) -> Result<Self, exact_layout::LayoutRefusal> {
+        let mut ranks = std::collections::BTreeSet::new();
+        for id in surfaces {
+            let rank = case.hosts.top_layer.get(&id).ok_or(
+                exact_layout::LayoutRefusal::UnlinkedSolver("paint-host-embedding"),
+            )?;
+            if !ranks.insert(rank) {
+                return Err(exact_layout::LayoutRefusal::UnlinkedSolver(
+                    "top-layer-activation-order",
+                ));
+            }
+        }
         Ok(Self {
             styles: case
                 .nodes
@@ -227,11 +239,7 @@ impl Layers {
             .into_iter()
             .filter_map(|f| Some((self.styles.get(&f.node)?.0, f.visible_bounds)))
             .collect();
-        if self.roots.insert(rank, boxes).is_some() {
-            return Err(exact_layout::LayoutRefusal::UnlinkedSolver(
-                "top-layer-activation-order",
-            ));
-        }
+        self.roots.insert(rank, boxes);
         Ok(())
     }
 
@@ -274,6 +282,23 @@ fn top_layer_paint_follows_activation() {
         );
         case.extra.clear();
         case.paint = Some(Capture(vec![([4., 4.], ids(stack))]));
+        case.hosts.top_layer.clear();
+        let starts = case.layout_starts.get();
+        assert_eq!(
+            engine::evaluate(&case, 0.),
+            Outcome::unsupported("paint-host-embedding")
+        );
+        assert_eq!(case.layout_starts.get(), starts);
+        for id in [3, 4] {
+            case.hosts.top_layer.insert(id, 0);
+        }
+        assert_eq!(
+            engine::evaluate(&case, 0.),
+            Outcome::unsupported("top-layer-activation-order")
+        );
+        assert_eq!(case.layout_starts.get(), starts);
+        let geometry = engine::solved(&case).expect("geometry is independent of paint order");
+        assert_eq!(geometry.nodes[&3].0[..4], [0., 0., 40., 40.]);
         let order = ids(order);
         for (rank, id) in order.iter().enumerate() {
             case.hosts.top_layer.insert(*id, rank);

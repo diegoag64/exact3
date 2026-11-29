@@ -377,6 +377,16 @@ fn intrinsic_emergency_and_rounding() {
             2
         );
     }
+    for (words, width) in [("XXX XXXX", 1843), ("XXXX XXX", 1844)] {
+        let mut shaper = DeterministicShaper { em: 12.0 * 0.6 };
+        let prepared = Prepared::new(
+            &Items::plain(words),
+            &[TextStyle::default()],
+            Settings::default(),
+            &mut shaper,
+        );
+        assert_eq!(prepared.min_content_width(&mut shaper).raw(), width);
+    }
     for (width, expected) in [(1.004, 64), (1.006, 64), (1.015625, 64), (1.016, 66)] {
         let mut s = DeterministicShaper { em: width };
         let p = Prepared::new(

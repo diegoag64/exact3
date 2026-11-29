@@ -1,7 +1,7 @@
 //! Checks of the attribution: the browser-backed runs (hourly), the stored
 //! evidence against the ledger and the current pages (blocking), and the
 //! comparison's one rounding rule.
-use super::attribution::{self, AtField, Compared, Measured, Reading, Side, Values};
+use super::attribution::{self, Compared, Measured, Reading, Side, Values};
 use super::{departures, document, ledger_path, Case, Outcome};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -210,6 +210,14 @@ fn the_page_is_the_recorded_document() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+fn snapped_size(f: f64, size: f64) -> f64 {
+    if size == 0. {
+        0.
+    } else {
+        ((f + size).round() - f.round()).max(1.)
+    }
+}
+
 /// The recorded turn and a controlled extent either side of each boundary
 /// compare the DOM getter and endpoint snapping at the same location.
 #[test]
@@ -221,7 +229,7 @@ fn scroll_extents_at_fractional_offsets() {
     let box_ = &measured[0][&1];
     let frame = box_.frame.unwrap();
     assert_eq!(box_.scroll[0], frame[2].round());
-    assert_eq!(departures::snapped_size(frame[0], frame[2]), 11.);
+    assert_eq!(snapped_size(frame[0], frame[2]), 11.);
     assert_eq!(box_.scroll[0], 10.);
     let difference = "turn 0 #1 content-height expected 571.5 got 571.484375";
     let d = attribution::draw(
@@ -235,12 +243,8 @@ fn scroll_extents_at_fractional_offsets() {
     assert_eq!(root.offset.unwrap()[1], 34.5);
     assert_eq!(root.scroll[1], 571.);
     assert_eq!(
-        attribution::at_field(difference, &original[0]),
-        AtField::AmbiguousScroll
-    );
-    assert_eq!(
         attribution::attribute_one(&d, &original[0]).class,
-        "unattributable"
+        "departs"
     );
 
     // The containing block starts at a fractional page coordinate. The
@@ -270,14 +274,16 @@ fn scroll_extents_at_fractional_offsets() {
         let Reading::WholePixel(Some(f)) = reading else {
             panic!("missing measured offset")
         };
-        assert_eq!(departures::snapped_size(f, size), snapped, "{size}");
+        assert_eq!(snapped_size(f, size), snapped, "{size}");
     }
 }
 
 #[test]
-fn a_subpixel_scroll_difference_needs_a_located_box() {
+fn the_scroll_getter_distinguishes_extents_without_a_box_offset() {
     let size = "turn 0 #1 content-height expected 60.5 got 60.484375";
     let m = Measured {
+        pieces: Vec::new(),
+        minimum: None,
         frame: None,
         rects: 0,
         border: [0.; 4],
@@ -285,7 +291,6 @@ fn a_subpixel_scroll_difference_needs_a_located_box() {
         scroll: [0., 60.],
     };
     let at = attribution::at_field(size, &HashMap::from([(1, m)]));
-    assert_eq!(at, AtField::AmbiguousScroll);
     let a = attribution::classify(
         Some(size),
         at,
@@ -293,15 +298,20 @@ fn a_subpixel_scroll_difference_needs_a_located_box() {
         Compared::default(),
         &[],
     );
-    assert_eq!(a.class, "unattributable");
+    assert_eq!(a.class, "departs");
     let rows = departures::Departures::single("w", size, 1, 60., Reading::WholePixel(None));
     let differs = Outcome::Differs(size.into());
-    assert_eq!(rows.classify("w", differs.clone(), Some(1)), differs);
+    assert!(matches!(
+        rows.classify("w", differs, Some(1)),
+        Outcome::Departs(_)
+    ));
 }
 
 #[test]
 fn local_offsets_on_both_sides_of_a_snap_boundary() {
     let mut b = Measured {
+        pieces: Vec::new(),
+        minimum: None,
         frame: Some([70., 70., 4., 4.]),
         offset: None,
         scroll: [0.; 2],
@@ -312,7 +322,7 @@ fn local_offsets_on_both_sides_of_a_snap_boundary() {
         b.offset = Some([f - 0.5 - 2., f - 0.25 + 5.]);
         for axis in 0..2 {
             assert_eq!(b.scroll_reading(axis), Reading::WholePixel(Some(f)));
-            assert_eq!(departures::snapped_size(f, 571.5), expected);
+            assert_eq!(snapped_size(f, 571.5), expected);
         }
     }
 }
@@ -325,9 +335,24 @@ fn overflow_column_under_a_definite_height() {
     let mut browser = attribution::Browser::start().unwrap();
     for (family, seed, turn, width) in [("random", 0x2d, 15, 644.), ("multicol", 0x122, 1, 484.)] {
         let rounds = if family == "random" { 40 } else { 30 };
-        let d = attribution::draw("columns", (family, seed, rounds, false), turn, None);
-        let page = browser.measure(&[d.page]).unwrap();
+        let mut d = attribution::draw("columns", (family, seed, rounds, false), turn, None);
+        let page = browser.measure(std::slice::from_ref(&d.page)).unwrap();
+        assert_eq!(page[0][&1].rects, 1);
+        // A descendant can divide. The root still has one scroll getter.
+        d.case.columns = Some(super::columns::Capture::from_rectangles(Vec::new()));
         assert_eq!(page[0][&1].scroll[0], width, "{family}/{seed:08x}");
+        if family == "random" {
+            assert!(
+                matches!(super::engine::solved(&d.case), Err(super::Outcome::Unsupported(why))
+                if why == "anonymous flex paragraph across a column break")
+            );
+            let paragraph = d.case.nodes.iter_mut().find(|n| n.id == 29).unwrap();
+            paragraph.css.push_str(";display:block");
+            let control = browser
+                .measure(&[super::departures::page(&d.case)])
+                .unwrap();
+            assert_eq!(control[0][&1].scroll[0], width);
+        }
         let solved = super::engine::solved(&d.case).unwrap();
         assert_eq!(solved.nodes[&1].0[4].round(), width, "{family}/{seed:08x}");
     }
@@ -558,6 +583,8 @@ fn check_stored_pages(full: bool) {
 #[test]
 fn attribution_compares_each_side_as_the_browser_reads_it() {
     let measured = |frame, scroll, rects| Measured {
+        pieces: Vec::new(),
+        minimum: None,
         frame,
         scroll,
         offset: frame.map(|_| [0., 0.]),
@@ -573,6 +600,8 @@ fn attribution_compares_each_side_as_the_browser_reads_it() {
             (
                 1,
                 Values {
+                    pieces: Vec::new(),
+                    origin: None,
                     frame: [Some(0.), Some(0.), Some(width), Some(20.)],
                     extents: [Some(extent), Some(20.)],
                     port: None,
@@ -581,6 +610,8 @@ fn attribution_compares_each_side_as_the_browser_reads_it() {
             (
                 2,
                 Values {
+                    pieces: Vec::new(),
+                    origin: None,
                     frame: [Some(3.), Some(4.), Some(hidden), Some(0.)],
                     extents: [Some(0.), Some(0.)],
                     port: None,
@@ -660,6 +691,8 @@ fn one_rounding_rule_classifies_and_replays() {
     let browser = HashMap::from([(
         1,
         Measured {
+            pieces: Vec::new(),
+            minimum: None,
             frame: Some([0., 34.5, 50., 40.]),
             scroll: [50., 571.],
             offset: Some([0., 34.5]),
@@ -670,18 +703,20 @@ fn one_rounding_rule_classifies_and_replays() {
     let page = 0xabc;
     // (recording, solver, departs)
     for (recorded, solver, departs) in [
-        (571.5, 571.484375, false),
+        (571.5, 571.484375, true),
         (570.484375, 571.484375, true),
         (570.984375, 571.484375, false),
         (571., 571.484375, false),
         (571.015625, 571.484375, false),
-        (571.984375, 571.484375, false),
+        (571.984375, 571.484375, true),
         (572., 571.484375, true),
         (572.015625, 571.484375, true),
     ] {
         let difference = format!("turn 0 #1 content-height expected {recorded} got {solver}");
         let at = attribution::at_field(&difference, &browser);
         let r = |value| Values {
+            pieces: Vec::new(),
+            origin: None,
             frame: [Some(0.), Some(34.5), Some(50.), Some(40.)],
             extents: [Some(50.), Some(value)],
             port: None,
@@ -728,6 +763,8 @@ fn reasons_say_what_was_measured() {
         (
             1,
             Measured {
+                pieces: Vec::new(),
+                minimum: None,
                 frame: Some([0., 0., 50., 40.]),
                 offset: Some([0.; 2]),
                 scroll: [50., 60.],
@@ -738,6 +775,8 @@ fn reasons_say_what_was_measured() {
         (
             2,
             Measured {
+                pieces: Vec::new(),
+                minimum: None,
                 frame: None,
                 offset: None,
                 scroll: [0., 0.],
@@ -748,6 +787,8 @@ fn reasons_say_what_was_measured() {
         (
             3,
             Measured {
+                pieces: Vec::new(),
+                minimum: None,
                 frame: Some([0., 0., 50., 80.]),
                 offset: Some([0.; 2]),
                 scroll: [50., 80.],
@@ -784,7 +825,7 @@ fn reasons_say_what_was_measured() {
     );
     assert_eq!(
         class("turn 0 #1 overflow x expected 4 got 0").1,
-        "an overflow origin, which the page does not read"
+        "an overflow origin without a scrollable client rectangle"
     );
     assert_eq!(class("turn 0 #1 y expected 4 got 0").0, "departs");
 }
@@ -923,4 +964,148 @@ fn flex_paragraph_alignment_with_a_nonbinding_line_limit() {
     }
     assert!(failures.is_empty(), "{failures:?}");
     assert!(seed >= 4, "{seed}");
+}
+
+#[test]
+#[ignore = "requires the pinned browser and font"]
+fn reachable_overflow_origins() {
+    let mut browser = attribution::Browser::start().unwrap();
+    let mut rounded_differ = 0;
+    for offset in [0., 0.25, 0.5, 0.75] {
+        for (axis, flow) in [(0, "row"), (1, "column")] {
+            for reverse in [false, true] {
+                for extent in [20.25, 44.75, 73.5] {
+                    let mut case = super::generated::document_case();
+                    let direction = if reverse { "-reverse" } else { "" };
+                    case.nodes = vec![
+                    super::Node::view(3, None, "width:100px".into()),
+                    super::Node::view(1, Some(3), format!("position:relative;left:{offset}px;top:{offset}px;width:20px;height:20px;display:flex;flex-direction:{flow}{direction};overflow:hidden")),
+                    super::Node::view(2, Some(1), format!("width:{extent}px;height:{extent}px;flex-shrink:0")),
+                ];
+                    let measured = browser.measure(&[departures::page(&case)]).unwrap();
+                    let field = ["overflow x", "overflow y"][axis];
+                    let difference = format!("turn 0 #1 {field} expected 0 got -1");
+                    let read = attribution::browser_value(&difference, &measured[0]);
+                    let expected: f64 = if reverse { 20. - extent } else { 0. };
+                    assert_eq!(
+                        read.map(|r| r.0),
+                        Ok(expected.trunc()),
+                        "{flow}{direction} {extent}"
+                    );
+                    assert_eq!(measured[0][&2].frame.unwrap()[axis], expected + offset);
+                    let (minimum, reading) = read.unwrap();
+                    rounded_differ += usize::from(minimum != expected.round());
+                    assert!(departures::reads(minimum, expected, reading, Side::Solver));
+                    assert_eq!(
+                        departures::reads(minimum, 0., reading, Side::Solver),
+                        expected.trunc() == 0.
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(rounded_differ, 16);
+}
+
+#[test]
+#[ignore = "requires the pinned browser and font"]
+fn minimum_text_segments() {
+    use super::Node;
+    let mut browser = attribution::Browser::start().unwrap();
+    let mut failures = Vec::new();
+    let mut independently_rounded = 0;
+    for font in [10, 12, 14, 16, 18, 20] {
+        let mut cases = Vec::new();
+        for first in 1..=8 {
+            for last in 1..=8 {
+                let mut case = super::generated::document_case();
+                let text = format!("{} {}", "X".repeat(first), "X".repeat(last));
+                case.nodes = vec![
+                    Node::view(1, None, "width:1px;display:flex".into()),
+                    Node {
+                        kind: "Text".into(),
+                        text,
+                        ..Node::view(2, Some(1), format!("font-size:{font}"))
+                    },
+                ];
+                cases.push((first, last, case));
+            }
+        }
+        let pages = cases
+            .iter()
+            .map(|(_, _, c)| departures::page(c))
+            .collect::<Vec<_>>();
+        let measured = browser.measure(&pages).unwrap();
+        for ((first, last, case), observed) in cases.iter().zip(&measured) {
+            let actual = super::engine::solved(case).unwrap().nodes[&2].0[2];
+            let expected = observed[&2].frame.unwrap()[2];
+            let glyph = f64::from(font as f32 * case.advance);
+            let independent = (glyph * *first.max(last) as f64 * 64.).ceil() / 64.;
+            independently_rounded += usize::from(independent != expected);
+            if actual != expected {
+                failures.push((font, first.to_owned(), last.to_owned(), expected, actual));
+            }
+        }
+    }
+    eprintln!("{independently_rounded} of 384 independently rounded segment widths differ");
+    assert_eq!(independently_rounded, 60);
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn divided_box_requires_each_client_rectangle() {
+    let rects = vec![[0., 8., 20., 12.], [24., 0., 20., 4.]];
+    let measured = HashMap::from([(
+        1,
+        Measured {
+            frame: Some([0., 0., 44., 20.]),
+            scroll: [20., 16.],
+            minimum: None,
+            offset: None,
+            border: [0.; 4],
+            rects: 2,
+            pieces: rects.clone(),
+        },
+    )]);
+    let compare = |boxes: &HashMap<_, _>, pieces| {
+        attribution::compare(
+            &[1],
+            boxes,
+            &HashMap::from([(
+                1,
+                Values {
+                    frame: [Some(0.), Some(0.), Some(44.), Some(20.)],
+                    pieces,
+                    extents: [Some(20.), Some(16.)],
+                    port: None,
+                    origin: None,
+                },
+            )]),
+            &HashSet::new(),
+            Side::Solver,
+            "solver",
+        )
+        .disagreements
+    };
+    assert!(compare(&measured, rects.clone()).is_empty());
+    assert_eq!(
+        compare(&measured, vec![]),
+        ["#1 fragments browser 2 solver 1"]
+    );
+    let mut case = super::generated::document_case();
+    case.nodes.push(super::Node::view(1, None, String::new()));
+    let detail = attribution::cluster(&case, &compare(&measured, vec![])[0]);
+    assert!(
+        detail.ends_with("fragments; browser 2, solver 1"),
+        "{detail}"
+    );
+    let mut incomplete = measured.clone();
+    incomplete.get_mut(&1).unwrap().pieces.pop();
+    assert!(!compare(&incomplete, rects.clone()).is_empty());
+    let mut displaced = rects;
+    displaced[1][0] += 1.;
+    assert_eq!(
+        compare(&measured, displaced),
+        ["#1 fragment 1 x browser 24 solver 25"]
+    );
 }

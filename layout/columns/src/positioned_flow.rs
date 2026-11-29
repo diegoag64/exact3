@@ -2,12 +2,45 @@
 //! column containing its own aligned block offset, including overflow columns.
 use super::*;
 
-pub(super) fn can_place(style: &BoxStyle) -> bool {
+pub(super) fn can_place(style: &BoxStyle, outer: &BoxStyle) -> bool {
     style.position == Position::Relative
-        && style.display == Display::Block
+        && (style.display == Display::Block
+            || matches!(style.display, Display::Flex | Display::Grid)
+                && !outer.is_scroll_container()
+                && outer.column_style().fill == ColumnFill::Auto
+                && matches!(outer.size[1], LengthValue::Px(_)))
         && !style.is_scroll_container()
         && !style.establishes_columns()
         && style.float == FloatSide::None
+}
+
+/// A direct block at the same block-start as its positioned parent has
+/// the parent's cut ordinals until its own border box ends.
+pub(super) fn aligned_leaf(ctx: &StepContext<'_>, parent: &Fragment) -> Option<PlacedChild> {
+    let child = *parent.children.get(0)?;
+    let f = ctx.arena.get(child.fragment);
+    let plain = |f: &Fragment| {
+        let s = ctx.tree.style(f.node);
+        s.display == Display::Block
+            && !s.establishes_columns()
+            && !s.is_scroll_container()
+            && !s.column_style().avoid_inside
+            && !s.column_style().clone_decorations
+            && s.column_style().breaks == [ColumnBreak::Auto; 2]
+            && f.lines.is_none()
+            && f.padding == LayoutSides::default()
+            && f.border == LayoutSides::default()
+    };
+    (parent.children.len() == 1
+        && child.offset.y == ZERO
+        && f.size.height <= parent.size.height
+        && plain(parent)
+        && plain(&f)
+        && f.children.is_empty()
+        && !cut::monolithic(ctx.tree, f.node)
+        && ctx.tree.style(f.node).position == Position::Static
+        && ctx.tree.style(f.node).float == FloatSide::None)
+        .then_some(child)
 }
 
 impl Columns {
@@ -110,9 +143,8 @@ impl Columns {
                     let fragment = if height == f.size.height {
                         child.fragment
                     } else {
-                        // The unbroken answer supplies empty border boxes. A
-                        // subtree or decorated box needs its own continuation.
-                        if !f.children.is_empty()
+                        // Decorations and independent inner breaks need a separate continuation.
+                        if (!f.children.is_empty() && aligned_leaf(ctx, &f).is_none())
                             || f.lines.is_some()
                             || f.padding != LayoutSides::default()
                             || f.border != LayoutSides::default()
@@ -123,7 +155,33 @@ impl Columns {
                                 "positioned contents across a column boundary",
                             ));
                         }
+                        let mut contents = Vec::new();
+                        if let Some(p) = aligned_leaf(ctx, &f) {
+                            let leaf = ctx.arena.get(p.fragment);
+                            let consumed = start - top;
+                            if ordinal == 0 || consumed < leaf.size.height {
+                                let kept = height.min(leaf.size.height - consumed);
+                                let mut p = p;
+                                if kept != leaf.size.height {
+                                    p.fragment = ctx.arena.insert(Fragment {
+                                        index: leaf.index + ordinal,
+                                        size: LayoutSize {
+                                            height: kept,
+                                            ..leaf.size
+                                        },
+                                        overflow: LayoutRect {
+                                            height: kept,
+                                            ..leaf.overflow
+                                        },
+                                        ..(*leaf).clone()
+                                    });
+                                    self.refs.push(p.fragment);
+                                }
+                                contents.push(p);
+                            }
+                        }
                         let id = ctx.arena.insert(Fragment {
+                            children: contents.into(),
                             index: f.index + ordinal,
                             size: LayoutSize { height, ..f.size },
                             overflow: LayoutRect {

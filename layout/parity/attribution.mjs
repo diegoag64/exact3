@@ -112,7 +112,7 @@ async function loadFont({base64, width, height}) {
     return "ready";
 }
 
-function measurePages({pages, fullAdvance}) {
+function measurePages({pages, fullAdvance, fragments}) {
     return pages.map(html => {
         // Parsed as XML, so a button inside a button stays where the turn
         // puts it (the HTML parser would close the outer one).
@@ -131,6 +131,12 @@ function measurePages({pages, fullAdvance}) {
                 }
             }
         }
+        if (fragments) {
+            return Array.from(boxes, box => [
+                Number(box.id.slice(1)),
+                Array.from(box.getClientRects(), r => [r.x, r.y, r.width, r.height]),
+            ]);
+        }
         return Array.from(boxes, box => {
             const style = getComputedStyle(box);
             const rect = box.getBoundingClientRect();
@@ -140,12 +146,21 @@ function measurePages({pages, fullAdvance}) {
             const container = style.position === "absolute" ? box.offsetParent : box.parentElement;
             const origin = container?.getBoundingClientRect();
             const located = rects === 1 && (!container || container.getClientRects().length === 1);
+            let minimum = null;
+            if (rects === 1 && [style.overflowX, style.overflowY].some(v => ["hidden", "scroll", "auto"].includes(v))) {
+                const [left, top] = [box.scrollLeft, box.scrollTop];
+                box.scrollTo({left: -Number.MAX_SAFE_INTEGER, top: -Number.MAX_SAFE_INTEGER, behavior: "instant"});
+                minimum = [box.scrollLeft, box.scrollTop];
+                box.scrollTo({left, top, behavior: "instant"});
+            }
             return {
+                minimum,
                 o: located ? [rect.x - (origin?.x ?? 0), rect.y - (origin?.y ?? 0)] : null,
                 id: Number(box.id.slice(1)),
                 f: rects > 0 ? [rect.x, rect.y, rect.width, rect.height] : null,
                 s: [box.scrollWidth, box.scrollHeight],
                 r: rects,
+                pieces: rects > 1 ? Array.from(box.getClientRects(), r => [r.x, r.y, r.width, r.height]) : [],
                 b: ["Top", "Right", "Bottom", "Left"].map(side => parseFloat(style[`border${side}Width`])),
             };
         });
@@ -236,12 +251,12 @@ async function measure(chrome, font) {
         process.stdout.write(await evaluate(loadFont, { base64: font.toString("base64"), width, height }) + "\n");
         const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
         for await (const line of lines) {
-            const { pages, intervals, fullAdvance, sticky } = JSON.parse(line);
+            const { pages, intervals, fullAdvance, fragments, sticky } = JSON.parse(line);
             let value;
             try {
                 if (sticky) value = await evaluate(stickyPositions, sticky);
                 else if (intervals) value = await evaluate(scrollIntervals, intervals);
-                else value = await evaluate(measurePages, { pages, fullAdvance });
+                else value = await evaluate(measurePages, { pages, fullAdvance, fragments });
             } catch (error) {
                 value = { error: error.message };
             }

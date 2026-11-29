@@ -34,6 +34,21 @@ fn rows<const N: usize>(field: &str, separator: char, between: char) -> Vec<(u32
 }
 
 impl Capture {
+    pub(super) fn from_rectangles(boxes: Vec<(u32, Vec<[f64; 4]>)>) -> Self {
+        Self {
+            boxes,
+            raw_scroll: false,
+            scroll: Vec::new(),
+            lines: Vec::new(),
+        }
+    }
+
+    pub(super) fn divides_text(&self, case: &super::Case) -> bool {
+        self.boxes.iter().any(|(id, rects)| {
+            rects.len() > 1 && case.nodes.iter().any(|n| n.id == *id && !n.text.is_empty())
+        })
+    }
+
     pub fn parse(fields: &[&str]) -> Self {
         Self {
             raw_scroll: false,
@@ -138,6 +153,29 @@ fn compare<const N: usize>(
         .map(|_| Outcome::Differs(format!("#{id} unexpected {} record", names[0])))
 }
 
+/// A one-frame recording can lose a disputed turn when the page and
+/// solver both divide a box. Check every client rectangle at that turn.
+pub(super) fn confirmed_division(
+    browser: &mut super::attribution::Browser,
+    drawn: super::attribution::Drawn,
+) -> bool {
+    let mut boxes = browser.fragments(&drawn.page);
+    let Some(index) = boxes.iter().position(|(_, rects)| rects.len() > 1) else {
+        return false;
+    };
+    let mut case = super::corpus::RecordedCase {
+        case: drawn.case,
+        ..Default::default()
+    };
+    case.columns = Some(Capture::from_rectangles(boxes.clone()));
+    if super::engine::evaluate(&case, 0.) != Outcome::Matched {
+        return false;
+    }
+    boxes[index].1.pop();
+    case.columns = Some(Capture::from_rectangles(boxes));
+    matches!(super::engine::evaluate(&case, 0.), Outcome::Differs(_))
+}
+
 struct Piece {
     rect: [f64; 4],
     scroll: [f64; 2],
@@ -193,7 +231,11 @@ impl Observations {
 /// The CSSOM getter starts at the padding edge. Border-box overflow includes
 /// the border itself, so content reaching into an end border is measured
 /// separately when the border hides that endpoint.
-fn visible_scroll(arena: &FragmentArena, tree: &dyn LayoutTree, f: &Fragment) -> [LayoutUnit; 2] {
+pub(super) fn visible_scroll(
+    arena: &FragmentArena,
+    tree: &dyn LayoutTree,
+    f: &Fragment,
+) -> [LayoutUnit; 2] {
     let reverse = tree.style(f.node).writing.reversed_physical_axes();
     let origin = [f.overflow.x, f.overflow.y];
     let span = [f.overflow.width, f.overflow.height];
@@ -343,4 +385,617 @@ fn browser_column_scroll_extents() {
     }
     assert_eq!(rows, 4);
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+#[ignore = "requires the pinned browser and font"]
+fn browser_sequential_scroll_row() {
+    use super::{attribution, departures, engine, generated, Node};
+    let mut browser = attribution::Browser::start().unwrap();
+    let mut failures = Vec::new();
+    let mut changed = 0;
+    for tracks in [2, 3] {
+        for first in [18, 43] {
+            for margin in [13, 51] {
+                let mut case = generated::document_case();
+                case.nodes = vec![
+                    Node::view(1, None, "width:240px".into()),
+                    Node::view(
+                        2,
+                        Some(1),
+                        format!(
+                            "width:120px;column-count:{tracks};column-fill:auto;overflow-y:scroll"
+                        ),
+                    ),
+                    Node::view(3, Some(2), format!("height:{first}px")),
+                    Node::view(
+                        4,
+                        Some(2),
+                        format!("height:9px;margin-top:{margin}px;break-before:column"),
+                    ),
+                ];
+                let measured = browser.measure(&[departures::page(&case)]).unwrap();
+                let solved = engine::solved(&case).unwrap();
+                let mut values = attribution::solver_values(&solved);
+                let compare = |values: &std::collections::HashMap<u32, attribution::Values>| {
+                    attribution::compare(
+                        &[1, 2, 3, 4],
+                        &measured[0],
+                        values,
+                        &solved.scrollers,
+                        attribution::Side::Solver,
+                        "solver",
+                    )
+                    .disagreements
+                };
+                failures.extend(compare(&values));
+                case.nodes[3].css = format!("height:9px;margin-top:{margin}px");
+                let unbroken = engine::solved(&case).unwrap();
+                values.get_mut(&2).unwrap().extents[1] = Some(unbroken.nodes[&2].0[5]);
+                changed += usize::from(!compare(&values).is_empty());
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(changed, 8);
+}
+
+#[test]
+fn columns_refuse_unrepresentable_offers_before_publishing() {
+    use exact_layout::*;
+    use std::num::NonZeroU16;
+    let block = BoxStyle {
+        display: Display::Block,
+        size: [LengthValue::Px(120.), LengthValue::Px(40.)],
+        ..Default::default()
+    };
+    let mut column = block.clone();
+    column.column_style_mut().count = NonZeroU16::new(2);
+    column.column_style_mut().fill = ColumnFill::Auto;
+    let mut scroll = block.clone();
+    scroll.display = Display::Flex;
+    scroll.align_items = AlignItems::Baseline;
+    scroll.overflow = [Overflow::Hidden; 2];
+    let mut forced = block.clone();
+    forced.column_style_mut().breaks[0] = ColumnBreak::Force;
+    let mut oversized = forced.clone();
+    oversized.size[1] = LengthValue::Px(60.);
+    exact_layout_block::configure_button_content(&mut oversized).unwrap();
+    let mut decorated = block.clone();
+    decorated.padding[0] = LengthValue::Px(5.);
+    let mut percent = block.clone();
+    percent.size[1] = LengthValue::Percent(0.5);
+    let mut button = percent.clone();
+    button.display = Display::Flex;
+    exact_layout_block::configure_button_content(&mut button).unwrap();
+    let mut item = column.clone();
+    item.size[1] = LengthValue::Auto;
+    item.overflow = [Overflow::Hidden; 2];
+    let mut flex = block.clone();
+    flex.display = Display::Flex;
+    flex.flex_direction = FlexDirection::Column;
+    let mut clamped = block.clone();
+    clamped.size[0] = LengthValue::Percent(0.5);
+    let chains = [
+        (
+            "forced breaks inside nested baseline-aligned scrolling rows",
+            vec![
+                (0, column.clone()),
+                (0, scroll.clone()),
+                (1, scroll),
+                (2, forced),
+            ],
+        ),
+        (
+            "forced oversized control inside a decorated column fragment",
+            vec![(0, column.clone()), (0, decorated), (1, oversized)],
+        ),
+        (
+            "intrinsic column flex item with percentage and clamped contents",
+            vec![(0, flex), (0, item), (1, percent), (1, clamped)],
+        ),
+        (
+            "percentage-sized nested button in fragmented flow",
+            vec![(0, column), (0, button.clone()), (1, button)],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (reason, styles) in chains {
+        let mut tree = SimpleTree::default();
+        let mut keys = Vec::new();
+        for (parent, style) in styles {
+            keys.push(tree.insert(keys.get(parent).copied(), style));
+        }
+        if reason.starts_with("intrinsic") {
+            tree.set_paragraph_limit(keys[3], std::num::NonZeroU32::new(1));
+        }
+        let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
+        exact_layout_flex::register_flex(&mut registry);
+        exact_layout_columns::register_columns(&mut registry);
+        let mut job = LayoutJob::new(1, 1, tree, registry);
+        let space = ConstraintSpace::root(
+            [Available::Definite(LayoutUnit::from_raw(160 * 64)); 2],
+            EnvRevision(0),
+        );
+        job.start(keys[0], space, Solver::Block).unwrap();
+        loop {
+            match job.step(&mut Budget::new(4096)) {
+                Poll::Yielded => continue,
+                Poll::Refused(LayoutRefusal::UnsupportedFragmentation(key)) if key == reason => {
+                    break
+                }
+                Poll::Done(_) => {
+                    failures.push(format!("{reason}: published"));
+                    break;
+                }
+                result => {
+                    failures.push(format!("{reason}: {result:?}"));
+                    break;
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn column_breaks_that_need_an_independent_line_offer() {
+    let mut failures = Vec::new();
+    for (columns, paragraph, text, reason) in [
+        (
+            "column-count:2",
+            "margin-top:27%",
+            "10:42",
+            "column break before the first paragraph line",
+        ),
+        (
+            "column-count:3",
+            "width:25.5px;height:127px;display:flex",
+            "San Jose",
+            "anonymous flex paragraph across a column break",
+        ),
+    ] {
+        let mut case = super::generated::document_case();
+        case.nodes = vec![
+            super::Node::view(1, None, columns.into()),
+            super::Node {
+                kind: "Text".into(),
+                text: text.into(),
+                ..super::Node::view(2, Some(1), paragraph.into())
+            },
+        ];
+        match super::engine::solved(&case) {
+            Err(super::Outcome::Unsupported(key)) if key == reason => (),
+            Err(other) => failures.push(format!("{reason}: {other:?}")),
+            Ok(s) => failures.push(format!("{reason}: published {:?}", s.pieces)),
+        }
+        case.nodes[0].css = "column-count:1".into();
+        assert!(super::engine::solved(&case).is_ok(), "one unbroken column");
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn column_cuts_refuse_unrepresentable_continuations() {
+    let inventory = super::corpus::inventory();
+    let mut failures = Vec::new();
+    for (family, seed, turn, mode, expected) in [
+        ("panes", 0x120, 0, "baseline", None),
+        (
+            "panes",
+            0x120,
+            0,
+            "geometry",
+            Some("balanced parallel row divided after its leading margin"),
+        ),
+        (
+            "panes",
+            0x58,
+            0,
+            "baseline",
+            Some("baseline of a padded paragraph starting in a later scrolling column"),
+        ),
+        (
+            "panes",
+            0x58,
+            1,
+            "baseline",
+            Some("baseline of a padded paragraph starting in a later scrolling column"),
+        ),
+        (
+            "panes",
+            0x178,
+            14,
+            "baseline",
+            Some("baseline of a padded paragraph starting in a later scrolling column"),
+        ),
+        (
+            "panes",
+            0x178,
+            15,
+            "baseline",
+            Some("baseline of a padded paragraph starting in a later scrolling column"),
+        ),
+        (
+            "panes",
+            0x178,
+            16,
+            "baseline",
+            Some("baseline of a padded paragraph starting in a later scrolling column"),
+        ),
+        (
+            "panes",
+            0x64,
+            0,
+            "baseline",
+            Some("independent forced continuation of a nested sequential column"),
+        ),
+        (
+            "panes",
+            0x64,
+            0,
+            "geometry",
+            Some("independent forced continuation of a nested sequential column"),
+        ),
+        ("multicol", 0x102, 5, "baseline", None),
+        (
+            "panes",
+            0x9e,
+            1,
+            "baseline",
+            Some("percentage block size across a column break"),
+        ),
+        (
+            "multicol",
+            0x187,
+            0,
+            "baseline",
+            Some("forced break inside side-by-side column items"),
+        ),
+        (
+            "multicol",
+            0x187,
+            0,
+            "geometry",
+            Some("forced break inside side-by-side column items"),
+        ),
+        (
+            "multicol",
+            0x108,
+            5,
+            "baseline",
+            Some("positioned inline overflow in a later scrolling column"),
+        ),
+        (
+            "multicol",
+            0x108,
+            5,
+            "geometry",
+            Some("positioned inline overflow in a later scrolling column"),
+        ),
+        (
+            "multicol",
+            0x1b5,
+            11,
+            "baseline",
+            Some("forced percentage paragraph in an automatic column flex item"),
+        ),
+        (
+            "multicol",
+            0x1b5,
+            11,
+            "geometry",
+            Some("forced percentage paragraph in an automatic column flex item"),
+        ),
+        (
+            "multicol",
+            0x8,
+            16,
+            "baseline",
+            Some("leading margin beyond an unbroken column"),
+        ),
+        (
+            "random",
+            0x2d,
+            0,
+            "baseline",
+            Some("forced scrolling flex or grid item across a column boundary"),
+        ),
+        (
+            "multicol",
+            0x1b8,
+            6,
+            "baseline",
+            Some("forced break inside a fragmented flex item container"),
+        ),
+        (
+            "multicol",
+            0xfd,
+            1,
+            "baseline",
+            Some("unfilled sequential track inside a populated column"),
+        ),
+        (
+            "panes",
+            0x17d,
+            18,
+            "baseline",
+            Some("percentage block size across a column break"),
+        ),
+        (
+            "multicol",
+            0xe3,
+            1,
+            "baseline",
+            Some("flex or grid box after a discarded column margin"),
+        ),
+        (
+            "multicol",
+            0x14e,
+            13,
+            "baseline",
+            Some("forced break between overlapping column flex items"),
+        ),
+        (
+            "multicol",
+            0x5c,
+            9,
+            "baseline",
+            Some("leading margin and populated monolithic box across a column end"),
+        ),
+        (
+            "multicol",
+            0x54,
+            7,
+            "baseline",
+            Some("line break within a paragraph of independent block size"),
+        ),
+        ("multicol", 0x47, 23, "baseline", None),
+        (
+            "panes",
+            0x107,
+            17,
+            "baseline",
+            Some("column break before the first paragraph line"),
+        ),
+        (
+            "panes",
+            0x1de,
+            23,
+            "baseline",
+            Some("interior line break in a paragraph that fits the column"),
+        ),
+        (
+            "multicol",
+            0xe3,
+            8,
+            "baseline",
+            Some("flex or grid box after a discarded column margin"),
+        ),
+        (
+            "panes",
+            0x56,
+            1,
+            "baseline",
+            Some("uncut block containing an indivisible box across the column end"),
+        ),
+        (
+            "panes",
+            0x120,
+            14,
+            "geometry",
+            Some("automatic cut through overlapping column flex items"),
+        ),
+        (
+            "random",
+            0x18d,
+            5,
+            "baseline",
+            Some("forced break within an intrinsically sized sequential column item"),
+        ),
+        (
+            "multicol",
+            0x189,
+            15,
+            "baseline",
+            Some("leading margin and populated monolithic box across a column end"),
+        ),
+        (
+            "panes",
+            0x6d,
+            7,
+            "baseline",
+            Some("zero-height inline overflow in a divided block"),
+        ),
+        (
+            "random",
+            0xfd,
+            4,
+            "baseline",
+            Some("percentage-height control sizing its own column flex item"),
+        ),
+        (
+            "random",
+            0x170,
+            8,
+            "baseline",
+            Some("relative compound control supplying a flex item baseline"),
+        ),
+    ] {
+        let id = format!("layout_equality/size_cache.rs/{family}/{seed:08x}/{mode}");
+        let (family, seed, rounds, baseline) = super::attribution::world(&id, &inventory).unwrap();
+        super::generated::walk_to(family, seed, rounds, baseline, turn, |case| {
+            match (expected, super::engine::solved(case)) {
+                (Some(reason), Err(Outcome::Unsupported(key))) if reason == key => (),
+                (None, Ok(solved)) if family == "multicol" && seed == 0x47 => {
+                    assert_eq!(
+                        solved.pieces[&11],
+                        [
+                            [0., 23.296875, 101.328125, 456.703125],
+                            [109.328125, 0., 101.328125, 8.890625],
+                        ]
+                    );
+                }
+                (None, Ok(_)) => (),
+                (reason, Ok(_)) => {
+                    failures.push(format!("{id} turn {turn}: expected {reason:?}, published"))
+                }
+                (reason, Err(other)) => failures.push(format!(
+                    "{id} turn {turn}: expected {reason:?}, got {other:?}"
+                )),
+            }
+        });
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_natural_sequential_row_keeps_the_empty_track_after_a_margin() {
+    let mut case = super::generated::document_case();
+    case.nodes = vec![
+        super::Node::view(
+            1,
+            None,
+            "width:320px;column-count:3;column-fill:auto".into(),
+        ),
+        super::Node {
+            id: 2,
+            parent: Some(1),
+            kind: "ScrollView".into(),
+            css: "height:0px;margin-top:90%".into(),
+            text: String::new(),
+        },
+        super::Node::view(3, Some(1), "width:9.5px;column-count:3".into()),
+    ];
+    let solved = super::engine::solved(&case).unwrap();
+    assert_eq!(solved.nodes[&1].0[3], 86.390625);
+    assert_eq!(solved.nodes[&3].0[1], 86.390625);
+}
+
+#[test]
+fn resolved_sequential_columns_keep_the_empty_tail_of_a_flex_paragraph() {
+    let mut refused = Vec::new();
+    for (family, seed, turn) in [("multicol", 0x1b7, 22), ("panes", 0x146, 23)] {
+        super::generated::walk_to(
+            family,
+            seed,
+            40,
+            true,
+            turn,
+            |case| match super::engine::solved(case) {
+                Ok(answer) => assert!(!answer.pieces.is_empty()),
+                Err(why) => refused.push(format!("{family}/{seed:x} turn {turn}: {why:?}")),
+            },
+        );
+    }
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
+}
+
+#[test]
+fn a_single_column_flex_paragraph_splits_on_a_line_at_the_track_edge() {
+    super::generated::walk_to("multicol", 0x1bd, 40, false, 7, |case| {
+        let answer = super::engine::solved(case).expect("collinear paragraph and track cut");
+        let lines = &answer.pieces[&8];
+        assert_eq!(lines.len(), 2);
+        assert_eq!((lines[0][3], lines[1][3]), (48., 24.));
+    });
+    super::generated::walk_to("multicol", 0x1bd, 40, false, 9, |case| {
+        assert!(
+            matches!(super::engine::solved(case), Err(Outcome::Unsupported(reason))
+            if reason == "anonymous flex paragraph across a column break")
+        );
+    });
+}
+
+#[test]
+fn a_balanced_row_holds_the_margin_of_a_populated_zero_height_scroller() {
+    use super::{engine, generated, Node};
+    for baseline in [true, false] {
+        for turn in 0..=3 {
+            generated::walk_to("multicol", 0x15b, 40, baseline, turn, |case| {
+                let solved = engine::solved(case).unwrap();
+                assert_eq!(solved.nodes[&1].0[3], 98.1875);
+                assert_eq!(solved.nodes[&4].0[1], 98.1875);
+            });
+        }
+    }
+    for count in [2, 3, 4] {
+        for margin in [0, 12, 36] {
+            let mut case = generated::document_case();
+            case.nodes = vec![
+                Node::view(1, None, format!("column-count:{count}")),
+                Node::view(
+                    2,
+                    Some(1),
+                    format!("height:0;overflow-y:hidden;margin-top:{margin}px"),
+                ),
+                Node::view(3, Some(2), "height:5px".into()),
+            ];
+            let solved = engine::solved(&case).unwrap();
+            assert_eq!(
+                solved.nodes[&1].0[3],
+                f64::from(margin),
+                "{count}, {margin}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_parallel_flow_requires_an_offer_at_an_interior_forced_edge() {
+    use super::{engine, generated, Node, Outcome};
+    for count in [2, 3, 4] {
+        for (declaration, interior) in [
+            ("break-before:column", true),
+            ("break-after:column", true),
+            ("break-before:auto", false),
+            ("position:absolute;top:0;left:0;break-before:column", false),
+            ("display:none;break-before:column", false),
+        ] {
+            let mut case = generated::document_case();
+            case.nodes = vec![
+                Node::view(1, None, format!("height:140px;column-count:{count}")),
+                Node::view(2, Some(1), "display:flex;height:90px".into()),
+                Node::view(3, Some(2), "width:20px".into()),
+                Node::view(4, Some(3), "height:10px".into()),
+                Node::view(5, Some(3), format!("height:10px;{declaration}")),
+                Node::view(7, Some(3), "height:10px".into()),
+                Node::view(6, Some(2), "width:20px;height:90px".into()),
+            ];
+            let result = engine::solved(&case);
+            if interior {
+                assert_eq!(
+                    result.err(),
+                    Some(Outcome::unsupported(
+                        "forced break inside side-by-side column items"
+                    )),
+                    "{count} {declaration}"
+                );
+            } else {
+                assert!(result.is_ok(), "{count} {declaration}: {:?}", result.err());
+            }
+        }
+    }
+}
+
+#[test]
+fn percentage_height_with_an_indefinite_basis_keeps_the_automatic_stack() {
+    use super::{engine, generated, Node};
+    for count in [2, 3] {
+        for height in [60, 600] {
+            let mut case = generated::document_case();
+            case.nodes = vec![
+                Node::view(1, None, format!("column-count:{count}")),
+                Node::view(2, Some(1), "height:auto".into()),
+                Node::view(3, Some(2), format!("height:{height}px")),
+            ];
+            let automatic = engine::solved(&case).unwrap();
+            for percentage in [50, 85] {
+                case.nodes[1].css = format!("height:{percentage}%");
+                let actual = engine::solved(&case).unwrap();
+                assert_eq!(actual.pieces, automatic.pieces);
+                assert_eq!(actual.nodes, automatic.nodes);
+            }
+        }
+    }
 }

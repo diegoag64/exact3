@@ -1,7 +1,8 @@
-check = "cargo test --release -p exact-layout-wpt --test wpt -- --include-ignored --nocapture"
-measured_ms = 7614
+check = "cargo test --release -p exact-layout-wpt --test wpt -- --include-ignored --nocapture --test-threads=4"
+measured_ms = 9255
 budget_ms = 15300
-readings_ms = [7614, 7106, 6643, 7220, 7193]
+readings_ms = [8853, 9183, 9255, 8641, 9116]
+
 requires = [
     'test -n "${EXACT_WPT_DIR:-}" && test -d "$EXACT_WPT_DIR"',
     'test -f "${EXACT_WPT_BROWSER:-}" && test -x "${EXACT_WPT_BROWSER:-}"',

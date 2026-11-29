@@ -39,6 +39,27 @@ impl SolverFrame for FlexFrame {
         }
         match &mut self.state {
             State::Initial(kind) => {
+                let tree = ctx.tree;
+                let nested_row = |node| {
+                    let s = tree.style(node);
+                    s.display == Display::Flex
+                        && s.is_scroll_container()
+                        && s.align_items == AlignItems::Baseline
+                };
+                if nested_row(ctx.node)
+                    && tree.parent(ctx.node).is_some_and(nested_row)
+                    && tree.children(ctx.node).iter().any(|&n| {
+                        let s = tree.style(n);
+                        s.display != Display::None
+                            && s.column_style().breaks.contains(&ColumnBreak::Force)
+                    })
+                    && std::iter::successors(tree.parent(ctx.node), |&n| tree.parent(n))
+                        .any(|n| tree.style(n).establishes_columns())
+                {
+                    return FrameStep::Refuse(LayoutRefusal::UnsupportedFragmentation(
+                        "forced breaks inside nested baseline-aligned scrolling rows",
+                    ));
+                }
                 let initialized = match kind {
                     QuestionKind::Layout(space) | QuestionKind::Measure(space) => {
                         layout::Layout::new(ctx.node, space.clone(), ctx, self.enable_fast)
