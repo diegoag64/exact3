@@ -13,6 +13,15 @@ const bar = Bun.TOML.parse(read("bar.toml")) as any;
 const routeBytes = Bun.TOML.parse(read("../../web/ratchets/fixture_root_routes.toml"))
   .fixture_root_routes as Record<string, { script: number; script_brotli: number }>;
 
+test("the retained timing policy describes when ceilings are judged", () => {
+  expect(bar.measures.lab_record.judged).toBe(
+    "The driver judges retained timing ceilings with --lab or when recording. " +
+    "Take those readings on a recorded host doing nothing else. " +
+    "Other readings report retained timing crossings as findings. " +
+    "Zero ceilings for script work, CLS ceilings and absolute bars are judged in every reading.",
+  );
+});
+
 function exists(target: string, source = app + "\n" + article) {
   if (source.includes(`testId="${target}"`)) return true;
   // These repeated targets are backed by the actual declared product/feed values.

@@ -84,22 +84,40 @@ export function selectLabHost(table, host, { firstRecord = false } = {}) {
   throw Error('Missing reading for this hardware and OS; run the full bar with --record --first-record');
 }
 
-export function timingFailures(row, previous, measures, host) {
+export function timingVerdict(row, previous, measures, host, { lab = false, record = false, firstRecord = false } = {}) {
   const label = `${row.route}/${row.profile}`;
-  if (!previous) return [`${label}: no recorded reading`];
-  const failures = [];
+  const failures = [], findings = [];
+  const maxLcp = measures.lcp?.max_ms;
+  if (row.profile === 'mobile_lab' && row.lcp?.median > maxLcp) {
+    failures.push(`${label}: LCP ${row.lcp.median} > ${maxLcp}`);
+  }
+  if (!previous) {
+    if (!firstRecord) failures.push(`${label}: no recorded reading`);
+    return { failures, findings };
+  }
   for (const metric of [...loadMetrics, ...inputKinds]) {
     const median = row[metric]?.median;
     if (median === undefined) continue;
     if (inputKinds.includes(metric) && row.samples?.length && row.samples.every(sample =>
       sample.interactions?.find(input => input.kind === metric)?.document_replaced === false)) continue;
-    const paired = metric === 'evaluation_ms' && row.profile === 'mobile_lab'
+    const retained = previous[metric]?.ceiling;
+    const paired = metric === 'evaluation_ms' && row.profile === 'mobile_lab' && retained !== 0
       ? measures.evaluation[labHostKey(host)]?.mobile_lab_median_ms[row.route] : undefined;
-    const ceiling = paired ?? previous[metric]?.ceiling;
-    if (!Number.isFinite(ceiling)) failures.push(`${label}/${metric}: missing ceiling`);
-    else if (median > ceiling) failures.push(`${label}/${metric}: ${median} > ${ceiling}`);
+    const ceiling = paired ?? retained;
+    if (!Number.isFinite(ceiling)) {
+      failures.push(`${label}/${metric}: missing ceiling`);
+    } else if (median > ceiling) {
+      const line = `${label}/${metric}: ${median} > ${ceiling}`;
+      const zeroScript = ceiling === 0 && (metric === 'parse_ms' || metric === 'evaluation_ms');
+      if (lab || record || metric === 'cls' || zeroScript) failures.push(line);
+      else findings.push(`lab timing not judged: ${line}`);
+    }
   }
-  return failures;
+  return { failures, findings };
+}
+
+export function timingFailures(row, previous, measures, host) {
+  return timingVerdict(row, previous, measures, host, { lab: true }).failures;
 }
 
 function timingCeiling(metric, reading, retained, floors) {

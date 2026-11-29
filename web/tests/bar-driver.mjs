@@ -7,7 +7,7 @@ import {cpus} from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {documentFor} from './routes-publication.mjs';
-import {barPath, inputKinds, loadMetrics, readBar, readingsPath, recordLab, selectLabHost, timingFailures} from './bar-readings.mjs';
+import {barPath, inputKinds, loadMetrics, readBar, readingsPath, recordLab, selectLabHost, timingVerdict} from './bar-readings.mjs';
 import { browserInputTime, firstPaintAfter, frameCategories, frameTiming, observedRefreshes, paintCategory, rendererAt, rendererFrames, scriptWork, taggedPaintKey } from './bar-frames.mjs';
 export {timingFailures} from './bar-readings.mjs';
 
@@ -732,7 +732,7 @@ export function servePublication(site, port=0) {
   }});
   return {files,table,requests,server};
 }
-export async function run({site=resolve(root,'target/wbar-site'),record=false,firstRecord=false,only,profile:requested,bytesOnly=false,repeatOnly=false,journeysOnly=false,output=resolve(root,'target/wbar-reading.json')}={}) {
+export async function run({site=resolve(root,'target/wbar-site'),lab=false,record=false,firstRecord=false,only,profile:requested,bytesOnly=false,repeatOnly=false,journeysOnly=false,output=resolve(root,'target/wbar-reading.json')}={}) {
   if (firstRecord && !record) throw Error('Use --first-record with --record');
   if (record && (only || requested || bytesOnly || repeatOnly || journeysOnly)) {
     throw Error('Run the full bar on both lab profiles to use --record');
@@ -752,6 +752,7 @@ export async function run({site=resolve(root,'target/wbar-site'),record=false,fi
   const build_digest=createHash('sha256');for(const [name,bytes] of [...files].sort(([a],[b])=>a.localeCompare(b))){build_digest.update(name);build_digest.update('\0');build_digest.update(bytes);}
   const result={date:new Date().toISOString(),...host,browser:null,samples_per_route_profile:bar.measures.lcp.samples,file_sizes:Object.fromEntries([...files].map(([name,b])=>[name,{raw:b.length,brotli:compress(b)}])),build_digest:build_digest.digest('hex'),bytes:[],readings:[],failures:[],findings:[]};
   const traceDir=resolve(root,'target/wbar-traces');mkdirSync(traceDir,{recursive:true});
+  let timingFindings=0;
   try{
     const receipt=JSON.parse(readFileSync(resolve(site,'reading.json'),'utf8'));
     if(receipt.regions){result.code=codeBytes(files,receipt.regions);for(const row of result.code){const cap=limits.fixture_root_code?.[row.name];result.failures.push(...byteFailures('code '+row.name,row,{raw:cap?.raw,brotli:cap?.brotli,script:cap?.raw,script_brotli:cap?.brotli}));}}
@@ -800,17 +801,20 @@ export async function run({site=resolve(root,'target/wbar-site'),record=false,fi
     for(const row of result.readings){
       const route=bar.route.find(r=>r.name===row.route),previous=retained?.reading?.find(r=>r.route===row.route&&r.profile===row.profile);
       if(!row.lcp)continue;
-      if(row.profile==='mobile_lab'&&row.lcp.median>bar.measures.lcp.max_ms)result.findings.push(`${row.route}/${row.profile}: LCP ${row.lcp.median} > ${bar.measures.lcp.max_ms}`);
       if(row.cls.median>route.cls_max)result.findings.push(`${row.route}/${row.profile}: CLS ${row.cls.median} > ${route.cls_max}`);
       for(const [i, reading] of row.repeats.entries()){
         if(!reading.back.restored)result.findings.push(`${row.route}/${row.profile}/${i}: Back not restored: ${JSON.stringify(reading.back)}`);
         if(!reading.second.cache)result.findings.push(`${row.route}/${row.profile}/${i}: second visit waits for network`);
       }
-      if(retained)result.failures.push(...timingFailures(row,previous,bar.measures,host));
+      const verdict=timingVerdict(row,previous,bar.measures,host,{lab,record,firstRecord});
+      result.failures.push(...verdict.failures);
+      result.findings.push(...verdict.findings);
+      timingFindings+=verdict.findings.length;
     }
   }finally{server.stop(true);}
   writeFileSync(output,JSON.stringify(result,null,2));
   if(record&&!result.failures.length)recordLab(readingsPath,result,execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),{firstRecord,measures:bar.measures});
+  if(timingFindings)console.info(`${timingFindings} retained timing ceilings exceeded. They are judged with --lab on an idle recorded host.`);
   console.info(JSON.stringify({output,failures:result.failures,findings:result.findings,
     input_presentation:result.input_presentation?.map(({route,late_work,late_presentation,allowance}) =>
       ({route,late_work,late_presentation,allowance}))}));return result;
@@ -836,7 +840,8 @@ if (import.meta.main && process.argv.includes('--record-from')) {
   const build=args.includes('--build')?await buildPublication():null;
   try{
     const result=await run({
-      record:args.includes('--record'),firstRecord:args.includes('--first-record'),bytesOnly:args.includes('--bytes-only'),repeatOnly:args.includes('--repeat-only'),
+      lab:args.includes('--lab'),record:args.includes('--record'),firstRecord:args.includes('--first-record'),
+      bytesOnly:args.includes('--bytes-only'),repeatOnly:args.includes('--repeat-only'),
       journeysOnly:args.includes('--journeys-only'),only:arg('--route'),profile,site:build?.site??arg('--site'),output:arg('--output'),
     });
     process.exitCode=result.failures.length?1:0;

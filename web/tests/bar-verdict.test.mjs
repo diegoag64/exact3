@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
-import { inputVerdict, outcomeActions, readOutcome, timingFailures } from './bar-driver.mjs';
+import { inputVerdict, outcomeActions, readOutcome } from './bar-driver.mjs';
 import { frameTiming, observedRefreshes, refreshBoundaries } from './bar-frames.mjs';
-import { readBar, readingsPath, recordLab } from './bar-readings.mjs';
+import { labHostKey, readBar, readingsPath, recordLab, timingVerdict } from './bar-readings.mjs';
 import { associateMoves, moveFailures } from './bar-moves.mjs';
 
 const step = { op: 'tap', measure: 'inp', outcome: 'value', outcomes: ['value'] };
@@ -101,7 +101,7 @@ test('mixed navigation kinds fail within one leg and replacements never satisfy 
   expect(distinct.checked).toBe(1);
 });
 
-function navigationTimingFailures(document_replaced) {
+function navigationTimingVerdict(document_replaced, mode) {
   const { measures } = readBar();
   const { record, reading } = Object.values(readBar(readingsPath).lab)
     .find(host => host.reading.some(row => row.route === 'products' && row.profile === 'mac'));
@@ -109,16 +109,79 @@ function navigationTimingFailures(document_replaced) {
   const input = { kind: 'pointer-cold', duration: 20, document_replaced };
   const row = { route: 'products', profile: 'mac', 'pointer-cold': { median: 20 },
     samples: [{ interactions: [input] }] };
-  return timingFailures(row, previous, measures, record);
+  return timingVerdict(row, previous, measures, record, mode);
 }
 
 test('same-document navigation keeps a 20 ms reading without applying the retained duration ceiling', () => {
   expect(judge([navigationAction], { duration: 20, document_replaced: false }, products)).toBe('');
-  expect(navigationTimingFailures(false)).toEqual([]);
+  expect(navigationTimingVerdict(false, { lab: true })).toEqual({ failures: [], findings: [] });
 });
 
-test('replacement navigation still applies the retained duration ceiling', () => {
-  expect(navigationTimingFailures(true)).toEqual(['products/mac/pointer-cold: 20 > 17.083']);
+test('replacement navigation duration is judged in lab mode and reported otherwise', () => {
+  const line = 'products/mac/pointer-cold: 20 > 17.083';
+  expect(navigationTimingVerdict(true)).toEqual({ failures: [], findings: [`lab timing not judged: ${line}`] });
+  expect(navigationTimingVerdict(true, { lab: true })).toEqual({ failures: [line], findings: [] });
+});
+
+const formHost = { hardware: 'test hardware', os: 'test OS' };
+
+function formTimingVerdict(reading, previous, mode, measures = readBar().measures) {
+  return timingVerdict({ route: 'form', profile: 'mobile_lab', ...reading }, previous, measures, formHost, mode);
+}
+
+test.each([['evaluation_ms', 22, 19.4], ['lcp', 124, 120], ['parse_ms', 4, 3]])(
+  'a retained %s exceedance is judged in lab mode and reported otherwise', (metric, median, ceiling) => {
+    const reading = { [metric]: { median } };
+    const previous = { [metric]: { ceiling } };
+    const line = `form/mobile_lab/${metric}: ${median} > ${ceiling}`;
+    expect(formTimingVerdict(reading, previous)).toEqual({ failures: [], findings: [`lab timing not judged: ${line}`] });
+    expect(formTimingVerdict(reading, previous, { lab: true })).toEqual({ failures: [line], findings: [] });
+  },
+);
+
+test.each(['parse_ms', 'evaluation_ms'])('a positive %s fails against zero in every mode', metric => {
+  const previous = { [metric]: { ceiling: 0 } };
+  for (const mode of [{}, { lab: true }, { record: true }]) {
+    expect(formTimingVerdict({ [metric]: { median: 0 } }, previous, mode)).toEqual({ failures: [], findings: [] });
+    expect(formTimingVerdict({ [metric]: { median: 0.1 } }, previous, mode)).toEqual({
+      failures: [`form/mobile_lab/${metric}: 0.1 > 0`], findings: [],
+    });
+  }
+});
+
+test('a paired evaluation ceiling preserves a retained zero', () => {
+  const measures = { evaluation: { [labHostKey(formHost)]: { mobile_lab_median_ms: { form: 19.4 } } } };
+  expect(formTimingVerdict({ evaluation_ms: { median: 0.1 } }, { evaluation_ms: { ceiling: 0 } }, {}, measures))
+    .toEqual({ failures: ['form/mobile_lab/evaluation_ms: 0.1 > 0'], findings: [] });
+});
+
+test.each([
+  ['default', {}, { lcp: { ceiling: 120 } }],
+  ['lab', { lab: true }, { lcp: { ceiling: 120 } }],
+  ['recording', { record: true }, { lcp: { ceiling: 120 } }],
+  ['first recording', { record: true, firstRecord: true }, undefined],
+])('the mobile lab absolute LCP bar fails in %s mode', (_name, mode, previous) => {
+  const { measures } = readBar();
+  const max = measures.lcp.max_ms;
+  const verdict = formTimingVerdict({ lcp: { median: max + 1 } }, previous, mode, measures);
+  expect(verdict.failures).toContain(`form/mobile_lab: LCP ${max + 1} > ${max}`);
+});
+
+test('recording judges retained timing exceedances without lab mode', () => {
+  const reading = { evaluation_ms: { median: 22 } };
+  const previous = { evaluation_ms: { ceiling: 19.4 } };
+  const verdict = { failures: ['form/mobile_lab/evaluation_ms: 22 > 19.4'], findings: [] };
+  expect(formTimingVerdict(reading, previous, { record: true })).toEqual(verdict);
+});
+
+test.each([
+  ['CLS exceedance', { cls: { median: 0.1 } }, { cls: { ceiling: 0 } }, 'form/mobile_lab/cls: 0.1 > 0'],
+  ['missing ceiling', { evaluation_ms: { median: 22 } }, {}, 'form/mobile_lab/evaluation_ms: missing ceiling'],
+  ['missing reading', { evaluation_ms: { median: 22 } }, undefined, 'form/mobile_lab: no recorded reading'],
+])('a %s fails in every mode', (_name, reading, previous, line) => {
+  for (const mode of [{}, { lab: true }, { record: true }]) {
+    expect(formTimingVerdict(reading, previous, mode)).toEqual({ failures: [line], findings: [] });
+  }
 });
 
 test('the INP method describes the verdict for each navigation kind', () => {

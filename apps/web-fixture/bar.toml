@@ -70,6 +70,7 @@ profiles = ["mac", "linux_epyc_9454", "mobile_lab", "phone"]
 identity = "Each hardware and OS pair owns its record, byte receipt and both timing profiles, including mobile_lab."
 first_record = "Run the full bar with --record --first-record to qualify a new hardware and OS pair. A recorded pair must use its retained ceilings."
 ceiling = "Add the greater of the full sample spread and the margin floor to the median. Zero script readings retain zero. On later records take the lesser of this value and the retained ceiling."
+judged = "The driver judges retained timing ceilings with --lab or when recording. Take those readings on a recorded host doing nothing else. Other readings report retained timing crossings as findings. Zero ceilings for script work, CLS ceilings and absolute bars are judged in every reading."
 margin_floor = { lcp = 32, inp = 16.667, cls = 0, parse_ms = 2, evaluation_ms = 2 }
 
 [measures.evaluation."107ea2342932df91"]
