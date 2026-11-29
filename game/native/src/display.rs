@@ -1,13 +1,21 @@
 //! The world's display on a GPU: a window, or an offscreen target.
-use crate::world::{Display, Note, Shown, VIEW};
+pub use crate::screens::{DefaultScreen, DefaultSurface, Presented};
+#[cfg(feature = "wgpu")]
+use crate::world::VIEW;
+use crate::world::{Display, Note, Shown};
 use crate::Seed;
-use exact_gpu_device::{Command, Device, Frame, PresentTarget, ReplyBody, Size, SubmissionId};
-use exact_gpu_wgpu::{Presented, WgpuDevice, WindowSurface};
+#[cfg(feature = "wgpu")]
+use exact_gpu_device::Size;
+use exact_gpu_device::{Command, Device, Frame, PresentTarget, ReplyBody, SubmissionId};
+#[cfg(feature = "wgpu")]
+use exact_gpu_wgpu::{WgpuDevice, WindowSurface};
 use std::sync::{Arc, Mutex, MutexGuard};
+#[cfg(feature = "wgpu")]
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 /// Native futures of wgpu are ready when made; this never waits.
+#[cfg(feature = "wgpu")]
 fn ready<T>(future: impl std::future::Future<Output = T>) -> Result<T, String> {
     match std::pin::pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(value) => Ok(value),
@@ -37,7 +45,7 @@ pub(crate) fn lock<S>(shared: &Shared<S>) -> MutexGuard<'_, Surfaces<S>> {
 
 /// How a window's display reaches the main thread: a note asks for a surface, or
 /// tells it to drop those retired.
-pub struct Renewal<S = WindowSurface> {
+pub struct Renewal<S = DefaultSurface> {
     pub ask: Box<dyn Fn(Note) + Send>,
     pub surfaces: Shared<S>,
     #[doc(hidden)]
@@ -87,8 +95,69 @@ pub trait Screen: Device {
     }
 }
 
+#[cfg(feature = "wgpu")]
 const SURFACE: exact_gpu_device::SurfaceId = exact_gpu_device::SurfaceId(VIEW.0);
 
+/// Which executor a binary presents through. It is chosen at build, by the entry
+/// point the binary calls (`run` for wgpu, `metal::run` for the Metal executor),
+/// and only the chosen one's code is linked.
+pub trait Executor: 'static {
+    type Screen: Screen;
+    /// What the main thread makes windows' surfaces with.
+    type Windows;
+    fn windows() -> Self::Windows;
+    /// A window's surface, made on the main thread.
+    fn surface(
+        windows: &Self::Windows,
+        window: std::sync::Arc<winit::window::Window>,
+    ) -> Result<<Self::Screen as Screen>::Surface, String>;
+    /// A device for a window's surface at `pixels`, made on the world thread; a
+    /// device that could not be made gives the surface back.
+    #[allow(clippy::type_complexity)]
+    fn for_window(
+        surface: <Self::Screen as Screen>::Surface,
+        pixels: [u32; 2],
+        seed: Option<Seed>,
+    ) -> Result<Result<Self::Screen, (String, <Self::Screen as Screen>::Surface)>, String>;
+    /// An offscreen display of `pixels`.
+    fn offscreen(pixels: [u32; 2]) -> Result<Gpu<Self::Screen>, String>;
+}
+
+/// The wgpu executor, the default where a binary calls `run`.
+#[cfg(feature = "wgpu")]
+pub struct Wgpu;
+
+#[cfg(feature = "wgpu")]
+impl Executor for Wgpu {
+    type Screen = WgpuDevice;
+    type Windows = exact_gpu_wgpu::Windows;
+    fn windows() -> exact_gpu_wgpu::Windows {
+        exact_gpu_wgpu::Windows::new()
+    }
+    fn surface(
+        windows: &exact_gpu_wgpu::Windows,
+        window: std::sync::Arc<winit::window::Window>,
+    ) -> Result<WindowSurface, String> {
+        windows.surface(window)
+    }
+    fn for_window(
+        surface: WindowSurface,
+        pixels: [u32; 2],
+        seed: Option<Seed>,
+    ) -> Result<Result<WgpuDevice, (String, WindowSurface)>, String> {
+        let mut made = Gpu::for_window(surface, pixels)?;
+        let transposed = cfg!(debug_assertions) && seed == Some(Seed::BlitTransposed);
+        if let (Ok(device), true) = (&mut made, transposed) {
+            device.seed_transposed_blit();
+        }
+        Ok(made)
+    }
+    fn offscreen(pixels: [u32; 2]) -> Result<Gpu, String> {
+        Gpu::offscreen(pixels)
+    }
+}
+
+#[cfg(feature = "wgpu")]
 impl Screen for WgpuDevice {
     type Surface = WindowSurface;
     fn presented(&self) -> Option<(SubmissionId, Presented)> {
@@ -150,7 +219,7 @@ impl Screen for WgpuDevice {
 /// after its window surface is given back: the main thread drops the surface,
 /// as the platform requires of what it made from the window, and does so before
 /// the window. The surface keeps what it needs of the device alive by reference.
-pub struct Gpu<D: Screen = WgpuDevice> {
+pub struct Gpu<D: Screen = DefaultScreen> {
     device: D,
     submission: u64,
     /// The window's renewal, and whether a surface has been asked for.
@@ -163,7 +232,8 @@ pub struct Gpu<D: Screen = WgpuDevice> {
     pub seed: Option<Seed>,
 }
 
-impl Gpu {
+#[cfg(feature = "wgpu")]
+impl Gpu<WgpuDevice> {
     /// An offscreen target of `pixels`.
     pub fn offscreen([width, height]: [u32; 2]) -> Result<Gpu, String> {
         let mut device = ready(WgpuDevice::new(Default::default()))??;
@@ -191,7 +261,7 @@ impl Gpu {
 }
 
 impl<D: Screen> Gpu<D> {
-    fn on(device: D, window: Option<Renewal<D::Surface>>) -> Self {
+    pub(crate) fn on(device: D, window: Option<Renewal<D::Surface>>) -> Self {
         let window = window.map(|renewal| (renewal, false));
         let (submission, lost, configured, seed) = (0, (false, false, 0), 0, None);
         Gpu {
@@ -236,6 +306,10 @@ impl<D: Screen> Gpu<D> {
 
     pub fn device(&mut self) -> &mut D {
         &mut self.device
+    }
+
+    pub fn screen(&self) -> &D {
+        &self.device
     }
 
     /// Takes the device as lost, its notice with it, to be recovered at the next frame.

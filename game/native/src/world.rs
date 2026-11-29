@@ -1,5 +1,6 @@
 //! The world's side: plain events in, then the world ticked, drawn and presented,
 //! serially, on a thread of its own.
+use crate::display::Presented;
 use crate::{held, start, DirectoryStore, Seed};
 use exact_game_core::{PointerPhase as Phase, Sim, ViewId};
 use exact_game_durable::Store;
@@ -7,7 +8,6 @@ pub use exact_game_session::Held;
 use exact_game_session::{At, Bindings, DeviceEvent, Pad, PointerButton};
 use exact_game_session::{Reader, Session, Turn, Unread};
 use exact_gpu_device::Frame;
-use exact_gpu_wgpu::Presented;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Weak};

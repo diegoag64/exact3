@@ -205,9 +205,11 @@ grow = [
   [2, "The architecture digests' rows add writers that each build in their own workspace's build directory."],
   [2, "The Wharf and Cairn suites build their test targets in the shared build directory."],
   [3, "The loaded-column, scalar continuation and scalar pile checks each build in the shared game directory."],
+  [1, "The native host's Metal and link-map rows build their tests and examples in the game workspace's build directory."],
   [7, "The development commands' rows add writers that each build in their own workspace's build directory."],
   [3, "The socket attachments' rows add writers that each build in their own workspace's build directory."],
   [1, "The bundler pin's rows add writers that each build in their own workspace's build directory."],
+  [1, "the Metal window, link and pacing rows of the native game host"],
 ]
 
 [measured_seconds]
@@ -265,4 +267,6 @@ grow = [
   [32, "The shader census rows on the GPU build directory's chain and the sprite arrival and swept contact rows that joined the replay beside them extend the measured cold replay."],
   [27, "The windowed Metal pacing row and the shader census's keys, keyed bundles and frames rows share the GPU build directory's chain, which extends the measured cold replay."],
   [3, "The native parts reading and the keyed shader catalogue meet at 9694.336 seconds in the merged measured cold replay."],
+  [2, "The native host's Metal window row, which now also checks a refused start, a read before attachment and the window server's colours, and its link row, which builds the Metal example without the wgpu feature, extend the build directory's chain in the measured cold replay."],
+  [20, "the Metal window, link and pacing rows of the native game host"],
 ]

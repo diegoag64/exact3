@@ -351,19 +351,47 @@ impl Transfers {
                 } if device.layers.contains_key(surface) => {
                     let source = r.texture(texture.index);
                     let at = frame.commands.len() - iter.len();
+                    // A picture converted into the layer's format is read by a
+                    // kernel, so from the surface's snapshot, which it may read.
+                    let converts = device.layers[surface].format() != source.desc.format;
                     let image = if !device.layers[surface].drawable_known_missing()
-                        && last_texture_writes
-                            .get_or_insert_with(|| {
-                                device.count.present_scan_commands(iter.len() as u64);
-                                last_writes(iter.as_slice(), at, &r)
-                            })
-                            .get(&Retained::as_ptr(&source.raw))
-                            .is_some_and(|last| *last >= at)
+                        && (converts
+                            || last_texture_writes
+                                .get_or_insert_with(|| {
+                                    device.count.present_scan_commands(iter.len() as u64);
+                                    last_writes(iter.as_slice(), at, &r)
+                                })
+                                .get(&Retained::as_ptr(&source.raw))
+                                .is_some_and(|last| *last >= at))
                     {
-                        let snapshot = match &device.layers[surface].snapshot {
+                        #[cfg(all(
+                            test,
+                            any(target_os = "macos", target_env = "sim"),
+                            debug_assertions
+                        ))]
+                        let any_format = device.seed == tests::Seed::SnapshotAnyFormat;
+                        #[cfg(not(all(
+                            test,
+                            any(target_os = "macos", target_env = "sim"),
+                            debug_assertions
+                        )))]
+                        let any_format = false;
+                        // A snapshot serves a source of its own format, readable
+                        // by the conversion where the present converts.
+                        let fits = |image: &&Obj<dyn MTLTexture>| {
+                            any_format
+                                || (image.pixelFormat() == source.raw.pixelFormat()
+                                    && (!converts
+                                        || image.usage().contains(MTLTextureUsage::ShaderRead)))
+                        };
+                        let snapshot = match device.layers[surface].snapshot.as_ref().filter(fits) {
                             Some(image) => image.clone(),
                             None => {
-                                let image = ffi::texture(&device.raw, &source.desc, 1)
+                                let mut desc = source.desc.clone();
+                                if converts {
+                                    desc.usage = desc.usage | TextureUsage::TEXTURE_BINDING;
+                                }
+                                let image = ffi::texture(&device.raw, &desc, 1)
                                     .ok_or("Metal present snapshot unavailable; fix: reduce surface extent")?;
                                 device.count.allocations(1);
                                 self.snapshots.push((*surface, image.clone()));
@@ -470,7 +498,57 @@ impl Transfers {
                     &*device.raw,
                 )
             {
-                ffi::copy_image(blit.get(scope, &mut device.count)?, &src, &dst);
+                let (read, format) = (surface.read, surface.format());
+                #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+                let seed = device.seed;
+                #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+                let read_first = read.filter(|_| seed == tests::Seed::ReadsBeforePicture);
+                #[cfg(not(all(
+                    test,
+                    any(target_os = "macos", target_env = "sim"),
+                    debug_assertions
+                )))]
+                let read_first = None;
+                if let Some(into) = read_first {
+                    self.read_drawable(
+                        (&device.raw, &mut device.count),
+                        &mut blit,
+                        scope,
+                        &dst,
+                        format,
+                        into,
+                    )?;
+                }
+                #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+                let skips = seed == tests::Seed::SkipsConversion;
+                #[cfg(not(all(
+                    test,
+                    any(target_os = "macos", target_env = "sim"),
+                    debug_assertions
+                )))]
+                let skips = false;
+                if src.pixelFormat() == dst.pixelFormat() {
+                    ffi::copy_image(blit.get(scope, &mut device.count)?, &src, &dst);
+                } else if skips {
+                } else {
+                    blit.end();
+                    let conversion = device
+                        .conversion
+                        .as_deref()
+                        .ok_or("no present conversion; fix: attach the layer as a window")?;
+                    ffi::convert_image(conversion, scope.cmd, &src, &dst);
+                    device.count.encoders_opened(1);
+                }
+                if let Some(into) = read.filter(|_| read_first.is_none()) {
+                    self.read_drawable(
+                        (&device.raw, &mut device.count),
+                        &mut blit,
+                        scope,
+                        &dst,
+                        format,
+                        into,
+                    )?;
+                }
                 drawables.push((id, drawable));
             } else {
                 self.skipped.push(id);
@@ -481,6 +559,47 @@ impl Transfers {
             device.layers[&id].present(scope.cmd, &drawable, device.submitting);
             device.count.presents(1);
         }
+        Ok(())
+    }
+}
+impl Transfers {
+    /// Reads a drawable back as it stands at this point of the frame.
+    fn read_drawable<'a>(
+        &mut self,
+        (raw, count): (&ProtocolObject<dyn MTLDevice>, &mut MetalCounters),
+        blit: &mut Blit<'a>,
+        scope: &'a ffi::EncoderScope<'a>,
+        dst: &ProtocolObject<dyn MTLTexture>,
+        format: Format,
+        into: ReadbackId,
+    ) -> Result<(), String> {
+        let (width, height) = (dst.width() as u32, dst.height() as u32);
+        let pitch = (width as usize * format.bytes_per_pixel() as usize).next_multiple_of(256);
+        count.allocations(1);
+        let buffer = shared(raw, pitch * height as usize)?;
+        ffi::TextureCopy {
+            buffer: &buffer,
+            offset: 0,
+            pitch,
+            texture: dst,
+            rect: Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            layer: 0,
+            level: 0,
+        }
+        .encode(blit.get(scope, count)?, true);
+        self.reads.push(Readback {
+            buffer,
+            width,
+            height,
+            format,
+            id: into,
+            pitch,
+        });
         Ok(())
     }
 }

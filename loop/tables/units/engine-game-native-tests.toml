@@ -1,10 +1,10 @@
 check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-native"
-measured_ms = 8036
-budget_ms = 16074
-readings_ms = [7736, 7617, 8036, 6649, 6745]
+measured_ms = 7334
+budget_ms = 14700
+readings_ms = [7334, 7025, 7203, 6846, 6757]
 
 gate = true
 
-paths = ["game/native", "gpu/wgpu"]
+paths = ["game/native", "gpu/wgpu", "gpu/metal"]
 
 reason = "The native host's clock, rest, input, resume, surface-outcome and held-run laws block changes to the host or to the window surface it presents through."

@@ -32,6 +32,11 @@ pub struct MetalSurface {
     pub(super) presentations: Option<Presentations>,
     /// The token on the layer that keeps any other attachment off it.
     claim: Option<pacing::Claim>,
+    /// The readback the next present takes of its drawable.
+    pub(super) read: Option<ReadbackId>,
+    /// A drawable held across a resize is presented, whatever its extent.
+    #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+    pub(super) stale: bool,
 }
 pub(super) type Presentations = Arc<std::sync::Mutex<Vec<pacing::Presented>>>;
 
@@ -56,6 +61,7 @@ impl MetalSurface {
     /// no link holds the layer.
     pub(super) fn submitted(&mut self) {
         let _ = self.settle();
+        self.read = None;
         self.source = match self.pacing {
             pacing::Paced::Link(_) => NextDrawable::DisplayLink(None),
             _ => NextDrawable::NextFromLayer,
@@ -70,7 +76,7 @@ impl MetalSurface {
     }
     /// A stopped link that has let go of the layer leaves it on `nextDrawable`;
     /// one that could not is reported, and the layer acquires nothing more.
-    fn settle(&mut self) -> Result<(), String> {
+    pub(super) fn settle(&mut self) -> Result<(), String> {
         let pacing::Paced::Stopping(pacer, reason) = &mut self.pacing else {
             return Ok(());
         };
@@ -110,6 +116,9 @@ impl MetalSurface {
         }
         self.settle()
     }
+    pub(super) fn format(&self) -> Format {
+        self.config.format
+    }
     pub fn first_picture_presented(&self) -> bool {
         self.first_picture_presented.load(Ordering::Acquire)
     }
@@ -120,10 +129,15 @@ impl MetalSurface {
         let texture =
             ffi::drawable_texture(&drawable).ok_or("Metal drawable texture unavailable")?;
         let layer = ffi::drawable_layer(&drawable).ok_or("Metal drawable layer unavailable")?;
+        #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+        let any_extent = self.stale;
+        #[cfg(not(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions)))]
+        let any_extent = false;
         // A host update may still carry a drawable from before a resize or reattachment.
         if !std::ptr::eq(&*layer, &*self.layer)
-            || texture.width() != self.config.width as usize
-            || texture.height() != self.config.height as usize
+            || (!any_extent
+                && (texture.width() != self.config.width as usize
+                    || texture.height() != self.config.height as usize))
             || texture.pixelFormat() != pixel_format(self.config.format)
             || texture.textureType() != MTLTextureType::Type2D
             || texture.sampleCount() != 1
@@ -284,6 +298,9 @@ impl MetalDevice {
                 pacing: pacing::Paced::Off("not paced; fix: call pace_metal_layer"),
                 presentations: None,
                 claim: Some(claim),
+                read: None,
+                #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+                stale: false,
             },
         );
         self.table.attach(surface);
@@ -303,6 +320,8 @@ impl MetalDevice {
         height: u32,
     ) -> Result<(), String> {
         self.check_extent(width, height)?;
+        #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+        let keeps = self.seed == tests::Seed::PresentsStale;
         let s = self
             .layers
             .get_mut(&surface)
@@ -318,7 +337,13 @@ impl MetalDevice {
         )?;
         s.config.width = width;
         s.config.height = height;
+        #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+        let held = std::mem::take(&mut s.source);
         s.submitted();
+        #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+        if keeps {
+            (s.source, s.stale) = (held, true);
+        }
         if let Some(pacer) = s.pacing.pacer() {
             pacer.shared.retire();
         }
@@ -362,9 +387,13 @@ impl MetalDevice {
                 },
             )
             .ok_or("unknown present texture; fix: create it before presenting")?;
+        // An RGBA8 picture reaches a BGRA8 layer by the conversion.
+        let converted = desc.format == Format::Rgba8Unorm
+            && layer.config.format == Format::Bgra8Unorm
+            && self.conversion.is_some();
         if desc.size.width != layer.config.width
             || desc.size.height != layer.config.height
-            || desc.format != layer.config.format
+            || (desc.format != layer.config.format && !converted)
         {
             return Err(
                 "present texture differs from layer; fix: match drawable extent and format",

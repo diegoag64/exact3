@@ -13,15 +13,23 @@
 //! agent or a check gets the same frames from every run of one script.
 #![forbid(unsafe_code)]
 
+#[cfg(all(not(feature = "wgpu"), not(target_os = "macos")))]
+compile_error!("the native host needs a screen: enable its wgpu feature, or build for macOS, where the Metal screen serves");
+
 mod display;
 mod durable;
 pub mod held;
+#[cfg(target_os = "macos")]
+pub mod metal;
+mod screens;
 mod shelf;
 mod start;
 mod window;
 mod world;
 
-pub use display::{shared, Gpu, Renewal, Screen, Shared, Surfaces};
+#[cfg(feature = "wgpu")]
+pub use display::Wgpu;
+pub use display::{shared, Executor, Gpu, Presented, Renewal, Screen, Shared, Surfaces};
 pub use durable::{DirectorySeed, DirectoryStore};
 pub use exact_game_input::Bindings;
 pub use exact_game_session::{Clock, Reader, Renderer, Session};
@@ -180,17 +188,24 @@ impl Command {
     }
 }
 
-/// Runs a game from the command line: in a window, offscreen, or held.
+/// Runs a game from the command line on wgpu: in a window, offscreen, or held.
+#[cfg(feature = "wgpu")]
 pub fn run<G: Game<Args: Send>>(options: Options<G>) -> ExitCode {
+    run_with::<Wgpu, G>(options)
+}
+
+/// Runs a game from the command line on executor `E`: in a window, offscreen, or
+/// held.
+pub fn run_with<E: Executor, G: Game<Args: Send>>(options: Options<G>) -> ExitCode {
     let started = Instant::now();
     let result = Command::parse(std::env::args().skip(1)).and_then(|command| match command {
-        Command { held: true, .. } if !command.window => held::run(&options, &command)
+        Command { held: true, .. } if !command.window => held::run_with::<E, G>(&options, &command)
             .and_then(|(mut world, drawn)| held::write(&command, &mut world, &drawn))
             .map(|out| print!("{out}")),
         Command {
             offscreen: true, ..
-        } => offscreen(options, command, started),
-        _ => window::main(options, command, started),
+        } => offscreen::<E, G>(options, command, started),
+        _ => window::main::<E, G>(options, command, started),
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -205,16 +220,16 @@ pub fn run<G: Game<Args: Send>>(options: Options<G>) -> ExitCode {
 
 /// The world, live, on an offscreen target presented to at 60 Hz; it closes after
 /// `--seconds`, or never.
-fn offscreen<G: Game<Args: Send>>(
+fn offscreen<E: Executor, G: Game<Args: Send>>(
     options: Options<G>,
     command: Command,
     started: Instant,
 ) -> Result<(), String> {
     let ((events, rx), (notes, note)) = (mpsc::channel(), mpsc::channel());
-    let make = |pixels| Ok(Box::new(Gpu::offscreen(pixels)?) as Box<dyn Display>);
+    let make = |pixels| Ok(Box::new(E::offscreen(pixels)?) as Box<dyn Display>);
     let events = std::sync::Arc::new(events);
     let wake = Some(Wake::new(&events));
-    let world = spawn(options, &command, make, rx, wake, move |n| {
+    let world = spawn_with::<E, G>(options, &command, make, rx, wake, move |n| {
         drop(notes.send(n))
     })?;
     if let Some(seconds) = command.seconds {
@@ -268,7 +283,21 @@ pub(crate) fn report(note: Note, started: Instant) -> Result<(), String> {
 /// once each; `tell` carries the world's notes to the window's thread. A start's
 /// consumer is made there too, served by the world's loop, and woken by `wake`.
 #[doc(hidden)]
+#[cfg(feature = "wgpu")]
 pub fn spawn<G: Game<Args: Send>>(
+    options: Options<G>,
+    command: &Command,
+    display: impl FnOnce([u32; 2]) -> Result<Box<dyn Display>, String> + Send + 'static,
+    events: Receiver<Event>,
+    wake: Option<Wake>,
+    tell: impl Fn(Note) + Send + 'static,
+) -> Result<std::thread::JoinHandle<()>, String> {
+    spawn_with::<Wgpu, G>(options, command, display, events, wake, tell)
+}
+
+/// Starts the world thread as `spawn` does, for a binary on executor `E`.
+#[doc(hidden)]
+pub fn spawn_with<E: Executor, G: Game<Args: Send>>(
     options: Options<G>,
     command: &Command,
     display: impl FnOnce([u32; 2]) -> Result<Box<dyn Display>, String> + Send + 'static,
@@ -291,7 +320,7 @@ pub fn spawn<G: Game<Args: Send>>(
             if command.held {
                 let window = Some((display, &events));
                 let (mut world, drawn) =
-                    held::run_on(&options, &command, window, &mut Instant::now())?;
+                    held::run_on_with::<E, G>(&options, &command, window, &mut Instant::now())?;
                 print!("{}", held::write(&command, &mut world, &drawn)?);
                 return Ok(Note::Closed(Summary::default()));
             }

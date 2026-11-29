@@ -312,7 +312,7 @@ mod window {
         let first = shown
             .iter()
             .position(|t| *t > 0.0)
-            .ok_or("nothing was shown")?;
+            .ok_or_else(|| format!("nothing was shown; {}", exact_gpu_metal::UNSEEN_CAUSES))?;
         let frames = (0..FRAMES)
             .map(|i| {
                 let target = shown[first] + (i as f64 - first as f64) * period;
@@ -480,6 +480,10 @@ mod window {
         failures
     }
 
+    /// The exit of a run on a machine whose screen cannot be seen (the row's
+    /// `unavailable_exit`).
+    const UNSEEN: i32 = 77;
+
     pub fn main() {
         let args: Vec<String> = std::env::args().collect();
         if !args
@@ -489,11 +493,20 @@ mod window {
             println!("pacing: 1 windowed check, ignored; run it with --ignored");
             return;
         }
-        if objc2_core_graphics::CGSessionCopyCurrentDictionary().is_none() {
-            eprintln!(
-                "REFUSED no window server session; fix: run in a logged-in graphical session"
+        // A window opened where none can be seen shows nothing, on both paths:
+        // that is this machine's state, not the executor's failure, and the row
+        // reads this exit as not run here. A locked screen is not among what
+        // can be read: the row's own requirement keeps it from running there,
+        // and a run that shows nothing fails naming it as one cause.
+        let session = exact_gpu_metal::Session::now().unwrap_or_else(|e| {
+            println!("FAIL the session was not read: {e}");
+            std::process::exit(1)
+        });
+        if let Some(why) = session.unseen() {
+            println!(
+                "NOT RUN here: {why}; a window shows nothing there; fix: run in the console session with its display awake"
             );
-            std::process::exit(1);
+            std::process::exit(UNSEEN);
         }
         let only = args
             .iter()

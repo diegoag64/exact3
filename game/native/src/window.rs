@@ -1,11 +1,11 @@
 //! The main thread's side: a window whose events are forwarded to the world as
 //! plain values. It keeps no world state and answers a close whatever the world did.
-use crate::display::{lock, shared, Renewal, Shared};
+use crate::display::DefaultSurface;
+use crate::display::{lock, shared, Executor, Renewal, Screen, Shared};
 use crate::world::{Event, Note, Wake};
-use crate::{report, spawn, Command, Display, Gpu, Options, Seed};
+use crate::{report, spawn_with, Command, Display, Gpu, Options, Seed};
 use exact_game_core::{Game, PointerPhase as Phase};
 use exact_game_input::PointerButton;
-use exact_gpu_wgpu::{WindowSurface, Windows};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -23,7 +23,7 @@ use winit::window::{Window, WindowId};
 /// it is dropped (a close, an error, a panic), it asks the world to stop, joins
 /// it, drops every surface left (retired, or made and never taken), and only then
 /// the window.
-pub struct Side<W, B = WindowSurface> {
+pub struct Side<W, B = DefaultSurface> {
     events: Arc<Sender<Event>>,
     world: Option<JoinHandle<()>>,
     surfaces: Shared<B>,
@@ -218,19 +218,22 @@ impl<I: Clone + Eq> MonitorState<I> {
     }
 }
 
-struct App<G: Game> {
+/// A window's surface on executor `E`.
+type Surface<E> = <<E as Executor>::Screen as Screen>::Surface;
+
+struct App<E: Executor, G: Game> {
     options: Option<Options<G>>,
     command: Command,
     proxy: EventLoopProxy<Note>,
-    windows: Windows,
-    side: Option<Side<Arc<Window>>>,
+    windows: E::Windows,
+    side: Option<Side<Arc<Window>, Surface<E>>>,
     /// The cursor and scale last delivered to the world.
     at: ([f64; 2], f64),
     monitor: MonitorState<MonitorHandle>,
     ended: Option<Result<Note, String>>,
 }
 
-impl<G: Game<Args: Send>> App<G> {
+impl<E: Executor, G: Game<Args: Send>> App<E, G> {
     fn open(&mut self, el: &ActiveEventLoop, options: Options<G>) -> Result<(), String> {
         let [width, height] = self.command.size.unwrap_or(options.size);
         let inner = winit::dpi::LogicalSize::new(width, height);
@@ -242,7 +245,7 @@ impl<G: Game<Args: Send>> App<G> {
             el.create_window(attributes)
                 .map_err(|e| format!("no window: {e}; {fix}"))?,
         );
-        let surface = self.windows.surface(window.clone())?;
+        let surface = E::surface(&self.windows, window.clone())?;
         let (pixels, scale) = (window.inner_size(), window.scale_factor());
         let points = [pixels.width, pixels.height].map(|v| (v as f64 / scale) as f32);
         // A held run draws at the size and scale it was given, in a window or not.
@@ -258,17 +261,14 @@ impl<G: Game<Args: Send>> App<G> {
             surfaces: surfaces.clone(),
             seed: self.command.seed,
         };
-        let transposed = cfg!(debug_assertions) && command.seed == Some(Seed::BlitTransposed);
+        let seed = command.seed;
         let display = move |pixels| {
-            let mut made = Gpu::for_window(surface, pixels)?;
-            if let (Ok(device), true) = (&mut made, transposed) {
-                device.seed_transposed_blit();
-            }
+            let made = E::for_window(surface, pixels, seed)?;
             Ok(Box::new(Gpu::window(made, renewal)?) as Box<dyn Display>)
         };
         let tell = move |note| drop(tell.send_event(note));
         let wake = Some(Wake::new(&events));
-        let world = spawn(options, &command, display, rx, wake, tell)?;
+        let world = spawn_with::<E, G>(options, &command, display, rx, wake, tell)?;
         self.side = Some(Side::new(events, Some(world), surfaces, window));
         self.at.1 = scale;
         self.follow_monitor(true);
@@ -301,7 +301,7 @@ impl<G: Game<Args: Send>> App<G> {
     }
 }
 
-impl<G: Game<Args: Send>> ApplicationHandler<Note> for App<G> {
+impl<E: Executor, G: Game<Args: Send>> ApplicationHandler<Note> for App<E, G> {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         let Some(options) = self.options.take() else {
             if let Some(side) = &mut self.side {
@@ -380,7 +380,7 @@ impl<G: Game<Args: Send>> ApplicationHandler<Note> for App<G> {
         let exit = exit || (self.command.held && matches!(note, Note::Stopped(_)));
         match note {
             // A surface is made from the window on this thread, as the platform requires.
-            Note::Renew => side.renewed(self.windows.surface(side.window().clone())),
+            Note::Renew => side.renewed(E::surface(&self.windows, side.window().clone())),
             Note::Retired => {}
             note => self.ended = Some(Ok(note)),
         }
@@ -398,7 +398,7 @@ impl<G: Game<Args: Send>> ApplicationHandler<Note> for App<G> {
 }
 
 /// Opens the window, runs until it is closed (or `--seconds` pass), and reports.
-pub(crate) fn main<G: Game<Args: Send>>(
+pub(crate) fn main<E: Executor, G: Game<Args: Send>>(
     options: Options<G>,
     command: Command,
     started: Instant,
@@ -406,11 +406,11 @@ pub(crate) fn main<G: Game<Args: Send>>(
     let fix = "fix: run where a display is reachable, or use --held";
     let event_loop = EventLoop::<Note>::with_user_event().build();
     let event_loop = event_loop.map_err(|e| format!("no event loop: {e}; {fix}"))?;
-    let mut app = App {
+    let mut app = App::<E, G> {
         options: Some(options),
         command,
         proxy: event_loop.create_proxy(),
-        windows: Windows::new(),
+        windows: E::windows(),
         side: None,
         at: ([0.0; 2], 1.0),
         monitor: MonitorState::default(),

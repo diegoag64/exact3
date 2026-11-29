@@ -23,6 +23,11 @@ mod surface;
 mod tests;
 mod transfer;
 mod validate;
+mod window;
+#[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+mod window_change_tests;
+#[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+mod window_tests;
 use exact_gpu_device::*;
 use exact_gpu_manifest::*;
 #[cfg(debug_assertions)]
@@ -42,6 +47,7 @@ use std::{
 };
 pub use surface::{MetalSurface, MetalSurfaceConfig};
 use transfer::Transfers;
+pub use window::{Session, ShownAs, UNSEEN_CAUSES, WINDOW_FORMAT, WindowLayer};
 
 type Obj<T> = Retained<ProtocolObject<T>>;
 type Encoder = ProtocolObject<dyn MTLRenderCommandEncoder>;
@@ -115,6 +121,9 @@ pub struct MetalDevice {
     shaders: Libraries,
     archive: Option<archive::Archive>,
     layers: BTreeMap<SurfaceId, MetalSurface>,
+    /// What converts a presented RGBA8 picture into a BGRA8 window layer, made
+    /// when a window is attached.
+    conversion: Option<Retained<objc2_metal_performance_shaders::MPSImageConversion>>,
     /// The submission being encoded, which a presented handler records.
     submitting: SubmissionId,
     serial: u64,
@@ -137,6 +146,9 @@ pub struct MetalDevice {
     hold: Option<u64>,
     #[cfg(debug_assertions)]
     fail_allocation: Option<usize>,
+    /// A check's command buffer that is read as failed when it is reaped.
+    #[cfg(debug_assertions)]
+    fail_commit: bool,
     #[cfg(debug_assertions)]
     staged_probe: Option<objc2::rc::Weak<ProtocolObject<dyn MTLBuffer>>>,
     #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
@@ -219,6 +231,7 @@ impl MetalDevice {
                 shaders: Libraries::new(),
                 archive: None,
                 layers: BTreeMap::new(),
+                conversion: None,
                 submitting: SubmissionId(0),
                 serial: 0,
                 flight: VecDeque::new(),
@@ -235,6 +248,8 @@ impl MetalDevice {
                 hold: None,
                 #[cfg(debug_assertions)]
                 fail_allocation: None,
+                #[cfg(debug_assertions)]
+                fail_commit: false,
                 #[cfg(debug_assertions)]
                 staged_probe: None,
                 #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
@@ -349,6 +364,12 @@ impl MetalDevice {
     pub fn fail_nth_allocation(&mut self, n: usize) {
         assert!(n > 0);
         self.fail_allocation = Some(n);
+    }
+    /// Reads the oldest command buffer in flight as failed when it is next
+    /// reaped, as Metal reports a command buffer the GPU could not run.
+    #[cfg(debug_assertions)]
+    pub fn fail_next_command_buffer(&mut self) {
+        self.fail_commit = true;
     }
     /// Observes the staged buffer from an injected allocation failure without retaining it.
     #[cfg(debug_assertions)]
@@ -725,7 +746,11 @@ impl MetalDevice {
         while let Some(f) = self.flight.front() {
             let id = f.submission;
             *inspection = Some(id);
-            if f.cmd.status() == MTLCommandBufferStatus::Error {
+            #[cfg(debug_assertions)]
+            let forced = std::mem::take(&mut self.fail_commit);
+            #[cfg(not(debug_assertions))]
+            let forced = false;
+            if forced || f.cmd.status() == MTLCommandBufferStatus::Error {
                 let reason = ffi::native("describe command buffer failure", || {
                     ffi::error_text(f.cmd.error().as_deref())
                 })

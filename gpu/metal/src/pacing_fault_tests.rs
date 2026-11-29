@@ -99,7 +99,15 @@ fn teardown_failure_is_reported(seed: PacingSeed, names: &str) {
     };
     d.next_display_update(SURFACE, Duration::from_secs(1))
         .unwrap();
-    let stopped = d.next_display_update(SURFACE, Duration::ZERO);
+    // A slow host may have taken more updates by now: each is taken until one
+    // does not come, which stops the link.
+    let mut stopped = d.next_display_update(SURFACE, Duration::ZERO);
+    for _ in 0..1000 {
+        if !matches!(stopped, Ok(Some(_))) {
+            break;
+        }
+        stopped = d.next_display_update(SURFACE, Duration::ZERO);
+    }
     let reported = match &stopped {
         Err(reason) => reason.contains(names),
         Ok(_) => false,

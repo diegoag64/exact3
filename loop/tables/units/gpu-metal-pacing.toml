@@ -8,6 +8,7 @@ gate = false
 platform = "macos"
 
 paths = ["gpu/metal", "gpu/device"]
-requires = ["/usr/bin/python3 -c 'import ctypes,sys; cg=ctypes.CDLL(\"/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics\"); cg.CGSessionCopyCurrentDictionary.restype=ctypes.c_void_p; sys.exit(0 if cg.CGSessionCopyCurrentDictionary() else 1)'"]
+requires = ["if ioreg -n Root -d1 | grep -q '\"CGSSessionScreenIsLocked\"=Yes'; then echo 'the console screen is locked, and a window shows nothing there; fix: unlock it'; exit 1; fi"]
+unavailable_exit = 77
 
 reason = "In a real window, measure 600 frames on nextDrawable and on CAMetalDisplayLink at the display's full and half cadence, counting missed, doubled and late frames, and refuse, by seeds on the run's own records, a frame showing another frame's update and a presented handler that never ran; hold an idle link paused; skip the frame after a missed update and a frame arriving while a stopped link has not let go; and in development, run two hundred resizes, rate changes, occlusions, suspensions and device losses asserting what each should cause, with a seeded rate setter that sets nothing and a seeded resize that skips every present refused, then two hundred teardowns of a link stopped before its first update, of a layer kept suspended and of a device lost at once, each until the process's threads come back to the first cycle's count."

@@ -1,7 +1,7 @@
 //! A held run: a script drives the world with no window and no clock, so two runs
 //! of one script draw the same frames, and the picture is drawn offscreen.
 use crate::world::{Display, Event, Held, Shown, Time, World, VIEW};
-use crate::{Command, Gpu, Options, Run, Seed};
+use crate::{Command, Options, Run, Seed};
 use exact_game_core::Tick;
 use exact_game_core::{data, Game, InputEvent, InputKind, Player, Pointer, PointerPhase as Phase};
 use exact_game_input::PointerButton;
@@ -308,15 +308,35 @@ impl Display for () {
 /// the script, drawing at each `draw` and at phase 1 after the last tick. The
 /// picture is drawn on the GPU when a screenshot or a report asks for it. A world
 /// that stays paused is refused with how to resume it.
+#[cfg(feature = "wgpu")]
 pub fn run<G: Game>(options: &Options<G>, command: &Command) -> Result<(World, Drawn), String> {
-    run_on(options, command, None, &mut Instant::now())
+    run_with::<crate::Wgpu, G>(options, command)
+}
+
+/// Runs as `run` does, drawing offscreen on executor `E`.
+pub fn run_with<E: crate::Executor, G: Game>(
+    options: &Options<G>,
+    command: &Command,
+) -> Result<(World, Drawn), String> {
+    run_on_with::<E, G>(options, command, None, &mut Instant::now())
 }
 
 /// Runs as `run` does, presenting to a window's display when one is given, with
 /// its events, which the script's run ignores. A frame the window does not show
 /// is drawn again, once a surface being made again has come, for up to ten
 /// seconds by `time`; the held ticks wait. Its picture is of a frame shown.
+#[cfg(feature = "wgpu")]
 pub fn run_on<G: Game>(
+    options: &Options<G>,
+    command: &Command,
+    window: Option<(Box<dyn Display>, &Receiver<Event>)>,
+    time: &mut dyn Time,
+) -> Result<(World, Drawn), String> {
+    run_on_with::<crate::Wgpu, G>(options, command, window, time)
+}
+
+/// Runs as `run_on` does, drawing offscreen on executor `E` where no window is given.
+pub fn run_on_with<E: crate::Executor, G: Game>(
     options: &Options<G>,
     command: &Command,
     window: Option<(Box<dyn Display>, &Receiver<Event>)>,
@@ -373,7 +393,7 @@ pub fn run_on<G: Game>(
         command.screenshot.is_some() || command.report.is_some(),
     ) {
         (Some(display), _) => display,
-        (None, true) => Box::new(Gpu::offscreen(session.pixels(size, scale)?)?),
+        (None, true) => Box::new(E::offscreen(session.pixels(size, scale)?)?),
         (None, false) => Box::new(()),
     };
     let mut world = World::new(session, restored.bindings, display)?
@@ -431,7 +451,7 @@ pub fn run_on<G: Game>(
                 return Err("the window closed during a held run".into());
             }
         }
-        Err("the frame was not shown in a held run; fix: run it again".to_string())
+        Err("the frame was not shown in a held run (one cause is a locked screen, which no public interface reports); fix: run it again in the console session, unlocked".to_string())
     };
     loop {
         while let Some((at, line)) = lines.next_if(|(at, _)| *at == now(&world)) {

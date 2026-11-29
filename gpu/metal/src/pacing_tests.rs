@@ -82,14 +82,14 @@ impl Hold {
             }
         }
     }
-    fn held(&self) -> usize {
+    pub(super) fn held(&self) -> usize {
         let mut state = self.state.lock().unwrap();
         while state.0.is_none() {
             state = self.changed.wait(state).unwrap();
         }
         state.0.unwrap()
     }
-    fn open(&self) {
+    pub(super) fn open(&self) {
         self.state.lock().unwrap().1 = true;
         self.changed.notify_all();
     }

@@ -14,8 +14,13 @@ exact-game-input.workspace = true
 exact-game-render-core.workspace = true
 exact-game-session.workspace = true
 exact-gpu-device.workspace = true
-exact-gpu-wgpu.workspace = true
+exact-gpu-wgpu = { workspace = true, optional = true }
 winit = "0.30.13"
+
+# The Metal screen (`metal::run`), which a binary selects at build.
+[target.'cfg(target_os = "macos")'.dependencies]
+exact-gpu-manifest.workspace = true
+exact-gpu-metal = { path = "../../gpu/metal" }
 
 [dev-dependencies]
 exact-game-audio.workspace = true
@@ -26,3 +31,31 @@ exact-game-web = { path = "../web" }
 exact-game-web-sound = { path = "../web/sound" }
 exact-game-web-sounding = { path = "../web/sounding" }
 exact-game-session.workspace = true
+exact-game-wharf = { path = "../fixtures/wharf" }
+exact-game-replay.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+exact-gpu-bake = { path = "../../gpu/bake" }
+
+# The wgpu screen, the default (`run`). A binary on the Metal screen alone
+# (`metal::run`) builds without it, and then links no wgpu.
+[features]
+default = ["wgpu"]
+wgpu = ["dep:exact-gpu-wgpu"]
+
+[[example]]
+name = "drift"
+required-features = ["wgpu"]
+
+[[example]]
+name = "lantern-field"
+required-features = ["wgpu"]
+
+[[example]]
+name = "wharf"
+required-features = ["wgpu"]
+
+# A window's checks run on the main thread, which owns the window.
+[[test]]
+name = "metal_window"
+harness = false

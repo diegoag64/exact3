@@ -4,6 +4,7 @@
 //! the blit holds the same pixels (the run refuses otherwise). These open windows,
 //! so they are ignored by default:
 //! `cargo test -p exact-game-native --test window -- --ignored`.
+mod bundle;
 mod common;
 
 use common::*;
@@ -101,4 +102,46 @@ fn seeded_a_blit_that_transposes_the_picture_is_refused() {
         same_picture("drift", Some("BlitTransposed")),
         "the window's texture is not the picture",
     );
+}
+
+/// On the Metal executor, from Drift's bundle and with no shader source
+/// compiled: the window's run draws what the run with none draws, and that is
+/// what the reference draws.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "opens a window"]
+fn metal_a_held_script_in_a_window_draws_the_picture_it_draws_with_none_and_the_reference() {
+    // Before a window opens: a session off the console or a sleeping display
+    // shows nothing, and the row reads this exit as not run here.
+    let session = exact_gpu_metal::Session::now().expect("the session is read");
+    if let Some(why) = session.unseen() {
+        println!("NOT RUN here: {why}; fix: run in the console session with its display awake");
+        std::process::exit(77);
+    }
+    bundle::beside_examples("drift", &bundle::drift());
+    same_picture("drift-metal", None).unwrap();
+    let (metal, reference) = (
+        held_run("drift-metal", true, None).unwrap(),
+        held_run("drift", false, None).unwrap(),
+    );
+    for (at, what) in ["hashes", "screenshots"].into_iter().enumerate() {
+        assert!(
+            metal[at] == reference[at],
+            "the {what} on Metal and on the reference differ"
+        );
+    }
+    // A frame's digest covers its commands, and the first creates the game's
+    // modules: by key on Metal, from text on the reference. Every later frame,
+    // and every colour counted, is the same.
+    let report = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+    let (metal, reference) = (report(&metal[2]), report(&reference[2]));
+    let digests = |r: &str| -> Vec<String> {
+        r.split("\"digest\":\"")
+            .skip(2)
+            .map(|d| d[..16].to_string())
+            .collect()
+    };
+    let colours = |r: &str| r.split_once("\"colours\"").map(|c| c.1.to_string());
+    assert!(digests(&metal).len() >= 3 && digests(&metal) == digests(&reference));
+    assert!(colours(&metal).is_some() && colours(&metal) == colours(&reference));
 }

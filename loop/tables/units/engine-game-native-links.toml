@@ -1,0 +1,12 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-native --test links -- --include-ignored --nocapture"
+
+builds = "The check builds Wharf's two examples in release into game/target/links, a target directory of its own."
+exclusive = ["build-directory"]
+
+gate = false
+
+platform = "macos"
+
+paths = ["game/native", "gpu/metal", "gpu/wgpu"]
+
+reason = "Read from each release example's link map: Wharf on the Metal screen links the Metal executor and no wgpu function, its Metal backend included, and Wharf on the wgpu screen links none of the Metal executor; each map read as the other screen's is refused."

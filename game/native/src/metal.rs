@@ -1,0 +1,492 @@
+//! The Metal screen (LLP 1187 D3, D4.2, D7): a game's window presented by the
+//! Metal executor from the game's baked shaders, with no shader source compiled.
+//! A binary selects it at build by calling [`run`], and then links the Metal
+//! executor and no wgpu.
+//!
+//! Threads. The main thread makes a window's layer from the window's view and
+//! drops every layer the screen gives back ([`WindowLayer`]): it alone touches
+//! the view. The world thread makes the device and owns it and the surface it
+//! presents to: it acquires, presents, resizes and releases there, as the
+//! executor's GPU thread (D7). The executor's own pacing thread runs the layer's
+//! display link; the world thread reaches it only through the device.
+use crate::display::Presented;
+use crate::display::{Executor, Gpu, Screen};
+use crate::world::VIEW;
+use crate::{Options, Seed};
+use exact_game_core::Game;
+use exact_gpu_device::{
+    Capabilities, Command, Device, Frame, PresentTarget, ReadbackId, Reply, ReplyBody,
+    SubmissionId, SurfaceId,
+};
+use exact_gpu_metal::Pacing;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub use exact_gpu_metal::{MetalDevice, WindowLayer};
+
+const SURFACE: SurfaceId = SurfaceId(VIEW.0);
+/// How long an acquire waits for the display link's next update. Where the
+/// layer is on `nextDrawable`, the platform's own timeout bounds the wait
+/// (one second), and the window keeps its last picture meanwhile.
+const WAIT: Duration = Duration::from_millis(250);
+/// The least time between restarts of a link that delivered nothing in time.
+const REPACE: Duration = Duration::from_secs(1);
+/// How long the window's layer may stay held by another link or device before
+/// the screen asks for a layer made again. A stopped link lets go of its layer
+/// at its next update; one that could not be detached never does.
+const CLAIMED: Duration = Duration::from_secs(1);
+
+/// Runs a game from the command line on the Metal executor: in a window,
+/// offscreen, or held. Refuses by name a system the executor refuses, and a Mac
+/// whose GPU is not Apple's.
+pub fn run<G: Game<Args: Send>>(options: Options<G>) -> ExitCode {
+    crate::run_with::<Metal, G>(options)
+}
+
+/// The Metal executor, as a binary selects it.
+pub struct Metal;
+
+impl Executor for Metal {
+    type Screen = MetalScreen;
+    type Windows = ();
+
+    fn windows() {}
+
+    fn surface(_: &(), window: Arc<winit::window::Window>) -> Result<WindowLayer, String> {
+        WindowLayer::from_window(&*window)
+    }
+
+    fn for_window(
+        layer: WindowLayer,
+        pixels: [u32; 2],
+        _: Option<Seed>,
+    ) -> Result<Result<MetalScreen, (String, WindowLayer)>, String> {
+        Ok(Gpu::metal_window(layer, pixels))
+    }
+
+    fn offscreen(pixels: [u32; 2]) -> Result<Gpu<MetalScreen>, String> {
+        let screen = MetalScreen::new(None, pixels).map_err(|(reason, _)| reason)?;
+        Ok(Gpu::on(screen, None))
+    }
+}
+
+/// Refuses a GPU the executor is not admitted on (LLP 1187 §3), by name.
+pub fn admit(apple_gpu: bool) -> Result<(), String> {
+    match apple_gpu {
+        true => Ok(()),
+        false => Err(
+            "the Metal executor is admitted on Apple GPUs and this Mac has another; \
+                      fix: build the game with the wgpu screen (exact_game_native::run)"
+                .into(),
+        ),
+    }
+}
+
+/// Whether a link that delivered nothing in time is started again now: at most
+/// once in [`REPACE`].
+fn restart_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|at| now.saturating_duration_since(at) >= REPACE)
+}
+
+/// The Metal executor's device and the window it presents to, or none
+/// offscreen. The window's layer is kept across a lost device and attached again
+/// to the one made in its place.
+pub struct MetalScreen {
+    device: MetalDevice,
+    window: Option<WindowLayer>,
+    /// The window's layer is attached to the device as the view's surface.
+    attached: bool,
+    /// The view's extent, which a layer attached later takes.
+    pixels: [u32; 2],
+    /// The last submission that presented to the window, and what its acquire
+    /// found: `Shown` while a drawable may be presented.
+    presenting: Option<(SubmissionId, Presented)>,
+    presented: Option<(SubmissionId, Presented)>,
+    repaced: Option<Instant>,
+    /// Since when another link or device has held the window's layer.
+    claimed: Option<Instant>,
+    /// A read of the window asked for the next present, given to the device
+    /// once the layer is attached.
+    read: Option<ReadbackId>,
+    /// Faults of presents this screen could not prepare, replied at the next poll.
+    faults: Vec<Reply>,
+}
+
+impl MetalScreen {
+    /// The device, presenting to `window`'s layer at `pixels` where there is one.
+    /// A refusal gives the layer back.
+    pub fn new(
+        window: Option<WindowLayer>,
+        pixels: [u32; 2],
+    ) -> Result<Self, (String, Option<WindowLayer>)> {
+        // The renderer draws from a record's first instance (LLP 1183 D1).
+        let device = match MetalDevice::new(Capabilities::BASE_INSTANCE) {
+            Ok(device) => device,
+            Err(e) => {
+                let reason = format!("the Metal executor refuses this system ({e}); fix: build the game with the wgpu screen (exact_game_native::run)");
+                return Err((reason, window));
+            }
+        };
+        if let Err(reason) = admit(device.apple_gpu()) {
+            return Err((reason, window));
+        }
+        let mut screen = MetalScreen {
+            device,
+            window,
+            attached: false,
+            pixels,
+            presenting: None,
+            presented: None,
+            repaced: None,
+            claimed: None,
+            read: None,
+            faults: vec![],
+        };
+        screen.device.attach_surface(SURFACE);
+        match screen.attach() {
+            Ok(_) => Ok(screen),
+            Err(reason) => Err((reason, screen.window.take())),
+        }
+    }
+
+    pub fn device(&self) -> &MetalDevice {
+        &self.device
+    }
+
+    pub fn device_mut(&mut self) -> &mut MetalDevice {
+        &mut self.device
+    }
+
+    /// The window's layer, while the screen holds it.
+    pub fn layer(&self) -> Option<&WindowLayer> {
+        self.window.as_ref()
+    }
+
+    /// Loses the device as a driver would.
+    #[doc(hidden)]
+    pub fn simulate_loss(&mut self) {
+        self.device.lose_device();
+    }
+
+    /// Attaches the window's layer where it is not; false while another link
+    /// or device holds it, which is tried again at the next acquire.
+    fn attach(&mut self) -> Result<bool, String> {
+        let Some(window) = self.window.as_ref().filter(|_| !self.attached) else {
+            return Ok(self.attached);
+        };
+        match self.device.attach_window(SURFACE, window, self.pixels) {
+            Ok(_) => {
+                (self.attached, self.claimed) = (true, None);
+                Ok(true)
+            }
+            Err(reason) => {
+                self.device.attach_surface(SURFACE);
+                match reason.contains("has not let go") {
+                    true => {
+                        self.claimed.get_or_insert_with(Instant::now);
+                        Ok(false)
+                    }
+                    false => Err(format!("the window's layer was not attached: {reason}")),
+                }
+            }
+        }
+    }
+
+    /// Takes the layer off the device, leaving the view's surface attached with
+    /// nothing to present to.
+    fn detach(&mut self) {
+        if std::mem::take(&mut self.attached) {
+            self.device.detach_surface(SURFACE);
+            self.device.attach_surface(SURFACE);
+        }
+    }
+
+    /// What the window's next present will find: a drawable held, or why not.
+    /// A layer held elsewhere past [`CLAIMED`] asks for one made again.
+    fn prepare(&mut self) -> Result<Presented, String> {
+        if self.device.is_lost() {
+            return Ok(Presented::Device);
+        }
+        if !self.attach()? {
+            let outlived = self.claimed.is_some_and(|at| at.elapsed() >= CLAIMED);
+            return Ok([Presented::Again, Presented::Lost][usize::from(outlived)]);
+        }
+        if let Some(into) = self.read.take() {
+            self.device.read_window(SURFACE, into)?;
+        }
+        self.take_drawable()
+    }
+
+    /// Holds the window's next drawable for the next present. A link that
+    /// delivered nothing in time is started again, at most once a second.
+    fn take_drawable(&mut self) -> Result<Presented, String> {
+        if self.device.holds_drawable(SURFACE) {
+            return Ok(Presented::Shown);
+        }
+        match self.device.metal_pacing(SURFACE) {
+            Some(Pacing::Undetached) => return Ok(Presented::Lost),
+            Some(Pacing::NextDrawable(_)) if MetalDevice::has_display_link() => {
+                let now = Instant::now();
+                if restart_due(self.repaced, now) {
+                    self.repaced = Some(now);
+                    let _ = self.device.pace_metal_layer(SURFACE, None);
+                }
+            }
+            _ => {}
+        }
+        match self.device.acquire_drawable(SURFACE, WAIT) {
+            Ok(true) => Ok(Presented::Shown),
+            Ok(false) => Ok(Presented::Again),
+            Err(_) if self.device.is_lost() => Ok(Presented::Device),
+            Err(e) => Err(format!("window acquire: {e}; fix: recover the device")),
+        }
+    }
+}
+
+fn presents_window(frame: &Frame) -> Option<&Command> {
+    frame.commands.iter().find(|c| {
+        matches!(c, Command::Present {
+            target: PresentTarget::Surface { surface, .. },
+        } if *surface == SURFACE)
+    })
+}
+
+impl Device for MetalScreen {
+    fn capabilities(&self) -> Capabilities {
+        self.device.capabilities()
+    }
+    fn generation(&self) -> u32 {
+        self.device.generation()
+    }
+    fn compiles_source(&self) -> bool {
+        self.device.compiles_source()
+    }
+    /// A present to the window that no acquire held a drawable for waits for
+    /// one first, as a present that acquires its own. What that wait found
+    /// (a layer to renew, a lost device, a refusal) is what the present became.
+    fn submit(&mut self, id: SubmissionId, frame: &Frame) {
+        if presents_window(frame).is_some() && self.window.is_some() {
+            let outcome = self.prepare().unwrap_or_else(|reason| {
+                let body = ReplyBody::Fault {
+                    command_index: None,
+                    reason,
+                };
+                let generation = self.device.generation();
+                self.faults.push(Reply {
+                    submission: id,
+                    generation,
+                    body,
+                });
+                Presented::Again
+            });
+            self.presenting = Some((id, outcome));
+        }
+        self.read = None;
+        self.device.submit(id, frame);
+    }
+    /// Notes what became of the window's last present: shown, skipped for
+    /// want of a drawable, or lost with the device. A command buffer the GPU
+    /// could not run replies its fault and then the lost device: the loss is
+    /// given first, so that the game recovers, and the fault after it.
+    fn poll(&mut self) -> Vec<Reply> {
+        let mut replies = std::mem::take(&mut self.faults);
+        replies.extend(self.device.poll());
+        let lost = replies
+            .iter()
+            .position(|r| matches!(r.body, ReplyBody::DeviceLost { .. }));
+        if let Some(at) = lost.filter(|at| *at > 0) {
+            let loss = replies.remove(at);
+            for reply in &replies {
+                if let ReplyBody::Fault { reason, .. } = &reply.body {
+                    eprintln!("the device faulted ({reason}) and was lost; it is made again");
+                }
+            }
+            replies.insert(0, loss);
+        }
+        for reply in &replies {
+            let Some((id, outcome)) = &mut self.presenting else {
+                break;
+            };
+            match reply.body {
+                ReplyBody::DeviceLost { .. } => self.presented = Some((*id, Presented::Device)),
+                _ if reply.submission != *id => {}
+                ReplyBody::PresentSkipped { surface } if surface == SURFACE => {
+                    if *outcome == Presented::Shown {
+                        *outcome = Presented::Again;
+                    }
+                }
+                ReplyBody::Committed => self.presented = Some((*id, *outcome)),
+                _ => {}
+            }
+        }
+        replies
+    }
+}
+
+impl Screen for MetalScreen {
+    type Surface = WindowLayer;
+    fn presented(&self) -> Option<(SubmissionId, Presented)> {
+        self.presented
+    }
+    fn acquire(&mut self) -> Result<Presented, String> {
+        match (self.device.is_lost(), self.window.is_some()) {
+            (false, false) => Ok(Presented::Shown),
+            _ => self.prepare(),
+        }
+    }
+    fn release(&mut self) -> Result<(), String> {
+        match self.attached && !self.device.is_lost() {
+            true => self.device.release_drawable(SURFACE),
+            false => Ok(()),
+        }
+    }
+    fn paces(&self) -> bool {
+        let pacing = self.device.metal_pacing(SURFACE);
+        self.attached && matches!(pacing, Some(Pacing::DisplayLink | Pacing::NextDrawable(_)))
+    }
+    /// Asks the next present to read the window's drawable back; kept until the
+    /// layer is attached for that present. Refuses an offscreen screen.
+    fn read_window(&mut self, into: ReadbackId) -> Result<(), String> {
+        match self.window.is_some() {
+            true => {
+                self.read = Some(into);
+                Ok(())
+            }
+            false => {
+                Err("the offscreen Metal screen has no window to read; fix: read the target".into())
+            }
+        }
+    }
+    fn renew(
+        &mut self,
+        surface: WindowLayer,
+    ) -> Result<Option<WindowLayer>, (String, WindowLayer)> {
+        let old = self.take_window();
+        (self.window, self.claimed) = (Some(surface), None);
+        match self.attach() {
+            Ok(_) => Ok(old),
+            Err(reason) => {
+                let new = self.window.take().expect("the layer just given");
+                self.window = old;
+                Err((reason, new))
+            }
+        }
+    }
+    fn take_window(&mut self) -> Option<WindowLayer> {
+        self.detach();
+        self.window.take()
+    }
+    /// Makes the device again, Metal's only recovery, and attaches the window's
+    /// layer to it, at the view's last extent, once the lost device's link has
+    /// let go of it.
+    fn restore(&mut self, _physical: bool) -> Result<(), String> {
+        if !self.device.is_lost() {
+            self.device.lose_device();
+        }
+        self.attached = false;
+        self.device.recover_device()?;
+        self.device.attach_surface(SURFACE);
+        self.attach().map(drop)
+    }
+    /// Resizes the layer's drawables; while the device is lost or the layer
+    /// waits to be attached, the extent is kept for the attachment.
+    fn resize(&mut self, [width, height]: [u32; 2]) -> Result<(), String> {
+        self.pixels = [width, height];
+        match self.attached && !self.device.is_lost() {
+            true => self.device.resize_metal_layer(SURFACE, width, height),
+            false => Ok(()),
+        }
+    }
+    fn describe(&self) -> String {
+        let pacing = self.device.metal_pacing(SURFACE);
+        let surface = match pacing {
+            Some(pacing) => format!("layer {:?}, {pacing:?}", exact_gpu_metal::WINDOW_FORMAT),
+            None => "Rgba8Unorm (offscreen)".into(),
+        };
+        format!("Metal {}, surface {surface}", self.device.name())
+    }
+    fn register_shaders(&mut self, manifest: &[u8]) -> Result<(), String> {
+        let entries = exact_gpu_manifest::decode_metal_manifest(manifest)?;
+        self.device.register_shaders(entries)
+    }
+}
+
+impl Gpu<MetalScreen> {
+    /// An offscreen Metal display of `pixels`.
+    pub fn metal([width, height]: [u32; 2]) -> Result<Self, String> {
+        Metal::offscreen([width, height])
+    }
+
+    /// The Metal display of a window's layer at `pixels`; one the executor
+    /// refuses gives the layer back.
+    pub fn metal_window(
+        layer: WindowLayer,
+        pixels: [u32; 2],
+    ) -> Result<MetalScreen, (String, WindowLayer)> {
+        MetalScreen::new(Some(layer), pixels)
+            .map_err(|(reason, layer)| (reason, layer.expect("the layer given")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{admit, restart_due, REPACE};
+    use std::time::{Duration, Instant};
+
+    /// A Mac whose GPU is not Apple's is refused by name, with the screen that
+    /// serves it; an Apple GPU is admitted.
+    fn admits(admit: impl Fn(bool) -> Result<(), String>) -> Result<(), String> {
+        admit(true)?;
+        match admit(false) {
+            Err(refusal) if refusal.contains("Apple GPUs") && refusal.contains("wgpu") => Ok(()),
+            other => Err(format!("a Mac with another GPU was {other:?}")),
+        }
+    }
+
+    #[test]
+    fn a_mac_without_an_apple_gpu_is_refused_by_name() {
+        admits(admit).unwrap();
+    }
+
+    #[test]
+    fn seeded_any_gpu_admitted_is_refused() {
+        let refusal = admits(|_| Ok(())).unwrap_err();
+        assert!(refusal.contains("was Ok"), "{refusal}");
+    }
+
+    /// A link that delivered nothing is started again at the first acquire, then
+    /// not again within a second, then again.
+    fn restarts(due: impl Fn(Option<Instant>, Instant) -> bool) -> Result<(), String> {
+        let at = Instant::now();
+        let cases = [
+            (None, at, true),
+            (Some(at), at, false),
+            (Some(at), at + REPACE / 2, false),
+            (Some(at), at + REPACE - Duration::from_millis(1), false),
+            (Some(at), at + REPACE, true),
+            (Some(at + REPACE), at, false),
+        ];
+        for (last, now, wanted) in cases {
+            if due(last, now) != wanted {
+                return Err(format!(
+                    "a restart {:?} after the last was {}",
+                    now.checked_duration_since(last.unwrap_or(at)),
+                    !wanted
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_stopped_link_is_started_again_at_most_once_a_second() {
+        restarts(restart_due).unwrap();
+    }
+
+    #[test]
+    fn seeded_a_restart_at_every_acquire_is_refused() {
+        let refusal = restarts(|_, _| true).unwrap_err();
+        assert!(refusal.contains("was true"), "{refusal}");
+    }
+}

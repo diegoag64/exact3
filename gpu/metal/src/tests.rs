@@ -9,6 +9,16 @@ pub(super) enum Seed {
     KeepStagedBuffer,
     KeepDiscarded,
     NilDepthState,
+    /// A present to a layer of another format leaves the drawable unwritten.
+    SkipsConversion,
+    /// A window's readback reads the drawable before the picture is in it.
+    ReadsBeforePicture,
+    /// An acquire on `nextDrawable` leaves a stopped link's state unsettled.
+    LeavesStopping,
+    /// A resize keeps the drawable held before it, and its present takes it.
+    PresentsStale,
+    /// A snapshot made for one source format serves a source of another.
+    SnapshotAnyFormat,
 }
 
 pub(super) fn extra_buffer(d: &mut MetalDevice) {

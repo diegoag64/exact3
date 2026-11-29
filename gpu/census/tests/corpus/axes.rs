@@ -95,6 +95,12 @@ pub const TYPES: &[(&str, &str, Methods)] = &[
             // Its text follows the catalogue's pools and the motion; the selections
             // family (`tests/selections`) registers it.
             ("animated_models", "asset"),
+            // Animation's text with socket vertex stages and their pipelines added: it
+            // follows the catalogue's pools and the motion, as `animated_models`' does.
+            ("socket_models", "asset"),
+            // Adds the text `lamps` adds (the same hooks), on a producer only
+            // `socket_models` makes: its text follows that producer's.
+            ("socket_lamps", "asset"),
             ("shape", "data"),
             ("material", "data"),
             ("fitted", "query"),
