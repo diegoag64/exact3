@@ -328,9 +328,7 @@ impl ItemGeometry {
         let size = area.map(|a| a.1);
         let mut available = [Available::MaxContent; 2];
         let mut fixed = [None; 2];
-        let mut basis = [Some(size[0]), (!measure).then_some(size[1])];
-        let orthogonal = (style.writing.mode == WritingMode::HorizontalTb)
-            != (parent.writing.mode == WritingMode::HorizontalTb);
+        let basis = [Some(size[0]), (!measure).then_some(size[1])];
         // A ratio item that fits its content inline under an explicit
         // alignment takes the ratio transfer of its stretched block size
         // under `normal`; its block size then follows from that inline size,
@@ -338,7 +336,6 @@ impl ItemGeometry {
         // controls).
         let ratio_block_stretch = |axis: usize| {
             !measure
-                && !orthogonal
                 && axis == 1
                 && style.aspect_ratio.is_some()
                 && style.size == [LengthValue::Auto; 2]
@@ -346,7 +343,6 @@ impl ItemGeometry {
                 && !style.leaf_sizing.is_replaced()
         };
         for axis in 0..if measure { 1 } else { 2 } {
-            let child_axis = if orthogonal { 1 - axis } else { axis };
             let available_size = (size[axis]
                 - margin[axis][0].unwrap_or_default()
                 - margin[axis][1].unwrap_or_default())
@@ -355,11 +351,10 @@ impl ItemGeometry {
             // for a ratio box. Flow solvers already size an automatic
             // inline axis from its offer. A host leaf needs that used
             // size as a constraint when there is no block preference.
-            let block_axis = usize::from(!orthogonal);
             let normal_inline = measured
-                && child_axis == 0
-                && align[block_axis] != AlignSelf::Stretch
-                && resolve_length(style.size[1], basis[block_axis], calc)?.is_none();
+                && axis == 0
+                && align[1] != AlignSelf::Stretch
+                && resolve_length(style.size[1], basis[1], calc)?.is_none();
             let stretch = align[axis] == AlignSelf::Stretch
                 || (align[axis] == AlignSelf::Normal
                     && (style.aspect_ratio.is_none()
@@ -368,17 +363,11 @@ impl ItemGeometry {
             if stretch
                 && !style.leaf_sizing.is_replaced()
                 && margin[axis].iter().all(Option::is_some)
-                && style.size[child_axis] == LengthValue::Auto
+                && style.size[axis] == LengthValue::Auto
             {
-                let inline_basis = basis[usize::from(orthogonal)];
-                let mut fixed_size = clamp_stretch(
-                    style,
-                    child_axis,
-                    available_size,
-                    basis[axis],
-                    inline_basis,
-                    calc,
-                )?;
+                let inline_basis = basis[0];
+                let mut fixed_size =
+                    clamp_stretch(style, axis, available_size, basis[axis], inline_basis, calc)?;
                 if normal_inline && align[axis] == AlignSelf::Normal {
                     if let Some(ratio) = AspectRatio::preferred(style.aspect_ratio)? {
                         let edges = box_edges(style, inline_basis, calc)?;
@@ -387,15 +376,13 @@ impl ItemGeometry {
                         } else {
                             [LayoutUnit::ZERO; 2]
                         };
-                        let wide = style.writing.mode == WritingMode::HorizontalTb;
-                        let transfer = |block| ratio.transfer(block - e[1], wide) + e[0];
-                        let limit = |block| {
-                            clamp_stretch(style, 1, block, basis[block_axis], inline_basis, calc)
-                        };
-                        if resolve_length(style.max_size[1], basis[block_axis], calc)?.is_some() {
+                        let transfer = |block| ratio.transfer(block - e[1], true) + e[0];
+                        let limit =
+                            |block| clamp_stretch(style, 1, block, basis[1], inline_basis, calc);
+                        if resolve_length(style.max_size[1], basis[1], calc)?.is_some() {
                             fixed_size = fixed_size.min(transfer(limit(LayoutUnit::MAX)?));
                         }
-                        if resolve_length(style.min_size[1], basis[block_axis], calc)?.is_some() {
+                        if resolve_length(style.min_size[1], basis[1], calc)?.is_some() {
                             fixed_size = fixed_size.max(transfer(limit(LayoutUnit::ZERO)?));
                         }
                         fixed_size =
@@ -420,11 +407,6 @@ impl ItemGeometry {
                 // The block size follows from the inline size again.
                 fixed[1] = None;
             }
-        }
-        if orthogonal {
-            available.swap(0, 1);
-            fixed.swap(0, 1);
-            basis.swap(0, 1);
         }
         let fit_inline = fixed[0].is_none()
             && matches!(available[0], Available::Definite(_))
@@ -539,9 +521,8 @@ pub(crate) fn clamp_stretch(
     Ok(size.min(max).max(min))
 }
 
-pub(crate) fn row_dependent_ratio(style: &BoxStyle, orthogonal: bool) -> bool {
-    !orthogonal
-        && style.aspect_ratio.is_some()
+pub(crate) fn row_dependent_ratio(style: &BoxStyle) -> bool {
+    style.aspect_ratio.is_some()
         && style.size[0] == LengthValue::Auto
         && !style.leaf_sizing.is_replaced()
 }

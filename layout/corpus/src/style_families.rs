@@ -49,7 +49,7 @@ pub fn probe_refusal(node: &Node) -> Option<&'static str> {
     // legacy flexible box.
     let legacy = [Kind::LegacyBox, Kind::LegacyVertical, Kind::LegacyClamp]
         .map(|kind| node.get(kind).is_some());
-    if node.get(Kind::Clamp).is_some() {
+    if node.get(Kind::Clamp).is_some() && legacy != [true; 3] {
         return Some("line-clamp");
     }
     match legacy {

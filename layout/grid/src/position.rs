@@ -72,7 +72,6 @@ pub(crate) struct Positioned {
     parent_offset: LayoutPoint,
     physical_margins: LayoutSides,
     inherited: Option<OutOfFlow>,
-    flip: bool,
 }
 
 impl Positioned {
@@ -161,9 +160,6 @@ impl Positioned {
                 safe,
             }
         });
-        let flip = (writing.mode == WritingMode::HorizontalTb)
-            != (style.writing.mode == WritingMode::HorizontalTb);
-        let child_axis = |axis| if flip { 1 - axis } else { axis };
         let mut space = ConstraintSpace {
             writing: style.writing,
             env: parent.env,
@@ -171,29 +167,28 @@ impl Positioned {
             ..Default::default()
         };
         for (axis, a) in axes.iter().copied().enumerate() {
-            let i = child_axis(axis);
-            space.percent_basis[i] = Some(a.bounds);
+            space.percent_basis[axis] = Some(a.bounds);
             let mut room = a.room().max(ZERO);
             if let Some(entry) = inherited.filter(|_| a.inset == [None; 2]) {
                 // A forwarded box with both insets automatic fits the space
                 // its static position, or its static rectangle, leaves in
                 // the containing block (CSS Position 3 §4, CSS Flexbox 1 §4.1).
-                let p = usize::from((axis == 0) != (writing.mode == WritingMode::HorizontalTb));
                 let origin = match cb {
-                    Some(cb) => [cb.padding_box.x, cb.padding_box.y][p],
-                    None => [parent.border.left, parent.border.top][p],
+                    Some(cb) => [cb.padding_box.x, cb.padding_box.y][axis],
+                    None => [parent.border.left, parent.border.top][axis],
                 };
-                let offer = entry.static_offer(p, origin, [physical.width, physical.height][p]);
+                let offer =
+                    entry.static_offer(axis, origin, [physical.width, physical.height][axis]);
                 room = (offer - a.margin[0].unwrap_or_default() - a.margin[1].unwrap_or_default())
                     .max(ZERO);
             }
-            space.available[i] = Available::Definite(room);
-            if style.size[i] == LengthValue::Auto
+            space.available[axis] = Available::Definite(room);
+            if style.size[axis] == LengthValue::Auto
                 && a.inset.iter().all(Option::is_some)
                 && matches!(a.align, AlignSelf::Normal | AlignSelf::Stretch)
                 && !style.leaf_sizing.is_replaced()
             {
-                if i == 0 {
+                if axis == 0 {
                     if let Some(ratio) = AspectRatio::preferred(style.aspect_ratio)? {
                         if style.size[1] == LengthValue::Auto
                             && axes[1 - axis].inset.contains(&None)
@@ -201,27 +196,14 @@ impl Positioned {
                             if let Some(max) =
                                 resolve_length(style.max_size[1], Some(bounds[1 - axis]), calc)?
                             {
-                                space.available[i] = Available::Definite(
-                                    ratio
-                                        .transfer(
-                                            max,
-                                            style.writing.mode == WritingMode::HorizontalTb,
-                                        )
-                                        .min(room),
-                                );
+                                space.available[axis] =
+                                    Available::Definite(ratio.transfer(max, true).min(room));
                             }
                         }
                     }
                 } else {
-                    space.fixed[i] = Some((
-                        clamp_stretch(
-                            style,
-                            i,
-                            room,
-                            Some(a.bounds),
-                            Some(bounds[child_axis(0)]),
-                            calc,
-                        )?,
+                    space.fixed[axis] = Some((
+                        clamp_stretch(style, axis, room, Some(a.bounds), Some(bounds[0]), calc)?,
                         Definite(true),
                     ));
                 }
@@ -236,7 +218,6 @@ impl Positioned {
             parent_offset,
             physical_margins,
             inherited,
-            flip,
         })
     }
 
@@ -244,7 +225,7 @@ impl Positioned {
     /// block (CSS 2 §10.3.8): natural dimensions where it has them, the
     /// inset-modified offer where only a ratio sizes it.
     pub fn needs_intrinsic(&self, style: &BoxStyle) -> bool {
-        let inline = self.axes[usize::from(self.flip)];
+        let inline = self.axes[0];
         style.size[0] == LengthValue::Auto
             && !style.leaf_sizing.is_replaced()
             && (inline.inset.contains(&None)
@@ -296,7 +277,7 @@ impl Positioned {
         if let Some(inherited) = self.inherited {
             for (axis, a) in self.axes.iter().enumerate() {
                 if a.inset == [None; 2] {
-                    if (axis == 0) == (self.writing.mode == WritingMode::HorizontalTb) {
+                    if axis == 0 {
                         p.x = inherited.static_offset(0, physical.width, self.physical_margins);
                     } else {
                         p.y = inherited.static_offset(1, physical.height, self.physical_margins);

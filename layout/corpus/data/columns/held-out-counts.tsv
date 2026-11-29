@@ -1,23 +1,23 @@
 # family	matched	differs	refused	trapped	unpublished	recoverable
-columns	350	36	114	0	0	0
-all	350	36	114	0	0	0
+columns	353	33	114	0	0	0
+all	353	33	114	0	0	0
 # differing documents that also hold an unpublished inline box	0
 # variety	documents	layout shapes	topologies
 columns	500	307	279
 # stratum	matched	differs	refused	trapped	unpublished	recoverable
 one visible box	0	0	0	0	0	0
 an authored zero width or height	0	0	0	0	0	0
-an empty leaf box	349	36	114	0	0	0
+an empty leaf box	352	33	114	0	0	0
 text at line-height: normal	0	0	0	0	0	0
 a percentage that is not a binary fraction	85	8	43	0	0	0
-right-to-left	192	12	60	0	0	0
+right-to-left	194	10	60	0	0	0
 a reversed flex axis	0	0	0	0	0	0
 # scenario	matched	differs	refused	trapped	unpublished	recoverable
 fixed-blocks	100	0	0	0	0	0
 balanced-blocks	100	0	0	0	0	0
 text-and-breaks	71	6	23	0	0	0
-mixed-content	53	15	32	0	0	0
-nested-contexts	26	15	59	0	0	0
+mixed-content	54	14	32	0	0	0
+nested-contexts	28	13	59	0	0	0
 # refusal reason	count
 UnsupportedFragmentation("a cloned box decoration across a column boundary")	37
 UnsupportedFragmentation("a float across a column boundary")	16
@@ -60,7 +60,7 @@ UnsupportedFragmentation("side-by-side flex or grid items across a column bounda
 14650	14652
 14654	14663
 14665	14667
-14670	14672
+14670	14673
 14675	14677
 14680	14683
 14685	14686
@@ -72,7 +72,7 @@ UnsupportedFragmentation("side-by-side flex or grid items across a column bounda
 14705	14708
 14710	14712
 14715	14717
-14720	14727
+14719	14727
 14729	14731
 14733	14738
 14740	14743
@@ -123,8 +123,7 @@ UnsupportedFragmentation("side-by-side flex or grid items across a column bounda
 14960	14961
 14963	14963
 14965	14966
-14968	14968
-14970	14972
+14968	14972
 14974	14977
 14980	14983
 14985	14986

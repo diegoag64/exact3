@@ -77,7 +77,7 @@ impl SolverFrame for ObserveMeasurement {
 /// Each authored box's computed overflow pair, `[x, y]`, in preorder.
 pub fn policies(document: &Node) -> Vec<[Overflow; 2]> {
     fn visit(node: &Node, policies: &mut Vec<[Overflow; 2]>) {
-        let (style, _) = node.computed(Direction::Ltr, &TextStyle::default(), Display::Block);
+        let (style, _) = node.computed(Default::default(), &TextStyle::default(), Display::Block);
         policies.push(style.overflow);
         for child in &node.children {
             visit(child, policies);

@@ -9,9 +9,6 @@ use exact_layout::*;
 /// Prepare a button's computed style: a block or inline-block button centres
 /// its content; a flex or grid button keeps its formatting context.
 pub fn configure_button_content(style: &mut BoxStyle) -> Result<(), &'static str> {
-    if style.writing.mode != WritingMode::HorizontalTb {
-        return Err("button-content-layout");
-    }
     match style.display {
         Display::Block | Display::InlineBlock => style.align_content = AlignContent::Center,
         Display::Flex | Display::Grid | Display::InlineFlex | Display::InlineGrid => (),

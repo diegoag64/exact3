@@ -21,11 +21,6 @@ struct Line {
     auto_margins: usize,
 }
 
-fn has_cross_baseline(c: Container, item: &Item) -> bool {
-    item.align == AlignItems::Baseline
-        && (c.main == 0 || (c.writing.mode == WritingMode::HorizontalTb && item.swap == 0))
-}
-
 #[derive(Clone, Copy)]
 enum Phase {
     InlineSize,
@@ -268,17 +263,13 @@ impl Layout {
         let [before, after] = c.sides(b);
         let outer = item.natural + item.margin[before] + item.margin[after];
         l.cross = l.cross.max(outer);
-        if has_cross_baseline(c, item) && !item.auto[before] && !item.auto[after] {
+        if item.align == AlignItems::Baseline && !item.auto[before] && !item.auto[after] {
             #[cfg(debug_assertions)]
             {
                 budget.layout_work.flex_baseline_items += 1;
             }
             item.baseline = if c.main == 0 {
-                let baseline = f
-                    .baselines
-                    .first
-                    .filter(|_| item.swap == 0)
-                    .unwrap_or(item.natural);
+                let baseline = f.baselines.first.unwrap_or(item.natural);
                 if c.flex_reverse[b] {
                     item.natural - baseline
                 } else {
@@ -363,7 +354,7 @@ impl Layout {
             } else {
                 0
             }
-        } else if has_cross_baseline(c, item) {
+        } else if item.align == AlignItems::Baseline {
             i64::from((l.ascent.unwrap_or(ZERO) - item.baseline - item.margin[before]).raw())
         } else {
             cross_offset(item.align, c.flex_reverse[b], free_cross)
@@ -394,31 +385,13 @@ impl Layout {
             fragment: id,
         });
         let aligned = item.align == AlignItems::Baseline && !item.auto[before] && !item.auto[after];
-        let block_start = match c.writing.mode {
-            WritingMode::HorizontalTb => flow_offset.y,
-            WritingMode::VerticalLr => flow_offset.x,
-            WritingMode::VerticalRl => {
-                self.inner()[1] + c.metrics.edges[1] - flow_offset.x - size[1]
-            }
-        };
+        let block_start = flow_offset.y;
         if self.line == 0 && (self.baselines.first.is_none() || aligned && !self.first_aligned) {
-            self.baselines.first = Some(
-                block_start
-                    + f.baselines
-                        .first
-                        .filter(|_| item.swap == 0)
-                        .unwrap_or(size[1]),
-            );
+            self.baselines.first = Some(block_start + f.baselines.first.unwrap_or(size[1]));
             self.first_aligned = aligned;
         }
         if self.line + 1 == self.lines.len() && (!self.last_aligned || aligned) {
-            self.baselines.last = Some(
-                block_start
-                    + f.baselines
-                        .last
-                        .filter(|_| item.swap == 0)
-                        .unwrap_or(size[1]),
-            );
+            self.baselines.last = Some(block_start + f.baselines.last.unwrap_or(size[1]));
             self.last_aligned = aligned;
         }
         self.proved &= f.proof != HeightProof::Unproved;

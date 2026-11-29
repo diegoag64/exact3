@@ -37,25 +37,25 @@ A departure requires agreement with the solver on every comparable field and a d
 
 | First differing turn | Rows |
 |---|---:|
-| `departs` | 1370 |
-| `neither` | 254 |
-| `solver` | 12 |
-| `unattributable` | 327 |
+| `departs` | 1389 |
+| `neither` | 817 |
+| `solver` | 6 |
+| `unattributable` | 453 |
 
-Of 1963 generated rows, 1911 contain a measured disagreement with the recording.
+Of 2665 generated rows, 2630 contain a measured disagreement with the recording.
 
 | Why the first field is unattributable | Rows |
 |---|---:|
-| a box with no client rectangle, whose position the page does not read | 7 |
-| an overflow origin, which the page does not read | 44 |
-| both values of the differing scroll size fall in the browser's whole-pixel window | 275 |
-| the differing scroll sizes cannot be distinguished at the box offset | 1 |
+| a box with no client rectangle, whose position the page does not read | 9 |
+| an overflow origin, which the page does not read | 37 |
+| both values of the differing scroll size fall in the browser's whole-pixel window | 405 |
+| the differing scroll sizes cannot be distinguished at the box offset | 2 |
 
-Each world contributes one row per generator mode that departs. The 731 departing worlds include 180 with a first difference of at least 1 px.
+Each world contributes one row per generator mode that departs. The 781 departing worlds include 200 with a first difference of at least 1 px.
 
-The first difference is at most 1/64 px in 1000 departure rows, over 1/64 and under 1 px in 42, 1 to under 4 px in 63, 4 to under 16 px in 79, and at least 16 px in 186. In 662 rows every measured disagreement is at most 1/64 px. In 178 a first difference that small accompanies another measured disagreement of at least 16 px. In 100 unattributable rows the solver agrees throughout and another measured field differs from the recording by at least 16 px.
+The first difference is at most 1/64 px in 982 departure rows, over 1/64 and under 1 px in 62, 1 to under 4 px in 88, 4 to under 16 px in 69, and at least 16 px in 188. In 500 rows every measured disagreement is at most 1/64 px. In 267 a first difference that small accompanies another measured disagreement of at least 16 px. In 160 unattributable rows the solver agrees throughout and another measured field differs from the recording by at least 16 px.
 
-Of the departure rows, 965 use modelled advances for visible text and 871 change class when the advance changes from 0.6em to 1em. The recording engine makes columns only for views and text and lays out text as a leaf regardless of its flex properties. The first differing node is text in 227 departure rows (203 with flex properties, including 149 with `display:flex`), a block scroll view declaring columns in 10, and another block excluded from columns in 1.
+Of the departure rows, 1137 use modelled advances for visible text and 1065 change class when the advance changes from 0.6em to 1em. The recording engine makes columns only for views and text and lays out text as a leaf regardless of its flex properties. The first differing node is text in 240 departure rows (221 with flex properties, including 152 with `display:flex`), a block scroll view declaring columns in 13, and another block excluded from columns in 0.
 
 The pinned browser’s element scroll getters round the extent itself to a whole pixel. Attribution also compares the two candidates’ snapped sizes at the box’s location. With fractional local offset plus leading border f and positive extent s, the snapped size is max(1, round(f + s) − round(f)). A zero extent snaps to zero. A scroll field must distinguish the candidates under both readings. With no measured offset, a difference under one pixel is unattributable.
 
@@ -88,18 +88,16 @@ the generated count above. Its source observation is identified on the fixture r
 
 ### Solver rows
 
-Coordinates and extents are in CSS pixels. Each row identifier is followed by its first differing turn.
+Coordinates and extents are in CSS pixels. The turn identifies the measured solver difference. For multicol/000000ae the first ledger difference is a browser departure on turn 4. Turn 14 still exposes the solver discrepancy.
 
 | Baseline row and turn | Geometry row and turn | Browser observation and solver result |
 |---|---|---|
-| `multicol/000000ae/baseline` (14) | `multicol/000000ae/geometry` (14) | The root scrollport is 163.5 high and node 29 starts at y = 157. The solver gives 272.5 and 266. |
-| `multicol/00000122/baseline` (1) | `multicol/00000122/geometry` (1) | An overflow column under a definite height extends the root scroll width to 484. The solver gives 395.203125. Nodes 15 and 19 start at y = 27.5 in the browser and 0 in the solver. |
-| `multicol/00000156/baseline` (21) | `multicol/00000156/geometry` (21) | The root scroll width is 49. The solver’s extent is 38.40625. |
+| `multicol/000000ae/baseline` (14) | `multicol/000000ae/geometry` (14) | The root scrollport is 163.5 px high in the browser and 272.5 px in the solver. |
+| `multicol/00000122/baseline` (1) | `multicol/00000122/geometry` (1) | Nodes 15 and 19 start at y = 27.5 in the browser and 0 in the solver. Both give the root a scroll width of 484. |
 | `multicol/00000174/baseline` (1) | `multicol/00000174/geometry` (1) | Nodes 10 and 13 start at x = 221.671875 in the third column. The solver places them at 112.328125 in the second. |
-| `random/0000002d/baseline` (17) | `random/0000002d/geometry` (15) | Under the definite height, the overflow column occupies a full track. The browser’s scroll width is 644 (320 + 4 + 320). The solver reaches only the child’s edge at 372.015625. |
-| `random/00000040/baseline` (10) | `random/00000040/geometry` (10) | Growable flex item 5 contributes its 7.5 px width. The solver uses its 43 px maximum. The browser reports root scroll width 364 and the solver gives 328. |
+| `multicol/000001e6/baseline` (8) | `multicol/000001e6/geometry` (8) | The root height and content height are 2 px in the browser and 3 px in the solver. |
 
-The columns solver admits the definite-height overflow columns in these controls. Its projection of child overflow omits part of the anonymous track.
+A definite-height overflow column contributes its full anonymous track to scrollable overflow. The browser and solver give the root scroll widths of 484 px on multicol/00000122 turn 1 and 644 px on random/0000002d turn 15. On random/00000040 turn 10 the growable flex item contributes its preferred width of 7.5 px within its 43 px maximum. Both give the root a scroll width of 364 px.
 
 Overflow columns contributing to the scroll extents, and a mixed-size
 text baseline at rounded ascent plus floored half-leading, are accounts
@@ -118,15 +116,29 @@ The `cleared-nested-negative-descendant` controls (`layout/corpus/src/controls/c
 
 The `scrollbar-offer-change` controls put an `overflow: auto` item, 50 px tall with 80 px of content, in a grid or flex container inside a 100 px `overflow: auto` scroller that overflows. Both scrollers gain a vertical bar in the first round; the outer gutter then narrows the item. The pinned browser keeps the item's bars as its first layout chose them: no horizontal bar, even where its content now overflows its narrower scrollport. The ten grid controls match through the host's measured-item rule. In the five flex controls whose content overflows after narrowing, the host adds a horizontal bar, because a flex item is laid out rather than measured and the host has no measurement to keep. They are named in the test.
 
+## Writing modes, grid constraints and sticky geometry
+
+The product schema has no vertical writing mode. Of 152 captured vertical controls the former solvers accepted 150 and matched 53. Vertical layout is a withdrawn capability. A participating vertical box or a vertical offer refuses at job dispatch as `UnsupportedWritingMode`. The block-axis min-content offer survives cache normalization. Two equally flexible rows with unequal bases keep their bases under this offer. The generated horizontal parent controls agree with the browser under both track keywords.
+
+A sticky box publishes its in-flow fragment. Its host can request the accepted layout's physical sticky constraints and resolve offsets against the owning scroller without another layout. Tables, fragmented column contexts and nested sticky boxes within one scrollport are outside that projection. The 11 recorded sticky fixtures compare rectangles at their individual scroll positions. Seven source relations have no captured rectangle and retain their named refusal.
+
 ## Clamping, button contents, grid names and length math
 
 - The pinned browser lays out the legacy clamp spelling and ignores the
   standard property. The generated family's legacy documents (437 of 500 in
   each half) match; its standard-spelling documents refuse by `line-clamp`.
-  The recorded replay's `line-clamp` is the standard property (the copied
-  kernel's paragraph clamp), which the browser ignores, so the replay refuses
-  it by that key as the corpus does; no recorded case is laid out with a
-  clamp.
+  The integer product property is compared against the recording's paragraph
+  measurements. A measured browser departure keeps its verdict. To judge a
+  difference by the recording alone, removing one limit must restore a line
+  on that turn. The disputed node must be that paragraph or a box whose
+  geometry changes when those lines return. Of 96 recording-only cases,
+  none agree. Five differ in the paragraph's own height, 47 in a width
+  (three on the paragraph, 44 on another affected box), and 44 in another
+  field (four on the paragraph, 40 on another affected box). In 63 cases
+  the first difference is at most 1/64 px. These counts identify the
+  disputed field. Intrinsic width uses the kept lines in shrink-to-fit,
+  floating, positioned and flex-row controls. The browser fairness sample
+  excludes turns on which the paragraph actually loses a line.
 - Buttons lay out by one rule in both writers (`button_fits`). The browser
   gives a button's content its control font, for text and for every line
   box's strut, so a button whose content forms lines refuses as
@@ -146,9 +158,9 @@ The `scrollbar-offer-change` controls put an `overflow: auto` item, 50 px tall w
   precision, as the pinned browser does (`max(2px, 53% + 5px)` at 800 px is
   429 px minus one unit); both halves of the generated family match.
 
-The suspended source ceiling check counts 5,149 / 2,956 lines in
-`layout/api`, 4,352 / 2,401 in `layout/block`, 2,631 / 2,500 in
-`layout/flex`, 3,820 / 2,606 in `layout/grid`, 17,936 / 4,641 in
-`layout/corpus`, 2,027 / 408 in `layout/columns`, 271 / 75 in
+The suspended source ceiling check counts 5,593 / 2,956 lines in
+`layout/api`, 4,370 / 2,401 in `layout/block`, 2,587 / 2,500 in
+`layout/flex`, 3,770 / 2,606 in `layout/grid`, 18,398 / 4,641 in
+`layout/corpus`, 2,040 / 408 in `layout/columns`, 309 / 75 in
 `layout/parity` and 5,900 / 4,122 in `text/engine`. LLP 1177.010 W2
 suspends the ceiling verdict until M2.

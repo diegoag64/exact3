@@ -6,6 +6,10 @@ mod attribution;
 mod attribution_checks;
 #[path = "suite/census.rs"]
 mod census;
+#[path = "suite/clamp_evidence.rs"]
+mod clamp_evidence;
+#[path = "suite/clamp_verdicts.rs"]
+mod clamp_verdicts;
 #[path = "suite/column_census.rs"]
 mod column_census;
 #[path = "suite/columns.rs"]
@@ -22,6 +26,8 @@ mod engine;
 mod floor;
 #[path = "suite/generated.rs"]
 mod generated;
+#[path = "suite/sticky.rs"]
+mod sticky;
 #[path = "suite/style.rs"]
 mod style;
 #[path = "suite/style_census.rs"]
@@ -70,6 +76,7 @@ enum ComparisonRule {
 }
 
 struct Case {
+    layout_starts: std::rc::Rc<std::cell::Cell<usize>>,
     nodes: Vec<Node>,
     expected: Expected,
     anonymous: BTreeMap<u32, Anonymous>,
@@ -80,9 +87,12 @@ struct Case {
     relative_pair: Option<(u32, u32)>,
     root_margins: bool,
     kernel_publication: bool,
+    recording_clamp: bool,
+    disabled_paragraph_limit: Option<u32>,
     scroll_sizes: bool,
     flex_root_in_viewport: bool,
     columns: Option<columns::Capture>,
+    sticky: Option<sticky::Capture>,
 }
 fn definite(w: f32, h: f32) -> [Available; 2] {
     [w, h].map(|n| Available::Definite(style::unit(n)))
@@ -90,6 +100,7 @@ fn definite(w: f32, h: f32) -> [Available; 2] {
 impl Default for Case {
     fn default() -> Self {
         Self {
+            layout_starts: Default::default(),
             nodes: vec![],
             expected: vec![],
             anonymous: BTreeMap::new(),
@@ -100,9 +111,12 @@ impl Default for Case {
             relative_pair: None,
             root_margins: false,
             kernel_publication: false,
+            recording_clamp: false,
+            disabled_paragraph_limit: None,
             scroll_sizes: false,
             flex_root_in_viewport: false,
             columns: None,
+            sticky: None,
         }
     }
 }
@@ -123,6 +137,8 @@ enum Outcome {
     /// A difference whose stored browser control gives the solver's value
     /// and not the recording's (`departures.tsv`).
     Departs(String),
+    /// A kept-line limit changes the disputed box, or an agreeing turn loses lines.
+    Recording(String),
 }
 impl Outcome {
     fn unsupported(s: &str) -> Self {
@@ -137,6 +153,7 @@ impl Outcome {
             Self::Derived(s) => ("derived", s, 4),
             Self::Unit(s) => ("unit", s, 5),
             Self::Departs(s) => ("departs", s, 6),
+            Self::Recording(s) => ("recording", s, 7),
         }
     }
 }
@@ -167,10 +184,10 @@ fn ledger_path() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("ledger.tsv")
 }
 
-fn ledger_header(totals: [usize; 7]) -> String {
+fn ledger_header(totals: [usize; 8], agreements: usize) -> String {
     format!(
-        "# {} matched, {} differs, {} unsupported, {} partial, {} derived, {} unit, {} departs",
-        totals[0], totals[1], totals[2], totals[3], totals[4], totals[5], totals[6]
+        "# {} matched, {} differs, {} unsupported, {} partial, {} derived, {} unit, {} departs, {} recording ({agreements} agree)",
+        totals[0], totals[1], totals[2], totals[3], totals[4], totals[5], totals[6], totals[7]
     )
 }
 
@@ -260,10 +277,15 @@ fn check(stride: usize, refresh: bool) {
     let ledger = floor::live(&ledger_path());
     let (header, rows) = ledger.split_once('\n').unwrap();
     let expected: Vec<_> = rows.lines().collect();
-    let mut file: BTreeMap<String, [usize; 7]> = BTreeMap::new();
-    let mut contexts: BTreeMap<String, [usize; 7]> = BTreeMap::new();
+    let mut file: BTreeMap<String, [usize; 8]> = BTreeMap::new();
+    let mut contexts: BTreeMap<String, [usize; 8]> = BTreeMap::new();
     let departures = departures::Departures::load();
     let attributed = attribution::load();
+    let mut clamp_rows = clamp_verdicts::load();
+    let mut replay = generated::Replay::default();
+    let mut stale_clamps = Vec::new();
+    let mut solver_layouts = 0;
+    let mut agreements = 0;
     let mut unattributed = Vec::new();
     // The stored departures whose first difference and page are current.
     let mut held = std::collections::BTreeSet::new();
@@ -278,9 +300,27 @@ fn check(stride: usize, refresh: bool) {
     let mut rules: BTreeMap<&str, BTreeMap<String, usize>> = BTreeMap::new();
     let (mut accepted, mut turns, mut matched_turns, mut unit_turns) = (0, 0, 0, 0);
     for (index, entry) in entries.iter().enumerate().step_by(stride) {
+        let mut recording_turns = 0;
         let (context, outcome, digest) = match &entry.input {
             corpus::Input::Generated(family, seed, rounds, baseline) => {
-                let world = generated::run(family, *seed, *rounds, *baseline, stride == 1);
+                let row = clamp_rows.remove(&entry.id);
+                let world = replay.run(
+                    (family, *seed, *rounds, *baseline),
+                    stride == 1,
+                    row.as_ref(),
+                );
+                if let Err(why) =
+                    clamp_verdicts::verify(&entry.id, world.clamp_verdict.as_ref(), row.as_ref())
+                {
+                    stale_clamps.push(why);
+                }
+                solver_layouts += world.layouts;
+                assert!(
+                    world.most_layouts_per_turn <= 1,
+                    "{}: repeated turn layout",
+                    entry.id
+                );
+                recording_turns = world.recording_turns;
                 accepted += world.accepted;
                 matched_turns += world.matched;
                 unit_turns += world.units;
@@ -298,6 +338,14 @@ fn check(stride: usize, refresh: bool) {
                     held.insert(entry.id.as_str());
                 }
                 let outcome = departures.classify(&entry.id, world.outcome, world.difference_page);
+                let outcome =
+                    if world.recording_comparison && !matches!(outcome, Outcome::Departs(_)) {
+                        agreements += usize::from(outcome == Outcome::Matched);
+                        let (class, detail, _) = outcome.fields();
+                        Outcome::Recording(format!("{class} {detail}"))
+                    } else {
+                        outcome
+                    };
                 if stride == 1 {
                     if let Some(stale) =
                         attribution::stale(&attributed, &entry.id, &outcome, world.difference_page)
@@ -375,7 +423,10 @@ fn check(stride: usize, refresh: bool) {
         file.entry(entry.file.clone()).or_default()[k] += 1;
         contexts.entry(context.clone()).or_default()[k] += 1;
         census.add(context, &outcome, &entry.id);
-        let line = ledger_record(&entry.id, &outcome, digest.as_ref());
+        let mut line = ledger_record(&entry.id, &outcome, digest.as_ref());
+        if recording_turns > 0 {
+            write!(line, "\trecording-only-turns={recording_turns}").unwrap();
+        }
         println!("{line}");
         if refresh {
             writeln!(new_rows, "{line}").unwrap();
@@ -387,10 +438,12 @@ fn check(stride: usize, refresh: bool) {
             ));
         }
     }
+    assert!(stale_clamps.is_empty(), "{}", stale_clamps.join("\n"));
+    println!("{solver_layouts} generated solver layouts in {turns} turns");
     for (rule, outcomes) in &rules {
         println!("adapter rule {rule}: {outcomes:?}");
     }
-    println!("matched differs unsupported partial derived unit departs");
+    println!("matched differs unsupported partial derived unit departs recording");
     for (label, rows) in [("file", &file), ("context", &contexts)] {
         for (key, counts) in rows {
             println!("{label} {key} {counts:?}");
@@ -398,17 +451,22 @@ fn check(stride: usize, refresh: bool) {
     }
     let totals = file
         .values()
-        .fold([0; 7], |a, v| std::array::from_fn(|i| a[i] + v[i]));
+        .fold([0; 8], |a, v| std::array::from_fn(|i| a[i] + v[i]));
     assert_eq!(totals.iter().sum::<usize>(), DENOMINATOR.div_ceil(stride));
     assert!(totals[0] > 0);
     println!(
         "total {totals:?}; generated accepted {accepted}/{turns} turns; matched {matched_turns}; unit {unit_turns}"
     );
     if stride == 1 {
+        assert!(
+            clamp_rows.is_empty(),
+            "orphaned clamp verdicts: {:?}",
+            clamp_rows.keys()
+        );
         census.print();
         columns.print();
         styles.print();
-        let stated = ledger_header(totals);
+        let stated = ledger_header(totals, agreements);
         println!("{stated}");
         if header != stated {
             changes.push(format!("{header} => {stated}"));
@@ -433,7 +491,7 @@ fn check(stride: usize, refresh: bool) {
                 .map(str::to_owned)
                 .collect()
         };
-        let written = format!("{}\n{new_rows}", ledger_header(totals));
+        let written = format!("{}\n{new_rows}", ledger_header(totals, agreements));
         let units = floor::changes(
             expected.iter().filter_map(|row| unit_id(row)),
             current_units.iter().copied(),

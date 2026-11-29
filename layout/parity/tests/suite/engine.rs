@@ -169,6 +169,7 @@ struct Geometry {
     edges: [f64; 6],
     content_origin: [f64; 2],
     first_line_y: Option<f64>,
+    lines: Option<usize>,
     scroll: Option<Scroll>,
 }
 
@@ -181,7 +182,7 @@ struct Scroll {
     border: [f64; 4],
 }
 
-struct Frames {
+pub(super) struct Frames {
     nodes: HashMap<u32, Geometry>,
     anonymous: HashMap<u32, Geometry>,
     /// The first laid-out scroll container published without scroll geometry.
@@ -189,6 +190,52 @@ struct Frames {
     /// The boxes whose computed overflow makes them scroll containers.
     scrollers: HashSet<u32>,
     columns: super::columns::Observations,
+    sticky: HashMap<u32, (Option<u32>, StickyConstraint)>,
+}
+
+impl Frames {
+    /// Hash in document order, independent of map iteration and pointer width.
+    pub(super) fn clamp_input(&self, case: &Case) -> Option<u64> {
+        if !case.recording_clamp || !self.nodes.values().any(|g| g.lines.is_some()) {
+            return None;
+        }
+        let mut digest = super::Digest::new();
+        for axis in case.offer {
+            let Available::Definite(value) = axis else {
+                unreachable!("generated document offer")
+            };
+            digest.add(&value.raw().to_le_bytes());
+        }
+        digest.add(&case.advance.to_bits().to_le_bytes());
+        digest.add(&[
+            case.root_margins as u8,
+            case.kernel_publication as u8,
+            case.flex_root_in_viewport as u8,
+        ]);
+        for node in &case.nodes {
+            digest.add(&node.id.to_le_bytes());
+            digest.add(&node.parent.unwrap_or_default().to_le_bytes());
+            for field in [&node.kind, &node.css, &node.text] {
+                digest.add(&(field.len() as u64).to_le_bytes());
+                digest.add(field.as_bytes());
+            }
+            let frame = self.nodes.get(&node.id);
+            digest.add(&[u8::from(frame.is_some())]);
+            if let Some(frame) = frame {
+                digest.add(&frame.lines.map_or(u64::MAX, |n| n as u64).to_le_bytes());
+                digest.add(&[u8::from(frame.scroll.is_some())]);
+                for value in frame.edges.into_iter().chain(
+                    frame
+                        .scroll
+                        .into_iter()
+                        .flat_map(|s| s.port.into_iter().chain(s.origin)),
+                ) {
+                    digest.add(&value.to_le_bytes());
+                }
+            }
+        }
+        Some(digest.0)
+    }
 }
 
 fn publish_hidden_rows(
@@ -220,6 +267,7 @@ fn publish_hidden_rows(
             edges: [origin[0], origin[1], 0., 0., 0., 0.],
             content_origin: origin,
             first_line_y: None,
+            lines: None,
             scroll: None,
         });
     }
@@ -264,6 +312,7 @@ fn geometry(arena: &FragmentArena, f: &Fragment, x: f64, y: f64, read_line: bool
             y + f.padding.top.to_f64() + f.border.top.to_f64(),
         ],
         first_line_y,
+        lines: None,
         scroll: None,
     }
 }
@@ -276,6 +325,7 @@ pub fn evaluate(case: &super::corpus::RecordedCase, shift: f64) -> Outcome {
         |r| r,
         |expected, frames| match &case.columns {
             Some(capture) => capture.compare(&frames.columns, case.rule),
+            None if case.sticky.is_some() => case.sticky.as_ref().unwrap().compare(&frames.sticky),
             None => compare(case, expected, &frames, shift),
         },
     )
@@ -299,6 +349,8 @@ pub fn with_expected(
 /// x, y, width, height and the two extents, with a scroll container's port
 /// relative to its border box.
 pub struct Solved {
+    pub lines: std::collections::BTreeMap<u32, usize>,
+    pub scroll_origins: HashMap<u32, [f64; 2]>,
     pub nodes: HashMap<u32, ([f64; 6], Option<[f64; 4]>)>,
     /// The boxes the input's computed overflow makes scroll containers,
     /// whether or not the solver published a port for them.
@@ -307,25 +359,37 @@ pub struct Solved {
 
 /// The solver's values of a case. `Err` names why the solver gave no layout.
 pub fn solved(case: &Case) -> Result<Solved, Outcome> {
-    let mut nodes = None;
-    let outcome = judge(
-        case,
-        &Default::default(),
-        Vec::new,
-        |registry| registry,
-        |_, frames| {
-            let values = frames
+    frames(case)
+        .as_ref()
+        .map(Solved::from_frames)
+        .map_err(Clone::clone)
+}
+
+impl Solved {
+    pub(super) fn from_frames(frames: &Frames) -> Self {
+        let values = frames
+            .nodes
+            .iter()
+            .map(|(&id, g)| (id, (g.edges, g.scroll.map(|s| s.port))));
+        Self {
+            nodes: values.collect(),
+            lines: frames
                 .nodes
                 .iter()
-                .map(|(&id, g)| (id, (g.edges, g.scroll.map(|s| s.port))));
-            nodes = Some(Solved {
-                nodes: values.collect(),
-                scrollers: frames.scrollers.clone(),
-            });
-            Outcome::Matched
-        },
-    );
-    nodes.ok_or(outcome)
+                .filter_map(|(&id, g)| Some((id, g.lines?)))
+                .collect(),
+            scroll_origins: frames
+                .nodes
+                .iter()
+                .filter_map(|(&id, g)| Some((id, g.scroll?.origin)))
+                .collect(),
+            scrollers: frames.scrollers.clone(),
+        }
+    }
+}
+
+pub(super) fn frames(case: &Case) -> Result<Frames, Outcome> {
+    layout(case, &Default::default(), |registry| registry)
 }
 
 fn judge(
@@ -335,8 +399,19 @@ fn judge(
     configure: impl FnOnce(SolverRegistry) -> SolverRegistry,
     compare_frames: impl FnOnce(&super::Expected, Frames) -> Outcome,
 ) -> Outcome {
+    match layout(case, inputs, configure) {
+        Ok(frames) => compare_frames(&expected(), frames),
+        Err(outcome) => outcome,
+    }
+}
+
+fn layout(
+    case: &Case,
+    inputs: &std::collections::BTreeMap<u32, super::corpus::native::Native>,
+    configure: impl FnOnce(SolverRegistry) -> SolverRegistry,
+) -> Result<Frames, Outcome> {
     if !case.extra.is_empty() {
-        return Outcome::Unsupported(case.extra.clone());
+        return Err(Outcome::Unsupported(case.extra.clone()));
     }
     let mut tree = SimpleTree::default();
     let mut host = super::corpus::native::Host::default();
@@ -359,7 +434,7 @@ fn judge(
             true,
         ) {
             Ok(s) => s,
-            Err(reason) => return Outcome::unsupported(reason),
+            Err(reason) => return Err(Outcome::unsupported(reason)),
         };
         let t = &mut computed_style.text;
         let height = t
@@ -392,18 +467,18 @@ fn judge(
                 case.columns.is_none(),
             ) {
                 Ok(leaf) => leaf,
-                Err(reason) => return Outcome::unsupported(reason),
+                Err(reason) => return Err(Outcome::unsupported(reason)),
             }
         } else {
             None
         };
         let s = &computed_style.style;
         if case.kernel_publication {
-            if s.writing != Writing::default() {
-                return Outcome::unsupported("scroll extent writing mode");
+            if s.writing.direction != Direction::Ltr {
+                return Err(Outcome::unsupported("scroll extent writing mode"));
             }
             if s.border.right != LayoutUnit::ZERO || s.border.bottom != LayoutUnit::ZERO {
-                return Outcome::unsupported("scroll extent end border");
+                return Err(Outcome::unsupported("scroll extent end border"));
             }
         }
         // A generated world's root is the root of the offer, as the
@@ -456,12 +531,30 @@ fn judge(
             if s.margin[0] != LengthValue::Auto {
                 match exact_layout::resolve_length(s.margin[0], width, &tree.calc) {
                     Ok(Some(top)) => viewport_shift = top.to_f64(),
-                    _ => return Outcome::unsupported("root margin"),
+                    _ => return Err(Outcome::unsupported("root margin")),
                 }
                 s.margin[0] = LengthValue::Px(0.);
             }
         }
+        // The recording measures a Text node as a paragraph, including when
+        // its declared display would otherwise establish flex or grid.
+        if computed_style.paragraph_limit.is_some() && !matches!(s.display, Display::None) {
+            if s.establishes_columns() {
+                return Err(Outcome::unsupported("line-clamp"));
+            }
+            if case.kernel_publication && node.kind == "Text" {
+                s.display = Display::Block;
+            }
+            if !matches!(s.display, Display::Block | Display::InlineBlock) {
+                return Err(Outcome::unsupported("line-clamp"));
+            }
+        }
         let key = tree.insert(parent, s.clone());
+        if computed_style.paragraph_limit.is_some()
+            && case.disabled_paragraph_limit != Some(node.id)
+        {
+            tree.set_paragraph_limit(key, computed_style.paragraph_limit);
+        }
         if root.is_none() {
             root = Some(key);
             root_solver = solver(s);
@@ -491,6 +584,14 @@ fn judge(
         }
         assert!(keys.insert(node.id, key).is_none());
         computed.insert(node.id, computed_style);
+    }
+    let clamped: HashSet<_> = keys
+        .iter()
+        .filter(|(id, _)| computed[id].paragraph_limit.is_some())
+        .map(|(_, &key)| key)
+        .collect();
+    if clamped.iter().any(|&key| !tree.children(key).is_empty()) {
+        return Err(Outcome::unsupported("line-clamp"));
     }
     let root = root.expect("case has no root");
     // Every generated box whose computed style scrolls must publish a scroll
@@ -531,11 +632,10 @@ fn judge(
                 Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid
             );
             if !n.text.is_empty() || inside && inline {
-                return Outcome::unsupported("button-text-font");
+                return Err(Outcome::unsupported("button-text-font"));
             }
         }
     }
-    let expected = expected();
     let result = catch_unwind(AssertUnwindSafe(|| {
         let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
         registry.register_measured_leaves();
@@ -569,10 +669,14 @@ fn judge(
                 exact_layout_block::requests_alignment(&computed[&n.id].style, &computed[&p].style)
             })
         });
+        let has_limits = !clamped.is_empty();
         let registry = registry.with_configured_factory(move |question| {
             let metrics = metrics.clone();
             let block = move |kind: &QuestionKind| -> Box<dyn SolverFrame> {
-                let frame = exact_layout_block::BlockFrame::new(kind);
+                let mut frame = exact_layout_block::BlockFrame::new(kind);
+                if has_limits {
+                    frame = frame.with_paragraph_clamping();
+                }
                 let frame = if aligned {
                     frame.with_block_alignment()
                 } else {
@@ -624,6 +728,7 @@ fn judge(
         } else {
             None
         };
+        case.layout_starts.set(case.layout_starts.get() + 1);
         job.start(root, space, root_solver)?;
         let fragment = loop {
             match job.step(&mut Budget::new(4096)) {
@@ -662,6 +767,11 @@ fn judge(
         while let Some((id, x, y)) = stack.pop() {
             let f = job.arena().get(id);
             let mut frame = geometry(job.arena(), &f, x, y, line_nodes.contains(&f.node));
+            if clamped.contains(&f.node) {
+                frame.lines = Some(f.lines.map_or(0, |lines| {
+                    exact_layout_block::lines::line_boxes(&job.arena().lines(lines)).len()
+                }));
+            }
             let scroller = scrollers.get(&f.node);
             if let (Some(scroll), Some(&(_, border))) = (f.scroll, scroller) {
                 let (port, overflow) = (scroll.port, scroll.overflow);
@@ -698,6 +808,25 @@ fn judge(
                     .map(|c| (c.fragment, x + c.offset.x.to_f64(), y + c.offset.y.to_f64())),
             );
         }
+        let mut sticky = HashMap::new();
+        if computed
+            .values()
+            .any(|c| c.style.position == Position::Sticky)
+        {
+            let [Available::Definite(width), Available::Definite(height)] = case.offer else {
+                return Err(LayoutRefusal::UnsupportedSpace);
+            };
+            let ids: HashMap<_, _> = keys.iter().map(|(&id, &key)| (key, id)).collect();
+            for (key, record) in job.sticky_constraints(
+                LayoutSize { width, height },
+                LayoutPoint {
+                    x: LayoutUnit::from_f64(x, Rounding::Trunc)?,
+                    y: LayoutUnit::from_f64(y, Rounding::Trunc)?,
+                },
+            )? {
+                sticky.insert(ids[&key], (record.scroller.map(|k| ids[&k]), record));
+            }
+        }
         if fragmented {
             return Err(LayoutRefusal::UnsupportedFragmentation(
                 "a box divided across columns, which the recording holds as one frame",
@@ -712,6 +841,7 @@ fn judge(
                 .collect()
         };
         Ok::<_, LayoutRefusal>(Frames {
+            sticky,
             nodes: collect(keys),
             anonymous: collect(anonymous),
             absent_scroll,
@@ -720,16 +850,27 @@ fn judge(
         })
     }));
     match result {
-        Ok(Ok(frames)) => compare_frames(&expected, frames),
-        Ok(Err(LayoutRefusal::UnsupportedFragmentation(reason))) => Outcome::unsupported(reason),
-        Ok(Err(reason)) => Outcome::Differs(format!("solver refused: {reason:?}")),
+        Ok(Ok(frames)) => Ok(frames),
+        Ok(Err(LayoutRefusal::UnlinkedSolver(
+            reason @ ("sticky-columns" | "sticky-nested-or-inline" | "sticky-table"),
+        ))) => Err(Outcome::unsupported(reason)),
+        Ok(Err(LayoutRefusal::UnsupportedWritingMode)) => {
+            Err(Outcome::unsupported("UnsupportedWritingMode"))
+        }
+        Ok(Err(LayoutRefusal::UnsupportedFragmentation(reason))) => {
+            Err(Outcome::unsupported(reason))
+        }
+        Ok(Err(reason)) => Err(Outcome::Differs(format!("solver refused: {reason:?}"))),
         Err(message) => {
             let m = message
                 .downcast_ref::<String>()
                 .map(String::as_str)
                 .or_else(|| message.downcast_ref::<&str>().copied())
                 .unwrap_or("non-string panic");
-            Outcome::Differs(format!("panic {}", m.replace(['\r', '\t', '\n'], " ")))
+            Err(Outcome::Differs(format!(
+                "panic {}",
+                m.replace(['\r', '\t', '\n'], " ")
+            )))
         }
     }
 }
@@ -791,7 +932,12 @@ pub(super) fn field(
     }
 }
 
-fn compare(case: &Case, expected: &super::Expected, frames: &Frames, shift: f64) -> Outcome {
+pub(super) fn compare(
+    case: &Case,
+    expected: &super::Expected,
+    frames: &Frames,
+    shift: f64,
+) -> Outcome {
     let mut unit = None;
     let mut assertion = |id, edge, want, got| match field(case.rule, id, edge, want, got)? {
         Ok(detail) => {

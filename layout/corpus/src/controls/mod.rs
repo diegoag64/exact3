@@ -26,6 +26,8 @@ mod column_intrinsic;
 #[cfg(test)]
 mod column_nested;
 #[cfg(test)]
+mod column_overflow;
+#[cfg(test)]
 mod column_short;
 mod columns;
 #[cfg(test)]
@@ -48,7 +50,11 @@ mod flex_baseline;
 #[cfg(test)]
 mod flex_column_ratio;
 #[cfg(test)]
+mod flex_contribution;
+#[cfg(test)]
 mod floats;
+#[cfg(test)]
+mod grid_block_constraint;
 mod grid_span_limits;
 #[cfg(test)]
 mod grid_stretch;
@@ -91,6 +97,8 @@ mod vertical_align;
 mod viewport_direction;
 #[cfg(test)]
 mod wrapping;
+#[cfg(test)]
+mod writing_mode;
 
 use crate::property::Property;
 use exact_layout::{BoxStyle, FloatSide, LayoutUnit, TextStyle, UnicodeBidi};

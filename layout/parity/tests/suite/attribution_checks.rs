@@ -24,7 +24,7 @@ fn attribution_by_the_pinned_browser() {
     let refresh = std::env::var("EXACT_ATTRIBUTION_REFRESH").as_deref() == Ok("1");
     let drawn = match class.as_str() {
         "fairness" => attribution::matched_turns(300),
-        "differs" => attribution::differing_turns(&["differs", "departs"]),
+        "differs" => attribution::differing_turns(&["differs", "departs", "recording"]),
         other => panic!("unknown attribution class {other}"),
     };
     // `EXACT_ATTRIBUTION_PAGES=<directory>` writes each page, by digest, to
@@ -37,6 +37,12 @@ fn attribution_by_the_pinned_browser() {
     }
     let mut browser = attribution::Browser::start().unwrap();
     let results = attribution::attribute(&mut browser, &drawn).unwrap();
+    // Check for a measured departure before applying the recording-only rule.
+    let (drawn, results): (Vec<_>, Vec<_>) = drawn
+        .into_iter()
+        .zip(results)
+        .filter(|(d, a)| !d.recording_only || a.class == "departs")
+        .unzip();
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     let mut rows = Vec::new();
     // The document check, by cluster: every differing case is checked.
@@ -315,7 +321,28 @@ fn overflow_column_under_a_definite_height() {
         let d = attribution::draw("columns", (family, seed, rounds, false), turn, None);
         let page = browser.measure(&[d.page]).unwrap();
         assert_eq!(page[0][&1].scroll[0], width, "{family}/{seed:08x}");
+        let solved = super::engine::solved(&d.case).unwrap();
+        assert_eq!(solved.nodes[&1].0[4].round(), width, "{family}/{seed:08x}");
     }
+    let d = attribution::draw("columns", ("multicol", 0xae, 30, false), 14, None);
+    let measured = browser.measure(&[d.page]).unwrap();
+    let solved = super::engine::solved(&d.case).unwrap();
+    let root = &measured[0][&1];
+    let height = root.frame.unwrap()[3] - root.border[0] - root.border[2];
+    let port = solved.nodes[&1].1.unwrap()[3];
+    println!("multicol/000000ae turn 14 root port {height} solver {port}");
+    assert_eq!((height, port), (163.5, 272.5));
+}
+
+#[test]
+#[ignore = "requires the pinned browser and font"]
+fn flex_item_preferred_size_in_the_recorded_document() {
+    let mut browser = attribution::Browser::start().unwrap();
+    let d = attribution::draw("flex", ("random", 0x40, 40, false), 10, None);
+    let measured = browser.measure(&[d.page]).unwrap();
+    let solved = super::engine::solved(&d.case).unwrap();
+    assert_eq!(measured[0][&1].scroll[0], 364.);
+    assert_eq!(solved.nodes[&1].0[4].round(), measured[0][&1].scroll[0]);
 }
 
 /// The stored attribution, departures and ledger agree both ways and the

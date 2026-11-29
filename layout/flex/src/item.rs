@@ -34,7 +34,6 @@ pub(crate) struct Item {
     pub node: NodeKey,
     pub metrics: BoxMetrics,
     pub axis: usize, // main axis in the child's writing mode
-    pub swap: usize,
     pub margin: [U; 4],
     pub auto: [bool; 4],
     pub align: AlignItems,
@@ -124,7 +123,6 @@ impl Item {
             node,
             metrics,
             axis,
-            swap,
             margin,
             auto,
             align,
@@ -153,8 +151,7 @@ impl Item {
             }
             // Chrome preserves the content minimum for parallel,
             // non-replaced row items with a definite cross size.
-            let cross_max_caps_content =
-                replaced || a != 0 || self.swap != 0 || self.cross_size_suggestion.is_none();
+            let cross_max_caps_content = replaced || a != 0 || self.cross_size_suggestion.is_none();
             if let Some(upper) = self.metrics.max[cross]
                 .filter(|_| cross_max_caps_content)
                 .and_then(|max| self.metrics.ratio(s, a, max.max(self.metrics.min[cross])))
@@ -201,12 +198,11 @@ impl Item {
         c.inner[1 - c.main].map(|v| unit(i64::from(v.raw()) - self.margin_sum(c, 1 - c.main)))
     }
     pub fn base_space(&self, s: &BoxStyle, c: Container, env: EnvRevision) -> ConstraintSpace {
-        let basis = c.basis();
         let mut space = ConstraintSpace {
             writing: s.writing,
             env,
             new_formatting_context: true,
-            percent_basis: [basis[self.swap], basis[1 ^ self.swap]],
+            percent_basis: c.basis(),
             ..Default::default()
         };
         let b = 1 - self.axis;

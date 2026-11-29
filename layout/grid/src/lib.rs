@@ -394,9 +394,6 @@ impl GridFrame {
             ),
         );
         let margins = margin[axis][0] + margin[axis][1];
-        let orthogonal = (parent.writing.mode == WritingMode::HorizontalTb)
-            != (style.writing.mode == WritingMode::HorizontalTb);
-        let child_axis = if orthogonal { 1 - axis } else { axis };
         let (min_content, max_content) =
             match answer {
                 FrameAnswer::Intrinsic(sizes) => (sizes.min_content, sizes.max_content),
@@ -405,7 +402,7 @@ impl GridFrame {
                     self.measured_block &= fragment.proof != HeightProof::Unproved;
                     let size = logical_size(parent.writing, fragment.size)[axis];
                     let (align, _) = item_alignment(ctx.tree.style(ctx.node), style, axis);
-                    if axis == 1 && !orthogonal && align == AlignSelf::Baseline {
+                    if axis == 1 && align == AlignSelf::Baseline {
                         let row = self.range(item, axis);
                         if row.len() == 1
                             && !logical_sides(
@@ -430,10 +427,10 @@ impl GridFrame {
                 }
             };
         let calc = ctx.tree.calc_table();
-        let specified = resolve_length(style.size[child_axis], None, calc)?;
-        let authored_min = resolve_length(style.min_size[child_axis], None, calc)?;
+        let specified = resolve_length(style.size[axis], None, calc)?;
+        let authored_min = resolve_length(style.min_size[axis], None, calc)?;
         let mut min_size = authored_min;
-        let max_size = resolve_length(style.max_size[child_axis], None, calc)?;
+        let max_size = resolve_length(style.max_size[axis], None, calc)?;
         let padding =
             resolve_lengths(style.padding, [inline_basis; 4], calc)?.map(Option::unwrap_or_default);
         // A posted gutter lies between border and padding (CSS Overflow 3 §3).
@@ -443,8 +440,8 @@ impl GridFrame {
                 .chain(logical_sides(style.writing, sides(padding))[a])
                 .fold(LayoutUnit::ZERO, |sum, value| sum + value)
         };
-        let edges = axis_edges(child_axis);
-        if axis == 0 && !orthogonal && specified.is_none() {
+        let edges = axis_edges(axis);
+        if axis == 0 && specified.is_none() {
             if let Some(ratio) = AspectRatio::preferred(style.aspect_ratio)? {
                 if let Some(block_min) = resolve_length(style.min_size[1], None, calc)? {
                     let transferred =
@@ -454,7 +451,7 @@ impl GridFrame {
                 }
             }
         }
-        let outer_size = |v: LayoutUnit| style.specified_border_size(v, child_axis, edges);
+        let outer_size = |v: LayoutUnit| style.specified_border_size(v, axis, edges);
         let min_bound = min_size.map_or(edges, outer_size);
         let max_bound = max_size.map_or(LayoutUnit::MAX, outer_size).max(min_bound);
         let clamp = |size| {
@@ -465,10 +462,7 @@ impl GridFrame {
         };
         let min_content = clamp(min_content);
         let max_content = clamp(max_content).max(min_content);
-        let content_minimum = matches!(
-            style.overflow[child_axis],
-            Overflow::Visible | Overflow::Clip
-        );
+        let content_minimum = matches!(style.overflow[axis], Overflow::Visible | Overflow::Clip);
         let minimum = if let Some(size) = specified.or(min_size) {
             outer_size(size).min(max_bound)
         } else if content_minimum {
@@ -479,7 +473,7 @@ impl GridFrame {
         let contribution = Contribution {
             cap_automatic_minimum: content_minimum
                 && specified.is_none()
-                && style.min_size[child_axis] == LengthValue::Auto,
+                && style.min_size[axis] == LengthValue::Auto,
             minimum: minimum + margins,
             authored_minimum: authored_min.map_or(edges, outer_size) + margins,
             explicit_minimum: specified
@@ -500,7 +494,7 @@ impl GridFrame {
                     revised: None,
                 },
             );
-            self.row_dependent_columns |= row_dependent_ratio(style, orthogonal);
+            self.row_dependent_columns |= row_dependent_ratio(style);
         }
         self.axes[axis]
             .as_mut()
@@ -516,10 +510,7 @@ impl GridFrame {
     ) -> Result<(), UnitDiagnostic> {
         let item = self.item(index);
         let style = ctx.tree.style(item.node);
-        let writing = self.geometry.as_ref().unwrap().writing;
-        let orthogonal = (writing.mode == WritingMode::HorizontalTb)
-            != (style.writing.mode == WritingMode::HorizontalTb);
-        if !row_dependent_ratio(style, orthogonal) {
+        if !row_dependent_ratio(style) {
             return Ok(());
         }
         let calc = ctx.tree.calc_table();
@@ -535,10 +526,7 @@ impl GridFrame {
         } else {
             [LayoutUnit::ZERO; 2]
         };
-        let inline = ratio.transfer(
-            block - ratio_edges[1],
-            style.writing.mode == WritingMode::HorizontalTb,
-        ) + ratio_edges[0];
+        let inline = ratio.transfer(block - ratio_edges[1], true) + ratio_edges[0];
         let minimum = clamp_stretch(style, 0, inline, basis[0], basis[0], calc)?
             + area.margin[0][0].unwrap_or_default()
             + area.margin[0][1].unwrap_or_default();

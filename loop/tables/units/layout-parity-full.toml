@@ -1,7 +1,7 @@
 check = "cargo test --locked --release -p exact-layout-parity --test parity recorded_geometry_full"
-measured_ms = 7534
-budget_ms = 15100
-readings_ms = [6629, 7534, 6632, 6646, 6949]
+measured_ms = 43440
+budget_ms = 47800
+readings_ms = [42274, 43440, 42547, 42702, 41426]
 
 gate = false
 package = "exact-layout-parity"
@@ -40,4 +40,4 @@ paths = [
     "kernel/tests/it/support/reader.rs",
 ]
 
-reason = "All recorded layouts and generated mutation sequences run against their geometry oracles."
+reason = "All recorded layouts and generated mutation sequences run against their geometry oracles. The 800 newly comparable generated cases use 17374 ms of processor time. The budget allows ten percent above the largest full replay reading, rounded up to 100 ms."

@@ -59,6 +59,7 @@ pub struct LayoutWork {
     pub exclusion_visits: u32,
     pub column_answers: u32,
     pub column_placements: u32,
+    pub column_overflow_tracks: u32,
     /// Pieces of columns taken back from the container's column record.
     pub column_retained: u32,
 }
@@ -393,6 +394,13 @@ impl LayoutJob {
         if !self.tree.contains(q.node) {
             return Err(LayoutRefusal::UnknownNode);
         }
+        let writing = match &q.kind {
+            QuestionKind::Layout(space) | QuestionKind::Measure(space) => space.writing,
+            QuestionKind::Intrinsic(input) => input.writing,
+        };
+        if writing.mode != WritingMode::HorizontalTb || self.tree.vertical_boxes(q.node) != 0 {
+            return Err(LayoutRefusal::UnsupportedWritingMode);
+        }
         if self.tree.deps(q.node).nan_lengths != 0 {
             return Err(LayoutRefusal::InvalidLength(UnitDiagnostic::NanInput));
         }
@@ -419,7 +427,20 @@ impl LayoutJob {
                 if let Some(leaf) = self.registry.leaf.filter(|_| self.tree.leaves.is_some()) {
                     (leaf.apply_offer)(&self.tree, q.node, space)?;
                 }
-                let id = self.arena.intern_space(space, self.tree.deps(q.node));
+                let deps = self.tree.deps(q.node);
+                // The grid's row sizing reads the minimum offer even without a percentage.
+                let grid_reads;
+                let deps =
+                    if q.solver == Solver::Grid && space.available[1] == Available::MinContent {
+                        grid_reads = SubtreeDeps {
+                            available_block: 1,
+                            ..*deps
+                        };
+                        &grid_reads
+                    } else {
+                        deps
+                    };
+                let id = self.arena.intern_space(space, deps);
                 let epoch = self.tree.epoch(q.node);
                 if let Some((hit, _)) = cache.and_then(|c| c.lookup(q.solver, kind, (id, epoch))) {
                     self.arena.release_space(id);

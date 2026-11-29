@@ -118,6 +118,7 @@ keywords! {
         Table => "table", TableRow => "table-row", TableCell => "table-cell", Contents => "contents",
     }
     Position { Static => "static", Relative => "relative", Absolute => "absolute", Fixed => "fixed", Sticky => "sticky" }
+    WritingMode { HorizontalTb => "horizontal-tb", VerticalRl => "vertical-rl", VerticalLr => "vertical-lr" }
     Direction { Ltr => "ltr", Rtl => "rtl" }
     BoxSizing { ContentBox => "content-box", BorderBox => "border-box" }
     Overflow { Visible => "visible", Hidden => "hidden", Clip => "clip", Scroll => "scroll", Auto => "auto" }
@@ -917,6 +918,8 @@ properties! {
         Display::Contents => "contents", |b, _t| b.display == Display::Contents;
     Position(Position) "position", |v, b, _t| { b.position = *v; },
         Position::Absolute => "absolute", |b, _t| b.position == Position::Absolute;
+    WritingMode(WritingMode) "writing-mode", |v, b, _t| { b.writing.mode = *v; },
+        WritingMode::VerticalRl => "vertical-rl", |b, _t| b.writing.mode == WritingMode::VerticalRl;
     Direction(Direction) "direction", |v, b, _t| { b.writing.direction = *v; },
         Direction::Rtl => "rtl", |b, _t| b.writing.direction == Direction::Rtl;
     BoxSizing(BoxSizing) "box-sizing", |v, b, _t| { b.box_sizing = *v; },

@@ -52,9 +52,14 @@ pub struct Browser {
 
 impl Browser {
     pub fn start() -> Result<Self, String> {
+        Self::with_args(&[])
+    }
+
+    pub(super) fn with_args(args: &[&str]) -> Result<Self, String> {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("attribution.mjs");
         let mut child = Command::new("bun")
             .arg(script)
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -82,6 +87,16 @@ impl Browser {
             return Err("browser exited before replying; see its diagnostic".into());
         }
         Ok(line.trim_end().to_owned())
+    }
+
+    pub(super) fn sticky(&mut self, cases: Vec<Value>) -> Vec<String> {
+        writeln!(
+            self.input.as_mut().unwrap(),
+            "{}",
+            serde_json::json!({"sticky": cases})
+        )
+        .unwrap();
+        serde_json::from_str(&self.line().unwrap()).unwrap()
     }
 
     /// Each page's elements by node id.
@@ -610,6 +625,7 @@ pub fn world(
 
 /// One drawn turn, ready to measure.
 pub struct Drawn {
+    pub recording_only: bool,
     pub id: String,
     pub turn: usize,
     pub case: Case,
@@ -635,6 +651,7 @@ pub fn draw(
     });
     let (page, case, expected) = drawn.expect("the world has the turn");
     Drawn {
+        recording_only: false,
         id: id.to_owned(),
         turn,
         case,
@@ -646,6 +663,7 @@ pub fn draw(
 
 pub fn clone_case(case: &Case) -> Case {
     Case {
+        layout_starts: case.layout_starts.clone(),
         nodes: case.nodes.clone(),
         offer: case.offer,
         advance: case.advance,
@@ -892,7 +910,9 @@ pub fn matched_turns(limit: usize) -> Vec<Drawn> {
             continue;
         };
         generated::walk(family, seed, rounds, baseline, |turn, case, expected| {
-            if engine::with_expected(case, 0., expected) == Outcome::Matched {
+            if engine::with_expected(case, 0., expected) == Outcome::Matched
+                && super::clamp_evidence::effect(case, None).cause.is_none()
+            {
                 let key = format!("{family} {}", engine::context(case));
                 by_context
                     .entry(key)
@@ -944,9 +964,16 @@ pub fn differing_turns(states: &[&str]) -> Vec<Drawn> {
             }
             let world = world(id, &entries)?;
             // A departure's detail carries the browser control after the difference.
-            let difference = detail.split("; browser ").next().unwrap();
+            let difference = detail
+                .strip_prefix("differs ")
+                .unwrap_or(detail)
+                .split("; browser ")
+                .next()
+                .unwrap();
             let turn = difference_turn(difference)?;
-            Some(draw(id, world, turn, Some(difference)))
+            let mut drawn = draw(id, world, turn, Some(difference));
+            drawn.recording_only = state == "recording";
+            Some(drawn)
         })
         .collect()
 }

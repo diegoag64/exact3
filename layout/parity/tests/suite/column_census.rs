@@ -206,15 +206,7 @@ impl Census {
         if !uses.active {
             return;
         }
-        let class = match outcome {
-            Outcome::Matched => "matched",
-            Outcome::Differs(_) => "differs",
-            Outcome::Unsupported(_) => "unsupported",
-            Outcome::Partial(_) => "partial",
-            Outcome::Derived(_) => "derived",
-            Outcome::Unit(_) => "unit",
-            Outcome::Departs(_) => "departs",
-        };
+        let class = outcome.fields().0;
         *self.classes.entry((source, class)).or_default() += 1;
         for (property, value) in &uses.properties {
             *self

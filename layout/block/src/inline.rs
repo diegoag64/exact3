@@ -68,6 +68,38 @@ pub(crate) fn paragraph(
     Box::new(Paragraph::new(ctx, start, text, intrinsic))
 }
 
+struct ClampedParagraph(Paragraph, std::num::NonZeroU32);
+
+pub(crate) fn clamped_paragraph(
+    ctx: &StepContext<'_>,
+    start: LayoutPoint,
+    text: Option<NodeKey>,
+    intrinsic: bool,
+) -> Box<dyn InlinePhase> {
+    match ctx.tree.paragraph_limit(ctx.node) {
+        Some(limit) => Box::new(ClampedParagraph(
+            Paragraph::new(ctx, start, text, intrinsic),
+            limit,
+        )),
+        None => paragraph(ctx, start, text, intrinsic),
+    }
+}
+
+impl InlinePhase for ClampedParagraph {
+    fn step(
+        &mut self,
+        frame: &mut BlockFrame,
+        ctx: &StepContext<'_>,
+        budget: &mut Budget,
+    ) -> InlineStep {
+        let paragraph = &mut self.0;
+        if paragraph.emit.is_none() && paragraph.committed == self.1.get() as usize {
+            return paragraph.finish_pass(frame);
+        }
+        paragraph.step(frame, ctx, budget)
+    }
+}
+
 impl InlinePhase for Paragraph {
     fn step(
         &mut self,
@@ -637,16 +669,6 @@ impl Paragraph {
                 }
                 InlineStep::Work(FrameStep::Continue)
             }
-            Ready::Ready(None) if f.intrinsic() && !self.min_pass => {
-                f.intrinsics.max_content = f.intrinsics.max_content.max(self.intrinsic_width);
-                self.min_pass = true;
-                self.intrinsic_width = Z;
-                self.committed = 0;
-                self.prepared = None;
-                self.shifts = None;
-                self.job = LineJob::default();
-                InlineStep::Work(FrameStep::Continue)
-            }
             Ready::Ready(None) if !self.deferred.is_empty() => {
                 let (_, node) = self.deferred.pop_front().unwrap();
                 match Child::new(f, ctx, node) {
@@ -655,13 +677,26 @@ impl Paragraph {
                 }
                 InlineStep::Work(FrameStep::Continue)
             }
-            Ready::Ready(None) => {
-                if f.intrinsic() {
-                    f.intrinsics.min_content = f.intrinsics.min_content.max(self.intrinsic_width);
-                }
-                f.font_services = self.shaper.services.take();
-                InlineStep::Done
+            Ready::Ready(None) => self.finish_pass(f),
+        }
+    }
+
+    fn finish_pass(&mut self, f: &mut BlockFrame) -> InlineStep {
+        if f.intrinsic() && !self.min_pass {
+            f.intrinsics.max_content = f.intrinsics.max_content.max(self.intrinsic_width);
+            self.min_pass = true;
+            self.intrinsic_width = Z;
+            self.committed = 0;
+            self.prepared = None;
+            self.shifts = None;
+            self.job = LineJob::default();
+            InlineStep::Work(FrameStep::Continue)
+        } else {
+            if f.intrinsic() {
+                f.intrinsics.min_content = f.intrinsics.min_content.max(self.intrinsic_width);
             }
+            f.font_services = self.shaper.services.take();
+            InlineStep::Done
         }
     }
 }

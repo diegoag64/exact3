@@ -32,7 +32,8 @@ pub(super) fn layout(
     flex: SolverFactory,
 ) -> Result<(Frames, Intervals), String> {
     let mut tree = SimpleTree::default();
-    let (style, text) = viewport().computed(Direction::Ltr, &TextStyle::default(), Display::Block);
+    let (style, text) =
+        viewport().computed(Default::default(), &TextStyle::default(), Display::Block);
     let shell = tree.insert(None, style);
     tree.set_text_style(shell, text);
     // Tree key index to measured box.
@@ -79,7 +80,7 @@ fn insert(
         ..Node::default()
     };
     let (mut style, mut text) = node.computed(
-        tree.style(parent).writing.direction,
+        tree.style(parent).writing,
         tree.text_style(parent),
         tree.style(parent).display,
     );

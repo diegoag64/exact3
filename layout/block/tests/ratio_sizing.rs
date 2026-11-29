@@ -177,6 +177,13 @@ fn ratio_cross_caps_distinguish_rows_columns_and_orthogonal_items() {
         }
         tree.insert(Some(item), child);
         let mut job = session(tree);
+        if orthogonal {
+            assert_eq!(
+                job.start(root, space(150), Solver::Flex),
+                Err(LayoutRefusal::UnsupportedWritingMode)
+            );
+            continue;
+        }
         job.start(root, space(150), Solver::Flex).unwrap();
         let accepted = finish(&mut job, 1);
         let parent = job.arena().get(accepted.root);

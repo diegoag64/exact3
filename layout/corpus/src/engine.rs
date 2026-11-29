@@ -498,7 +498,7 @@ fn insert(
 ) -> Result<(), String> {
     let index = inline.len();
     let (mut style, text_style) = node.computed(
-        tree.style(parent).writing.direction,
+        tree.style(parent).writing,
         tree.text_style(parent),
         tree.style(parent).display,
     );
@@ -679,7 +679,8 @@ fn build(
     math_argument: Option<usize>,
 ) -> Result<(SimpleTree, NodeKey, Vec<bool>, Vec<NodeKey>, Features), String> {
     let mut tree = SimpleTree::default();
-    let (style, text) = viewport().computed(Direction::Ltr, &TextStyle::default(), Display::Block);
+    let (style, text) =
+        viewport().computed(Default::default(), &TextStyle::default(), Display::Block);
     let root = tree.insert(None, style);
     tree.set_text_style(root, text);
     let mut inline = Vec::new();

@@ -504,3 +504,33 @@ fn cyclic_branches_honour_their_ignore_flags() {
         "cyclic maximum then cyclic preferred"
     );
 }
+
+#[test]
+fn a_vertical_measured_leaf_refuses_before_reading_its_measurement() {
+    struct Leaf(Rc<Cell<u32>>);
+    impl MeasureLeaf for Leaf {
+        fn measure(&self, _: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
+            self.0.set(self.0.get() + 1);
+            Ok(LeafMetrics::fixed([px(12), px(7)]))
+        }
+    }
+    let calls = Rc::new(Cell::new(0));
+    let mut tree = SimpleTree::default();
+    let leaf = tree.insert(None, BoxStyle::default());
+    post(&mut tree, leaf, Rc::new(Leaf(calls.clone())));
+    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let accepted = layout(&mut job, leaf).unwrap();
+    let before = calls.get();
+    assert!(before > 0);
+    job.write(move |tree| {
+        let mut style = tree.style(leaf).clone();
+        style.writing.mode = WritingMode::VerticalLr;
+        tree.set_style(leaf, style);
+    });
+    assert_eq!(
+        layout(&mut job, leaf),
+        Err(LayoutRefusal::UnsupportedWritingMode)
+    );
+    assert_eq!(calls.get(), before);
+    assert_eq!(job.accepted_root(), Some(accepted));
+}

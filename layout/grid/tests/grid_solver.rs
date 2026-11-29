@@ -1206,21 +1206,15 @@ fn an_absolute_grid_margin_absorbs_free_space_before_alignment() {
 }
 
 #[test]
-fn a_vertical_grid_transfers_its_ratio_to_physical_width() {
+fn a_vertical_grid_is_refused_at_dispatch() {
     for mode in [WritingMode::VerticalRl, WritingMode::VerticalLr] {
         let mut grid = source(vec![], vec![]);
         grid.writing.mode = mode;
-        grid.size[0] = LengthValue::Px(100.);
-        grid.aspect_ratio = Some(AspectRatio::new(2., 1.));
         let (tree, root, _) = fixture(grid, 0);
         let mut job = LayoutJob::new(1, 1, tree, registry());
-        let (id, _, _) = run(&mut job, root, 1);
         assert_eq!(
-            job.arena().get(id).size,
-            LayoutSize {
-                width: px(200),
-                height: px(100)
-            }
+            job.start(root, ConstraintSpace::default(), Solver::Grid),
+            Err(LayoutRefusal::UnsupportedWritingMode)
         );
     }
 }
@@ -1426,4 +1420,50 @@ fn grid_center_truncates_an_odd_negative_half_to_the_layout_unit() {
     let mut job = LayoutJob::new(1, 1, tree, registry());
     let (id, _, _) = run(&mut job, root, 1);
     assert_eq!(geometry(&job, id)[0].0, LayoutPoint::default());
+}
+
+#[test]
+fn a_block_min_content_offer_keeps_flexible_rows_at_their_bases() {
+    let row = GridTrackSize::Fr(1.);
+    let (mut tree, root, children) = fixture(source(vec![], vec![row.clone(), row]), 2);
+    for (node, height) in children.into_iter().zip([10., 30.]) {
+        let mut style = tree.style(node).clone();
+        style.size[1] = LengthValue::Px(height);
+        tree.set_style(node, style);
+    }
+    assert_eq!(
+        tree.deps(root).available_block,
+        0,
+        "only the grid rule retains this offer"
+    );
+    let mut job = LayoutJob::new(1, 1, tree, registry());
+    for (offer, expected) in [
+        (Available::MaxContent, 60),
+        (Available::MinContent, 40),
+        (Available::MaxContent, 60),
+    ] {
+        job.start(
+            root,
+            ConstraintSpace {
+                available: [Available::Definite(px(50)), offer],
+                ..Default::default()
+            },
+            Solver::Grid,
+        )
+        .unwrap();
+        loop {
+            match job.step(&mut Budget::new(128)) {
+                Poll::Done(result) => {
+                    assert_eq!(
+                        job.arena().get(result.root).size.height,
+                        px(expected),
+                        "{offer:?}"
+                    );
+                    break;
+                }
+                Poll::Yielded => (),
+                _ => panic!("expected grid layout"),
+            }
+        }
+    }
 }

@@ -844,39 +844,16 @@ fn a_relative_flex_item_unions_shifted_overflow_with_its_in_flow_margin_box() {
 }
 
 #[test]
-fn insets_use_the_vertical_containing_blocks_logical_start_sides() {
-    for (mode, direction, dx, dy) in [
-        (WritingMode::VerticalRl, Direction::Ltr, -11., 5.),
-        (WritingMode::VerticalRl, Direction::Rtl, -11., -17.),
-        (WritingMode::VerticalLr, Direction::Ltr, 7., 5.),
-        (WritingMode::VerticalLr, Direction::Rtl, 7., -17.),
-    ] {
-        for flex_direction in [
-            FlexDirection::Row,
-            FlexDirection::RowReverse,
-            FlexDirection::ColumnReverse,
-        ] {
-            let writing = Writing { mode, direction };
-            let parent = BoxStyle {
-                writing,
-                flex_direction,
-                size: [LengthValue::Px(100.); 2],
-                ..container()
-            };
-            let child = BoxStyle {
-                writing,
-                position: Position::Relative,
-                inset: [5., 11., 17., 7.].map(LengthValue::Px),
-                ..item(20.)
-            };
-            let plain = BoxStyle {
-                position: Position::Static,
-                ..child.clone()
-            };
-            let before = children(&solve(parent.clone(), &[plain]))[0].0;
-            let after = children(&solve(parent, &[child]))[0].0;
-            assert_eq!((after.x - before.x, after.y - before.y), (px(dx), px(dy)));
-        }
+fn a_vertical_flex_offer_is_refused_at_dispatch() {
+    for mode in [WritingMode::VerticalRl, WritingMode::VerticalLr] {
+        let (tree, root) = flat(container(), &[item(20.)]);
+        let mut job = LayoutJob::new(1, 1, tree, SolverRegistry::new(flex_factory));
+        let mut space = ConstraintSpace::default();
+        space.writing.mode = mode;
+        assert_eq!(
+            job.start(root, space, Solver::Flex),
+            Err(LayoutRefusal::UnsupportedWritingMode)
+        );
     }
 }
 

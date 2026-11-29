@@ -373,3 +373,77 @@ fn editing_a_paragraph_evicts_old_shapes() {
     let (_, request) = wait_shape(&mut job);
     assert_eq!(&*request.paragraph, "initial");
 }
+
+#[test]
+fn dispatch_refusal_preserves_the_root_until_a_vertical_box_leaves_layout() {
+    let (mut job, root) = session(7, "root", 0.);
+    start(&mut job, root);
+    let accepted = run(&mut job).root;
+    job.write(move |tree| {
+        let parent = tree.insert(Some(root), BoxStyle::default());
+        let mut vertical = BoxStyle::default();
+        vertical.writing.mode = WritingMode::VerticalRl;
+        tree.insert(Some(parent), vertical);
+    });
+    for solver in [Solver::Block, Solver::Flex, Solver::Grid, Solver::Columns] {
+        assert_eq!(
+            job.start(root, ConstraintSpace::default(), solver),
+            Err(LayoutRefusal::UnsupportedWritingMode)
+        );
+        assert_eq!(job.accepted_root(), Some(accepted));
+    }
+    let parent = job.tree().children(root)[0];
+    job.write(move |tree| {
+        tree.set_style(
+            parent,
+            BoxStyle {
+                display: Display::None,
+                ..Default::default()
+            },
+        )
+    });
+    start(&mut job, root);
+    run(&mut job);
+    job.write(move |tree| tree.set_style(parent, BoxStyle::default()));
+    assert_eq!(
+        job.start(root, ConstraintSpace::default(), Solver::Block),
+        Err(LayoutRefusal::UnsupportedWritingMode)
+    );
+    job.write(move |tree| tree.remove(parent));
+    start(&mut job, root);
+    run(&mut job);
+}
+
+#[test]
+fn vertical_contents_counts_only_text_that_produces_a_box() {
+    let (mut job, root) = session(1, "root", 0.);
+    job.write(move |tree| {
+        let mut style = BoxStyle {
+            display: Display::Contents,
+            ..Default::default()
+        };
+        style.writing.mode = WritingMode::VerticalRl;
+        let wrapper = tree.insert(Some(root), style);
+        tree.set_text(wrapper, " ".into());
+    });
+    start(&mut job, root);
+    let accepted = run(&mut job).root;
+    let wrapper = job.tree().children(root)[0];
+    job.write(move |tree| {
+        tree.set_text_style(
+            wrapper,
+            TextStyle {
+                white_space: WhiteSpace::Pre,
+                ..Default::default()
+            },
+        )
+    });
+    assert_eq!(
+        job.start(root, ConstraintSpace::default(), Solver::Block),
+        Err(LayoutRefusal::UnsupportedWritingMode)
+    );
+    assert_eq!(job.accepted_root(), Some(accepted));
+    job.write(move |tree| tree.set_text(wrapper, String::new()));
+    start(&mut job, root);
+    run(&mut job);
+}

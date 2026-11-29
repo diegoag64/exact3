@@ -296,14 +296,10 @@ impl LeafFrame {
             resolve_lengths(style.padding, [space.percent_basis[0]; 4], calc)?
                 .map(|p| p.unwrap_or(ZERO).max(ZERO));
         let border = style.padding_edge_inset();
-        let mut edges = [
+        let edges = [
             left + right + border.left + border.right,
             top + bottom + border.top + border.bottom,
         ];
-        let vertical = space.writing.mode != WritingMode::HorizontalTb;
-        if vertical {
-            edges.swap(0, 1);
-        }
         let content = |values| -> Result<_, UnitDiagnostic> {
             let values = resolve_lengths(values, space.percent_basis, calc)?;
             Ok([0, 1].map(|a| {
@@ -345,7 +341,7 @@ impl LeafFrame {
             _ => None,
         };
         let positioned = matches!(style.position, Position::Absolute | Position::Fixed);
-        let opposed = if vertical { [0, 2] } else { [3, 1] };
+        let opposed = [3, 1];
         if positioned
             && !style.leaf_sizing.is_replaced()
             && opposed.iter().all(|&i| style.inset[i] != LengthValue::Auto)
@@ -489,14 +485,8 @@ impl LeafFrame {
         } else {
             self.read(ctx, final_known)?.baseline
         };
-        let baseline = baseline.map(|b| {
-            b + match space.writing.mode {
-                WritingMode::HorizontalTb => top + border.top,
-                WritingMode::VerticalRl => right + border.right,
-                WritingMode::VerticalLr => left + border.left,
-            }
-        });
-        let [width, height] = if vertical { [size[1], size[0]] } else { size };
+        let baseline = baseline.map(|b| b + top + border.top);
+        let [width, height] = size;
         Ok(FrameAnswer::Layout(ctx.arena.insert(Fragment {
             node: ctx.node,
             key: ctx.key.unwrap(),

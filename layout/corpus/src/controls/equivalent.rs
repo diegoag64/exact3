@@ -310,7 +310,7 @@ fn swap_box_sizing(node: &mut Node) -> usize {
     .map(|kinds| kinds.iter().map(|&k| px(node, k)).sum::<Option<i32>>());
     let edges = if node.element == Element::Button {
         let (style, _) = node.computed(
-            Direction::Ltr,
+            Default::default(),
             &exact_layout::TextStyle::default(),
             Display::Block,
         );

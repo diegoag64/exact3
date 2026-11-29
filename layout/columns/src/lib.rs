@@ -25,15 +25,9 @@ pub fn columns_factory(
     let space = match kind {
         QuestionKind::Layout(space) | QuestionKind::Measure(space) => space,
         QuestionKind::Intrinsic(input) => {
-            if input.writing.mode != WritingMode::HorizontalTb {
-                return Err(LayoutRefusal::UnsupportedWritingMode);
-            }
             return Ok(Box::new(intrinsic::Intrinsic::new(*input)));
         }
     };
-    if space.writing.mode != WritingMode::HorizontalTb {
-        return Err(LayoutRefusal::UnsupportedWritingMode);
-    }
     Ok(Box::new(Columns::new(
         space.clone(),
         matches!(kind, QuestionKind::Measure(_)),
@@ -365,7 +359,26 @@ impl Columns {
     }
 
     /// Ends the current row and asks for the spanner after it, if any.
-    fn end_row(&mut self, ctx: &StepContext<'_>) -> FrameStep {
+    fn end_row(&mut self, ctx: &StepContext<'_>, _budget: &mut Budget) -> FrameStep {
+        let tracks = self.tracks.as_ref().unwrap();
+        if self.metrics.definite[1] && i64::from(self.column) >= tracks.count && tracks.width > ZERO
+        {
+            let origin = self.position(ctx.tree.style(ctx.node));
+            #[cfg(debug_assertions)]
+            let before = self.scroll.visits();
+            self.scroll.include(
+                LayoutRect {
+                    width: tracks.width,
+                    height: self.available_block,
+                    ..Default::default()
+                },
+                origin,
+            );
+            #[cfg(debug_assertions)]
+            {
+                _budget.layout_work.column_overflow_tracks += self.scroll.visits() - before;
+            }
+        }
         self.row = self.row + self.available_block;
         let segment = self.segments[self.segment].clone();
         let content = ctx.arena.get(self.content.unwrap());
@@ -660,7 +673,7 @@ impl Columns {
                 self.resume = next;
                 FrameStep::Continue
             }
-            None => self.end_row(ctx),
+            None => self.end_row(ctx, budget),
         })
     }
 }
@@ -702,7 +715,7 @@ impl SolverFrame for Columns {
                 let content = ctx.arena.get(self.content.unwrap());
                 let segment = self.segments[self.segment].clone();
                 if segment.is_empty() {
-                    return self.end_row(ctx);
+                    return self.end_row(ctx, budget);
                 }
                 if let Some(step) = self.take_back(ctx, budget) {
                     return step;
@@ -751,7 +764,7 @@ impl SolverFrame for Columns {
                         self.resume = next;
                         FrameStep::Continue
                     }
-                    None => self.end_row(ctx),
+                    None => self.end_row(ctx, budget),
                 }
             }
             Phase::Spanner => self.place_spanner(ctx),

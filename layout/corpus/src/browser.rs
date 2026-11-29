@@ -241,7 +241,7 @@ mod tests {
                 "unexpected browser admission for {row:?}"
             );
         }
-        assert_eq!(rows.len(), 85);
+        assert_eq!(rows.len(), 86);
     }
 
     #[test]
@@ -345,5 +345,49 @@ mod tests {
             None,
             "{expected:?}\n{actual:?}"
         );
+    }
+    #[test]
+    #[ignore = "requires the pinned browser and font"]
+    fn browser_grid_block_size_keywords() {
+        let mut docs = vec![];
+        let mut labels = vec![];
+        for host in ["flex", "absolute", "grid"] {
+            for row in [
+                "auto",
+                "min-content",
+                "max-content",
+                "minmax(0,max-content)",
+                "1fr",
+            ] {
+                for item in ["width:60px;aspect-ratio:3/2", "width:20px;line-height:12px"] {
+                    labels.push((host, row, item));
+                    for keyword in ["min-content", "max-content"] {
+                        let (parent, child) = match host {
+                            "flex" => (
+                                "display:flex;flex-direction:column;height:7px".into(),
+                                format!("flex:0 0 {keyword}"),
+                            ),
+                            "absolute" => (
+                                "position:relative".into(),
+                                format!("position:absolute;height:{keyword}"),
+                            ),
+                            _ => (
+                                format!("display:grid;grid-template-rows:{keyword}"),
+                                String::new(),
+                            ),
+                        };
+                        docs.push(format!(r#"<div><div style="{parent}"><div data-box="0" style="display:grid;width:60px;grid-template-rows:{row} {row};{child}"><div data-box="1" style="{item}">aa aa aa</div><div data-box="2" style="height:7px"></div></div></div></div>"#));
+                    }
+                }
+            }
+        }
+        let mut browser = Browser::start_for(crate::ranges::CORPORA[1]).unwrap();
+        let measured = browser.request(json!({ "documents": docs })).unwrap();
+        let pairs = measured.as_array().unwrap().chunks_exact(2);
+        assert_eq!(pairs.len(), labels.len());
+        for (pair, label) in pairs.zip(labels) {
+            assert!(pair[0][0]["f"][3].as_i64().unwrap() > 0, "{label:?}");
+            assert_eq!(pair[0], pair[1], "{label:?}");
+        }
     }
 }

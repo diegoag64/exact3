@@ -1,7 +1,7 @@
 use crate::property::{Kind, Property, Size};
 use exact_layout::{
-    AlignSelf, BoxSizing, BoxStyle, Direction, Display, GridAlignment, LayoutSides, LayoutUnit,
-    LeafMetrics, LeafSizing, Overflow, Position, TextAlign, TextStyle, UnicodeBidi, VerticalAlign,
+    AlignSelf, BoxSizing, BoxStyle, Display, GridAlignment, LayoutSides, LayoutUnit, LeafMetrics,
+    LeafSizing, Overflow, Position, TextAlign, TextStyle, UnicodeBidi, VerticalAlign,
 };
 use std::{fmt::Write, num::NonZeroU16};
 
@@ -118,7 +118,7 @@ impl Node {
     /// blockified (CSS Display 3 §2.7), as the browser computes them.
     pub fn computed(
         &self,
-        direction: Direction,
+        writing: exact_layout::Writing,
         inherited: &TextStyle,
         parent: Display,
     ) -> (BoxStyle, TextStyle) {
@@ -126,7 +126,7 @@ impl Node {
             display: self.element.display(),
             ..BoxStyle::default()
         };
-        style.writing.direction = direction;
+        style.writing = writing;
         // `align-items` and `justify-items` compute to `normal` initially.
         style.grid_container.align_items = GridAlignment::Standard(AlignSelf::Normal);
         style.grid_container.justify_items = GridAlignment::Standard(AlignSelf::Normal);

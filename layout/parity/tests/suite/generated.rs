@@ -1,4 +1,7 @@
-use super::{column_census, engine, style_census, Case, Digest, Node, Outcome};
+use super::{
+    clamp_evidence, clamp_verdicts, column_census, engine, style_census, Case, Digest, Node,
+    Outcome,
+};
 use exact_kernel::{
     AlignItems, Dimension, Display, FlexDirection, JustifyContent, Kernel, NodeType, Offer, Op,
     Overflow, PositionType, PropId, StyleId, StyleProps,
@@ -36,22 +39,116 @@ pub struct Reading {
     /// The digest of the first differing turn's browser page.
     pub difference_page: Option<u64>,
     pub accepted: usize,
+    pub recording_turns: usize,
+    pub recording_comparison: bool,
+    pub clamp_verdict: Option<clamp_verdicts::Row>,
     pub matched: usize,
     pub units: usize,
     pub turns: usize,
+    pub layouts: usize,
+    pub most_layouts_per_turn: usize,
     pub digest: Digest,
     pub columns: column_census::Uses,
     pub styles: style_census::Uses,
 }
 
-pub fn run(
-    family: &str,
-    seed: u64,
-    rounds: usize,
-    baseline: bool,
-    observe_columns: bool,
-) -> Reading {
-    judge(inputs(family, seed, rounds, baseline), observe_columns)
+struct Publication {
+    frames: Result<engine::Frames, Outcome>,
+    clamp_input: Option<u64>,
+    controls: clamp_evidence::Controls,
+}
+
+/// Both comparison modes use the same document settings. Keep only the current
+/// seed's distinct node lists, and compare each turn to its own kernel frames.
+#[derive(Default)]
+pub struct Replay {
+    seed: Option<(String, u64)>,
+    publications: std::collections::HashMap<Vec<Node>, Publication>,
+}
+
+impl Replay {
+    pub fn run(
+        &mut self,
+        world: (&str, u64, usize, bool),
+        observe_columns: bool,
+        stored: Option<&clamp_verdicts::Row>,
+    ) -> Reading {
+        let inputs = self.start(world);
+        judge(self, inputs, observe_columns, stored)
+    }
+
+    pub fn controls(&mut self, world: (&str, u64, usize, bool)) -> Option<clamp_verdicts::Row> {
+        let mut evidence = clamp_verdicts::Turns::default();
+        let inputs = self.start(world);
+        walk_world(inputs, |turn, k, case, _| {
+            if !case.recording_clamp {
+                return;
+            }
+            let publication = self.publication(&case);
+            let (Ok(frames), Some(_)) = (&publication.frames, publication.clamp_input) else {
+                return;
+            };
+            let result = engine::compare(&case, &kernel_frames(k, &case.nodes), frames, 0.);
+            publication.observe(
+                &mut evidence,
+                clamp_verdicts::Source::Controls,
+                turn,
+                &case,
+                &result,
+            );
+        });
+        evidence.finish()
+    }
+
+    fn start(&mut self, world: (&str, u64, usize, bool)) -> ProofCounts {
+        let (family, seed, rounds, baseline) = world;
+        if !self
+            .seed
+            .as_ref()
+            .is_some_and(|(f, n)| f == family && *n == seed)
+        {
+            self.publications.clear();
+            self.seed = Some((family.into(), seed));
+        }
+        inputs(family, seed, rounds, baseline)
+    }
+
+    fn publication(&mut self, case: &Case) -> &mut Publication {
+        if !self.publications.contains_key(&case.nodes) {
+            let frames = engine::frames(case);
+            let clamp_input = frames.as_ref().ok().and_then(|f| f.clamp_input(case));
+            self.publications.insert(
+                case.nodes.clone(),
+                Publication {
+                    frames,
+                    clamp_input,
+                    controls: Default::default(),
+                },
+            );
+        }
+        self.publications.get_mut(&case.nodes).unwrap()
+    }
+}
+
+impl Publication {
+    fn observe(
+        &mut self,
+        evidence: &mut clamp_verdicts::Turns,
+        source: clamp_verdicts::Source<'_>,
+        turn: usize,
+        case: &Case,
+        result: &Outcome,
+    ) -> bool {
+        self.clamp_input.is_some_and(|input| {
+            evidence.observe(source, turn, result, input, |difference| {
+                let frames = self.frames.as_ref().expect("clamp geometry was published");
+                self.controls
+                    .observed(case, &engine::Solved::from_frames(frames), difference)
+                    .cause
+                    .is_some()
+            })
+        })
+    }
 }
 
 fn inputs(family: &str, seed: u64, rounds: usize, baseline: bool) -> ProofCounts {
@@ -76,7 +173,7 @@ fn walk_world(
         first,
         rounds,
     }: ProofCounts,
-    mut visit: impl FnMut(usize, &Kernel, Case),
+    mut visit: impl FnMut(usize, &Kernel, Case, bool),
 ) {
     let mut k = Kernel::with_monospace();
     k.apply(0, 0, &first).unwrap();
@@ -85,11 +182,12 @@ fn walk_world(
         if turn > 0 {
             world.mutate();
         }
+        let changed = turn == 0 || world.log[applied..].iter().any(|batch| !batch.is_empty());
         for batch in &world.log[applied..] {
             k.apply(0, applied as u64, batch).unwrap();
             applied += 1;
         }
-        visit(turn, &k, kernel_case(&k));
+        visit(turn, &k, kernel_case(&k), changed);
     }
 }
 
@@ -129,9 +227,10 @@ pub fn walk(
     baseline: bool,
     mut visit: impl FnMut(usize, &Case, &dyn Fn() -> super::Expected),
 ) {
-    walk_world(inputs(family, seed, rounds, baseline), |turn, k, case| {
-        visit(turn, &case, &|| kernel_frames(k, &case.nodes))
-    });
+    walk_world(
+        inputs(family, seed, rounds, baseline),
+        |turn, k, case, _| visit(turn, &case, &|| kernel_frames(k, &case.nodes)),
+    );
 }
 
 fn dimension(d: &Dimension) -> String {
@@ -218,6 +317,7 @@ fn kernel_case(k: &Kernel) -> Case {
     let mut stack = vec![1];
     while let Some(id) = stack.pop() {
         let n = k.node(id).unwrap();
+        case.recording_clamp |= n.style.line_clamp > 0;
         stack.extend(n.children().into_iter().rev());
         case.nodes.push(Node {
             id,
@@ -254,7 +354,13 @@ fn kernel_frames(k: &Kernel, nodes: &[Node]) -> super::Expected {
         .collect()
 }
 
-fn judge(inputs: ProofCounts, observe_columns: bool) -> Reading {
+fn judge(
+    replay: &mut Replay,
+    inputs: ProofCounts,
+    observe_columns: bool,
+    stored: Option<&clamp_verdicts::Row>,
+) -> Reading {
+    let mut evidence = clamp_verdicts::Turns::default();
     let mut first_missing = None;
     let mut first_partial = None;
     let mut first_unit = None;
@@ -265,11 +371,19 @@ fn judge(inputs: ProofCounts, observe_columns: bool) -> Reading {
     let mut matched = 0;
     let mut units = 0;
     let mut visited = 0;
+    let mut layouts = 0;
+    let mut most_layouts_per_turn = 0;
+    let mut recording_turns = 0;
+    let mut recording_difference = false;
     let mut context = String::new();
     let mut columns = column_census::Uses::default();
     let mut styles = style_census::Uses::default();
     let mut style_reader = style_census::Reader::default();
-    walk_world(inputs, |turn, k, case| {
+    let mut reference = None;
+    walk_world(inputs, |turn, k, case, changed| {
+        if changed {
+            reference = None;
+        }
         visited += 1;
         if observe_columns {
             columns.extend(column_census::Uses::read(&case));
@@ -278,11 +392,28 @@ fn judge(inputs: ProofCounts, observe_columns: bool) -> Reading {
         if turn == 0 {
             context = engine::context(&case).to_string();
         }
-        let result = engine::with_expected(&case, 0., || kernel_frames(k, &case.nodes));
+        let publication = replay.publication(&case);
+        let result = match &publication.frames {
+            Ok(frames) => {
+                let expected = reference.get_or_insert_with(|| kernel_frames(k, &case.nodes));
+                engine::compare(&case, expected, frames, 0.)
+            }
+            Err(outcome) => outcome.clone(),
+        };
+        let recording_only = publication.observe(
+            &mut evidence,
+            clamp_verdicts::Source::Stored(stored),
+            turn,
+            &case,
+            &result,
+        );
+        layouts += case.layout_starts.get();
+        most_layouts_per_turn = most_layouts_per_turn.max(case.layout_starts.get());
+        recording_turns += usize::from(recording_only);
         if !matches!(result, Outcome::Unsupported(_)) {
             accepted += 1;
         }
-        if result == Outcome::Matched {
+        if result == Outcome::Matched && !recording_only {
             matched += 1;
         }
         if matches!(result, Outcome::Unit(_)) {
@@ -292,6 +423,7 @@ fn judge(inputs: ProofCounts, observe_columns: bool) -> Reading {
         match result {
             Outcome::Differs(why) => {
                 if first_difference.is_none() {
+                    recording_difference = recording_only;
                     difference_page =
                         Some(super::departures::digest(&super::departures::page(&case)));
                 }
@@ -325,6 +457,7 @@ fn judge(inputs: ProofCounts, observe_columns: bool) -> Reading {
             }
             Outcome::Matched => (),
             Outcome::Derived(why) => panic!("a generated world derives no field: {why}"),
+            Outcome::Recording(_) => unreachable!("classified after comparing all turns"),
             Outcome::Departs(why) => panic!("a turn is never classified a departure: {why}"),
         }
     });
@@ -333,7 +466,15 @@ fn judge(inputs: ProofCounts, observe_columns: bool) -> Reading {
         .or(first_partial)
         .or(first_unit)
         .unwrap_or((context, Outcome::Matched));
+    let recorded = match &outcome {
+        Outcome::Differs(_) => recording_difference,
+        Outcome::Matched => recording_turns > 0,
+        _ => false,
+    };
     Reading {
+        clamp_verdict: evidence.finish(),
+        recording_comparison: recorded,
+        recording_turns,
         context,
         outcome,
         difference_page,
@@ -341,6 +482,8 @@ fn judge(inputs: ProofCounts, observe_columns: bool) -> Reading {
         matched,
         units,
         turns: visited,
+        layouts,
+        most_layouts_per_turn,
         digest,
         columns,
         styles,
@@ -571,7 +714,7 @@ fn generated_relative_root_is_placed_by_its_margins() {
 fn generated_scroll_extent_names_unsupported_projection_inputs() {
     for (css, feature) in [
         ("direction:rtl", "scroll extent writing mode"),
-        ("writing-mode:vertical-rl", "scroll extent writing mode"),
+        ("writing-mode:vertical-rl", "UnsupportedWritingMode"),
         (
             "border-style-right:solid;border-width-right:3px",
             "scroll extent end border",
@@ -739,4 +882,62 @@ fn print_world_turn() {
     );
     let page = super::departures::page(&case);
     println!("page {:016x} {page}", super::departures::digest(&page));
+}
+
+#[test]
+fn standard_paragraph_clamp_matches_the_recorded_text_measurement() {
+    for width in [24., 36.] {
+        for limit in [1, 2, 8] {
+            let mut style = StyleProps::default();
+            style.display = Display::Block;
+            style.width = Dimension::Points(width);
+            style.font_size = 10.;
+            style.line_clamp = limit;
+            for id in [
+                StyleId::Display,
+                StyleId::Width,
+                StyleId::FontSize,
+                StyleId::LineClamp,
+            ] {
+                style.mask.set(id);
+            }
+            let mut k = Kernel::with_monospace();
+            k.apply(
+                0,
+                0,
+                &[
+                    Op::CreateView {
+                        id: 1,
+                        node_type: NodeType::Text,
+                    },
+                    Op::SetStyle {
+                        id: 1,
+                        patch: Box::new(style),
+                    },
+                    Op::SetProp {
+                        id: 1,
+                        prop: PropId::Text,
+                        value: "xx xx xx xx xx".into(),
+                    },
+                    Op::AttachRoot { id: 1 },
+                ],
+            )
+            .unwrap();
+            let mut case = kernel_case(&k);
+            case.expected = kernel_frames(&k, &case.nodes);
+            assert_eq!(evaluate(&case), Outcome::Matched, "{width}px {limit} lines");
+            if limit == 1 {
+                case.nodes[0].css = case.nodes[0]
+                    .css
+                    .split(';')
+                    .filter(|d| !d.starts_with("line-clamp:"))
+                    .collect::<Vec<_>>()
+                    .join(";");
+                assert!(
+                    matches!(evaluate(&case), Outcome::Differs(why) if why.contains("height")),
+                    "lost line limit at {width}px"
+                );
+            }
+        }
+    }
 }

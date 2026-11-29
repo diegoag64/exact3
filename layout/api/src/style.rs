@@ -555,6 +555,7 @@ pub trait LayoutTree {
     fn has_measured_leaf(&self, node: NodeKey) -> bool;
     fn text_style(&self, node: NodeKey) -> &TextStyle;
     fn text(&self, node: NodeKey) -> &str;
+    fn paragraph_limit(&self, node: NodeKey) -> Option<std::num::NonZeroU32>;
     fn epoch(&self, node: NodeKey) -> Epoch;
     fn deps(&self, node: NodeKey) -> &SubtreeDeps;
     fn calc_table(&self) -> &CalcTable;
@@ -596,14 +597,16 @@ impl BoxChildren {
 /// Whether a node's own text generates a box: text that is not only white
 /// space the node's `white-space` collapses away (CSS Text 3 §4.1.1).
 pub fn rendered_text(tree: &dyn LayoutTree, node: NodeKey) -> bool {
-    let text = tree.text(node);
+    renders_text(tree.text(node), tree.text_style(node).white_space)
+}
+fn renders_text(text: &str, white_space: WhiteSpace) -> bool {
     let collapses = matches!(
-        tree.text_style(node).white_space,
+        white_space,
         WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine
     );
     let blank = |c: char| {
         matches!(c, ' ' | '\t' | '\u{c}' | '\r')
-            || (c == '\n' && tree.text_style(node).white_space != WhiteSpace::PreLine)
+            || (c == '\n' && white_space != WhiteSpace::PreLine)
     };
     !text.is_empty() && !(collapses && text.chars().all(blank))
 }
@@ -614,10 +617,19 @@ struct TreeNode {
     style: BoxStyle,
     text_style: TextStyle,
     text: String,
+    paragraph_limit: Option<std::num::NonZeroU32>,
     epoch: Epoch,
     deps: SubtreeDeps,
+    vertical_boxes: u32,
     /// The style of the node's anonymous text box.
     anonymous: Box<BoxStyle>,
+}
+fn vertical_box(style: &BoxStyle, text: &str, white_space: WhiteSpace) -> u32 {
+    u32::from(
+        style.writing.mode != WritingMode::HorizontalTb
+            && style.display != Display::None
+            && (style.display != Display::Contents || renders_text(text, white_space)),
+    )
 }
 fn anonymous_style(style: &BoxStyle) -> Box<BoxStyle> {
     Box::new(BoxStyle {
@@ -628,6 +640,8 @@ fn anonymous_style(style: &BoxStyle) -> Box<BoxStyle> {
 }
 #[derive(Default)]
 pub struct SimpleTree {
+    #[cfg(test)]
+    vertical_visits: usize,
     /// The dependencies of every anonymous text box: none.
     anonymous_deps: SubtreeDeps,
     pub(crate) leaves: Option<Box<dyn crate::leaf::LeafTable>>,
@@ -681,19 +695,50 @@ impl SimpleTree {
             next = n.parent;
         }
     }
+    pub(crate) fn vertical_boxes(&self, k: NodeKey) -> u32 {
+        if k.is_anonymous_text() {
+            return u32::from(self.style(k).writing.mode != WritingMode::HorizontalTb);
+        }
+        let node = self.node(k);
+        if node.style.display == Display::None {
+            0
+        } else {
+            node.vertical_boxes
+        }
+    }
+    fn adjust_vertical(&mut self, mut parent: Option<NodeKey>, old: u32, new: u32) {
+        if old == new {
+            return;
+        }
+        while let Some(key) = parent {
+            #[cfg(test)]
+            {
+                self.vertical_visits += 1;
+            }
+            let n = self.node_mut(key);
+            n.vertical_boxes = n.vertical_boxes - old + new;
+            if n.style.display == Display::None {
+                break;
+            }
+            parent = n.parent;
+        }
+    }
     pub fn insert(&mut self, parent: Option<NodeKey>, mut style: BoxStyle) -> NodeKey {
         if let Some(p) = parent {
             self.node(p);
         }
         style.overflow = Overflow::computed_pair(style.overflow);
         let deps = style.dependencies(&self.calc);
+        let vertical_boxes = vertical_box(&style, "", WhiteSpace::Normal);
         let n = TreeNode {
+            vertical_boxes,
             parent,
             children: vec![],
             anonymous: anonymous_style(&style),
             style,
             text_style: TextStyle::default(),
             text: String::new(),
+            paragraph_limit: None,
             epoch: self.turn,
             deps,
         };
@@ -710,6 +755,7 @@ impl SimpleTree {
         };
         if let Some(p) = parent {
             self.node_mut(p).children.push(key);
+            self.adjust_vertical(Some(p), 0, vertical_boxes);
             self.adjust(Some(p), SubtreeDeps::default(), deps);
             self.touch(p);
         }
@@ -719,12 +765,32 @@ impl SimpleTree {
         style.overflow = Overflow::computed_pair(style.overflow);
         let old = self.style(k).dependencies(&self.calc);
         let new = style.dependencies(&self.calc);
-        self.node_mut(k).anonymous = anonymous_style(&style);
-        self.node_mut(k).style = style;
+        let visible = self.vertical_boxes(k);
+        let node = self.node_mut(k);
+        node.vertical_boxes = node.vertical_boxes
+            - vertical_box(&node.style, &node.text, node.text_style.white_space)
+            + vertical_box(&style, &node.text, node.text_style.white_space);
+        node.anonymous = anonymous_style(&style);
+        node.style = style;
+        self.adjust_vertical(self.parent(k), visible, self.vertical_boxes(k));
         self.adjust(Some(k), old, new);
         self.touch(k);
     }
+    /// Limit this node's paragraph to its first lines. Descendants do not inherit it.
+    pub fn set_paragraph_limit(&mut self, key: NodeKey, limit: Option<std::num::NonZeroU32>) {
+        let node = self.node_mut(key);
+        if node.paragraph_limit != limit {
+            node.paragraph_limit = limit;
+            self.touch(key);
+        }
+    }
     pub fn set_text(&mut self, k: NodeKey, text: String) {
+        let n = self.node(k);
+        let (old, new) = (
+            vertical_box(&n.style, &n.text, n.text_style.white_space),
+            vertical_box(&n.style, &text, n.text_style.white_space),
+        );
+        self.adjust_vertical(Some(k), old, new);
         self.node_mut(k).text = text;
         self.touch(k)
     }
@@ -746,6 +812,10 @@ impl SimpleTree {
                 table.set(k, Some(None));
             }
         }
+        let n = self.node(k);
+        let before = vertical_box(&n.style, &n.text, n.text_style.white_space);
+        let after = vertical_box(&n.style, &n.text, style.white_space);
+        self.adjust_vertical(Some(k), before, after);
         self.node_mut(k).text_style = style;
         self.adjust(Some(k), old, new);
         self.touch(k)
@@ -753,6 +823,7 @@ impl SimpleTree {
     fn detach(&mut self, k: NodeKey) {
         if let Some(p) = self.parent(k) {
             self.node_mut(p).children.retain(|&child| child != k);
+            self.adjust_vertical(Some(p), self.vertical_boxes(k), 0);
             self.adjust(Some(p), *self.deps(k), SubtreeDeps::default());
             self.touch(p);
             self.node_mut(k).parent = None;
@@ -769,6 +840,7 @@ impl SimpleTree {
         self.detach(k);
         self.node_mut(k).parent = Some(p);
         self.node_mut(p).children.insert(index, k);
+        self.adjust_vertical(Some(p), 0, self.vertical_boxes(k));
         self.adjust(Some(p), SubtreeDeps::default(), *self.deps(k));
         self.touch(p);
     }
@@ -826,6 +898,9 @@ impl LayoutTree for SimpleTree {
     fn text_style(&self, k: NodeKey) -> &TextStyle {
         &self.node(k).text_style
     }
+    fn paragraph_limit(&self, k: NodeKey) -> Option<std::num::NonZeroU32> {
+        self.node(k).paragraph_limit
+    }
     fn text(&self, k: NodeKey) -> &str {
         &self.node(k).text
     }
@@ -845,6 +920,40 @@ impl LayoutTree for SimpleTree {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vertical_writes_visit_only_the_affected_ancestor_path() {
+        for depth in [8, 64] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, BoxStyle::default());
+            let mut leaf = root;
+            for _ in 0..depth {
+                tree.insert(Some(root), BoxStyle::default());
+                leaf = tree.insert(Some(leaf), BoxStyle::default());
+            }
+            assert_eq!(tree.vertical_visits, 0);
+            for repeated in [false, true] {
+                let mut vertical = tree.style(leaf).clone();
+                vertical.writing.mode = WritingMode::VerticalRl;
+                let start = std::time::Instant::now();
+                let before = tree.vertical_visits;
+                tree.set_style(leaf, vertical.clone());
+                if repeated {
+                    tree.set_style(leaf, BoxStyle::default());
+                    tree.set_style(leaf, vertical);
+                }
+                let visits = tree.vertical_visits - before;
+                println!(
+                    "depth {depth}, repeated {repeated}, {visits} ancestor visits, {:?}",
+                    start.elapsed()
+                );
+                assert_eq!(tree.vertical_boxes(root), 1);
+                assert_eq!(visits <= depth, !repeated);
+                assert_eq!(visits, if repeated { 3 * depth } else { depth });
+                tree.set_style(leaf, BoxStyle::default());
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

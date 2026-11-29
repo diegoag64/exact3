@@ -48,8 +48,7 @@ impl Intrinsic {
         replaced: bool,
     ) {
         let c = self.c;
-        let a = item.swap;
-        let basis = item.base.map(|v| v + item.metrics.edges[a]);
+        let basis = item.base.map(|v| v + item.metrics.edges[0]);
         if c.main == 0 {
             item.supply_content(s, sizes.min_content, sizes.max_content, replaced);
         }
@@ -57,7 +56,7 @@ impl Intrinsic {
             .into_iter()
             .enumerate()
         {
-            let mut value = contribution.max(item.metrics.size[a].unwrap_or(ZERO));
+            let mut value = item.metrics.size[0].unwrap_or(contribution);
             if c.main == 0 {
                 if let Some(base) = basis {
                     if s.flex_grow == 0. && (i == 1 || parent.flex_wrap == FlexWrap::Nowrap) {
@@ -67,12 +66,10 @@ impl Intrinsic {
                         value = value.max(base);
                     }
                 }
-            } else if let Some(v) = item.metrics.size[a] {
-                value = v;
             }
-            let mut border = item.metrics.clamp(a, value);
+            let mut border = item.metrics.clamp(0, value);
             if c.main == 0 {
-                border = border.max(item.minimum.unwrap_or(ZERO) + item.metrics.edges[a]);
+                border = border.max(item.minimum.unwrap_or(ZERO) + item.metrics.edges[0]);
             }
             let outer = i64::from(border.raw()) + item.margin_sum(c, 0);
             let sum = c.main == 0 && (i == 1 || parent.flex_wrap == FlexWrap::Nowrap);
@@ -98,15 +95,8 @@ impl Intrinsic {
         let parent = ctx.tree.style(ctx.node);
         if let Some(item) = self.pending.take() {
             let s = ctx.tree.style(item.node);
-            let sizes = match child_answer(ctx) {
-                FrameAnswer::Intrinsic(v) => v,
-                FrameAnswer::Layout(id) => {
-                    let n = dimensions(ctx.arena.get(id).size, self.c.writing)[0];
-                    MinMaxSizes {
-                        min_content: n,
-                        max_content: n,
-                    }
-                }
+            let FrameAnswer::Intrinsic(sizes) = child_answer(ctx) else {
+                panic!("expected an intrinsic inline contribution")
             };
             let replaced = s.leaf_sizing.is_replaced();
             self.accumulate(item, s, parent, sizes, replaced);
@@ -124,18 +114,14 @@ impl Intrinsic {
                         Ok(item) => item,
                         Err(error) => return error.into(),
                     };
-                    let question = if self.c.main == 0 && item.swap == 0 && item.minimum.is_none() {
+                    let question = if self.c.main == 0 && item.minimum.is_none() {
                         item.content_question(s, self.c, ctx, self.input.env, None)
                     } else {
                         let space = item.base_space(s, self.c, self.input.env);
                         Question {
                             node,
                             solver: solver(s),
-                            kind: if item.swap == 0 {
-                                QuestionKind::Intrinsic(intrinsic_input(ctx.tree, node, &space))
-                            } else {
-                                QuestionKind::Measure(space)
-                            },
+                            kind: QuestionKind::Intrinsic(intrinsic_input(ctx.tree, node, &space)),
                         }
                     };
                     self.pending = Some(item);

@@ -914,3 +914,113 @@ fn scroll_overflow_visits_each_emitted_line_once() {
         }
     }
 }
+
+#[test]
+fn the_standard_clamp_commits_only_the_requested_lines() {
+    let limit = 2u32;
+    for n in [8, 64] {
+        for seeded in [false, true] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, sized(50., 5.));
+            tree.set_text_style(
+                root,
+                TextStyle {
+                    white_space: WhiteSpace::Pre,
+                    ..Default::default()
+                },
+            );
+            tree.set_text(root, vec!["x"; n].join("\n"));
+            tree.set_paragraph_limit(root, (!seeded).then(|| limit.try_into().unwrap()));
+            let reg = registry().with_configured_factory(|question| {
+                Some(Ok(Box::new(
+                    exact_layout_block::BlockFrame::new(&question.kind).with_paragraph_clamping(),
+                )))
+            });
+            let mut job = LayoutJob::new(1, 1, tree, reg);
+            let (_, reading) = measure(&mut job, root, Solver::Block, 50, Operation::Lines);
+            println!("{n} source lines, limit {limit}, seed {seeded}: {reading:?}");
+            assert_eq!(reading.visits <= limit, !seeded);
+            assert_eq!(reading.visits, if seeded { n as u32 } else { limit });
+            assert!(reading.charges <= 128 + 96 * n as u32);
+            let (_, retained) = measure(&mut job, root, Solver::Block, 50, Operation::Lines);
+            assert_eq!(retained.visits, 0);
+            job.write(move |tree| tree.set_paragraph_limit(root, std::num::NonZeroU32::new(1)));
+            let (id, edited) = measure(&mut job, root, Solver::Block, 50, Operation::Lines);
+            assert_eq!(edited.visits, 1);
+            assert_eq!(line_summaries(job.arena(), &job.arena().get(id)).len(), 1);
+        }
+    }
+}
+
+#[test]
+fn an_unread_block_minimum_reuses_the_layout() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, sized(30., 17.));
+    let mut job = session(tree);
+    let mut previous = None;
+    for block in [
+        Available::MaxContent,
+        Available::MinContent,
+        Available::MaxContent,
+    ] {
+        let mut offer = space(30);
+        offer.available[1] = block;
+        job.start(root, offer, Solver::Block).unwrap();
+        let current = finish(&mut job, 8).root;
+        if let Some(previous) = previous {
+            assert_eq!(
+                current, previous,
+                "the block size and its inputs are unchanged"
+            );
+        }
+        previous = Some(current);
+    }
+}
+
+#[test]
+fn intrinsic_flex_item_bounds_use_the_existing_item_visits() {
+    for n in [8u32, 64] {
+        for seeded in [false, true] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, sized(4096., 40.));
+            let row = tree.insert(
+                Some(root),
+                BoxStyle {
+                    display: Display::Flex,
+                    position: Position::Absolute,
+                    ..block()
+                },
+            );
+            for _ in 0..n {
+                let item = tree.insert(
+                    Some(row),
+                    BoxStyle {
+                        size: [LengthValue::Px(7.5), LengthValue::Auto],
+                        max_size: [LengthValue::Px(43.), LengthValue::Auto],
+                        flex_grow: 2.,
+                        ..block()
+                    },
+                );
+                tree.set_text(item, "northbound".into());
+            }
+            let factories = if seeded {
+                seeded_registry(Operation::FlexColumns)
+            } else {
+                registry()
+            };
+            let mut job = LayoutJob::new(1, 1, tree, factories);
+            let (result, reading) =
+                measure(&mut job, root, Solver::Block, 4096, Operation::FlexColumns);
+            let row = job.arena().get(result).children.get(0).unwrap().fragment;
+            assert_eq!(job.arena().get(row).size.width.raw(), 480 * n as i32);
+            println!("{n} preferred flex items, seed {seeded}: {reading:?}");
+            check_bound(&reading, n..=8 * n, 512 + 512 * n, seeded);
+            assert_eq!(
+                measure(&mut job, root, Solver::Block, 4096, Operation::FlexColumns)
+                    .1
+                    .visits,
+                0
+            );
+        }
+    }
+}

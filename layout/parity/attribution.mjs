@@ -152,6 +152,30 @@ function measurePages({pages, fullAdvance}) {
     });
 }
 
+function stickyPositions(cases) {
+    return cases.map(({html, scroller, offsets, boxes, outer}) => {
+        document.documentElement.style.overflow = scroller ? "hidden" : "auto";
+        document.body.style.overflow = scroller ? "hidden" : "visible";
+        document.body.innerHTML = html;
+        const port = scroller ? document.getElementById("n" + scroller) : document.scrollingElement;
+        if (outer) {
+            const ancestor = document.getElementById("n" + outer);
+            ancestor.scrollTo(31, 57);
+            if (ancestor.scrollTop !== 57) throw new Error("outer scroller did not move");
+        }
+        return offsets.map(([x, y]) => {
+            port.scrollTo(x, y);
+            const origin = scroller ? port.getBoundingClientRect() : {x: 0, y: 0};
+            const at = [port.scrollLeft, port.scrollTop];
+            const rects = boxes.map(id => {
+                const r = document.getElementById("n" + id).getBoundingClientRect();
+                return id + "=" + [r.x - origin.x + at[0], r.y - origin.y + at[1], r.width, r.height].join(",");
+            });
+            return at.join(",") + ":" + rects.join(" ");
+        }).join("|");
+    });
+}
+
 // Reachable offsets on each physical axis. Restore the inner scroller
 // before measuring its parent or the next sibling.
 function scrollIntervals(pages) {
@@ -211,8 +235,8 @@ async function measure(chrome, font) {
         process.stdout.write(await evaluate(loadFont, { base64: font.toString("base64"), width, height }) + "\n");
         const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
         for await (const line of lines) {
-            const { pages, intervals, fullAdvance } = JSON.parse(line);
-            const value = intervals ? await evaluate(scrollIntervals, intervals) : await evaluate(measurePages, { pages, fullAdvance });
+            const { pages, intervals, fullAdvance, sticky } = JSON.parse(line);
+            const value = sticky ? await evaluate(stickyPositions, sticky) : intervals ? await evaluate(scrollIntervals, intervals) : await evaluate(measurePages, { pages, fullAdvance });
             await new Promise((resolve, reject) => {
                 process.stdout.write(JSON.stringify(value) + "\n", error => error ? reject(error) : resolve());
             });

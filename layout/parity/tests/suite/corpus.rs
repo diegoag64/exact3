@@ -363,8 +363,9 @@ pub fn fixture(file: &str, line: &str, variant: Variant) -> RecordedCase {
     let relative = is_position && matches!(variant, Variant::Original);
     // These captures measure from the offer, whose inline direction is the
     // root's. The root's margins take part in its viewport placement.
-    case.root_margins =
-        relative || (file == "browser_block_justify.tsv" && matches!(variant, Variant::Original));
+    case.root_margins = relative
+        || (file == "browser_sticky.tsv" && f[3] == "0")
+        || (file == "browser_block_justify.tsv" && matches!(variant, Variant::Original));
     case.flex_root_in_viewport = relative;
     let css = |s: &str| {
         if relative && !s.split(';').any(|d| d.starts_with("position:")) {
@@ -399,7 +400,7 @@ pub fn fixture(file: &str, line: &str, variant: Variant) -> RecordedCase {
             case.columns = Some(super::columns::Capture::parse(&f[3..6]));
         }
         "browser_paint_order.tsv" => case.extra = "paint-order".into(),
-        "browser_sticky.tsv" => case.extra = "sticky".into(),
+        "browser_sticky.tsv" => case.sticky = Some(super::sticky::Capture::parse(f[3], f[4])),
         "browser_host_block.tsv" => {
             if f[3] != "-" {
                 case.extra = "host-block".into();

@@ -29,9 +29,10 @@ fn fixture(n: u16) -> (LayoutJob, NodeKey, NodeKey) {
     (LayoutJob::new(1, 1, tree, registry), root, center.unwrap())
 }
 
-fn read(job: &mut LayoutJob, root: NodeKey) -> ([u32; 3], AcceptedLayout) {
+fn read(job: &mut LayoutJob, root: NodeKey) -> ([u32; 3], AcceptedLayout, u32) {
     job.start(root, space(400), Solver::Block).unwrap();
     let mut work = [0; 3];
+    let mut tracks = 0;
     loop {
         let mut budget = Budget::new(8);
         let answer = job.step(&mut budget);
@@ -40,8 +41,9 @@ fn read(job: &mut LayoutJob, root: NodeKey) -> ([u32; 3], AcceptedLayout) {
         work[0] += scan.child_questions;
         work[1] += scan.column_answers;
         work[2] += scan.column_placements;
+        tracks += scan.column_overflow_tracks;
         match answer {
-            Poll::Done(layout) => return (work, layout),
+            Poll::Done(layout) => return (work, layout, tracks),
             Poll::Yielded => (),
             other => panic!("{other:?}"),
         }
@@ -57,11 +59,12 @@ fn sequential_column_work_counts_passes_and_exposes_edit_reflow() {
     for n in [8, 64] {
         let (mut job, root, center) = fixture(n);
         let start = Instant::now();
-        let (cold, _) = read(&mut job, root);
+        let (cold, _, tracks) = read(&mut job, root);
         let cold_time = start.elapsed();
+        assert_eq!(tracks, 0);
 
         let (mut other, root2, _) = fixture(n);
-        let (repeated, _) = read(&mut other, root2);
+        let (repeated, _, _) = read(&mut other, root2);
         let n = u32::from(n);
         assert!(holds(n, n, cold), "{cold:?}");
         assert!(!holds(n, n, std::array::from_fn(|i| cold[i] + repeated[i])));
@@ -73,12 +76,43 @@ fn sequential_column_work_counts_passes_and_exposes_edit_reflow() {
             tree.set_style(center, style);
         });
         let start = Instant::now();
-        let (edit, layout) = read(&mut job, root);
+        let (edit, layout, _) = read(&mut job, root);
         let edit_time = start.elapsed();
         let root = job.arena().get(layout.root);
         let center_fragment = root.children.get(n as usize / 2).unwrap().fragment;
         assert_eq!(job.arena().get(center_fragment).size.width, px(3));
         assert_eq!(root.children.len(), n as usize);
         println!("{n} columns: cold {cold:?} {cold_time:?}; single edit {edit:?} {edit_time:?}");
+    }
+}
+
+#[test]
+fn one_track_bounds_a_whole_row_of_overflow_columns() {
+    for n in [8, 64] {
+        let make = || {
+            let (mut job, root, _) = fixture(n);
+            job.write(move |tree| {
+                let mut style = tree.style(root).clone();
+                style.column_style_mut().count = NonZeroU16::new(2);
+                tree.set_style(root, style);
+            });
+            (job, root)
+        };
+        for repeat in [false, true] {
+            let start = Instant::now();
+            let (mut job, root) = make();
+            let (_, _, mut tracks) = read(&mut job, root);
+            if repeat {
+                let (mut duplicate, root) = make();
+                tracks += read(&mut duplicate, root).2;
+            }
+            assert_eq!(tracks <= 1, !repeat);
+            assert_eq!(tracks, 1 + u32::from(repeat));
+            assert_eq!(read(&mut job, root).2, 0);
+            println!(
+                "{n} columns, repeated {repeat}, {tracks} overflow tracks, {:?}",
+                start.elapsed()
+            );
+        }
     }
 }

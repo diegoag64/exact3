@@ -83,6 +83,7 @@ impl<'a> Census<'a> {
             Outcome::Matched
             | Outcome::Unsupported(_)
             | Outcome::Derived(_)
+            | Outcome::Recording(_)
             | Outcome::Departs(_) => return,
         };
         let field = match outcome {

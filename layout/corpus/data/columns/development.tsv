@@ -1,23 +1,23 @@
 # family	matched	differs	refused	trapped	unpublished
-columns	349	25	126	0	0
-all	349	25	126	0	0
+columns	353	21	126	0	0
+all	353	21	126	0	0
 # differing documents that also hold an unpublished inline box	0
 # variety	documents	layout shapes	topologies
 columns	500	308	276
 # stratum	matched	differs	refused	trapped	unpublished
 one visible box	0	0	0	0	0
 an authored zero width or height	0	0	0	0	0
-an empty leaf box	348	25	126	0	0
+an empty leaf box	352	21	126	0	0
 text at line-height: normal	0	0	0	0	0
-a percentage that is not a binary fraction	94	6	43	0	0
-right-to-left	191	16	87	0	0
+a percentage that is not a binary fraction	95	5	43	0	0
+right-to-left	194	13	87	0	0
 a reversed flex axis	0	0	0	0	0
 # scenario	matched	differs	refused	trapped	unpublished
 fixed-blocks	100	0	0	0	0
 balanced-blocks	100	0	0	0	0
 text-and-breaks	75	8	17	0	0
-mixed-content	50	11	39	0	0
-nested-contexts	24	6	70	0	0
+mixed-content	53	8	39	0	0
+nested-contexts	25	5	70	0	0
 # refusal reason	count
 UnsupportedFragmentation("a cloned box decoration across a column boundary")	28
 UnsupportedFragmentation("a float across a column boundary")	27
@@ -213,7 +213,7 @@ UnsupportedFragmentation("side-by-side flex or grid items across a column bounda
 14185	columns	matched
 14186	columns	matched
 14187	columns	refused	UnsupportedFragmentation("a cloned box decoration across a column boundary")
-14188	columns	differs	0 scroll-width 1060 873
+14188	columns	matched
 14189	columns	refused	UnsupportedFragmentation("side-by-side flex or grid items across a column boundary")
 14190	columns	matched
 14191	columns	matched
@@ -224,7 +224,7 @@ UnsupportedFragmentation("side-by-side flex or grid items across a column bounda
 14196	columns	matched
 14197	columns	refused	UnsupportedFragmentation("a cloned box decoration across a column boundary")
 14198	columns	matched
-14199	columns	differs	1 scroll-width 5866 5449
+14199	columns	matched
 14200	columns	matched
 14201	columns	matched
 14202	columns	matched
@@ -383,7 +383,7 @@ UnsupportedFragmentation("side-by-side flex or grid items across a column bounda
 14355	columns	matched
 14356	columns	matched
 14357	columns	matched
-14358	columns	differs	0 scroll-width 223 146
+14358	columns	matched
 14359	columns	refused	UnsupportedFragmentation("a nested multi-column container in a balanced row")
 14360	columns	matched
 14361	columns	matched
@@ -463,7 +463,7 @@ UnsupportedFragmentation("side-by-side flex or grid items across a column bounda
 14435	columns	matched
 14436	columns	matched
 14437	columns	matched
-14438	columns	differs	0 scroll-width 2350 2173
+14438	columns	matched
 14439	columns	refused	UnsupportedFragmentation("side-by-side flex or grid items across a column boundary")
 14440	columns	matched
 14441	columns	matched

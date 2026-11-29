@@ -221,6 +221,7 @@ fn grid_alignment(value: &str) -> Result<GridAlignment, Missing> {
 }
 
 pub struct Computed {
+    pub paragraph_limit: Option<std::num::NonZeroU32>,
     pub style: BoxStyle,
     pub text: TextStyle,
     containing_effect: bool,
@@ -275,6 +276,7 @@ pub fn compute_for_node_with_columns(
     let mut widths = [3.; 4];
     let mut painted = [false; 4];
     let mut columns = [false; 2];
+    let mut paragraph_limit = None;
     let mut justify_items = "normal";
     let mut justify_self = "auto";
     let mut align_self = "auto";
@@ -318,7 +320,7 @@ pub fn compute_for_node_with_columns(
                     "static" => Position::Static,
                     "absolute" => Position::Absolute,
                     "fixed" => Position::Fixed,
-                    "sticky" => return Err("sticky"),
+                    "sticky" => Position::Sticky,
                     _ => panic!("position {v}"),
                 }
             }
@@ -521,11 +523,12 @@ pub fn compute_for_node_with_columns(
                 }
             }
             "break-before" | "break-after" | "break-inside" | "widows" | "orphans" => (),
-            // The recording's paragraph clamp is the standard property, which
-            // the pinned browser ignores; the solver lays out only the legacy
-            // clamp, as the corpus does, and refuses this spelling by key.
-            "line-clamp" if v == "0" => (),
-            "line-clamp" => return Err("line-clamp"),
+            "line-clamp" => {
+                paragraph_limit = match v {
+                    "none" | "0" => None,
+                    _ => Some(v.parse().map_err(|_| "line-clamp")?),
+                };
+            }
             "appearance" if matches!(v, "auto" | "none") => (),
             "zoom" => return Err("zoom"),
             // Areas are not lowered by this parser.
@@ -664,6 +667,7 @@ pub fn compute_for_node_with_columns(
         left,
     };
     Ok(Computed {
+        paragraph_limit,
         style: s,
         text: t,
         containing_effect: ancestor_effect || effect.is_some(),

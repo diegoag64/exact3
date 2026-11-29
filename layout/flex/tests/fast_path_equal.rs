@@ -198,6 +198,9 @@ impl LayoutTree for AdmissionView<'_> {
     fn text_style(&self, n: NodeKey) -> &TextStyle {
         self.tree.text_style(n)
     }
+    fn paragraph_limit(&self, n: NodeKey) -> Option<std::num::NonZeroU32> {
+        self.tree.paragraph_limit(n)
+    }
     fn text(&self, n: NodeKey) -> &str {
         self.tree.text(n)
     }

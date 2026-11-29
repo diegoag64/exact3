@@ -13,26 +13,21 @@ use exact_layout::{Direction, Display, TextStyle};
 fn engine_rows(document: &Node) -> Vec<Vec<String>> {
     fn visit(
         node: &Node,
-        direction: Direction,
+        writing: exact_layout::Writing,
         text: &TextStyle,
         parent: Display,
         rows: &mut Vec<Vec<String>>,
     ) {
-        let (style, text) = node.computed(direction, text, parent);
+        let (style, text) = node.computed(writing, text, parent);
         rows.push(computed::engine(&style, &text));
         for child in &node.children {
-            visit(child, style.writing.direction, &text, style.display, rows);
+            visit(child, style.writing, &text, style.display, rows);
         }
     }
-    let (root, text) = viewport().computed(Direction::Ltr, &TextStyle::default(), Display::Block);
+    let (root, text) =
+        viewport().computed(Default::default(), &TextStyle::default(), Display::Block);
     let mut rows = Vec::new();
-    visit(
-        document,
-        root.writing.direction,
-        &text,
-        root.display,
-        &mut rows,
-    );
+    visit(document, root.writing, &text, root.display, &mut rows);
     rows
 }
 
@@ -313,7 +308,8 @@ fn direction_control(
     let nodes: Vec<_> = documents.iter().collect();
     let (mut wrong, mut reversed) = (0, 0);
     for (frames, document) in browser.capture(&nodes).unwrap().iter().zip(&documents) {
-        let (style, _) = document.computed(Direction::Ltr, &TextStyle::default(), Display::Block);
+        let (style, _) =
+            document.computed(Default::default(), &TextStyle::default(), Display::Block);
         let (leftward, upward) = rule(&style);
         let [rx, ry, rw, rh] = frames[0].as_ref().unwrap().rect;
         let [cx, cy, cw, ch] = frames[1].as_ref().unwrap().rect;
@@ -708,7 +704,7 @@ fn browser_image_display_is_blockified_in_flex_and_grid_in_both_writers() {
         // An engine writer that ignored the parent reads `inline` in flex and
         // grid.
         let (style, _) =
-            document.children[0].computed(Direction::Ltr, &TextStyle::default(), D::Block);
+            document.children[0].computed(Default::default(), &TextStyle::default(), D::Block);
         let names = computed::names();
         let observed = browser
             .computed(&[&document], &names)

@@ -37,13 +37,6 @@ pub fn block_factory(
     _: NodeKey,
     kind: &QuestionKind,
 ) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    let writing = match kind {
-        QuestionKind::Layout(s) | QuestionKind::Measure(s) => s.writing,
-        QuestionKind::Intrinsic(i) => i.writing,
-    };
-    if writing.mode != WritingMode::HorizontalTb {
-        return Err(LayoutRefusal::UnsupportedWritingMode);
-    }
     Ok(Box::new(BlockFrame::new(kind)))
 }
 pub fn register_block(registry: &mut SolverRegistry) {
@@ -57,13 +50,6 @@ pub fn block_factory_without_inline(
     _: NodeKey,
     kind: &QuestionKind,
 ) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    let writing = match kind {
-        QuestionKind::Layout(s) | QuestionKind::Measure(s) => s.writing,
-        QuestionKind::Intrinsic(i) => i.writing,
-    };
-    if writing.mode != WritingMode::HorizontalTb {
-        return Err(LayoutRefusal::UnsupportedWritingMode);
-    }
     Ok(Box::new(BlockFrame::without_inline(kind)))
 }
 
@@ -186,6 +172,12 @@ impl BlockFrame {
         frame.inline = Some(inline::paragraph);
         frame
     }
+    /// The recording's integer line limit for a block containing only its own paragraph.
+    pub fn with_paragraph_clamping(mut self) -> Self {
+        self.inline = Some(inline::clamped_paragraph);
+        self
+    }
+
     /// A frame that refuses inline content: it links no text crate.
     pub fn without_inline(kind: &QuestionKind) -> Self {
         let space = match kind {

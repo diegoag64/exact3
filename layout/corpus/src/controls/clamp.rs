@@ -249,3 +249,36 @@ fn seeded_clamped_height_is_refused_by_the_browser_capture() {
     });
     assert_eq!(failures.len(), clamps().len());
 }
+
+fn mixed_spellings() -> Vec<(String, Node)> {
+    let mut rows = Vec::new();
+    for limit in [1, 3] {
+        for standard in [2, 5] {
+            for first in [false, true] {
+                let mut subject = text(clamped(limit), 8);
+                let declaration = P::Clamp(NonZeroU8::new(standard).unwrap());
+                if first {
+                    subject.properties.insert(0, declaration);
+                } else {
+                    subject.set(declaration);
+                }
+                rows.push((
+                    format!("legacy {limit} standard {standard} first {first}"),
+                    root(vec![subject]),
+                ));
+            }
+        }
+    }
+    rows
+}
+
+#[test]
+#[ignore = "requires the pinned browser and font"]
+fn browser_clamp_spellings_together() {
+    super::inline::browser_matches_capture("clamp-spellings", &mixed_spellings());
+}
+
+#[test]
+fn the_browser_uses_the_legacy_limit_in_either_declaration_order() {
+    super::inline::matches_browser("clamp-spellings", &mixed_spellings());
+}
