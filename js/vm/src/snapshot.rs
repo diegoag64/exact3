@@ -842,11 +842,12 @@ pub(crate) fn restore(
             && next_call != 0,
         "collector or identity counters",
     )?;
-    let shapes = shape::Shapes::decode(&mut r, limits.heap_bytes)?;
     let schedule = program
         .as_ref()
         .map_or(explicit_schedule.unwrap_or(5), |p| p.0.fuel_version);
+    let shapes = shape::Shapes::decode(&mut r, limits.heap_bytes, schedule)?;
     let heap = Heap::decode(&mut r, limits, version, schedule)?;
+    shapes.check_symbols(&heap)?;
     let object_proto = value(&mut r, &heap, None)?;
     require(
         object_proto == V::NULL

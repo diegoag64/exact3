@@ -302,11 +302,19 @@ impl Realm {
         self.publish_bigint(&bytes)
     }
 
+    /// Both operands as numbers or BigInts, each kept rooted. From fuel
+    /// schedule 7 a number, which no collection can move, takes no root, so
+    /// the general path reserves what the span loop does for two numbers.
     pub(super) fn numeric_operands(&mut self, x: V, y: V, host: &mut dyn Host) -> Run<(V, V)> {
+        let plain = |r: &Self, v: V| v.as_number().is_some() && r.fuel_version() >= 7;
         let left = self.numeric_operand(x, host)?;
-        self.root(left)?;
+        if !plain(self, left) {
+            self.root(left)?;
+        }
         let right = self.numeric_operand(y, host)?;
-        self.root(right)?;
+        if !plain(self, right) {
+            self.root(right)?;
+        }
         Ok((left, right))
     }
 
@@ -338,16 +346,10 @@ impl Realm {
         }
         let x = self.to_number(x, host)?;
         let y = self.to_number(y, host)?;
-        let word = |v: f64| (v.trunc() % 4294967296.) as i64 as i32;
-        let i = word(x);
-        let j = word(y);
         Ok(match op {
-            Op::BitAnd => V::int(i & j),
-            Op::BitOr => V::int(i | j),
-            Op::BitXor => V::int(i ^ j),
-            Op::Shl => V::int(i << (j & 31)),
-            Op::Shr => V::int(i >> (j & 31)),
-            Op::UShr => V::number(((i as u32) >> (j & 31)) as f64),
+            Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr | Op::UShr => {
+                dispatch::bitwise(op as u8, x, y)
+            }
             _ => dispatch::number_binary(op, x, y),
         })
     }

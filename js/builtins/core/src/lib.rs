@@ -93,6 +93,7 @@ operations! {
     NewFunction => "Function",
     InitializeFunction => "\0function",
     StrictArguments => "\0arguments",
+    ArgumentCount => "\0argumentCount",
     InitializeAccessor => "\0accessor",
     InitializeMethod => "\0method",
     DefineProperties => "defineProperties",
@@ -526,6 +527,7 @@ const GROUPS: &[(Group, &str, &[Operation])] = &[
             Operation::DecodeUriComponent,
             Operation::AwaitAll,
             Operation::SettledModule,
+            Operation::ArgumentCount,
         ],
     ),
     (

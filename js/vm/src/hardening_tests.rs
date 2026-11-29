@@ -530,3 +530,124 @@ fn seeded_a_refused_shape_registration_publishes_no_transition() {
     assert!(r.register_shape(&layout).is_err());
     assert_eq!(r.state.shapes.node_count(), nodes);
 }
+
+/// From fuel schedule 7 a shape may name a symbol: the image carries it as a
+/// reference, the symbol survives a collection while only the shape names it,
+/// and restore refuses a shape node naming a handle that is not a live symbol.
+#[test]
+fn seeded_an_image_whose_shape_names_no_live_symbol_is_refused() {
+    use sha2::{Digest, Sha256};
+    let mut r = realm_with_globals(1);
+    let description = r.text(b"named by a shape").unwrap();
+    r.root(description).unwrap();
+    let symbol = r.record(K::Symbol, &[description], None).unwrap();
+    r.root(symbol).unwrap();
+    let object = r.empty_object().unwrap();
+    r.root(object).unwrap();
+    r.store_property(object, symbol, V::int(7)).unwrap();
+    assert_ne!(r.object_shape(object).unwrap(), shape::DICTIONARY);
+    let slot = r.state.globals.len() - 1;
+    r.state.globals[slot] = object;
+    r.roots.clear();
+    r.collect().unwrap();
+    assert!(
+        r.state.heap.get(symbol).is_ok(),
+        "the shape keeps its symbol"
+    );
+    let good = image(&r);
+    let restored = Realm::from_checkpoint(&good, Default::default()).unwrap();
+    assert_eq!(
+        restored.state.shapes.symbols().collect::<Vec<_>>(),
+        [symbol]
+    );
+    let needle = symbol.bits().to_le_bytes();
+    let at = good
+        .bytes
+        .windows(12)
+        .position(|w| w[3] & 0x80 != 0 && w[4..] == needle)
+        .expect("a tagged shape node");
+    let other = V::handle(K::Symbol, symbol.handle_id(K::Symbol).unwrap() + 1000);
+    for wrong in [description, other, V::int(3)] {
+        let mut bytes = good.bytes.clone();
+        bytes[at + 4..at + 12].copy_from_slice(&wrong.bits().to_le_bytes());
+        let bad = EncodedSnapshot {
+            digest: Sha256::digest(&bytes).into(),
+            bytes,
+        };
+        let refusal = Realm::from_checkpoint(&bad, Default::default()).err();
+        assert!(
+            refusal
+                .as_ref()
+                .is_some_and(|r| r.message.contains("shape symbol")),
+            "{wrong:?}: {refusal:?}"
+        );
+    }
+}
+
+/// The image as one whose program names fuel schedule 6.
+fn as_schedule(image: &EncodedSnapshot, schedule: u32) -> EncodedSnapshot {
+    use sha2::{Digest, Sha256};
+    let mut bytes = image.bytes.clone();
+    let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+    let start = if version == 21 { 20 } else { 12 };
+    let len = u32::from_le_bytes(bytes[start + 32..start + 36].try_into().unwrap()) as usize;
+    let code = start + 36;
+    bytes[code + 8..code + 12].copy_from_slice(&schedule.to_le_bytes());
+    let digest = Sha256::digest(&bytes[code..code + len]);
+    bytes[start..start + 32].copy_from_slice(&digest);
+    EncodedSnapshot {
+        digest: Sha256::digest(&bytes).into(),
+        bytes,
+    }
+}
+
+/// A realm holding, through a global, an object keyed by a symbol, after
+/// `names` string keys.
+fn symbol_keyed(names: usize, bounded: bool) -> Realm {
+    let mut r = realm_with_globals(1);
+    let description = r.text(b"key").unwrap();
+    r.root(description).unwrap();
+    let symbol = r.record(K::Symbol, &[description], None).unwrap();
+    r.root(symbol).unwrap();
+    let object = r.empty_object().unwrap();
+    r.root(object).unwrap();
+    let mut shape = shape::ShapeId(0);
+    for i in 0..names {
+        shape = r.transition(shape, format!("k{i}").as_bytes()).unwrap();
+    }
+    let symbol_shape = if bounded {
+        r.store_property(object, symbol, V::int(7)).unwrap();
+        r.object_shape(object).unwrap()
+    } else {
+        r.transition_key(shape, shape::ShapeKey::Symbol(symbol.bits()))
+            .unwrap()
+    };
+    assert_ne!(symbol_shape, shape::DICTIONARY);
+    let slot = r.state.globals.len() - 1;
+    let pair = r.record(K::Array, &[object, symbol], None).unwrap();
+    r.state.globals[slot] = pair;
+    r.roots.clear();
+    r
+}
+
+/// Restore admits a shape node keyed by a symbol only where the schedule the
+/// image names could write it: from schedule 7, under a parent of fewer than
+/// 16 properties.
+#[test]
+fn seeded_a_symbol_shape_node_the_schedule_could_not_write_is_refused() {
+    let written = image(&symbol_keyed(0, true));
+    assert!(Realm::from_checkpoint(&written, Default::default()).is_ok());
+    let refusal = Realm::from_checkpoint(&as_schedule(&written, 6), Default::default()).err();
+    assert!(
+        refusal.is_some_and(|r| r.message.contains("shape symbol")),
+        "a schedule-6 image naming a symbol in a shape"
+    );
+    let crowded = image(&symbol_keyed(shape::SYMBOL_FIELDS, false));
+    let refusal = Realm::from_checkpoint(&crowded, Default::default()).err();
+    assert!(
+        refusal.is_some_and(|r| r.message.contains("shape symbol")),
+        "a symbol node under a parent of 16 properties"
+    );
+    let below = image(&symbol_keyed(shape::SYMBOL_FIELDS - 1, false));
+    assert!(Realm::from_checkpoint(&below, Default::default()).is_ok());
+}

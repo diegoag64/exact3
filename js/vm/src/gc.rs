@@ -6,6 +6,11 @@ pub(super) fn mark_reserve(heap_bytes: usize) -> usize {
 
 struct Marker<'a> {
     heap: &'a mut Heap,
+    shapes: &'a shape::Shapes,
+    /// The shape nodes this collection has visited for their symbols, one
+    /// bit each; empty while no shape names a symbol.
+    seen: Vec<u64>,
+    shape_nodes: u64,
     attributes: &'a BTreeMap<u32, properties::Attributes>,
     private: &'a BTreeMap<u32, V>,
     stack: &'a mut Vec<u32>,
@@ -93,9 +98,33 @@ impl Marker<'_> {
             for (out, child) in batch[..len].iter_mut().zip(self.heap.words(v)?.skip(i)) {
                 *out = child;
             }
+            // An ordinary object's first word is its shape.
+            if i == 0 && kind == K::Object && !self.seen.is_empty() {
+                if let Some(shape) = batch[0].as_number() {
+                    self.mark_shape_symbols(shape::ShapeId(shape as u32))?;
+                }
+            }
             for &child in &batch[..len] {
                 self.mark(child);
             }
+        }
+        Ok(())
+    }
+    /// Marks the symbols an object's shape names, visiting each node below
+    /// its nearest symbol-free ancestor once a collection.
+    fn mark_shape_symbols(&mut self, mut id: shape::ShapeId) -> Run<()> {
+        while let Some((symbol, parent)) = self.shapes.symbol_step(id) {
+            let (word, bit) = (id.0 as usize / 64, 1 << (id.0 % 64));
+            if self.seen.get(word).is_none_or(|w| w & bit != 0) {
+                break;
+            }
+            self.seen[word] |= bit;
+            self.shape_nodes += 1;
+            self.visit()?;
+            if let Some(symbol) = symbol {
+                self.mark(symbol);
+            }
+            id = parent;
         }
         Ok(())
     }
@@ -197,8 +226,18 @@ impl Realm {
                 p.marked.fill(0);
             }
         }
+        // Only a schedule that writes symbol transitions visits shapes.
+        let scan_all = self.seeded(counts::Seed::ShapeTableScan);
+        let seen = if self.state.shapes.symbols().next().is_some() && !scan_all {
+            vec![0; self.state.shapes.len() / 64 + 1]
+        } else {
+            Vec::new()
+        };
         let mut m = Marker {
             heap: &mut self.state.heap,
+            shapes: &self.state.shapes,
+            seen,
+            shape_nodes: 0,
             attributes: &self.state.attributes,
             private: &self.state.private,
             stack: &mut self.mark_stack,
@@ -231,6 +270,12 @@ impl Realm {
             .chain(self.state.pending.values())
         {
             m.mark(v);
+        }
+        if scan_all {
+            m.shape_nodes += m.shapes.len() as u64;
+            for v in m.shapes.symbols() {
+                m.mark(v);
+            }
         }
         // The host can retain any number of handles, to one value or to a
         // primitive, so each retained handle is a paid visit.
@@ -316,6 +361,33 @@ impl Realm {
             }
             m.alive(row.key)
         });
+        // A symbol node whose symbol no live object or root kept is retired
+        // with every shape below it before the symbol's handle can be reused.
+        let mut dead = Vec::new();
+        if !m.seen.is_empty() {
+            for (id, symbol) in m.shapes.symbol_nodes() {
+                m.shape_nodes += 1;
+                m.visit()?;
+                if !m.alive(symbol) {
+                    dead.push(id);
+                }
+            }
+        }
+        #[cfg(debug_assertions)]
+        counts::bump(&self.state.counts.shape_nodes, m.shape_nodes);
+        if !dead.is_empty() {
+            let retired = self.state.shapes.retire(&dead) as u64;
+            #[cfg(debug_assertions)]
+            counts::bump(&self.state.counts.shape_nodes, retired);
+            debit(
+                &mut self.remaining,
+                &mut self.state.fuel,
+                retired.div_ceil(64),
+            )?;
+            let generation = self.generations.get().saturating_add(1);
+            self.generations.set(generation);
+            self.feedback.forget_shapes(generation);
+        }
 
         let mut retained = 0;
         for id in 0..self.state.heap.entries.len() {

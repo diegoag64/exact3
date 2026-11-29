@@ -108,7 +108,7 @@ const SCHEDULE_3_LENGTHS: [u8; 43] = [
 
 /// Identities appended after schedule 4, by group and name, with the
 /// schedule that introduced each.
-const LATER: &[(&str, &str, u32)] = &[("array", "at", 5)];
+const LATER: &[(&str, &str, u32)] = &[("array", "at", 5), ("global", "\0argumentCount", 7)];
 
 /// The first fuel schedule whose realms install identity `id`.
 pub fn introduced(id: u16) -> u32 {

@@ -1,8 +1,9 @@
 //! Executable words are derived from verified instructions. The wire format
 //! and instruction indices stay the same, including in stack traces.
 use crate::{
+    heap::{self, Heap},
     verify::{Instruction, Literal},
-    V,
+    HandleKind as K, V,
 };
 use exact_js_vm_api::bytecode::Op;
 
@@ -25,13 +26,68 @@ macro_rules! opcode {
 opcode! {
     LoadConst => LOAD_CONST, LoadInt => LOAD_INT, LoadUndef => LOAD_UNDEF,
     LoadNull => LOAD_NULL, LoadBool => LOAD_BOOL, LoadGlobal => LOAD_GLOBAL,
+    StoreGlobal => STORE_GLOBAL, LoadUpvalue => LOAD_UPVALUE, LoadCell => LOAD_CELL,
     Move => MOVE, CheckBinding => CHECK_BINDING, CheckFuel => CHECK_FUEL,
     ToNumber => TO_NUMBER, ToNumeric => TO_NUMERIC, Add => ADD, Sub => SUB,
     Increment => INCREMENT, Decrement => DECREMENT, Mul => MUL, Div => DIV,
-    Mod => MOD, Lt => LT, Le => LE, Gt => GT, Ge => GE, GetProp => GET_PROP,
-    GetElem => GET_ELEM;
+    Mod => MOD, Lt => LT, Le => LE, Gt => GT, Ge => GE, Not => NOT,
+    StrictEq => STRICT_EQ, Eq => EQ, IsObject => IS_OBJECT, BitAnd => BIT_AND,
+    BitOr => BIT_OR, BitXor => BIT_XOR, Shl => SHL, Shr => SHR, UShr => USHR,
+    CoreGlobal => CORE_GLOBAL, GetProp => GET_PROP, GetElem => GET_ELEM;
     Jump => JUMP, JumpIfTrue => JUMP_IF_TRUE, JumpIfFalse => JUMP_IF_FALSE
 }
+/// Opcodes whose second field is one 32-bit immediate (a constant, an
+/// integer, a global or a jump target) beside at most one 12-bit register.
+const IMMEDIATE: [bool; 256] = {
+    let mut table = [false; 256];
+    table[LOAD_CONST as usize] = true;
+    table[LOAD_INT as usize] = true;
+    table[LOAD_GLOBAL as usize] = true;
+    table[STORE_GLOBAL as usize] = true;
+    table[JUMP as usize] = true;
+    table[JUMP_IF_TRUE as usize] = true;
+    table[JUMP_IF_FALSE as usize] = true;
+    table
+};
+/// The opcodes `step_rare` completes.
+const RARE: [bool; 256] = {
+    let mut table = [false; 256];
+    table[JUMP_IF_TRUE as usize] = true;
+    table[JUMP_IF_FALSE as usize] = true;
+    table[EQ as usize] = true;
+    table[BIT_AND as usize] = true;
+    table[BIT_OR as usize] = true;
+    table[BIT_XOR as usize] = true;
+    table[SHL as usize] = true;
+    table[SHR as usize] = true;
+    table[USHR as usize] = true;
+    table[CORE_GLOBAL as usize] = true;
+    table
+};
+/// The opcodes whose common case the span loop completes without leaving
+/// it; a seeded realm sends them down the general path.
+#[cfg(debug_assertions)]
+const SPAN_CASES: [bool; 256] = {
+    let mut table = [false; 256];
+    table[STORE_GLOBAL as usize] = true;
+    table[LOAD_UPVALUE as usize] = true;
+    table[LOAD_CELL as usize] = true;
+    table[NOT as usize] = true;
+    table[STRICT_EQ as usize] = true;
+    table[EQ as usize] = true;
+    table[IS_OBJECT as usize] = true;
+    table[BIT_AND as usize] = true;
+    table[BIT_OR as usize] = true;
+    table[BIT_XOR as usize] = true;
+    table[SHL as usize] = true;
+    table[SHR as usize] = true;
+    table[USHR as usize] = true;
+    table[CORE_GLOBAL as usize] = true;
+    table[JUMP_IF_TRUE as usize] = true;
+    table[JUMP_IF_FALSE as usize] = true;
+    table[LOAD_CONST as usize] = true;
+    table
+};
 const WIDE: u8 = u8::MAX;
 const REDUCTION: u8 = WIDE - 1;
 const OPERAND_MASK: u64 = 0xfff;
@@ -55,19 +111,28 @@ impl Word {
 
     pub(super) fn pack(inst: Instruction, wide: &mut Vec<Instruction>) -> Self {
         let [a, b, c, d, e] = inst.args;
-        if (a | b | c) <= OPERAND_MASK as u32 && d <= u8::MAX.into() && e == 0 {
-            Self(
+        if IMMEDIATE[inst.op as usize] {
+            // The register field and the immediate, by operand order.
+            let (reg, imm) = match inst.op {
+                Op::Jump => (0, a),
+                Op::StoreGlobal => (b, a),
+                _ => (a, b),
+            };
+            if reg <= OPERAND_MASK as u32 {
+                return Self(u64::from(inst.op as u8) | u64::from(reg) << 8 | u64::from(imm) << 20);
+            }
+        } else if (a | b | c) <= OPERAND_MASK as u32 && d <= u8::MAX.into() && e == 0 {
+            return Self(
                 u64::from(inst.op as u8)
                     | u64::from(a) << 8
                     | u64::from(b) << 20
                     | u64::from(c) << 32
                     | u64::from(d) << 44,
-            )
-        } else {
-            let index = wide.len() as u64;
-            wide.push(inst);
-            Self(index << 8 | u64::from(WIDE))
+            );
         }
+        let index = wide.len() as u64;
+        wide.push(inst);
+        Self(index << 8 | u64::from(WIDE))
     }
 
     pub(super) fn set_spans(code: &mut [Self]) {
@@ -91,7 +156,9 @@ impl Word {
         (self.0 >> SPAN_SHIFT) + 1
     }
 
+    /// The operands of a word in the register format.
     pub(super) fn packed_operands(self, op: Op) -> Option<[u32; 4]> {
+        debug_assert!(!IMMEDIATE[op as usize]);
         (self.0 as u8 == op as u8).then(|| {
             [
                 self.a() as u32,
@@ -106,6 +173,16 @@ impl Word {
         if self.0 as u8 == WIDE {
             return wide[(self.0 >> 8) as usize];
         }
+        let op = Op::decode(self.0 as u8).unwrap();
+        if IMMEDIATE[op as usize] {
+            let (reg, imm) = (self.a() as u32, self.imm());
+            let args = match op {
+                Op::Jump => [imm, 0, 0, 0, 0],
+                Op::StoreGlobal => [imm, reg, 0, 0, 0],
+                _ => [reg, imm, 0, 0, 0],
+            };
+            return Instruction { op, args };
+        }
         Instruction {
             op: Op::decode(self.0 as u8).unwrap(),
             args: [
@@ -118,6 +195,41 @@ impl Word {
         }
     }
 
+    /// Whether a seeded realm sends this word down the general path: one of
+    /// the span cases, or an immediate the register format could not hold.
+    #[cfg(debug_assertions)]
+    pub(super) fn seeded_general(self) -> bool {
+        let opcode = self.0 as u8;
+        SPAN_CASES[opcode as usize]
+            || (IMMEDIATE[opcode as usize] && self.imm() > OPERAND_MASK as u32)
+    }
+
+    /// Whether the word reads a captured variable's record, which a realm
+    /// seeded to read record words one at a time leaves to the general path.
+    #[cfg(debug_assertions)]
+    pub(super) fn reads_record(self) -> bool {
+        matches!(self.0 as u8, LOAD_UPVALUE | LOAD_CELL)
+    }
+
+    #[inline(always)]
+    pub(super) fn rare(self) -> bool {
+        RARE[self.0 as u8 as usize]
+    }
+
+    #[inline(always)]
+    pub(super) fn loads_constant(self) -> bool {
+        self.0 as u8 == LOAD_CONST
+    }
+
+    /// The register and immediate of a word in the immediate format.
+    pub(super) fn immediate_operands(self, op: Op) -> Option<(u32, u32)> {
+        debug_assert!(IMMEDIATE[op as usize]);
+        (self.0 as u8 == op as u8).then(|| (self.a() as u32, self.imm()))
+    }
+
+    fn imm(self) -> u32 {
+        (self.0 >> 20) as u32
+    }
     fn a(self) -> usize {
         ((self.0 >> 8) & OPERAND_MASK) as usize
     }
@@ -132,7 +244,9 @@ impl Word {
     pub(super) fn step(
         self,
         regs: &mut [V],
-        globals: &[V],
+        globals: &mut [V],
+        heap: &Heap,
+        closure: V,
         constants: &[Literal],
         pc: &mut u32,
     ) -> bool {
@@ -148,22 +262,43 @@ impl Word {
             }};
         }
         let v = match opcode {
-            LOAD_INT => V::int(b as i32),
+            LOAD_INT => V::int(self.imm() as i32),
             LOAD_UNDEF => V::UNDEFINED,
             LOAD_NULL => V::NULL,
             LOAD_BOOL => V::bool(b != 0),
-            LOAD_GLOBAL => globals[b],
+            LOAD_GLOBAL => globals[self.imm() as usize],
             LOAD_CONST => {
-                let Literal::Word(word) = constants[b] else {
+                let Literal::Word(word) = constants[self.imm() as usize] else {
                     return false;
                 };
                 word
+            }
+            // The reserved globals record their publication on the general path.
+            STORE_GLOBAL => {
+                let global = self.imm() as usize;
+                if (2..=4).contains(&global) {
+                    return false;
+                }
+                globals[global] = regs[a];
+                return true;
+            }
+            LOAD_UPVALUE => {
+                let Some(v) = record_word(heap, closure, K::Closure, 1 + b) else {
+                    return false;
+                };
+                v
+            }
+            LOAD_CELL => {
+                let Some(v) = record_word(heap, regs[b], K::Cell, 0) else {
+                    return false;
+                };
+                v
             }
             MOVE => regs[b],
             CHECK_BINDING => return regs[a] != globals[b],
             CHECK_FUEL => return true,
             JUMP => {
-                *pc = a as u32;
+                *pc = self.imm();
                 return true;
             }
             JUMP_IF_FALSE | JUMP_IF_TRUE => {
@@ -171,7 +306,7 @@ impl Word {
                     return false;
                 };
                 if test == (opcode == JUMP_IF_TRUE) {
-                    *pc = b as u32;
+                    *pc = self.imm();
                 }
                 return true;
             }
@@ -181,6 +316,19 @@ impl Word {
                 };
                 V::number(n)
             }
+            NOT => {
+                let Some(test) = truthy(regs[b]) else {
+                    return false;
+                };
+                V::bool(!test)
+            }
+            STRICT_EQ => {
+                let Some(equal) = strictly_equal(regs[b], regs[self.c()]) else {
+                    return false;
+                };
+                V::bool(equal)
+            }
+            IS_OBJECT => V::bool(regs[b].is_object()),
             ADD | INCREMENT => numeric!(Add),
             SUB | DECREMENT => numeric!(Sub),
             MUL => numeric!(Mul),
@@ -194,6 +342,128 @@ impl Word {
         };
         regs[a] = v;
         true
+    }
+}
+
+impl Word {
+    /// The span cases `step` leaves out, so the hottest opcodes' loop stays
+    /// small: a jump on a value that is not a boolean, loose equality, the
+    /// bitwise operators and resolved core helpers. Before fuel schedule 7
+    /// (`bitwise` false) the bitwise operators take the general path, which
+    /// reserves a root for each operand as it did then.
+    #[inline(never)]
+    pub(super) fn step_rare(
+        self,
+        regs: &mut [V],
+        helpers: &[Option<V>],
+        bitwise: bool,
+        pc: &mut u32,
+    ) -> bool {
+        let (a, b) = (self.a(), self.b());
+        let opcode = self.0 as u8;
+        let v = match opcode {
+            JUMP_IF_FALSE | JUMP_IF_TRUE => {
+                let Some(test) = truthy(regs[a]) else {
+                    return false;
+                };
+                if test == (opcode == JUMP_IF_TRUE) {
+                    *pc = self.imm();
+                }
+                return true;
+            }
+            EQ => {
+                let Some(equal) = loosely_equal(regs[b], regs[self.c()]) else {
+                    return false;
+                };
+                V::bool(equal)
+            }
+            BIT_AND | BIT_OR | BIT_XOR | SHL | SHR | USHR => {
+                let (true, Some(x), Some(y)) =
+                    (bitwise, regs[b].as_number(), regs[self.c()].as_number())
+                else {
+                    return false;
+                };
+                self::bitwise(opcode, x, y)
+            }
+            CORE_GLOBAL => {
+                let Some(Some(helper)) = helpers.get(b) else {
+                    return false;
+                };
+                *helper
+            }
+            _ => return false,
+        };
+        regs[a] = v;
+        true
+    }
+}
+
+/// Word `i` of a record of `kind`, or `None` for the general path to refuse.
+#[inline(always)]
+fn record_word(heap: &Heap, v: V, kind: K, i: usize) -> Option<V> {
+    heap::word_at(heap.record_bytes(v, kind).ok()?, i).ok()
+}
+
+/// A value's truth when no record need be read: a string's length and a
+/// BigInt's value are left to the general path.
+#[inline(always)]
+fn truthy(v: V) -> Option<bool> {
+    if let Some(test) = v.as_bool() {
+        return Some(test);
+    }
+    if let Some(n) = v.as_number() {
+        return Some(n != 0. && !n.is_nan());
+    }
+    if matches!(v.reference(), Some((K::String | K::BigInt, _))) {
+        return None;
+    }
+    Some(v != V::NULL && v != V::UNDEFINED && v != V::bool(false))
+}
+
+/// A 32-bit operation on two numbers, each truncated modulo 2^32 as ToInt32
+/// does.
+#[inline(always)]
+pub(super) fn bitwise(opcode: u8, x: f64, y: f64) -> V {
+    let word = |v: f64| (v.trunc() % 4294967296.) as i64 as i32;
+    let (i, j) = (word(x), word(y));
+    match opcode {
+        BIT_AND => V::int(i & j),
+        BIT_OR => V::int(i | j),
+        BIT_XOR => V::int(i ^ j),
+        SHL => V::int(i << (j & 31)),
+        SHR => V::int(i >> (j & 31)),
+        _ => V::number(((i as u32) >> (j & 31)) as f64),
+    }
+}
+
+/// Loose equality where it agrees with strict equality or one side is
+/// `null` or `undefined`; every conversion is left to the general path.
+#[inline(always)]
+fn loosely_equal(x: V, y: V) -> Option<bool> {
+    if strictly_equal(x, y)? {
+        return Some(true);
+    }
+    let nullish = |v| matches!(v, V::NULL | V::UNDEFINED);
+    if nullish(x) || nullish(y) {
+        return Some(nullish(x) && nullish(y));
+    }
+    (x.as_number().is_some() && y.as_number().is_some()).then_some(false)
+}
+
+/// Strict equality when no record need be read: two distinct strings or two
+/// distinct BigInts are compared, and metered, on the general path.
+#[inline(always)]
+fn strictly_equal(x: V, y: V) -> Option<bool> {
+    if let (Some(a), Some(b)) = (x.as_number(), y.as_number()) {
+        return Some(a == b);
+    }
+    if x == y {
+        return Some(true);
+    }
+    match (x.reference(), y.reference()) {
+        (Some((K::String, _)), Some((K::String, _)))
+        | (Some((K::BigInt, _)), Some((K::BigInt, _))) => None,
+        _ => Some(false),
     }
 }
 

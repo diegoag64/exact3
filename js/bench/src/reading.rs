@@ -396,6 +396,11 @@ fn counts(job: &str, warmups: usize) {
             bytecode::Op::decode(byte as u8).map_or(format!("op{byte}"), |o| format!("{o:?}"));
         println!("op,{name},{}", n.get());
     }
+    for (byte, n) in c.general.iter().enumerate().filter(|(_, n)| n.get() > 0) {
+        let name =
+            bytecode::Op::decode(byte as u8).map_or(format!("op{byte}"), |o| format!("{o:?}"));
+        println!("general,{name},{}", n.get());
+    }
     for (name, n) in exact_js_vm::CALLS.iter().zip(&c.calls) {
         println!("call,{name},{}", n.get());
     }

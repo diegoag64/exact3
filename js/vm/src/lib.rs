@@ -14,6 +14,8 @@ mod generators;
 mod ic;
 mod literals;
 mod shape;
+#[cfg(all(test, debug_assertions))]
+mod span_tests;
 pub use ic::IcStats;
 mod array_generic;
 mod arrays;
@@ -223,7 +225,7 @@ pub struct Realm {
     peak: Option<counts::Breakdown>,
     /// Production sites sent down their general paths; development only.
     #[cfg(debug_assertions)]
-    seeds: u32,
+    seeds: u64,
     /// The largest charge a collection has left; development only.
     #[cfg(debug_assertions)]
     surviving: usize,

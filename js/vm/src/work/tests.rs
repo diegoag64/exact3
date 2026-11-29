@@ -13,6 +13,7 @@ enum Case {
     EnumerateKeys,
     ModuleNamespace,
     ImportOptions,
+    ArgumentCount,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -129,6 +130,20 @@ fn fixture(entry: Entry, case: Case, size: usize) -> (Realm, Vec<V>, V) {
             f.emit(Op::NewModuleNamespace, &[3, 0, args.len() as u32]);
             (args, V::number(size as f64))
         }
+        // A function that reads its own argument count, called with `size`
+        // arguments: the helper reads the calling frame.
+        Case::ArgumentCount => {
+            let (target, out) = (size as u32 + 1, size as u32 + 2);
+            f.reg_count = size as u32 + 4;
+            constants.push(Constant::String(b"\0argumentCount".to_vec()));
+            f.emit(Op::CoreGlobal, &[target, 0]);
+            f.emit(Op::Call, &[out, target, out, 0]);
+            f.emit(Op::Return, &[out]);
+            // The first register is the receiver, which the count excludes.
+            let mut args = vec![V::int(7); size + 1];
+            args[0] = V::UNDEFINED;
+            (args, V::number(size as f64))
+        }
         Case::ImportOptions => {
             let attrs = dictionary(&mut r, size);
             r.root(attrs).unwrap();
@@ -185,6 +200,9 @@ fn measure(
             }
             r.core_call((group, op), args[0], &args[1..], &mut Local)
         })(),
+        Entry::Builtin(..) if matches!(case, Case::ArgumentCount) => {
+            r.run(0, V::UNDEFINED, &args, &mut Local)
+        }
         Entry::Builtin(group, op) => r
             .core_call((group, op), V::UNDEFINED, &args, &mut Local)
             .and_then(|answer| {
@@ -254,12 +272,13 @@ fn seeded_operations_pay_before_work() {
             | Case::EnumerateKeys
             | Case::ModuleNamespace
             | Case::ImportOptions
-            | Case::ArrayAt => [16, 128],
+            | Case::ArrayAt
+            | Case::ArgumentCount => [16, 128],
         };
         for size in sizes {
             let (result, expected, reading, spent) = measure(entry, case, size, 1_000_000, false);
             let enough = match case {
-                Case::ArrayAt => bounded_at(reading, spent),
+                Case::ArrayAt | Case::ArgumentCount => bounded_at(reading, spent),
                 Case::ElementIndex => true,
                 _ => reading.work >= size as u64,
             };
@@ -271,7 +290,7 @@ fn seeded_operations_pay_before_work() {
             {
                 failures.push((entry, size, result, reading, spent));
             }
-            let budget = u64::from(!matches!(case, Case::ArrayAt));
+            let budget = u64::from(!matches!(case, Case::ArrayAt | Case::ArgumentCount));
             let (stopped, _, refused, _) = measure(entry, case, size, budget, false);
             if stopped != Err(Failure::Limit(LimitKind::Fuel)) || refused.unpaid != 0 {
                 failures.push((entry, size, stopped, refused, 1));
@@ -386,4 +405,18 @@ fn collection_charges_the_declared_mark_stack_reserve() {
             assert_ne!(measure(&mut r, true), first);
         }
     }
+}
+
+/// The argument-count helper reads the frame that calls it; with none it
+/// refuses rather than answer zero.
+#[test]
+fn an_argument_count_with_no_calling_frame_is_refused() {
+    let mut r = Realm::new(Limits::default(), SessionInputs::default());
+    let answer = r.core_call(
+        (Group::Global, Operation::ArgumentCount),
+        V::UNDEFINED,
+        &[],
+        &mut Local,
+    );
+    assert!(answer.is_err(), "{answer:?}");
 }

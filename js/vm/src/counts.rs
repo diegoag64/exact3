@@ -36,6 +36,8 @@ pub struct Counts {
     pub reductions: Cell<u64>,
     /// Named reads answered by the dispatcher's inline path.
     pub inline_reads: Cell<u64>,
+    /// Instructions the dispatcher sent down the general path, by opcode.
+    pub general: Vec<Cell<u64>>,
     pub calls: [Cell<u64>; 7],
     pub frames: Cell<u64>,
     /// Argument vectors allocated by ordinary calls and compiler helpers looked up by name.
@@ -83,6 +85,13 @@ pub struct Counts {
     /// Entries the feedback table allocates: one for each function row and
     /// each site it makes.
     pub feedback_entries: Cell<u64>,
+    /// Shaped objects an added property sends to dictionary mode.
+    pub dictionary_transitions: Cell<u64>,
+    /// Shape-table nodes the collector examines for the symbols they name.
+    pub shape_nodes: Cell<u64>,
+    /// Prototype steps taken to decide whether a read site may remember an
+    /// absence, beyond the lookup that found it.
+    pub admission_steps: Cell<u64>,
 }
 
 #[cfg(debug_assertions)]
@@ -92,6 +101,7 @@ impl Default for Counts {
             ops: vec![Cell::new(0); 256],
             reductions: Cell::new(0),
             inline_reads: Cell::new(0),
+            general: vec![Cell::new(0); 256],
             calls: Default::default(),
             frames: Cell::new(0),
             argument_vectors: Cell::new(0),
@@ -117,6 +127,9 @@ impl Default for Counts {
             collections_over_bound: Cell::new(0),
             cache_entries_cleared: Cell::new(0),
             feedback_entries: Cell::new(0),
+            dictionary_transitions: Cell::new(0),
+            shape_nodes: Cell::new(0),
+            admission_steps: Cell::new(0),
         }
     }
 }
@@ -326,19 +339,35 @@ pub enum Seed {
     IteratorResult,
     /// An arguments object gets a `values` function of its own.
     ArgumentsIterator,
+    /// The span loop's cases and wide immediates take the general path.
+    GeneralDispatch,
+    /// An object's first symbol-keyed property makes it a dictionary.
+    SymbolDictionary,
+    /// `instanceof` calls the realm's ordinary `@@hasInstance` function.
+    InstanceOfCall,
+    /// A read site never remembers a property's absence.
+    AbsentWalk,
+    /// Remembering an absence walks the prototype chain again to decide
+    /// whether it may, by the edges and kinds it checked before the lookup
+    /// decided.
+    AdmissionWalk,
+    /// The collector examines every shape-table node for a symbol.
+    ShapeTableScan,
+    /// A class field found new is looked up again before it is added.
+    FieldLookup,
 }
 
 impl super::Realm {
     /// Development only: sends `site` down its general path.
     #[cfg(debug_assertions)]
     pub fn seed(&mut self, site: Seed) {
-        self.seeds |= 1 << site as u32
+        self.seeds |= 1 << site as u64
     }
 
     #[inline(always)]
     pub(crate) fn seeded(&self, site: Seed) -> bool {
         #[cfg(debug_assertions)]
-        return self.seeds & (1 << site as u32) != 0;
+        return self.seeds & (1 << site as u64) != 0;
         #[cfg(not(debug_assertions))]
         {
             let _ = site;
@@ -396,6 +425,19 @@ impl super::Realm {
         ] {
             self.seed(site)
         }
+    }
+
+    /// Development only: sends the opcodes the span loop completes, and
+    /// immediates past 12 bits, down the general path, as the dispatcher did
+    /// before it completed them in the span.
+    #[cfg(debug_assertions)]
+    pub fn seed_general_dispatch(&mut self) {
+        self.seed(Seed::GeneralDispatch)
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn general_dispatch(&self) -> bool {
+        self.seeded(Seed::GeneralDispatch)
     }
 }
 

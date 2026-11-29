@@ -161,6 +161,15 @@ impl Realm {
             }
             Group::Global if name == Op::InitializeFunction => self.initialize_function(args),
             Group::Global if name == Op::StrictArguments => self.strict_arguments(x),
+            // The calling frame's argument count, for `arguments.length` read
+            // before the function has made its arguments object.
+            Group::Global if name == Op::ArgumentCount => {
+                self.spend(1)?;
+                // A frame's count includes its receiver; the helper is only
+                // called from the function whose count it reads.
+                let frame = self.frames.last().ok_or_else(type_error)?;
+                Ok(V::number(frame.argc.saturating_sub(1) as f64))
+            }
             Group::Global
                 if matches!(
                     name,

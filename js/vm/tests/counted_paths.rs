@@ -28,6 +28,13 @@ const OBJECTS: &str = "export function main(n) {
 
 /// One call of `main(size)` on a warm realm: its development counts and time.
 fn warm_counts(source: &str, size: usize, seed: Option<Seed>) -> (Counts, std::time::Duration) {
+    let (counts, time, _) = warm_call(source, size, seed);
+    (counts, time)
+}
+
+/// One call of `main(size)` on a warm realm: its development counts, its
+/// time and its answer.
+fn warm_call(source: &str, size: usize, seed: Option<Seed>) -> (Counts, std::time::Duration, f64) {
     let limits = Limits {
         call_fuel: 1 << 32,
         ..Default::default()
@@ -46,14 +53,14 @@ fn warm_counts(source: &str, size: usize, seed: Option<Seed>) -> (Counts, std::t
         &Shape::Number,
         &mut Local,
     ) {
-        CallOutcome::Settled(Ok(Value::Number(_))) => {}
+        CallOutcome::Settled(Ok(Value::Number(answer))) => answer,
         other => panic!("{other:?}"),
     };
     call(&mut realm);
     realm.reset_counts();
     let start = std::time::Instant::now();
-    call(&mut realm);
-    (realm.counts(), start.elapsed())
+    let answer = call(&mut realm);
+    (realm.counts(), start.elapsed(), answer)
 }
 
 const STRINGS: &str = "export function main(n) {
@@ -74,6 +81,80 @@ const CALLS: &str = "export function main(n) {
     for (let i = 0; i < n; i++) s += f(0, 0, 1);
     return s;
 }";
+
+const SPAN: &str = "let sink = 0;
+export function main(n) {
+    let c = 5000;
+    const o = {};
+    const run = () => {
+        let s = 0;
+        let odd = 0;
+        for (let i = 0; i < n; i++) {
+            sink = i;
+            if (!(sink === i) || sink == null || !o || 'key' !== 'key') s = -n;
+            if (i & 1) odd = odd + 1;
+            s = (s + c - 4999) | 0;
+        }
+        return s + odd;
+    };
+    return run();
+}";
+
+/// Instructions a warm call sends down the general path when its loop
+/// stores a module binding, reads captured variables through upvalues and
+/// cells, negates, compares strictly and loosely with `null`, tests an
+/// object's truth, reads a string constant the turn has made, applies a
+/// bitwise operator, branches on a number and loads integers past 12 bits,
+/// with the answer the program computes: those of the call's
+/// entry and exit and the constant's first evaluation, none an iteration. The
+/// seed sends those opcodes and wide immediates down the general path.
+#[test]
+fn seeded_span_cases_never_leave_the_span() {
+    for size in [64, 512] {
+        let (direct, time, answer) = warm_call(SPAN, size, None);
+        let (seeded, _, seeded_answer) = warm_call(SPAN, size, Some(Seed::GeneralDispatch));
+        // Every iteration adds one, and every odd one branches on a number.
+        let expected = (size + size / 2) as f64;
+        assert_eq!((answer, seeded_answer), (expected, expected), "{size}");
+        let general_path = |c: &Counts| c.general.iter().map(|n| n.get()).sum::<u64>();
+        let (general, before) = (general_path(&direct), general_path(&seeded));
+        eprintln!(
+            "{size} iterations: {general} general-path instructions in {time:?}, seeded {before}"
+        );
+        assert!(general <= 32, "{size}: {general} general-path instructions");
+        assert!(
+            before >= 6 * size as u64,
+            "{size}: the seeded dispatch sends {before}"
+        );
+    }
+}
+
+/// A realm seeded to read record words one at a time sends every captured
+/// read down the general path, where the seed applies: at least one an
+/// iteration, where the span keeps them all.
+#[test]
+fn seeded_record_words_leave_the_span_for_captured_reads() {
+    use exact_js_vm_api::bytecode::Op;
+    for size in [64, 512] {
+        let captured = |c: &Counts| {
+            c.general[Op::LoadUpvalue as usize].get() + c.general[Op::LoadCell as usize].get()
+        };
+        let (direct, _, answer) = warm_call(SPAN, size, None);
+        let (seeded, _, seeded_answer) = warm_call(SPAN, size, Some(Seed::RecordWord));
+        assert_eq!(answer, seeded_answer);
+        eprintln!(
+            "{size}: captured reads on the general path {} direct, {} seeded",
+            captured(&direct),
+            captured(&seeded)
+        );
+        assert!(captured(&direct) <= 8, "{size}: {}", captured(&direct));
+        assert!(
+            captured(&seeded) >= size as u64,
+            "{size}: {}",
+            captured(&seeded)
+        );
+    }
+}
 
 const GARBAGE: &str = "const kept = [];
 for (let i = 0; i < 2000; i++) kept.push({i});
@@ -114,7 +195,7 @@ const RESULTS: &str = "export function main(n) {
 const ARGUMENTS: &str = "export function main(n) {
     let k = 0;
     for (let i = 0; i < n; i++) {
-        const f = function () { return arguments.length; };
+        const f = function () { const made = arguments; return made.length; };
         k += f(1, 2);
     }
     return k;
@@ -212,6 +293,45 @@ fn counted(source: &str, size: usize, seed: Option<Seed>, f: fn(&Counts) -> u64)
     n
 }
 
+const SYMBOLS: &str = "const tag = Symbol('tag');
+export function main(n) {
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+        const o = {a: i};
+        o[tag] = 1;
+        o.b = 2;
+        k += o.a + o.b + o[tag];
+    }
+    return k;
+}";
+
+const INSTANCES: &str = "class Base {}
+class Leaf extends Base {}
+const leaf = new Leaf();
+export function main(n) {
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+        if (leaf instanceof Base) k += 1;
+        if (leaf instanceof Leaf) k += 1;
+        if (i instanceof Base) k += 1;
+    }
+    return k;
+}";
+
+const ABSENT: &str = "class Base { m() { return 1; } }
+const instance = new Base();
+const plain = {a: 1};
+const child = Object.create(plain);
+export function main(n) {
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+        if (plain.missing === undefined) k += 1;
+        if (instance.absent === undefined) k += 1;
+        if (child.gone === undefined) k += child.a;
+    }
+    return k;
+}";
+
 const LAWS: &[Law] = &[
     // An ordinary object's own storage is itself and its default prototype
     // takes one attribute probe: an iteration that creates an object, reads
@@ -292,17 +412,18 @@ const LAWS: &[Law] = &[
         seeds: &[Seed::IteratorResult],
     },
     // A class field defined under a new key on a plain instance is an
-    // ordinary add: constructing an instance with two fields and reading
-    // one takes at most 72 handle lookups (63 measured; the general define
-    // path takes 87).
+    // ordinary add, and from fuel schedule 7 the key found new is not looked
+    // up again: constructing an instance with two fields and reading one
+    // takes at most 60 handle lookups (57 measured; looking the key up again
+    // takes 63, the general define path 85).
     Law {
         name: "handle lookups of two class fields",
         sizes: [64, 512],
         read: |n, seed| {
             let lookups = counted(FIELDS, n, seed, |c| c.handle_lookups.get());
-            (lookups, 72 * n as u64 + 64)
+            (lookups, 60 * n as u64 + 64)
         },
-        seeds: &[Seed::FieldDefine],
+        seeds: &[Seed::FieldDefine, Seed::FieldLookup],
     },
     // A method call on an instance reads its storage and prototype with a
     // lookup each: an iteration takes at most 22.5 lookups (22 measured;
@@ -328,6 +449,43 @@ const LAWS: &[Law] = &[
         },
         seeds: &[Seed::KeyBytes],
     },
+    // From fuel schedule 7 a symbol key enters a shape transition as a
+    // string key does on an object of fewer than 16 properties: an object
+    // given a symbol-keyed property and then a string-keyed one stays shaped,
+    // so no iteration makes a dictionary.
+    Law {
+        name: "objects a symbol key sends to dictionary mode",
+        sizes: [64, 512],
+        read: |n, seed| {
+            let made = counted(SYMBOLS, n, seed, |c| c.dictionary_transitions.get());
+            (made, 2)
+        },
+        seeds: &[Seed::SymbolDictionary],
+    },
+    // From fuel schedule 7 `instanceof` runs OrdinaryHasInstance itself when
+    // the handler it finds is the realm's own `Function.prototype[@@hasInstance]`:
+    // no iteration of three tests calls a function (the call is 3 an
+    // iteration; handle lookups fall from 50 to 47 an iteration).
+    Law {
+        name: "calls instanceof makes",
+        sizes: [64, 512],
+        read: |n, seed| {
+            let calls = counted(INSTANCES, n, seed, |c| {
+                c.calls.iter().map(|c| c.get()).sum()
+            });
+            (calls, 4)
+        },
+        seeds: &[Seed::InstanceOfCall],
+    },
+    // A read site remembers that a property is absent from an object and
+    // every prototype, so an iteration reading three absent properties takes
+    // no prototype step (the walk takes seven an iteration).
+    Law {
+        name: "prototype steps of absent reads",
+        sizes: [64, 512],
+        read: |n, seed| (counted(ABSENT, n, seed, |c| c.prototype_steps.get()), 16),
+        seeds: &[Seed::AbsentWalk],
+    },
 ];
 
 /// Every seed that sends a production site down its general path. The
@@ -347,6 +505,10 @@ const SEEDS: &[Seed] = &[
     Seed::FieldDefine,
     Seed::IteratorResult,
     Seed::ArgumentsIterator,
+    Seed::SymbolDictionary,
+    Seed::InstanceOfCall,
+    Seed::AbsentWalk,
+    Seed::FieldLookup,
 ];
 
 fn holds(law: &Law, seed: Option<Seed>) -> Result<(), String> {

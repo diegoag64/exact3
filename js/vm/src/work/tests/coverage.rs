@@ -30,6 +30,7 @@ pub(super) const BUILTINS: &[(Group, Operation, Case)] = &[
         Case::EnumerateKeys,
     ),
     (Group::Reflect, Operation::OwnKeys, Case::EnumerateKeys),
+    (Group::Global, Operation::ArgumentCount, Case::ArgumentCount),
 ];
 
 // Existing gaps are fixed at the current registry sizes. Increasing a table

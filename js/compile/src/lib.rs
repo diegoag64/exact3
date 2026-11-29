@@ -7,6 +7,8 @@ use exact_js_vm_api::{
     JsRealm,
 };
 use std::collections::BTreeMap;
+#[cfg(all(test, debug_assertions))]
+mod arguments_tests;
 mod classes;
 mod expression;
 mod intrinsics;
@@ -72,6 +74,9 @@ const WELL_KNOWN: u32 = 4;
 struct Compiler<'a> {
     #[cfg(test)]
     eager_key_conversion: bool,
+    /// Development only: every function that names `arguments` makes it at entry.
+    #[cfg(test)]
+    eager_arguments: bool,
     m: &'a Module,
     p: BytecodeArtifact,
     globals: BTreeMap<Id, u32>,
@@ -119,6 +124,8 @@ struct Frame {
     asynchronous: bool,
     /// An async generator's `return` awaits its operand where it stands.
     async_generator: bool,
+    /// The `arguments` binding this function makes at its first use, not at entry.
+    lazy_arguments: Option<Id>,
     positions: Vec<Option<(usize, Span)>>,
 }
 impl Frame {
@@ -134,6 +141,7 @@ impl Frame {
             derived_receiver: None,
             asynchronous: false,
             async_generator: false,
+            lazy_arguments: None,
             positions: vec![],
         }
     }
@@ -154,6 +162,8 @@ impl<'a> Compiler<'a> {
         Self {
             #[cfg(test)]
             eager_key_conversion: false,
+            #[cfg(test)]
+            eager_arguments: false,
             m,
             p,
             globals,
@@ -318,12 +328,45 @@ impl<'a> Compiler<'a> {
         self.value(Op::LoadUpvalue, &[slot as u32])
     }
     fn read(&mut self, id: Id) -> Reg {
+        if self.frame().lazy_arguments == Some(id) {
+            return self.lazy_arguments(id);
+        }
         let r = self.raw_read(id);
         if self.m.symbols[id].lexical {
             let class = self.error_slot("ReferenceError");
             self.emit(Op::CheckBinding, &[r, SYMBOL_REGISTRY, class]);
         }
         r
+    }
+    /// The function's arguments object, made here if no use has made it.
+    fn lazy_arguments(&mut self, id: Id) -> Reg {
+        let r = self.raw_read(id);
+        let none = self.value(Op::LoadUndef, &[]);
+        let missing = self.value(Op::StrictEq, &[r, none]);
+        let made = self.jump(Op::JumpIfFalse, &[missing]);
+        let items = self.value(Op::RestArgs, &[1]);
+        let object = self.call_core(b"\0arguments", &[items]);
+        self.write(id, object);
+        self.emit(Op::Move, &[r, object]);
+        self.here(made);
+        r
+    }
+    /// `arguments.length`: the frame's argument count while the function has
+    /// not made its arguments object, the object's `length` once it has.
+    fn lazy_argument_count(&mut self, id: Id) -> Reg {
+        let r = self.raw_read(id);
+        let none = self.value(Op::LoadUndef, &[]);
+        let missing = self.value(Op::StrictEq, &[r, none]);
+        let out = self.reg();
+        let made = self.jump(Op::JumpIfFalse, &[missing]);
+        let count = self.call_core(b"\0argumentCount", &[]);
+        self.emit(Op::Move, &[out, count]);
+        let end = self.jump(Op::Jump, &[]);
+        self.here(made);
+        let length = self.get(r, "length");
+        self.emit(Op::Move, &[out, length]);
+        self.here(end);
+        out
     }
     fn raw_read(&mut self, id: Id) -> Reg {
         if let Some(&g) = self.globals.get(&id) {
@@ -418,10 +461,24 @@ impl<'a> Compiler<'a> {
                 self.write(id, me)
             }
         }
+        // A plain function whose `arguments` no nested function captures
+        // makes the object at its first use; until then `arguments.length` is
+        // the frame's argument count. The frame keeps its original arguments,
+        // so the object is the one entry would have made.
         if let Some(id) = fun.arguments {
-            let items = self.value(Op::RestArgs, &[1]);
-            let object = self.call_core(b"\0arguments", &[items]);
-            self.write(id, object);
+            #[cfg(test)]
+            let eager = self.eager_arguments;
+            #[cfg(not(test))]
+            let eager = false;
+            if eager || self.m.symbols[id].captured || fun.generator || fun.asynchronous {
+                let items = self.value(Op::RestArgs, &[1]);
+                let object = self.call_core(b"\0arguments", &[items]);
+                self.write(id, object);
+            } else {
+                self.frame().lazy_arguments = Some(id);
+                let none = self.value(Op::LoadUndef, &[]);
+                self.write(id, none);
+            }
         }
         if let Some(id) = fun.new_target {
             let target = self.call_core(b"\0newTarget", &[]);

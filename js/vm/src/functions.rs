@@ -290,27 +290,68 @@ impl Realm {
     }
 
     /// InstanceofOperator (ECMA-262 §13.10.2).
-    pub(super) fn instance_of(&mut self, value: V, target: V, host: &mut dyn Host) -> Run<bool> {
-        if !target.is_object() {
-            return Err(type_error());
-        }
-        let registry = self.state.globals.get(4).copied();
-        if registry.is_some_and(|r| self.kind_matches(r, K::Object)) {
-            let symbol = self.well_known_symbol(b"hasInstance")?;
-            let handler = self.get_value(target, Key::Word(symbol), host)?;
-            let ordinary = V::builtin("function-keyed", b"[Symbol.hasInstance]");
-            if !matches!(handler, V::UNDEFINED | V::NULL) && Some(handler) != ordinary {
-                if !self.is_callable(handler) {
-                    return Err(type_error());
-                }
-                let answer = self.callback(handler, target, &[value], host)?;
-                return Ok(self.builtin_truthy(answer));
+    /// InstanceofOperator (ECMA-262 §13.10.2). A bound target is followed
+    /// in a loop: each `@@hasInstance` found is looked up at its target, and
+    /// from fuel schedule 7 each one that is the realm's own
+    /// `Function.prototype[@@hasInstance]` is not called but counted against
+    /// the native callback depth, as the call it stands in for would be.
+    pub(super) fn instance_of(
+        &mut self,
+        value: V,
+        mut target: V,
+        host: &mut dyn Host,
+    ) -> Run<bool> {
+        // The ordinary handler calls this `instanceof` stands in for.
+        let mut depth = 0u32;
+        loop {
+            if !target.is_object() {
+                return Err(type_error());
             }
+            let registry = self.state.globals.get(4).copied();
+            if registry.is_some_and(|r| self.kind_matches(r, K::Object)) {
+                let symbol = self.well_known_symbol(b"hasInstance")?;
+                let handler = self.get_value(target, Key::Word(symbol), host)?;
+                let ordinary = V::builtin("function-keyed", b"[Symbol.hasInstance]");
+                if self.fuel_version() >= 7
+                    && !self.seeded(counts::Seed::InstanceOfCall)
+                    && handler.handle_id(K::BuiltinFn).is_some()
+                    && Some(self.word(handler, K::BuiltinFn, 0)?) == ordinary
+                {
+                    if self.callback_depth.saturating_add(depth) >= call::NATIVE_LIMIT {
+                        return Err(Failure::Thrown("RangeError: builtin callback depth".into()));
+                    }
+                    depth += 1;
+                    if !self.is_callable(target) {
+                        return Ok(false);
+                    }
+                    if self.kind_matches(target, K::BoundFn) {
+                        self.spend(1)?;
+                        target = self.bound_target(target)?;
+                        continue;
+                    }
+                    return self.ordinary_has_instance(target, value, host);
+                }
+                if !matches!(handler, V::UNDEFINED | V::NULL) && Some(handler) != ordinary {
+                    if !self.is_callable(handler) {
+                        return Err(type_error());
+                    }
+                    self.callback_depth += depth;
+                    let answer = self.callback(handler, target, &[value], host);
+                    self.callback_depth -= depth;
+                    let answer = answer?;
+                    return Ok(self.builtin_truthy(answer));
+                }
+            }
+            if !self.is_callable(target) {
+                return Err(type_error());
+            }
+            if self.kind_matches(target, K::BoundFn) {
+                self.spend(1)?;
+                target = self.bound_target(target)?;
+                continue;
+            }
+            return self.ordinary_has_instance(target, value, host);
         }
-        if !self.is_callable(target) {
-            return Err(type_error());
-        }
-        self.ordinary_has_instance(target, value, host)
     }
 
     /// OrdinaryHasInstance (ECMA-262 §7.3.21).

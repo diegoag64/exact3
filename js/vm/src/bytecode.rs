@@ -148,13 +148,25 @@ impl Realm {
         Ok(())
     }
     pub(super) fn store_property(&mut self, obj: V, key: V, value: V) -> Run<()> {
+        self.store(obj, key, value, false)
+    }
+    /// Adds `key`, which the caller has just found absent from `obj`'s own
+    /// properties, without looking for it again.
+    pub(super) fn store_new_property(&mut self, obj: V, key: V, value: V) -> Run<()> {
+        self.store(obj, key, value, true)
+    }
+    fn store(&mut self, obj: V, key: V, value: V, absent: bool) -> Run<()> {
         if !self.kind_matches(key, K::Symbol) {
             self.kind(key, K::String)?;
         }
         let obj = self.ensure_own_object(obj)?;
         self.kind(obj, K::Object)?;
         self.materialize_record(obj)?;
-        let existing = self.property(obj, Key::Word(key))?;
+        let existing = if absent {
+            None
+        } else {
+            self.property(obj, Key::Word(key))?
+        };
         if let Some((i, _)) = existing {
             self.writable(obj, Some(i))?;
             self.changed(obj);
@@ -177,11 +189,26 @@ impl Realm {
             self.ensure(|r| r.state.heap.additional(len, false, Some(obj)))?;
         }
         self.writable(obj, None)?;
+        // From fuel schedule 7 a symbol key enters a shape transition as a
+        // string key does; earlier schedules make the object a dictionary.
         let next = if self.kind_matches(key, K::String) {
             self.transition(parent, &self.state.heap.bytes(key)?.to_vec())?
+        } else if self.fuel_version() >= 7
+            && !self.seeded(counts::Seed::SymbolDictionary)
+            && self
+                .state
+                .shapes
+                .count(parent)
+                .is_some_and(|n| n < shape::SYMBOL_FIELDS)
+        {
+            self.transition_key(parent, shape::ShapeKey::Symbol(key.bits()))?
         } else {
             shape::DICTIONARY
         };
+        #[cfg(debug_assertions)]
+        if next == shape::DICTIONARY {
+            counts::bump(&self.state.counts.dictionary_transitions, 1);
+        }
         // A shaped record stores values only, so from fuel version 6 its
         // keys are not made as strings to be dropped again, and a value that
         // fits its record's slot is written in place.
@@ -351,18 +378,32 @@ impl Realm {
                     }
                 };
                 use internal_methods::Lookup;
-                let slot = if op == GetProp
-                    && matches!(obj.reference(), Some((K::Object | K::Instance, _)))
-                {
+                let named =
+                    op == GetProp && matches!(obj.reference(), Some((K::Object | K::Instance, _)));
+                let before = self.state.fuel;
+                let slot = if named {
                     self.named_slot(obj, c, d, true)?
                 } else {
                     None
                 };
                 let found = match slot {
+                    Some((_, ic::ABSENT)) => Lookup::Ordinary(None),
                     Some((owner, offset)) => {
                         Lookup::Ordinary(Some(self.slot_value(owner, offset)?))
                     }
-                    None => self.lookup_until_proxy(obj, k)?,
+                    None => {
+                        let (found, guarded) = if named {
+                            self.lookup_walk::<true>(obj, k)?
+                        } else {
+                            self.lookup_walk::<false>(obj, k)?
+                        };
+                        let guarded =
+                            guarded || (named && self.seeded(counts::Seed::AdmissionWalk));
+                        if guarded && matches!(found, Lookup::Ordinary(None)) {
+                            self.remember_absent(obj, c, d, self.state.fuel - before)?;
+                        }
+                        found
+                    }
                 };
                 let v = match found {
                     Lookup::Ordinary(value) => value.unwrap_or(V::UNDEFINED),

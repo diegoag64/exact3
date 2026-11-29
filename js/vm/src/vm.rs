@@ -180,8 +180,21 @@ impl Realm {
         let p = self.program()?;
         loop {
             let f = self.frames.last().unwrap();
-            let (func, base) = (f.func, f.base);
+            let (func, base, closure) = (f.func, f.base, f.closure);
             let body = &p.functions[func as usize];
+            #[cfg(debug_assertions)]
+            let seeded = self.general_dispatch();
+            #[cfg(debug_assertions)]
+            let record_words = self.seeded(counts::Seed::RecordWord);
+            // From fuel schedule 7 a bitwise operator on numbers completes in
+            // the span; earlier schedules keep the general path's reservations.
+            let bitwise = p.fuel_version >= 7;
+            // The seeded helper search leaves every `CoreGlobal` to the general path.
+            let helpers: &[Option<V>] = if self.seeded(counts::Seed::HelperSearch) {
+                &[]
+            } else {
+                &p.helpers
+            };
             let mut pc = f.pc;
             let inst = loop {
                 if self.remaining == 0 {
@@ -202,8 +215,20 @@ impl Realm {
                 let mut used = span;
                 let mut extra = 0;
                 let mut end = span;
-                let mut inline =
-                    ic::InlineReads::new(&self.state, &mut self.feedback, body.site_row);
+                // A string constant made earlier in the turn, while no
+                // collection has run since, is the answer the general path gives.
+                let turn_strings = state_strings_current(self)
+                    .then_some((&self.constant_strings[..], self.string_generation));
+                let state = &mut self.state;
+                let mut inline = ic::InlineReads::new(
+                    &state.heap,
+                    &state.attributes,
+                    state.object_proto,
+                    &mut self.feedback,
+                    body.site_row,
+                    turn_strings,
+                );
+                let globals = &mut state.globals;
                 let regs = &mut self.regs[base..];
                 for (offset, &word) in body.code[start..start + span].iter().enumerate() {
                     if offset == end {
@@ -212,13 +237,29 @@ impl Realm {
                     }
                     pc += 1;
                     #[cfg(debug_assertions)]
-                    counts::bump(&self.state.counts.ops[word.opcode() as usize], 1);
-                    if word.step(regs, &self.state.globals, &p.constants, &mut pc) {
+                    counts::bump(&state.counts.ops[word.opcode() as usize], 1);
+                    #[cfg(debug_assertions)]
+                    if (seeded && word.seeded_general()) || (record_words && word.reads_record()) {
+                        cold = Some(word);
+                        used = offset + 1;
+                        break;
+                    }
+                    if word.step(regs, globals, &state.heap, closure, &p.constants, &mut pc)
+                        || (word.rare() && word.step_rare(regs, helpers, bitwise, &mut pc))
+                    {
                         continue;
                     }
-                    if let Some((dest, value, fuel)) = inline.execute(word, regs) {
+                    let read = if word.loads_constant() {
+                        inline.constant(word, &p.constants)
+                    } else {
+                        let read = inline.execute(word, regs);
                         #[cfg(debug_assertions)]
-                        counts::bump(&self.state.counts.inline_reads, 1);
+                        if read.is_some() {
+                            counts::bump(&state.counts.inline_reads, 1);
+                        }
+                        read
+                    };
+                    if let Some((dest, value, fuel)) = read {
                         if fuel > self.remaining - (offset as u64 + 1) - extra {
                             self.frames.last_mut().unwrap().pc = pc;
                             self.spend(self.remaining)?;
@@ -242,7 +283,10 @@ impl Realm {
                 self.spend(used as u64 + extra)?;
                 let Some(word) = cold else { continue };
                 self.frames.last_mut().unwrap().pc = pc;
-                break body.unpack(word);
+                let inst = body.unpack(word);
+                #[cfg(debug_assertions)]
+                counts::bump(&self.state.counts.general[inst.op as usize], 1);
+                break inst;
             };
             let scratch = self.roots.len();
             let step = self.execute(inst, host);
@@ -854,4 +898,12 @@ impl Realm {
         self.regs[base + a as usize] = value;
         Ok(Control::Next)
     }
+}
+
+/// Whether the turn's string constants answer as `constant_string` would,
+/// without refreshing them.
+fn state_strings_current(realm: &Realm) -> bool {
+    realm.fuel_version() >= 6
+        && !realm.seeded(counts::Seed::ConstantStrings)
+        && !realm.constant_strings_stale
 }

@@ -167,6 +167,48 @@ pub(crate) const MICRO: &[(&str, &str, &str, u64)] = &[
         "const p=P.resolve(i);if(p!==last)s++;last=p",
         N,
     ),
+    (
+        "read-shape1",
+        "const os=opaque([{a:1,b:0},{a:1,b:0},{a:1,b:0}]);",
+        "s+=os[i%3].a",
+        N,
+    ),
+    (
+        "read-shape3",
+        "const os=opaque([{a:1,b:0},{b:0,a:1},{c:0,a:1}]);",
+        "s+=os[i%3].a",
+        N,
+    ),
+    (
+        "write-shape1",
+        "const os=opaque([{a:0,b:0},{a:0,b:0},{a:0,b:0}]);",
+        "const o=os[i%3];o.a=i&1;s+=o.a",
+        HALF,
+    ),
+    (
+        "write-shape3",
+        "const os=opaque([{a:0,b:0},{b:0,a:0},{c:0,a:0}]);",
+        "const o=os[i%3];o.a=i&1;s+=o.a",
+        HALF,
+    ),
+    (
+        "read-symbol",
+        "const k=Symbol('k');const o={a:0};o[k]=1;const os=opaque([o]);",
+        "s+=os[0][k]",
+        N,
+    ),
+    (
+        "instanceof",
+        "class B{} class L extends B{} const o=opaque(new L());const C=opaque(B);",
+        "if(o instanceof C)s++",
+        N,
+    ),
+    (
+        "call-argument-count",
+        "const f=opaque(function(a,b){return arguments.length});",
+        "s+=f(i&1,0)",
+        2 * N,
+    ),
 ];
 
 const ARRAY64: &str = "const a=[i&1,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63];if(a!==last)s+=a[0]+a[63]-63;last=a";

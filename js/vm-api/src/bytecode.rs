@@ -26,7 +26,9 @@ pub const VERSION: u32 = 1;
 /// records are made and the collector, which is charged by the records it
 /// visits, runs at other points. A checkpoint written under an earlier
 /// version keeps that version's charges, allocations and intrinsic inventory.
-pub const FUEL_VERSION: u32 = 6;
+/// Version 7 keeps an object's symbol-keyed properties in its shape, so the
+/// first one no longer makes the object a dictionary.
+pub const FUEL_VERSION: u32 = 7;
 pub const WIDE: u8 = 255;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

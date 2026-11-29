@@ -203,6 +203,12 @@ impl Realm {
         }
         Ok(())
     }
+    /// Whether an object's own storage carries a prototype cell.
+    pub(super) fn has_cell(&self, own: V) -> bool {
+        own.reference()
+            .and_then(|(_, id)| self.state.attributes.get(&id))
+            .is_some_and(|row| row.cell.is_some())
+    }
     pub(super) fn prototype_epoch(&self, proto: V) -> Option<u64> {
         let id = self.own_object(proto).ok()?.reference()?.1;
         let cell = self.state.attributes.get(&id)?.cell?;

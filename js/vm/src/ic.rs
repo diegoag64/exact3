@@ -1,4 +1,5 @@
 use super::*;
+use properties::AttributeTable;
 use shape::{ShapeId, DICTIONARY};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IcStats {
@@ -93,6 +94,12 @@ impl Feedback {
         }
     }
 
+    /// Makes every remembered shape stale: a retired shape's identity can
+    /// name a new shape.
+    pub(super) fn forget_shapes(&mut self, generation: u64) {
+        self.shapes_generation = generation;
+    }
+
     pub(super) fn clear_prototype_slots(&mut self) {
         for site in self.functions.values_mut().flatten() {
             site.entries.retain(|slot| slot.prototype.is_none());
@@ -155,25 +162,59 @@ fn word_at(bytes: &[u8], index: usize) -> Option<V> {
     Some(V::word(u64::from_le_bytes(*word)))
 }
 
+/// The offset of a site entry that records a property's absence.
+pub(crate) const ABSENT: usize = usize::MAX;
+
 pub(super) struct InlineReads<'a> {
-    state: &'a State,
+    heap: &'a Heap,
+    attributes: &'a AttributeTable,
+    object_proto: V,
     sites: Option<&'a [Site]>,
     stats: &'a mut IcStats,
     generation: u64,
     epoch: u32,
     record: Option<InlineRecord<'a>>,
+    /// The turn's string constants and the generation that made them.
+    turn_strings: Option<(&'a [(V, u64)], u64)>,
 }
 
 impl<'a> InlineReads<'a> {
-    pub(super) fn new(state: &'a State, feedback: &'a mut Feedback, row: u32) -> Self {
+    pub(super) fn new(
+        heap: &'a Heap,
+        attributes: &'a AttributeTable,
+        object_proto: V,
+        feedback: &'a mut Feedback,
+        row: u32,
+        turn_strings: Option<(&'a [(V, u64)], u64)>,
+    ) -> Self {
         Self {
-            state,
+            heap,
+            attributes,
+            object_proto,
             sites: feedback.functions.get(&row).map(Vec::as_slice),
             stats: &mut feedback.stats,
             generation: feedback.shapes_generation,
             epoch: feedback.epoch,
             record: None,
+            turn_strings,
         }
+    }
+
+    /// A string constant this turn already made: its value and the fuel the
+    /// general path debits for it, the bytes a new string of it would take.
+    #[inline]
+    pub(super) fn constant(
+        &self,
+        word: dispatch::Word,
+        constants: &[verify::Literal],
+    ) -> Option<(usize, V, u64)> {
+        let (dest, index) = word.immediate_operands(exact_js_vm_api::bytecode::Op::LoadConst)?;
+        let verify::Literal::String(bytes) = constants.get(index as usize)? else {
+            return None;
+        };
+        let (strings, generation) = self.turn_strings?;
+        let &(value, made) = strings.get(index as usize)?;
+        (made == generation).then_some((dest as usize, value, bytes.len() as u64))
     }
 
     pub(super) fn execute(&mut self, word: dispatch::Word, regs: &[V]) -> Option<(usize, V, u64)> {
@@ -184,10 +225,7 @@ impl<'a> InlineReads<'a> {
         }
         let [a, b, c, _] = word.packed_operands(Op::GetElem)?;
         let index = Realm::index(regs[c as usize])?;
-        let value = self
-            .state
-            .heap
-            .packed_array_element(regs[b as usize], index)?;
+        let value = self.heap.packed_array_element(regs[b as usize], index)?;
         Some((a as usize, value, 0))
     }
 
@@ -196,7 +234,7 @@ impl<'a> InlineReads<'a> {
         if site.mega || site.entries.is_empty() {
             return None;
         }
-        let heap = &self.state.heap;
+        let heap = self.heap;
         if self
             .record
             .as_ref()
@@ -219,7 +257,7 @@ impl<'a> InlineReads<'a> {
             }
             let actual = match record.prototype {
                 Some(proto) => proto,
-                None => self.state.object_proto_for(receiver),
+                None => object::proto_for(self.attributes, self.object_proto, receiver),
             };
             if actual != prototype {
                 return None;
@@ -369,42 +407,96 @@ impl Realm {
                         .map(|epoch| (proto, owner, epoch)),
                     fuel: self.state.fuel - before,
                 };
-                let cache = self
-                    .feedback
-                    .functions
-                    .get_mut(&row)
-                    .and_then(|v| v.get_mut(site as usize))
-                    .ok_or_else(heap::type_error)?;
-                let limit = program.feedback_sites.saturating_mul(8);
-                if !cache.mega {
-                    if let Some(s) = cache.entries.iter_mut().find(|s| {
-                        self.feedback.stats.shape_comparisons += 1;
-                        s.shape == shape && s.key == key
-                    }) {
-                        *s = slot
-                    } else if cache.entries.len() < 4 {
-                        cache.entries.push(slot)
-                    } else {
-                        cache.mega = true;
-                        if self.feedback.mega.len().saturating_add(cache.entries.len()) > limit {
-                            self.feedback.mega.clear();
-                        }
-                        for s in cache.entries.drain(..) {
-                            self.feedback.mega.insert((s.shape, s.key), s);
-                        }
-                    }
-                }
-                if cache.mega {
-                    if self.feedback.mega.len() >= limit
-                        && !self.feedback.mega.contains_key(&(shape, key))
-                    {
-                        self.feedback.mega.pop_first();
-                    }
-                    self.feedback.mega.insert((shape, key), slot);
-                }
+                self.remember(row, site, slot, program.feedback_sites)?;
             }
             return Ok(Some((owner, offset)));
         }
+    }
+
+    /// After a read at `site` found no property `key` on `obj` or its
+    /// prototypes, by a lookup that found every object it visited guarded
+    /// (`lookup_walk`), the site remembers the absence with the fuel the read
+    /// spent; a later hit spends that fuel and answers absent while the
+    /// receiver's shape and prototype and the prototype epoch are unchanged.
+    pub(crate) fn remember_absent(&mut self, obj: V, key: u32, site: u32, fuel: u64) -> Run<()> {
+        if self.seeded(counts::Seed::AbsentWalk) {
+            return Ok(());
+        }
+        let own = self.own_object(obj)?;
+        let shape = self.object_shape(own)?;
+        let proto = self.proto_of(obj)?;
+        let Some(validity) = self.prototype_epoch(proto) else {
+            return Ok(());
+        };
+        #[cfg(debug_assertions)]
+        if self.seeded(counts::Seed::AdmissionWalk) {
+            let mut current = obj;
+            while current != V::NULL {
+                counts::bump(&self.state.counts.admission_steps, 1);
+                let owner = self.own_object(current)?;
+                if !self.kind_matches(owner, K::Object) || self.object_shape(owner)? == DICTIONARY {
+                    return Ok(());
+                }
+                current = self.proto_of(current)?;
+            }
+        }
+        let func = self.frames.last().ok_or_else(heap::type_error)?.func;
+        let program = self.program()?;
+        let body = &program.functions[func as usize];
+        let row = if self.seeded(counts::Seed::FeedbackRows) {
+            func
+        } else {
+            body.site_row
+        };
+        let slot = Slot {
+            shape,
+            shape_word: V::number(f64::from(shape.0)),
+            shapes_generation: self.feedback.shapes_generation,
+            key,
+            offset: ABSENT,
+            prototype: Some((proto, V::NULL, validity)),
+            fuel,
+        };
+        self.remember(row, site, slot, program.feedback_sites)
+    }
+
+    /// Puts `slot` in a site's entries, or the shared table once the site
+    /// has seen more than four shapes.
+    fn remember(&mut self, row: u32, site: u32, slot: Slot, sites: usize) -> Run<()> {
+        let (shape, key) = (slot.shape, slot.key);
+        let cache = self
+            .feedback
+            .functions
+            .get_mut(&row)
+            .and_then(|v| v.get_mut(site as usize))
+            .ok_or_else(heap::type_error)?;
+        let limit = sites.saturating_mul(8);
+        if !cache.mega {
+            if let Some(s) = cache.entries.iter_mut().find(|s| {
+                self.feedback.stats.shape_comparisons += 1;
+                s.shape == shape && s.key == key
+            }) {
+                *s = slot
+            } else if cache.entries.len() < 4 {
+                cache.entries.push(slot)
+            } else {
+                cache.mega = true;
+                if self.feedback.mega.len().saturating_add(cache.entries.len()) > limit {
+                    self.feedback.mega.clear();
+                }
+                for s in cache.entries.drain(..) {
+                    self.feedback.mega.insert((s.shape, s.key), s);
+                }
+            }
+        }
+        if cache.mega {
+            if self.feedback.mega.len() >= limit && !self.feedback.mega.contains_key(&(shape, key))
+            {
+                self.feedback.mega.pop_first();
+            }
+            self.feedback.mega.insert((shape, key), slot);
+        }
+        Ok(())
     }
 }
 

@@ -159,13 +159,8 @@ impl JsValue {
         (!n.is_nan() || self.0 == NAN).then_some(n)
     }
     pub fn as_bool(self) -> Option<bool> {
-        if self == Self::bool(true) {
-            Some(true)
-        } else if self == Self::bool(false) {
-            Some(false)
-        } else {
-            None
-        }
+        // The two booleans differ only in the lowest bit.
+        (self.0 | 1 == Self::bool(true).0).then_some(self.0 & 1 == 1)
     }
     pub fn is_object(self) -> bool {
         self.native().is_some()

@@ -497,10 +497,17 @@ impl<'a> Compiler<'a> {
                 }
                 val
             }
-            ExprKind::Member(..) => {
-                let p = self.place(x)?;
-                self.read_place(&p)
-            }
+            ExprKind::Member(object, key) => match (&object.kind, key) {
+                (ExprKind::Local(id), Key::Named(name))
+                    if name == "length" && self.frame().lazy_arguments == Some(*id) =>
+                {
+                    self.lazy_argument_count(*id)
+                }
+                _ => {
+                    let p = self.place(x)?;
+                    self.read_place(&p)
+                }
+            },
             ExprKind::Call(c, args, new) => self.call(c, args, *new)?,
             ExprKind::Chain(expression) => self.chain(expression, false)?.0,
             ExprKind::OptionalMember(..) | ExprKind::OptionalCall(..) => {

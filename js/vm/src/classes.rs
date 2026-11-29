@@ -47,7 +47,12 @@ impl Realm {
                 {
                     #[cfg(debug_assertions)]
                     counts::bump(&self.state.counts.ordinary_fields, 1);
-                    self.store_property(object, key, value)?;
+                    // From fuel schedule 7 the key found new is not looked up again.
+                    if self.fuel_version() >= 7 && !self.seeded(counts::Seed::FieldLookup) {
+                        self.store_new_property(object, key, value)?;
+                    } else {
+                        self.store_property(object, key, value)?;
+                    }
                     return Ok(value);
                 }
                 #[cfg(debug_assertions)]
