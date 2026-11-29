@@ -1,7 +1,4 @@
-//! A thrown value the host holds stays readable while any handle to it is
-//! retained, under a collection at every allocation (`EXACT_JS_GC_STRESS=1`,
-//! the hourly forced-collection row), across a refused snapshot, a release,
-//! a fork and a retired realm in every order; formatting its text is paid.
+//! Thrown values from one delivery stay readable until release or the next turn.
 use exact_js_conformance::{module, LocalHost};
 use exact_js_syntax::Mode;
 use exact_js_vm::Realm;
@@ -20,23 +17,41 @@ const SOURCE: &str = "
         if (kind === 3) { const e = new RangeError('r'); e.answer = 7; throw e; }
         throw undefined;
     }
+    let resume;
+    const ready = new Promise(done => { resume = done });
+    export async function waiting(kind) { await ready; fail(kind) }
+    export function settle() { resume() }
     export function abort() { while (true) {} }
 ";
 
-fn throw(realm: &mut Realm, kind: f64) -> ThrownHandle {
-    match realm.start_call(
-        "fail",
-        &[Value::Number(kind)],
-        &[Shape::Number],
-        &Shape::Unit,
-        &mut LocalHost,
-    ) {
-        CallOutcome::Settled(Err(Failure::Thrown(Thrown {
-            handle: Some(handle),
-            ..
-        }))) => handle,
-        other => panic!("kind {kind}: {other:?}"),
+fn throws(realm: &mut Realm, kind: usize, count: usize) -> Vec<ThrownHandle> {
+    for _ in 0..count {
+        assert!(matches!(
+            realm.start_call(
+                "waiting",
+                &[Value::Number(kind as f64)],
+                &[Shape::Number],
+                &Shape::Unit,
+                &mut LocalHost
+            ),
+            CallOutcome::Pending(_)
+        ));
     }
+    assert_eq!(
+        realm.start_call("settle", &[], &[], &Shape::Unit, &mut LocalHost),
+        CallOutcome::Settled(Ok(Value::Unit))
+    );
+    let turn = realm.step_task(&mut LocalHost);
+    assert_eq!(turn.settled.len(), count);
+    turn.settled
+        .into_iter()
+        .map(|(_, result)| match result {
+            Err(Failure::Thrown(Thrown {
+                handle: Some(h), ..
+            })) => h,
+            other => panic!("kind {kind}: {other:?}"),
+        })
+        .collect()
 }
 
 /// What a host reads from a handle to a value of `kind`.
@@ -66,9 +81,7 @@ fn seeded_a_thrown_value_stays_readable_in_every_lifetime_order() {
             // Orders of the four lifetime events after the throws.
             for order in [[0, 1, 2, 3], [1, 0, 3, 2], [2, 3, 0, 1], [3, 2, 1, 0]] {
                 let mut realm = module(SOURCE, Mode::Module, Limits::default()).unwrap();
-                let handles: Vec<_> = (0..copies)
-                    .map(|_| throw(&mut realm, kind as f64))
-                    .collect();
+                let handles = throws(&mut realm, kind, copies);
                 let mut released = vec![false; copies];
                 let mut retired = false;
                 for step in order {

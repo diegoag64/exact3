@@ -162,9 +162,24 @@ const fn getter(id: u16, name: &'static [u8]) -> IntlMember {
     }
 }
 
+include!("../data/schedule8.rs");
+
 impl IntlProvider for Internationalisation {
     fn data_id(&self) -> [u8; 32] {
-        self.id
+        // Each row pairs a complete data-and-algorithm digest with its
+        // compatible identity for programs on the earlier schedules.
+        COMPATIBLE
+            .iter()
+            .find(|(current, _)| *current == self.id)
+            .map_or(self.id, |(_, old)| *old)
+    }
+
+    fn image_id(&self, schedule: u32) -> [u8; 32] {
+        if schedule < exact_js_vm_api::bytecode::AUTHORING_SCHEDULE {
+            self.data_id()
+        } else {
+            self.id
+        }
     }
 
     fn functions(&self) -> &'static [IntlMember] {

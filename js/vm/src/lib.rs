@@ -6,11 +6,13 @@ mod classes;
 mod descriptors;
 mod dispatch;
 mod door;
+pub use door::Providers;
 mod enumeration;
 mod errors;
 mod functions;
 mod gc;
 mod generators;
+mod host_shapes;
 mod ic;
 mod literals;
 mod shape;
@@ -233,6 +235,7 @@ pub struct Realm {
     iterator_result_shape: Option<shape::ShapeId>,
     resolved_view: Cell<Option<typed::ResolvedView>>,
     seam_stats: SeamStats,
+    host_parameter: usize,
     callback_depth: u32,
     /// Receivers of the `join` calls in progress; a nested one yields "".
     joining: Vec<u64>,
@@ -246,6 +249,8 @@ pub struct Realm {
     generations: Rc<Cell<u64>>,
     retired: bool,
     remaining: u64,
+    task_budget: bool,
+    limit_message: Option<String>,
     #[cfg(test)]
     block_debits: usize,
     /// A seeded implementation's debits: 1 charges as written, 0 removes every
@@ -295,7 +300,6 @@ pub struct Realm {
     thrown: Option<V>,
     throw_sites: Option<VecDeque<(V, u32, u32)>>,
     thrown_values: BTreeMap<u64, (ThrownHandle, V)>,
-    next_thrown: u64,
     kept: Vec<V>,
     jobs: VecDeque<Job>,
     posted: Vec<RequestId>,
@@ -361,6 +365,7 @@ impl Realm {
             iterator_result_shape: None,
             resolved_view: Cell::new(None),
             seam_stats: Default::default(),
+            host_parameter: 0,
             callback_depth: 0,
             joining: Vec::new(),
             #[cfg(debug_assertions)]
@@ -369,6 +374,8 @@ impl Realm {
             peak_dispatch_depth: 0,
             scratch: 0,
             remaining: state.limits.call_fuel,
+            task_budget: false,
+            limit_message: None,
             #[cfg(test)]
             block_debits: 0,
             #[cfg(test)]
@@ -412,7 +419,6 @@ impl Realm {
             thrown: None,
             throw_sites: None,
             thrown_values: BTreeMap::new(),
-            next_thrown: 0,
             kept: vec![],
             jobs: VecDeque::new(),
             posted: vec![],
@@ -636,7 +642,8 @@ impl Realm {
         }
     }
     fn finish<T>(&mut self, result: Run<T>) -> Run<T> {
-        if matches!(result, Err(Failure::Limit(_))) {
+        if let Err(Failure::Limit(kind)) = &result {
+            self.limit_message = Some(self.describe_limit(*kind));
             self.retired = true;
             let id = self.generations.get().saturating_add(1);
             self.generations.set(id);

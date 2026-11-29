@@ -15,36 +15,54 @@ impl Host for NoHost {
 
 #[test]
 fn seeded_collection_pays_for_every_retained_handle() {
-    let mut fail = Function::new("fail", 1);
-    fail.emit(Op::Throw, &[0]);
-    let artifact = BytecodeArtifact::new(vec![fail]).encode();
+    use Op::*;
+    let mut init = Function::new("init", 1);
+    init.emit(NewPromise, &[0]);
+    init.emit(StoreGlobal, &[0, 0]);
+    init.emit(LoadUndef, &[0]);
+    init.emit(Return, &[0]);
+    let mut wait = Function::new("wait", 1);
+    wait.emit(LoadGlobal, &[0, 0]);
+    wait.emit(Return, &[0]);
+    let mut reject = Function::new("reject", 2);
+    reject.emit(LoadGlobal, &[0, 0]);
+    reject.emit(LoadInt, &[1, 42]);
+    reject.emit(RejectPromise, &[0, 1]);
+    reject.emit(LoadUndef, &[0]);
+    reject.emit(Return, &[0]);
+    let mut artifact = BytecodeArtifact::new(vec![init, wait, reject]);
+    artifact.globals = 1;
+    let artifact = artifact.encode();
     let mut costs = Vec::new();
     let mut bytes = Vec::new();
     for handles in [8, 64, 512] {
         let mut r = Realm::new(Limits::default(), Default::default());
         r.load(Realm::verify_bytecode(&artifact).unwrap()).unwrap();
-        let mut kept = Vec::new();
+        let call = |r: &mut Realm, name| r.start_call(name, &[], &[], &Shape::Unit, &mut NoHost);
+        assert_eq!(call(&mut r, "init"), CallOutcome::Settled(Ok(Value::Unit)));
         for _ in 0..handles {
-            match r.start_call(
-                "fail",
-                &[Value::Number(42.)],
-                &[Shape::Number],
-                &Shape::Unit,
-                &mut NoHost,
-            ) {
-                CallOutcome::Settled(Err(Failure::Thrown(Thrown {
-                    handle: Some(h), ..
-                }))) => kept.push(h),
-                other => panic!("{other:?}"),
-            }
+            assert!(matches!(call(&mut r, "wait"), CallOutcome::Pending(_)));
         }
+        assert_eq!(
+            call(&mut r, "reject"),
+            CallOutcome::Settled(Ok(Value::Unit))
+        );
+        let turn = r.step_task(&mut NoHost);
+        assert_eq!(turn.settled.len(), handles);
+        let Err(Failure::Thrown(Thrown {
+            handle: Some(first),
+            ..
+        })) = &turn.settled[0].1
+        else {
+            panic!("expected retained rejection")
+        };
         r.remaining = u64::MAX;
         bytes.push(r.charged());
         let before = r.state.fuel;
         r.collect().unwrap();
         costs.push(r.state.fuel - before);
         assert_eq!(
-            r.read_thrown(&kept[0], None, &Shape::Number),
+            r.read_thrown(first, None, &Shape::Number),
             Ok(Some(Value::Number(42.)))
         );
     }

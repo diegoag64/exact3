@@ -95,6 +95,21 @@ pub fn recorded_cases() {
     }
 }
 
+/// Pin the bytes the default session draws from the crypto adapter on each target.
+pub fn pinned_random_bytes() {
+    let adapter = exact_js_platform::selected(BuiltinUnit::Crypto as u32)
+        .next()
+        .unwrap();
+    let case = fixture(
+        "crypto-bytes",
+        "return Array.from(crypto.getRandomValues(new Uint8Array(16)))",
+        "[160,241,61,144,83,134,189,40,160,141,237,26,139,119,13,199]",
+        String::new(),
+    );
+    let row = run(&case, adapter.source);
+    assert_eq!(row.stage, "equal", "{}", row.stop);
+}
+
 /// An option or input the platform does not offer is refused by name, with
 /// no host call.
 pub fn named_refusals() {

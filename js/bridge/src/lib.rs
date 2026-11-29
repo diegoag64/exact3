@@ -1,9 +1,12 @@
 #![forbid(unsafe_code)]
 //! The plan-facing door for declared data modules (LLP 1189 E2).
+pub mod bindings;
+mod manifest;
 use exact_js_value::Shape;
 use exact_js_vm::Realm;
 use exact_js_vm_api::{CallOutcome, Failure, Host};
 use exact_plan::Items;
+pub use manifest::{Manifest, ModuleDiagnostic, Started};
 
 pub struct Bridge;
 /// A window borrowed by one module call. An escaped iterator owns its window.

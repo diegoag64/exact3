@@ -80,6 +80,7 @@ members = [
     "js/syntax",
     "js/compile",
     "js/bridge",
+    "js/bridge/build",
     "js/conformance",
     "js/bench",
     "js/test262",

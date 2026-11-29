@@ -155,12 +155,12 @@ impl Realm {
     fn retain_thrown(&mut self, failure: Failure, value: Option<V>) -> Run<Failure> {
         match (failure, value) {
             (Failure::Thrown(mut thrown), Some(value)) => {
-                let next = self.next_thrown.checked_add(1).ok_or_else(oom)?;
                 self.ensure_roots(&[value], None, |_| 48)?;
-                let handle = ThrownHandle::new(self.next_thrown);
-                self.thrown_values
-                    .insert(self.next_thrown, (handle.clone(), value));
-                self.next_thrown = next;
+                // A turn starts with no entries and the host can release them
+                // only after the turn returns. Identity distinguishes stale copies.
+                let serial = self.thrown_values.len() as u64;
+                let handle = ThrownHandle::new(serial);
+                self.thrown_values.insert(serial, (handle.clone(), value));
                 thrown.handle = Some(handle);
                 Ok(Failure::Thrown(thrown))
             }
@@ -172,7 +172,12 @@ impl Realm {
             .get(&handle.serial())
             .filter(|(identity, _)| identity == handle)
             .map(|(_, value)| *value)
-            .ok_or_else(|| Refusal::new("ThrownHandle", "use an unreleased handle from this realm"))
+            .ok_or_else(|| {
+                Refusal::new(
+                    "ThrownHandle",
+                    "use a handle from this realm before release or the next turn",
+                )
+            })
     }
     fn answer(&mut self, value: V, shape: &Shape) -> Run<Option<Value>> {
         if self.kind_matches(value, K::Promise) {
@@ -189,15 +194,26 @@ impl Realm {
             Ok(Some(self.export(value, shape, 0)?))
         }
     }
-    pub(super) fn begin(&mut self, fuel: u64) -> Run<()> {
+    pub(super) fn begin(&mut self, task: bool) -> Run<()> {
         self.available()?;
         self.active = true;
-        self.remaining = fuel;
+        self.host_parameter = 0;
+        self.task_budget = task;
+        self.remaining = if task {
+            self.state.limits.task_fuel
+        } else {
+            self.state.limits.call_fuel
+        };
         self.constant_strings_stale = true;
         self.posted.clear();
         if let Some(sites) = &mut self.throw_sites {
             sites.clear();
         }
+        Ok(())
+    }
+    fn begin_turn(&mut self, task: bool) -> Run<()> {
+        self.begin(task)?;
+        self.thrown_values.clear();
         Ok(())
     }
     fn turn(
@@ -208,11 +224,7 @@ impl Realm {
     ) -> TurnOutcome {
         let mut out = TurnOutcome::default();
         let result = (|| {
-            self.begin(if task {
-                self.state.limits.task_fuel
-            } else {
-                self.state.limits.call_fuel
-            })?;
+            self.begin_turn(task)?;
             let body = body(self, host);
             if matches!(&body, Err(Failure::Limit(_) | Failure::Refused(_))) {
                 return body;
@@ -464,7 +476,7 @@ impl JsRealm for Realm {
         shape: &Shape,
     ) -> Run<Option<Value>> {
         let value = self.retained_throw(handle)?;
-        self.begin(self.state.limits.call_fuel)?;
+        self.begin(false)?;
         let result = (|| {
             let Some(value) = (match property {
                 Some(_) if matches!(value, V::NULL | V::UNDEFINED) => None,
@@ -503,7 +515,7 @@ impl JsRealm for Realm {
         Ok(())
     }
     fn share_buffer(&mut self, bytes: HostBuffer) -> Run<BufferHandle> {
-        self.begin(self.state.limits.call_fuel)?;
+        self.begin(false)?;
         let res = (|| {
             self.ensure(|r| 8 + r.state.heap.additional(bytes.len(), true, None))?;
             let v = self.buffer(bytes, true)?;
@@ -543,27 +555,17 @@ impl JsRealm for Realm {
         l: Limits,
         i: Option<SessionInputs>,
     ) -> Result<Self, Refusal> {
-        snapshot::restore(
-            s,
-            l,
-            i,
-            self.generations.clone(),
-            self.state.typed,
-            self.state.regexp,
-            self.state.bigint,
-            self.state.normalizer,
-            self.state.intl,
-        )
+        snapshot::restore(s, l, i, self.generations.clone(), self.providers())
     }
     fn from_checkpoint(s: &EncodedSnapshot, l: Limits) -> Result<Self, Refusal> {
-        snapshot::restore(s, l, None, Rc::default(), None, None, None, None, None)
+        Self::from_checkpoint_with_providers(s, l, Providers::default())
     }
     fn from_launch_snapshot(
         s: &EncodedSnapshot,
         l: Limits,
         i: SessionInputs,
     ) -> Result<Self, Refusal> {
-        snapshot::restore(s, l, Some(i), Rc::default(), None, None, None, None, None)
+        snapshot::restore(s, l, Some(i), Rc::default(), Providers::default())
     }
     fn charged_bytes(&self) -> usize {
         self.charged()
@@ -601,7 +603,7 @@ impl Realm {
         arguments: impl FnOnce(&mut Realm) -> Run<()>,
     ) -> CallOutcome {
         let res = (|| {
-            self.begin(self.state.limits.call_fuel)?;
+            self.begin_turn(false)?;
             let func = *self
                 .program()?
                 .exports
@@ -675,5 +677,127 @@ impl Realm {
                 Err(Refusal::new("LaunchEffect", "pending initializer").into())
             }
         }
+    }
+}
+
+/// Immutable implementations available to a fresh host session.
+#[derive(Clone, Copy, Default)]
+pub struct Providers {
+    pub typed: Option<&'static dyn TypedArrayProvider>,
+    pub regexp: Option<&'static dyn RegExpProvider>,
+    pub bigint: Option<&'static dyn BigIntProvider>,
+    pub normalizer: Option<&'static dyn NormalizeProvider>,
+    pub intl: Option<&'static dyn IntlProvider>,
+}
+impl Providers {
+    /// Implementations reached by a verified program.
+    pub fn for_units(self, units: u32) -> Self {
+        let has = |unit: BuiltinUnit| units & unit as u32 != 0;
+        Self {
+            typed: self.typed.filter(|_| has(BuiltinUnit::TypedArrays)),
+            regexp: self.regexp.filter(|_| has(BuiltinUnit::RegExp)),
+            bigint: self.bigint.filter(|_| has(BuiltinUnit::BigInt)),
+            normalizer: self.normalizer.filter(|_| has(BuiltinUnit::Normalize)),
+            intl: self.intl.filter(|_| has(BuiltinUnit::Intl)),
+        }
+    }
+}
+impl Realm {
+    /// Advance wall time and return the input to append to the host's causal record.
+    pub fn set_clock_ms(&mut self, now: i64) -> Result<SessionInput, Refusal> {
+        let input = SessionInput::ClockMs(now);
+        self.apply_session_input(input)?;
+        Ok(input)
+    }
+    pub fn apply_session_input(&mut self, input: SessionInput) -> Result<(), Refusal> {
+        if self.retired || self.active {
+            return Err(Refusal::new(
+                "SessionInput",
+                "apply the clock input between turns of a live realm",
+            ));
+        }
+        match input {
+            SessionInput::ClockMs(now) if now >= self.state.inputs.clock_ms => {
+                self.state.inputs.clock_ms = now
+            }
+            SessionInput::ClockMs(_) => {
+                return Err(Refusal::new(
+                    "SessionInput",
+                    "advance the clock to the current time or later",
+                ))
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn describe_limit(&self, kind: LimitKind) -> String {
+        let limits = self.state.limits;
+        match kind {
+            LimitKind::Fuel => {
+                let (name, budget) = if self.task_budget { ("task_fuel", limits.task_fuel) } else { ("call_fuel", limits.call_fuel) };
+                let spent = budget.saturating_sub(self.remaining);
+                format!("limit: {name}, spent {spent} of {budget} fuel. To retry, raise Limits::{name} when creating a fresh realm")
+            }
+            LimitKind::Heap => format!("limit: heap_bytes, charged {} of {} bytes. To retry, raise Limits::heap_bytes when creating a fresh realm", self.charged(), limits.heap_bytes),
+            LimitKind::WallBackstop => "limit: wall backstop, inspect the host deadline and fuel calibration".into(),
+        }
+    }
+
+    /// Explain a door failure using the budget recorded before retirement.
+    pub fn failure_message(&self, failure: &Failure) -> String {
+        match failure {
+            Failure::Limit(kind) => self
+                .limit_message
+                .clone()
+                .unwrap_or_else(|| self.describe_limit(*kind)),
+            Failure::Thrown(thrown) => thrown.text.clone(),
+            Failure::Refused(r) => format!("{}: {}", r.code, r.message),
+        }
+    }
+
+    pub fn required_units(&self) -> u32 {
+        self.state
+            .program
+            .as_ref()
+            .map_or(0, VerifiedBytecode::required_units)
+    }
+
+    pub fn verified_bytecode(&self) -> Option<&VerifiedBytecode> {
+        self.state.program.as_ref()
+    }
+
+    pub fn providers(&self) -> Providers {
+        Providers {
+            typed: self.state.typed,
+            regexp: self.state.regexp,
+            bigint: self.state.bigint,
+            normalizer: self.state.normalizer,
+            intl: self.state.intl,
+        }
+    }
+    pub fn with_providers(limits: Limits, inputs: SessionInputs, providers: Providers) -> Self {
+        let mut r = Self::new(limits, inputs);
+        r.bind_providers(providers);
+        r
+    }
+    fn bind_providers(&mut self, providers: Providers) {
+        self.state.typed = providers.typed;
+        self.state.regexp = providers.regexp;
+        self.state.bigint = providers.bigint;
+        self.state.normalizer = providers.normalizer;
+        self.state.intl = providers.intl;
+    }
+    /// Apply the same provider reach after checkpoint admission as on a fresh module load.
+    pub fn retain_program_providers(&mut self) {
+        if let Some(code) = self.verified_bytecode() {
+            self.bind_providers(self.providers().for_units(code.required_units()));
+        }
+    }
+    pub fn from_checkpoint_with_providers(
+        image: &EncodedSnapshot,
+        limits: Limits,
+        providers: Providers,
+    ) -> Result<Self, Refusal> {
+        snapshot::restore(image, limits, None, Rc::default(), providers)
     }
 }

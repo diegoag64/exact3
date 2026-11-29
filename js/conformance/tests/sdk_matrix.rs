@@ -30,6 +30,11 @@ fn platform_units_send_what_the_reference_engine_sent() {
 }
 
 #[test]
+fn crypto_bytes_match_the_pinned_session_seed() {
+    runner::platform_cases::pinned_random_bytes();
+}
+
+#[test]
 fn platform_units_refuse_what_they_do_not_offer_by_name() {
     runner::platform_cases::named_refusals();
 }

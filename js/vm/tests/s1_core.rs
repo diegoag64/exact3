@@ -450,7 +450,12 @@ fn seeded_an_old_fuel_table_is_refused_before_loading() {
 fn seeded_snapshot_digest_and_rehashed_corruption() {
     let r = load(
         BytecodeArtifact::new(vec![body("main", 1, &[(Return, &[0])])]),
-        Limits::default(),
+        // The recorded budgets are part of the pinned image bytes.
+        Limits {
+            call_fuel: 1_000_000,
+            task_fuel: 1_000_000,
+            ..Limits::default()
+        },
     );
     let encoded = image(&r);
     assert_eq!(

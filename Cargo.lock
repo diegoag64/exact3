@@ -1441,6 +1441,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-js-authoring"
+version = "0.1.0"
+dependencies = [
+ "exact-js-bridge",
+ "exact-js-compile",
+ "exact-js-platform",
+ "exact-js-syntax",
+ "exact-js-vm",
+ "exact-js-vm-api",
+]
+
+[[package]]
 name = "exact-js-bench"
 version = "0.1.0"
 dependencies = [
@@ -1475,8 +1487,13 @@ dependencies = [
 name = "exact-js-bridge"
 version = "0.1.0"
 dependencies = [
+ "exact-js-authoring",
  "exact-js-compile",
+ "exact-js-intl",
+ "exact-js-platform",
+ "exact-js-regexp",
  "exact-js-syntax",
+ "exact-js-typed-arrays",
  "exact-js-value",
  "exact-js-vm",
  "exact-js-vm-api",

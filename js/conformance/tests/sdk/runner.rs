@@ -598,6 +598,12 @@ pub fn replay(read: impl Fn(&str) -> String) -> String {
         .map(|name| {
             let row = pinned(&by_name[name], &read(name));
             assert_eq!(row.stage, "equal", "{name}: {}", row.stop);
+            let budget = Limits::default().call_fuel;
+            assert!(
+                row.setup_fuel <= budget,
+                "{name}: initialization spent {} fuel, default call budget {budget}",
+                row.setup_fuel
+            );
             format!(
                 "{name}\t{}\t{}\t{}\t{}\n",
                 row.answer, row.fuel, row.bytes, row.digest

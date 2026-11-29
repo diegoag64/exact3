@@ -22,22 +22,30 @@ const GLOBALS: [(&str, BuiltinUnit, &str); 7] = [
 
 /// (route, program, reaches): `G` is the global's name.
 const ROUTES: [(&str, &str, bool); 12] = [
-    ("bare name", "return typeof G;", true),
-    ("member of globalThis", "return typeof globalThis.G;", true),
-    ("optional member", "return typeof globalThis?.G;", true),
+    ("bare name", "const value = G; return typeof value;", true),
+    (
+        "member of globalThis",
+        "const value = globalThis.G; return typeof value;",
+        true,
+    ),
+    (
+        "optional member",
+        "const value = globalThis?.G; return typeof value;",
+        true,
+    ),
     (
         "literal computed key",
-        "return typeof globalThis[\"G\"];",
+        "const value = globalThis[\"G\"]; return typeof value;",
         true,
     ),
     (
         "constant key",
-        "const k = \"G\"; return typeof globalThis[k];",
+        "const k = \"G\"; const value = globalThis[k]; return typeof value;",
         true,
     ),
     (
         "constant through bindings",
-        "const a = \"G\"; const k = a; return typeof globalThis[k];",
+        "const a = \"G\"; const k = a; const value = globalThis[k]; return typeof value;",
         true,
     ),
     (

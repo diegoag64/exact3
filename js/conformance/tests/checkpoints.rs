@@ -129,8 +129,13 @@ fn an_image_before_any_module_restores_as_a_fresh_realm() {
     assert_eq!((restored.charged_bytes(), restored.fuel_spent()), (5, 0));
     let empty = Realm::encode_snapshot(&restored.snapshot().unwrap());
     assert_eq!([&empty.digest[..], &empty.bytes].concat(), image);
+    // Compare realms admitted with the budgets recorded by this fixture.
     let mut fresh = Realm::with_builtins(
-        Limits::default(),
+        Limits {
+            call_fuel: 1_000_000,
+            task_fuel: 1_000_000,
+            ..Limits::default()
+        },
         Default::default(),
         &exact_js_bigint::BigIntTypedArrays,
     )

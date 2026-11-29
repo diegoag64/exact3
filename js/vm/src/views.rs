@@ -82,7 +82,7 @@ impl Layout {
             Self::Number => "number",
             Self::Bool => "boolean",
             Self::String => "string",
-            Self::Unit => "null",
+            Self::Unit => "unit (null or undefined)",
             Self::Option(_) => "option",
             Self::List(_) => "array",
             Self::Record(..) => "record",
@@ -116,7 +116,7 @@ pub(super) fn retained(v: &Value, s: &Layout, visit: &mut impl FnMut() -> Run<()
 }
 /// The transition charge of every declared field, refusing a record that
 /// declares one name twice.
-fn distinct_fields(s: &Shape) -> Run<usize> {
+pub(super) fn distinct_fields(s: &Shape) -> Run<usize> {
     match s {
         Shape::Option(inner) | Shape::List(inner) => distinct_fields(inner),
         Shape::Record(fields) => {
@@ -160,7 +160,7 @@ impl Realm {
         })
     }
     pub fn register_shape(&mut self, s: &Shape) -> Run<()> {
-        self.begin(self.state.limits.task_fuel)?;
+        self.begin(true)?;
         let result = self.declared_layout(s).map(drop);
         self.finish(result)
     }
@@ -278,11 +278,71 @@ impl Realm {
         self.state.view_bytes -= self.state.views.remove(&id).unwrap().charge;
         Ok(())
     }
+    fn unexpected_field(
+        &self,
+        obj: V,
+        fields: &[(String, Rc<Layout>)],
+        path: &mut String,
+    ) -> Run<()> {
+        // Inspect the stored keys without running script or allocating in the realm.
+        let names: std::collections::BTreeSet<_> =
+            fields.iter().map(|(name, _)| name.as_bytes()).collect();
+        let mut inspect = |bytes: &[u8], symbol: bool| -> Run<()> {
+            if symbol || !names.contains(bytes) {
+                let name = String::from_utf8_lossy(bytes);
+                if symbol {
+                    path.push_str(&format!("[Symbol({name})]"));
+                } else {
+                    field_path(path, &name);
+                }
+                return Err(Refusal::new(
+                    "Shape",
+                    format!("field {path}: unexpected record field"),
+                )
+                .into());
+            }
+            Ok(())
+        };
+        let key = |v| -> Run<(&[u8], bool)> {
+            if self.kind_matches(v, K::Symbol) {
+                return Ok((self.state.heap.bytes(self.word(v, K::Symbol, 0)?)?, true));
+            }
+            Ok((self.state.heap.bytes(v)?, false))
+        };
+        let id = self.object_shape(obj)?;
+        if id == DICTIONARY {
+            for v in self.state.heap.words(obj)?.skip(1).step_by(2) {
+                let (bytes, symbol) = key(v)?;
+                inspect(bytes, symbol)?;
+            }
+        } else {
+            self.state.shapes.find_slot(id, |k| {
+                match k {
+                    shape::ShapeKey::Name(name) => inspect(name, false)?,
+                    shape::ShapeKey::Symbol(bits) => {
+                        let (bytes, symbol) = key(V::word(*bits))?;
+                        inspect(bytes, symbol)?;
+                    }
+                    shape::ShapeKey::Retired => return Err(heap::type_error()),
+                }
+                Ok(false)
+            })?;
+        }
+        Err(heap::type_error())
+    }
     pub(super) fn export_layout(&mut self, v: V, s: &Layout, path: &mut String) -> Run<Value> {
         self.seam_stats.exported_values += 1;
         self.spend(1)?;
-        let actual = if v.as_number().is_some() {
-            "number"
+        let actual = if let Some(n) = v.as_number() {
+            if n.is_nan() {
+                "NaN"
+            } else if n == f64::INFINITY {
+                "Infinity"
+            } else if n == f64::NEG_INFINITY {
+                "-Infinity"
+            } else {
+                "number"
+            }
         } else if v.as_bool().is_some() {
             "boolean"
         } else if v == V::NULL {
@@ -290,15 +350,35 @@ impl Realm {
         } else {
             match v.reference() {
                 Some((K::String, _)) => "string",
+                Some((K::BigInt, _)) => "bigint",
+                Some((K::Symbol, _)) => "symbol",
+                Some((K::Getter, _)) => "accessor",
                 Some((K::Array, _)) => "array",
+                Some((K::Date, _)) => "Date",
+                Some((K::Promise, _)) => "Promise",
+                Some((K::ArrayBuffer, _)) => "ArrayBuffer",
+                Some((K::TypedArray, _)) => "typed array",
+                Some((K::Closure | K::NativeFn | K::BuiltinFn | K::BoundFn | K::Class, _)) => {
+                    "function"
+                }
                 None if v == V::UNDEFINED => "undefined",
                 _ => "object",
             }
         };
         let bad = || {
+            let place = if path.is_empty() {
+                "result".into()
+            } else {
+                format!("field {path}")
+            };
+            let expected = if matches!(s, Layout::Number) && v.as_number().is_some() {
+                "finite number"
+            } else {
+                s.name()
+            };
             Refusal::new(
                 "Shape",
-                format!("field {path}: expected {}, got {actual}", s.name()),
+                format!("{place}: expected {expected}, got {actual}"),
             )
         };
         Ok(match s {
@@ -317,7 +397,10 @@ impl Realm {
                         |_| {
                             Refusal::new(
                                 "LoneSurrogate",
-                                format!("{path}: cannot encode a lone surrogate"),
+                                format!(
+                                    "{}: cannot encode a lone surrogate",
+                                    if path.is_empty() { "result" } else { path }
+                                ),
                             )
                         },
                     )?),
@@ -342,30 +425,47 @@ impl Realm {
                 let mut out = Vec::new();
                 let prefix = path.len();
                 for (i, (key, s)) in fields.iter().enumerate() {
-                    if prefix > 0 {
-                        path.push('.')
-                    }
-                    path.push_str(key);
+                    field_path(path, key);
                     let val = if fast {
                         self.slot_value(v, 2 * i + 2)?
                     } else {
                         self.property(v, seam::Key::Name(key.as_bytes()))?
-                            .ok_or_else(|| Refusal::new("Shape", format!("field {path}: missing")))?
+                            .ok_or_else(|| {
+                                let why = if matches!(s.as_ref(), Layout::Option(_)) {
+                                    "missing key. Supply null or undefined for an absent value"
+                                        .to_owned()
+                                } else {
+                                    format!("expected {}, got missing key", s.name())
+                                };
+                                Refusal::new("Shape", format!("field {path}: {why}"))
+                            })?
                             .1
                     };
                     out.push(self.export_layout(val, s, path)?);
                     path.truncate(prefix);
                 }
                 if self.field_count(v)? != fields.len() {
-                    return Err(Refusal::new(
-                        "Shape",
-                        format!("field {path}: unexpected record field"),
-                    )
-                    .into());
+                    self.unexpected_field(v, fields, path)?;
                 }
                 Value::record(out)
             }
             _ => return Err(bad().into()),
         })
+    }
+}
+
+pub(super) fn field_path(path: &mut String, key: &str) {
+    if !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+    {
+        if !path.is_empty() {
+            path.push('.');
+        }
+        path.push_str(key);
+    } else {
+        use std::fmt::Write;
+        write!(path, "[{key:?}]").unwrap();
     }
 }

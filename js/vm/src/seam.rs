@@ -4,13 +4,26 @@ use exact_plan::Value;
 fn mismatch() -> Failure {
     Refusal::new("Shape", "value does not match its declared shape").into()
 }
+pub(super) fn option_inner(s: &Shape) -> Result<(), Refusal> {
+    let reason = match s {
+        Shape::Unit => "optional unit cannot represent presence",
+        Shape::Option(_) => "nested option cannot represent present absence",
+        _ => return Ok(()),
+    };
+    Err(Refusal::new("Shape", reason))
+}
+
 pub(crate) fn shape_bytes(s: &Shape, depth: u32) -> Run<usize> {
     if depth > 64 {
         return Err(mismatch());
     }
     32usize
         .checked_add(match s {
-            Shape::Option(inner) | Shape::List(inner) => shape_bytes(inner, depth + 1)?,
+            Shape::Option(inner) => {
+                option_inner(inner)?;
+                shape_bytes(inner, depth + 1)?
+            }
+            Shape::List(inner) => shape_bytes(inner, depth + 1)?,
             Shape::Record(fields) => fields.iter().try_fold(0usize, |sum, (key, s)| {
                 let child = shape_bytes(s, depth + 1)?;
                 Ok::<_, Failure>(
@@ -122,6 +135,9 @@ impl Realm {
         })
     }
     pub(crate) fn host_arg(&mut self, v: V) -> Run<HostArg> {
+        if let Some(arg) = self.declared_host_arg(v)? {
+            return Ok(arg);
+        }
         if let Some(n) = v.as_number() {
             return Ok(HostArg::Number(n));
         }

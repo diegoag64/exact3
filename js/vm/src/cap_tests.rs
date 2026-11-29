@@ -232,10 +232,10 @@ fn a_collecting_first_load_matches_the_fresh_realms_checkpoint() {
         .push(Constant::String(vec![b'k'; 300_000]));
     program.shapes.push(vec![0]);
     let code = Realm::verify_bytecode(&program.encode()).unwrap();
-    let fresh = Realm::new(Default::default(), Default::default());
     let restored = legacy_realm(include_str!(
         "../../conformance/tests/images/before-module.hex"
     ));
+    let fresh = Realm::new(restored.state.limits, Default::default());
     let read = |mut r: Realm| {
         let threshold = r.state.threshold;
         r.load(code.clone()).unwrap();

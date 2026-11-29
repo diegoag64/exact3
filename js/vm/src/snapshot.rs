@@ -22,7 +22,7 @@ pub(crate) fn take(r: &Realm) -> Checked<Snapshot> {
     if !r.thrown_values.is_empty() {
         return Err(Refusal::new(
             "ThrownHandle",
-            "release the host's thrown values before snapshotting",
+            "release outstanding thrown values or start the next turn before snapshotting",
         ));
     }
     require(
@@ -57,7 +57,7 @@ pub(crate) fn fork(s: &Snapshot) -> Checked<Realm> {
     Ok(realm)
 }
 
-fn write_shape(w: &mut Vec<u8>, s: &Shape, depth: u32) -> Checked<()> {
+pub(super) fn write_shape(w: &mut Vec<u8>, s: &Shape, depth: u32) -> Checked<()> {
     require(depth <= 64, "shape depth")?;
     match s {
         Shape::Number => w.push(0),
@@ -65,6 +65,7 @@ fn write_shape(w: &mut Vec<u8>, s: &Shape, depth: u32) -> Checked<()> {
         Shape::String => w.push(2),
         Shape::Unit => w.push(3),
         Shape::Option(s) => {
+            seam::option_inner(s)?;
             w.push(4);
             write_shape(w, s, depth + 1)?
         }
@@ -83,7 +84,7 @@ fn write_shape(w: &mut Vec<u8>, s: &Shape, depth: u32) -> Checked<()> {
     }
     Ok(())
 }
-fn shape(r: &mut Reader<'_>, depth: u32, room: &mut usize) -> Checked<Shape> {
+pub(super) fn shape(r: &mut Reader<'_>, depth: u32, room: &mut usize) -> Checked<Shape> {
     require(depth <= 64 && *room >= 32, "shape depth or size")?;
     *room -= 32;
     Ok(match r.byte()? {
@@ -91,7 +92,11 @@ fn shape(r: &mut Reader<'_>, depth: u32, room: &mut usize) -> Checked<Shape> {
         1 => Shape::Bool,
         2 => Shape::String,
         3 => Shape::Unit,
-        4 => Shape::Option(Box::new(shape(r, depth + 1, room)?)),
+        4 => {
+            let inner = shape(r, depth + 1, room)?;
+            seam::option_inner(&inner)?;
+            Shape::Option(Box::new(inner))
+        }
         5 => Shape::List(Box::new(shape(r, depth + 1, room)?)),
         6 => {
             let mut fields = Vec::new();
@@ -175,7 +180,7 @@ pub(crate) fn encode(s: &Snapshot) -> EncodedSnapshot {
     w.extend(Sha256::digest(code));
     w.blob(code);
     if let Some(provider) = intl {
-        w.extend(provider.data_id());
+        w.extend(provider.image_id(s.program.as_ref().unwrap().0.fuel_version));
     }
     w.long(s.inputs.clock_ms as u64);
     w.extend(s.inputs.random_seed);
@@ -731,12 +736,15 @@ pub(crate) fn restore(
     mut limits: Limits,
     inputs: Option<SessionInputs>,
     generations: Rc<Cell<u64>>,
-    typed: Option<&'static dyn TypedArrayProvider>,
-    regexp: Option<&'static dyn RegExpProvider>,
-    bigint: Option<&'static dyn BigIntProvider>,
-    normalizer: Option<&'static dyn NormalizeProvider>,
-    intl: Option<&'static dyn IntlProvider>,
+    providers: Providers,
 ) -> Checked<Realm> {
+    let Providers {
+        typed,
+        regexp,
+        bigint,
+        normalizer,
+        intl,
+    } = providers;
     require(
         <[u8; 32]>::from(Sha256::digest(&encoded.bytes)) == encoded.digest,
         "snapshot digest",
@@ -806,7 +814,9 @@ pub(crate) fn restore(
         .is_some_and(|p| p.0.units & BuiltinUnit::Intl as u32 != 0);
     require(has_intl == (version >= 20), "Intl snapshot layout")?;
     if has_intl {
-        let expected = intl.ok_or_else(crate::intl::unlinked)?.data_id();
+        let expected = intl
+            .ok_or_else(crate::intl::unlinked)?
+            .image_id(program.as_ref().unwrap().0.fuel_version);
         require(r.array::<32>()? == expected, "Intl data identity")?;
     }
     let recorded = SessionInputs {
@@ -824,10 +834,12 @@ pub(crate) fn restore(
     let random_position = r.long()?;
     let (call, task) = (r.long()?, r.long()?);
     if inputs.is_none() {
-        require(
-            call <= limits.call_fuel && task <= limits.task_fuel,
-            "recorded turn fuel exceeds the supplied limits",
-        )?;
+        if call > limits.call_fuel || task > limits.task_fuel {
+            return Err(Refusal::new("CheckpointLimits", format!(
+                "checkpoint requires Limits::call_fuel >= {call} and Limits::task_fuel >= {task}, supplied {} and {}. Raise the supplied limits to reopen it",
+                limits.call_fuel, limits.task_fuel
+            )));
+        }
         limits.call_fuel = call;
         limits.task_fuel = task;
     }

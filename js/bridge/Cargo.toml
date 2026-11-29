@@ -12,5 +12,10 @@ exact-js-vm-api = { path = "../vm-api" }
 exact-js-vm = { path = "../vm" }
 
 [dev-dependencies]
+exact-js-authoring = { path = "build" }
 exact-js-compile = { path = "../compile" }
 exact-js-syntax = { path = "../syntax" }
+exact-js-platform = { path = "../builtins/platform" }
+exact-js-intl = { path = "../builtins/intl" }
+exact-js-regexp = { path = "../builtins/regexp" }
+exact-js-typed-arrays = { path = "../builtins/typed-arrays" }

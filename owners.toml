@@ -467,3 +467,7 @@ owner = "engine"
 [[owner]]
 path = "engine/core-cost"
 owner = "engine"
+
+[[owner]]
+path = "js/AUTHORING.md"
+owner = "runner"

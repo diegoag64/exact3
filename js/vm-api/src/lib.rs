@@ -17,12 +17,18 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             heap_bytes: 64 << 20,
-            call_fuel: 1_000_000,
+            call_fuel: 16_000_000,
             task_fuel: 1_000_000,
             snapshot_holder_bytes: 64 << 20,
         }
     }
 }
+/// One recorded change between turns, replayed before its associated completion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionInput {
+    ClockMs(i64),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionInputs {
     pub clock_ms: i64,
@@ -195,6 +201,12 @@ pub enum BuiltinUnit {
     TextEncoding = 8192,
     Timers = 16384,
     WebSocket = 32768,
+    Intervals = 1 << 16,
+    Abort = 1 << 17,
+    Request = 1 << 18,
+    Base64 = 1 << 19,
+    Performance = 1 << 20,
+    Crypto = 1 << 21,
 }
 pub trait JsRealm: Sized {
     type VerifiedBytecode;

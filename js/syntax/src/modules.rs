@@ -2,6 +2,7 @@
 use crate::{frontend, hir, lower, nesting, Analysis, Diagnostic, Mode, Options, Result, Span};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, Debug)]
 pub struct Source {
     pub name: String,
     pub text: String,
@@ -83,17 +84,132 @@ fn diagnostic(span: Span, detail: impl Into<String>) -> Vec<Diagnostic> {
     vec![Diagnostic::new("s2.resolution", detail, span)]
 }
 
+fn check_module_source(
+    text: &str,
+    mode: Mode,
+    options: &Options,
+    sem: &oxc_semantic::Semantic<'_>,
+    analysis: &mut Analysis,
+) -> Result<()> {
+    use oxc_ast::AstKind;
+    use oxc_span::GetSpan;
+    if mode == Mode::TypeScript {
+        for node in sem.nodes().iter() {
+            let message = match node.kind() {
+                        AstKind::TSEnumDeclaration(_) => "Use an object literal with as const in place of a TypeScript enum",
+                        AstKind::FormalParameter(p) if p.accessibility.is_some() || p.readonly || p.r#override => "Replace the parameter property with a field and assign it in the constructor (this.x = x)",
+                        _ => continue,
+                    };
+            return Err(vec![Diagnostic::new(
+                "s2.unsupported",
+                message,
+                node.span().into(),
+            )]);
+        }
+    }
+    let scope = sem.scoping();
+    let unresolved = scope.root_unresolved_references();
+    if let Some(refs) = unresolved.get("structuredClone") {
+        let probes = refs.iter().all(|id| {
+            let node = scope.get_reference(*id).node_id();
+            crate::profile::typeof_operand(sem.nodes().ancestor_kinds(node))
+        });
+        if probes {
+            let bit = exact_js_vm_api::BuiltinUnit::StructuredClone as u32;
+            // A computed global lookup can independently require the unit.
+            // Let the profile decide it with the probe name bound locally.
+            let other = if unresolved.contains_key("globalThis") {
+                crate::analyze(
+                    &format!("{text}\nconst structuredClone = undefined;"),
+                    mode,
+                    options,
+                )?
+                .required_units
+            } else {
+                0
+            };
+            analysis.required_units &= !bit | other;
+        }
+    }
+    Ok(())
+}
+
+fn typescript(name: &str) -> bool {
+    name.ends_with(".ts") || name.ends_with(".mts")
+}
+
+fn check_platform(sem: &oxc_semantic::Semantic<'_>, granted: u32) -> Result<()> {
+    use exact_js_vm_api::platform;
+    use oxc_ast::AstKind;
+    use oxc_span::GetSpan;
+    let mut missing = BTreeMap::new();
+    for (name, refs) in sem.scoping().root_unresolved_references() {
+        for id in refs {
+            let reference = sem.scoping().get_reference(*id);
+            if reference.flags().is_type_only() {
+                continue;
+            }
+            let node = reference.node_id();
+            let mut parents = crate::profile::expression_parents(sem.nodes().ancestor_kinds(node));
+            let (name, span) = if *name == "globalThis" {
+                match parents.next() {
+                    Some(AstKind::StaticMemberExpression(m)) => {
+                        (m.property.name.as_str(), m.property.span)
+                    }
+                    Some(AstKind::ComputedMemberExpression(m)) => match &m.expression {
+                        oxc_ast::ast::Expression::StringLiteral(k) => (k.value.as_str(), k.span),
+                        _ => continue,
+                    },
+                    _ => continue,
+                }
+            } else {
+                (name.as_str(), sem.nodes().kind(node).span())
+            };
+            let bit = platform::unit_for_global(name);
+            if bit != 0 && granted & bit == 0 && !crate::profile::typeof_operand(parents) {
+                let module = platform::MODULES
+                    .iter()
+                    .find(|(u, _)| *u as u32 == bit)
+                    .unwrap()
+                    .1;
+                missing.entry(span.start).or_insert_with(|| {
+                    Diagnostic::new(
+                        "s2.platform-unit",
+                        format!("{name} requires {module}. Grant and link that platform module"),
+                        span.into(),
+                    )
+                });
+            }
+        }
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(missing.into_values().collect())
+    }
+}
+
 fn parse_part(
     name: String,
     text: &str,
     origin: Option<Span>,
+    authored: bool,
     options: &Options,
     program: &mut hir::Module,
     scope_base: &mut usize,
 ) -> Result<Part> {
     let root = *scope_base;
+    let mode = if typescript(&name) {
+        Mode::TypeScript
+    } else {
+        Mode::Module
+    };
     let (module, links, scopes) = nesting::on_large_stack(|| {
-        frontend(text, Mode::Module, options, None, |p, sem, analysis| {
+        frontend(text, mode, options, None, |p, sem, mut analysis| {
+            if authored {
+                check_platform(sem, options.platform_units)?;
+            }
+            check_module_source(text, mode, options, sem, &mut analysis)?;
             let (module, links) = lower::chunk(
                 p,
                 sem,
@@ -173,11 +289,13 @@ fn link_impl(
             eval_sites: Vec::new(),
         },
     };
+    let authored = typescript(name);
     let mut scopes = 0;
     let mut parts = vec![parse_part(
         name.into(),
         text,
         None,
+        authored,
         options,
         &mut program,
         &mut scopes,
@@ -189,6 +307,7 @@ fn link_impl(
             String::new(),
             text,
             None,
+            authored,
             options,
             &mut program,
             &mut scopes,
@@ -241,6 +360,7 @@ fn link_impl(
                     source.name.clone(),
                     &source.text,
                     Some(span),
+                    authored,
                     options,
                     &mut program,
                     &mut scopes,
@@ -361,7 +481,7 @@ fn link_impl(
             pending.extend(part.dependencies());
         }
     }
-    let export_bindings = |index| {
+    let export_bindings = |index| -> BTreeMap<_, _> {
         let mut names = BTreeSet::new();
         exported_names(&parts, index, false, &mut BTreeSet::new(), &mut names);
         names
@@ -374,13 +494,19 @@ fn link_impl(
             })
             .collect()
     };
-    program.exports = export_bindings(prelude.unwrap_or(0));
+    let mut exports: BTreeMap<_, _> = export_bindings(0);
+    if let Some(index) = prelude {
+        for (name, id) in export_bindings(index) {
+            exports.entry(name).or_insert(id);
+        }
+    }
+    program.exports = exports.into_iter().collect();
     let namespaces = namespace_ids
         .iter()
         .map(|(&target, &binding)| Namespace {
             target,
             binding,
-            exports: export_bindings(target),
+            exports: export_bindings(target).into_iter().collect(),
         })
         .collect();
     Ok(Graph {

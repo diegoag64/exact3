@@ -146,8 +146,8 @@ fn seeded_host_buffer_copy_fuel_and_retry() {
 #[test]
 fn seeded_deep_shape_encode() {
     let mut s = Shape::Unit;
-    for _ in 0..64 {
-        s = Shape::Option(Box::new(s))
+    for _ in 0..32 {
+        s = Shape::Option(Box::new(Shape::List(Box::new(s))));
     }
     let mut r = realm();
     let promise = r.promise().unwrap();

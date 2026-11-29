@@ -20,6 +20,38 @@ fn unit(n: &str, o: &Options) -> u32 {
     }) as u32
         | (exact_js_vm_api::platform::unit_for_global(n) & o.platform_units)
 }
+pub(super) fn expression_parents<'a>(
+    ancestors: impl Iterator<Item = AstKind<'a>>,
+) -> impl Iterator<Item = AstKind<'a>> {
+    ancestors.filter(|p| {
+        !matches!(
+            p,
+            AstKind::ParenthesizedExpression(_)
+                | AstKind::ChainExpression(_)
+                | AstKind::TSNonNullExpression(_)
+                | AstKind::TSAsExpression(_)
+                | AstKind::TSTypeAssertion(_)
+                | AstKind::TSSatisfiesExpression(_)
+        )
+    })
+}
+
+pub(super) fn typeof_operand<'a>(ancestors: impl Iterator<Item = AstKind<'a>>) -> bool {
+    matches!(expression_parents(ancestors).next(), Some(AstKind::UnaryExpression(u)) if u.operator.as_str() == "typeof")
+}
+
+fn read_unit<'a>(
+    name: &str,
+    options: &Options,
+    ancestors: impl Iterator<Item = AstKind<'a>>,
+) -> u32 {
+    let reach = unit(name, options);
+    if reach & exact_js_vm_api::platform::AUTHOR_UNITS != 0 && typeof_operand(ancestors) {
+        Core as u32
+    } else {
+        reach
+    }
+}
 /// The units a computed `globalThis` key of unknown value can reach: every
 /// language unit, and the platform units the manifest grants and no others.
 fn dynamic_global_units(o: &Options) -> u32 {
@@ -369,7 +401,7 @@ pub(super) fn check(
                     }
                 }
                 if n != "BigInt" || !type_dispatched_bigint(span, s.nodes().ancestor_kinds(id)) {
-                    units |= unit(n, o);
+                    units |= read_unit(n, o, s.nodes().ancestor_kinds(id));
                 }
                 if n == "RegExp" {
                     units |= constructor_properties(span, s.nodes().ancestor_kinds(id));
@@ -390,7 +422,7 @@ pub(super) fn check(
                     units |= RegExp as u32;
                 }
                 if global(&m.object, s) == Some("globalThis") {
-                    units |= unit(n, o);
+                    units |= read_unit(n, o, s.nodes().ancestor_kinds(id));
                     if n == "RegExp" {
                         units |= constructor_properties(span, s.nodes().ancestor_kinds(id));
                     }
@@ -425,7 +457,7 @@ pub(super) fn check(
                             units |= RegExp as u32;
                         }
                         if is_global {
-                            units |= unit(k, o);
+                            units |= read_unit(k, o, s.nodes().ancestor_kinds(id));
                             if k == "RegExp" {
                                 units |= constructor_properties(span, s.nodes().ancestor_kinds(id));
                             }

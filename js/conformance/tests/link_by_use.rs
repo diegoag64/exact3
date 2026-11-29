@@ -168,13 +168,15 @@ fn packages(root: &str, edges: &str) -> Vec<String> {
 }
 #[test]
 fn seeded_no_parser_in_release() {
-    for root in ["exact-js-vm", "exact-js-builtins-core"] {
+    for root in ["exact-js-vm", "exact-js-builtins-core", "exact-js-bridge"] {
         for dep in packages(root, "normal,build") {
             assert!(
                 !dep.starts_with("oxc_")
                     && !matches!(
                         dep.as_str(),
                         "exact-js-compile"
+                            | "exact-js-platform"
+                            | "exact-js-authoring"
                             | "exact-js-syntax"
                             | "exact-js-intl"
                             | "exact-js-typed-arrays"

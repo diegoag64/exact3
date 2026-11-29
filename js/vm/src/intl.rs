@@ -21,6 +21,9 @@ pub struct IntlClass {
 pub trait IntlProvider: Sync {
     /// Identifies the algorithms, data version and selected locale slices.
     fn data_id(&self) -> [u8; 32];
+    fn image_id(&self, _schedule: u32) -> [u8; 32] {
+        self.data_id()
+    }
     fn functions(&self) -> &'static [IntlMember];
     fn classes(&self) -> &'static [IntlClass];
     fn call(
@@ -215,7 +218,11 @@ impl Realm {
     pub fn with_intl(mut self, provider: &'static dyn IntlProvider) -> Self {
         let bound = self.intl_selected().then_some(self.state.intl).flatten();
         match bound {
-            Some(old) if old.data_id() != provider.data_id() => self.state.intl = Some(&REBOUND),
+            Some(old)
+                if old.image_id(self.fuel_version()) != provider.image_id(self.fuel_version()) =>
+            {
+                self.state.intl = Some(&REBOUND)
+            }
             _ => self.state.intl = Some(provider),
         }
         self
@@ -351,6 +358,10 @@ impl Realm {
 }
 
 impl IntlContext<'_> {
+    pub fn fuel_schedule(&self) -> u32 {
+        self.realm.fuel_version()
+    }
+
     pub fn inputs(&self) -> Run<&SessionInputs> {
         self.realm.allow_session_access()?;
         Ok(&self.realm.state.inputs)

@@ -33,6 +33,8 @@ pub const VERSION: u32 = 1;
 /// reads other roots, so collections, and the fuel they are charged, come at
 /// other points.
 pub const FUEL_VERSION: u32 = 8;
+/// Author modules preserve the negotiated collation locale.
+pub const AUTHORING_SCHEDULE: u32 = 9;
 pub const WIDE: u8 = 255;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,6 +182,12 @@ impl BytecodeArtifact {
         }
     }
     pub fn encode(&self) -> Vec<u8> {
+        self.encode_schedule(FUEL_VERSION)
+    }
+    pub fn encode_for_authoring(&self) -> Vec<u8> {
+        self.encode_schedule(AUTHORING_SCHEDULE)
+    }
+    fn encode_schedule(&self, schedule: u32) -> Vec<u8> {
         fn word(out: &mut Vec<u8>, n: u32) {
             out.extend(n.to_le_bytes())
         }
@@ -190,7 +198,7 @@ impl BytecodeArtifact {
         let mut out = MAGIC.to_vec();
         for n in [
             VERSION,
-            FUEL_VERSION,
+            schedule,
             self.required_units,
             self.globals,
             self.constants.len() as u32,

@@ -11,7 +11,7 @@ pub(crate) const LINKED: u32 = BuiltinUnit::Core as u32
     | BuiltinUnit::RegExp as u32
     | BuiltinUnit::RegExpProperties as u32
     | BuiltinUnit::Proxy as u32
-    | exact_js_vm_api::platform::UNITS;
+    | exact_js_vm_api::platform::AUTHOR_UNITS;
 const SUPPORTED: u32 =
     LINKED | BuiltinUnit::BigInt as u32 | BuiltinUnit::Normalize as u32 | BuiltinUnit::Intl as u32;
 /// The oldest fuel schedule a program is admitted under outside a
@@ -53,6 +53,7 @@ impl Body {
     }
 }
 pub(crate) struct Program {
+    pub host_entries: BTreeMap<u32, crate::host_shapes::Signature>,
     pub feedback_sites: usize,
     pub units: u32,
     pub uses_date: bool,
@@ -76,6 +77,11 @@ impl Program {
 #[derive(Clone)]
 pub struct VerifiedBytecode(pub(crate) Rc<Program>);
 
+impl VerifiedBytecode {
+    pub fn required_units(&self) -> u32 {
+        self.0.units
+    }
+}
 pub fn verify_bytecode(bytes: &[u8]) -> Checked<VerifiedBytecode> {
     verify_with_units(bytes, LINKED)
 }
@@ -92,7 +98,7 @@ fn verify(bytes: &[u8], linked: u32, checkpoint: bool) -> Checked<VerifiedByteco
     require(r.word()? == VERSION, "bytecode version")?;
     let fuel_version = r.word()?;
     require(
-        (PROGRAM_SCHEDULES..=FUEL_VERSION).contains(&fuel_version)
+        (PROGRAM_SCHEDULES..=AUTHORING_SCHEDULE).contains(&fuel_version)
             || (checkpoint && (3..FUEL_VERSION).contains(&fuel_version)),
         "fuel table version",
     )?;
@@ -121,6 +127,12 @@ fn verify(bytes: &[u8], linked: u32, checkpoint: bool) -> Checked<VerifiedByteco
             BuiltinUnit::TextEncoding,
             BuiltinUnit::Timers,
             BuiltinUnit::WebSocket,
+            BuiltinUnit::Intervals,
+            BuiltinUnit::Base64,
+            BuiltinUnit::Abort,
+            BuiltinUnit::Crypto,
+            BuiltinUnit::Request,
+            BuiltinUnit::Performance,
         ];
         let names = names
             .iter()
@@ -358,7 +370,30 @@ fn verify(bytes: &[u8], linked: u32, checkpoint: bool) -> Checked<VerifiedByteco
         }
         decoded.push((sites, registers, captures, code, handlers));
     }
+    let host_entries = crate::host_shapes::read(&mut r)?;
     r.end()?;
+    if !host_entries.is_empty() {
+        let mut seen = BTreeSet::new();
+        for (_, _, _, code, _) in &decoded {
+            for inst in code
+                .iter()
+                .filter(|i| matches!(i.op, Op::HostCall | Op::CallBuiltin))
+            {
+                if let Some(entry) = host_entries.get(&inst.args[1]) {
+                    require(
+                        entry.parameters.len() == inst.args[3] as usize
+                            && entry.asynchronous == (inst.op == Op::HostCall),
+                        "host entry signature differs from instruction",
+                    )?;
+                    seen.insert(inst.args[1]);
+                }
+            }
+        }
+        require(
+            seen.len() == host_entries.len(),
+            "unused host entry signature",
+        )?;
+    }
     let legacy = reserved_store && !exports.contains_key("__init__");
     require(
         !legacy || checkpoint,
@@ -444,6 +479,7 @@ fn verify(bytes: &[u8], linked: u32, checkpoint: bool) -> Checked<VerifiedByteco
         })
         .collect();
     Ok(VerifiedBytecode(Rc::new(Program {
+        host_entries,
         feedback_sites,
         units,
         uses_date,

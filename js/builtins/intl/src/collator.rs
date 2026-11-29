@@ -324,8 +324,12 @@ fn configure(provider: &Internationalisation, cx: &mut Cx<'_>, args: &[V]) -> Ru
         .unwrap_or_else(|| "sort".into());
     // A locale without a search tailoring searches with its sort tailoring; the slice's
     // collation data is the root order, which every locale of the slice resolves to.
-    let (_, tag) = provider.resolve(cx, &requested, options)?;
-    let data = &provider.locales[0];
+    let (negotiated, tag) = provider.resolve(cx, &requested, options)?;
+    let data = if cx.fuel_schedule() >= exact_js_vm_api::bytecode::AUTHORING_SCHEDULE {
+        negotiated
+    } else {
+        &provider.locales[0]
+    };
     let collation = locale::type_option(cx, options, "collation")?;
     // The root order is the slice's only collation; another type is dropped.
     let _ = collation;

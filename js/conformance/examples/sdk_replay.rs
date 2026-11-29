@@ -14,6 +14,7 @@ use exact_js_vm_api::JsRealm;
 use std::fmt::Write;
 
 fn lines(read_bundle: impl Fn(&str) -> String) -> String {
+    runner::platform_cases::pinned_random_bytes();
     let mut lines = runner::replay(read_bundle);
     for (name, hex, expected) in checkpoint_fixtures::IMAGES {
         let image = checkpoint_fixtures::bytes(hex);
