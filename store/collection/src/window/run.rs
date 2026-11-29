@@ -4,6 +4,7 @@ use super::{
 };
 use crate::storage::PrimaryRecord;
 use exact_collection_api::ordered::Map;
+use exact_collection_api::Summary;
 use exact_collection_api::*;
 use exact_store_api::Store;
 use std::{ops::Bound, sync::Arc};
@@ -19,6 +20,8 @@ pub(super) struct Held {
     pub key: Vec<u8>,
     pub generation: u64,
     pub value: Presented,
+    /// A later commit that keeps a summary keeps the field's bytes held here.
+    pub apart: Vec<Summary>,
     bytes: usize,
 }
 
@@ -37,6 +40,7 @@ impl Held {
             key,
             generation: record.generation,
             value,
+            apart: record.apart,
             bytes: buffer.len(),
         })
     }

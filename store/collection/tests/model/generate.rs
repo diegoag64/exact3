@@ -231,6 +231,7 @@ pub fn descriptor_steps(schema: &Descriptor<'_>) -> (DescriptorCases, Vec<Step>)
                     number,
                     scalar,
                     nullable,
+                    ..
                 },
             ) in fields.iter().enumerate()
             {

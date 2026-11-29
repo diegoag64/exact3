@@ -1,6 +1,8 @@
 use super::{Lease, View, Window};
 use crate::{
-    storage::{family_key, primary_from_position, primary_key, PrimaryRecord},
+    storage::{
+        collection_prefix, family_key, marker, primary_from_position, primary_key, PrimaryRecord,
+    },
     tickets::Tickets,
     Engine, ViewNotice, ViewObserver,
 };
@@ -79,6 +81,8 @@ impl ViewObserver for Lease {
                     .then(|| primary_from_position(collection, position).expect("staged position"))
             })
             .collect();
+        let puts =
+            marker(collection).map(|mark| (mark.puts)(collection, &collection_prefix(id), batch));
         for (key, value) in batch.entries() {
             if lease.view.keys.contains(key)
                 || entering.contains(key)
@@ -86,7 +90,13 @@ impl ViewObserver for Lease {
                 || tracked.as_deref() == Some(key)
             {
                 lease.refresh = true;
-                lease.record(key, value, tracked.as_deref() == Some(key));
+                lease.record(
+                    marker(collection),
+                    key,
+                    value,
+                    puts.as_ref().map_or_else(Vec::new, |puts| puts(key)),
+                    tracked.as_deref() == Some(key),
+                );
             }
         }
     }
@@ -116,21 +126,46 @@ pub(super) struct Point {
 
 pub(super) enum Body {
     Deleted,
-    Ready(Vec<u8>),
+    /// The record, and each field apart the same commit put, in descriptor order.
+    Ready(Vec<u8>, Vec<Option<Vec<u8>>>),
     Gather,
 }
 
+impl Body {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Ready(record, fields) => {
+                record.len() + fields.iter().flatten().map(Vec::len).sum::<usize>()
+            }
+            Self::Deleted | Self::Gather => 0,
+        }
+    }
+}
+
 impl Lease {
-    fn record(&mut self, key: &[u8], value: Option<&[u8]>, tracked: bool) {
+    fn record(
+        &mut self,
+        apart: Option<&Apart>,
+        key: &[u8],
+        value: Option<&[u8]>,
+        mut fields: Vec<Option<Vec<u8>>>,
+        tracked: bool,
+    ) {
         let mut position = None;
         if let Some(old) = self.points.remove(key) {
-            if let Body::Ready(bytes) = old.body {
-                self.point_bytes -= bytes.len();
-            }
+            self.point_bytes -= old.body.bytes();
             position = old.position;
+            // A field the newer commit did not put is unchanged since the older commit put it.
+            if let (Body::Ready(_, older), Some(_)) = (old.body, value) {
+                for (field, older) in fields.iter_mut().zip(older) {
+                    if field.is_none() {
+                        *field = older;
+                    }
+                }
+            }
         }
         if let Some(bytes) = value {
-            let record = PrimaryRecord::decode(bytes).expect("staged primary");
+            let record = PrimaryRecord::decode(bytes, apart).expect("staged primary");
             if record.position.order.starts_with(&self.demand.prefix) {
                 position = Some(record.position);
             }
@@ -142,11 +177,15 @@ impl Lease {
         }
         let body = match value {
             None => Body::Deleted,
-            Some(bytes) if self.point_bytes + bytes.len() <= super::run::BYTE_CAP => {
-                self.point_bytes += bytes.len();
-                Body::Ready(bytes.to_vec())
+            Some(bytes) => {
+                let size = bytes.len() + fields.iter().flatten().map(Vec::len).sum::<usize>();
+                if self.point_bytes + size <= super::run::BYTE_CAP {
+                    self.point_bytes += size;
+                    Body::Ready(bytes.to_vec(), fields)
+                } else {
+                    Body::Gather
+                }
             }
-            Some(_) => Body::Gather,
         };
         self.points.insert(key.to_vec(), Point { position, body });
     }

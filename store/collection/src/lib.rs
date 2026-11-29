@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod coverage;
+pub mod layout;
 mod pages;
 mod point;
 mod reclaim;
@@ -12,6 +13,7 @@ mod tickets;
 mod window;
 
 use exact_collection_api::ordered::Map;
+pub(crate) use exact_collection_api::store_refusal;
 use exact_collection_api::{
     Ack, Advance, ApplyReply, Batch, CollectionId, Coverage, Cut, Descriptor, DescriptorError,
     Durability, Refusal, Resume, Row, SourceId, SourceState, Span, Ticket, Value,
@@ -96,10 +98,11 @@ enum Prepared {
 }
 
 impl<'a, S: Store> Engine<'a, S> {
-    pub fn new(schema: &'a Descriptor<'a>, store: S) -> Result<Self, DescriptorError> {
+    pub fn new(schema: &'a Descriptor<'a>, mut store: S) -> Result<Self, DescriptorError> {
         schema.validate()?;
         let jobs = reclaim::load(schema, &store)
             .map_err(|(id, error)| DescriptorError::OpenStore(id, error.remedy()))?;
+        layout::open(schema, &mut store)?;
         Ok(Self {
             schema,
             store,
@@ -193,8 +196,14 @@ impl<'a, S: Store> Engine<'a, S> {
         collection: &exact_collection_api::Collection<'_>,
         key: &[u8],
     ) -> Result<Option<storage::PrimaryRecord>, Refusal> {
-        let value = self.store.get(key).map_err(store_refusal)?;
-        let Some(record) = read_primary(collection, key, value)? else {
+        let record = match storage::marker(collection) {
+            None => read_primary(collection, key, self.store.get(key).map_err(store_refusal)?)?,
+            Some(mark) => {
+                let values = (mark.rows)(collection, &[key], &self.store)?;
+                storage::read_row(collection, key, &mut values.into_iter())?
+            }
+        };
+        let Some(record) = record else {
             return Ok(None);
         };
         let generation = coverage::at_row(&self.store, &self.jobs, collection, &record.position)?;
@@ -454,22 +463,6 @@ fn invariant(message: &str) -> ! {
     }
     #[cfg(not(target_arch = "wasm32"))]
     panic!("{message}");
-}
-
-fn store_refusal(error: StoreRefusal) -> Refusal {
-    match error {
-        StoreRefusal::KeyOutOfBounds { .. } | StoreRefusal::ReservedKey => Refusal::WrongKey,
-        StoreRefusal::Superseded { .. } => Refusal::LostAuthority,
-        StoreRefusal::Busy => Refusal::Busy,
-        StoreRefusal::Full => Refusal::Full,
-        StoreRefusal::NotAByteStore | StoreRefusal::UnsupportedFormat { .. } => {
-            Refusal::IncompatibleStore
-        }
-        StoreRefusal::HostFailure(_) => Refusal::HostFailure,
-        StoreRefusal::BatchOutOfBounds | StoreRefusal::CannotRecover(_) => {
-            Refusal::IncompatibleStore
-        }
-    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

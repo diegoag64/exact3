@@ -1,6 +1,6 @@
 use exact_collection_api::{
-    Anchor, Collection, Cut, Demand, Descriptor, Field, Holding, Identity, Located, Position,
-    Projection, Row, Scalar, Source, Span, Value,
+    Anchor, Apart, Collection, Cut, Demand, Descriptor, Field, Holding, Identity, Located,
+    Position, Projection, Row, Scalar, Source, Span, Value, APART,
 };
 use std::{ops::Range, str::FromStr};
 
@@ -9,37 +9,82 @@ pub(super) const SOURCE: u32 = 1;
 pub(super) const SMALL: usize = 100;
 pub(super) const LARGE: usize = 16_384;
 
-const fn field(number: u32, scalar: Scalar) -> Field {
+const fn field(number: u32, scalar: Scalar, apart: Option<Apart>) -> Field {
     Field {
         number,
         scalar,
         nullable: false,
+        apart,
     }
 }
 
-pub(super) static SCHEMA: Descriptor<'static> = Descriptor {
-    sources: &[Source {
-        id: SOURCE,
-        collections: &[COLLECTION],
-    }],
-    collections: &[Collection {
-        id: COLLECTION,
-        holding: Holding::Windowed,
-        shape: 1,
-        version: 1,
-        fields: &[
-            field(1, Scalar::Text),
-            field(2, Scalar::Unsigned),
-            field(3, Scalar::Bytes),
-        ],
-        primary: &[1],
-        order: &[Projection {
-            field: 1,
-            descending: false,
-        }],
-        prefix_len: 0,
-    }],
-};
+// One collection: an id key and order, a version number and a body.
+macro_rules! schema {
+    ($body:expr) => {
+        Descriptor {
+            sources: &[Source {
+                id: SOURCE,
+                collections: &[COLLECTION],
+            }],
+            collections: &[Collection {
+                id: COLLECTION,
+                holding: Holding::Windowed,
+                shape: 1,
+                version: 1,
+                fields: &[
+                    field(1, Scalar::Text, None),
+                    field(2, Scalar::Unsigned, None),
+                    field(3, Scalar::Bytes, $body),
+                ],
+                primary: &[1],
+                order: &[Projection {
+                    field: 1,
+                    descending: false,
+                }],
+                prefix_len: 0,
+            }],
+        }
+    };
+}
+
+static INLINE: Descriptor<'static> = schema!(None);
+static APART_BODY: Descriptor<'static> = schema!(APART);
+
+/// Whether the body field is stored in the record or apart under its own key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Layout {
+    Inline,
+    Apart,
+}
+
+impl Layout {
+    pub const ALL: [Self; 2] = [Self::Inline, Self::Apart];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Inline => "inline",
+            Self::Apart => "apart",
+        }
+    }
+
+    pub fn schema(self) -> &'static Descriptor<'static> {
+        match self {
+            Self::Inline => &INLINE,
+            Self::Apart => &APART_BODY,
+        }
+    }
+}
+
+impl FromStr for Layout {
+    type Err = &'static str;
+
+    fn from_str(word: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|layout| layout.name() == word)
+            .ok_or("use layout inline or apart")
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Shape {

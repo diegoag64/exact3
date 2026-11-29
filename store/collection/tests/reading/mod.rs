@@ -125,6 +125,7 @@ impl Data {
                 position: order,
                 generation: 0,
                 stamp: (position / self.batch_rows() + 1) as u64,
+                apart: Vec::new(),
             },
             text_bytes: self.body_bytes(position),
         }
@@ -397,7 +398,7 @@ fn selection(
         .map(|value| {
             let value = value.expect("order entry has a primary record");
             primary += value.len();
-            PrimaryRecord::decode(&value).unwrap()
+            PrimaryRecord::decode(&value, None).unwrap()
         })
         .collect();
     let elapsed = milliseconds(start);

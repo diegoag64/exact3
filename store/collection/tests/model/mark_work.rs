@@ -122,7 +122,8 @@ fn control(n: u32, fault: Fault) -> Result<(), &'static str> {
         .unwrap();
     let mut engine = Engine::new(&SCHEMA, FaultStore::new(store())).unwrap();
     let open = engine.store().inner().take();
-    assert_eq!(open.seeks, SCHEMA.collections.len());
+    // One read of the stored fields apart and one job range per collection.
+    assert_eq!(open.seeks, 2 * SCHEMA.collections.len());
     assert_eq!(open.job_reads, 3);
     let start = Instant::now();
     let mut remaining = n - 1 - first.order_reads as u32;

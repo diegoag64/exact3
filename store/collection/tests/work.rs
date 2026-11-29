@@ -30,6 +30,7 @@ fn check_sample(n: u32, scan_instead_of_get: bool) -> Result<(), &'static str> {
                 number: 1,
                 scalar: exact_collection_api::Scalar::Unsigned,
                 nullable: false,
+                apart: None,
             }],
             primary: &[1],
             order: &[],

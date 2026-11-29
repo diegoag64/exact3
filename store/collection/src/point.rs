@@ -1,7 +1,7 @@
 use crate::{
     coverage,
     reclaim::Jobs,
-    storage::{order_key, primary_key, read_primary, PrimaryRecord},
+    storage::{marker, order_key, primary_key, read_primary, PrimaryRecord},
     store_refusal,
 };
 use exact_collection_api::ordered::Map;
@@ -214,6 +214,13 @@ impl<'schema, 'row> Point<'schema, 'row> {
         let Some((body, position)) = put else {
             counts.absent += u32::from(visible.is_none());
             counts.removed += u32::from(visible.is_some());
+            if let Some(mark) = marker(collection) {
+                let mut fields = Vec::new();
+                (mark.keys)(collection, &key, &mut fields);
+                for field in fields {
+                    writes.delete(field)?;
+                }
+            }
             if let Some(order) = old_order {
                 writes.delete(order)?;
                 writes.delete(key)?;
@@ -227,10 +234,29 @@ impl<'schema, 'row> Point<'schema, 'row> {
             _ => coverage::at_row(store, jobs, collection, &position)?,
         };
         let order = order_key(collection, &position, generation)?;
+        let mark = marker(collection);
+        let (stored, summaries) = match mark {
+            None => (body.clone(), Vec::new()),
+            Some(mark) => {
+                let held = old.as_ref().map_or(&[][..], |old| &old.apart[..]);
+                let split = (mark.stored)(collection, &key, body, held).map_err(row_error)?;
+                for (field, bytes) in split.writes {
+                    match bytes {
+                        Some(bytes) => writes.put(field, bytes)?,
+                        None => writes.delete(field)?,
+                    }
+                }
+                (split.body, split.summaries)
+            }
+        };
+        let same = |record: &PrimaryRecord| match mark {
+            None => &record.body == body,
+            Some(mark) => (mark.same)(&record.body, &record.apart, body, &summaries),
+        };
         let effect = match visible {
             None => PutEffect::Inserted,
             Some(record) if record.position != position => PutEffect::Moved,
-            Some(record) if &record.body != body => PutEffect::Edited,
+            Some(record) if !same(record) => PutEffect::Edited,
             Some(_) => PutEffect::Identical,
         };
         if old_order.as_ref() != Some(&order) {
@@ -246,13 +272,14 @@ impl<'schema, 'row> Point<'schema, 'row> {
                 key: position.key.clone(),
             });
         let record = PrimaryRecord {
-            body: body.clone(),
+            body: stored,
             identity,
             position: position.clone(),
             generation,
             stamp: seq,
+            apart: summaries,
         };
-        writes.put(key, record.encode().map_err(row_error)?)?;
+        writes.put(key, record.encode(mark).map_err(row_error)?)?;
         *previous = Some(record);
         Ok(Some((position, effect)))
     }

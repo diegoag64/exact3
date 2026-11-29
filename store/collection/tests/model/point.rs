@@ -13,7 +13,12 @@ use exact_store_memory::Directories;
 use std::path::Path;
 
 pub fn compare_backends() {
-    for (shape, schema) in [("messages", &SCHEMA), ("mixed", &MIXED_SCHEMA)] {
+    for (shape, schema) in [
+        ("messages", &SCHEMA),
+        ("mixed", &MIXED_SCHEMA),
+        ("messages apart", &APART_SCHEMA),
+        ("mixed apart", &MIXED_APART_SCHEMA),
+    ] {
         let directories = Directories::default();
         let path = Path::new(shape);
         compare(

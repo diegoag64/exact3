@@ -6,14 +6,15 @@ use std::{
 };
 
 use super::{
-    rows::Shape,
-    store::{Backend, Commit, Given, Operation, Timed},
+    rows::{Layout, Shape},
+    store::{Asked, Backend, Commit, Given, Operation, Timed},
 };
 
 #[derive(Clone, Copy)]
 pub(super) struct Label {
     pub backend: Backend,
     pub shape: Shape,
+    pub layout: Layout,
     pub session: usize,
     pub rows: usize,
     pub edits: &'static str,
@@ -27,9 +28,10 @@ impl Label {
         fields: fmt::Arguments<'_>,
     ) -> io::Result<()> {
         let (backend, shape) = (self.backend.name(), self.shape.name());
+        let layout = self.layout.name();
         writeln!(
             out,
-            r#"{{"kind":"store","backend":"{backend}","shape":"{shape}","session":{},"phase":"{phase}","edits":"{}","rows":{},{fields}}}"#,
+            r#"{{"kind":"store","backend":"{backend}","shape":"{shape}","layout":"{layout}","session":{},"phase":"{phase}","edits":"{}","rows":{},{fields}}}"#,
             self.session, self.edits, self.rows
         )
     }
@@ -57,8 +59,21 @@ impl fmt::Display for Given {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            r#"{{"puts":{},"key_bytes":{},"value_bytes":{}}}"#,
-            self.puts, self.key_bytes, self.value_bytes
+            r#"{{"puts":{},"key_bytes":{},"value_bytes":{},"deletes":{},"field_puts":{}}}"#,
+            self.puts, self.key_bytes, self.value_bytes, self.deletes, self.fields
+        )
+    }
+}
+
+impl fmt::Display for Asked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            r#"{{"store_calls":{},"gets":{},"ranges":{},"keys":{}}}"#,
+            self.gets + self.ranges,
+            self.gets,
+            self.ranges,
+            self.keys
         )
     }
 }
@@ -74,6 +89,8 @@ impl Totals {
         self.given.puts += commit.given.puts;
         self.given.key_bytes += commit.given.key_bytes;
         self.given.value_bytes += commit.given.value_bytes;
+        self.given.deletes += commit.given.deletes;
+        self.given.fields += commit.given.fields;
         count_io(&mut self.io, commit.totals().1);
     }
 }

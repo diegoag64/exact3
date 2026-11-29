@@ -233,7 +233,12 @@ test('same-build store and collection publications report Brotli bytes', async (
   const withinLimit = (name, bytes, limit) => {
     if (bytes > limit) throw Error(`${name} publication exceeds ${limit} Brotli bytes: ${bytes}`);
   };
-  for (const [name, bytes, limit] of [['store-only', store, 62513], ['combined', collection, 130187]]) {
+  // Each ceiling is its base plus [bytes, reason] growth.
+  const combinedGrow = [
+    [2002, 'The all-inline publication measures 132,189 Brotli bytes on macOS, where this row runs, and 132,045 on Linux. Every collection checks the stored layout and dispatches on the mark in its store-generic paths. Moving the dispatch out of those paths would require a second copy behind a type-erased store. A marked schema links the layout comparison, record codec, row fill, patch completion and hash through APART, adding 6,414 bytes.'],
+  ];
+  const combinedLimit = combinedGrow.reduce((sum, [bytes]) => sum + bytes, 130187);
+  for (const [name, bytes, limit] of [['store-only', store, 62513], ['combined', collection, combinedLimit]]) {
     expect(() => withinLimit(name, limit + 1, limit)).toThrow(`${name} publication exceeds`);
     withinLimit(name, bytes, limit);
   }

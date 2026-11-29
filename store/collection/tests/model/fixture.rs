@@ -11,26 +11,31 @@ const FIELDS: &[Field] = &[
         number: 10,
         scalar: Scalar::Text,
         nullable: false,
+        apart: None,
     },
     Field {
         number: 20,
         scalar: Scalar::Text,
         nullable: false,
+        apart: None,
     },
     Field {
         number: 30,
         scalar: Scalar::Number,
         nullable: false,
+        apart: None,
     },
     Field {
         number: 40,
         scalar: Scalar::Text,
         nullable: false,
+        apart: None,
     },
     Field {
         number: 50,
         scalar: Scalar::Text,
         nullable: false,
+        apart: None,
     },
 ];
 const ORDER: &[Projection] = &[
@@ -43,13 +48,30 @@ const ORDER: &[Projection] = &[
         descending: false,
     },
 ];
+// The text is stored apart (a collection stores at most one); the id, thread and time are the
+// key and order.
+const APART_FIELDS: &[Field] = &[
+    field(10, Scalar::Text, false),
+    field(20, Scalar::Text, false),
+    field(30, Scalar::Number, false),
+    field(40, Scalar::Text, false),
+    Field {
+        apart: APART,
+        ..field(50, Scalar::Text, false)
+    },
+];
+
 const fn messages(id: CollectionId) -> Collection<'static> {
+    messages_with(id, FIELDS)
+}
+
+const fn messages_with(id: CollectionId, fields: &'static [Field]) -> Collection<'static> {
     Collection {
         id,
         holding: Holding::Windowed,
         shape: 2,
         version: 1,
-        fields: FIELDS,
+        fields,
         primary: &[10],
         order: ORDER,
         prefix_len: 1,
@@ -71,6 +93,16 @@ pub static SCHEMA: Descriptor<'static> = Descriptor {
         messages(MESSAGES),
         messages(ARCHIVE),
         messages(OTHER_MESSAGES),
+    ],
+};
+
+/// `SCHEMA` with two fields stored apart: the same rows, another storage layout.
+pub static APART_SCHEMA: Descriptor<'static> = Descriptor {
+    sources: SCHEMA.sources,
+    collections: &[
+        messages_with(MESSAGES, APART_FIELDS),
+        messages_with(ARCHIVE, APART_FIELDS),
+        messages_with(OTHER_MESSAGES, APART_FIELDS),
     ],
 };
 
@@ -199,6 +231,7 @@ const fn field(number: u32, scalar: Scalar, nullable: bool) -> Field {
         number,
         scalar,
         nullable,
+        apart: None,
     }
 }
 
@@ -248,13 +281,42 @@ const fn projections(reverse: bool) -> [Projection; 6] {
     ]
 }
 
+// The one nullable Text field outside the key and order is stored apart.
+const MIXED_APART_FIELDS: &[Field] = &[
+    field(1, Scalar::Unsigned, false),
+    field(2, Scalar::Signed, false),
+    field(3, Scalar::Number, false),
+    field(4, Scalar::Boolean, false),
+    field(5, Scalar::Text, false),
+    field(6, Scalar::Bytes, false),
+    field(7, Scalar::Unsigned, false),
+    field(8, Scalar::Signed, false),
+    field(9, Scalar::Number, false),
+    field(10, Scalar::Boolean, false),
+    field(11, Scalar::Text, false),
+    field(12, Scalar::Bytes, false),
+    Field {
+        apart: APART,
+        ..field(13, Scalar::Text, true)
+    },
+    field(14, Scalar::Number, true),
+];
+
 const fn mixed(id: CollectionId, order: &'static [Projection]) -> Collection<'static> {
+    mixed_with(id, order, MIXED_FIELDS)
+}
+
+const fn mixed_with(
+    id: CollectionId,
+    order: &'static [Projection],
+    fields: &'static [Field],
+) -> Collection<'static> {
     Collection {
         id,
         holding: Holding::Windowed,
         shape: 3,
         version: 2,
-        fields: MIXED_FIELDS,
+        fields,
         primary: &[1, 2, 3, 4, 5, 6],
         order,
         prefix_len: 2,
@@ -275,5 +337,13 @@ pub static MIXED_SCHEMA: Descriptor<'static> = Descriptor {
     collections: &[
         mixed(MESSAGES, &projections(false)),
         mixed(OTHER_MESSAGES, &projections(true)),
+    ],
+};
+
+pub static MIXED_APART_SCHEMA: Descriptor<'static> = Descriptor {
+    sources: MIXED_SCHEMA.sources,
+    collections: &[
+        mixed_with(MESSAGES, &projections(false), MIXED_APART_FIELDS),
+        mixed_with(OTHER_MESSAGES, &projections(true), MIXED_APART_FIELDS),
     ],
 };

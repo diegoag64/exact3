@@ -23,6 +23,8 @@ pub struct Field {
     pub number: u32,
     pub scalar: Scalar,
     pub nullable: bool,
+    /// `APART` keeps a Text or Bytes field under its own key, put only when its bytes change.
+    pub apart: Option<Apart>,
 }
 
 pub struct Projection {

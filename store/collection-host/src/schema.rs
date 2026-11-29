@@ -15,11 +15,13 @@ pub(crate) static SCHEMA: Descriptor<'static> = Descriptor {
                 number: 1,
                 scalar: Scalar::Unsigned,
                 nullable: false,
+                apart: None,
             },
             Field {
                 number: 2,
                 scalar: Scalar::Bytes,
                 nullable: false,
+                apart: None,
             },
         ],
         primary: &[1],

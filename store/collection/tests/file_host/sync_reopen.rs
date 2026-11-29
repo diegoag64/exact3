@@ -119,7 +119,7 @@ fn verify_rows(
     let mut seen = vec![false; range.len()];
     let mut live_bytes = 0;
     family(store, id, 1, &mut |key, bytes| {
-        let record = PrimaryRecord::decode(bytes).unwrap();
+        let record = PrimaryRecord::decode(bytes, None).unwrap();
         let at = index(&record.body);
         assert!(
             range.contains(&at),

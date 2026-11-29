@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::Given;
+use crate::{rows::Layout, store::Given};
 use exact_collection_api::Refusal as CollectionRefusal;
 use exact_store_api::{
     Batch as ByteBatch, Durability as ByteDurability, Operation, Range, Refusal, Space,
@@ -14,6 +14,46 @@ const EDITS: [(Edit, usize); 6] = [
     (Edit::Field, 1),
     (Edit::Field, 10),
 ];
+
+/// What an edit of `width` rows may give the store in each layout.
+fn bounds(
+    given: Given,
+    width: usize,
+    shape: Shape,
+    edit: Edit,
+    layout: Layout,
+) -> Result<(), String> {
+    if layout == Layout::Inline {
+        if given.fields != 0 {
+            return Err(format!("inline layout put a field apart: {given:?}"));
+        }
+        return full_rows(given, width, shape, edit);
+    }
+    let width = width as u64;
+    let bodies = match shape {
+        Shape::Small => width * rows::SMALL as u64,
+        Shape::Large => width * rows::LARGE as u64,
+        Shape::Mixed => width / 2 * (rows::SMALL + rows::LARGE) as u64 + width % 2 * 100,
+    };
+    // Each row's record is under 512 bytes; a resize lengthens a body by at most 16 bytes.
+    let (fields, floor, ceiling) = match edit {
+        Edit::Field | Edit::Same => (0, 0, width * 512),
+        Edit::Body | Edit::Resize => (width, bodies, bodies + width * (512 + 16)),
+    };
+    if given.fields != fields {
+        return Err(format!(
+            "field bytes given on {edit:?} {shape:?}: {} field puts, not {fields}",
+            given.fields
+        ));
+    }
+    if given.puts != width + 1 + fields || given.value_bytes < floor || given.value_bytes >= ceiling
+    {
+        return Err(format!(
+            "apart byte bound exceeded on {edit:?} {shape:?}: {given:?}, not in {floor}..{ceiling}"
+        ));
+    }
+    Ok(())
+}
 
 fn full_rows(given: Given, width: usize, shape: Shape, edit: Edit) -> Result<(), String> {
     let large = rows::LARGE as u64;
@@ -57,9 +97,14 @@ fn scan(engine: &mut Engine<'_, impl Store>, rows: usize) -> Vec<Row> {
     all
 }
 
-fn transitions(open: &dyn Open<Store = impl Store>, shape: Shape, rows: usize) -> Vec<Vec<Row>> {
+fn transitions(
+    open: &dyn Open<Store = impl Store>,
+    shape: Shape,
+    rows: usize,
+    layout: Layout,
+) -> Vec<Vec<Row>> {
     let mut history = History::new(shape, rows);
-    let mut engine = open.engine();
+    let mut engine = open.engine(layout);
     history.fill(&mut engine);
     engine.store().take_io();
     EDITS
@@ -67,7 +112,7 @@ fn transitions(open: &dyn Open<Store = impl Store>, shape: Shape, rows: usize) -
         .map(|(edit, width)| {
             let input = history.input(edit, width, 0, Durability::Strict);
             let result = edit_once(&mut engine, &input, edit);
-            full_rows(result.given, width, shape, edit).unwrap();
+            bounds(result.given, width, shape, edit, layout).unwrap();
             let result = scan(&mut engine, rows);
             assert!(result
                 .iter()
@@ -89,12 +134,184 @@ fn parity(native: &[Vec<Row>], sqlite: &[Vec<Row>]) -> Result<(), &'static str> 
 fn collection_edits_submit_the_bodies_to_both_stores() {
     for rows in [100, 800] {
         for shape in [Shape::Small, Shape::Large, Shape::Mixed] {
+            let mut first = None;
+            for layout in Layout::ALL {
+                let native = tempfile::tempdir().unwrap();
+                let sqlite = tempfile::tempdir().unwrap();
+                let native =
+                    store::native(native.path(), |open| transitions(open, shape, rows, layout));
+                let sqlite =
+                    store::sqlite(sqlite.path(), |open| transitions(open, shape, rows, layout));
+                parity(&native, &sqlite).unwrap();
+                parity(first.get_or_insert(native.clone()), &native).unwrap();
+            }
+        }
+    }
+}
+
+/// Bytes given by each edit kind of 100 rows, on a store of 3,000.
+fn given_at_3000(open: &dyn Open<Store = impl Store>, shape: Shape, layout: Layout) -> Vec<Given> {
+    let rows = 3_000;
+    let mut history = History::new(shape, rows);
+    let mut engine = open.engine(layout);
+    history.fill(&mut engine);
+    let given = Edit::ALL
+        .into_iter()
+        .map(|edit| {
+            let input = history.input(edit, 100, 0, Durability::Strict);
+            edit_once(&mut engine, &input, edit).given
+        })
+        .collect();
+    assert!(scan(&mut engine, rows)
+        .into_iter()
+        .eq((0..rows).map(|id| history.row(id))));
+    given
+}
+
+#[test]
+fn fields_apart_give_the_store_small_records_at_3000_rows() {
+    for shape in [Shape::Large, Shape::Mixed] {
+        for layout in Layout::ALL {
             let native = tempfile::tempdir().unwrap();
             let sqlite = tempfile::tempdir().unwrap();
-            let native = store::native(native.path(), |open| transitions(open, shape, rows));
-            let sqlite = store::sqlite(sqlite.path(), |open| transitions(open, shape, rows));
-            parity(&native, &sqlite).unwrap();
+            for given in [
+                store::native(native.path(), |open| given_at_3000(open, shape, layout)),
+                store::sqlite(sqlite.path(), |open| given_at_3000(open, shape, layout)),
+            ] {
+                for (edit, given) in Edit::ALL.into_iter().zip(given) {
+                    bounds(given, 100, shape, edit, layout).unwrap();
+                    println!(
+                        "{} {} {}: {} puts ({} fields), {} value bytes",
+                        shape.name(),
+                        layout.name(),
+                        edit.name(),
+                        given.puts,
+                        given.fields,
+                        given.value_bytes
+                    );
+                }
+            }
         }
+    }
+}
+
+const FIELD_FAMILY: [u8; 7] = [b'C', 1, 0, 0, 0, 1, 6];
+
+fn field_keys(store: &impl Store) -> usize {
+    let mut end = FIELD_FAMILY;
+    end[6] += 1;
+    let mut count = 0;
+    store
+        .range(
+            Range {
+                lo: std::ops::Bound::Included(&FIELD_FAMILY),
+                hi: std::ops::Bound::Excluded(&end),
+                limit: usize::MAX,
+                reverse: false,
+            },
+            &mut |_, _| {
+                count += 1;
+                true
+            },
+        )
+        .unwrap();
+    count
+}
+
+struct Reads {
+    lookup: crate::store::Asked,
+    window: crate::store::Asked,
+    reclaim: Json,
+    fields_left: usize,
+}
+
+/// A lookup, a window of 100 and a reclaim of 1,000 rows on reopened handles.
+fn reads(open: &dyn Open<Store = impl Store>, shape: Shape, layout: Layout) -> Reads {
+    let rows = 3_000;
+    let mut history = History::new(shape, rows);
+    history.fill(&mut open.engine(layout));
+    let first = rows / 2 - 1;
+    let mut engine = open.engine(layout);
+    engine.store().take_asked();
+    let row = engine.lookup(COLLECTION, &rows::key(first)).unwrap();
+    assert_eq!(row, Some(history.row(first)));
+    let lookup = engine.store().take_asked();
+    let receipt = engine.open(rows::demand(first, 100)).unwrap();
+    let window = engine.store().take_asked();
+    assert!(
+        visible(&engine, receipt.lease, first, 100).eq((first..first + 100)
+            .map(|id| history.row(id))
+            .collect::<Vec<_>>()
+            .iter())
+    );
+    drop(engine);
+    let label = Label {
+        backend: Backend::Native,
+        shape,
+        layout,
+        session: 1,
+        rows,
+        edits: "none",
+    };
+    let mut out = Vec::new();
+    reclaim(open, label, first, &mut out).unwrap();
+    let reclaim = phase(&lines(&out), "reclaim").next().unwrap().clone();
+    Reads {
+        lookup,
+        window,
+        reclaim,
+        fields_left: field_keys(&open.open()),
+    }
+}
+
+#[test]
+fn fields_apart_keep_read_calls_and_leave_no_key_after_reclaim() {
+    for shape in [Shape::Large, Shape::Mixed] {
+        let mut measured = Vec::new();
+        for layout in Layout::ALL {
+            let native = tempfile::tempdir().unwrap();
+            let sqlite = tempfile::tempdir().unwrap();
+            let native = store::native(native.path(), |open| reads(open, shape, layout));
+            let sqlite = store::sqlite(sqlite.path(), |open| reads(open, shape, layout));
+            measured.extend([native, sqlite]);
+        }
+        let [inline, _, apart, _] = &measured[..] else {
+            unreachable!()
+        };
+        for reads in &measured {
+            // The same store calls in both layouts: fields are asked for with their records.
+            assert_eq!(reads.lookup.gets + reads.lookup.ranges, 2);
+            assert_eq!(reads.window.gets, inline.window.gets);
+            assert_eq!(reads.window.ranges, inline.window.ranges);
+            // Reclaim reads no record and deletes each row's keys from its order entry.
+            assert_eq!(reads.reclaim["asked"]["gets"], 0);
+        }
+        assert_eq!(inline.lookup.keys, 1);
+        assert_eq!(apart.lookup.keys, 2);
+        let rows = 1_000;
+        for (reads, keys) in [
+            (&measured[0], 2),
+            (&measured[1], 2),
+            (&measured[2], 3),
+            (&measured[3], 3),
+        ] {
+            assert_eq!(reads.reclaim["given"]["deletes"], keys * rows + 1);
+        }
+        assert_eq!(
+            measured
+                .iter()
+                .map(|reads| reads.fields_left)
+                .collect::<Vec<_>>(),
+            [0, 0, 2_000, 2_000]
+        );
+        println!(
+            "{}: lookup {:?} and {:?}; window {:?} and {:?}",
+            shape.name(),
+            inline.lookup,
+            apart.lookup,
+            inline.window,
+            apart.window
+        );
     }
 }
 
@@ -102,6 +319,10 @@ enum WriteSeed {
     Whole,
     FieldOnly,
     ExtraPut,
+    /// Every record put brings its stored field apart with it, as if each edit put it.
+    EveryField,
+    /// Deletes of fields apart are dropped.
+    KeepFields,
 }
 
 // Seed the byte-store input immediately above the real probe meter.
@@ -150,6 +371,27 @@ impl<S: Store> Store for SeededOffer<S> {
                     })
                     .chain([Operation::Put(b"extra".to_vec(), vec![0])]),
             ),
+            WriteSeed::EveryField => {
+                let mut operations = Vec::new();
+                for (key, value) in batch.entries() {
+                    let value = value.expect("field edit has only puts");
+                    operations.push(Operation::Put(key.into(), value.into()));
+                    if key.starts_with(&FIELD_FAMILY[..6]) && key[6] == 1 {
+                        let field = exact_collection::storage::field_key(key, 3);
+                        if let Some(stored) = self.store.get(&field)? {
+                            operations.push(Operation::Put(field, stored));
+                        }
+                    }
+                }
+                ByteBatch::new(operations)
+            }
+            WriteSeed::KeepFields => {
+                ByteBatch::new(batch.entries().filter_map(|(key, value)| match value {
+                    Some(value) => Some(Operation::Put(key.into(), value.into())),
+                    None if key.starts_with(&FIELD_FAMILY) => None,
+                    None => Some(Operation::Delete(key.into())),
+                }))
+            }
         }
         .unwrap();
         self.store.commit(&projected, mode)
@@ -164,12 +406,12 @@ impl<S: Store> Store for SeededOffer<S> {
     }
 }
 
-fn seed_write(seed: WriteSeed) -> Given {
+fn seed_write(seed: WriteSeed, layout: Layout) -> Given {
     let path = tempfile::tempdir().unwrap();
     store::native(path.path(), |open| {
         let mut history = History::new(Shape::Large, 100);
         let mut engine = Engine::new(
-            &rows::SCHEMA,
+            layout.schema(),
             SeededOffer {
                 store: open.open(),
                 seed: WriteSeed::Whole,
@@ -180,7 +422,7 @@ fn seed_write(seed: WriteSeed) -> Given {
         let mut store = engine.into_store();
         store.seed = seed;
         store.store.measure();
-        let mut engine = Engine::new(&rows::SCHEMA, store).unwrap();
+        let mut engine = Engine::new(layout.schema(), store).unwrap();
         let ack = apply(
             &mut engine,
             &history.input(Edit::Field, 100, 0, Durability::Strict),
@@ -192,7 +434,7 @@ fn seed_write(seed: WriteSeed) -> Given {
 
 #[test]
 fn seeded_field_only_writes_fail_the_body_floor() {
-    let given = seed_write(WriteSeed::FieldOnly);
+    let given = seed_write(WriteSeed::FieldOnly, Layout::Inline);
     assert_eq!(given.value_bytes, 808);
     let error = full_rows(given, 100, Shape::Large, Edit::Field).unwrap_err();
     assert!(error.starts_with("full body bytes missing"), "{error}");
@@ -201,7 +443,7 @@ fn seeded_field_only_writes_fail_the_body_floor() {
 
 #[test]
 fn seeded_extra_put_fails_the_work_bound() {
-    let given = seed_write(WriteSeed::ExtraPut);
+    let given = seed_write(WriteSeed::ExtraPut, Layout::Inline);
     assert_eq!(given.puts, 102);
     let error = full_rows(given, 100, Shape::Large, Edit::Field).unwrap_err();
     assert!(
@@ -212,9 +454,53 @@ fn seeded_extra_put_fails_the_work_bound() {
 }
 
 #[test]
+fn seeded_field_put_on_every_edit_fails_the_apart_bound() {
+    let given = seed_write(WriteSeed::EveryField, Layout::Apart);
+    assert_eq!(given.fields, 100);
+    let error = bounds(given, 100, Shape::Large, Edit::Field, Layout::Apart).unwrap_err();
+    assert!(
+        error.starts_with("field bytes given on Field Large"),
+        "{error}"
+    );
+    println!("{error}");
+}
+
+#[test]
+fn seeded_reclaim_that_keeps_field_keys_is_found_by_a_scan() {
+    let path = tempfile::tempdir().unwrap();
+    let left = store::native(path.path(), |open| {
+        let mut history = History::new(Shape::Large, 100);
+        let seeded = |seed| SeededOffer {
+            store: open.open(),
+            seed,
+        };
+        let mut engine = Engine::new(Layout::Apart.schema(), seeded(WriteSeed::Whole)).unwrap();
+        history.fill(&mut engine);
+        drop(engine);
+        let mut engine =
+            Engine::new(Layout::Apart.schema(), seeded(WriteSeed::KeepFields)).unwrap();
+        engine
+            .mark_hole(COLLECTION, &rows::span(0..100, 100))
+            .unwrap();
+        while engine.reclaim().unwrap() {}
+        // A read meets the key its record no longer names.
+        assert_eq!(
+            engine.lookup(COLLECTION, &rows::key(0)),
+            Err(CollectionRefusal::DamagedStore)
+        );
+        field_keys(&engine.into_store().store)
+    });
+    assert_eq!(
+        left, 100,
+        "a scan of the field family finds every reclaimed row's key"
+    );
+    println!("{left} field keys left after reclaim");
+}
+
+#[test]
 fn seeded_edit_omitted_from_one_store_fails_the_full_scan() {
     fn run(open: &dyn Open<Store = impl Store>, skip: bool) -> Vec<Vec<Row>> {
-        let mut engine = open.engine();
+        let mut engine = open.engine(Layout::Inline);
         let mut history = History::new(Shape::Small, 100);
         history.fill(&mut engine);
         if !skip {
@@ -233,7 +519,7 @@ fn seeded_edit_omitted_from_one_store_fails_the_full_scan() {
 #[test]
 fn refusal_and_cancelled_page_offer_no_puts() {
     fn exercise(open: &dyn Open<Store = impl Store>) {
-        let mut engine = open.engine();
+        let mut engine = open.engine(Layout::Inline);
         let mut history = History::new(Shape::Small, 100);
         history.fill(&mut engine);
         let head = engine.resume(SOURCE).unwrap();
@@ -319,6 +605,7 @@ fn pace_records(open: &dyn Open<Store = impl Store>, backend: Backend) -> Vec<Js
     let label = Label {
         backend,
         shape: Shape::Small,
+        layout: Layout::Inline,
         session: 1,
         rows: 200,
         edits: "field",
@@ -417,11 +704,12 @@ fn seeded_summary_with_a_missing_byte_fails_roundtrip() {
 
 #[test]
 fn first_sync_and_reopened_reads_emit_counts() {
-    fn exercise(open: &dyn Open<Store = impl Store>, backend: Backend, mode: Mode) {
+    fn exercise(open: &dyn Open<Store = impl Store>, backend: Backend, mode: Mode, layout: Layout) {
         let mut out = Vec::new();
         let label = Label {
             backend,
             shape: Shape::Mixed,
+            layout,
             session: 1,
             rows: 800,
             edits: "none",
@@ -468,15 +756,28 @@ fn first_sync_and_reopened_reads_emit_counts() {
                     let bytes = sample["io"]["read_bytes"].as_u64().unwrap();
                     assert_eq!(reads == 0, bytes == 0);
                 }
+                let reclaim = phase(&records, "reclaim").next().unwrap();
+                assert_eq!(reclaim["rows_in_span"], 401);
+                assert_eq!(reclaim["asked"]["gets"], 0);
+                // An order entry, a record and any field apart for each row, the job and the
+                // cut it superseded.
+                let keys = if layout == Layout::Apart { 3 } else { 2 };
+                assert_eq!(reclaim["given"]["deletes"], keys * 401 + 2);
             }
             Mode::Pace(..) => unreachable!(),
         }
     }
     for mode in [Mode::Sync, Mode::Read] {
-        let native = tempfile::tempdir().unwrap();
-        store::native(native.path(), |open| exercise(open, Backend::Native, mode));
-        let sqlite = tempfile::tempdir().unwrap();
-        store::sqlite(sqlite.path(), |open| exercise(open, Backend::Sqlite, mode));
+        for layout in Layout::ALL {
+            let native = tempfile::tempdir().unwrap();
+            store::native(native.path(), |open| {
+                exercise(open, Backend::Native, mode, layout)
+            });
+            let sqlite = tempfile::tempdir().unwrap();
+            store::sqlite(sqlite.path(), |open| {
+                exercise(open, Backend::Sqlite, mode, layout)
+            });
+        }
     }
 }
 
@@ -484,7 +785,7 @@ fn first_sync_and_reopened_reads_emit_counts() {
 fn command_cells_default_to_the_declared_schedules() {
     for (interval, count) in [("0", 300), ("200", 200), ("100", 200), ("50", 200)] {
         let args = [
-            ".", "pace", "native", "mixed", "1", "24000", "field", "100", interval,
+            ".", "pace", "native", "mixed", "apart", "1", "24000", "field", "100", interval,
         ]
         .map(str::to_owned);
         let (_, label, mode) = arguments(&args).unwrap();
@@ -533,6 +834,7 @@ fn a_reply_names_calls_from_before_its_apply() {
     let label = Label {
         backend: Backend::Native,
         shape: Shape::Mixed,
+        layout: Layout::Inline,
         session: 1,
         rows: 100,
         edits: "field",

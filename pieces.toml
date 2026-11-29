@@ -2282,6 +2282,10 @@ ceiling = 650
 grow = [
   [194, "Page validation, descriptor validation and one cut order keep the wire paths explicit."],
   [386, "Share the ordered container across collection ports and the engine."],
+  [42, "A field stored apart: the descriptor's mark, a hash linked only by a descriptor that uses it, its validation and the stored record's projection check."],
+  [240, "The functions APART carries (record version-2 codec, whole-row fill, patch completion, stored-body split, equality, field keys and the stored position) move here from the engine, so a module whose schemas mark nothing links none of them; the open check's refusal of more than one field apart."],
+  [186, "APART also carries the comparison of stored sets at open, the whole-row read, a commit's field puts and the validation of marks, moved here from the engine with the store-access trait they use; the bound on fields apart follows from the descriptor's key and order."],
+  [-7, "Use one field apart and stage every layout change for a single commit after validation."],
 ]
 
 [[piece]]
@@ -2294,6 +2298,8 @@ ceiling = 2400
 grow = [
   [82, "One bounded packet staging pass, visible put counts, host fencing, and a single retirement pass."],
   [26, "Use borrowed ordered ranges throughout staging and share traps for internal invariants."],
+  [218, "Fields stored apart: record version 2, field keys, an edit that puts a field only when its length or hash changes, field deletes on removal and reclaim, and whole-row lookups in one store call."],
+  [-120, "The open check's comparison of sets, the whole-row read and the validation of marks move to what APART carries."],
 ]
 
 [[piece]]
@@ -2307,6 +2313,10 @@ grow = [
   [5, "Keep ordered run and dirty-key state in the shared container and trap on internal invariants."],
   [229, "Apply committed point records within retained edges, extend missing positions, and expose accepted demand generation."],
   [11, "Reuse the buffer that measures row sizes and skip point repair setup on an empty queue."],
+  [79, "A window's gather and patch read fields apart with their records in one call and keep a held field whose summary is unchanged."],
+  [20, "A superseded point keeps the field bytes a newer commit did not put, and a patch computes each point's completion once."],
+  [-25, "A commit's field puts and the whole-row read are reached through what APART carries."],
+  [3, "Pass the lease collection prefix so the patch indexes only its own field puts."],
 ]
 
 [[piece]]
@@ -2327,7 +2337,10 @@ check = "cargo test -p exact-collection-host"
 seeded = "cargo test -p exact-collection-host --test seeds"
 interface = "store/collection-host/src/queue.rs"
 ceiling = 750
-grow = [[162, "Forward page capture and coverage, schedule view reads, and deliver engine receipts and size refusals under the owning grant."]]
+grow = [
+  [162, "Forward page capture and coverage, schedule view reads, and deliver engine receipts and size refusals under the owning grant."],
+  [2, "Each field of the worker's descriptor states that it is not stored apart."],
+]
 
 [[piece]]
 path = "store/file-host"
@@ -3005,4 +3018,5 @@ interface = "store/file-host/examples/collection_probe.rs"
 ceiling = 1000
 grow = [
   [400, "Count whole-row inputs, timestamp store calls across replies, read reopened windows, and meter a page sync through rest."],
+  [143, "Count the store calls and keys a read asks for, meter a hole and its reclaim, and select the body's layout, inline or apart."],
 ]

@@ -1,4 +1,5 @@
 use crate::{wire::*, Invalid};
+use exact_store_api::Refusal as StoreRefusal;
 
 /// IDs, vector lengths and run indices are u32. Sequences, grants, nonces and revisions are u64.
 pub type SourceId = u32;
@@ -238,5 +239,22 @@ impl Wire for Delta {
         let edit = DeltaEdit::read_payload(opcode, &mut payload)?;
         finish(payload)?;
         Ok(Self { collection, edit })
+    }
+}
+
+/// What a store refusal means to a collection caller.
+pub fn store_refusal(error: StoreRefusal) -> Refusal {
+    match error {
+        StoreRefusal::KeyOutOfBounds { .. } | StoreRefusal::ReservedKey => Refusal::WrongKey,
+        StoreRefusal::Superseded { .. } => Refusal::LostAuthority,
+        StoreRefusal::Busy => Refusal::Busy,
+        StoreRefusal::Full => Refusal::Full,
+        StoreRefusal::NotAByteStore | StoreRefusal::UnsupportedFormat { .. } => {
+            Refusal::IncompatibleStore
+        }
+        StoreRefusal::HostFailure(_) => Refusal::HostFailure,
+        StoreRefusal::BatchOutOfBounds | StoreRefusal::CannotRecover(_) => {
+            Refusal::IncompatibleStore
+        }
     }
 }

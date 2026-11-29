@@ -72,8 +72,13 @@ fn schedule(variant: u32) -> Vec<Batch> {
     .collect()
 }
 
-fn verify<S: Store>(engine: &Engine<'_, S>, reference: &Reference<'_>, cuts: &[Cut]) {
-    for source in SCHEMA.sources {
+fn verify<S: Store>(
+    schema: &Descriptor<'_>,
+    engine: &Engine<'_, S>,
+    reference: &Reference<'_>,
+    cuts: &[Cut],
+) {
+    for source in schema.sources {
         assert_eq!(
             &engine.resume(source.id).unwrap(),
             reference.resume(source.id).unwrap()
@@ -91,7 +96,7 @@ fn verify<S: Store>(engine: &Engine<'_, S>, reference: &Reference<'_>, cuts: &[C
             .map(|row| row.row.clone());
         assert_eq!(actual, expected, "visible row {id:?} diverged");
     }
-    let collection = SCHEMA.collection(MESSAGES).unwrap();
+    let collection = schema.collection(MESSAGES).unwrap();
     for cut in cuts {
         for before in [true, false] {
             let loaded = reference.state.collections[&MESSAGES]
@@ -120,10 +125,11 @@ fn verify<S: Store>(engine: &Engine<'_, S>, reference: &Reference<'_>, cuts: &[C
             );
         }
     }
-    audit_order(&SCHEMA, engine.store()).unwrap();
+    audit_order(schema, engine.store()).unwrap();
 }
 
 fn compare<S: Store>(
+    schema: &'static Descriptor<'static>,
     variant: u32,
     drain_at: Option<usize>,
     open: impl Fn() -> S,
@@ -140,14 +146,14 @@ fn compare<S: Store>(
             }
         }
     }
-    let open = || Engine::new(&SCHEMA, FaultStore::new(open())).unwrap();
-    let mut reference = Reference::new(&SCHEMA, 1);
+    let open = || Engine::new(schema, FaultStore::new(open())).unwrap();
+    let mut reference = Reference::new(schema, 1);
     let mut engine = open();
     let mut accepted = 0;
     for (step, input) in inputs.into_iter().enumerate() {
         if drain_at == Some(step) {
             engine.reclaim().unwrap();
-            verify(&engine, &reference, &cuts);
+            verify(schema, &engine, &reference, &cuts);
         }
         let input = roundtrip(&input);
         if step == 2 {
@@ -156,7 +162,7 @@ fn compare<S: Store>(
                 engine.source_grant(0).apply(&input),
                 reference.apply_with(input.clone(), Commit::Busy)
             );
-            verify(&engine, &reference, &cuts);
+            verify(schema, &engine, &reference, &cuts);
         }
         let actual = engine.source_grant(0).apply(&input);
         assert_eq!(
@@ -165,17 +171,17 @@ fn compare<S: Store>(
             "variant {variant}, step {step}"
         );
         accepted += usize::from(matches!(actual, ApplyReply::Accepted(_)));
-        verify(&engine, &reference, &cuts);
+        verify(schema, &engine, &reference, &cuts);
         if step == 2 || drain_at == Some(step) {
             close(engine.into_store().into_inner());
             engine = open();
-            verify(&engine, &reference, &cuts);
+            verify(schema, &engine, &reference, &cuts);
         }
     }
     if drain_at.is_some() {
         for _ in 0..8 {
             let more = engine.reclaim().unwrap();
-            verify(&engine, &reference, &cuts);
+            verify(schema, &engine, &reference, &cuts);
             if !more {
                 break;
             }
@@ -187,37 +193,42 @@ fn compare<S: Store>(
     accepted
 }
 
+/// Every schedule against the reference with every field inline, then with the text apart.
 pub fn compare_backends() {
     let start = Instant::now();
-    let mut map_accepted = 0;
-    #[cfg(not(target_arch = "wasm32"))]
-    let mut sqlite_accepted = 0;
-    for variant in 0..6 {
-        for drain_at in std::iter::once(None).chain((0..=7).map(Some)) {
-            let map = Directories::default();
-            let path = Path::new("marks");
-            map_accepted += compare(
-                variant,
-                drain_at,
-                || map.open(path, 1).unwrap(),
-                |store| map.close(store).unwrap(),
-            );
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                use exact_store_sqlite::SqliteDirectory;
-                let dir = tempfile::tempdir().unwrap();
-                sqlite_accepted += compare(
+    for (name, schema) in [("inline", &SCHEMA), ("apart", &APART_SCHEMA)] {
+        let mut map_accepted = 0;
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut sqlite_accepted = 0;
+        for variant in 0..6 {
+            for drain_at in std::iter::once(None).chain((0..=7).map(Some)) {
+                let map = Directories::default();
+                let path = Path::new("marks");
+                map_accepted += compare(
+                    schema,
                     variant,
                     drain_at,
-                    || SqliteDirectory::open_exclusive(dir.path(), 1).unwrap(),
-                    |store| SqliteDirectory.close(store).unwrap(),
+                    || map.open(path, 1).unwrap(),
+                    |store| map.close(store).unwrap(),
                 );
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    use exact_store_sqlite::SqliteDirectory;
+                    let dir = tempfile::tempdir().unwrap();
+                    sqlite_accepted += compare(
+                        schema,
+                        variant,
+                        drain_at,
+                        || SqliteDirectory::open_exclusive(dir.path(), 1).unwrap(),
+                        |store| SqliteDirectory.close(store).unwrap(),
+                    );
+                }
             }
         }
+        println!("map {name}: {map_accepted} accepted in 54 schedules");
+        #[cfg(not(target_arch = "wasm32"))]
+        println!("SQLite {name}: {sqlite_accepted} accepted in 54 schedules");
     }
-    println!("map: {map_accepted} accepted in 54 schedules");
-    #[cfg(not(target_arch = "wasm32"))]
-    println!("SQLite: {sqlite_accepted} accepted in 54 schedules");
     println!("marks comparison elapsed {:?}", start.elapsed());
 }
 

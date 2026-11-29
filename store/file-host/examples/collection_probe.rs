@@ -1,9 +1,10 @@
 //! Collection edits through one engine on native and SQLite byte stores.
 //!
-//! collection-probe DIRECTORY pace BACKEND SHAPE SESSION ROWS EDIT WIDTH INTERVAL_MS [REPLIES]
-//! collection-probe DIRECTORY read|sync BACKEND SHAPE SESSION ROWS
+//! collection-probe DIRECTORY pace BACKEND SHAPE LAYOUT SESSION ROWS EDIT WIDTH INTERVAL_MS [REPLIES]
+//! collection-probe DIRECTORY read|sync BACKEND SHAPE LAYOUT SESSION ROWS
 //!
-//! Backend is native or sqlite. Shape is small, large or mixed. Rows is 3000 or 24000.
+//! Backend is native or sqlite. Shape is small, large or mixed. Layout inline keeps the body in
+//! the row's record; apart stores it under its own key. Rows is 3000 or 24000.
 //! Edit is field, body, resize or same. Width is 100, or 1 or 10 for field.
 //! Interval 0 closes the loop (300 replies by default). Fixed arrivals at 200, 100 or 50 ms
 //! default to 200 replies. Use a distinct session for each history and alternate backends.

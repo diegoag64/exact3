@@ -6,17 +6,16 @@ pub(crate) use job::{load, Job, Jobs};
 
 use crate::{
     coverage::{cut_prefix, split_version, Cover},
-    storage::{order_prefix, primary_from_position},
+    storage::{marker, order_prefix, primary_from_position},
     store_refusal, Engine,
 };
-use exact_collection_api::{Collection, CollectionId, Refusal};
+use exact_collection_api::{
+    Collection, CollectionId, Refusal, DELETE_RECORD_BYTES, LOG_RECORD_HEADER,
+};
 use exact_store_api::{Batch, Bound, Durability, Operation, Range, Store, ENTRY_HEADER_BYTES};
 use job::{Change, Cursor, Search};
 
 const SLICE_ENTRIES: usize = 1_000;
-// The store's delete-only reservation includes the record header and checksum.
-const DELETE_RECORD_BYTES: usize = 4_096;
-const LOG_RECORD_HEADER: usize = 32;
 
 impl<S: Store> Engine<'_, S> {
     /// Runs one owed slice. True means another slice remains.
@@ -142,7 +141,8 @@ impl Slice {
         let hi = [prefix.as_slice(), &job.span.hi].concat();
         while slice.visits < SLICE_ENTRIES {
             if matches!(slice.cursor.search, Search::Done) {
-                slice.complete = slice.push_deletes([job.key(collection.id, generation)]);
+                slice.complete =
+                    slice.push_deletes([job.key(collection.id, generation)], Vec::new());
                 break;
             }
             if matches!(slice.cursor.search, Search::Right) {
@@ -178,7 +178,7 @@ impl Slice {
             }
             if let Some(point) = &slice.cursor.point {
                 let key = [prefix.as_slice(), &point.key].concat();
-                if !slice.push_deletes([key]) {
+                if !slice.push_deletes([key], Vec::new()) {
                     break;
                 }
             }
@@ -216,7 +216,7 @@ impl Slice {
                 },
                 &mut |key, _| {
                     self.visits += 1;
-                    blocked = !self.push_deletes([key.to_vec()]);
+                    blocked = !self.push_deletes([key.to_vec()], Vec::new());
                     !blocked
                 },
             )
@@ -224,22 +224,26 @@ impl Slice {
         Ok(!blocked && self.visits < SLICE_ENTRIES)
     }
 
-    fn push_deletes<const N: usize>(&mut self, keys: [Vec<u8>; N]) -> bool {
+    /// One group of keys stays in one delete record: a row's order entry, record and fields.
+    fn push_deletes<const N: usize>(&mut self, keys: [Vec<u8>; N], fields: Vec<Vec<u8>>) -> bool {
+        let start = self.deletes.len();
+        self.deletes.extend(keys);
+        self.deletes.extend(fields);
         if self.overflow.is_none() {
             let next = self.record_bytes
-                + keys
+                + self.deletes[start..]
                     .iter()
                     .map(|key| ENTRY_HEADER_BYTES + key.len())
                     .sum::<usize>();
             if next > DELETE_RECORD_BYTES {
                 if self.pressured {
+                    self.deletes.truncate(start);
                     return false;
                 }
-                self.overflow = Some((self.deletes.len(), self.cursor.clone()));
+                self.overflow = Some((start, self.cursor.clone()));
             }
             self.record_bytes = next;
         }
-        self.deletes.extend(keys);
         true
     }
 
@@ -326,7 +330,11 @@ impl Slice {
                             .strip_prefix(prefix.as_slice())
                             .ok_or(Refusal::DamagedStore)?;
                         let primary = primary_from_position(collection, position)?;
-                        blocked = !self.push_deletes([order.to_vec(), primary]);
+                        let mut fields = Vec::new();
+                        if let Some(mark) = marker(collection) {
+                            (mark.keys)(collection, &primary, &mut fields);
+                        }
+                        blocked = !self.push_deletes([order.to_vec(), primary], fields);
                         if !blocked {
                             self.cursor.position = Some(position.to_vec());
                         }

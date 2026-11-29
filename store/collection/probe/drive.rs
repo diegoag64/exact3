@@ -180,13 +180,13 @@ fn prepare<'a, S: Store>(
     label: Label,
     edit: Edit,
 ) -> (Probe<'a, S>, History) {
-    let mut engine = open.engine();
+    let mut engine = open.engine(label.layout);
     let mut history = History::new(label.shape, label.rows);
     history.fill(&mut engine);
     let mut store = engine.into_store();
     barrier(&mut store);
     rest(&mut store);
-    let mut engine = Engine::new(&rows::SCHEMA, store).unwrap();
+    let mut engine = Engine::new(label.layout.schema(), store).unwrap();
     history.age(&mut engine, edit);
     while engine.maintain().unwrap() {}
     engine.store().take_maintenance();
@@ -316,14 +316,15 @@ fn read<S: Store>(
     let first = label.rows / 2 - 1;
     for (name, width) in [("point", 1), ("window", 100)] {
         let started = Instant::now();
-        let mut engine = open.engine();
+        let mut engine = open.engine(label.layout);
         let open_ns = output::ns(started.elapsed());
         label.line(
             out,
             &format!("open-{name}"),
             format_args!(
-                r#""ns":{open_ns},"io":{}"#,
-                Traffic(engine.store().take_io())
+                r#""ns":{open_ns},"io":{},"asked":{}"#,
+                Traffic(engine.store().take_io()),
+                engine.store().take_asked()
             ),
         )?;
         for temperature in ["cold", "warm"] {
@@ -351,14 +352,75 @@ fn read<S: Store>(
                 (elapsed, io)
             };
             let ns = output::ns(elapsed);
+            let asked = engine.store().take_asked();
             label.line(
                 out,
                 &format!("{temperature}-{name}"),
-                format_args!(r#""ns":{ns},"rows_read":{width},"io":{}"#, Traffic(io)),
+                format_args!(
+                    r#""ns":{ns},"rows_read":{width},"io":{},"asked":{asked}"#,
+                    Traffic(io)
+                ),
             )?;
         }
     }
-    Ok(())
+    reclaim(open, label, first, out)
+}
+
+/// A hole over up to 1,000 rows, then every reclaim slice it owes, on a reopened handle.
+fn reclaim<S: Store>(
+    open: &dyn Open<Store = S>,
+    label: Label,
+    first: usize,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let ids = first..label.rows.min(first + 1_000);
+    let rows = ids.len();
+    let mut engine = open.engine(label.layout);
+    engine.store().take_io();
+    engine.store().take_asked();
+    engine.store().measure();
+    let started = Instant::now();
+    engine
+        .mark_hole(COLLECTION, &rows::span(ids, label.rows))
+        .unwrap();
+    let hole_ns = output::ns(started.elapsed());
+    let hole = engine.store().take_commit().expect("a hole commits");
+    let mut io = hole.totals().1;
+    count_io(&mut io, engine.store().take_io());
+    let asked = engine.store().take_asked();
+    label.line(
+        out,
+        "hole",
+        format_args!(
+            r#""ns":{hole_ns},"rows_hidden":{rows},"given":{},"io":{},"asked":{asked}"#,
+            hole.given,
+            Traffic(io)
+        ),
+    )?;
+    let mut totals = Totals::default();
+    let mut slices = 0;
+    let started = Instant::now();
+    loop {
+        engine.store().measure();
+        let more = engine.reclaim().unwrap();
+        totals.add(&engine.store().take_commit().expect("a slice commits"));
+        slices += 1;
+        if !more {
+            break;
+        }
+    }
+    let ns = output::ns(started.elapsed());
+    count_io(&mut totals.io, engine.store().take_io());
+    let asked = engine.store().take_asked();
+    label.line(
+        out,
+        "reclaim",
+        format_args!(
+            r#""ns":{ns},"rows_in_span":{rows},"slices":{slices},"given":{},"io":{},"asked":{asked}"#,
+            totals.given,
+            Traffic(totals.io)
+        ),
+    )
 }
 
 fn token(cursor: usize) -> Vec<u8> {
@@ -413,7 +475,7 @@ fn sync<S: Store>(
     label: Label,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    let mut engine = open.engine();
+    let mut engine = open.engine(label.layout);
     engine.store().take_io();
     let mut totals = Totals::default();
     let mut pages = Vec::new();
@@ -446,7 +508,7 @@ fn sync<S: Store>(
     let ns = output::ns(started.elapsed());
     drop(store);
 
-    let engine = open.engine();
+    let engine = open.engine(label.layout);
     let resumed = engine.resume(SOURCE).unwrap();
     assert_eq!(resumed.head, pages.len() as u64);
     assert_eq!(resumed.tokens, token(label.rows));
@@ -513,16 +575,20 @@ fn run_on<S: Store>(
 
 #[cfg(not(test))]
 const USAGE: &str = concat!(
-    "usage: collection-probe DIRECTORY pace BACKEND SHAPE SESSION ROWS EDIT WIDTH INTERVAL_MS [REPLIES]\n",
-    "       collection-probe DIRECTORY read|sync BACKEND SHAPE SESSION ROWS\n",
-    "BACKEND native|sqlite, SHAPE small|large|mixed, ROWS 3000|24000, EDIT field|body|resize|same.\n",
+    "usage: collection-probe DIRECTORY pace BACKEND SHAPE LAYOUT SESSION ROWS EDIT WIDTH INTERVAL_MS [REPLIES]\n",
+    "       collection-probe DIRECTORY read|sync BACKEND SHAPE LAYOUT SESSION ROWS\n",
+    "BACKEND native|sqlite, SHAPE small|large|mixed, LAYOUT inline|apart, ROWS 3000|24000,\n",
+    "EDIT field|body|resize|same.\n",
     "WIDTH 100 (field also takes 1 and 10). INTERVAL_MS 0|200|100|50; REPLIES defaults to 300 at 0, otherwise 200.\n"
 );
 
 fn arguments(args: &[String]) -> Result<(&Path, Label, Mode), String> {
-    let [root, mode, backend, shape, session, rows, args @ ..] = args else {
-        return Err("choose a directory, mode, backend, shape, session and row count".into());
+    let [root, mode, backend, shape, layout, session, rows, args @ ..] = args else {
+        return Err(
+            "choose a directory, mode, backend, shape, layout, session and row count".into(),
+        );
     };
+    let layout = layout.parse()?;
     let backend = Backend::ALL
         .into_iter()
         .find(|b| b.name() == backend)
@@ -585,6 +651,7 @@ fn arguments(args: &[String]) -> Result<(&Path, Label, Mode), String> {
         Label {
             backend,
             shape,
+            layout,
             session,
             rows,
             edits,

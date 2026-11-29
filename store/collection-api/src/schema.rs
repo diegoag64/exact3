@@ -10,6 +10,8 @@ pub enum DescriptorError {
     DuplicateField(CollectionId, u32),
     MissingField(CollectionId, u32),
     NullableProjection(CollectionId, u32),
+    ApartField(CollectionId, u32),
+    ApartCount(CollectionId),
     EmptyPrimary(CollectionId),
     InvalidPrefix(CollectionId),
     UnknownCollection(SourceId, CollectionId),
@@ -33,6 +35,13 @@ impl fmt::Display for DescriptorError {
                 f,
                 "use a non-null projection for field {field} in collection {id}"
             ),
+            Self::ApartField(id, field) => write!(
+                f,
+                "store only a Text or Bytes field outside the key and order apart, not field {field} in collection {id}"
+            ),
+            Self::ApartCount(id) => {
+                write!(f, "store at most one field apart in collection {id}")
+            }
             Self::EmptyPrimary(id) => write!(f, "declare a primary key for collection {id}"),
             Self::InvalidPrefix(id) => {
                 write!(f, "fit the prefix inside the order for collection {id}")
@@ -86,6 +95,10 @@ impl Descriptor<'_> {
                     Some(false) => {}
                 }
             }
+        }
+        let marks = self.collections.iter().flat_map(|c| c.fields);
+        if let Some(mark) = marks.filter_map(|field| field.apart.as_ref()).next() {
+            (mark.validate)(self)?;
         }
 
         let mut sources = Set::new();

@@ -11,7 +11,12 @@ mod point_cases {
     include!("../model/point.rs");
 
     pub(super) fn real() {
-        for (name, schema) in [("messages", &SCHEMA), ("mixed", &MIXED_SCHEMA)] {
+        for (name, schema) in [
+            ("messages", &SCHEMA),
+            ("mixed", &MIXED_SCHEMA),
+            ("messages apart", &APART_SCHEMA),
+            ("mixed apart", &MIXED_APART_SCHEMA),
+        ] {
             super::with_store(|open| compare("files", name, schema, &open, drop));
         }
     }
@@ -22,14 +27,18 @@ mod mark_cases {
     include!("../model/marks.rs");
 
     pub(super) fn real() {
-        let mut accepted = 0;
-        for variant in 0..6 {
-            for drain_at in std::iter::once(None).chain((0..=7).map(Some)) {
-                super::with_store(|open| accepted += compare(variant, drain_at, &open, drop));
+        for schema in [&SCHEMA, &APART_SCHEMA] {
+            let mut accepted = 0;
+            for variant in 0..6 {
+                for drain_at in std::iter::once(None).chain((0..=7).map(Some)) {
+                    super::with_store(|open| {
+                        accepted += compare(schema, variant, drain_at, &open, drop)
+                    });
+                }
             }
+            assert_eq!(accepted, 378);
+            println!("numbered files: {accepted} accepted mark batches");
         }
-        assert_eq!(accepted, 378);
-        println!("numbered files: {accepted} accepted mark batches");
     }
 }
 
@@ -38,11 +47,13 @@ mod page_cases {
     include!("../model/page_candidate.rs");
 
     pub(super) fn real() {
-        for variant in 0..4 {
-            super::with_store(|open| {
-                let (accepted, refused) = compare(&open, drop, variant);
-                println!("numbered files: page variant {variant}, {accepted} accepted, {refused} refused");
-            });
+        for schema in [&SCHEMA, &APART_SCHEMA] {
+            for variant in 0..4 {
+                super::with_store(|open| {
+                    let (accepted, refused) = compare(schema, &open, drop, variant);
+                    println!("numbered files: page variant {variant}, {accepted} accepted, {refused} refused");
+                });
+            }
         }
         super::with_store(|open| projected_pages(open(), drop));
     }
@@ -111,6 +122,15 @@ mod marks_law {
     }
 }
 
+/// Fields apart against inline on two stores of this backend, a reopen between.
+fn apart_cases() {
+    let roots = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let directory = Directory::default();
+    let open = |apart: bool| directory.open(roots[usize::from(apart)].path(), 1).unwrap();
+    let steps = crate::apart::compare(&open, &drop, crate::apart::Seed::None).unwrap();
+    println!("files: {steps} steps, fields apart scan as inline");
+}
+
 fn with_store(run: impl FnOnce(&dyn Fn() -> Handle)) {
     let root = tempfile::tempdir().unwrap();
     let directory = Directory::default();
@@ -122,6 +142,7 @@ pub(super) fn acceptance() {
     mark_cases::real();
     page_cases::real();
     window_cases::real();
+    apart_cases();
 }
 
 fn accepted(reply: ApplyReply) {

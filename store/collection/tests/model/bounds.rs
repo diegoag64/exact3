@@ -218,6 +218,7 @@ fn ordered_bytes_hold_a_second_shape_and_descending_prefix() {
             number: 1,
             scalar: Scalar::Boolean,
             nullable: false,
+            apart: None,
         }],
         primary: &[1],
         order: &[Projection {
@@ -308,7 +309,7 @@ fn an_identical_put_stamps_the_successor_and_a_repeat_preserves_it() {
     let input = |seq, at| batch(seq, [delta(DeltaEdit::Put(message("same", at)))]);
     let primary = primary_key(descriptor, &key("same")).unwrap();
     let stamp = |engine: &Engine<'_, exact_store_memory::Memory>| {
-        PrimaryRecord::decode(&engine.store().get(&primary).unwrap().unwrap())
+        PrimaryRecord::decode(&engine.store().get(&primary).unwrap().unwrap(), None)
             .unwrap()
             .stamp
     };
@@ -382,16 +383,19 @@ fn check_order_family(
                     number: 1,
                     scalar: Scalar::Text,
                     nullable: false,
+                    apart: None,
                 },
                 Field {
                     number: 2,
                     scalar,
                     nullable: false,
+                    apart: None,
                 },
                 Field {
                     number: 3,
                     scalar,
                     nullable: false,
+                    apart: None,
                 },
             ];
             let projections = [

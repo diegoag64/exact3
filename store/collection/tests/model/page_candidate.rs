@@ -13,6 +13,7 @@ use exact_store_memory::Directories;
 use std::{path::Path, time::Instant};
 
 struct Trial<S> {
+    schema: &'static Descriptor<'static>,
     engine: Engine<'static, FaultStore<S>>,
     reference: Reference<'static>,
     cuts: Vec<Cut>,
@@ -23,9 +24,14 @@ struct Trial<S> {
 
 impl<S: Store> Trial<S> {
     fn new(store: S) -> Self {
+        Self::with(&SCHEMA, store)
+    }
+
+    fn with(schema: &'static Descriptor<'static>, store: S) -> Self {
         Self {
-            engine: Engine::new(&SCHEMA, FaultStore::new(store)).unwrap(),
-            reference: Reference::new(&SCHEMA, 1),
+            schema,
+            engine: Engine::new(schema, FaultStore::new(store)).unwrap(),
+            reference: Reference::new(schema, 1),
             cuts: vec![Cut::Low, Cut::High],
             keys: Vec::new(),
             accepted: 0,
@@ -91,7 +97,8 @@ impl<S: Store> Trial<S> {
                 }
             };
             for row in rows {
-                let position = SCHEMA
+                let position = self
+                    .schema
                     .collection(edit.collection)
                     .unwrap()
                     .position(row)
@@ -139,20 +146,20 @@ impl<S: Store> Trial<S> {
     fn reopen(mut self, open: &impl Fn() -> S, close: &impl Fn(S)) -> Self {
         while self.engine.maintain().unwrap() {}
         close(self.engine.into_store().into_inner());
-        self.engine = Engine::new(&SCHEMA, FaultStore::new(open())).unwrap();
+        self.engine = Engine::new(self.schema, FaultStore::new(open())).unwrap();
         self.reference.reopen(self.reference.grant + 1);
         self.verify();
         self
     }
 
     fn verify(&self) {
-        for source in SCHEMA.sources {
+        for source in self.schema.sources {
             assert_eq!(
                 &self.engine.resume(source.id).unwrap(),
                 self.reference.resume(source.id).unwrap()
             );
         }
-        for collection in SCHEMA.collections {
+        for collection in self.schema.collections {
             for key in &self.keys {
                 let expected = self.reference.lookup(collection.id, key.clone()).unwrap();
                 assert_eq!(
@@ -187,12 +194,17 @@ impl<S: Store> Trial<S> {
                 }
             }
         }
-        audit_order(&SCHEMA, self.engine.store()).unwrap();
+        audit_order(self.schema, self.engine.store()).unwrap();
     }
 }
 
-fn compare<S: Store>(open: impl Fn() -> S, close: impl Fn(S), variant: u32) -> (usize, usize) {
-    let mut trial = Trial::new(open());
+fn compare<S: Store>(
+    schema: &'static Descriptor<'static>,
+    open: impl Fn() -> S,
+    close: impl Fn(S),
+    variant: u32,
+) -> (usize, usize) {
+    let mut trial = Trial::with(schema, open());
     let mut server = Server::default();
     let (lo, hi) = split();
     let middle = cut("interior", 2.0);
@@ -281,31 +293,40 @@ fn compare<S: Store>(open: impl Fn() -> S, close: impl Fn(S), variant: u32) -> (
     (trial.accepted, trial.refused)
 }
 
+/// Every page schedule against the reference with every field inline, then with the text apart;
+/// both layouts accept and refuse the same batches on both backends.
 pub(super) fn compare_backends() {
     let start = Instant::now();
     for variant in 0..4 {
-        let map = Directories::default();
-        let path = Path::new("pages");
-        let counts = compare(
-            || map.open(path, 1).unwrap(),
-            |store| map.close(store).unwrap(),
-            variant,
-        );
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use exact_store_sqlite::SqliteDirectory;
-            let dir = tempfile::tempdir().unwrap();
-            assert_eq!(
-                counts,
-                compare(
-                    || SqliteDirectory::open_exclusive(dir.path(), 1).unwrap(),
-                    |store| SqliteDirectory.close(store).unwrap(),
-                    variant,
-                )
+        let mut counted = None;
+        for schema in [&SCHEMA, &APART_SCHEMA] {
+            let map = Directories::default();
+            let path = Path::new("pages");
+            let counts = compare(
+                schema,
+                || map.open(path, 1).unwrap(),
+                |store| map.close(store).unwrap(),
+                variant,
             );
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                use exact_store_sqlite::SqliteDirectory;
+                let dir = tempfile::tempdir().unwrap();
+                assert_eq!(
+                    counts,
+                    compare(
+                        schema,
+                        || SqliteDirectory::open_exclusive(dir.path(), 1).unwrap(),
+                        |store| SqliteDirectory.close(store).unwrap(),
+                        variant,
+                    )
+                );
+            }
+            assert_eq!(*counted.get_or_insert(counts), counts, "the layouts differ");
         }
+        let counts = counted.unwrap();
         println!(
-            "page schedule {variant}: {} accepted, {} refused per backend",
+            "page schedule {variant}: {} accepted, {} refused per backend and layout",
             counts.0, counts.1
         );
     }
@@ -351,6 +372,7 @@ fn seeded_capture_at_the_hole_refills_the_fresh_generation() {
     let key = exact_collection::storage::primary_key(collection, &key("refill")).unwrap();
     let record = exact_collection::storage::PrimaryRecord::decode(
         &trial.engine.store().get(&key).unwrap().unwrap(),
+        None,
     )
     .unwrap();
     assert_eq!(

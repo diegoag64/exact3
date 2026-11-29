@@ -11,13 +11,24 @@ use exact_store_file_host::{Handle, NativeDirectory};
 use exact_store_sqlite::SqliteDirectory;
 use std::{cell::Cell, path::Path, time::Instant};
 
-use super::rows::SCHEMA;
+use super::rows::Layout;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Given {
     pub puts: u64,
     pub key_bytes: u64,
     pub value_bytes: u64,
+    pub deletes: u64,
+    /// Puts of fields stored apart, counted in `puts` as well.
+    pub fields: u64,
+}
+
+/// Store calls the engine makes, and the keys its point reads name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Asked {
+    pub gets: u64,
+    pub ranges: u64,
+    pub keys: u64,
 }
 
 impl Given {
@@ -28,6 +39,9 @@ impl Given {
                 given.puts += 1;
                 given.key_bytes += key.len() as u64;
                 given.value_bytes += value.len() as u64;
+                given.fields += u64::from(key.starts_with(b"C\x01") && key.get(6) == Some(&6));
+            } else {
+                given.deletes += 1;
             }
         }
         given
@@ -101,6 +115,7 @@ pub(super) struct Metered<'a, S> {
     measured: Cell<bool>,
     commit: Cell<Option<Commit>>,
     maintenance: Cell<Option<Timed>>,
+    asked: Cell<Asked>,
 }
 
 impl<'a, S: Store> Metered<'a, S> {
@@ -122,7 +137,20 @@ impl<'a, S: Store> Metered<'a, S> {
             measured: Cell::default(),
             commit: Cell::default(),
             maintenance: Cell::default(),
+            asked: Cell::default(),
         }
+    }
+
+    pub fn take_asked(&self) -> Asked {
+        self.asked.take()
+    }
+
+    fn ask(&self, gets: u64, ranges: u64, keys: u64) {
+        let mut asked = self.asked.get();
+        asked.gets += gets;
+        asked.ranges += ranges;
+        asked.keys += keys;
+        self.asked.set(asked);
     }
 
     pub fn take_io(&self) -> FileIo {
@@ -223,10 +251,12 @@ fn work<S: Store>(
 
 impl<S: Store> Store for Metered<'_, S> {
     fn get(&self, key: &[u8]) -> Result<Option<Value>, Refusal> {
+        self.ask(1, 0, 1);
         self.inner.as_ref().unwrap().get(key)
     }
 
     fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal> {
+        self.ask(1, 0, keys.len() as u64);
         self.inner.as_ref().unwrap().get_many(keys)
     }
 
@@ -235,6 +265,7 @@ impl<S: Store> Store for Metered<'_, S> {
         range: Range<'_>,
         visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
     ) -> Result<(), Refusal> {
+        self.ask(0, 1, 0);
         self.inner.as_ref().unwrap().range(range, visit)
     }
 
@@ -277,8 +308,8 @@ pub(super) trait Open {
 
     fn open(&self) -> Metered<'_, Self::Store>;
 
-    fn engine(&self) -> Engine<'static, Metered<'_, Self::Store>> {
-        Engine::new(&SCHEMA, self.open()).unwrap()
+    fn engine(&self, layout: Layout) -> Engine<'static, Metered<'_, Self::Store>> {
+        Engine::new(layout.schema(), self.open()).unwrap()
     }
 }
 

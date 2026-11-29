@@ -3,6 +3,7 @@
 
 #[macro_use]
 mod wire;
+mod apart;
 mod descriptor;
 #[doc(hidden)]
 pub mod ordered;
@@ -10,6 +11,10 @@ mod records;
 mod schema;
 mod validate;
 
+pub use apart::{
+    field_key, Access, Apart, Puts, Stored, Summary, Values, APART, DELETE_RECORD_BYTES,
+    LOG_RECORD_HEADER, MAX_APART,
+};
 pub use descriptor::*;
 pub use records::*;
 pub use schema::DescriptorError;

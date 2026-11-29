@@ -111,31 +111,37 @@ const FIELDS: &[Field] = &[
         number: 10,
         scalar: Scalar::Unsigned,
         nullable: false,
+        apart: None,
     },
     Field {
         number: 50,
         scalar: Scalar::Text,
         nullable: false,
+        apart: None,
     },
     Field {
         number: 20,
         scalar: Scalar::Signed,
         nullable: false,
+        apart: None,
     },
     Field {
         number: 80,
         scalar: Scalar::Number,
         nullable: true,
+        apart: None,
     },
     Field {
         number: 90,
         scalar: Scalar::Boolean,
         nullable: false,
+        apart: None,
     },
     Field {
         number: 60,
         scalar: Scalar::Bytes,
         nullable: false,
+        apart: None,
     },
 ];
 const COLLECTION: Collection<'static> = Collection {
@@ -516,11 +522,13 @@ fn seeded_duplicate_declarations_and_bad_projections_name_the_entry() {
             number: 10,
             scalar: Scalar::Text,
             nullable: false,
+            apart: None,
         },
         Field {
             number: 10,
             scalar: Scalar::Signed,
             nullable: false,
+            apart: None,
         },
     ];
     test(
@@ -631,4 +639,41 @@ fn seeded_noncanonical_option_and_length_tags_are_refused() {
     assert_eq!(decode::<Resume>(&SCHEMA, &bytes), Err(Invalid::Trailing));
     bytes[10..14].copy_from_slice(&3u32.to_be_bytes());
     assert_eq!(decode::<Resume>(&SCHEMA, &bytes), Err(Invalid::Length));
+}
+
+#[test]
+fn seeded_apart_mark_on_the_key_the_order_or_a_fixed_width_field_is_refused() {
+    let marked = |number: u32| -> Vec<Field> {
+        FIELDS
+            .iter()
+            .map(|field| Field {
+                apart: if field.number == number { APART } else { None },
+                ..*field
+            })
+            .chain([Field {
+                number: 70,
+                scalar: Scalar::Text,
+                nullable: true,
+                apart: if number == 70 { APART } else { None },
+            }])
+            .collect()
+    };
+    let validate = |number| {
+        let fields = marked(number);
+        let collections = [Collection {
+            fields: &fields,
+            ..COLLECTION
+        }];
+        Descriptor {
+            sources: SCHEMA.sources,
+            collections: &collections,
+        }
+        .validate()
+    };
+    assert_eq!(validate(70), Ok(()));
+    for (number, place) in [(60, "primary key"), (50, "order"), (80, "fixed width")] {
+        let refused = validate(number).unwrap_err();
+        assert_eq!(refused, DescriptorError::ApartField(9, number), "{place}");
+        println!("{refused}");
+    }
 }

@@ -1,6 +1,6 @@
 use crate::fixture::*;
 use exact_collection::{
-    storage::{collection_prefix, order_key, primary_key, PrimaryRecord},
+    storage::{collection_prefix, field_key, order_key, primary_key, PrimaryRecord},
     Engine,
 };
 use exact_collection_api::*;
@@ -8,7 +8,10 @@ use exact_store_api::{
     Batch as WriteBatch, Bound, Durability as Flush, Operation, Range, Refusal as StoreError,
     Space, Store, StoreDirectory,
 };
-use std::{cell::Cell, collections::BTreeSet};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 pub enum Fault {
     None,
@@ -298,18 +301,41 @@ pub fn audit_order(schema: &Descriptor<'_>, store: &impl Store) -> Result<(), &'
         let mut primary = collection_prefix(collection.id).to_vec();
         primary.push(1);
         let mut named = BTreeSet::new();
+        let mut fields = BTreeMap::new();
         let mut invalid = false;
         visit_family(store, &primary, usize::MAX, &mut |key, bytes| {
-            let record = PrimaryRecord::decode(bytes).unwrap();
+            let mark = exact_collection::storage::marker(collection);
+            let record = PrimaryRecord::decode(bytes, mark).unwrap();
             assert_eq!(record.identity.collection, collection.id);
             assert_eq!(primary_key(collection, &record.position.key).unwrap(), key);
             invalid |=
                 !named.insert(order_key(collection, &record.position, record.generation).unwrap());
+            for summary in &record.apart {
+                let field = &collection.fields[summary.slot as usize];
+                fields.insert(field_key(key, field.number), (field, *summary));
+            }
             true
         })
         .unwrap();
         if invalid {
             return Err("two primaries name one order entry");
+        }
+        let mut apart = primary.clone();
+        apart[6] = 6;
+        let mut damaged = false;
+        visit_family(store, &apart, usize::MAX, &mut |key, bytes| {
+            damaged |= fields.remove(key).is_none_or(|(field, summary)| {
+                let fill = field.apart.unwrap().fill;
+                fill(field.scalar, &summary, bytes.to_vec()).is_none()
+            });
+            true
+        })
+        .unwrap();
+        if damaged {
+            return Err("a field key is unnamed or differs from its record's summary");
+        }
+        if !fields.is_empty() {
+            return Err("a record's summary names a missing field key");
         }
         let mut order = primary;
         order[6] = 2;

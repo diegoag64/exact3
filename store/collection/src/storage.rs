@@ -1,12 +1,16 @@
 //! Ordered key families and the durable primary record.
 
+pub use exact_collection_api::{field_key, Summary};
 use exact_collection_api::{
-    Collection, CollectionId, Cut, Identity, Invalid, Position, Refusal, Row, Scalar, SourceId,
-    Value, Wire,
+    Apart, Collection, CollectionId, Cut, Identity, Invalid, Position, Refusal, Row, Scalar,
+    SourceId, Value, Wire,
 };
-use exact_store_api::{validate_key, Range, Store};
+use exact_store_api::{validate_key, Range, Store, MAX_KEY_BYTES};
 
+/// Every field inline. Still written for a record that holds no summary.
 const PRIMARY_VERSION: u8 = 1;
+/// A field stored apart is a summary in the body's place (LLP 1172.026.005 §4).
+const APART_VERSION: u8 = 2;
 // A collection in this slice declares one order.
 const ORDER: u32 = 1;
 
@@ -40,7 +44,19 @@ pub fn primary_key(collection: &Collection<'_>, key: &[Value]) -> Result<Vec<u8>
     let mut bytes = family_key(collection.id, 1, false);
     bytes.extend(collection.key(key).map_err(|_| Refusal::WrongKey)?);
     validate_key(&bytes).map_err(|_| Refusal::WrongKey)?;
+    // Every field key derived from this record key must be a valid key too.
+    if marker(collection).is_some() && bytes.len() + 4 > MAX_KEY_BYTES {
+        return Err(Refusal::WrongKey);
+    }
     Ok(bytes)
+}
+
+/// The collection's mark, which carries what the engine does for fields apart.
+pub fn marker<'a>(collection: &'a Collection<'_>) -> Option<&'a Apart> {
+    collection
+        .fields
+        .iter()
+        .find_map(|field| field.apart.as_ref())
 }
 
 pub(crate) fn order_prefix(collection: CollectionId, prefix: &[u8], generation: u64) -> Vec<u8> {
@@ -73,6 +89,7 @@ pub fn order_key(
     Ok(bytes)
 }
 
+/// `body` holds null in each slot `apart` summarizes, until a read assembles the row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrimaryRecord {
     pub body: Row,
@@ -80,12 +97,20 @@ pub struct PrimaryRecord {
     pub position: Position,
     pub generation: u64,
     pub stamp: u64,
+    pub apart: Vec<Summary>,
 }
 
 impl PrimaryRecord {
-    pub fn encode(&self) -> Result<Vec<u8>, Invalid> {
-        let mut bytes = vec![PRIMARY_VERSION];
-        self.body.write(&mut bytes)?;
+    /// `apart` is the collection's mark, needed only when the record holds a summary.
+    pub fn encode(&self, apart: Option<&Apart>) -> Result<Vec<u8>, Invalid> {
+        let mut bytes;
+        if self.apart.is_empty() {
+            bytes = vec![PRIMARY_VERSION];
+            self.body.write(&mut bytes)?;
+        } else {
+            bytes = vec![APART_VERSION];
+            (apart.ok_or(Invalid::Projection)?.encode)(&self.body, &self.apart, &mut bytes)?;
+        }
         self.identity.write(&mut bytes)?;
         self.position.write(&mut bytes)?;
         self.generation.write(&mut bytes)?;
@@ -93,16 +118,20 @@ impl PrimaryRecord {
         Ok(bytes)
     }
 
-    pub fn decode(mut bytes: &[u8]) -> Result<Self, Invalid> {
-        if u8::read(&mut bytes)? != PRIMARY_VERSION {
-            return Err(Invalid::Version);
-        }
+    /// A version-2 record is read only through the collection's mark.
+    pub fn decode(mut bytes: &[u8], apart: Option<&Apart>) -> Result<Self, Invalid> {
+        let (body, apart) = match u8::read(&mut bytes)? {
+            PRIMARY_VERSION => (Row::read(&mut bytes)?, Vec::new()),
+            APART_VERSION => (apart.ok_or(Invalid::Version)?.decode)(&mut bytes)?,
+            _ => return Err(Invalid::Version),
+        };
         let record = Self {
-            body: Row::read(&mut bytes)?,
+            body,
             identity: Identity::read(&mut bytes)?,
             position: Position::read(&mut bytes)?,
             generation: u64::read(&mut bytes)?,
             stamp: u64::read(&mut bytes)?,
+            apart,
         };
         if !bytes.is_empty() {
             return Err(Invalid::Trailing);
@@ -111,10 +140,28 @@ impl PrimaryRecord {
     }
 }
 
+/// Reads a whole row from the values a whole-row read returned: the record's, then its
+/// field keys' when the collection stores a field apart.
+pub(crate) fn read_row(
+    collection: &Collection<'_>,
+    key: &[u8],
+    values: &mut exact_collection_api::Values,
+) -> Result<Option<PrimaryRecord>, Refusal> {
+    let mut record = read_primary(collection, key, values.next().ok_or(Refusal::DamagedStore)?)?;
+    if let Some(mark) = marker(collection) {
+        let parts = record.as_mut().map(|r| (&mut r.body, &r.apart[..]));
+        if !(mark.fill_row)(collection, parts, values) {
+            return Err(Refusal::DamagedStore);
+        }
+    }
+    Ok(record)
+}
+
 pub(crate) fn read_head(value: Option<Vec<u8>>) -> Result<u64, Refusal> {
     value.map_or(Ok(0), |bytes| crate::coverage::number(&bytes))
 }
 
+/// The record alone, as an edit reads it: fields apart stay summaries.
 pub(crate) fn read_primary(
     collection: &Collection<'_>,
     key: &[u8],
@@ -122,13 +169,18 @@ pub(crate) fn read_primary(
 ) -> Result<Option<PrimaryRecord>, Refusal> {
     value
         .map(|bytes| {
-            let record = PrimaryRecord::decode(&bytes).map_err(|_| Refusal::DamagedStore)?;
-            let projected = collection
-                .position(&record.body)
-                .map_err(|error| match error {
-                    Invalid::Shape => Refusal::SchemaChanged,
-                    _ => Refusal::DamagedStore,
-                })?;
+            let record = PrimaryRecord::decode(&bytes, marker(collection))
+                .map_err(|_| Refusal::DamagedStore)?;
+            let projected = match marker(collection) {
+                Some(mark) if !record.apart.is_empty() => {
+                    (mark.position)(collection, &record.body, &record.apart)
+                }
+                _ => collection.position(&record.body),
+            }
+            .map_err(|error| match error {
+                Invalid::Shape => Refusal::SchemaChanged,
+                _ => Refusal::DamagedStore,
+            })?;
             if record.identity.collection != collection.id
                 || projected != record.position
                 || primary_key(collection, &record.position.key)

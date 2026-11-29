@@ -6,8 +6,8 @@ use super::{
 use crate::{
     coverage::{at_encoded, cut_prefix, split_version, SpanKeys},
     storage::{
-        decode_cut, order_prefix, primary_from_position, primary_key, read_primary, visit_order,
-        PrimaryRecord,
+        decode_cut, marker, order_prefix, primary_from_position, primary_key, read_row,
+        visit_order, PrimaryRecord,
     },
     store_refusal, Engine,
 };
@@ -207,35 +207,32 @@ impl<'a, 'schema, S: Store> Reader<'a, 'schema, S> {
                 held.remove(position);
             }
         }
-        let missing: Vec<_> = lease
-            .points
-            .iter()
-            .filter_map(|(key, point)| matches!(point.body, Body::Gather).then_some(key.as_slice()))
-            .collect();
-        let mut fetched = if missing.is_empty() {
-            Vec::new()
-        } else {
-            self.engine
-                .store
-                .get_many(&missing)
-                .map_err(store_refusal)?
+        // Each point's completion is computed once; a row that needs a field read is gathered.
+        let mut missing = Vec::new();
+        let mut ready = Vec::new();
+        for (key, point) in lease.points.iter() {
+            let record = match &point.body {
+                Body::Ready(bytes, fields) => self.complete(lease, key, bytes, fields)?,
+                Body::Deleted | Body::Gather => None,
+            };
+            if record.is_none() && !matches!(point.body, Body::Deleted) {
+                missing.push(key.as_slice());
+            }
+            ready.push(record);
         }
-        .into_iter();
+        let mut fetched = self.read_rows(&missing)?.into_iter();
         let low = self.cut(&lease.view.low.cut)?;
         let high = self.cut(&lease.view.high.cut)?;
         let mut buffer = Vec::new();
-        for (key, point) in lease.points.iter() {
-            let record = match &point.body {
-                Body::Deleted => continue,
-                Body::Ready(bytes) => {
-                    PrimaryRecord::decode(bytes).map_err(|_| Refusal::DamagedStore)?
+        for ((key, point), ready) in lease.points.iter().zip(ready) {
+            if matches!(point.body, Body::Deleted) {
+                continue;
+            }
+            let record = match ready {
+                Some(record) => record,
+                None => {
+                    read_row(self.collection, key, &mut fetched)?.ok_or(Refusal::DamagedStore)?
                 }
-                Body::Gather => read_primary(
-                    self.collection,
-                    key,
-                    fetched.next().ok_or(Refusal::DamagedStore)?,
-                )?
-                .ok_or(Refusal::DamagedStore)?,
             };
             if record.position.order.starts_with(self.prefix) {
                 let position = self.position(&record.position)?;
@@ -248,6 +245,56 @@ impl<'a, 'schema, S: Store> Reader<'a, 'schema, S> {
             }
         }
         Ok(held)
+    }
+
+    /// A changed record with its fields apart from the commit, or from the held row whose
+    /// summary is equal. None: a field must be read.
+    fn complete(
+        &self,
+        lease: &Lease,
+        key: &[u8],
+        bytes: &[u8],
+        fields: &[Option<Vec<u8>>],
+    ) -> Result<Option<PrimaryRecord>, Refusal> {
+        let mut record = PrimaryRecord::decode(bytes, marker(self.collection))
+            .map_err(|_| Refusal::DamagedStore)?;
+        let Some(mark) = marker(self.collection) else {
+            return Ok(Some(record));
+        };
+        let held = lease
+            .view
+            .keys
+            .get(key)
+            .map(|position| &lease.view.rows[position]);
+        let held = held.map(|held| (&held.value.row, &held.apart[..]));
+        match (mark.complete)(
+            self.collection,
+            &mut record.body,
+            &record.apart,
+            fields,
+            held,
+        ) {
+            None => return Err(Refusal::DamagedStore),
+            Some(false) => return Ok(None),
+            Some(true) => {}
+        }
+        Ok(Some(record))
+    }
+
+    /// Whole rows in one `get_many`, in `row_keys` order: today's key list with no field apart.
+    fn read_rows(&self, records: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>, Refusal> {
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
+        let store = &self.engine.store;
+        if let Some(mark) = marker(self.collection) {
+            return (mark.rows)(self.collection, records, store);
+        }
+        let values = store.get_many(records).map_err(store_refusal)?;
+        if values.len() != records.len() {
+            return Err(Refusal::DamagedStore);
+        }
+        Ok(values)
     }
 
     pub fn cut(&self, cut: &Cut) -> Result<Vec<u8>, Refusal> {
@@ -276,14 +323,11 @@ impl<'a, 'schema, S: Store> Reader<'a, 'schema, S> {
             return Ok(rows);
         }
         let keys: Vec<_> = missing.iter().map(|(_, _, key)| key.as_slice()).collect();
-        let records = self.engine.store.get_many(&keys).map_err(store_refusal)?;
-        if records.len() != missing.len() {
-            return Err(Refusal::DamagedStore);
-        }
+        let mut values = self.read_rows(&keys)?.into_iter();
         let mut buffer = Vec::new();
-        for ((position, generation, key), value) in missing.into_iter().zip(records) {
+        for (position, generation, key) in missing {
             let record =
-                read_primary(self.collection, &key, value)?.ok_or(Refusal::DamagedStore)?;
+                read_row(self.collection, &key, &mut values)?.ok_or(Refusal::DamagedStore)?;
             if record.generation != generation || self.position(&record.position)? != position {
                 return Err(Refusal::DamagedStore);
             }

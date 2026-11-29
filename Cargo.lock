@@ -890,6 +890,10 @@ dependencies = [
 [[package]]
 name = "exact-collection-api"
 version = "0.1.0"
+dependencies = [
+ "exact-store-api",
+ "sha2 0.10.9",
+]
 
 [[package]]
 name = "exact-collection-host"
