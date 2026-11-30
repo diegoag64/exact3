@@ -104,6 +104,8 @@ counts! {
     scopes_always = ScopesAlways;
     /// Look rows a scope declared.
     look_rows_written = LookRowsWritten;
+    /// Look rows inserted, updated (including ownership) or removed during publication.
+    look_rows_published = LookRowsPublished;
     /// Messages emitted.
     messages = Messages;
     /// Cues emitted.

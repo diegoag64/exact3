@@ -122,14 +122,14 @@ fn fruit_frame(read: &Read, e: Entity, f: &Fruit) -> Pose {
 
 /// Every look of the picture.
 pub fn present(read: &Read, present: &mut Present) {
-    present_growth(read, present, grown);
+    present_growth::<false>(read, present, grown);
 }
 
 /// Declares the preceding growth step with the correct wake for acceptance checks.
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub fn seed_stale_growth(read: &Read, present: &mut Present) {
-    present_growth(read, present, |read, since, until, away| {
+    present_growth::<false>(read, present, |read, since, until, away| {
         (grown(read, since, until, away) - 1.0 / STEPS).max(0.0)
     });
 }
@@ -138,12 +138,21 @@ pub fn seed_stale_growth(read: &Read, present: &mut Present) {
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub fn seed_shifted_growth(read: &Read, present: &mut Present, shift: i64) {
-    present_growth(read, present, |read, since, until, away| {
+    present_growth::<false>(read, present, |read, since, until, away| {
         grown(read, since, until, away.saturating_add_signed(shift))
     });
 }
 
-fn present_growth(read: &Read, present: &mut Present, grow: impl Fn(&Read, u64, u64, u64) -> f32) {
+/// The host also publishes each crop's logical row from its picture scope.
+pub(crate) fn garden_picture(read: &Read, present: &mut Present) {
+    present_growth::<true>(read, present, grown);
+}
+
+fn present_growth<const LOGICAL: bool>(
+    read: &Read,
+    present: &mut Present,
+    grow: impl Fn(&Read, u64, u64, u64) -> f32,
+) {
     scenery(read, present);
     sky(read, present);
     // A development build's seed; a delivery build reads none.
@@ -155,10 +164,14 @@ fn present_growth(read: &Read, present: &mut Present, grow: impl Fn(&Read, u64, 
     let growth = |out: &mut Out<'_>, since, until| {
         grow(read, since, until, out.resource::<GardenClock>(read).away)
     };
+    let choices = crate::drawn::choices(read);
     present.each::<Plant>(read, |e, p, out| {
+        if LOGICAL {
+            out.look(crate::present::PlantLook::from(p));
+        }
         // How far through its stage the plant is, of the growth from seed to mature its
         // stages divide in quarters (`Plant::next_stage`); drawn at its stage's size when not smooth.
-        let within = if p.stage < MATURE && shown(read).smooth {
+        let within = if p.stage < MATURE && choices().smooth {
             let grown = growth(out, p.planted, p.planted + p.grow);
             grown * f32::from(MATURE) - f32::from(p.stage)
         } else {
@@ -170,7 +183,10 @@ fn present_growth(read: &Read, present: &mut Present, grow: impl Fn(&Read, u64, 
         draw(out, e, frame, &pieces);
     });
     present.each::<Fruit>(read, |e, f, out| {
-        let ripened = if !f.ripe && shown(read).smooth {
+        if LOGICAL {
+            out.look(crate::present::FruitLook::from(f));
+        }
+        let ripened = if !f.ripe && choices().smooth {
             growth(out, f.set_at, f.ripe_at)
         } else {
             0.5

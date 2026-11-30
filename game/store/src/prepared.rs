@@ -257,9 +257,9 @@ impl<K: Ord + Clone> PreparedMap<K, usize> {
         self.next.comparisons() - before
     }
 
-    pub(crate) fn dense_arrival(&self, count: usize) -> bool {
+    pub(crate) fn dense_arrival(held: usize, count: usize) -> bool {
         // A matched row also supplies its slot and its instance's owner.
-        count >= 32 && count >= self.len().div_ceil(20)
+        count >= 32 && count >= held.div_ceil(20)
     }
 }
 

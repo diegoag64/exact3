@@ -275,12 +275,18 @@ pub(crate) struct Arrival {
 /// Looks by owner, retaining each changed row's previous value for interpolation.
 /// Consumers keep the serial they read and use [`Looks::changes`] to visit only
 /// changed rows.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Looks {
     #[cfg(all(test, debug_assertions))]
     pub(crate) repeat_instance_edits: bool,
     #[cfg(all(test, debug_assertions))]
     pub(crate) rejudge_retained: bool,
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) rewrite_equal: bool,
+    #[cfg(debug_assertions)]
+    pub(crate) publication_writes: u64,
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) delay_overlay_settle: bool,
     #[cfg(all(test, debug_assertions))]
     pub(crate) clone_changed: bool,
     pub(crate) projection: Option<Projected>,
@@ -298,6 +304,45 @@ pub struct Looks {
     log: Vec<Logged>,
     breaks: Vec<Entity>,
     pub(crate) restarts: std::cell::RefCell<crate::restarts::Observer>,
+}
+
+impl Default for Looks {
+    fn default() -> Self {
+        Self {
+            rows: Indexed::partitioned(|(owner, _)| match owner {
+                Owner::Entity(e) => u64::from(e.index >> 8),
+                Owner::Instance {
+                    scope: (space, index),
+                    ..
+                } => (1 << 63) | (u64::from(*space) << 24) | u64::from(index >> 8),
+            }),
+            #[cfg(all(test, debug_assertions))]
+            repeat_instance_edits: false,
+            #[cfg(all(test, debug_assertions))]
+            rejudge_retained: false,
+            #[cfg(all(test, debug_assertions))]
+            rewrite_equal: false,
+            #[cfg(debug_assertions)]
+            publication_writes: 0,
+            #[cfg(all(test, debug_assertions))]
+            delay_overlay_settle: false,
+            #[cfg(all(test, debug_assertions))]
+            clone_changed: false,
+            projection: None,
+            matches: Vec::new(),
+            epoch: 0,
+            preparing: 0,
+            pending: Vec::new(),
+            removals: Vec::new(),
+            retired: Vec::new(),
+            touched: Vec::new(),
+            serial: 0,
+            emptied: 0,
+            log: Vec::new(),
+            breaks: Vec::new(),
+            restarts: Default::default(),
+        }
+    }
 }
 
 impl Looks {
@@ -402,6 +447,11 @@ impl Looks {
         Some(self.erased(self.rows.get(&(owner.clone(), look))?))
     }
 
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn committed_band_visits(&self) -> u64 {
+        self.rows.committed_band_visits()
+    }
+
     /// Applies an overlay row by row; an interrupted view starts its store over.
     pub(crate) fn apply(
         &mut self,
@@ -419,8 +469,7 @@ impl Looks {
             self.record_declaration(&key, &resolved, delta, log_kept);
             self.reserve_publish();
             self.publish(&mut value, &mut resolved, None);
-            self.publish_tail();
-            self.retire();
+            self.finish_overlay_batch();
             keys.push(key);
         }
         self.prepare(self.serial);
@@ -428,9 +477,20 @@ impl Looks {
             self.remove(key, None, delta);
         }
         self.reserve_publish();
-        self.publish_tail();
-        self.retire();
+        self.finish_overlay_batch();
         keys
+    }
+
+    fn finish_overlay_batch(&mut self) {
+        self.publish_tail();
+        #[cfg(all(test, debug_assertions))]
+        let settle = !self.delay_overlay_settle;
+        #[cfg(not(all(test, debug_assertions)))]
+        let settle = true;
+        if settle {
+            self.rows.settle();
+        }
+        self.retire();
     }
 
     /// A row's current value and its value before the latest present changed it.
@@ -562,6 +622,10 @@ impl Looks {
     }
     pub(crate) fn prepare(&mut self, serial: u64) {
         self.epoch += 1;
+        #[cfg(debug_assertions)]
+        {
+            self.publication_writes = 0;
+        }
         self.preparing = serial;
         self.pending.clear();
         if let Some(p) = &mut self.projection {
@@ -572,6 +636,36 @@ impl Looks {
         self.matches.clear();
         self.rows.prepare();
     }
+    fn previous_buffer(&self, row: &Row) -> Option<Erased> {
+        row.before.is_none().then(|| {
+            #[cfg(all(test, debug_assertions))]
+            if self.clone_changed {
+                return row.value.boxed();
+            }
+            row.value.empty()
+        })
+    }
+
+    /// The scope kept every key and staging validated the slot's birth. Its
+    /// established claim is needed only when other keys enter judgment.
+    pub(crate) fn prepare_retained(
+        &mut self,
+        resolved: &mut Resolved,
+        late: bool,
+        claim: Option<(u32, u32)>,
+    ) {
+        if claim.is_some() {
+            self.touched[resolved.slot] = (self.epoch, claim);
+        }
+        resolved.added = false;
+        resolved.changed = resolved.same == Some(false);
+        resolved.spare = if resolved.changed && !late {
+            self.previous_buffer(self.rows.at(resolved.slot))
+        } else {
+            None
+        };
+    }
+
     pub(crate) fn prepare_row(
         &mut self,
         key: &RowKey,
@@ -587,16 +681,7 @@ impl Looks {
         } else {
             match old {
                 None => Some(value.boxed()),
-                Some(row) if changed && row.before.is_none() => {
-                    let clone = false;
-                    #[cfg(all(test, debug_assertions))]
-                    let clone = clone || self.clone_changed;
-                    Some(if clone {
-                        row.value.boxed()
-                    } else {
-                        row.value.empty()
-                    })
-                }
+                Some(row) if changed => self.previous_buffer(row),
                 _ => None,
             }
         };
@@ -622,6 +707,16 @@ impl Looks {
         resolved: &mut Resolved,
         scope: Option<(u32, u32)>,
     ) {
+        let equal = resolved.same == Some(true);
+        #[cfg(all(test, debug_assertions))]
+        let equal = equal && !self.rewrite_equal;
+        if equal {
+            return;
+        }
+        #[cfg(debug_assertions)]
+        {
+            self.publication_writes += 1;
+        }
         if !resolved.added {
             let row = self.rows.at_mut(resolved.slot);
             row.scope = scope;
@@ -672,6 +767,10 @@ impl Looks {
         self.retired.reserve(self.removals.len());
     }
     pub(crate) fn publish_tail(&mut self) {
+        #[cfg(debug_assertions)]
+        {
+            self.publication_writes += self.removals.len() as u64;
+        }
         for slot in self.removals.drain(..) {
             self.retired.push(self.rows.publish_remove(slot));
         }

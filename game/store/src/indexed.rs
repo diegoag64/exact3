@@ -1,5 +1,6 @@
 //! Ordered rows with stable slots until removal, for checked batch publication.
-use crate::PreparedMap;
+mod bands;
+use bands::Bands;
 use exact_game_data::{Data, Writer};
 
 /// The key of a look instance: any `Data + Eq` value, or a `str`.
@@ -23,10 +24,11 @@ impl Key for str {
 /// A located slot survives insertions and changes to other rows. Removal ends
 /// its lifetime; callers finish a batch of slot writes before removing rows.
 pub struct Indexed<K, V> {
-    index: PreparedMap<K, usize>,
+    index: Bands<K>,
     epoch: u64,
     added: usize,
     removed: usize,
+    preparing: bool,
     #[cfg(debug_assertions)]
     searches: std::cell::Cell<u64>,
     values: Vec<Option<V>>,
@@ -39,9 +41,15 @@ impl<K: Ord + Clone, V> Default for Indexed<K, V> {
 }
 impl<K: Ord + Clone, V> Indexed<K, V> {
     pub fn new() -> Self {
+        Self::partitioned(|_| 0)
+    }
+    /// Keys in an earlier band must sort before all keys in a later band.
+    /// Arrivals receive their published neighbours within the same band.
+    pub fn partitioned(band: fn(&K) -> u64) -> Self {
         Self {
-            index: PreparedMap::default(),
+            index: Bands::new(band),
             epoch: 0,
+            preparing: false,
             added: 0,
             removed: 0,
             #[cfg(debug_assertions)]
@@ -50,20 +58,28 @@ impl<K: Ord + Clone, V> Indexed<K, V> {
             free: Vec::new(),
         }
     }
-    fn counted<T>(&self, search: impl FnOnce() -> T) -> T {
+    fn searched<'a, T>(
+        &'a self,
+        key: &K,
+        find: impl FnOnce(&'a crate::PreparedMap<K, usize>) -> Option<T>,
+    ) -> Option<T> {
         #[cfg(debug_assertions)]
-        let before = self.index.comparisons();
-        let found = search();
+        let directory = self.index.comparisons();
+        let page = self.index.read(key);
+        #[cfg(debug_assertions)]
+        let before = page.map_or(0, |p| p.comparisons());
+        let found = page.and_then(find);
         #[cfg(debug_assertions)]
         self.searches.set(
             self.searches
                 .get()
-                .saturating_add(self.index.comparisons() - before),
+                .saturating_add(self.index.comparisons() - directory)
+                .saturating_add(page.map_or(0, |p| p.comparisons()) - before),
         );
         found
     }
     pub fn locate(&self, key: &K) -> Option<usize> {
-        self.counted(|| self.index.get(key).copied())
+        self.searched(key, |page| page.get(key).copied())
     }
     pub fn searches(&self) -> u64 {
         #[cfg(debug_assertions)]
@@ -88,17 +104,20 @@ impl<K: Ord + Clone, V> Indexed<K, V> {
     }
     pub fn prepare(&mut self) {
         self.epoch += 1;
+        self.preparing = true;
         self.added = 0;
         self.removed = 0;
     }
     pub fn prepare_insert(&mut self, key: K) -> usize {
         let slot = self.reserve_slot();
-        self.index.insert(self.epoch, key, slot);
+        self.index
+            .edit((self.index.key)(&key))
+            .insert(self.epoch, key, slot);
         slot
     }
     /// Whether a sorted arrival is large enough to walk the published index.
     pub fn dense_arrival(&self, count: usize) -> bool {
-        self.index.dense_arrival(count)
+        crate::PreparedMap::<K, usize>::dense_arrival(self.index.len, count)
     }
 
     /// Locates a strictly increasing run as the first edit after `prepare`.
@@ -120,9 +139,19 @@ impl<K: Ord + Clone, V> Indexed<K, V> {
         let values = &self.values;
         let free = &self.free;
         let mut added = 0;
-        let work =
-            self.index
-                .locate_arrivals(self.epoch, count, keys, |key, before, next, equal| {
+        let band = self.index.key;
+        let mut keys = keys.peekable();
+
+        while let Some(&first) = keys.peek() {
+            let id = band(first);
+            #[cfg(debug_assertions)]
+            let directory = self.index.comparisons();
+            let in_band = std::iter::from_fn(|| keys.next_if(|k| band(k) == id));
+            let work = self.index.edit(id).locate_arrivals(
+                self.epoch,
+                count.min(256),
+                in_band,
+                |key, before, next, equal| {
                     let slot = if equal {
                         next.unwrap().1
                     } else {
@@ -139,11 +168,17 @@ impl<K: Ord + Clone, V> Indexed<K, V> {
                         next.map(|(k, s)| (k, row(s))),
                     );
                     slot
-                });
-        #[cfg(debug_assertions)]
-        self.searches.set(self.searches.get().saturating_add(work));
-        #[cfg(not(debug_assertions))]
-        let _ = work;
+                },
+            );
+            #[cfg(debug_assertions)]
+            self.searches.set(
+                self.searches
+                    .get()
+                    .saturating_add(work + self.index.comparisons() - directory),
+            );
+            #[cfg(not(debug_assertions))]
+            let _ = work;
+        }
         self.added = added;
         // Keep room for the first sparse publications after a dense arrival.
         self.values
@@ -166,8 +201,9 @@ impl<K: Ord + Clone, V> Indexed<K, V> {
     pub fn prepare_remove(&mut self, key: &K) -> Option<usize> {
         self.removed += 1;
         self.free.reserve(self.removed);
-        let slot = self.index.remove(self.epoch, key);
-        self.index.contract(self.epoch, false);
+        let page = self.index.edit((self.index.key)(key));
+        let slot = page.remove(self.epoch, key);
+        page.contract(self.epoch, false);
         slot
     }
     pub fn publish_insert(&mut self, slot: usize, value: V) {
@@ -186,33 +222,43 @@ impl<K: Ord + Clone, V> Indexed<K, V> {
     }
     /// Brings the spare index level with the published one ([`PreparedMap::settle`]).
     pub fn settle(&mut self) {
-        self.index.settle();
+        if !self.preparing {
+            self.index.settle();
+        }
+    }
+    /// Bands visited to commit prepared edits, including empty ones.
+    #[cfg(debug_assertions)]
+    pub fn committed_band_visits(&self) -> u64 {
+        self.index.visits
     }
     pub fn take_replayed(&mut self) -> u64 {
         self.index.take_replayed()
     }
     pub fn publish(&mut self) {
         self.index.commit(self.epoch);
+        self.preparing = false;
     }
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.index.iter().map(|(key, slot)| (key, self.at(*slot)))
     }
     /// Returns the first published row whose key is at least `key`.
     pub fn lower_bound(&self, key: &K) -> Option<(&K, &V)> {
-        let (found, slot) = self.counted(|| self.index.lower_bound(key))?;
+        let (found, slot) = self
+            .searched(key, |page| page.lower_bound(key))
+            .or_else(|| self.index.following(key))?;
         Some((found, self.at(*slot)))
     }
     pub fn keys(&self) -> impl Iterator<Item = &K> {
-        self.index.keys()
+        self.index.iter().map(|(k, _)| k)
     }
     pub fn len(&self) -> usize {
-        self.index.len()
+        self.index.len
     }
     pub fn is_empty(&self) -> bool {
-        self.index.is_empty()
+        self.index.len == 0
     }
     pub fn clear(&mut self) {
-        *self = Self::new();
+        *self = Self::partitioned(self.index.key);
     }
 }
 impl<K: Ord + Clone, V: Clone> Clone for Indexed<K, V> {
@@ -220,6 +266,7 @@ impl<K: Ord + Clone, V: Clone> Clone for Indexed<K, V> {
         Self {
             index: self.index.clone(),
             epoch: self.epoch,
+            preparing: self.preparing,
             added: self.added,
             removed: self.removed,
             values: self.values.clone(),
@@ -329,3 +376,6 @@ mod tests {
             .eq((2..128).map(|k| (k, k))));
     }
 }
+
+#[cfg(all(test, debug_assertions))]
+mod bands_test;

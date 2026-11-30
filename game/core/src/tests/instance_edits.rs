@@ -27,6 +27,7 @@ impl Game for Instances {
     fn present(w: &Read, p: &mut Present, _: &Settings) {
         p.looks.repeat_instance_edits = w.resource::<Force>().0 == 1;
         p.looks.rejudge_retained = w.resource::<Force>().0 == 2;
+        p.looks.rewrite_equal = w.resource::<Force>().0 == 3;
         p.each::<Value>(w, |_, value, out| {
             out.instance("piece").look(Changed(value.0)).look(Kept);
         });
@@ -67,9 +68,9 @@ fn seeded_repeated_ownership_edits_are_refused() {
     }
 }
 #[test]
-fn retained_keys_need_only_one_judgment_per_row() {
+fn validated_retained_keys_need_no_second_ownership_judgment() {
     for n in [32, 256] {
-        assert!(work(n, 0).judgments <= 2 * u64::from(n));
+        assert_eq!(work(n, 0).judgments, 0);
     }
 }
 #[test]
@@ -133,7 +134,12 @@ fn arrival_lookup_law(sizes: [u32; 2], old_per_new: u32) {
             let report = sim.present(&Settings::default());
             assert_eq!(report.added, 2 * u64::from(n));
             let steps = sim.present_work().lookups;
-            let bound = 2 * u64::from(n) * u64::from(old_per_new + 1);
+            // Only the first band can contain older entities. Each band lookup
+            // also descends the directory once to prepare its arrival.
+            let arrivals = 2 * u64::from(n);
+            let old = 2 * u64::from(n * old_per_new).min(255);
+            let band_searches = 32 * (1 + u64::from(n).div_ceil(256));
+            let bound = arrivals + old + band_searches;
             println!("n={n} repeat={repeat} lookups={steps} bound={bound}");
             assert_eq!(
                 steps > bound,
@@ -153,4 +159,32 @@ fn arriving_rows_are_resolved_in_the_index_merge() {
 fn growth_sized_arrivals_share_the_row_walk() {
     arrival_lookup_law([32, 256], 12);
     arrival_lookup_law([32, 256], 18);
+}
+
+#[test]
+fn equal_retained_rows_cost_no_publication_write() {
+    for rows in [32, 256] {
+        for rewrite in [true, false] {
+            let mut sim = Sim::new::<Instances>(rows / 2, 1, Identity::default()).unwrap();
+            sim.present(&Settings::default());
+            for changed in [0, rows / 8] {
+                sim.edit(|w| {
+                    w.insert_resource(Force(if rewrite { 3 } else { 4 }));
+                    w.query::<&mut Value>().for_each_entity(|e, mut v| {
+                        if e.index < changed {
+                            v.0 += 1;
+                        }
+                    });
+                });
+                sim.reset_counters();
+                let report = sim.present(&Settings::default());
+                let counts = sim.counters();
+                assert_eq!(counts.look_rows_written(), u64::from(rows));
+                assert_eq!(report.changed, u64::from(changed));
+                let writes = counts.look_rows_published();
+                eprintln!("{rows} staged, {changed} changed, rewrite={rewrite}: {writes} writes");
+                assert_eq!(writes == u64::from(changed), !rewrite);
+            }
+        }
+    }
 }

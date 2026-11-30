@@ -13,6 +13,7 @@ use std::panic::Location;
 
 mod driver;
 pub(crate) mod scopes;
+mod shared;
 pub(crate) use driver::present;
 pub(crate) type Wake = fn(&Scopes, &Read<'_>, Option<usize>, &mut Vec<u32>) -> Option<Dep>;
 #[cfg(test)]
@@ -449,7 +450,7 @@ impl Present<'_> {
 
     fn judge_publish(&mut self) {
         self.looks.prepare(self.looks.serial() + 1);
-        let reuse = true;
+        let reuse = !self.scopes.fault(PresentFault::SecondLookup);
         #[cfg(all(test, debug_assertions))]
         let reuse = reuse && !self.looks.rejudge_retained;
         let retain = self.scopes.fault(PresentFault::RetainDeclarations);
@@ -466,7 +467,16 @@ impl Present<'_> {
             |run, r| reuse && run.retains_keys() && run.rows[r].2.same.is_some(),
             retain,
         );
-        let sorted = &judging[kept..];
+        let (retained_rows, sorted) = judging.split_at(kept);
+        let late = self.scopes.fault(PresentFault::CloneDuringPublish);
+        for &(i, r) in retained_rows {
+            let run = &mut self.scopes.staging[i];
+            self.looks.prepare_retained(
+                &mut run.rows[r].2,
+                late,
+                (!sorted.is_empty()).then_some(run.scope),
+            );
+        }
         let matched = self.looks.dense_arrival(sorted.len())
             && self.prejudges()
             && !self.scopes.fault(PresentFault::AllowDuplicate)
@@ -479,7 +489,7 @@ impl Present<'_> {
                 }));
         let mut cursor = 0;
         let mut previous: Option<(usize, usize)> = None;
-        for (at, &(i, r)) in judging.iter().enumerate() {
+        for &(i, r) in sorted {
             self.scopes.count(|c| c.judgments += 1);
             let run = &self.scopes.staging[i];
             let retained = reuse && run.retains_keys();
@@ -503,7 +513,6 @@ impl Present<'_> {
                 std::hint::black_box(self.looks.locate(key));
             }
             let (owner, changed) = match (slot, resolved.same) {
-                (_, Some(same)) if retained => (Some(run.scope), !same),
                 (Some(slot), Some(same)) => (self.looks.judge(slot, None).0, !same),
                 (slot, _) => {
                     slot.map_or((None, true), |slot| self.looks.judge(slot, Some(&**value)))
@@ -544,7 +553,7 @@ impl Present<'_> {
                         self.conflict(other, run.scope, key);
                     }
                 }
-                if let Some((pi, pr)) = previous.filter(|_| at > kept) {
+                if let Some((pi, pr)) = previous {
                     let prior = &self.scopes.staging[pi];
                     let previous_key = &prior.rows[pr].0;
                     self.scopes.count(|c| c.judgments += 1);
@@ -560,7 +569,6 @@ impl Present<'_> {
                     }
                 }
             }
-            let late = self.scopes.fault(PresentFault::CloneDuringPublish);
             #[cfg(debug_assertions)]
             let serial_birth = self.scopes.fault(PresentFault::PublicationSerialBirth);
             let run = &mut self.scopes.staging[i];
@@ -711,6 +719,9 @@ impl Present<'_> {
             self.looks.publish(value, resolved, Some(run.scope));
         }
         self.looks.publish_tail();
+        #[cfg(debug_assertions)]
+        self.work
+            .add(Count::LookRowsPublished, self.looks.publication_writes);
         if let Some(keep) = keep {
             if late {
                 (keep.stage)(self.scopes, self.looks, &judging, registration);
