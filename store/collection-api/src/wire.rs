@@ -8,12 +8,18 @@ pub fn encode<T: Record>(schema: &Descriptor<'_>, record: &T) -> Result<Vec<u8>,
     Ok(bytes)
 }
 
-pub fn decode<T: Record>(schema: &Descriptor<'_>, mut bytes: &[u8]) -> Result<T, Invalid> {
+pub fn decode<T: Record>(schema: &Descriptor<'_>, bytes: &[u8]) -> Result<T, Invalid> {
+    let record = decode_structure::<T>(bytes)?;
+    record.validate(schema)?;
+    Ok(record)
+}
+
+/// Reads a complete framed record before schema validation.
+pub fn decode_structure<T: Record>(mut bytes: &[u8]) -> Result<T, Invalid> {
     require(u8::read(&mut bytes)? == 1, Invalid::Version)?;
     require(u8::read(&mut bytes)? == T::TAG, Invalid::Tag)?;
     let record = T::read(&mut bytes)?;
     finish(bytes)?;
-    record.validate(schema)?;
     Ok(record)
 }
 

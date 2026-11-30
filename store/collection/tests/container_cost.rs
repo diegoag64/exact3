@@ -94,6 +94,71 @@ fn road_port_rejects_oversize_remove_keys_before_allocating_for_encoding() {
 }
 
 #[test]
+fn compound_remove_refuses_before_allocating_key_components() {
+    let collection = |holding| Collection {
+        holding,
+        primary: &[10, 20, 40],
+        ..SCHEMA.collections[0]
+    };
+    let local_schema = Descriptor {
+        sources: &[],
+        collections: &[collection(Holding::Resident)],
+    };
+    let source_schema = Descriptor {
+        sources: &[Source {
+            id: CHAT,
+            collections: &[MESSAGES],
+        }],
+        collections: &[collection(Holding::Windowed)],
+    };
+    let mut local = Engine::new_with_local_collections(&local_schema, memory()).unwrap();
+    let mut sourced = Engine::new(&source_schema, memory()).unwrap();
+    let mut input = batch(
+        1,
+        [delta(DeltaEdit::Remove(vec![
+            Value::Text("a".repeat(798)),
+            Value::Text("b".repeat(198)),
+            Value::Text("c".repeat(16)),
+        ]))],
+    );
+
+    ALLOCATIONS.set(Some(AllocationCounts::default()));
+    let local_reply = local.apply_local(&input.deltas);
+    let local_cost = ALLOCATIONS.take().unwrap();
+    ALLOCATIONS.set(Some(AllocationCounts::default()));
+    let source_reply = sourced.source_grant_for(CHAT, 1).apply(&input);
+    let source_cost = ALLOCATIONS.take().unwrap();
+
+    // A wrong type in the first slot refuses without building a component.
+    // The bound source still reads and stages its head before testing either key.
+    let DeltaEdit::Remove(key) = &mut input.deltas[0].edit else {
+        unreachable!();
+    };
+    key[0] = Value::Unsigned(0);
+    ALLOCATIONS.set(Some(AllocationCounts::default()));
+    let control = sourced.source_grant_for(CHAT, 1).apply(&input);
+    let source_base = ALLOCATIONS.take().unwrap();
+
+    assert_eq!(local_reply, Err(Refusal::WrongKey));
+    assert_eq!(source_reply, ApplyReply::Refused(Refusal::WrongKey));
+    assert_eq!(control, source_reply);
+    assert_eq!(sourced.resume(CHAT).unwrap().head, 0);
+    println!(
+        "local: {} calls, {} bytes; bound source: {} calls, {} bytes; head alone: {} calls, {} bytes",
+        local_cost.calls, local_cost.bytes, source_cost.calls, source_cost.bytes,
+        source_base.calls, source_base.bytes
+    );
+    assert_eq!(
+        [
+            (local_cost.calls, local_cost.bytes),
+            (source_cost.calls, source_cost.bytes)
+        ],
+        [(0, 0), (source_base.calls, source_base.bytes)],
+        "allocation counts and bytes via local and bound source"
+    );
+}
+
+#[test]
 fn road_port_bounds_oversize_put_prefix_allocations() {
     let local_schema = Descriptor {
         sources: &[],

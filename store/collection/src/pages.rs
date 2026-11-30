@@ -7,7 +7,8 @@ use crate::{
 };
 use exact_collection_api::ordered::Set;
 use exact_collection_api::{
-    Batch, Collection, Counts, Coverage, DeltaEdit, Descriptor, Page, Position, Refusal, Row,
+    Batch, Collection, Counts, Coverage, DeltaEdit, Descriptor, Invalid, Page, Position, Refusal,
+    Row,
 };
 use exact_store_api::{Bound, Range, Store};
 
@@ -151,7 +152,10 @@ impl<'a, S: Store> Apply<'a, S> {
                 .unwrap_or_else(|| crate::invariant("page put"));
             let at = collection
                 .position_key(position)
-                .map_err(|_| Refusal::WrongPage)?;
+                .map_err(|error| match error {
+                    Invalid::Length => Refusal::WrongKey,
+                    _ => Refusal::WrongPage,
+                })?;
             if !position.order.starts_with(&ticket.span.prefix)
                 || at < span.lo
                 || at >= span.hi

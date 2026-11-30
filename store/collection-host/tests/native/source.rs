@@ -1,7 +1,10 @@
 use super::*;
 use crate::queue::{Kind, Queue, Request, Step, Store as QueueStore};
 use exact_collection::storage::collection_prefix;
-use exact_collection_api::{Delta, DeltaEdit, Resume, Row, SourceState};
+use exact_collection_api::{
+    decode, Collection, Delta, DeltaEdit, Field, Holding, Projection, Resume, Row, Scalar,
+    SourceState,
+};
 use exact_store_api::{Bound, Durability, Operation, Range, Space, StoreDirectory};
 use exact_store_memory::{Directories, Memory};
 use std::{cell::Cell, path::Path, time::Instant};
@@ -365,4 +368,118 @@ fn real_packet_and_record_limits_price_head_and_point_entries() {
             + over.counted().job_ranges.get(),
         began.elapsed()
     );
+}
+
+fn check_invalid_repeat(edit: DeltaEdit) {
+    static TEXT_SCHEMA: Descriptor<'static> = Descriptor {
+        sources: SCHEMA.sources,
+        collections: &[Collection {
+            id: 1,
+            holding: Holding::Windowed,
+            shape: 1,
+            version: 1,
+            fields: &[Field {
+                number: 1,
+                scalar: Scalar::Text,
+                nullable: false,
+                apart: None,
+            }],
+            primary: &[1],
+            order: &[Projection {
+                field: 1,
+                descending: false,
+            }],
+            prefix_len: 0,
+        }],
+    };
+
+    let mut store = Source(Engine::new(&TEXT_SCHEMA, Counted::new()).unwrap());
+    let mut batch = Batch {
+        source: 1,
+        seq: 1,
+        state: SourceState::Keep,
+        durability: exact_collection_api::Durability::Strict,
+        deltas: Vec::new(),
+    };
+    let empty = encode(&TEXT_SCHEMA, &batch).unwrap();
+    let apply = |store: &mut Source<Counted>, bytes: &[u8]| {
+        store.apply_with_schema(&TEXT_SCHEMA, 1, bytes, false, &mut false)
+    };
+    let Applied::Answer {
+        reply: Ok(bytes),
+        packet: Some(_),
+    } = apply(&mut store, &empty)
+    else {
+        panic!("initial delivery must commit");
+    };
+    assert!(matches!(
+        decode::<ApplyReply>(&TEXT_SCHEMA, &bytes).unwrap(),
+        ApplyReply::Accepted(_)
+    ));
+
+    batch.deltas.push(Delta {
+        collection: 1,
+        edit,
+    });
+    let mut input = vec![1, Batch::TAG];
+    batch.write(&mut input).unwrap();
+    let reads = store.counted().reads.get();
+    let Applied::Answer {
+        reply,
+        packet: None,
+    } = apply(&mut store, &input)
+    else {
+        panic!("repeat must reply without committing a packet");
+    };
+    assert_eq!(
+        reply.map(|bytes| decode::<ApplyReply>(&TEXT_SCHEMA, &bytes).unwrap()),
+        Ok(ApplyReply::Repeated(1))
+    );
+    assert_eq!(store.counted().reads.get(), reads + 1);
+    assert_eq!(store.counted().commits, 1);
+
+    let assert_invalid = |store: &mut Source<Counted>, input: &[u8]| {
+        assert!(matches!(
+            apply(store, input),
+            Applied::Answer {
+                reply: Err("supply a valid collection batch"),
+                packet: None,
+            }
+        ));
+    };
+    // Trailing bytes invalidate the frame before it can name a sequence.
+    input.push(0);
+    assert_invalid(&mut store, &input);
+    input.pop();
+    assert_eq!(store.counted().reads.get(), reads + 1);
+
+    batch.seq = 2;
+    let mut successor = vec![1, Batch::TAG];
+    batch.write(&mut successor).unwrap();
+    assert_invalid(&mut store, &successor);
+    assert_eq!(store.counted().commits, 1);
+
+    store.0.lose_reply();
+    assert_invalid(&mut store, &input);
+    assert_eq!(store.counted().reads.get(), reads + 2);
+}
+
+#[test]
+fn repeat_skips_a_1025_byte_remove_key() {
+    // Seven bytes of storage framing and two for the text terminator.
+    check_invalid_repeat(DeltaEdit::Remove(vec![Value::Text("x".repeat(1016))]));
+}
+
+#[test]
+fn repeat_skips_a_remove_key_of_the_wrong_type() {
+    check_invalid_repeat(DeltaEdit::Remove(vec![Value::Unsigned(7)]));
+}
+
+#[test]
+fn repeat_skips_a_put_that_fails_projection() {
+    check_invalid_repeat(DeltaEdit::Put(Row {
+        shape: 1,
+        version: 1,
+        fields: Vec::new(),
+    }));
 }

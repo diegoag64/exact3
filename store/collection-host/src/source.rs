@@ -1,9 +1,11 @@
 use crate::queue::{price, Applied, Price, LIGHT};
 use crate::schema::SCHEMA;
 use exact_collection::Engine;
-use exact_collection_api::{decode, encode, ApplyReply, Batch, Refusal, Size, Value, Wire};
 #[cfg(target_arch = "wasm32")]
-use exact_collection_api::{Cut, Key, Span, Ticket};
+use exact_collection_api::{decode, Cut, Key, Span, Ticket};
+use exact_collection_api::{
+    decode_structure, encode, ApplyReply, Batch, Descriptor, Record, Refusal, Size, Value, Wire,
+};
 use exact_store_api::{Batch as StoreBatch, Refusal as StoreRefusal, Store};
 use std::cell::Cell;
 
@@ -69,18 +71,39 @@ impl<S: SourceStore> Source<S> {
         light_only: bool,
         uncertain: &mut bool,
     ) -> Applied<Answer> {
-        let encode_reply = |reply| encode(&SCHEMA, &reply).map_err(|_| "encode the apply reply");
+        self.apply_with_schema(&SCHEMA, grant, bytes, light_only, uncertain)
+    }
+
+    fn apply_with_schema(
+        &mut self,
+        schema: &Descriptor<'_>,
+        grant: u64,
+        bytes: &[u8],
+        light_only: bool,
+        uncertain: &mut bool,
+    ) -> Applied<Answer> {
+        let encode_reply = |reply| encode(schema, &reply).map_err(|_| "encode the apply reply");
         let refuse = |error| Applied::Answer {
             reply: encode_reply(ApplyReply::Refused(error)),
             packet: None,
         };
-        let Ok(input) = decode::<Batch>(&SCHEMA, bytes) else {
-            return Applied::Answer {
-                reply: Err("supply a valid collection batch"),
-                packet: None,
-            };
+        let invalid = || Applied::Answer {
+            reply: Err("supply a valid collection batch"),
+            packet: None,
+        };
+        let Ok(input) = decode_structure::<Batch>(bytes) else {
+            return invalid();
         };
         let mut source = self.0.source_grant(grant);
+        if input.validate(schema).is_err() {
+            return match source.repeated_head(input.source, input.seq) {
+                Ok(Some(head)) => Applied::Answer {
+                    reply: encode_reply(ApplyReply::Repeated(head)),
+                    packet: None,
+                },
+                _ => invalid(),
+            };
+        }
         if light_only {
             match source.fits_packet(&input, LIGHT) {
                 Ok(true) => {}

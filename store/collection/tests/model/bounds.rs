@@ -138,6 +138,45 @@ pub fn compare_limit_cases(
 }
 
 #[test]
+fn page_with_an_oversize_order_key_refuses_with_wrong_key() {
+    let mut engine = engine();
+    let collection = SCHEMA.collection(MESSAGES).unwrap();
+    let sample = collection.position(&message("", 0.0)).unwrap();
+    let overhead = order_key(collection, &sample, 0).unwrap().len();
+    let id = "x".repeat(MAX_KEY_BYTES + 1 - overhead);
+    assert!(primary_key(collection, &key(&id)).is_ok());
+
+    let mut grant = engine.source_grant_for(CHAT, 1);
+    let ticket = grant.begin_page(MESSAGES, all()).unwrap();
+    let page = |id: &str| {
+        batch(
+            1,
+            [delta(DeltaEdit::Replace(Page {
+                ticket: ticket.clone(),
+                served_position: None,
+                rows: vec![message(id, 0.0)],
+            }))],
+        )
+    };
+    assert_eq!(
+        grant.apply(&page(&id)),
+        ApplyReply::Refused(Refusal::WrongKey)
+    );
+    assert_eq!(grant.resume().unwrap().head, 0);
+    assert_eq!(
+        grant.apply(&page(&id[..id.len() - 1])),
+        ApplyReply::Accepted(Ack {
+            seq: 1,
+            durability: Durability::Strict,
+            counts: Counts {
+                inserted: 1,
+                ..Counts::default()
+            },
+        })
+    );
+}
+
+#[test]
 fn pages_refuse_without_reserving_the_number() {
     let mut engine = engine();
     let edit = DeltaEdit::Replace(Page {

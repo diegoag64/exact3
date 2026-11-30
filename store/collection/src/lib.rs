@@ -93,6 +93,12 @@ impl<S: Store> PartitionGrant<'_, '_, S> {
         self.engine.apply_prepared(input, prepared)
     }
 
+    /// Reads the current head if this delivery was already committed.
+    pub fn repeated_head(&self, source: SourceId, seq: u64) -> Result<Option<u64>, Refusal> {
+        let head = self.engine.delivery_head(source)?;
+        Ok((seq <= head).then_some(head))
+    }
+
     /// Stops when the packet or the work used to classify it exceeds the light budget.
     pub fn fits_packet(&self, input: &Batch, limit: usize) -> Result<bool, Refusal> {
         let prepared = self
@@ -530,6 +536,14 @@ impl<'a, S: Store> Engine<'a, S> {
         read_head(self.fence(self.store.get(&head_key(source)).map_err(store_refusal))?)
     }
 
+    fn delivery_head(&self, source: SourceId) -> Result<u64, Refusal> {
+        if self.uncertain.get() {
+            return Err(Refusal::LostAuthority);
+        }
+        self.check_source(source)?;
+        self.head(source)
+    }
+
     fn packet_fits(
         &self,
         prepared: Result<Prepared, Refusal>,
@@ -550,11 +564,7 @@ impl<'a, S: Store> Engine<'a, S> {
         needs_strict: bool,
         stage_extra: impl FnOnce(&mut point::Writes) -> Result<(), Refusal>,
     ) -> Result<Prepared, Refusal> {
-        if self.uncertain.get() {
-            return Err(Refusal::LostAuthority);
-        }
-        self.check_source(input.source)?;
-        let head = self.head(input.source)?;
+        let head = self.delivery_head(input.source)?;
         if input.seq <= head {
             return Ok(Prepared::Repeated(head));
         }

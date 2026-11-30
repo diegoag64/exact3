@@ -18,7 +18,7 @@ pub use apart::{
 pub use descriptor::*;
 pub use records::*;
 pub use schema::DescriptorError;
-pub use wire::{decode, encode, Record, Wire};
+pub use wire::{decode, decode_structure, encode, Record, Wire};
 
 /// Wire failures distinguish malformed framing from unknown schema and invalid projections.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

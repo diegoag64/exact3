@@ -213,6 +213,17 @@ impl Collection<'_> {
         limit: usize,
     ) -> Result<Vec<u8>, Invalid> {
         require(values.len() == fields.len(), Invalid::Projection)?;
+        let mut widths = values.iter().map(|value| match value {
+            Value::Text(text) => text.len() + 2,
+            Value::Bytes(bytes) => bytes.len() + 2,
+            Value::Unsigned(_) | Value::Signed(_) | Value::Number(_) => 8,
+            Value::Boolean(_) => 1,
+            Value::Null => 0,
+        });
+        require(
+            widths.try_fold(limit, usize::checked_sub).is_some(),
+            Invalid::Length,
+        )?;
         let mut bytes = Vec::new();
         for (value, (number, descending)) in values.iter().zip(fields) {
             let field = &self.fields[self.slot(number)?];
