@@ -39,6 +39,71 @@ fn stalled(host: &NativeDirectory, dir: &Path, key: u8) -> u64 {
 }
 
 #[test]
+fn r4_open_classes_keep_their_write_and_barrier_counts() {
+    fn io(host: &NativeDirectory) -> (usize, usize, usize) {
+        let measured = count(&changes(host));
+        (measured.writes, measured.barriers, measured.directories)
+    }
+
+    let baseline = [(7, 4, 4), (0, 0, 0), (2, 1, 0), (4, 3, 2), (3, 2, 0)];
+    for retained in [1, 8] {
+        let root = tempfile::tempdir().unwrap();
+        let host = plain_host();
+        let path = root.path();
+        let mut writer = host.create(path, 0, 1).unwrap();
+        let created = io(&host);
+        assert!(writer.opened_durable());
+        for key in 1..=retained {
+            writer.commit(&put(key), Durability::Strict).unwrap();
+        }
+        host.close(writer).unwrap();
+        changes(&host);
+
+        let writer = host.open(path, 1).unwrap();
+        let clean = io(&host);
+        assert!(writer.opened_durable());
+        drop(writer);
+
+        stalled(&host, path, retained + 1);
+        let writer = host.open(path, 1).unwrap();
+        let restated = io(&host);
+        assert!(writer.opened_durable());
+        drop(writer);
+
+        let mut writer = host.open(path, 1).unwrap();
+        changes(&host);
+        writer
+            .commit(&put(retained + 2), Durability::Relaxed)
+            .unwrap();
+        drop(writer);
+        changes(&host);
+        let writer = host.open(path, 1).unwrap();
+        let recovered = io(&host);
+        assert!(writer.opened_durable());
+        assert_eq!(all_rows(&writer).unwrap(), rows(retained + 2));
+        host.close(writer).unwrap();
+        changes(&host);
+
+        let writer = host.open(path, 2).unwrap();
+        let raised = io(&host);
+        assert!(writer.opened_durable());
+        assert_eq!(all_rows(&writer).unwrap(), rows(retained + 2));
+        drop(writer);
+
+        host.medium.borrow_mut().defect = Defect::OpenWritesHead;
+        let writer = host.open(path, 2).unwrap();
+        let seeded = io(&host);
+        drop(writer);
+        assert_eq!([created, clean, restated, recovered, raised], baseline);
+        assert_eq!(seeded, (2, 1, 0));
+        assert_ne!(seeded, baseline[1]);
+        println!(
+            "{retained} retained: create {created:?}, clean {clean:?}, restate {restated:?}, recover {recovered:?}, raise epoch {raised:?}, added head seed {seeded:?}"
+        );
+    }
+}
+
+#[test]
 fn r4_real_head_work_is_bounded() {
     let bound = [(0, 0), (2, 1), (3, 1), (1, 0), (3, 2), (4, 3)];
     for retained in [1, 8] {
@@ -256,3 +321,4 @@ fn r4_second_process_cannot_open_during_restatement() {
 mod families;
 mod frontiers;
 mod host_edges;
+mod resume_cuts;

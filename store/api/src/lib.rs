@@ -155,6 +155,13 @@ impl Range<'_> {
 }
 
 pub trait Store {
+    /// True when every entry this handle read at open is held as a strict commit that
+    /// returned is held: no power cut after the open returned takes any of it back.
+    /// False is always a correct answer.
+    fn opened_durable(&self) -> bool {
+        false
+    }
+
     fn get(&self, key: &[u8]) -> Result<Option<Value>, Refusal>;
     fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal>;
     /// Visits borrowed entries. Returning false stops the range after this entry.

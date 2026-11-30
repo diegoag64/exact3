@@ -13,6 +13,7 @@ use std::rc::Rc;
 #[derive(Default)]
 pub struct Directories {
     entries: RefCell<BTreeMap<PathBuf, Rc<RefCell<Directory>>>>,
+    opened_durable: bool,
 }
 
 struct Directory {
@@ -23,6 +24,15 @@ struct Directory {
 pub struct Memory {
     epoch: Epoch,
     directory: Rc<RefCell<Directory>>,
+    opened_durable: bool,
+}
+
+impl Directories {
+    /// Sets the simulated durability answer for handles opened by this registry.
+    pub fn with_opened_durable(mut self, durable: bool) -> Self {
+        self.opened_durable = durable;
+        self
+    }
 }
 
 impl StoreDirectory for Directories {
@@ -49,7 +59,11 @@ impl StoreDirectory for Directories {
         }
         state.epoch = epoch;
         drop(state);
-        Ok(Memory { epoch, directory })
+        Ok(Memory {
+            epoch,
+            directory,
+            opened_durable: self.opened_durable,
+        })
     }
 
     /// The caller closes all handles before destroying the directory.
@@ -76,6 +90,10 @@ impl Memory {
 }
 
 impl Store for Memory {
+    fn opened_durable(&self) -> bool {
+        self.opened_durable
+    }
+
     fn get(&self, key: &[u8]) -> Result<Option<Value>, Refusal> {
         validate_key(key)?;
         Ok(self.read()?.values.get(key).cloned())

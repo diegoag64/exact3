@@ -66,6 +66,10 @@ pub(super) struct Visits {
     pub sampled: usize,
     below_close_floor: usize,
     first_close_loss: Option<String>,
+    opened_durable: usize,
+    opened_unknown: usize,
+    below_open_floor: usize,
+    first_open_loss: Option<String>,
     below_synced_head: Vec<BelowSyncedVisit>,
     below_strict_at_or_above_synced: usize,
     last_cut_floors: Option<Floors>,
@@ -75,6 +79,24 @@ pub(super) struct Visits {
 }
 
 impl Visits {
+    pub fn returned_open(&mut self, history: &mut History, handle: &Handle) {
+        let shown = through(all_rows(handle).unwrap());
+        assert!(
+            changes(&history.host).is_empty(),
+            "observing the open writes nothing"
+        );
+        let durable = handle.opened_durable();
+        if durable {
+            self.opened_durable += 1;
+            history.floors.open = history.floors.open.max(shown);
+        } else {
+            self.opened_unknown += 1;
+        }
+        history.calls.push(format!(
+            "open returned rows through {shown}, durable {durable}"
+        ));
+    }
+
     pub fn check(&mut self, image: &Image, history: &History, frontier: &str, visit: usize) {
         let floors = history.floors;
         // Creation has no reader until its selector is present.
@@ -97,6 +119,17 @@ impl Visits {
                 )
             });
         }
+        if floors.open != 0 && !covers(&reading, floors.open) {
+            self.below_open_floor += 1;
+            self.first_open_loss.get_or_insert_with(|| {
+                format!(
+                    "{frontier}: open floor {}, image {:016x}, reader {reading:?}, history {:?}",
+                    floors.open,
+                    digest(image),
+                    history.calls,
+                )
+            });
+        }
         if !covers(&reading, floors.synced) {
             self.below_synced_head.push(BelowSyncedVisit {
                 calls: history.calls.clone(),
@@ -112,6 +145,10 @@ impl Visits {
     }
 
     pub fn finish(self, family: &str, started: Instant) {
+        println!(
+            "{family}: opened durable true {}, false {}, below the open floor {}/{}",
+            self.opened_durable, self.opened_unknown, self.below_open_floor, self.images
+        );
         let below_caller = self
             .below_synced_head
             .iter()
@@ -160,6 +197,11 @@ impl Visits {
             self.below_close_floor, 0,
             "{family}: below the close floor at {:?}",
             self.first_close_loss
+        );
+        assert_eq!(
+            self.below_open_floor, 0,
+            "{family}: below the open floor at {:?}",
+            self.first_open_loss
         );
         assert_eq!(
             below_caller, 0,
@@ -399,14 +441,7 @@ impl History {
         let ops = self.changes(stop, result.is_ok());
         self.replay(&ops, visits, &label, frontiers);
         if let Ok(h) = &result {
-            let shown = through(all_rows(h).unwrap());
-            assert!(
-                changes(&self.host).is_empty(),
-                "observing the open writes nothing"
-            );
-            self.floors.open = self.floors.open.max(shown);
-            self.calls
-                .push(format!("open returned rows through {shown}"));
+            visits.returned_open(self, h);
         }
         self.cuts(visits, &label);
         match result {
@@ -591,6 +626,8 @@ fn r4_open_floor_applies_to_the_returned_opens_own_cuts() {
     let mut visits = Visits::default();
     let writer = h.continue_open(&mut visits, Frontiers::End);
     assert_eq!(all_rows(&writer).unwrap(), rows(1));
+    assert!(writer.opened_durable());
+    assert_eq!((visits.opened_durable, visits.opened_unknown), (1, 0));
     assert_eq!(visits.last_cut_floors.unwrap().open, 1);
 }
 

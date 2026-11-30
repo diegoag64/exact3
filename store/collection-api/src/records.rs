@@ -18,7 +18,10 @@ choice! {
 choice! { Durability { 0 Strict, 1 Relaxed } }
 choice! { SourceState { 0 Keep, 1 Advance(Advance) } }
 record! { Advance { expected: Vec<u8>, next: Vec<u8> } }
-record! { Resume { head: u64, tokens: Vec<u8> } }
+record! {
+    /// A source checkpoint with the partition handle's current durability answer.
+    Resume { head: u64, tokens: Vec<u8>, durable: bool }
+}
 record! {
     Batch { source: SourceId, seq: u64, state: SourceState, durability: Durability, deltas: Vec<Delta> }
 }

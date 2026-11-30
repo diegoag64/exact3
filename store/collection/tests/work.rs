@@ -124,6 +124,8 @@ fn check_sample(n: u32, scan_instead_of_get: bool) -> Result<(), &'static str> {
     assert_eq!(
         counts,
         Counts {
+            gets: 1,
+            ranges: 1,
             seeks: 4,
             returned: 4,
             submitted: 2,

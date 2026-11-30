@@ -36,6 +36,7 @@ pub struct Engine<'a, S> {
     tickets: RefCell<Tickets>,
     reclaim_steps: u8,
     maintenance_owed: bool,
+    durable: bool,
     uncertain: Cell<bool>,
     window: window::Window,
     origin: Option<origin::Origin<'a>>,
@@ -128,6 +129,8 @@ impl<'schema, S: Store, E: Deref<Target = Engine<'schema, S>>> SourceGrant<E> {
     }
 
     /// Reads this source's committed head and resume tokens under the partition fence.
+    /// A successful strict commit by any source sets the handle's durability answer.
+    /// An applied relaxed commit by any source clears it.
     pub fn resume(&self) -> Result<Resume, Refusal> {
         self.engine.resume(self.source)
     }
@@ -297,6 +300,7 @@ impl<'a, S: Store> Engine<'a, S> {
         jobs: reclaim::Jobs,
         origin: Option<origin::Origin<'a>>,
     ) -> Self {
+        let durable = store.opened_durable();
         Self {
             schema,
             store,
@@ -304,6 +308,7 @@ impl<'a, S: Store> Engine<'a, S> {
             tickets: RefCell::default(),
             reclaim_steps: 0,
             maintenance_owed: true,
+            durable,
             uncertain: Cell::new(false),
             window: Default::default(),
             origin,
@@ -353,6 +358,7 @@ impl<'a, S: Store> Engine<'a, S> {
 
     /// Fence this handle after losing a posted commit reply.
     pub fn lose_reply(&mut self) {
+        self.durable = false;
         self.retire_partition();
         self.window.end(None);
     }
@@ -369,7 +375,10 @@ impl<'a, S: Store> Engine<'a, S> {
         self.tickets.borrow_mut().clear();
     }
 
-    /// Reads the committed head and tokens. If fenced, reopen with a new engine before resuming.
+    /// Reads the committed head, tokens and whether the handle's image survives a power cut.
+    /// A successful strict commit by any source sets the durability answer.
+    /// An applied relaxed commit, a failed commit or a lost commit reply clears it.
+    /// If fenced, reopen with a new engine before resuming.
     pub fn resume(&self, source: SourceId) -> Result<Resume, Refusal> {
         if self.uncertain.get() {
             return Err(Refusal::LostAuthority);
@@ -387,6 +396,7 @@ impl<'a, S: Store> Engine<'a, S> {
         Ok(Resume {
             head: read_head(head)?,
             tokens: state.unwrap_or_default(),
+            durable: self.durable,
         })
     }
 
@@ -696,6 +706,7 @@ impl<'a, S: Store> Engine<'a, S> {
     ) -> Result<(), StoreRefusal> {
         match self.store.commit(batch, durability) {
             Ok(()) => {
+                self.durable = durability == exact_store_api::Durability::Strict;
                 self.maintenance_owed = true;
                 Ok(())
             }
@@ -703,7 +714,10 @@ impl<'a, S: Store> Engine<'a, S> {
                 self.lose_reply();
                 Err(error)
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                self.durable = false;
+                Err(error)
+            }
         }
     }
 }

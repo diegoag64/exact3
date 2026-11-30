@@ -645,8 +645,12 @@ impl Handle {
     }
 }
 
-/// Every call answers the stop record first and settles it last.
+/// Reads and writes answer the stop record first and settle it last.
 impl Store for Handle {
+    fn opened_durable(&self) -> bool {
+        matches!(self.disk, Disk::Two(_))
+    }
+
     fn get(&self, key: &[u8]) -> Result<Option<Value>, Refusal> {
         self.disk.begin(true)?;
         let result = self.store.get(key);

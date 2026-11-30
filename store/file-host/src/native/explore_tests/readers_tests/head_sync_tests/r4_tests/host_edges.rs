@@ -227,6 +227,8 @@ fn recovery_after_failed_log_sync(visits: &mut Visits) {
         visits,
         "recover after lost log writeback",
     );
+    visits.returned_open(&mut h, &writer);
+    h.cuts(visits, "open returned after lost log writeback");
     h.offer(&mut writer, 3, Durability::Relaxed, visits, End);
     h.host.close(writer).unwrap();
     let closed = changes(&h.host);
@@ -238,6 +240,7 @@ fn recovery_after_failed_log_sync(visits: &mut Visits) {
     let writer = h.host.open(h.root.path(), 1).unwrap();
     assert!(changes(&h.host).is_empty());
     assert_eq!(all_rows(&writer).unwrap(), rows(3));
+    visits.returned_open(&mut h, &writer);
     cut_at(
         &h,
         visits,
@@ -259,12 +262,14 @@ fn first_heads(visits: &mut Visits) {
     let host = plain_host().with_draws(101);
     let writer = host.create(root.path(), 0, 1).unwrap();
     let creation = changes(&host);
-    drop(writer);
     let mut h = History::from_tree(root, host);
     h.medium = base.model();
     let created = replay(&mut h, &creation, visits, "creation");
     assert_eq!((created.0, created.1), (5, 2));
     assert!(created.2 > 0);
+    visits.returned_open(&mut h, &writer);
+    h.cuts(visits, "creation returned");
+    drop(writer);
 
     let writer = h.host.open(h.root.path(), 2).unwrap();
     let certified = changes(&h.host);
@@ -272,6 +277,8 @@ fn first_heads(visits: &mut Visits) {
     let certified = replay(&mut h, &certified, visits, "certification");
     assert_eq!((certified.0, certified.1), (3, 2));
     assert!(certified.2 > 0);
+    visits.returned_open(&mut h, &writer);
+    h.cuts(visits, "higher-epoch open returned");
 
     let (selector, files) = selected(&Tree::take(h.root.path()).image()).unwrap();
     let store = read_selector(&selector).unwrap().store;
@@ -299,6 +306,8 @@ fn retries_with_the_anchor_as_predecessor(visits: &mut Visits) {
         visits,
         "certification before a stopped close",
     );
+    visits.returned_open(&mut h, &writer);
+    h.cuts(visits, "higher-epoch open before a stopped close returned");
     let (selector, files) = selected(&Tree::take(h.root.path()).image()).unwrap();
     let store = read_selector(&selector).unwrap().store;
     let s = read_slots(&files["0"], store).unwrap();
@@ -367,6 +376,8 @@ fn retries_with_the_anchor_as_predecessor(visits: &mut Visits) {
         visits,
         "returned restatement with F equal to D",
     );
+    visits.returned_open(&mut h, &writer);
+    h.cuts(visits, "restatement with F equal to D returned");
 }
 
 fn file_retirement(visits: &mut Visits) {
@@ -404,6 +415,8 @@ fn file_retirement(visits: &mut Visits) {
     );
     assert_eq!(files["0"].len(), SLOTS * UNIT);
     let counted = replay(&mut h, &recovered, visits, "recovery retires the old log");
+    visits.returned_open(&mut h, &writer);
+    h.cuts(visits, "open that retires the old log returned");
     assert_eq!((counted.0, counted.1), (3, 2));
     println!("file retirement: {counted:?} writes to file 0, barriers on file 0, reader processes");
 }

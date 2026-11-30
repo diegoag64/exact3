@@ -79,6 +79,7 @@ fn refuses_trailing_byte() {
         &Resume {
             head: 29,
             tokens: vec![0, 255],
+            durable: true,
         },
     )
     .unwrap();
@@ -95,6 +96,7 @@ fn seeded_decoder_ignores_trailing_byte() {
         &Resume {
             head: 29,
             tokens: vec![0, 255],
+            durable: false,
         },
     )
     .unwrap();
@@ -635,8 +637,12 @@ fn seeded_noncanonical_option_and_length_tags_are_refused() {
 
     let mut bytes = packet(&Resume {
         head: 4,
-        tokens: vec![8, 9],
+        tokens: vec![8, 0],
+        durable: false,
     });
+    *bytes.last_mut().unwrap() = 2;
+    assert_eq!(decode::<Resume>(&SCHEMA, &bytes), Err(Invalid::Tag));
+    *bytes.last_mut().unwrap() = 0;
     bytes[10..14].copy_from_slice(&1u32.to_be_bytes());
     assert_eq!(decode::<Resume>(&SCHEMA, &bytes), Err(Invalid::Trailing));
     bytes[10..14].copy_from_slice(&3u32.to_be_bytes());

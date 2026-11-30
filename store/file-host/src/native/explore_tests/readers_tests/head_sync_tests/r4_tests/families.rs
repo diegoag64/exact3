@@ -127,27 +127,30 @@ fn schedules(
     }
 }
 
-fn interrupted_opens(visits: &mut Visits, full: bool) {
-    let mut first = History::start();
-    first.begin_close(2, Returned, visits, End);
-    let first_cut = first.without_witness(visits, "returned close, witness lost");
-    for close in [BeforeSync, BeforeWitness, Dropped, Returned] {
-        schedules(&mut Vec::new(), full, &mut |stops| {
-            let mut h = if close == Returned {
-                first.reboot(&first_cut)
-            } else {
-                let mut h = History::start();
-                h.begin_close(2, close, visits, End);
-                h
-            };
-            for &stop in stops {
-                drop(h.open(stop, visits, End));
-            }
-            let mut writer = h.continue_open(visits, Heads);
-            h.offer(&mut writer, 3, Durability::Strict, visits, Heads);
-            h.close(writer, Returned, visits, Heads);
-        });
-    }
+const INTERRUPTED_CLOSES: [frontiers::Stop; 4] = [BeforeSync, BeforeWitness, Dropped, Returned];
+
+fn interrupted_opens(visits: &mut Visits, close: frontiers::Stop, full: bool) {
+    let first_cut = (close == Returned).then(|| {
+        let mut first = History::start();
+        first.begin_close(2, Returned, visits, End);
+        let cut = first.without_witness(visits, "returned close, witness lost");
+        (first, cut)
+    });
+    schedules(&mut Vec::new(), full, &mut |stops| {
+        let mut h = if let Some((first, cut)) = &first_cut {
+            first.reboot(cut)
+        } else {
+            let mut h = History::start();
+            h.begin_close(2, close, visits, End);
+            h
+        };
+        for &stop in stops {
+            drop(h.open(stop, visits, End));
+        }
+        let mut writer = h.continue_open(visits, Heads);
+        h.offer(&mut writer, 3, Durability::Strict, visits, Heads);
+        h.close(writer, Returned, visits, Heads);
+    });
 }
 
 fn repeated_cuts(visits: &mut Visits) {
@@ -226,7 +229,9 @@ fn r4_real_writer_families() {
         ("5 open stops", open_stops),
         ("6 two unwitnessed histories", two_unwitnessed),
         ("7 interrupted opens (reduced)", |visits| {
-            interrupted_opens(visits, false)
+            for close in INTERRUPTED_CLOSES {
+                interrupted_opens(visits, close, false);
+            }
         }),
         ("8 repeated cuts", repeated_cuts),
         ("9 each file-0 sync can drop writes", every_sync_drop),
@@ -244,7 +249,16 @@ fn r4_real_writer_families() {
 #[ignore = "enumerates all sequences of up to four real restatement attempts"]
 fn r4_real_writer_all_open_interruptions() {
     let started = Instant::now();
-    let mut visits = Visits::default();
-    interrupted_opens(&mut visits, true);
-    visits.finish("7 interrupted opens (full)", started);
+    std::thread::scope(|scope| {
+        let families = INTERRUPTED_CLOSES.map(|close| {
+            scope.spawn(move || {
+                let mut visits = Visits::default();
+                interrupted_opens(&mut visits, close, true);
+                visits.finish(&format!("7 interrupted opens (full, {close:?})"), started);
+            })
+        });
+        for family in families {
+            family.join().unwrap();
+        }
+    });
 }

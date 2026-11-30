@@ -75,7 +75,8 @@ fn abandoning_a_prepared_successor_preserves_every_record() {
         engine.resume(CHAT).unwrap(),
         Resume {
             head: 2,
-            tokens: vec![0, 255]
+            tokens: vec![0, 255],
+            durable: true,
         }
     );
     assert_eq!(engine.lookup(MESSAGES, &key("new")).unwrap(), None);
