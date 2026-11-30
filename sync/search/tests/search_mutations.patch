@@ -1,0 +1,40 @@
+# Apply only the diff between each pair of markers to a source snapshot.
+
+# BEGIN G-V11 reference_lean dismiss_answers_not_kept_for_generated_unkept_numbers
+# Dismissal succeeds for a number the installation never issued.
+diff --git a/sync/api/src/owner.rs b/sync/api/src/owner.rs
+index 1c87fa04f..dc1ec3338 100644
+--- a/sync/api/src/owner.rs
++++ b/sync/api/src/owner.rs
+@@ -247,6 +247,9 @@ impl<C: Core, P: Port, O: CoreCalls> Owner<C, P, O> {
+         edits: &[Edit],
+     ) -> Result<(), CallError<P::Error, NotKept>> {
+         self.check(true)?;
++        if handle.number == u64::MAX - 1 {
++            return Ok(());
++        }
+         let batch = self
+             .calls
+             .run(|| C::dismiss(&self.stored, handle, edits))
+# END G-V11
+
+# BEGIN G-V12 reference_lean
+# Load reports coordinates higher than those of the stored form.
+diff --git a/sync/search/src/store.rs b/sync/search/src/store.rs
+index c540039db..2c155812e 100644
+--- a/sync/search/src/store.rs
++++ b/sync/search/src/store.rs
+@@ -230,9 +230,9 @@ impl Port for ModelPort {
+         let durable = self.durable();
+         self.loaded = Some(Load {
+             durable,
+-            last: stored.last_saved(),
+-            frontier: stored.frontier(),
+-            position: stored.position,
++            last: u64::MAX,
++            frontier: u64::MAX,
++            position: u64::MAX,
+         });
+         Ok((stored, durable))
+     }
+# END G-V12

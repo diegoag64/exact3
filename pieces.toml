@@ -3971,3 +3971,39 @@ ceiling = 238
 grow = [[19, "The paragraph returns preparation refusals and resolves the computed indent at each new width."]]
 
 # Seeded refusals are kept as tests.
+
+[[piece]]
+path = "sync/api"
+check = "cargo test -p exact-sync-api"
+seeded = "cargo test -p exact-sync-api seeded_"
+interface = "sync/api/src/lib.rs"
+# The owner's calls and the session of LLP 1203.000 §10: version 1's records, a port and a logic.
+ceiling = 1145
+grow = []
+
+[[piece]]
+path = "sync/client"
+check = "cargo test -p exact-sync-client"
+seeded = "cargo test -p exact-sync-search seeded_"
+interface = "sync/api/src/owner.rs"
+# The client logic of LLP 1203.000 §3.3. Its seeds are the search's changed clients.
+ceiling = 548
+grow = []
+
+[[piece]]
+path = "sync/search"
+check = "cargo test -p exact-sync-search"
+seeded = "cargo test -p exact-sync-search seeded_"
+interface = "sync/search/src/lib.rs"
+# The search of LLP 1203.000 §3.7: every small history of a client, a server and a store, judged by P1 to P11.
+ceiling = 5947
+grow = []
+
+[[piece]]
+path = "sync/device"
+check = "cargo test -p exact-sync-device"
+seeded = "cargo test -p exact-sync-device seeded_"
+interface = "sync/device/src/lib.rs"
+# The owner's port over the collection engine.
+ceiling = 415
+grow = []

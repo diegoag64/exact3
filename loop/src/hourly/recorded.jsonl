@@ -1121,3 +1121,11 @@
 {"command":"cargo test -p exact-layout-unit --test unit_throughout","seconds":0.096,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test --locked --release -p exact-layout-corpus --bin exact-layout-corpus -p exact-layout-parity --test parity pinned_grid_fractional_ -- --ignored --nocapture --test-threads=1","seconds":16.966892,"build_seconds":73.092251,"evidence":"measured"}
 {"command":"cargo test --release -p exact-store-conformance -p exact-store-file-host next_races -- --ignored --nocapture","seconds":195.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-sync-api","seconds":0.156,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --release -p exact-sync-client --test owner_cost -- --ignored --exact owner_medians","seconds":1.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-sync-client","seconds":0.402,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --release -p exact-sync-device -- --ignored --test-threads=1 hourly_session_device hourly_native_session_lost_answers version_one_memory_times interleaved_memory_save_times","seconds":12.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --release -p exact-sync-device --test collection_contract -- --ignored --exact native::native_session::hourly_native_session_stops_and_power_cuts","seconds":974.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-sync-device","seconds":4.948,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --release -p exact-sync-search -- --ignored --test-threads=1","seconds":436.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-sync-search","seconds":11.283,"build_seconds":0.0,"evidence":"apportioned"}
