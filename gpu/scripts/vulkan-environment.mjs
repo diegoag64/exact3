@@ -8,6 +8,8 @@
 // SHA-256 before anything is unpacked; only the files the rows run from are kept, each held
 // to its own SHA-256. stdout is the shell environment the rows need. `--check` holds an
 // installation to the pins without changing it.
+import { assertBunVersion } from '../../game/web/bun-pin.mjs';
+assertBunVersion();
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
