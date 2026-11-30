@@ -66,7 +66,7 @@ export const notGames = ['fixtures/belfry example:rollback', 'fixtures/belfry ex
 // Engine and tool packages: their examples and binaries are pages of their own checks.
 export const engine = ['2d', '3d', 'asset', 'asset-bake', 'audio', 'audio/web', 'bench', 'camera',
   'clips', 'clips/indexed', 'collide', 'core', 'data', 'derive', 'durable', 'fx', 'input', 'kinematic', 'math',
-  'mesh', 'physics/2d', 'physics/3d', 'physics/core', 'physics/heightfields', 'physics/hulls', 'player', 'post', 'render-core', 'replay',
+  'mesh', 'native/pictures', 'physics/2d', 'physics/3d', 'physics/core', 'physics/heightfields', 'physics/hulls', 'player', 'post', 'render-core', 'replay',
   'replay/page', 'save-check', 'scenario', 'scene', 'scene-text', 'session', 'sound', 'spatial',
   'steer', 'store', 'tiles', 'web/pictures', 'web/sound', 'web/store'];
 

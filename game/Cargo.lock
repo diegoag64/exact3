@@ -649,7 +649,10 @@ dependencies = [
  "exact-game-mesh",
  "exact-game-plant-life",
  "exact-game-render-core",
+ "exact-gpu-bake",
  "exact-gpu-device",
+ "exact-gpu-manifest",
+ "exact-gpu-metal",
  "exact-gpu-wgpu",
  "pollster",
 ]
@@ -861,6 +864,23 @@ dependencies = [
  "exact-gpu-metal",
  "exact-gpu-wgpu",
  "winit",
+]
+
+[[package]]
+name = "exact-game-native-pictures"
+version = "0.1.0"
+dependencies = [
+ "exact-game-asset",
+ "exact-game-asset-bake",
+ "exact-game-belfry",
+ "exact-game-core",
+ "exact-game-easel",
+ "exact-game-guide",
+ "exact-game-native",
+ "exact-game-web",
+ "exact-gpu-bake",
+ "exact-gpu-device",
+ "exact-gpu-manifest",
 ]
 
 [[package]]
