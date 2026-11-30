@@ -8,7 +8,7 @@ impl<'a> Compiler<'a> {
                 let local = self.frame().locals.get(id).copied();
                 let symbol = &self.m.symbols[*id];
                 match local {
-                    Some(r) if !symbol.captured && !symbol.global => self.into(v, r),
+                    Some(r) if !self.in_cell(*id) && !symbol.global => self.into(v, r),
                     _ => self.write(*id, v),
                 }
                 self.prove(*id)
@@ -92,7 +92,7 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
     fn fresh_id(&mut self, id: Id, copy: bool) {
-        if self.m.symbols[id].captured && !self.m.symbols[id].global {
+        if self.in_cell(id) && !self.m.symbols[id].global {
             let value = if copy {
                 self.read(id)
             } else if self.m.symbols[id].lexical {
@@ -163,8 +163,15 @@ impl<'a> Compiler<'a> {
     }
     pub(super) fn eval_statements(&mut self, ss: &'a [Stmt]) -> Result<()> {
         let base = self.frame().next;
-        for s in ss {
-            self.stmt(s, vec![])?;
+        let mut rest = ss;
+        while let Some(s) = rest.first() {
+            let run = self.field_run(rest);
+            if run == 0 {
+                self.stmt(s, vec![])?;
+            } else {
+                self.define_fields(&rest[..run])?;
+            }
+            rest = &rest[run.max(1)..];
             self.frame().next = base;
         }
         Ok(())
@@ -420,16 +427,32 @@ impl<'a> Compiler<'a> {
                 let method = self.value(Op::GetElem, &[obj, sym]);
                 let iter = self.reg();
                 let get_next = self.reg();
+                // Whether the engine steps `iter` each turn, with no call of
+                // `next` and no result object (LLP 1189 §12.5): an array's
+                // iterator made without calling its method, or an engine
+                // iterator whose `next` is the engine's. A compiler of an
+                // earlier schedule asks nothing of the engine.
+                let native = (!self.helpers).then(|| self.reg());
+                let array = native.map(|native| {
+                    self.emit(Op::ArrayIterator, &[iter, obj, method]);
+                    self.emit(Op::Move, &[native, iter]);
+                    self.jump(Op::JumpIfTrue, &[native])
+                });
                 let basic = self.jump(Op::JumpIfFalse, &[method]);
                 self.emit(Op::CallMethod, &[iter, method, obj, 0, 0]);
                 self.iterator_object(iter);
                 let next = self.get(iter, "next");
                 self.emit(Op::Move, &[get_next, next]);
+                if let (Some(native), Some(array)) = (native, array) {
+                    self.emit(Op::NativeIterator, &[native, iter, get_next]);
+                    self.here(array);
+                }
                 self.here(basic);
                 let index = self.number(0.);
                 let head = self.pc();
                 let val = self.reg();
                 let done = self.reg();
+                let stepped = native.map(|native| self.jump(Op::JumpIfTrue, &[native]));
                 let fast = self.jump(Op::JumpIfFalse, &[method]);
                 let result = self.value(Op::CallMethod, &[get_next, iter, 0, 0]);
                 self.iterator_object(result);
@@ -437,11 +460,19 @@ impl<'a> Compiler<'a> {
                 let stop = self.jump(Op::JumpIfTrue, &[d]);
                 let v = self.get(result, "value");
                 self.emit(Op::Move, &[val, v]);
-                let body_pc = self.jump(Op::Jump, &[]);
+                let protocol_body = self.jump(Op::Jump, &[]);
                 self.here(fast);
                 self.emit(Op::IteratorStep, &[val, obj, index, done]);
                 let end = self.jump(Op::JumpIfTrue, &[done]);
-                self.here(body_pc);
+                let finished = stepped.map(|stepped| {
+                    let basic_body = self.jump(Op::Jump, &[]);
+                    self.here(stepped);
+                    self.emit(Op::IteratorStep, &[val, iter, index, done]);
+                    let finished = self.jump(Op::JumpIfTrue, &[done]);
+                    self.here(basic_body);
+                    finished
+                });
+                self.here(protocol_body);
                 let saved = self.reg();
                 self.frame().finalizers.push((saved, vec![]));
                 self.frame().targets.last_mut().unwrap().continue_depth += 1;
@@ -471,6 +502,9 @@ impl<'a> Compiler<'a> {
                 }
                 self.here(end);
                 self.here(stop);
+                if let Some(finished) = finished {
+                    self.here(finished);
+                }
                 self.forget(proofs);
                 self.close();
             }

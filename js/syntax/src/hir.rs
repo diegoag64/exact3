@@ -13,6 +13,15 @@ pub struct Symbol {
     pub owner: Id,
     pub global: bool,
     pub captured: bool,
+    /// A closure holds the binding's value, not a cell: nothing assigns it
+    /// after its declaration, and every closure that reads it is made after
+    /// its declaration has run (LLP 1189 §12.5, stage C3).
+    pub by_value: bool,
+    /// A later declaration names the binding again: a `var` or a function
+    /// declaration over a parameter. That declaration writes the binding
+    /// and is no reference, so `by_value` does not see it; a closure holds
+    /// the value only where this is false too.
+    pub redeclared: bool,
     pub immutable: bool,
     pub lexical: bool,
 }

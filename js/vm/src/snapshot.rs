@@ -180,7 +180,9 @@ pub(crate) fn encode(s: &Snapshot) -> EncodedSnapshot {
     w.extend(Sha256::digest(code));
     w.blob(code);
     if let Some(provider) = intl {
-        w.extend(provider.image_id(s.program.as_ref().unwrap().0.fuel_version));
+        w.extend(provider.image_id(crate::intl::intl_schedule(
+            s.program.as_ref().unwrap().0.fuel_version,
+        )));
     }
     w.long(s.inputs.clock_ms as u64);
     w.extend(s.inputs.random_seed);
@@ -814,9 +816,8 @@ pub(crate) fn restore(
         .is_some_and(|p| p.0.units & BuiltinUnit::Intl as u32 != 0);
     require(has_intl == (version >= 20), "Intl snapshot layout")?;
     if has_intl {
-        let expected = intl
-            .ok_or_else(crate::intl::unlinked)?
-            .image_id(program.as_ref().unwrap().0.fuel_version);
+        let schedule = crate::intl::intl_schedule(program.as_ref().unwrap().0.fuel_version);
+        let expected = intl.ok_or_else(crate::intl::unlinked)?.image_id(schedule);
         require(r.array::<32>()? == expected, "Intl data identity")?;
     }
     let recorded = SessionInputs {

@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use exact_js_compile::compile_graph_with_provenance;
+use exact_js_compile::{compile_graph_for_authoring, compile_graph_with_provenance};
 use exact_js_syntax::{
     modules::{link_with_prelude, Source},
     Options,
@@ -41,6 +41,12 @@ fn code(source: &str) -> bytecode::BytecodeArtifact {
     let graph = exact_js_syntax::modules::link("app.mjs", source, &Default::default(), |_, _| None)
         .unwrap();
     compile_graph_with_provenance(&graph, &[]).unwrap().0
+}
+/// The artifact of an author module, for the schedule authors select.
+fn authored(source: &str) -> bytecode::BytecodeArtifact {
+    let graph = exact_js_syntax::modules::link("app.mjs", source, &Default::default(), |_, _| None)
+        .unwrap();
+    compile_graph_for_authoring(&graph, &[]).unwrap().0
 }
 #[test]
 fn seeded_feature_probe_reads_the_available_global() {
@@ -123,7 +129,7 @@ fn seeded_typescript_imports_link_and_unsupported_declarations_name_a_replacemen
     }
 }
 fn provider_realm() -> Realm {
-    let p = code("export function locale() { return new Intl.Collator('en-GB').resolvedOptions().locale } export function calc(){return /a/.test('a') && new Uint8Array(1)[0]===0}");
+    let p = authored("export function locale() { return new Intl.Collator('en-GB').resolvedOptions().locale } export function calc(){return /a/.test('a') && new Uint8Array(1)[0]===0}");
     let mut r = Realm::with_builtins(
         Default::default(),
         Default::default(),

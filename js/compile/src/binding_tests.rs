@@ -371,3 +371,82 @@ fn a_local_read_in_place_reports_the_name_range() {
     let (_, span) = provenance.position(function as usize, pc as usize).unwrap();
     assert_eq!(&source[span.start as usize..span.end as usize], "x");
 }
+
+/// A run of class fields is one instruction (LLP 1189 §12.5); an error it
+/// throws reports the range of the run.
+#[test]
+fn a_run_of_fields_that_throws_reports_the_run() {
+    let source = "class Base { constructor() { return Object.freeze({}); } }
+class Sub extends Base { a = 1; b = 2; c = this; }
+export function main() { return new Sub(); }";
+    let graph =
+        exact_js_syntax::modules::link("m.mjs", source, &Default::default(), |_, _| None).unwrap();
+    let (artifact, provenance) = crate::compile_graph_with_provenance(&graph, &[]).unwrap();
+    let mut realm =
+        exact_js_vm::Realm::new(Default::default(), Default::default()).with_throw_sites();
+    realm
+        .load(exact_js_vm::Realm::verify_bytecode(&artifact.encode()).unwrap())
+        .unwrap();
+    let outcome = realm.start_call(
+        "main",
+        &[],
+        &[],
+        &Shape::String,
+        &mut super::temporaries_tests::Quiet,
+    );
+    let CallOutcome::Settled(Err(Failure::Thrown(error))) = outcome else {
+        panic!("{outcome:?}")
+    };
+    let (function, pc) = realm
+        .throw_site(error.handle.as_ref().unwrap())
+        .unwrap()
+        .unwrap();
+    let (_, span) = provenance.position(function as usize, pc as usize).unwrap();
+    assert_eq!(
+        &source[span.start as usize..span.end as usize],
+        "a = 1; b = 2;"
+    );
+}
+
+/// The artifact made through the helpers holds no instruction newer than an
+/// earlier schedule: it verifies as a program of schedule 8 and answers there
+/// as the forms do now. A `for`-`of` over an array, a `Map`, a string and a
+/// generator, class fields, spreads and closures made in a loop.
+#[test]
+fn helpers_verify_and_answer_under_an_earlier_schedule() {
+    for source in [
+        "export function main() {
+            let s = '';
+            for (const x of [1, , 3]) s += x;
+            for (const [k, v] of new Map([[1, 2]])) s += k + v;
+            for (const c of 'ab') s += c;
+            function* g() { yield 7 }
+            for (const y of g()) s += y;
+            return s;
+        }",
+        "class A { a = 1; b = 'b'; static c = 3 }
+        export function main() {
+            const o = { ...new A(), d: 4, ...[5] };
+            const fs = [];
+            for (let i = 0; i < 3; i++) fs.push(() => i);
+            return JSON.stringify(o) + fs.map((f) => f()).join() + A.c;
+        }",
+    ] {
+        let module =
+            exact_js_syntax::parse(source, exact_js_syntax::Mode::Module, &Default::default())
+                .unwrap();
+        let mut bytes = crate::compile_artifact_with_helpers(&module)
+            .unwrap()
+            .encode();
+        bytes[8..12].copy_from_slice(&8u32.to_le_bytes());
+        let code = exact_js_vm::Realm::verify_bytecode(&bytes)
+            .unwrap_or_else(|e| panic!("{source}: {}", e.message));
+        let mut earlier = exact_js_vm::Realm::new(Default::default(), Default::default());
+        earlier.load(code).unwrap();
+        let answer = match earlier.start_call("main", &[], &[], &Shape::String, &mut Quiet) {
+            CallOutcome::Settled(Ok(value)) => value.as_str().map(str::to_owned),
+            other => panic!("{source}: {other:?}"),
+        };
+        assert_eq!(answer.as_deref(), Some(&*run(source, Seeds::default())));
+    }
+}

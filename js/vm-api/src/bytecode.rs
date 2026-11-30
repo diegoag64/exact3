@@ -16,6 +16,15 @@
 //! IteratorStep writes the element, advances the index and writes the done
 //! flag. CheckBinding compares a value against the private uninitialized
 //! sentinel global and throws an instance of the supplied ReferenceError class.
+//! NewFunction makes a function in one record: its window is the captures,
+//! then the name and the source text, and its immediate is twice the
+//! parameter count plus one if the function constructs. DefineFields defines
+//! on its object, in order, the data properties its shape names, with the
+//! values of its window. ArrayIterator answers the iterator its method would
+//! make of an array where no program can tell the method was not called, or
+//! undefined. NativeIterator answers whether IteratorStep on an iterator
+//! gives what calling its `next` and reading the result would. SpreadObject
+//! copies onto its first operand the own enumerable properties of its second.
 use crate::BuiltinUnit;
 pub const MAGIC: &[u8; 4] = b"EXJS";
 pub const VERSION: u32 = 1;
@@ -32,7 +41,16 @@ pub const VERSION: u32 = 1;
 /// arguments are not copied: the register file is shorter and a collection
 /// reads other roots, so collections, and the fuel they are charged, come at
 /// other points.
-pub const FUEL_VERSION: u32 = 8;
+/// Version 9 is the one author modules select: version 8's instructions and
+/// prices, and the negotiated collation locale.
+/// Version 10 is the compiler that asks for no work nothing can observe: a
+/// closure holds by value a binding nothing reassigns, so no cell is made
+/// for it, and the instructions `Op::since` dates to it replace helper calls.
+/// No existing instruction changes its price; a program compiled under an
+/// earlier version runs the instructions its compiler emitted and holds
+/// none of the new ones. Its collation state and internationalisation image
+/// identity are version 8's: only the authors' version negotiates.
+pub const FUEL_VERSION: u32 = 10;
 /// Author modules preserve the negotiated collation locale.
 pub const AUTHORING_SCHEDULE: u32 = 9;
 pub const WIDE: u8 = 255;
@@ -72,6 +90,20 @@ macro_rules! isa {
         }
     }
 }
+impl Op {
+    /// The first fuel schedule whose programs may hold this instruction; zero
+    /// for those every admitted schedule holds.
+    pub fn since(self) -> u32 {
+        match self {
+            Self::NewFunction
+            | Self::DefineFields
+            | Self::ArrayIterator
+            | Self::NativeIterator
+            | Self::SpreadObject => 10,
+            _ => 0,
+        }
+    }
+}
 isa! {
     LoadConst(Reg,Const), LoadInt(Reg,Imm), LoadUndef(Reg), LoadNull(Reg), LoadBool(Reg,Bool), Move(Reg,Reg),
     Add(Reg,Reg,Reg), Sub(Reg,Reg,Reg), Mul(Reg,Reg,Reg), Div(Reg,Reg,Reg), Mod(Reg,Reg,Reg),
@@ -100,7 +132,8 @@ isa! {
     ToNumeric(Reg,Reg), Increment(Reg,Reg,Reg), Decrement(Reg,Reg,Reg), BitNot(Reg,Reg), BigIntLiteral(Reg,Key),
     NewModuleNamespace(Reg,Span,Count),
     CheckImportOptions(Reg),
-
+    NewFunction(Reg,Func,Span,Count,Imm), DefineFields(Reg,Shape,Span,Count),
+    ArrayIterator(Reg,Reg,Reg), NativeIterator(Reg,Reg,Reg), SpreadObject(Reg,Reg),
 }
 #[derive(Clone, Debug)]
 pub enum Constant {

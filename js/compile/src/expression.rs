@@ -428,8 +428,16 @@ impl<'a> Compiler<'a> {
         }));
         let object = self.value(Op::NewObject, &[shape]);
         let base = self.frame().next;
-        for field in fields {
+        let mut rest = fields;
+        while let Some(field) = rest.first() {
             self.frame().next = base;
+            let run = if dynamic { self.property_run(rest) } else { 0 };
+            if run > 0 {
+                self.define_properties(object, &rest[..run])?;
+                rest = &rest[run..];
+                continue;
+            }
+            rest = &rest[1..];
             match field {
                 ObjectEntry::Property(key, value, accessor) if dynamic => {
                     let infer_name = matches!(key, Key::Computed(_))
@@ -460,7 +468,11 @@ impl<'a> Compiler<'a> {
                 }
                 ObjectEntry::Spread(source) => {
                     let source = self.expr(source)?;
-                    self.call_core(b"\0copyDataProperties", &[object, source]);
+                    if self.helpers || self.seeded(|s| s.literal_helpers) {
+                        self.call_core(b"\0copyDataProperties", &[object, source]);
+                    } else {
+                        self.emit(Op::SpreadObject, &[object, source]);
+                    }
                 }
                 ObjectEntry::Prototype(value) => {
                     let value = self.expr(value)?;
@@ -471,6 +483,50 @@ impl<'a> Compiler<'a> {
         }
         Ok(object)
     }
+    /// How many entries from the first of `fields` are one run of named data
+    /// properties with distinct names (LLP 1189 §12.5), at most the 64 a
+    /// shape names. No program holds a literal's object before the literal
+    /// is complete, so none can tell whether a property was defined before
+    /// or after a later value was evaluated: one instruction defines the
+    /// run once its values are evaluated, in order.
+    fn property_run(&self, fields: &'a [ObjectEntry]) -> usize {
+        if self.helpers || self.seeded(|s| s.literal_helpers) {
+            return 0;
+        }
+        let mut names: Vec<&str> = vec![];
+        for field in fields.iter().take(64) {
+            match field {
+                ObjectEntry::Property(Key::Named(name), _, None)
+                    if !names.contains(&name.as_str()) =>
+                {
+                    names.push(name)
+                }
+                _ => break,
+            }
+        }
+        names.len()
+    }
+
+    /// Defines on `object` the run of properties `fields`, which
+    /// `property_run` measured.
+    fn define_properties(&mut self, object: Reg, fields: &'a [ObjectEntry]) -> Result<()> {
+        let parts = fields.iter().map(|field| match field {
+            ObjectEntry::Property(Key::Named(name), value, None) => (name.as_str(), value),
+            _ => unreachable!("a run holds named data properties"),
+        });
+        let shape = self.shape(parts.clone().map(|(name, _)| name));
+        let window = self.regs(fields.len() as u32);
+        for (i, (_, value)) in parts.enumerate() {
+            let value = self.expr(value)?;
+            self.into(value, window + i as u32);
+        }
+        self.emit(
+            Op::DefineFields,
+            &[object, shape, window, fields.len() as u32],
+        );
+        Ok(())
+    }
+
     pub(super) fn expr(&mut self, x: &'a Expr) -> Result<Reg> {
         let previous = self.position.replace(x.span);
         let result = self.expression(x);

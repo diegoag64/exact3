@@ -446,6 +446,64 @@ fn seeded_an_old_fuel_table_is_refused_before_loading() {
     ));
 }
 
+/// A program holds no instruction newer than the fuel schedule it names:
+/// each instruction schedule 10 introduced verifies under it and is refused
+/// under schedule 9, the authors', and under 8, which have no price for it.
+/// A function's window is its captures and two more registers, and a run of
+/// fields has one value for each key of its shape.
+#[test]
+fn seeded_an_instruction_newer_than_its_schedule_is_refused() {
+    let program = |op: Op, args: &[u32], schedule: u32| {
+        let mut run = Function::new("run", 6);
+        run.emit(op, args);
+        run.emit(Return, &[0]);
+        let mut artifact = BytecodeArtifact::new(vec![run]);
+        artifact.constants = vec![
+            Constant::String(b"a".to_vec()),
+            Constant::String(b"b".to_vec()),
+        ];
+        artifact.shapes = vec![vec![0, 1]];
+        let mut bytes = artifact.encode();
+        bytes[8..12].copy_from_slice(&schedule.to_le_bytes());
+        Realm::verify_bytecode(&bytes).map(drop)
+    };
+    for (op, args) in [
+        (NewFunction, &[0, 0, 1, 2, 0][..]),
+        (DefineFields, &[0, 0, 1, 2]),
+        (ArrayIterator, &[0, 1, 2]),
+        (NativeIterator, &[0, 1, 2]),
+        (SpreadObject, &[0, 1]),
+    ] {
+        assert!(program(op, args, 10).is_ok(), "{op:?}");
+        for schedule in [9, 8] {
+            assert!(
+                matches!(program(op, args, schedule), Err(e) if e.message.contains("newer than the fuel schedule")),
+                "{op:?} under schedule {schedule}"
+            );
+        }
+    }
+    assert!(program(Move, &[0, 1], 8).is_ok());
+    for (op, args, refusal) in [
+        (NewFunction, &[0, 0, 1, 1, 0][..], "function capture count"),
+        (NewFunction, &[0, 0, 1, 3, 0], "function capture count"),
+        (
+            DefineFields,
+            &[0, 0, 1, 1],
+            "one value for each of at most 64 fields",
+        ),
+        (
+            DefineFields,
+            &[0, 0, 1, 3],
+            "one value for each of at most 64 fields",
+        ),
+    ] {
+        assert!(
+            matches!(program(op, args, 10), Err(e) if e.message.contains(refusal)),
+            "{op:?} {args:?}"
+        );
+    }
+}
+
 #[test]
 fn seeded_snapshot_digest_and_rehashed_corruption() {
     let r = load(
@@ -464,7 +522,7 @@ fn seeded_snapshot_digest_and_rehashed_corruption() {
     );
     assert_eq!(
         format!("{:x}", Sha256::digest(&encoded.bytes)),
-        "a98d25cc2a1483ddcb367fc576c73fd436137abcd4f9a098d99f8779739fcd4e"
+        "517af0d7cae69add960aa1a42eccc07b6e2d6ab2ac86fc929c724bdc1b5a5a64"
     );
     // Version 2 ends after the weak table. This fixture has no views or
     // intrinsic roots.
@@ -473,7 +531,7 @@ fn seeded_snapshot_digest_and_rehashed_corruption() {
     previous.truncate(previous.len() - 28);
     assert_eq!(
         format!("{:x}", Sha256::digest(&previous)),
-        "b5ce36812d9c9110d4576b0840500a7f2605a6880ece38274143a65ff0142e16"
+        "7f629ebd5e4f3765d1eede42612b947b41ad2c39aacd7971a026331926858201"
     );
     let old = EncodedSnapshot {
         digest: Sha256::digest(&previous).into(),

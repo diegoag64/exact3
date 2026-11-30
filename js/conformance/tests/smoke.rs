@@ -199,3 +199,64 @@ fn seeded_no_json_seam() {
         matches!(r.start_call("surrogate",&[],&[],&Shape::String,&mut LocalHost),CallOutcome::Settled(Err(Failure::Refused(e))) if e.code=="LoneSurrogate")
     );
 }
+
+#[path = "support/earlier_schedules.rs"]
+mod earlier_schedules;
+
+/// A schedule means one thing for ever: each program the compiler of
+/// schedule 7, 8 or 9 encoded gives here the answer, fuel, charge and image of
+/// its first call there, the collator's negotiated region at schedule 9
+/// among them; the author compiler, which selects schedule 9, writes the
+/// bytes it wrote; and a program of the forms' schedule, 10, collates as one
+/// of schedule 8.
+#[test]
+fn seeded_programs_of_earlier_schedules_answer_as_they_did() {
+    let fixture = include_str!("images/earlier-schedules.tsv");
+    let mut schedules = vec![];
+    for line in fixture.lines() {
+        let [name, schedule, export, answer, fuel, charge, digest, program] =
+            line.split('\t').collect::<Vec<_>>()[..]
+        else {
+            panic!("{line}")
+        };
+        let bytes = earlier_schedules::unhex(program);
+        let want = (
+            answer.to_owned(),
+            fuel.parse().unwrap(),
+            charge.parse().unwrap(),
+            digest.to_owned(),
+        );
+        assert_eq!(
+            earlier_schedules::reading(&bytes, export),
+            want,
+            "{name} at schedule {schedule}"
+        );
+        let source = earlier_schedules::PROGRAMS
+            .iter()
+            .find(|p| p.0 == name)
+            .unwrap()
+            .2;
+        let graph =
+            exact_js_syntax::modules::link("app.mjs", source, &Default::default(), |_, _| None)
+                .unwrap();
+        let mut authored = exact_js_compile::compile_graph_for_authoring(&graph, &[])
+            .unwrap()
+            .0
+            .encode_for_authoring();
+        authored[8..12].copy_from_slice(&bytes[8..12]);
+        assert!(authored == bytes, "{name} at schedule {schedule}: bytes");
+        schedules.push(schedule.parse::<u32>().unwrap());
+    }
+    assert_eq!(schedules, [7, 8, 9, 7, 8, 9]);
+    assert_eq!(AUTHORING_SCHEDULE, 9);
+    // The forms' schedule keeps the collation state of schedule 8.
+    let (_, export, source) = earlier_schedules::PROGRAMS[0];
+    let graph = exact_js_syntax::modules::link("app.mjs", source, &Default::default(), |_, _| None)
+        .unwrap();
+    let now = exact_js_compile::compile_graph_with_provenance(&graph, &[])
+        .unwrap()
+        .0
+        .encode();
+    assert_eq!(u32::from_le_bytes(now[8..12].try_into().unwrap()), 10);
+    assert_eq!(earlier_schedules::reading(&now, export).0, "en");
+}

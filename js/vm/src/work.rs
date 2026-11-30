@@ -10,6 +10,10 @@ pub(super) struct Reading {
     pub(super) work: u64,
     pub(super) unpaid: u64,
     pub(super) batch: usize,
+    /// Units an instruction reported at the site that does them.
+    pub(super) done: u64,
+    /// The most words of host memory an instruction reported holding.
+    pub(super) held: usize,
 }
 
 #[cfg(debug_assertions)]
@@ -61,6 +65,45 @@ impl Realm {
     #[inline]
     pub(super) fn pay_work(&mut self, units: usize) -> Run<()> {
         meter!(self).pay(units)
+    }
+
+    /// Pays for the work of an instruction the size law reads
+    /// (`work::tests`); the unsound seed does the work unpaid.
+    #[inline]
+    pub(super) fn pay_sized(&mut self, units: usize) -> Run<()> {
+        if self.seeded(counts::Seed::WorkUnpaid) {
+            return Ok(());
+        }
+        self.pay_work(units)
+    }
+
+    /// Development only: `units` of work are done here. The law counts
+    /// them, holds them against the fuel spent before this point, and takes
+    /// them as one batch between fuel checks.
+    #[inline(always)]
+    pub(super) fn doing(&self, units: usize) {
+        #[cfg(debug_assertions)]
+        if let Some(mut reading) = self.work_reading.get() {
+            reading.done += units as u64;
+            reading.batch = reading.batch.max(units);
+            let credit = (self.state.fuel - reading.start).saturating_mul(WORK_PER_FUEL);
+            reading.unpaid = reading.unpaid.max(reading.done.saturating_sub(credit));
+            self.work_reading.set(Some(reading));
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = units;
+    }
+
+    /// Development only: the instruction holds `words` of host memory here.
+    #[inline(always)]
+    pub(super) fn holding(&self, words: usize) {
+        #[cfg(debug_assertions)]
+        if let Some(mut reading) = self.work_reading.get() {
+            reading.held = reading.held.max(words);
+            self.work_reading.set(Some(reading));
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = words;
     }
 }
 

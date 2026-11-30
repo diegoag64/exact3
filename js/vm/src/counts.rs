@@ -383,6 +383,29 @@ pub enum Seed {
     ShapeTableScan,
     /// A class field found new is looked up again before it is added.
     FieldLookup,
+    /// Unsound, for the family that must refuse it: a run of class fields
+    /// assigns each field where it must define it.
+    FieldsAssign,
+    /// A `for`-`of` over an array calls its iteration method, and one over
+    /// an engine iterator calls `next` each turn.
+    IterationProtocol,
+    /// Unsound, for the family that must refuse it: an engine iterator is
+    /// stepped, and an array's made without its method called, whatever
+    /// `next` it holds.
+    IteratorNextUnread,
+    /// A spread copies each property as the `\0copyDataProperties` helper
+    /// does.
+    SpreadHelper,
+    /// Unsound, for the family that must refuse it: a spread copies a
+    /// shaped source's slots whatever they hold, an accessor as it stands.
+    SpreadAccessors,
+    /// Unsound, for the family that must refuse it: a spread copies the
+    /// slots of a shaped source whatever attribute row it has: hidden,
+    /// read-only and accessor properties as they stand.
+    SpreadAttributeRows,
+    /// Unsound, for the law that must refuse it: an instruction the size
+    /// law reads does its work without paying for it.
+    WorkUnpaid,
     /// A shape walk compares names' bytes rather than their atoms.
     NameBytes,
     /// A shape walk pays nothing for a name of the same length (wrong).

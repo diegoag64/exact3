@@ -6,7 +6,9 @@
 //! typed arrays, and from a fork that holds a snapshot. Its `.expected` file
 //! lists the answers and the fuel of three later turns under the schedule the
 //! image was written under and keeps after restore: schedule 3 for the first
-//! three, and 5 for `schedule-5-midrun` (`images/schedule-5-images.md`).
+//! three, and 5 for `schedule-5-midrun` (`images/schedule-5-images.md`). The
+//! later fixtures are named for their schedules; `schedule-8-midrun` is a
+//! version-18 image (`images/schedule-8-images.md`).
 #[path = "support/checkpoint_fixtures.rs"]
 mod checkpoint_fixtures;
 use checkpoint_fixtures::{bytes, continue_from, restore, IMAGES};
@@ -15,9 +17,11 @@ use checkpoint_fixtures::{bytes, continue_from, restore, IMAGES};
 fn images_written_before_this_version_restore_and_continue_identically() {
     for (name, hex, expected) in IMAGES {
         let image = &bytes(hex)[..];
+        // The schedule-8 fixture holds `Map` and `Set` records, which
+        // version 18 admits.
         assert_eq!(
             u32::from_le_bytes(image[36..40].try_into().unwrap()),
-            16,
+            if name == "schedule-8-midrun" { 18 } else { 16 },
             "{name}"
         );
         let mut realm = restore(image).unwrap_or_else(|e| panic!("{name} does not restore: {e}"));

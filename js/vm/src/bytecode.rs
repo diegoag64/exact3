@@ -826,10 +826,25 @@ impl Realm {
                 }
             }
             InstanceOf => V::bool(self.instance_of(reg(b), reg(c), host)?),
+            DefineFields => {
+                self.define_fields(reg(a), b as usize, base + c as usize, host)?;
+                return Ok(Control::Next);
+            }
+            SpreadObject => {
+                self.spread_object(reg(a), reg(b), host)?;
+                return Ok(Control::Next);
+            }
+            ArrayIterator => self.array_iteration(reg(b), reg(c))?,
+            NativeIterator => V::bool(self.steps_natively(reg(b), reg(c))?),
             IteratorStep => {
                 let src = reg(b);
                 let i = Self::index(reg(c)).ok_or_else(type_error)?;
                 let (v, next) = self.iterator_step(src, i, host)?;
+                // An engine iterator keeps its own position and this register
+                // only counts its turns. The count stops at the largest
+                // index, on every target alike, where the next step would
+                // refuse a larger: a loop takes any number of turns.
+                let next = next.min(u32::MAX as usize);
                 self.regs[base + c as usize] = V::number(next as f64);
                 self.regs[base + d as usize] = V::bool(v.is_none());
                 v.unwrap_or(V::UNDEFINED)

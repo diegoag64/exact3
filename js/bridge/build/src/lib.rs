@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Build-time linking of TypeScript modules for the runtime bridge.
 use exact_js_bridge::{Manifest, ModuleDiagnostic, Started};
-use exact_js_compile::compile_graph_with_provenance;
+use exact_js_compile::compile_graph_for_authoring;
 use exact_js_syntax::{
     modules::{self, Source},
     Diagnostic, Options, Span,
@@ -173,7 +173,7 @@ fn compile(
     manifest
         .providers_for(graph.program.analysis.required_units)
         .map_err(diagnostics)?;
-    let (artifact, _) = compile_graph_with_provenance(&graph, &bindings)?;
+    let (artifact, _) = compile_graph_for_authoring(&graph, &bindings)?;
     Realm::encode_with_host_entries(&artifact, &entries).map_err(refused)
 }
 

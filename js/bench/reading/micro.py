@@ -26,7 +26,8 @@ args = parser.parse_args()
 revision = args.revision or subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
 WORK, EXACT, COUNTED, RESULTS = (getattr(args, a).resolve() for a in ("work", "exact", "counted", "results"))
 RESULTS.mkdir(parents=True, exist_ok=True)
-CPU = os.environ.get("BENCH_CPU", str(max(os.sched_getaffinity(0))))
+# A host without processor affinity (macOS) reaches the refusals below; a reading needs BENCH_CPU there.
+CPU = os.environ.get("BENCH_CPU") or (str(max(os.sched_getaffinity(0))) if hasattr(os, "sched_getaffinity") else None)
 SAMPLES = int(os.environ.get("BENCH_SAMPLES", "11"))
 if SAMPLES < 11:
     sys.exit(f"refused: {SAMPLES} samples a cell; the reading takes at least eleven")
@@ -67,6 +68,8 @@ for name in NAMES:
     for i in range(SAMPLES):
         for offset in range(len(ENGINES)):
             engine = ENGINES[(i + offset) % len(ENGINES)]
+            if CPU is None:
+                sys.exit("refused: this host reports no processor affinity; name the processor in BENCH_CPU")
             run = subprocess.run(["taskset", "-c", CPU, *command(engine, job)], cwd=WORK, env=ENV,
                                  text=True, capture_output=True, timeout=600)
             rows = list(csv.reader(run.stdout.splitlines()))

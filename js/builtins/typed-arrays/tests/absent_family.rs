@@ -5,8 +5,9 @@
 //! link non-extensible first), and reads it again at the same site. Each read
 //! is checked against a computed-key read, which no site remembers, and, in a
 //! development build, against a realm seeded to walk every time: live, after
-//! a collection, after an image round trip and in a realm restored from an
-//! image of fuel schedule 6.
+//! a collection and after an image round trip. Every build also reads in a
+//! realm restored from an image of fuel schedule 6, whose program holds only
+//! the forms a compiler of that schedule emitted.
 use exact_js_compile::compile_and_verify;
 use exact_js_syntax::Mode;
 use exact_js_vm::Realm;
@@ -128,6 +129,15 @@ fn as_schedule_6(image: &EncodedSnapshot) -> EncodedSnapshot {
     }
 }
 
+/// The program in the forms a compiler of schedule 6 emitted: an image of
+/// that schedule holds no instruction a later schedule introduced, and the
+/// verifier refuses one that does.
+fn earlier_forms(src: &str) -> <Realm as JsRealm>::VerifiedBytecode {
+    let module = exact_js_syntax::parse(src, Mode::Module, &Default::default()).unwrap();
+    let artifact = exact_js_compile::compile_artifact_with_helpers(&module).unwrap();
+    Realm::verify_bytecode(&artifact.encode()).unwrap()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Leg {
     Live,
@@ -202,8 +212,14 @@ fn every_change_that_can_make_an_absent_property_present_is_seen() {
                 let (_, code) =
                     compile_and_verify::<Realm>(&src, Mode::Module, &Default::default())
                         .unwrap_or_else(|e| panic!("{name} {link} {label}: {e:?}"));
+                let earlier = earlier_forms(&src);
                 for which in [Leg::Live, Leg::Collected, Leg::Image, Leg::Schedule6] {
-                    let direct = leg(&code, which, false);
+                    let code = if which == Leg::Schedule6 {
+                        &earlier
+                    } else {
+                        &code
+                    };
+                    let direct = leg(code, which, false);
                     if direct.0.contains(" none ") {
                         continue;
                     }
@@ -217,7 +233,7 @@ fn every_change_that_can_make_an_absent_property_present_is_seen() {
                     }
                     #[cfg(debug_assertions)]
                     {
-                        let walked = leg(&code, which, true);
+                        let walked = leg(code, which, true);
                         if walked != direct {
                             failures.push(format!("{case}: {direct:?} walking {walked:?}"));
                         }
@@ -227,11 +243,11 @@ fn every_change_that_can_make_an_absent_property_present_is_seen() {
         }
     }
     eprintln!("{cases} cases, {changed} made the property present");
-    // Every kind reaches `Object.prototype` within five links; a floor on
-    // the cases and on those that make the property present keeps the
-    // family from passing by refusing what it generates.
-    assert!(cases >= 1800, "{cases} cases");
-    assert!(changed >= 1500, "{changed} made the property present");
+    // Every kind reaches `Object.prototype` within five links; a floor for
+    // each leg on the cases and on those that make the property present
+    // keeps the family from passing by refusing what it generates.
+    assert!(cases >= 450 * 4, "{cases} cases");
+    assert!(changed >= 375 * 4, "{changed} made the property present");
     assert!(
         failures.is_empty(),
         "{} of {cases}:\n{}",

@@ -23,7 +23,7 @@ mod suspension;
 mod temporaries_tests;
 pub use modules::compile_graph;
 pub use operands::Seeds;
-pub use provenance::{compile_graph_with_provenance, Provenance};
+pub use provenance::{compile_graph_for_authoring, compile_graph_with_provenance, Provenance};
 
 /// The same verifier is used at build and by the release realm at load.
 pub fn compile_and_verify<R: JsRealm>(
@@ -38,6 +38,18 @@ pub fn compile_and_verify<R: JsRealm>(
 pub fn compile_artifact(module: &Module) -> Result<BytecodeArtifact> {
     unlinked_platform(module.analysis.required_units, &[])?;
     Compiler::new(module).module()
+}
+
+/// The artifact as a compiler before fuel schedule 10 wrote it: every
+/// captured binding in a cell, every function, class field, literal property
+/// and spread made through its helper and every `for`-`of` stepped through
+/// its protocol. It holds none of the instructions that replace them, so a
+/// test in any build can run it as a program of an earlier schedule.
+pub fn compile_artifact_with_helpers(module: &Module) -> Result<BytecodeArtifact> {
+    unlinked_platform(module.analysis.required_units, &[])?;
+    let mut compiler = Compiler::new(module);
+    compiler.helpers = true;
+    compiler.module()
 }
 
 /// Development only: the artifact as the compiler emits it with `seeds`,
@@ -95,6 +107,11 @@ struct Compiler<'a> {
     eager_arguments: bool,
     #[cfg(debug_assertions)]
     seeds: operands::Seeds,
+    /// The code of a schedule before the compiled forms': every captured
+    /// binding lives in a cell, functions, class fields, literal properties
+    /// and spreads are made through their helpers and a `for`-`of` steps
+    /// through its protocol (`compile_artifact_with_helpers`).
+    helpers: bool,
     m: &'a Module,
     p: BytecodeArtifact,
     globals: BTreeMap<Id, u32>,
@@ -207,6 +224,7 @@ impl<'a> Compiler<'a> {
             eager_arguments: false,
             #[cfg(debug_assertions)]
             seeds: Default::default(),
+            helpers: false,
             m,
             p,
             globals,
@@ -372,6 +390,17 @@ impl<'a> Compiler<'a> {
             self.p.shapes.len() as u32 - 1
         }
     }
+    /// Whether the binding lives in a cell its closures share. A captured
+    /// binding held by value lives in a register of its function, and each
+    /// closure that reads it holds a copy in its own words.
+    pub(crate) fn in_cell(&self, id: Id) -> bool {
+        let s = &self.m.symbols[id];
+        if self.seeded(|s| s.values) {
+            return false;
+        }
+        let by_value = s.by_value && (!s.redeclared || self.seeded(|s| s.redeclared_values));
+        s.captured && (!by_value || self.helpers || self.seeded(|s| s.cells))
+    }
     fn cell(&mut self, id: Id) -> Reg {
         if let Some(&r) = self.frame().locals.get(&id) {
             return r;
@@ -425,24 +454,31 @@ impl<'a> Compiler<'a> {
         if let Some(&g) = self.globals.get(&id) {
             return self.value(Op::LoadGlobal, &[g]);
         }
+        let local = self.frame().locals.contains_key(&id);
         let r = self.cell(id);
-        self.value(
-            if self.m.symbols[id].captured {
-                Op::LoadCell
-            } else {
-                Op::Move
-            },
-            &[r],
-        )
+        if self.in_cell(id) {
+            self.value(Op::LoadCell, &[r])
+        } else if local {
+            self.value(Op::Move, &[r])
+        } else {
+            // A capture held by value: the upvalue is the value.
+            r
+        }
     }
     fn write(&mut self, id: Id, v: Reg) {
         if let Some(&g) = self.globals.get(&id) {
             self.emit(Op::StoreGlobal, &[g, v]);
             return;
         }
+        if !self.in_cell(id) && !self.frame().locals.contains_key(&id) {
+            // Only its own function writes a binding that is not in a cell;
+            // the unsound seed drops the write its copies cannot see.
+            assert!(self.seeded(|s| s.values));
+            return;
+        }
         let r = self.cell(id);
         self.emit(
-            if self.m.symbols[id].captured {
+            if self.in_cell(id) {
                 Op::StoreCell
             } else {
                 Op::Move
@@ -467,12 +503,13 @@ impl<'a> Compiler<'a> {
         let mut marker = None;
         for (i, s) in self.m.symbols.iter().enumerate() {
             if !s.global && s.owner == owner && !self.frame().locals.contains_key(&i) {
-                if !general && !s.lexical && !s.captured {
+                let in_cell = self.in_cell(i);
+                if !general && !s.lexical && !in_cell {
                     let r = self.value(Op::LoadUndef, &[]);
                     self.frame().locals.insert(i, r);
                     continue;
                 }
-                if s.lexical && !s.captured && declared.contains(&i) {
+                if s.lexical && !in_cell && declared.contains(&i) {
                     // No marker, here or at its scope: a use not proven is
                     // in its dead zone (a loop's head reads it before the
                     // scope that declares it is made).
@@ -496,7 +533,7 @@ impl<'a> Compiler<'a> {
                         u
                     }
                 };
-                let r = self.value(if s.captured { Op::NewCell } else { Op::Move }, &[initial]);
+                let r = self.value(if in_cell { Op::NewCell } else { Op::Move }, &[initial]);
                 self.frame().locals.insert(i, r);
             }
         }
@@ -548,14 +585,15 @@ impl<'a> Compiler<'a> {
         for (i, p) in fun.params.iter().enumerate() {
             if let PatternKind::Id(id) = p.kind {
                 let s = &self.m.symbols[id];
-                if !s.captured && !s.lexical && !s.global && !self.seeded(|s| s.copy_operands) {
+                if !self.in_cell(id) && !s.lexical && !s.global && !self.seeded(|s| s.copy_operands)
+                {
                     self.frame().locals.insert(id, i as u32 + 1);
                 }
             }
         }
         if let Some(id) = fun.receiver {
             let s = &self.m.symbols[id];
-            if !s.captured && !s.lexical && !s.global && !self.seeded(|s| s.copy_operands) {
+            if !self.in_cell(id) && !s.lexical && !s.global && !self.seeded(|s| s.copy_operands) {
                 self.frame().locals.insert(id, 0);
             }
         }
@@ -633,21 +671,39 @@ impl<'a> Compiler<'a> {
             .iter()
             .take_while(|p| !matches!(p.kind, PatternKind::Default(..)))
             .count() as f64;
-        // Each argument of the helper is made in its place in the call's window.
-        let key = self.string(b"\0function");
-        let target = self.value(Op::CoreGlobal, &[key]);
-        let base = self.regs(5);
-        let closure = self.make_closure(idx, free);
-        self.into(closure, base);
-        let name = self.text(fun.display_name.as_bytes());
-        self.into(name, base + 1);
-        let length = self.number(length);
-        self.into(length, base + 2);
-        let source = self.text(fun.source.as_bytes());
-        self.into(source, base + 3);
-        let constructable = self.value(Op::LoadBool, &[u32::from(fun.constructable)]);
-        self.into(constructable, base + 4);
-        let function = self.value(Op::Call, &[target, base, 5]);
+        let function = if self.helpers || self.seeded(|s| s.function_helper) {
+            // Each argument of the helper is made in its place in the call's window.
+            let key = self.string(b"\0function");
+            let target = self.value(Op::CoreGlobal, &[key]);
+            let base = self.regs(5);
+            let closure = self.make_closure(idx, free);
+            self.into(closure, base);
+            let name = self.text(fun.display_name.as_bytes());
+            self.into(name, base + 1);
+            let length = self.number(length);
+            self.into(length, base + 2);
+            let source = self.text(fun.source.as_bytes());
+            self.into(source, base + 3);
+            let constructable = self.value(Op::LoadBool, &[u32::from(fun.constructable)]);
+            self.into(constructable, base + 4);
+            self.value(Op::Call, &[target, base, 5])
+        } else {
+            // One instruction makes the function from a window of its
+            // captures, name and source (LLP 1189 §12.5).
+            let captures = free.len() as u32;
+            let base = self.regs(captures + 2);
+            for (i, id) in free.iter().enumerate() {
+                let r = self.cell(*id);
+                self.into(r, base + i as u32);
+            }
+            let name = self.text(fun.display_name.as_bytes());
+            self.into(name, base + captures);
+            let source = self.text(fun.source.as_bytes());
+            self.into(source, base + captures + 1);
+            let constructs = fun.constructable || self.seeded(|s| s.functions_construct);
+            let form = 2 * length as u32 + u32::from(constructs);
+            self.value(Op::NewFunction, &[idx, base, captures + 2, form])
+        };
         Ok(if fun.generator {
             let asynchronous = self.value(Op::LoadBool, &[u32::from(fun.asynchronous)]);
             self.call_core(b"\0generatorFunction", &[function, asynchronous])

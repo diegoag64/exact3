@@ -739,6 +739,51 @@ impl Realm {
                 words.extend_from_slice(&self.regs[base + c as usize..base + (c + d) as usize]);
                 self.record(K::Closure, &words, None)?
             }
+            NewFunction => {
+                // The verifier proved the window holds the name and the
+                // source after the function's captures.
+                let (first, captures) = (base + c as usize, d as usize - 2);
+                let (name, source) = (self.regs[first + captures], self.regs[first + captures + 1]);
+                if !self.kind_matches(name, K::String) || !self.kind_matches(source, K::String) {
+                    return Err(type_error());
+                }
+                let fields = [
+                    V::UNDEFINED,
+                    name,
+                    V::int((e >> 1) as i32),
+                    source,
+                    V::bool(e & 1 != 0),
+                ];
+                // The record of a function of few captures is laid out
+                // without a vector. Each batch of captures is paid for
+                // before it is copied, and the vector grows only for a
+                // batch paid for.
+                let (mut few, mut many) = ([V::UNDEFINED; 14], Vec::new());
+                let total = captures + 1 + functions::FUNCTION_FIELDS;
+                if let Some(words) = few.get_mut(..total) {
+                    self.pay_sized(captures)?;
+                    self.doing(captures);
+                    words[0] = V::int(b as i32);
+                    words[1..=captures].copy_from_slice(&self.regs[first..first + captures]);
+                    words[captures + 1..].copy_from_slice(&fields);
+                    self.record(K::Closure, words, None)?
+                } else {
+                    for at in (0..captures).step_by(work::BATCH) {
+                        let batch = work::BATCH.min(captures - at);
+                        self.pay_sized(batch)?;
+                        self.doing(batch);
+                        many.reserve(batch + usize::from(at == 0));
+                        if at == 0 {
+                            many.push(V::int(b as i32));
+                        }
+                        many.extend_from_slice(&self.regs[first + at..first + at + batch]);
+                        self.holding(many.capacity());
+                    }
+                    many.reserve_exact(fields.len());
+                    many.extend_from_slice(&fields);
+                    self.record(K::Closure, &many, None)?
+                }
+            }
             LoadUpvalue => self.word(closure, K::Closure, 1 + b as usize)?,
             Call | CallMethod | CallConstructor => {
                 let mut target = reg(b);

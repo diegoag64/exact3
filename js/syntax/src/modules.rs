@@ -423,6 +423,8 @@ fn link_impl(
                     owner: parts[target].root,
                     global: true,
                     captured: false,
+                    by_value: false,
+                    redeclared: false,
                     immutable: true,
                     lexical: false,
                 });

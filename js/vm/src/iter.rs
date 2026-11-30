@@ -1,4 +1,5 @@
 use super::*;
+use exact_js_builtins_core::{Group, Operation};
 use heap::type_error;
 use seam::Key;
 use suspension::Resume;
@@ -329,6 +330,54 @@ impl Realm {
         self.array_like_length_number(object, host)
             .map(|length| length as u64)
     }
+    /// Whether calling `f` runs the core operation `operation`: `f` is that
+    /// built-in, as a call resolves it.
+    fn runs(&self, f: V, operation: (Group, Operation)) -> Run<bool> {
+        Ok(self.builtin_identity(f)?.unwrap_or(f).core_operation() == Some(operation))
+    }
+
+    /// Whether stepping `iterator` gives what calling `next` on it and
+    /// reading `done` and `value` of the result would (LLP 1189 §12.5): it is
+    /// an engine iterator and `next` is the engine's, which steps it and
+    /// answers a new ordinary object of those two data properties.
+    pub(super) fn steps_natively(&self, iterator: V, next: V) -> Run<bool> {
+        Ok(self.kind_matches(iterator, K::Iterator)
+            && !self.seeded(counts::Seed::IterationProtocol)
+            && (self.seeded(counts::Seed::IteratorNextUnread)
+                || self.runs(next, (Group::Iterator, Operation::Next))?))
+    }
+
+    /// The iterator `method` would make of `array`, where no program can
+    /// tell that `method` was not called and the iterator's `next` not read
+    /// (LLP 1189 §12.5); otherwise undefined. `array` is an array, whose
+    /// iteration no getter or trap can observe; `method` is the engine's
+    /// `values`, which makes this record and does nothing else; and `next`,
+    /// which a new iterator has only from the iterators' prototype, is that
+    /// prototype's own property holding the engine's.
+    pub(super) fn array_iteration(&mut self, array: V, method: V) -> Run<V> {
+        if !self.kind_matches(array, K::Array)
+            || !self.runs(method, (Group::Array, Operation::Values))?
+            || self.seeded(counts::Seed::IterationProtocol)
+        {
+            return Ok(V::UNDEFINED);
+        }
+        // Until an iterator's prototype is first read no program holds it.
+        if let Some(&prototype) = self.state.intrinsics.get(&intrinsics::ITERATOR) {
+            let engine = match self.property(prototype, Key::Name(b"next"))? {
+                Some((_, next)) => self.runs(next, (Group::Iterator, Operation::Next))?,
+                None => false,
+            };
+            if !engine && !self.seeded(counts::Seed::IteratorNextUnread) {
+                return Ok(V::UNDEFINED);
+            }
+        }
+        self.record(
+            K::Iterator,
+            &[array, V::int(arrays::ITER_VALUES), V::int(0)],
+            None,
+        )
+    }
+
     pub(super) fn array_iterator_next(&mut self, iter: V, host: &mut dyn Host) -> Run<Option<V>> {
         let object = self.word(iter, K::Iterator, 0)?;
         if object == V::UNDEFINED {
@@ -531,5 +580,54 @@ impl Realm {
             }
             _ => Err(type_error()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exact_js_vm_api::bytecode::{BytecodeArtifact, Function, Op};
+
+    struct NoHost;
+    impl Host for NoHost {
+        fn call_sync(&mut self, _: u32, _: Vec<HostArg>) -> Result<HostValue, String> {
+            panic!("unexpected host call")
+        }
+
+        fn post(&mut self, _: RequestId, _: u32, _: Vec<HostArg>) {
+            panic!("unexpected host request")
+        }
+    }
+
+    /// A loop the engine steps counts its turns in a register the step
+    /// requires to be an index (LLP 1189 §12.5). The count stops at the
+    /// largest index, so the step after it is not refused: a loop over an
+    /// engine iterator takes any number of turns.
+    #[test]
+    fn a_step_past_the_largest_index_continues() {
+        let mut r = Realm::new(Limits::default(), SessionInputs::default());
+        r.remaining = 1_000_000;
+        // Steps the iterator in register 0 twice, counting in register 1,
+        // and answers the second element.
+        let mut run = Function::new("run", 4);
+        run.emit(Op::IteratorStep, &[2, 0, 1, 3]);
+        run.emit(Op::IteratorStep, &[2, 0, 1, 3]);
+        run.emit(Op::Return, &[2]);
+        let program = Realm::verify_bytecode(&BytecodeArtifact::new(vec![run]).encode()).unwrap();
+        r.constant_strings = program.0.empty_string_cache();
+        r.state.program = Some(program);
+        let array = r.record(K::Array, &[V::int(5), V::int(6)], None).unwrap();
+        r.root(array).unwrap();
+        let iterator = r
+            .record(
+                K::Iterator,
+                &[array, V::int(arrays::ITER_VALUES), V::int(0)],
+                None,
+            )
+            .unwrap();
+        r.root(iterator).unwrap();
+        let turns = V::number(f64::from(u32::MAX));
+        let second = r.run(0, V::UNDEFINED, &[iterator, turns], &mut NoHost);
+        assert_eq!(second.ok(), Some(V::int(6)));
     }
 }

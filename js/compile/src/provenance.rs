@@ -20,8 +20,28 @@ pub fn compile_graph_with_provenance<'a>(
     graph: &'a Graph,
     entries: &[HostEntry<'a>],
 ) -> Result<(BytecodeArtifact, Provenance)> {
+    graph_with_provenance(graph, entries, false)
+}
+
+/// The artifact an author module is encoded from, for the schedule it
+/// selects (`encode_for_authoring`): that schedule is earlier than the
+/// compiled forms', so the artifact is the earlier compiler's, with every
+/// captured binding in a cell and every form made through its helper.
+pub fn compile_graph_for_authoring<'a>(
+    graph: &'a Graph,
+    entries: &[HostEntry<'a>],
+) -> Result<(BytecodeArtifact, Provenance)> {
+    graph_with_provenance(graph, entries, true)
+}
+
+fn graph_with_provenance<'a>(
+    graph: &'a Graph,
+    entries: &[HostEntry<'a>],
+    helpers: bool,
+) -> Result<(BytecodeArtifact, Provenance)> {
     exact_js_syntax::nesting::on_large_stack(|| {
         let mut compiler = Compiler::new(&graph.program);
+        compiler.helpers = helpers;
         install_entries(&mut compiler, graph, entries)?;
         compiler.provenance = Some(Provenance::default());
         compiler.graph_with_provenance(graph)

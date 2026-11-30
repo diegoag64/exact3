@@ -211,6 +211,19 @@ impl IntlProvider for Rebound {
     }
 }
 
+/// The schedule whose internationalisation state a program of `schedule`
+/// has. The compiled forms' schedule changes only the compiler (LLP 1189
+/// §12.5), so it has the state of the schedules before the authors', the
+/// one schedule that negotiates the collator locale.
+pub(crate) fn intl_schedule(schedule: u32) -> u32 {
+    use exact_js_vm_api::bytecode::AUTHORING_SCHEDULE;
+    if schedule > AUTHORING_SCHEDULE {
+        AUTHORING_SCHEDULE - 1
+    } else {
+        schedule
+    }
+}
+
 impl Realm {
     /// Links the provider. Once a program that selects the unit has loaded, the provider is
     /// bound: offering one with another data identity makes every later Intl operation and
@@ -219,7 +232,8 @@ impl Realm {
         let bound = self.intl_selected().then_some(self.state.intl).flatten();
         match bound {
             Some(old)
-                if old.image_id(self.fuel_version()) != provider.image_id(self.fuel_version()) =>
+                if old.image_id(intl_schedule(self.fuel_version()))
+                    != provider.image_id(intl_schedule(self.fuel_version())) =>
             {
                 self.state.intl = Some(&REBOUND)
             }
@@ -358,8 +372,10 @@ impl Realm {
 }
 
 impl IntlContext<'_> {
+    /// The schedule whose internationalisation state the program has
+    /// (`intl_schedule`).
     pub fn fuel_schedule(&self) -> u32 {
-        self.realm.fuel_version()
+        intl_schedule(self.realm.fuel_version())
     }
 
     pub fn inputs(&self) -> Run<&SessionInputs> {

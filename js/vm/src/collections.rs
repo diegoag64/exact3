@@ -441,14 +441,17 @@ impl Realm {
             row
         } else {
             let (mut start, mut end) = (0, layout.rows);
+            // Each step of the search reads one word where it stands.
             while start < end {
-                self.spend(1)?;
+                if !self.seeded(counts::Seed::WorkUnpaid) {
+                    self.spend(1)?;
+                }
+                self.doing(1);
                 let mid = start + (end - start) / 2;
-                let seq = self
-                    .state
-                    .heap
-                    .words(obj)?
-                    .nth(layout.key(mid) - 1)
+                let words = self.state.heap.bytes(obj)?.as_chunks::<8>().0;
+                let seq = words
+                    .get(layout.key(mid) - 1)
+                    .map(|word| V::word(u64::from_le_bytes(*word)))
                     .and_then(position)
                     .ok_or_else(type_error)?;
                 if seq < index {
@@ -460,7 +463,10 @@ impl Realm {
             start
         };
         while row < layout.rows {
-            self.spend(1)?;
+            if !self.seeded(counts::Seed::WorkUnpaid) {
+                self.spend(1)?;
+            }
+            self.doing(1);
             let at = layout.key(row);
             let words = self.state.heap.bytes(obj)?.as_chunks::<8>().0;
             let index = layout.insertion_index(row, words).ok_or_else(type_error)?;

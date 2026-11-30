@@ -210,7 +210,9 @@ const ARGUMENTS: &str = "export function main(n) {
     return k;
 }";
 
-const FIELDS: &str = "class Box { v = 1; w = 2; }
+// Neither initialiser is a constant, so each field is defined on its own: a
+// run of constant fields is one instruction (LLP 1189 §12.5).
+const FIELDS: &str = "class Box { v = 1 + 0; w = 2 + 0; }
 export function main(n) {
     let k = 0;
     for (let i = 0; i < n; i++) k += new Box().w;

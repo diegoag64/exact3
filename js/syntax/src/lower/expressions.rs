@@ -52,6 +52,8 @@ impl Lower<'_> {
             owner: self.owner,
             global: false,
             captured: false,
+            by_value: false,
+            redeclared: false,
             immutable: true,
             lexical: false,
         });
@@ -110,6 +112,9 @@ impl Lower<'_> {
         self.asynchronous = f.r#async;
         self.owner = self.scope_base + f.scope_id.get().unwrap().index();
         let receiver = self.hidden("this");
+        // A receiver is written once, at entry, except a derived
+        // constructor's, which `super` binds when it returns.
+        self.symbol_mut(receiver).by_value = !derived;
         self.receiver = Some(receiver);
         if derived {
             self.checked_receivers.insert(receiver);
@@ -265,6 +270,7 @@ impl Lower<'_> {
                     } else {
                         self.owner = init_scope;
                         let receiver = *init_receiver.get_or_insert_with(|| self.hidden("this"));
+                        self.symbol_mut(receiver).by_value = true;
                         self.receiver = Some(receiver);
                         let init_key = if let Some(id) = captured_key {
                             Key::Computed(Box::new(at(&f.key, self.implicit(id))))

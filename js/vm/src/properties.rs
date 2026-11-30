@@ -388,6 +388,20 @@ impl Realm {
         include_symbols: bool,
         enumerable: bool,
     ) -> Run<Vec<(V, Option<usize>)>> {
+        self.key_slots(object, include_symbols, enumerable, false)
+    }
+
+    /// The keys of `object` with their slots. With `paid`, the keys of a
+    /// sparse array are paid for a batch at a time before they are read, as
+    /// a spread of fuel schedule 10 does (LLP 1189 §12.5); the helpers every
+    /// schedule has read them unpaid, as they always have.
+    pub(super) fn key_slots(
+        &mut self,
+        object: V,
+        include_symbols: bool,
+        enumerable: bool,
+        paid: bool,
+    ) -> Run<Vec<(V, Option<usize>)>> {
         if object.handle_id(K::ModuleNamespace).is_some() {
             let keys = self.namespace_keys(object, include_symbols && !enumerable)?;
             if enumerable {
@@ -422,8 +436,18 @@ impl Realm {
             let dense = kind != Some(K::Array)
                 || self.state.heap.get(base)?.elements != ElementKind::Dictionary;
             if !dense {
-                for key in self.state.heap.words(base)?.skip(1).step_by(2) {
-                    sparse.push(Self::index(key).ok_or_else(type_error)?);
+                let count = self.state.heap.bytes(base)?.len() / 16;
+                for at in (0..count).step_by(work::BATCH) {
+                    let batch = work::BATCH.min(count - at);
+                    if paid {
+                        self.pay_sized(batch)?;
+                    }
+                    self.doing(batch);
+                    let words = self.state.heap.bytes(base)?.as_chunks::<8>().0;
+                    for word in words[1 + 2 * at..].iter().step_by(2).take(batch) {
+                        let key = V::word(u64::from_le_bytes(*word));
+                        sparse.push(Self::index(key).ok_or_else(type_error)?);
+                    }
                 }
             }
             for i in (0..if dense { length } else { 0 }).chain(sparse) {

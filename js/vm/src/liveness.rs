@@ -58,6 +58,9 @@ fn defines(op: Op) -> bool {
             | NewCell
             | LoadCell
             | NewClosure
+            | NewFunction
+            | ArrayIterator
+            | NativeIterator
             | LoadUpvalue
             | LoadGlobal
             | NewObject

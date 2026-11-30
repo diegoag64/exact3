@@ -17,6 +17,92 @@ impl DerivedFields {
 }
 
 impl Realm {
+    /// Defines on `object`, in order, the fields layout `layout` names, with
+    /// the values in the registers from `first` (LLP 1189 §12.5). An ordinary
+    /// object or instance that has no property and no attribute row takes
+    /// the layout's shape and the values in one record, which is what
+    /// defining each new key in turn leaves; any other object has each field
+    /// defined as the `\0publicField` helper defines it.
+    pub(super) fn define_fields(
+        &mut self,
+        object: V,
+        layout: usize,
+        first: usize,
+        host: &mut dyn Host,
+    ) -> Run<()> {
+        let program = self.program()?;
+        let keys = &program.shapes[layout];
+        self.pay_sized(keys.len())?;
+        let shape = self.state.layouts[layout];
+        let assign = self.seeded(counts::Seed::FieldsAssign);
+        // A shape names at most 64 properties; a longer layout is a
+        // dictionary's.
+        let mut pairs = [V::UNDEFINED; 128];
+        if let (Some(own), Some(pairs), false) = (
+            self.empty_plain(object)?,
+            pairs.get_mut(..2 * keys.len()),
+            shape == shape::DICTIONARY
+                || self.state.shapes.full()
+                || assign
+                || self.seeded(counts::Seed::FieldDefine),
+        ) {
+            for (pair, value) in pairs.chunks_exact_mut(2).zip(&self.regs[first..]) {
+                pair[1] = *value;
+            }
+            #[cfg(debug_assertions)]
+            counts::bump(&self.state.counts.ordinary_fields, keys.len() as u64);
+            self.doing(keys.len());
+            self.pack_object(shape, pairs, Some(own))?;
+            return Ok(());
+        }
+        // Each field's name is rooted while that field is defined, no longer.
+        let base = self.roots.len();
+        for (i, &id) in keys.iter().enumerate() {
+            let verify::Literal::String(bytes) = &program.constants[id as usize] else {
+                unreachable!("a shape names string constants")
+            };
+            self.doing(1);
+            let name = self.constant_string(id as usize, bytes)?;
+            self.root(name)?;
+            let value = self.regs[first + i];
+            if assign {
+                self.assign_property(object, name, value, host)?;
+            } else {
+                self.class_operation(Op::PublicField, &[object, name, value], host)?;
+            }
+            self.roots.truncate(base);
+        }
+        Ok(())
+    }
+
+    /// The storage of an ordinary object or instance that has no attribute
+    /// row and is no view: it is extensible, and each of its properties is
+    /// writable, enumerable and configurable.
+    pub(super) fn plain_storage(&self, object: V) -> Run<Option<V>> {
+        let own = match object.reference() {
+            Some((K::Object, _)) => object,
+            Some((K::Instance, id)) if !self.state.attributes.contains_key(&id) => {
+                self.word(object, K::Instance, 0)?
+            }
+            _ => return Ok(None),
+        };
+        let Some((K::Object, id)) = own.reference() else {
+            return Ok(None);
+        };
+        Ok(
+            (!self.state.attributes.contains_key(&id) && !self.state.views.contains_key(&id))
+                .then_some(own),
+        )
+    }
+
+    /// Such storage with no property, so every key is new to it.
+    pub(super) fn empty_plain(&self, object: V) -> Run<Option<V>> {
+        Ok(match self.plain_storage(object)? {
+            Some(own) if self.object_shape(own)? == shape::ShapeId(0) => Some(own),
+            _ => None,
+        })
+    }
+
     pub(super) fn class_operation(&mut self, op: Op, args: &[V], host: &mut dyn Host) -> Run<V> {
         let object = arg(args, 0);
         let key = arg(args, 1);

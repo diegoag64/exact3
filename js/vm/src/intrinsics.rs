@@ -5,7 +5,7 @@ use seam::Key;
 
 const TYPED: u32 = 1 << 16;
 const PROTOTYPE: u32 = 1 << 17;
-const ITERATOR: u32 = 1 << 18;
+pub(super) const ITERATOR: u32 = 1 << 18;
 /// `%Array.prototype.values%`, the realm's original, from fuel schedule 6.
 const ARRAY_VALUES: u32 = (1 << 18) | 11;
 

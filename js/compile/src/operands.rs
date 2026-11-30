@@ -52,6 +52,33 @@ pub struct Seeds {
     /// later operands are evaluated is its local's own register even where
     /// they write it.
     pub hold_always: bool,
+    /// Every captured binding lives in a cell its closures share (stage C3).
+    pub cells: bool,
+    /// Unsound, for the family that must refuse it: every captured binding
+    /// is held by value, whatever assigns it and wherever its closures are
+    /// made.
+    pub values: bool,
+    /// Unsound, for the differential that must refuse it: a parameter a
+    /// later `var` or function declaration names again is held by value, as
+    /// if that declaration wrote nothing.
+    pub redeclared_values: bool,
+    /// A function is made by `NewClosure` and completed by the `\0function`
+    /// helper.
+    pub function_helper: bool,
+    /// Unsound, for the family that must refuse it: every function is made
+    /// as one that constructs.
+    pub functions_construct: bool,
+    /// Every class field is defined by its own call of the `\0publicField`
+    /// helper.
+    pub field_helper: bool,
+    /// Unsound, for the family that must refuse it: a run of class fields
+    /// takes fields whose initialisers are not constants, so they are all
+    /// evaluated before the first field is defined.
+    pub field_runs_any: bool,
+    /// An object literal with a spread calls the `\0copyDataProperties`
+    /// helper for each spread and the `\0publicField` helper for each named
+    /// property.
+    pub literal_helpers: bool,
 }
 
 impl<'a> Compiler<'a> {
@@ -95,7 +122,7 @@ impl<'a> Compiler<'a> {
         let symbol = &self.m.symbols[id];
         if self.seeded(|s| s.copy_operands)
             || symbol.global
-            || symbol.captured
+            || self.in_cell(id)
             || self.frame().lazy_arguments == Some(id)
         {
             return None;
@@ -108,6 +135,17 @@ impl<'a> Compiler<'a> {
     /// The dead-zone check of a read of `id` whose value is in `r`.
     pub(super) fn check(&mut self, id: Id, r: Reg) {
         if !self.m.symbols[id].lexical || self.proven(id) {
+            return;
+        }
+        // A closure holds by value only a binding whose declaration had run
+        // when the closure was made, so its copy is never the marker.
+        let symbol = &self.m.symbols[id];
+        if symbol.captured
+            && !symbol.global
+            && !self.in_cell(id)
+            && !self.frame().locals.contains_key(&id)
+            && !self.seeded(|s| s.check_bindings || s.values)
+        {
             return;
         }
         let class = self.error_slot("ReferenceError");
@@ -189,7 +227,7 @@ impl<'a> Compiler<'a> {
     /// `id` after its check.
     pub(super) fn store_local(&mut self, id: Id, value: Reg) -> bool {
         let symbol = &self.m.symbols[id];
-        if symbol.global || symbol.captured || symbol.immutable {
+        if symbol.global || self.in_cell(id) || symbol.immutable {
             return false;
         }
         let Some(&r) = self.frame().locals.get(&id) else {

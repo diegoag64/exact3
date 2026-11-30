@@ -23,7 +23,7 @@ impl Realm {
                 self.append_iterator(array, x, host)?;
                 Ok(array)
             }
-            Op::CopyDataProperties => self.copy_data(x, y, &[], host),
+            Op::CopyDataProperties => self.copy_data(x, y, &[], false, host),
             Op::ObjectRest => {
                 Self::require_coercible(x)?;
                 let target = self.empty_object()?;
@@ -32,7 +32,7 @@ impl Realm {
                 for key in &mut excluded {
                     *key = self.to_property_key(*key, host)?;
                 }
-                self.copy_data(target, x, &excluded, host)
+                self.copy_data(target, x, &excluded, false, host)
             }
             Op::RequireCoercible => Self::require_coercible(x),
             Op::MemberName => {
@@ -135,14 +135,64 @@ impl Realm {
         Err(error)
     }
 
-    fn copy_data(&mut self, target: V, source: V, excluded: &[V], host: &mut dyn Host) -> Run<V> {
+    /// Copies onto `target` the own enumerable properties of `source`, as
+    /// the `\0copyDataProperties` helper does (LLP 1189 §12.5). Where
+    /// `target` has no property and `source` is plain shaped storage none of
+    /// whose slots holds an accessor, every property of `source` is an
+    /// enumerable data property the helper would read without running any
+    /// code and define as new: `target` takes the shape and the values in
+    /// one record. Any other pair runs the helper's code.
+    pub(super) fn spread_object(&mut self, target: V, source: V, host: &mut dyn Host) -> Run<()> {
+        let storage = if self.seeded(counts::Seed::SpreadAttributeRows) {
+            self.own_object(source)
+                .ok()
+                .filter(|own| self.kind_matches(*own, K::Object))
+        } else {
+            self.plain_storage(source)?
+        };
+        if let (Some(empty), Some(own)) = (self.empty_plain(target)?, storage) {
+            let shape = self.object_shape(own)?;
+            if shape != shape::DICTIONARY && !self.seeded(counts::Seed::SpreadHelper) {
+                let fields = self.field_count(own)?;
+                self.pay_sized(fields)?;
+                self.doing(fields);
+                let pairs = self.shaped_pairs(own)?;
+                let accessor = |value: &V| value.handle_id(K::Getter).is_some();
+                if pairs.is_empty() {
+                    return Ok(());
+                }
+                if !pairs.iter().any(accessor) || self.seeded(counts::Seed::SpreadAccessors) {
+                    self.pack_object(shape, &pairs, Some(empty))?;
+                    return Ok(());
+                }
+            }
+        }
+        self.copy_data(target, source, &[], true, host).map(drop)
+    }
+
+    /// With `paid`, a sparse source's keys are paid for before they are
+    /// read (`key_slots`).
+    fn copy_data(
+        &mut self,
+        target: V,
+        source: V,
+        excluded: &[V],
+        paid: bool,
+        host: &mut dyn Host,
+    ) -> Run<V> {
         if matches!(source, V::NULL | V::UNDEFINED) {
             return Ok(target);
         }
-        let keys = self.internal_keys(source, true, false, host)?;
+        let keys = if paid && source.handle_id(K::Proxy).is_none() {
+            let slots = self.key_slots(source, true, false, true)?;
+            slots.into_iter().map(|(key, _)| key).collect()
+        } else {
+            self.internal_keys(source, true, false, host)?
+        };
         let base = self.roots.len();
         'keys: for key in keys {
             self.spend(1)?;
+            self.doing(1);
             self.spend(excluded.len() as u64)?;
             for &excluded in excluded {
                 if self.same_value(excluded, key)? {
@@ -160,5 +210,51 @@ impl Realm {
             }
         }
         Ok(target)
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+
+    struct NoHost;
+    impl Host for NoHost {
+        fn call_sync(&mut self, _: u32, _: Vec<HostArg>) -> Result<HostValue, String> {
+            panic!("unexpected host call")
+        }
+
+        fn post(&mut self, _: RequestId, _: u32, _: Vec<HostArg>) {
+            panic!("unexpected host request")
+        }
+    }
+
+    /// A slot that holds an accessor is read, never copied, though its
+    /// object has no attribute row, as only hand-assembled code leaves one:
+    /// the copy holds the value the accessor gave. The seed that copies
+    /// slots as they stand leaves the accessor in the copy.
+    #[test]
+    fn seeded_a_spread_reads_an_accessor_slot() {
+        for seeded in [false, true] {
+            let mut r = Realm::new(Limits::default(), SessionInputs::default());
+            if seeded {
+                r.seed(counts::Seed::SpreadAccessors);
+            }
+            r.remaining = 1_000_000;
+            let accessor = r
+                .record(K::Getter, &[V::UNDEFINED, V::UNDEFINED], None)
+                .unwrap();
+            r.root(accessor).unwrap();
+            let source = r.empty_object().unwrap();
+            r.root(source).unwrap();
+            r.named(source, b"a", accessor).unwrap();
+            r.named(source, b"b", V::int(2)).unwrap();
+            let target = r.empty_object().unwrap();
+            r.root(target).unwrap();
+            r.spread_object(target, source, &mut NoHost).unwrap();
+            let read =
+                |r: &mut Realm, key: &[u8]| r.property(target, Key::Name(key)).unwrap().unwrap().1;
+            assert_eq!(read(&mut r, b"b"), V::int(2));
+            assert_eq!(read(&mut r, b"a") == V::UNDEFINED, !seeded);
+        }
     }
 }

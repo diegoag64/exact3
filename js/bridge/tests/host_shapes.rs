@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use exact_js_compile::compile_graph_with_provenance;
+use exact_js_compile::compile_graph_for_authoring;
 use exact_js_syntax::modules::{link, Source};
 use exact_js_vm::Realm;
 use exact_js_vm_api::{platform::DeclaredHostEntry, *};
@@ -44,7 +44,7 @@ fn realm(source: &str, shapes: &[Shape]) -> Realm {
         operation: 77,
         asynchronous: true,
     };
-    let (artifact, _) = compile_graph_with_provenance(&graph, &[entry.binding()]).unwrap();
+    let (artifact, _) = compile_graph_for_authoring(&graph, &[entry.binding()]).unwrap();
     let bytes = Realm::encode_with_host_entries(&artifact, &[entry]).unwrap();
     let mut realm = Realm::new(Limits::default(), Default::default());
     realm.load(Realm::verify_bytecode(&bytes).unwrap()).unwrap();

@@ -3,6 +3,7 @@ use crate::{hir as h, Analysis, Diagnostic, Result};
 use oxc_ast::ast::*;
 use oxc_semantic::{Scoping, Semantic};
 use oxc_span::GetSpan;
+mod captures;
 mod expressions;
 type R<T> = Result<T>;
 fn unsupported<T>(node: &impl GetSpan, what: &str) -> R<T> {
@@ -67,13 +68,16 @@ pub(super) fn chunk(
         .map(|id| {
             let scope = scopes.symbol_scope_id(id);
             let home = owner(scope);
+            let global = scope == scopes.root_scope_id();
             h::Symbol {
                 name: scopes.symbol_name(id).to_owned(),
                 owner: home.index() + scope_base,
-                global: scope == scopes.root_scope_id(),
+                global,
                 captured: scopes
                     .get_resolved_references(id)
                     .any(|r| owner(r.scope_id()) != home),
+                by_value: !global && captures::held_by_value(s, id, home),
+                redeclared: !scopes.symbol_redeclarations(id).is_empty(),
                 immutable: scopes.symbol_flags(id).is_const_variable(),
                 lexical: scopes.symbol_flags(id).is_block_scoped(),
             }
@@ -140,6 +144,8 @@ impl Lower<'_> {
                 owner: self.scope_base,
                 global: true,
                 captured: false,
+                by_value: false,
+                redeclared: false,
                 immutable: true,
                 lexical: false,
             });
@@ -243,6 +249,8 @@ impl Lower<'_> {
             owner: self.scope_base,
             global: true,
             captured: false,
+            by_value: false,
+            redeclared: false,
             immutable: true,
             lexical: true,
         });
@@ -419,6 +427,8 @@ impl Lower<'_> {
                         owner: self.scope_base,
                         global: true,
                         captured: false,
+                        by_value: false,
+                        redeclared: false,
                         immutable: true,
                         lexical: true,
                     });

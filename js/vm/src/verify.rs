@@ -98,7 +98,7 @@ fn verify(bytes: &[u8], linked: u32, checkpoint: bool) -> Checked<VerifiedByteco
     require(r.word()? == VERSION, "bytecode version")?;
     let fuel_version = r.word()?;
     require(
-        (PROGRAM_SCHEDULES..=AUTHORING_SCHEDULE).contains(&fuel_version)
+        (PROGRAM_SCHEDULES..=FUEL_VERSION).contains(&fuel_version)
             || (checkpoint && (3..FUEL_VERSION).contains(&fuel_version)),
         "fuel table version",
     )?;
@@ -238,6 +238,10 @@ fn verify(bytes: &[u8], linked: u32, checkpoint: bool) -> Checked<VerifiedByteco
             let wide = first == WIDE;
             let op = Op::decode(if wide { stream.byte()? } else { first })
                 .ok_or_else(|| invalid("unknown opcode"))?;
+            require(
+                op.since() <= fuel_version,
+                "instruction is newer than the fuel schedule",
+            )?;
             let required = match op {
                 Op::TypedGlobal
                 | Op::NewArrayBuffer
@@ -295,6 +299,14 @@ fn verify(bytes: &[u8], linked: u32, checkpoint: bool) -> Checked<VerifiedByteco
                 };
             }
             reserved_store |= op == Op::StoreGlobal && (2..=4).contains(&args[0]);
+            if op == Op::DefineFields {
+                // A run is at most the 64 fields a shape names, so it is
+                // one batch of work.
+                require(
+                    shapes[args[1] as usize].len() == args[3] as usize && args[3] <= 64,
+                    "one value for each of at most 64 fields",
+                )?;
+            }
             if matches!(op, Op::CoreGlobal | Op::ErrorConstructor) {
                 let Literal::String(name) = &constants[args[1] as usize] else {
                     return Err(invalid("builtin key"));
@@ -463,6 +475,15 @@ fn verify(bytes: &[u8], linked: u32, checkpoint: bool) -> Checked<VerifiedByteco
                 require(
                     inst.args[3] == functions[inst.args[1] as usize].captures,
                     "closure capture count",
+                )?
+            }
+            // A function's window is its captures, then its name and source;
+            // its length is an index.
+            if inst.op == Op::NewFunction {
+                require(
+                    inst.args[3].checked_sub(2) == Some(functions[inst.args[1] as usize].captures)
+                        && inst.args[4] >> 1 <= i32::MAX as u32,
+                    "function capture count",
                 )?
             }
         }
