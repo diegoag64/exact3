@@ -1,6 +1,6 @@
 //! A publication against the public entry it follows, a status load against the pre-turn
 //! snapshot, a discard against what its attempt wrote, a retry against what changed, and a
-//! window ahead of the settled head against the edit it waits on (LLP 1172.026.006 §4–6).
+//! window at the posted edit's successor against the edit it holds (LLP 1172.026.006 §4–6).
 mod support;
 use exact_collection_api::origin::Uncertain;
 use exact_collection_door::Write;
@@ -186,9 +186,10 @@ fn a_later_edge_reads_the_status_an_earlier_edge_wrote_as_it_was_before_the_turn
             other => panic!("{other:?}"),
         })
         .collect();
+    // Each edge's add enters the list in its turn, so the edges, reached again, run again.
     assert_eq!(
         titles,
-        ["first", "false"],
+        ["first", "first", "first", "false", "false", "false", "false"],
         "a status load in a write argument sees the pre-turn snapshot"
     );
 }
@@ -197,7 +198,7 @@ fn a_later_edge_reads_the_status_an_earlier_edge_wrote_as_it_was_before_the_turn
 fn a_discarded_busy_attempt_owes_back_only_the_result_it_wrote() {
     let actions = concat!(
         "  action edgeSave\n",
-        "    write edged = notes.add(Note(title=\"edge\"))\n",
+        "    write edged = notes.remove(\"absent\")\n",
         "  action edgeTrap\n",
         "    zero = range(1 / zero).length\n",
     );
@@ -207,19 +208,21 @@ fn a_discarded_busy_attempt_owes_back_only_the_result_it_wrote() {
         "      button \"Edge\" press=edgeSave testId=\"edge\"\n      button \"Disarm\"",
     );
     let mut world = opened_with(&source, 2);
-    // The earlier attempt is outstanding.
-    assert_eq!(world.press("edge"), Verdict::Accepted);
+    // Eight earlier attempts wait for their outcome.
+    for _ in 0..8 {
+        assert_eq!(world.press("edge"), Verdict::Accepted);
+    }
     assert_eq!(world.take(), 1);
     assert!(flag(&world, "#collection:pending:edged"));
-    // The start edge's commit stands and writes collection-busy; the end edge traps.
-    assert_eq!(scroll(&mut world), Verdict::CommitRefused);
+    // The start edge's commit stands and writes collection-busy; the end edge traps. The
+    // publication of what the refused scroll discarded follows it before it returns.
     let from = world.engine.next_turn_index();
-    world.type_draft("next");
+    assert_eq!(scroll(&mut world), Verdict::CommitRefused);
     let turns = world.engine.turns(from);
     assert_eq!(
         turns.len(),
         2,
-        "the input's turn and the publication's: {turns:?}"
+        "the scroll's turn and the publication's: {turns:?}"
     );
     assert_eq!(
         written(&turns[1]),
@@ -271,7 +274,7 @@ fn a_refused_publication_is_not_retried_after_turns_that_wrote_nothing() {
 }
 
 #[test]
-fn a_faithful_window_ahead_of_the_settled_head_is_cancelled_and_read_once_more() {
+fn a_faithful_window_at_the_posted_edits_successor_covers_it_and_asks_no_second_read() {
     let mut world = opened_with(&notes(false), 0);
     world.type_draft("a");
     assert_eq!(world.press("add"), Verdict::Accepted);
@@ -283,26 +286,28 @@ fn a_faithful_window_ahead_of_the_settled_head_is_cancelled_and_read_once_more()
     assert_eq!(world.press("add"), Verdict::Accepted);
     let second = held(&mut world);
     let second_reply = world.perform(&second.op);
-    // The first read, performed now, answers at the second edit's head.
+    // The first read, performed now, answers at the second edit's head: the settled
+    // head's successor, while the second edit's reply is held. It holds both edits.
     let ahead = world.perform(&first_read.op);
     assert_eq!(
         deliver(&mut world, &first_read, ahead.clone()),
-        Verdict::Cancelled
+        Verdict::Accepted
     );
     assert_eq!(
         world
             .engine
             .deliver_collection(&first_read.capability, ahead),
         Verdict::Consumed,
-        "the ticket is retired"
+        "the ticket is spent"
     );
     assert_eq!(world.slot("#collection:failure:notes"), Value::Option(None));
+    let titles: Vec<String> = world.window().into_iter().map(|(_, t)| t).collect();
+    assert_eq!(titles, ["a", "b"]);
     assert_eq!(
         deliver(&mut world, &second, second_reply),
         Verdict::Accepted
     );
-    assert_eq!(world.take(), 1, "one read results, not two");
-    assert_eq!(world.serve(), [Verdict::Accepted]);
+    assert_eq!(world.take(), 0, "a window already holds the edit: no read");
     let titles: Vec<String> = world.window().into_iter().map(|(_, t)| t).collect();
     assert_eq!(titles, ["a", "b"]);
 }

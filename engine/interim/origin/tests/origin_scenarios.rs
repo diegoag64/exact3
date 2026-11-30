@@ -151,10 +151,11 @@ fn the_window_follows_an_ordered_map_through_adds_a_put_and_a_remove() {
     for (n, title) in [(1, "first"), (2, "second"), (3, "third")] {
         world.type_draft(title);
         assert_eq!(world.press("add"), Verdict::Accepted);
+        model.insert(drawn(n), title.into());
         assert_eq!(
             presented(&world),
             model_rows(&model),
-            "no row before the answer"
+            "the row in the admitting turn"
         );
         let (work, edit) = edit(&mut world);
         assert_eq!(edit.writes, [Write::Add(row(&world, &drawn(n), title))]);
@@ -167,20 +168,21 @@ fn the_window_follows_an_ordered_map_through_adds_a_put_and_a_remove() {
         assert_eq!(
             presented(&world),
             model_rows(&model),
-            "no row before the window"
+            "the row between its reply and its window"
         );
         assert_eq!(world.serve(), [Verdict::Accepted]);
-        model.insert(drawn(n), title.into());
         assert_eq!(presented(&world), model_rows(&model));
     }
     world.type_draft("edited");
     assert_eq!(world.press("save-second"), Verdict::Accepted);
-    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
     model.insert(drawn(2), "edited".into());
     assert_eq!(presented(&world), model_rows(&model));
-    assert_eq!(world.press("remove-edited"), Verdict::Accepted);
     assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    assert_eq!(presented(&world), model_rows(&model));
+    assert_eq!(world.press("remove-edited"), Verdict::Accepted);
     model.remove(&drawn(2));
+    assert_eq!(presented(&world), model_rows(&model));
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
     assert_eq!(presented(&world), model_rows(&model));
 }
 

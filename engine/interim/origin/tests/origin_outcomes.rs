@@ -243,8 +243,9 @@ fn an_older_refusal_does_not_overwrite_a_newer_attempts_failure() {
     let first = held(&mut world);
     assert_eq!(world.press("named"), Verdict::Accepted);
     assert_eq!(
-        failure(&world, "#collection:failure:added").map(|f| f.0),
-        Some("collection-busy".into())
+        failure(&world, "#collection:failure:added"),
+        None,
+        "the second attempt is admitted"
     );
     let CollectionOp::Edit(edit) = &first.op else {
         panic!("an edit")
@@ -255,11 +256,17 @@ fn an_older_refusal_does_not_overwrite_a_newer_attempts_failure() {
     }));
     assert_eq!(deliver(&mut world, &first, refused), Verdict::Accepted);
     assert_eq!(
-        failure(&world, "#collection:failure:added").map(|f| f.0),
-        Some("collection-busy".into()),
+        failure(&world, "#collection:failure:added"),
+        None,
         "the latest attempt's result stands"
     );
+    assert!(
+        flag(&world, "#collection:pending:added"),
+        "the newer attempt still waits"
+    );
+    world.serve();
     assert!(!flag(&world, "#collection:pending:added"));
+    assert_eq!(failure(&world, "#collection:failure:added"), None);
 }
 
 #[test]
@@ -577,9 +584,20 @@ fn a_public_turn_reported_refused_releases_no_edit() {
     let (mut world, from, verdict) = scrolled(&edges(false));
     assert_eq!(verdict, Verdict::CommitRefused, "the end edge traps");
     let turns = world.engine.turns(from);
-    assert_eq!(turns.len(), 1, "one public turn: {turns:?}");
+    assert_eq!(
+        turns.len(),
+        2,
+        "the refused turn and the publication of what it discarded: {turns:?}"
+    );
     assert_eq!(turns[0].verdict, Verdict::CommitRefused);
-    assert_eq!(world.draws().len(), 1, "the start edge's add drew its key");
+    assert_eq!(turns[1].verdict, Verdict::Accepted);
+    // The start edge's add enters the list in its turn, so the edge, reached again, runs
+    // again: each run drew its key.
+    assert_eq!(
+        world.draws().len(),
+        3,
+        "the start edge's adds drew their keys"
+    );
     assert_eq!(
         world.take(),
         0,
@@ -671,28 +689,129 @@ fn an_accepted_clock_turn_with_nothing_due_publishes_what_is_owed() {
     );
 }
 
+/// The two rows `scrolled` opens over, as the window holds them before the scroll.
+fn two_rows() -> Vec<(String, String)> {
+    (0..2)
+        .map(|i| (format!("r{i:08}"), format!("note {i}")))
+        .collect()
+}
+
 #[test]
 fn a_discarded_edit_owes_back_the_statuses_its_standing_commit_wrote() {
     let (mut world, _, verdict) = scrolled(&edges(true));
     assert_eq!(verdict, Verdict::CommitRefused);
     assert_eq!(world.take(), 0, "nothing is released");
-    // The start edge's commit stood, so its admission status is in the slots, though no
-    // edit is outstanding.
-    assert!(flag(&world, "#collection:pending:added"));
-    // The next accepted turn publishes the statuses as they were before the scroll.
+    // The start edge's commit stood and wrote the admission status; the publication that
+    // followed the refused scroll put back the statuses as they were before it.
+    assert!(!flag(&world, "#collection:pending:added"));
+    assert_eq!(failure(&world, "#collection:failure:added"), None);
+    // The next accepted turn owes nothing more: it is the input's turn alone.
     let from = world.engine.next_turn_index();
     world.type_draft("next");
+    let turns = world.engine.turns(from);
+    assert_eq!(turns.len(), 1, "the input's turn alone: {turns:?}");
+    // A write is admitted again.
+    assert_eq!(world.press("add"), Verdict::Accepted);
+    assert_eq!(world.take(), 1);
+}
+
+/// A refused public turn's discarded rows and statuses are published as soon as the
+/// public entry that refused it returns, with no further input: the window holds the rows
+/// before the scroll, and nothing that was never admitted can be pressed.
+#[test]
+fn a_refused_scroll_takes_back_the_rows_and_statuses_it_discarded_before_it_returns() {
+    let (mut world, from, verdict) = scrolled(&edges(true));
+    assert_eq!(verdict, Verdict::CommitRefused, "the end edge traps");
+    assert_eq!(world.window(), two_rows(), "the discarded rows are gone");
+    assert_eq!(world.shown_titles(), ["note 0", "note 1"]);
+    assert!(
+        world.node("remove-edge").is_none(),
+        "no discarded row to press"
+    );
+    assert!(!flag(&world, "#collection:pending:added"));
+    assert_eq!(failure(&world, "#collection:failure:added"), None);
+    let turns = world.engine.turns(from);
+    assert_eq!(turns.len(), 2, "the scroll and the publication: {turns:?}");
+    assert_eq!(turns[0].verdict, Verdict::CommitRefused);
+    assert!(matches!(turns[1].cause, Cause::Deliver(_)));
+    assert_eq!(turns[1].verdict, Verdict::Accepted);
+    assert_eq!(world.take(), 0, "nothing is released");
+    assert_eq!(world.engine.counts().edits, 0);
+}
+
+/// `edges(true)` whose start edge also marks itself sent, and a view that refuses every
+/// turn in which, while armed, the edge was sent and `added` is not pending: the
+/// publication that takes the scroll's rows back.
+fn armed_edges() -> String {
+    let mut source = once(
+        &edges(true),
+        "  state zero = 0\n",
+        "  state zero = 0\n  state armed = true\n  state sent = false\n",
+    );
+    source = once(
+        &source,
+        "    write added = notes.add(Note(title=\"edge\"))\n",
+        "    write added = notes.add(Note(title=\"edge\"))\n    sent = true\n",
+    );
+    source = once(
+        &source,
+        "  action remove(k: string)\n",
+        "  action disarm\n    armed = false\n  action remove(k: string)\n",
+    );
+    once(
+        &source,
+        "      button \"Add note\" press=add testId=\"add\"\n",
+        concat!(
+            "      button \"Add note\" press=add testId=\"add\"\n",
+            "      button \"Disarm\" press=disarm testId=\"disarm\"\n",
+            "      if armed\n",
+            "        if sent\n",
+            "          if not pending(added)\n",
+            "            for i in range(1 / zero) key=i\n",
+            "              text \"never\"\n",
+        ),
+    )
+}
+
+/// The publication after a refused scroll, itself refused, keeps what is owed: an
+/// accepted turn that writes no slot does not try again; the next accepted turn that
+/// writes one does, once.
+#[test]
+fn a_refused_publication_after_a_refused_scroll_retries_once_after_a_writing_turn() {
+    let (mut world, from, verdict) = scrolled(&armed_edges());
+    assert_eq!(verdict, Verdict::CommitRefused);
+    let turns = world.engine.turns(from);
+    assert_eq!(turns.len(), 2, "the scroll and the publication: {turns:?}");
+    assert!(matches!(turns[1].cause, Cause::Deliver(_)));
+    assert_eq!(
+        turns[1].verdict,
+        Verdict::CommitRefused,
+        "the view refuses it"
+    );
+    assert!(flag(&world, "#collection:pending:added"), "still owed");
+    let from = world.engine.next_turn_index();
+    let posted = world.engine.post(Event::Clock { by_ms: Some(5.0) });
+    if posted == Verdict::Queued {
+        assert_eq!(world.engine.run(), Verdict::Accepted);
+    }
+    world.present();
+    let turns = world.engine.turns(from);
+    assert!(
+        turns.iter().all(|t| !matches!(t.cause, Cause::Deliver(_))),
+        "no attempt after a turn that wrote no slot: {turns:?}"
+    );
+    let from = world.engine.next_turn_index();
+    assert_eq!(world.press("disarm"), Verdict::Accepted);
     let turns = world.engine.turns(from);
     assert_eq!(
         turns.len(),
         2,
-        "the input's turn and the publication's: {turns:?}"
+        "disarm's turn and the publication: {turns:?}"
     );
+    assert_eq!(turns[1].verdict, Verdict::Accepted);
     assert!(!flag(&world, "#collection:pending:added"));
-    assert_eq!(failure(&world, "#collection:failure:added"), None);
-    // A write is admitted again.
-    assert_eq!(world.press("add"), Verdict::Accepted);
-    assert_eq!(world.take(), 1);
+    assert_eq!(world.window(), two_rows());
+    assert_eq!(world.take(), 0);
 }
 
 /// Notes over a short list whose start edge adds `start` rows titled `s0…` and whose end
@@ -734,20 +853,46 @@ fn added_titles(edit: &CollectionOp) -> Vec<String> {
 
 #[test]
 fn an_accepted_public_turn_releases_one_edit_of_every_point_its_actions_reached() {
-    let (mut world, from, verdict) = scrolled(&adding_edges(3, 5));
+    // The start edge's adds enter the list in its turn, so the edge, reached again, runs
+    // once more before the end edge.
+    let (mut world, from, verdict) = scrolled(&adding_edges(2, 4));
     assert_eq!(verdict, Verdict::Accepted);
     assert_eq!(world.engine.turns(from).len(), 1, "one public turn");
     assert_eq!(world.take(), 1, "one edit");
     let edit = world.held.pop_front().unwrap();
     assert_eq!(
         added_titles(&edit.op),
-        ["s0", "s1", "s2", "e0", "e1", "e2", "e3", "e4"],
+        ["s0", "s1", "s0", "s1", "e0", "e1", "e2", "e3"],
         "every point, in execution order"
     );
-    // The bound of eight is over the public turn: a ninth point in its second action
-    // refuses that action, and the turn releases nothing.
-    let (mut world, _, verdict) = scrolled(&adding_edges(4, 5));
+    // The bound of eight is over the public turn: a ninth point in its second action (the
+    // start edge's second run) refuses that action, and the turn releases nothing.
+    let (mut world, _, verdict) = scrolled(&adding_edges(5, 5));
     assert_eq!(verdict, Verdict::CommitRefused);
     assert!(refusal(&world).contains("eight"), "{}", refusal(&world));
     assert_eq!(world.take(), 0);
+}
+
+/// Stated, not changed: an edge handler that adds to its own list runs again in the same
+/// scroll. The measured-page rule an ordinary list follows when its edge handler grows the
+/// list synchronously reaches the edge again; a press handler runs once.
+#[test]
+fn an_edge_handler_that_grows_its_own_list_runs_again_in_one_scroll_and_a_press_once() {
+    let (mut world, _, verdict) = scrolled(&adding_edges(1, 0));
+    assert_eq!(verdict, Verdict::Accepted);
+    assert_eq!(world.take(), 1, "one edit");
+    let edit = world.held.pop_front().unwrap();
+    assert_eq!(
+        added_titles(&edit.op),
+        ["s0", "s0", "s0"],
+        "the edge ran three times"
+    );
+    let reply = world.perform(&edit.op);
+    assert_eq!(deliver(&mut world, &edit, reply), Verdict::Accepted);
+    world.serve();
+    world.type_draft("pressed");
+    assert_eq!(world.press("add"), Verdict::Accepted);
+    world.take();
+    let edit = world.held.pop_front().expect("the press's edit");
+    assert_eq!(added_titles(&edit.op), ["pressed"], "the press ran once");
 }

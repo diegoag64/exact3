@@ -197,9 +197,13 @@ fn origin_one_add_presents_one_row() {
     let mut model = Model::default();
     assert_eq!(world.window(), model.window(256));
     assert!(world.shown_titles().is_empty());
+    // Keys come from the fixture's draws: `counting(1)` draws 1, 2, 3 in turn.
+    let drawn = |n: u8| key(&[n, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let alpha = drawn(1);
+    model.rows.insert(alpha.clone(), "alpha".into());
     world.type_draft("alpha");
     assert_eq!(world.press("add"), Verdict::Accepted);
-    assert!(world.window().is_empty(), "no row before the answer");
+    assert_eq!(world.window(), model.window(256), "the admitting turn");
     let work = held_edit(&mut world);
     let reply = world.perform(&work.op);
     assert_eq!(
@@ -207,15 +211,12 @@ fn origin_one_add_presents_one_row() {
         Verdict::Accepted
     );
     world.present();
-    assert!(
-        world.window().is_empty(),
-        "no row before the acknowledged window"
+    assert_eq!(
+        world.window(),
+        model.window(256),
+        "between reply and window"
     );
     assert_eq!(world.serve(), [Verdict::Accepted]);
-    // Keys come from the fixture's draws: `counting(1)` draws 1, 2, 3 in turn.
-    let drawn = |n: u8| key(&[n, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-    let alpha = drawn(1);
-    model.rows.insert(alpha.clone(), "alpha".into());
     assert_eq!(world.window(), model.window(256));
     assert!(world.node(&format!("row-{alpha}")).is_some());
     for (n, title) in [(2, "beta"), (3, "gamma")] {
@@ -228,8 +229,9 @@ fn origin_one_add_presents_one_row() {
     world.type_draft("beta two");
     assert_eq!(world.press("save-beta"), Verdict::Accepted);
     assert!(flag(&world, "#collection:pending:saved"));
-    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    // The admitting turn changes the row; its window keeps the row's object.
     let work = world.engine.runner().unwrap().last_instance_work();
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
     model.rows.insert(drawn(2), "beta two".into());
     assert_eq!(world.window(), model.window(256));
     assert_eq!(world.shown_titles(), ["alpha", "beta two", "gamma"]);
@@ -293,6 +295,8 @@ fn origin_collection_delivery_has_distinct_authority() {
     assert_eq!(http.len(), 1, "the resource asks once");
     world.type_draft("one");
     assert_eq!(world.press("add"), Verdict::Accepted);
+    let admitted = world.window();
+    assert_eq!(admitted.len(), 1, "the admitting turn presents the row");
     let edit = held_edit(&mut world);
     let reply = world.perform(&edit.op);
     // Foreign: another session's capability. Stale: an earlier construction's.
@@ -328,10 +332,12 @@ fn origin_collection_delivery_has_distinct_authority() {
         world.engine.deliver_collection(&edit.capability, wrong),
         Verdict::ReplyRefused
     );
-    assert!(
-        world.window().is_empty(),
+    assert_eq!(
+        world.window(),
+        admitted,
         "no refused delivery settled anything"
     );
+    assert_eq!(world.engine.head().unwrap().seq, 0, "the head is as it was");
     // The admitted answer settles once.
     assert_eq!(
         world
@@ -504,17 +510,20 @@ fn origin_draws_replay() {
 }
 
 #[test]
-fn origin_second_edit_without_an_outcome_is_refused_at_admission() {
+fn origin_ninth_edit_without_an_outcome_is_refused_at_admission() {
     let mut world = opened(&wider(), counting(1));
     world.type_draft("one");
-    assert_eq!(world.press("named"), Verdict::Accepted);
-    assert!(flag(&world, "#collection:pending:added"));
+    for n in 1..=8 {
+        assert_eq!(world.press("named"), Verdict::Accepted);
+        assert!(flag(&world, "#collection:pending:added"));
+        assert_eq!(failure(&world, "#collection:failure:added"), None, "{n}");
+    }
     let edit = held_edit(&mut world);
     assert_eq!(world.press("named"), Verdict::Accepted);
     let busy = failure(&world, "#collection:failure:added").expect("a refusal the author reads");
     assert_eq!(busy.0, "collection-busy");
     assert!(busy.1.contains("wait"), "{busy:?}");
-    assert_eq!(world.take(), 0, "no second edit is released");
+    assert_eq!(world.take(), 0, "no further edit is released");
     assert_eq!(world.press("add"), Verdict::Accepted);
     assert_eq!(world.take(), 0);
     let journal: Vec<String> = world
@@ -530,16 +539,16 @@ fn origin_second_edit_without_an_outcome_is_refused_at_admission() {
             .any(|l| l.contains("refused at admission (collection-busy)")),
         "{journal:?}"
     );
-    // The outstanding edit settles, and admission clears the failure.
+    // The posted edit settles and frees its slot in that turn; admission clears the
+    // failure.
     let reply = world.perform(&edit.op);
     assert_eq!(
         world.engine.deliver_collection(&edit.capability, reply),
         Verdict::Accepted
     );
-    world.serve();
+    world.present();
     assert_eq!(world.press("named"), Verdict::Accepted);
     assert_eq!(failure(&world, "#collection:failure:added"), None);
-    assert_eq!(world.take(), 1);
 }
 
 #[test]
@@ -649,6 +658,16 @@ fn origin_refused_window_turn_leaves_the_collection_as_it_was() {
     );
     let source = once(
         &source,
+        "  action remove(k: string)\n",
+        "  action stray\n    write notes.put(Note(id=\"zz\", title=draft))\n  action unstray\n    write notes.remove(\"zz\")\n  action remove(k: string)\n",
+    );
+    let source = once(
+        &source,
+        "press=add testId=\"add\"\n",
+        "press=add testId=\"add\"\n      button \"Stray\" press=stray testId=\"stray\"\n      button \"Unstray\" press=unstray testId=\"unstray\"\n",
+    );
+    let source = once(
+        &source,
         "            text n.title\n",
         concat!(
             "            text n.title\n",
@@ -698,8 +717,15 @@ fn origin_refused_window_turn_leaves_the_collection_as_it_was() {
     add(&mut world, "kept");
     let window = world.window();
     world.type_draft("boom");
-    assert_eq!(world.press("add"), Verdict::Accepted);
-    // The edit commits at the port; its window cannot be presented.
+    // An admitting turn whose folded run the view cannot present is refused and admits
+    // nothing.
+    assert_eq!(world.press("add"), Verdict::CommitRefused);
+    assert_eq!(world.take(), 0, "a refused turn admits nothing");
+    assert_eq!(world.window(), window);
+    // A put of a key the window lacks shows nothing; this port commits it, and its window
+    // cannot be presented.
+    assert_eq!(world.press("stray"), Verdict::Accepted);
+    assert_eq!(world.window(), window, "the fold shows no absent key");
     assert_eq!(world.serve(), [Verdict::Accepted, Verdict::CommitRefused]);
     assert_eq!(
         world.window(),
@@ -713,9 +739,13 @@ fn origin_refused_window_turn_leaves_the_collection_as_it_was() {
     );
     assert!(flag(&world, "#collection:current:notes"));
     assert!(!flag(&world, "#collection:pending:notes"));
-    // The next edit is admitted at the port's head and its window is read again.
+    // An admission presents the base it folds over: while that base holds the row the view
+    // cannot present, an admitting turn is refused. Removing the row is admitted at the
+    // port's head.
     world.type_draft("after");
-    assert_eq!(world.press("add"), Verdict::Accepted);
+    assert_eq!(world.press("add"), Verdict::CommitRefused);
+    assert_eq!(world.take(), 0);
+    assert_eq!(world.press("unstray"), Verdict::Accepted);
     let work = held_edit(&mut world);
     let CollectionOp::Edit(edit) = &work.op else {
         unreachable!()

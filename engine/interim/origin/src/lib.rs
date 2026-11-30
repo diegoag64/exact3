@@ -1,5 +1,6 @@
-//! The interim engine over a plan with an origin collection (LLP 1172.026.006 §9, patch 3's
-//! first slice): one edit at a time and one acknowledged window, on the hostless runner.
+//! The interim engine over a plan with an origin collection (LLP 1172.026.006 §9, patch 3):
+//! up to eight admitted edits folded over one acknowledged window, one posted at a time,
+//! on the hostless runner.
 //!
 //! A host whose delivered plan is a collection envelope names [`Collecting`]; any other
 //! names nothing here. The engine decodes the envelope with the port admitted, gives the
@@ -17,7 +18,7 @@
 //! only a plan with a collection links its door.
 //!
 //! This engine owns the collection's edit decision at each recorded turn's boundary, once
-//! its record is written ([`Answering::turn_recorded`]): an accepted turn releases one edit
+//! its record is written ([`Answering::turn_recorded`]): an accepted turn admits one edit
 //! holding every point its commits kept, any other discards them. What is owed is published
 //! after the public entry that recorded an accepted turn has returned, as a public turn of
 //! its own caused by the latest delivery whose projection it carries.
@@ -582,16 +583,20 @@ impl Engine for Collecting {
     fn take_cancelled(&mut self) -> Vec<Ticket> {
         self.engine.take_cancelled()
     }
+    /// An accepted resize sets the window limit; when the rows the list presents change
+    /// with it, the window is published at the new limit after the resize's turn.
     fn resize(&mut self, viewport: Viewport) -> Verdict {
         let verdict = self.engine.resize(viewport);
-        self.publish_due(verdict);
         if verdict == Verdict::Accepted {
             self.viewport = viewport;
-            if let Some(state) = self.state_mut() {
-                state.set_viewport(viewport.height as f64);
+            if let Some(source) = self.engine.selected_runner().map(|r| r.data()) {
+                if let Some(state) = source.state.as_deref_mut() {
+                    let due = state.set_viewport(viewport.height as f64);
+                    source.due |= due;
+                }
             }
         }
-        verdict
+        self.publish_due(verdict)
     }
     fn acknowledge(&mut self, shown: Acknowledgement) -> Verdict {
         self.engine.acknowledge(shown)
@@ -731,11 +736,9 @@ impl Collections for Collecting {
         let Ok(answer) = self.answer(reply, read) else {
             return Verdict::ReplyRefused;
         };
-        let ahead = self.state().is_some_and(|state| state.ahead(&answer));
-        if !ahead
-            && self
-                .state()
-                .is_some_and(|state| state.fits(&answer).is_err())
+        if self
+            .state()
+            .is_some_and(|state| state.fits(&answer).is_err())
         {
             return Verdict::ReplyRefused;
         }
@@ -744,11 +747,6 @@ impl Collections for Collecting {
             .get_mut(&capability.ticket)
             .expect("checked")
             .spent = true;
-        // A faithful window ahead of the settled head waits on the outstanding edit's answer.
-        if let (true, Some(state)) = (ahead, self.state_mut()) {
-            state.cancel_ahead();
-            return Verdict::Cancelled;
-        }
         if let Some(runner) = self.engine.selected_runner() {
             runner.data().owed_by = capability.ticket;
         }
