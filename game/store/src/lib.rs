@@ -127,6 +127,7 @@ mod page;
 mod pages;
 mod query;
 mod reduce;
+mod refusal;
 mod staged;
 #[cfg(debug_assertions)]
 mod watch;
@@ -153,6 +154,7 @@ use column::Shared;
 use exact_game_data::{DecodeError, Hasher, Reader, Writer};
 use holds::{Conflict, Shape};
 use page::Table;
+use refusal::Door;
 use std::any::{type_name, TypeId};
 use std::ops::Range;
 use std::panic::Location;
@@ -640,16 +642,33 @@ impl Store {
         );
     }
 
-    /// Panics naming the component, the entity and both source lines.
+    /// Panics naming the component, the entity and both source lines. Where
+    /// either hold was taken for a read of a column that falls back to this one
+    /// (`via` for the new hold), it names the column read too, with the fix that
+    /// applies at `door`.
     #[cold]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn refuse(
         &self,
         column: &Column,
         entity: Option<Entity>,
+        door: Door,
         mutable: bool,
         at: At,
         conflict: Conflict,
+        via: Option<&Column>,
     ) -> ! {
+        if let Some(read) = via.or(conflict.via()) {
+            refusal::through(
+                column,
+                read,
+                via.is_some(),
+                door,
+                entity,
+                at,
+                Some(&conflict),
+            );
+        }
         let name = column.kind().name;
         let how = |mutable| if mutable { "written" } else { "read" };
         let by = if conflict.query {
@@ -685,10 +704,12 @@ impl Store {
         self.shared.work.add(Count::HoldsTaken, 1);
         match column
             .holds
-            .acquire(entity.index, mutable, at, &Shape::ALL, check)
+            .acquire(entity.index, mutable, at, &Shape::ALL, check, None)
         {
             Ok(hold) => Some((column, hold)),
-            Err(conflict) => self.refuse(column, Some(entity), mutable, at, conflict),
+            Err(conflict) => {
+                self.refuse(column, Some(entity), Door::Row, mutable, at, conflict, None)
+            }
         }
     }
 
@@ -722,25 +743,36 @@ impl Store {
         self.shared.work.add(Count::HoldsTaken, 1);
         let hold = match column
             .holds
-            .acquire(entity.index, false, at, &Shape::ALL, check)
+            .acquire(entity.index, false, at, &Shape::ALL, check, None)
         {
             Ok(hold) => hold,
-            Err(conflict) => self.refuse(column, Some(entity), false, at, conflict),
+            Err(conflict) => {
+                self.refuse(column, Some(entity), Door::Row, false, at, conflict, None)
+            }
         };
         let Some(fb) = fb else {
             return Some((column, hold, None));
         };
         self.shared.work.add(Count::HoldsTaken, 1);
-        let fb_hold = match fb
-            .holds
-            .acquire(entity.index, false, at, &Shape::ALL, check)
-        {
-            Ok(fb_hold) => fb_hold,
-            Err(conflict) => {
-                column.release(hold);
-                self.refuse(fb, Some(entity), false, at, conflict);
-            }
-        };
+        let fb_hold =
+            match fb
+                .holds
+                .acquire(entity.index, false, at, &Shape::ALL, check, Some(column))
+            {
+                Ok(fb_hold) => fb_hold,
+                Err(conflict) => {
+                    column.release(hold);
+                    self.refuse(
+                        fb,
+                        Some(entity),
+                        Door::Row,
+                        false,
+                        at,
+                        conflict,
+                        Some(column),
+                    );
+                }
+            };
         Some(if own {
             (column, hold, Some((fb, fb_hold)))
         } else {
@@ -794,10 +826,10 @@ impl Store {
         self.shared.whole();
         let at = Location::caller();
         let column = self.column::<C>();
-        let reading = column.reading(at, "read by pages");
+        let reading = column.reading(at, "read by pages", None);
         let fallback = self
             .fallback_of(column)
-            .map(|fb| fb.reading(at, "read by pages"));
+            .map(|fb| fb.reading(at, "read by pages", Some(column)));
         Pages::new(reading, fallback)
     }
 

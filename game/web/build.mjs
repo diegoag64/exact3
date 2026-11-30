@@ -84,6 +84,8 @@ export const deliveryRefusalMarkers = [
   ['audio ratio refusal', 'is a finite ratio from 0 up to 256'],
   ['unlisted effect refusal', 'to its Post registration'],
 ];
+/** A marker for each piece of three words or more between a store fallback refusal's arguments, so a delivery that keeps any piece of one is refused. */
+export const storeRefusalMarkers = source => Object.entries(refusalTable(source, 6)).flatMap(([code, { template }]) => template.split(/\{\w+\}/).filter(piece => (piece.match(/[a-z]+/g) ?? []).length >= 3).map(piece => [`store fallback ${code} refusal`, piece]));
 export function assertNoRefusalSentences(wasm, markers = deliveryRefusalMarkers) {
   const found = markers.filter(([, text]) => wasm.includes(Buffer.from(text))).map(([name]) => name);
   assert.deepEqual(found, [], `delivery wasm retains refusal sentences: ${found.join(', ')}`);
@@ -134,7 +136,7 @@ export const refusalSources = game => [
   ['game/data/src/refusal.rs', 5], ['game/session/src/refusal.rs', 77], ['game/2d/src/refusal.rs', 38],
   ['game/render-core/src/refusal.rs', 69], ['game/collide/src/refusal.rs', 18], ['game/kinematic/src/refusal.rs', 8],
   ['game/steer/src/refusal.rs', 18], ['game/camera/src/refusal.rs', 21], ['game/clips/src/refusal.rs', 45], ['game/replay/src/refusal.rs', 119],
-  ['game/store/src/lending.rs', 1], ['game/core/src/scratch.rs', 1], ['game/core/src/present/scopes.rs', 5], ['game/core/src/content.rs', 10], ['game/scene/src/refusal.rs', 18], ['game/input/src/refusal.rs', 3], ['game/input/src/errors.rs', 8], ['game/mesh/src/refusal.rs', 1],
+  ['game/store/src/lending.rs', 1], ['game/store/src/refusal.rs', 6], ['game/core/src/scratch.rs', 1], ['game/core/src/present/scopes.rs', 5], ['game/core/src/content.rs', 10], ['game/scene/src/refusal.rs', 18], ['game/input/src/refusal.rs', 3], ['game/input/src/errors.rs', 8], ['game/mesh/src/refusal.rs', 1],
   ['game/core/src/save/migration.rs', 1], ['game/render-core/src/lit.rs', 2],
   ['game/core/src/development.rs', 2],
   ...(game.store ? [['game/durable/src/refusal.rs', 4]] : []),
@@ -443,10 +445,11 @@ export async function build(argv = process.argv) {
   // Development command admission and erased-declaration scans add 16 build lines.
   // The shared artifact scanner adds 3 build lines and has its own 20-line ceiling.
   // The maker runs with this Bun when the baker would find no inputs. The asset walk and the baker’s refusal report add 14 build lines.
-  const ceilings = [946 + 685 + 120 + 120, 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6 + 1 + 28 + 27 + 14 + 9 + 7 + 3 + 6 + 2, 511 + 9 + 5 + 4 + 5 + 6 + 45 + 1 + 1 + 8 - 1 + 1 + 6 + 6 + 2 + 6 + 40 + 1 + 10 + 4 + 16 + 3 + 1 + 6 + 14];
+  // The store's refusals of a hold through a fallback add 3 build lines: a marker for each piece of each of its rows, its note, and this explanation.
+  const ceilings = [946 + 685 + 120 + 120, 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6 + 1 + 28 + 27 + 14 + 9 + 7 + 3 + 6 + 2, 511 + 9 + 5 + 4 + 5 + 6 + 45 + 1 + 1 + 8 - 1 + 1 + 6 + 6 + 2 + 6 + 40 + 1 + 10 + 4 + 16 + 3 + 1 + 6 + 14 + 3];
   assert(rustLines <= ceilings[0] && shippedJsLines <= ceilings[1] && buildJsLines <= ceilings[2], `source ceiling: Rust ${rustLines}/${ceilings[0]}, shipped JS ${shippedJsLines}/${ceilings[1]}, build.mjs ${buildJsLines}/${ceilings[2]}`);
   assertToolchainsAgree(await readFile('loop/tables/units/engine-game-miri.toml', 'utf8'), await readFile('tools/browser/cargo-check.mjs', 'utf8'));
-  const markers = [...deliveryRefusalMarkers, ...(game.refusals?.marker ? [[`${game.name} refusal`, game.refusals.marker]] : [])];
+  const markers = [...deliveryRefusalMarkers, ...storeRefusalMarkers(await readFile('game/store/src/refusal.rs', 'utf8')), ...(game.refusals?.marker ? [[`${game.name} refusal`, game.refusals.marker]] : [])];
   const toolchain = development ? { name: 'stable', nightly: false, kind: null } : selectToolchain(argv, process.env);
   if (!development) await resolveOptimizer(); // Before anything is compiled: a delivery with no pinned optimizer is refused here.
   const { native, wasm: base } = toolchainEnv(toolchain, process.env);

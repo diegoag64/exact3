@@ -881,11 +881,16 @@ pub(crate) fn propagate(w: &mut World, since: Revision) {
     let walk_all =
         w.hier.fault(HierFault::SearchRoots) || w.hier.fault(HierFault::RewriteMembership);
     let since = if every { Revision(0) } else { since };
+    // A world of roots has nothing to walk, and nor has a tick that wrote no
+    // transform and reparented nothing: its walk would start from no row.
+    let still = || {
+        !w.store
+            .column_any_marked(w.store.slot::<Transform>(), since)
+    };
     if !every
         && !walk_all
         && w.hier.reparented.is_empty()
-        && w.store.own_pages::<Links>() == 0
-        && w.store.own_pages::<WorldPose>() == 0
+        && (w.store.own_pages::<Links>() == 0 && w.store.own_pages::<WorldPose>() == 0 || still())
     {
         #[cfg(debug_assertions)]
         copy::seeded_exit(w, since);

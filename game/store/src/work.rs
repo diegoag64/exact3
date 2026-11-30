@@ -307,6 +307,8 @@ pub enum Fault {
     CommitPanics,
     /// A query enters every page before the first allocated required page.
     QueryScanFromZero,
+    /// A query does not look for a conflicting hold.
+    NoQueryHoldCheck,
 }
 
 impl Fault {
@@ -317,6 +319,7 @@ impl Fault {
             self,
             Fault::ReadCurrentRow
                 | Fault::NoHoldCheck
+                | Fault::NoQueryHoldCheck
                 | Fault::KeepPartialHolds
                 | Fault::ForgetPoison
                 | Fault::NoFilterHold
@@ -438,8 +441,9 @@ impl Work {
     ///
     /// # Safety
     /// `Fault::NoHoldCheck` turns off the check that refuses a second guard on a
-    /// row that is held for writing, and `Fault::KeepPartialHolds` lets a refused
-    /// query iterate. While either is injected, the caller dereferences no guard
+    /// row that is held for writing, `Fault::NoQueryHoldCheck` the one that
+    /// refuses a query's holds, and `Fault::KeepPartialHolds` lets a refused
+    /// query iterate. While one is injected, the caller dereferences no guard
     /// that the store would have refused. `Fault::NoFilterHold` and
     /// `Fault::RefineKeepsHolds` let a page of a query's filter be released under
     /// the query; the caller releases none while one is iterated.

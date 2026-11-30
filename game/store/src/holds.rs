@@ -21,39 +21,58 @@ pub(crate) const TERMS: usize = 6;
 pub(crate) const FILTERS: usize = 4;
 
 /// The rows a query matches: the columns it requires and the ones it excludes. It
-/// has room for every term and every filter a query may have.
+/// has room for every term and every filter a query may have. A column read with
+/// its fallback matches the fallback's rows too; the fallback is found by its slot
+/// among the store's columns, so a shape, copied into every hold, stays small.
 #[derive(Clone, Copy)]
 pub(crate) struct Shape {
     columns: [*const Column; TERMS + FILTERS],
-    fallbacks: [*const Column; TERMS + FILTERS],
+    /// The store's columns, for a fallback's slot; null in a shape with none.
+    store: *const Column,
     len: u8,
     /// Bit `i` is set when `columns[i]` is excluded.
     excluded: u16,
+    /// Bit `i` is set when `columns[i]` is read with its fallback.
+    fell: u16,
 }
 
 impl Shape {
     pub const ALL: Shape = Shape {
         columns: [std::ptr::null(); TERMS + FILTERS],
-        fallbacks: [std::ptr::null(); TERMS + FILTERS],
+        store: std::ptr::null(),
         len: 0,
         excluded: 0,
+        fell: 0,
     };
 
-    pub fn push(&mut self, column: &Column, fallback: Option<&Column>, excluded: bool) {
+    /// A shape of the query over the store whose columns begin at `store`.
+    pub fn of(store: *const Column) -> Shape {
+        Shape {
+            store,
+            ..Shape::ALL
+        }
+    }
+
+    pub fn push(&mut self, column: &Column, fallback: bool, excluded: bool) {
         let at = self.len as usize;
         self.columns[at] = column;
-        self.fallbacks[at] = fallback.map_or(std::ptr::null(), |c| c as *const Column);
+        self.fell |= ((fallback && column.fallback.is_some()) as u16) << at;
         self.excluded |= (excluded as u16) << at;
         self.len += 1;
     }
 
     /// Each column with its optional fallback and whether it is excluded.
     pub fn terms(&self) -> impl Iterator<Item = (&Column, Option<&Column>, bool)> {
-        // SAFETY: a shape names columns of the store whose holds or query carry it.
+        // SAFETY: a shape names columns of the store whose holds or query carry it,
+        // and `store` is that store's columns, which a fallback's slot indexes.
         // The store's columns are allocated once and outlive both.
         (0..self.len as usize).map(|i| {
             let column = unsafe { &*self.columns[i] };
-            let fallback = (!self.fallbacks[i].is_null()).then(|| unsafe { &*self.fallbacks[i] });
+            let fell = self.fell >> i & 1 == 1;
+            let fallback = column
+                .fallback
+                .filter(|_| fell)
+                .map(|slot| unsafe { &*self.store.add(slot) });
             (column, fallback, self.excluded >> i & 1 == 1)
         })
     }
@@ -83,6 +102,9 @@ struct Hold {
     live: bool,
     at: At,
     shape: Shape,
+    /// The column read through this one, its fallback, or null for a hold
+    /// taken on this column for itself.
+    via: *const Column,
 }
 
 /// The live hold that refused another.
@@ -90,6 +112,19 @@ pub(crate) struct Conflict {
     pub at: At,
     pub mutable: bool,
     pub query: bool,
+    /// Whether it holds every row, which a development build's sentence says.
+    #[cfg_attr(all(target_arch = "wasm32", not(debug_assertions)), allow(dead_code))]
+    pub whole: bool,
+    via: *const Column,
+}
+
+impl Conflict {
+    /// The column whose read took this hold on its fallback, if one did.
+    pub fn via(&self) -> Option<&Column> {
+        // SAFETY: a hold names columns of the store whose holds carry it, and the
+        // store's columns are allocated once and outlive every refusal of it.
+        (!self.via.is_null()).then(|| unsafe { &*self.via })
+    }
 }
 
 /// The live holds on one column, as a stack: a hold's place stays put until it is
@@ -100,8 +135,9 @@ pub(crate) struct Holds {
 }
 
 impl Holds {
-    /// Takes a hold on `row`, or on the rows of `shape` when `row` is [`ROWS`].
-    /// With `check` false the scan is skipped (a seeded fault).
+    /// Takes a hold on `row`, or on the rows of `shape` when `row` is [`ROWS`],
+    /// for a read of `via` when this column is its fallback. With `check` false
+    /// the scan is skipped (a seeded fault).
     pub fn acquire(
         &self,
         row: u32,
@@ -109,6 +145,7 @@ impl Holds {
         at: At,
         shape: &Shape,
         check: bool,
+        via: Option<&Column>,
     ) -> Result<u32, Conflict> {
         let mut stack = self.stack.borrow_mut();
         let clash = |h: &&Hold| {
@@ -121,11 +158,14 @@ impl Holds {
                     (true, true) => !shape.disjoint(&h.shape),
                 }
         };
-        if let Some(h) = stack.iter().find(clash).filter(|_| check) {
+        if let Some(slot) = stack.iter().position(|h| clash(&h)).filter(|_| check) {
+            let h = &stack[slot];
             return Err(Conflict {
                 at: h.at,
                 mutable: h.mutable,
                 query: h.row == ROWS,
+                whole: h.row == ROWS && h.shape.len == 0,
+                via: h.via,
             });
         }
         stack.push(Hold {
@@ -134,6 +174,7 @@ impl Holds {
             live: true,
             at,
             shape: *shape,
+            via: via.map_or(std::ptr::null(), |c| c as *const Column),
         });
         Ok(stack.len() as u32 - 1)
     }
