@@ -312,7 +312,11 @@ pub fn compute_for_node_with_columns(
                 s.min_size[usize::from(name == "min-height")] = length(v, table)?
             }
             "max-width" | "max-height" => {
-                s.max_size[usize::from(name == "max-height")] = length(v, table)?
+                s.max_size[usize::from(name == "max-height")] = if v == "none" {
+                    LengthValue::Auto
+                } else {
+                    length(v, table)?
+                }
             }
             "position" => {
                 s.position = match v {

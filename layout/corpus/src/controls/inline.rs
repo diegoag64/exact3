@@ -150,13 +150,22 @@ pub(super) fn compare(
     cases: &[(String, Node)],
     seed: impl Fn(&mut Frames),
 ) -> Vec<(String, Comparison)> {
+    compare_with_digest(family, cases, |node| document_digest(harness(), node), seed)
+}
+
+pub(super) fn compare_with_digest(
+    family: &str,
+    cases: &[(String, Node)],
+    digest: impl Fn(&Node) -> String,
+    seed: impl Fn(&mut Frames),
+) -> Vec<(String, Comparison)> {
     let mut failures = Vec::new();
     let capture = std::fs::read_to_string(data_path(&format!("controls-{family}.tsv"))).unwrap();
     assert_eq!(capture.lines().count(), cases.len());
     for ((name, node), row) in cases.iter().zip(capture.lines()) {
         let mut fields = row.split('\t');
         assert_eq!(fields.next().unwrap(), name);
-        assert_eq!(fields.next().unwrap(), document_digest(harness(), node));
+        assert_eq!(fields.next().unwrap(), digest(node));
         let expected = parse_frames(0, fields).unwrap();
         // A control the engine does not read as frames differs with no
         // field named.

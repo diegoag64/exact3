@@ -1482,3 +1482,6 @@ fn a_block_min_content_offer_keeps_flexible_rows_at_their_bases() {
         }
     }
 }
+
+#[path = "grid_solver/fractional_tracks.rs"]
+mod fractional_tracks;

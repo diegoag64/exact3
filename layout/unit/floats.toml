@@ -180,7 +180,11 @@ reason = "The flex factor conversion of layout/unit/src/distribution.rs, written
 
 ["layout/grid/src/tracks.rs"]
 class = "distribution"
-reason = "An fr factor is clamped to its domain and becomes a fixed-point weight once, before track sizing; the third copy of the factor conversion."
+reason = "An fr factor becomes a fixed-point weight at admission. The definite search sums factors in track order at binary32 precision. Both expansions carry the residue of a share that reaches its base, and preserve the incoming residue below the base (LLP 1186 §1.2)."
+"FrRemainder" = "stored 1"
+"add_fr_weight" = "named 2, arithmetic 1, cast 3"
+"default" = "call 1"
+"expand" = "named 7, local 2, arithmetic 7, cast 7, constant 1, field 2"
 "breadth" = "named 2, local 2, arithmetic 2, comparison 1, cast 2, call 4, constant 5"
 
 ["layout/shapes/src/geometry.rs"]

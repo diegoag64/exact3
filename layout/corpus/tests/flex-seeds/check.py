@@ -15,6 +15,7 @@ import tomllib
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 TESTS = {
+    "grid": "grid_fractional_tracks_match_browser",
     "margins": "flex_item_margins_match",
     "static": "flex_static_insets_match",
     "root": "flex_static_root_matches",
@@ -40,9 +41,9 @@ def replay(filters, workspace, environment):
         sys.exit(f"Expected completed geometry replays for {filters}\n{run.stdout}")
     edges = []
     for test, output in failures:
-        rows = [line for line in output.splitlines() if line.startswith("flex-")]
+        rows = [line for line in output.splitlines() if line.startswith(("flex-", "grid-"))]
         if test.split("::")[-1] not in filters or not rows or any(
-            not re.fullmatch(r"flex-[\w-]+\t[^\t]+\t\d+ [\w-]+ -?\d+ -?\d+", row)
+            not re.fullmatch(r"(?:flex|grid)-[\w-]+\t[^\t]+\t\d+ [\w-]+ -?\d+ -?\d+", row)
             for row in rows
         ):
             sys.exit(run.stdout)
@@ -81,11 +82,14 @@ def prepare(workspace, environment):
 
 
 def main():
-    rules = tomllib.loads((HERE / "rules.toml").read_text())
+    rules = {}
+    for directory in [HERE, HERE.with_name("grid-seeds")]:
+        for name, rule in tomllib.loads((directory / "rules.toml").read_text()).items():
+            rules[name] = {**rule, "edges": directory / f"{name}.tsv"}
     chosen = sys.argv[1:] or rules
     for name in chosen:
         if name not in rules:
-            sys.exit(f"Unknown flex rule {name}")
+            sys.exit(f"Unknown solver rule {name}")
     with tempfile.TemporaryDirectory(prefix="flex-rule-") as directory:
         workspace = Path(directory)
         environment = dict(os.environ, CARGO_TARGET_DIR=str(workspace / "target"))
@@ -113,7 +117,7 @@ def main():
                      if re.match(rule.get("controls", ".*"), row.split("\t")[1])]
             if not edges:
                 sys.exit(f"{name}: removing the rule must break a matching control")
-            path = HERE / f"{name}.tsv"
+            path = rule["edges"]
             expected = path.read_text().splitlines()
             if expected != edges:
                 sys.exit("\n".join(difflib.unified_diff(expected, edges, fromfile=str(path),

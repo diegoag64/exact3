@@ -1,4 +1,4 @@
-# 1456 matched, 938 differs, 296 unsupported, 1944 partial, 1208 derived, 0 unit, 1834 departs, 27 recording (0 agree)
+# 1457 matched, 936 differs, 295 unsupported, 1945 partial, 1208 derived, 0 unit, 1835 departs, 27 recording (0 agree)
 browser_available_space.tsv/absolute block text child margins	partial	12/16 frame edges compared; unrecorded #1 (all edges)
 browser_available_space.tsv/absolute block text child margins;aspect-ratio:2	partial	12/16 frame edges compared; unrecorded #1 (all edges)
 browser_available_space.tsv/absolute flex margins	partial	40/44 frame edges compared; unrecorded #1 (all edges)
@@ -240,7 +240,7 @@ browser_cases.rs/921/width:400px;padding:20px;grid-template-columns:calc(50% - 1
 browser_cases.rs/921/width:650px;grid-template-columns:repeat(auto-fill,minmax(min(100%,200px),1fr))	partial	12/16 frame edges compared; unrecorded #1 (all edges)
 browser_cases.rs/921/width:650px;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr))	partial	8/12 frame edges compared; unrecorded #1 (all edges)
 browser_cases.rs/998/150	partial	1/16 frame edges compared; unrecorded #1 (all edges), #2 x, #2 y, #2 height, #3 (all edges), #4 (all edges)
-browser_cases.rs/998/650	differs	#2 width expected 216.6666717529297 got 216.65625, within the source's tolerance
+browser_cases.rs/998/650	departs	#2 width expected 216.6666717529297 got 216.65625, within the source's tolerance; browser rectangles in fixture-attribution.tsv
 browser_columns.rs/225/1	partial	0/40 frame edges compared; unrecorded #1 (all edges), #2 (all edges), #100 (all edges), #101 (all edges), #102 (all edges), #103 (all edges), #104 (all edges), #105 (all edges), #106 (all edges), #107 (all edges)
 browser_columns.rs/225/2	partial	0/72 frame edges compared; unrecorded #1 (all edges), #2 (all edges), #3 (all edges), #100 (all edges), #101 (all edges), #102 (all edges), #103 (all edges), #104 (all edges), #105 (all edges), #106 (all edges), #107 (all edges), #108 (all edges), #109 (all edges), #110 (all edges), #111 (all edges), #112 (all edges), #113 (all edges), #114 (all edges)
 browser_columns.rs/225/3	partial	0/24 frame edges compared; unrecorded #1 (all edges), #2 (all edges), #100 (all edges), #101 (all edges), #102 (all edges), #103 (all edges)
@@ -2054,8 +2054,8 @@ browser_flex.rs/1286/flex-shrink:0.25;height:10px;width:100px;min-width:0px	part
 browser_flex.rs/1330/nowrap display:flex;flex-direction:column	partial	4/20 frame edges compared; unrecorded #1 (all edges), #2 (all edges), #4 (all edges), #5 (all edges)
 browser_flex.rs/1330/wrap 	partial	4/20 frame edges compared; unrecorded #1 (all edges), #2 (all edges), #4 (all edges), #5 (all edges)
 browser_flex.rs/1330/wrap display:flex;flex-direction:column	partial	4/20 frame edges compared; unrecorded #1 (all edges), #2 (all edges), #4 (all edges), #5 (all edges)
-browser_flex.rs/173/display:grid;grid-template-columns:200px;justify-items:end;width:40px;height:100px	partial	2/18 frame edges compared; unrecorded #1 x, #1 y, #1 width, #1 height, #1 scrollport, #2 x, #2 y, #2 width, #2 height, #2 anonymous item (all edges)
-browser_flex.rs/173/display:grid;grid-template-rows:200px;align-items:end;width:100px;height:100px	differs	#1 content-width expected 100 got 200
+browser_flex.rs/173/display:grid;grid-template-columns:200px;justify-items:end;width:40px;height:100px	partial	4/22 frame edges compared; unrecorded #1 x, #1 y, #1 width, #1 height, #1 scrollport, #1 scroll width, #1 scroll height, #2 x, #2 y, #2 width, #2 height, #2 anonymous item (all edges)
+browser_flex.rs/173/display:grid;grid-template-rows:200px;align-items:end;width:100px;height:100px	partial	4/22 frame edges compared; unrecorded #1 x, #1 y, #1 width, #1 height, #1 scrollport, #1 scroll width, #1 scroll height, #2 x, #2 y, #2 width, #2 height, #2 anonymous item (all edges)
 browser_flex.rs/18/display:flex;align-items:center	partial	4/16 frame edges compared; unrecorded #1 (all edges), #2 (all edges), #2 anonymous item (all edges)
 browser_flex.rs/18/display:flex;align-items:center;column-count:2;column-gap:20px	partial	4/16 frame edges compared; unrecorded #1 (all edges), #2 (all edges), #2 anonymous item (all edges)
 browser_flex.rs/18/display:flex;flex-direction:column;justify-content:center	partial	4/16 frame edges compared; unrecorded #1 (all edges), #2 (all edges), #2 anonymous item (all edges)
@@ -2933,7 +2933,7 @@ browser_position.tsv/Chrome 151 ratio inline probe text definite height grow	mat
 browser_position.tsv/Chrome 151 ratio inline probe text hidden overflow	partial	8/14 frame edges compared; unrecorded #2 scrollport, #2 content-width, #2 content-height
 browser_position.tsv/Chrome 151 ratio inline probe text ratio two	matched	-
 browser_position.tsv/Chrome 151 ratio inline probe text short text	matched	-
-browser_position.tsv/Chrome 151 ratio inline probe text uncapped	unsupported	keyword-size
+browser_position.tsv/Chrome 151 ratio inline probe text uncapped	matched	-
 browser_position.tsv/Chrome 151 ratio inline probe text width cap	matched	-
 browser_position.tsv/Chrome 151 ratio inline probe text wrapped words	matched	-
 browser_position.tsv/Chrome 151 ratio inline probe text zero minimum	matched	-

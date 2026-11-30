@@ -209,6 +209,13 @@ measurement freezes the other axis while the accepted fragment still has the
 measured size and scroll geometry. If the accepted geometry diverges, it can
 request another bar. Forced bars are present before the first question.
 
+The grid-fractional-tracks controls use empty boxes. Their page digest
+covers the authored markup and the script that reads each border rectangle
+and both integer scroll extents. The inline grid’s parent has zero font
+size and line height, so the readings require only the pinned browser.
+The same page reader measures the four rectangles of the recorded grid
+resize. The `layout-grid-fraction-captures` row reproduces both readings.
+
 Every stored capture row is bound to a digest of the serialised document
 and the browser script that holds the page fixture and the measuring code.
 Replay fails for a seed whose document the writers would now serialise
@@ -355,11 +362,11 @@ reading on the solvers of the capture.
 | Wrapping | 499 / 1 / 0 / 0 / 0 | 499 / 1 / 0 / 0 / 0 / 0 | 500 / 229 / 34 |
 | Inline boxes | 498 / 2 / 0 / 0 / 0 | 497 / 3 / 0 / 0 / 0 / 0 | 500 / 206 / 111 |
 | Floats | 500 / 0 / 0 / 0 / 0 | 499 / 1 / 0 / 0 / 0 / 0 | 500 / 215 / 42 |
-| Scroll | 499 / 1 / 0 / 0 / 0 | 499 / 1 / 0 / 0 / 0 / 0 | 500 / 229 / 200 |
+| Scroll | 499 / 1 / 0 / 0 / 0 | 500 / 0 / 0 / 0 / 0 / 0 | 500 / 229 / 200 |
 | Margins | 500 / 0 / 0 / 0 / 0 | 498 / 2 / 0 / 0 / 0 / 0 | 500 / 215 / 215 |
 | Sizing | 500 / 0 / 0 / 0 / 0 | 500 / 0 / 0 / 0 / 0 / 0 | 500 / 127 / 88 |
 | Replaced | 500 / 0 / 0 / 0 / 0 | 500 / 0 / 0 / 0 / 0 / 0 | 500 / 445 / 87 |
-| Deeper trees | 497 / 3 / 0 / 0 / 0 | 498 / 2 / 0 / 0 / 0 / 0 | 500 / 500 / 500 |
+| Deeper trees | 497 / 3 / 0 / 0 / 0 | 499 / 1 / 0 / 0 / 0 / 0 | 500 / 500 / 500 |
 | Columns | 354 / 20 / 126 / 0 / 0 | 359 / 29 / 112 / 0 / 0 / 0 | 500 / 308 / 276 |
 
 The five threshold strata of the scroll family put their decided axis at

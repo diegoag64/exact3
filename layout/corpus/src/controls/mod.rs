@@ -63,6 +63,8 @@ mod fragment_baseline;
 #[cfg(test)]
 mod grid_block_constraint;
 #[cfg(test)]
+mod grid_fractions;
+#[cfg(test)]
 mod grid_positioned_padded;
 #[cfg(test)]
 mod grid_ratio_heights;
