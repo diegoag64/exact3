@@ -738,8 +738,7 @@ fn mutants(base: &Base, stride: usize, want: &dyn Fn(&str) -> bool, each: &mut d
         ("root generation", 152, 8, HEADS..SLOTS),
         ("frozen synced end", 160, 8, HEADS..SLOTS),
         ("live synced end", 168, 8, HEADS..SLOTS),
-        ("synced flag", 176, 4, HEADS..SLOTS),
-        ("head padding", 180, 4, HEADS..SLOTS),
+        ("durable generation", 176, 8, HEADS..SLOTS),
         ("first table root", 184, 8, HEADS..SLOTS),
     ];
     for (v, value) in [("zero", 0u64), ("one", 1), ("maximum", u64::MAX)] {
@@ -1104,9 +1103,9 @@ fn explore(stride: usize, only: Option<&[&str]>) -> (Vec<Violation>, usize) {
                                 .into_iter()
                                 .map(|(law, detail)| (law, m.class.clone(), detail))
                                 .collect();
-                        // Damage confined to the head slots leaves the store whole, except where
-                        // it leaves two valid heads of one generation or the newer valid head above
-                        // every root: both decoders refuse those (§6).
+                        // Damage confined to the head slots leaves the store whole if it leaves
+                        // a consistent view. Both decoders refuse duplicate generations, heads
+                        // above every root, a missing durable link or an unequal class.
                         let slots = active(&base.image) + "0";
                         let heads_only = m.image.len() == base.image.len()
                             && m.image
@@ -1129,7 +1128,19 @@ fn explore(stride: usize, only: Option<&[&str]>) -> (Vec<Violation>, usize) {
                                 .map(|r| r.generation)
                                 .max();
                             heads.windows(2).any(|h| h[0].generation == h[1].generation)
-                                || heads.last().is_some_and(|h| Some(h.root) > newest)
+                                || heads.last().is_some_and(|h| {
+                                    let prior = heads.iter().any(|p| p.generation == h.durable);
+                                    let unequal = h.synced
+                                        && prior
+                                        && heads.iter().any(|p| {
+                                            p.synced
+                                                && p.durable == h.durable
+                                                && (p.root, p.ends) != (h.root, h.ends)
+                                        });
+                                    Some(h.root) > newest
+                                        || unequal
+                                        || (!h.synced && h.durable != 0 && !prior)
+                                })
                         };
                         let read = super::reader(&m.image).map(|r| r.0);
                         if heads_only
@@ -1259,7 +1270,7 @@ fn damaged_images_find_exactly_the_pinned_findings() {
 }
 
 #[test]
-fn both_decoders_check_a_heads_shared_end_and_padding() {
+fn both_decoders_check_a_heads_shared_end_and_durable_generation() {
     use exact_store_web::native::{selector_bytes, slot_bytes, Selector, Slot};
     let store = 9;
     let selector = selector_bytes(Selector {
@@ -1286,7 +1297,7 @@ fn both_decoders_check_a_heads_shared_end_and_padding() {
     slots[HEADS * UNIT..(HEADS + 1) * UNIT].copy_from_slice(&head);
     assert!(read_head(&head, store).is_some());
     assert!(exact_store_reader::native_head(&selector, &slots).is_some());
-    for (field, at) in [("shared end", 161), ("reserved bytes", 180)] {
+    for (field, at) in [("shared end", 161), ("durable generation", 180)] {
         let b = &mut slots[HEADS * UNIT..(HEADS + 1) * UNIT];
         b.copy_from_slice(&head);
         b[at] ^= 0x10;

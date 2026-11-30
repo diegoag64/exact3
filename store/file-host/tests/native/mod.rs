@@ -116,7 +116,7 @@ fn missing_files_never_create_a_partition() {
     let active = host.active(root.path()).unwrap();
     let slots = active.join("0");
     let original = fs::read(&slots).unwrap();
-    assert_eq!(original.len(), 6 * 4096);
+    assert_eq!(original.len(), 7 * 4096);
     fs::remove_file(&slots).unwrap();
     let damaged = image(root.path());
     assert!(

@@ -53,11 +53,13 @@ pub(crate) struct Volume {
     pub(crate) layout: Layout,
     /// What each slot holds as this writer last wrote or read it.
     pub(super) roots: [Option<Slot>; 3],
-    pub(super) heads: [Option<Slot>; 3],
+    pub(super) heads: [Option<Slot>; SLOTS - HEADS],
     /// The root slot of the anchor, and the head slot holding its first head.
     pub(super) anchor: Option<usize>,
     pub(super) first_head: Option<usize>,
-    head_generation: u64,
+    pub(super) head_generation: u64,
+    pub(super) durable_head: Option<usize>,
+    pub(super) head_resolution: Option<super::heads::Resolution>,
     /// The engine's two manifest slots, kept in memory: no manifest file exists, and an
     /// open shows the engine its manifest from the root (LLP 1172.026.004.002.003 §4).
     pub(super) manifests: [Vec<u8>; 2],
@@ -150,10 +152,12 @@ impl Volume {
                 ..Layout::default()
             },
             roots: [None; 3],
-            heads: [None; 3],
+            heads: [None; SLOTS - HEADS],
             anchor: None,
             first_head: None,
             head_generation: 0,
+            durable_head: None,
+            head_resolution: None,
             manifests: Default::default(),
             next: 0,
             files: BTreeMap::new(),
@@ -201,9 +205,7 @@ impl Volume {
         if !v.seeded("VersionUnchecked") {
             exact_store_web::native::slots_version(&bytes)?;
         }
-        if length != (SLOTS * UNIT) as u64 {
-            return Err(damage("invalid slots file length"));
-        }
+        exact_store_web::native::slots_length(length)?;
         let slots = read_slots(&bytes, selector.store)?;
         let root = slots.root;
         // A counter that cannot advance is damage, since no store reaches its maximum
@@ -227,16 +229,21 @@ impl Volume {
         v.anchor = Some(slots.anchor);
         // The anchor's first head is the oldest head under it: a later one never overwrites it.
         let anchor = slots.roots[slots.anchor].map(|r| r.generation);
-        v.first_head = (0..3)
+        v.first_head = (0..v.heads.len())
             .filter(|&i| v.heads[i].is_some_and(|h| Some(h.root) == anchor))
             .min_by_key(|&i| v.heads[i].map(|h| h.generation));
-        v.head_generation = v
-            .heads
-            .iter()
-            .flatten()
-            .map(|h| h.generation)
-            .max()
-            .unwrap_or(0);
+        v.head_generation = v.newer().map_or(0, |h| h.generation);
+        v.durable_head = slots.view.durable;
+        if let Some((newest, oldest)) = slots.view.class {
+            let at = (HEADS + newest) * UNIT;
+            let layout = exact_store_web::native::head_layout(&bytes[at..at + UNIT])
+                .ok_or_else(|| damage("invalid restatement layout"))?;
+            v.head_resolution = Some(super::heads::Resolution {
+                newest,
+                oldest,
+                layout,
+            });
+        }
         // The engine is shown its manifest from the root: the root's generation, the epoch
         // the open is granted, which the open records in a root before it returns, the next
         // file number and the logs; no run of format 1, and first commit 1, since the root's
@@ -595,7 +602,7 @@ impl Volume {
         self.roots[slot] = Some(root);
         (self.root, self.layout) = (root, layout.clone());
         let head = self.head_slot();
-        self.write_head(head, false)?;
+        self.write_head(head)?;
         (self.anchor, self.first_head) = (Some(slot), Some(head));
         Ok(())
     }
@@ -631,9 +638,10 @@ impl Volume {
         self.roots[slot] = Some(root);
         (self.root, self.layout) = (root, layout.clone());
         let head = self.head_slot();
-        self.write_head(head, sync_head)?;
         if sync_head {
-            self.names.barrier(&self.slots)?;
+            self.sync_head(head)?;
+        } else {
+            self.write_head(head)?;
         }
         (self.anchor, self.first_head) = (Some(slot), Some(head));
         Ok(())
@@ -659,9 +667,8 @@ impl Volume {
         let bytes = layout_slot_bytes(root, false, &self.layout);
         self.names.put(&self.slots, 0, &bytes)?;
         (self.root, self.roots[0]) = (root, Some(root));
-        self.write_head(0, true)?;
-        self.names.barrier(&self.slots)?;
         (self.anchor, self.first_head) = (Some(0), Some(0));
+        self.sync_head(0)?;
         self.sync_directory(self.dir.clone())?;
         let partition = active
             .parent()
@@ -683,20 +690,6 @@ impl Volume {
             self.publish_selector(&partition, &selector)?;
         }
         self.certify_then(false)
-    }
-    /// The head slot a head is written to: the oldest of those holding neither the anchor's
-    /// first head nor the newest synced head, the durable view; one always exists (LLP
-    /// 1172.026.004.002.003 §3).
-    pub(super) fn head_slot(&self) -> usize {
-        let durable = (0..3)
-            .filter(|&i| self.heads[i].is_some_and(|h| h.synced))
-            .max_by_key(|&i| self.heads[i].map(|h| h.generation));
-        #[cfg(test)]
-        let durable = durable.filter(|_| !self.seeded("HeadOverSynced"));
-        (0..3)
-            .filter(|&i| Some(i) != self.first_head && Some(i) != durable)
-            .min_by_key(|&i| self.heads[i].map(|h| h.generation))
-            .unwrap_or(0)
     }
     /// A manifest's publication. A freeze's writes no root: its segment frame, or the
     /// replacement its first write made, is all it writes (LLP 1172.026.004.002.003 §4). An
@@ -846,7 +839,7 @@ impl Volume {
         if newer.is_some_and(|h| h.root == self.root.generation && h.ends == ends) {
             return Ok(());
         }
-        self.write_head(slot, false)
+        self.write_head(slot)
     }
     /// The synced end of the file holding each segment the root names.
     pub(super) fn ends(&self) -> io::Result<[u64; 2]> {
@@ -869,29 +862,6 @@ impl Volume {
             }
         }
         Ok(ends)
-    }
-    /// Writes a head under the root to `slot`; `synced` where a barrier on the slots file
-    /// follows it before anything rests on it.
-    pub(super) fn write_head(&mut self, slot: usize, synced: bool) -> io::Result<()> {
-        let generation = self
-            .head_generation
-            .checked_add(1)
-            .ok_or(io::ErrorKind::StorageFull)?;
-        let h = Slot {
-            generation,
-            root: self.root.generation,
-            ends: self.ends()?,
-            synced,
-            ..self.root
-        };
-        self.names.arm();
-        self.names.put(
-            &self.slots,
-            ((HEADS + slot) * UNIT) as u64,
-            &layout_slot_bytes(h, true, &self.layout),
-        )?;
-        (self.head_generation, self.heads[slot]) = (generation, Some(h));
-        Ok(())
     }
     /// A maintenance slice begins: the session's first removes the files no root names
     /// (LLP 1172.026.004.002.001 §3). It writes no floor (LLP 1172.026.004.002.003 §8).

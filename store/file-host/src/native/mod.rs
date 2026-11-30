@@ -20,6 +20,7 @@ mod fill;
 #[cfg(any(test, feature = "observe"))]
 pub use fill::Seed as FillSeed;
 mod handles;
+mod heads;
 #[cfg(any(test, feature = "observe"))]
 pub use handles::Seed as DescriptorSeed;
 mod log;
@@ -50,7 +51,7 @@ fn data_error(e: Refusal) -> io::Error {
 fn active_path(path: &Path, s: Selector) -> PathBuf {
     path.join(format!("{:032x}", s.store))
 }
-/// The first header that holds among format 1's two slots and format 2's four.
+/// The first valid header in the slots file or the second numbered file.
 fn legacy_version(dir: &Path, names: &mut Names) -> Result<Option<u32>, Refusal> {
     for (n, slots) in [("0", SLOTS as u64), ("1", 1)] {
         names.read(&dir.join(n)).map_err(host_error)?;

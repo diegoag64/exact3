@@ -217,7 +217,7 @@ fn retry(defect: Defect, free: u64) -> Result<Count, String> {
 fn a_retry_after_an_uncertified_recovery_copies_nothing() {
     let free = 4 * UNIT as u64;
     let counts = retry(Defect::None, free).unwrap();
-    assert_eq!((counts.made, counts.writes, counts.barriers), (0, 2, 2));
+    assert_eq!((counts.made, counts.writes, counts.barriers), (0, 3, 2));
     let refused = retry(Defect::RecoverAgain, free).expect_err("the seed needs a log's room");
     println!("retry {counts:?}; RecoverAgain: {refused}");
 }
