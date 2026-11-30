@@ -1149,3 +1149,4 @@
 {"command":"cargo test -p exact-sync-writer","seconds":2.019,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-sync-door -- --test-threads=1","seconds":20.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-sync-door","seconds":3.552,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-sync-device --test fillcheck","seconds":5.0,"build_seconds":0.0,"evidence":"apportioned"}
