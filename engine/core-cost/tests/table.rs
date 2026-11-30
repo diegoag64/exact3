@@ -19,13 +19,14 @@ pub enum Bound {
 }
 
 /// The counters in the order the laws name them.
-pub const NAMES: [&str; 11] = [
+pub const NAMES: [&str; 12] = [
     "rows_rendered",
     "rows_reconciled",
     "bindings_run",
     "keys_compared",
     "sites_projected",
     "entries_compared",
+    "commit_reclaims",
     "acknowledgement_visits",
     "bytes_copied",
     "positions_shifted",
@@ -40,6 +41,7 @@ fn field(c: &TableCounters, name: &str) -> u64 {
         "keys_compared" => c.keys_compared,
         "sites_projected" => c.sites_projected,
         "entries_compared" => c.entries_compared,
+        "commit_reclaims" => c.commit_reclaims,
         "acknowledgement_visits" => c.acknowledgement_visits,
         "bytes_copied" => c.bytes_copied,
         "positions_shifted" => c.positions_shifted,
@@ -56,6 +58,7 @@ fn minus(a: TableCounters, b: TableCounters) -> TableCounters {
         keys_compared: a.keys_compared - b.keys_compared,
         sites_projected: a.sites_projected - b.sites_projected,
         entries_compared: a.entries_compared - b.entries_compared,
+        commit_reclaims: a.commit_reclaims - b.commit_reclaims,
         acknowledgement_visits: a.acknowledgement_visits - b.acknowledgement_visits,
         bytes_copied: a.bytes_copied - b.bytes_copied,
         positions_shifted: a.positions_shifted - b.positions_shifted,
@@ -308,6 +311,7 @@ fn the_laws_refuse_each_seeded_excess() {
         keys_compared: 2,
         sites_projected: 1,
         entries_compared: 9,
+        commit_reclaims: 0,
         acknowledgement_visits: 9,
         bytes_copied: 900,
         positions_shifted: 0,

@@ -453,7 +453,12 @@ impl<'p> Notes<'p> {
         }
         let h = r.header;
         let receipt = Acknowledgement::new(h.session, h.revision, h.generation);
+        let before = self.table();
         let v = self.host.engine.acknowledge(receipt);
+        let visits = minus(self.table(), before).acknowledgement_visits;
+        if visits > 1 {
+            self.fail("cost", format!("an acknowledgement visits {visits}"));
+        }
         if v != Verdict::Accepted {
             self.fail("verdict", format!("acknowledging {}: {v:?}", h.revision));
         }

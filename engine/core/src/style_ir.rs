@@ -512,6 +512,7 @@ impl StyleSite {
         parent: Option<&ComputedStyle>,
         column: named::FontColumn,
         kind: crate::layout_seam::LayoutKind,
+        work: &TokenWork,
     ) -> Result<ComputedStyle, CoreFault> {
         let mut style = ComputedStyle::default();
         if let Some(p) = parent {
@@ -520,8 +521,6 @@ impl StyleSite {
             style.color = p.color;
             style.direction = p.direction;
             style.font_size = p.font_size;
-            style.tokens.try_reserve_exact(p.tokens.len())?;
-            style.tokens.extend_from_slice(&p.tokens);
         }
         let rules = self.0.as_ref().map_or(&[][..], |ir| ir.rules.as_slice());
         let mut winners = [None; StylePropId::LAST.0 as usize];
@@ -535,15 +534,15 @@ impl StyleSite {
             if property < 0x8000 {
                 winners[usize::from(property) - 1] = Some(operand);
             } else {
-                set_token(&mut custom, property & 0x7fff, operand)?;
+                custom.try_reserve(1)?;
+                custom.push(Declaration {
+                    token: property & 0x7fff,
+                    order: custom.len(),
+                    resolution: Resolution::Fresh(operand),
+                });
             }
         }
-        // Resolve custom declarations against this element before inheritance.
-        // A local invalid declaration masks an inherited value of the same name.
-        for &(token, _) in &custom {
-            let resolved = resolve(token, &custom, parent, &mut Vec::new())?;
-            set_token(&mut style.tokens, token, resolved)?;
-        }
+        style.tokens = resolve_tokens(custom, parent, work)?;
         let mut named = None;
         let mut shorthand = false;
         let mut implied = 0u64;
@@ -585,49 +584,103 @@ impl StyleSite {
         Ok(style)
     }
 }
-fn set_token<T>(v: &mut Vec<(u16, T)>, k: u16, value: T) -> Result<(), CoreFault> {
-    match v.binary_search_by_key(&k, |p| p.0) {
-        Ok(i) => v[i].1 = value,
-        Err(i) => {
-            v.try_reserve(1)?;
-            v.insert(i, (k, value));
-        }
+#[derive(Default)]
+pub(crate) struct TokenWork(#[cfg(debug_assertions)] pub core::cell::Cell<u64>);
+
+impl TokenWork {
+    #[inline]
+    fn visit(&self) {
+        #[cfg(debug_assertions)]
+        self.0.set(self.0.get() + 1);
     }
-    Ok(())
 }
-fn resolve(
-    k: u16,
-    local: &[(u16, StyleOperand)],
+#[derive(Clone, Copy)]
+enum Resolution {
+    Fresh(StyleOperand),
+    Active(usize),
+    Done(Option<StyleValue>),
+}
+
+struct Declaration {
+    token: u16,
+    order: usize,
+    resolution: Resolution,
+}
+
+fn resolve_tokens(
+    mut local: Vec<Declaration>,
     parent: Option<&ComputedStyle>,
-    path: &mut Vec<u16>,
-) -> Result<Option<StyleValue>, CoreFault> {
-    // Follow the single var edge iteratively. No author-controlled stack depth.
-    let mut current = k;
-    let mut fallback = None;
-    loop {
-        if let Some(i) = path.iter().position(|&n| n == current) {
-            // Fallbacks on the cycle itself cannot make a cyclic variable valid.
-            return Ok(path[..i].iter().rev().find_map(|id| {
-                let i = local.binary_search_by_key(id, |p| p.0).ok()?;
-                match local[i].1 {
-                    StyleOperand::Var { fallback, .. } => fallback,
-                    _ => None,
+    work: &TokenWork,
+) -> Result<Vec<(u16, Option<StyleValue>)>, CoreFault> {
+    let inherited = parent.map_or(&[][..], |p| p.tokens.as_slice());
+    if local.is_empty() {
+        return copy_slice(inherited);
+    }
+    // Within a token the last matching declaration wins the cascade.
+    local.sort_unstable_by(|a, b| {
+        work.visit();
+        a.token.cmp(&b.token).then_with(|| b.order.cmp(&a.order))
+    });
+    local.dedup_by_key(|d| d.token);
+    let mut path: Vec<(usize, Option<StyleValue>)> = Vec::new();
+    path.try_reserve_exact(local.len())?;
+    for start in 0..local.len() {
+        let mut at = start;
+        let mut value = loop {
+            work.visit();
+            match local[at].resolution {
+                Resolution::Done(v) => break v,
+                Resolution::Active(cycle) => {
+                    // Fallbacks inside a cycle do not validate any of its members.
+                    for (i, _) in path.drain(cycle..) {
+                        work.visit();
+                        local[i].resolution = Resolution::Done(None);
+                    }
+                    break None;
                 }
-            }));
-        }
-        let Ok(i) = local.binary_search_by_key(&current, |p| p.0) else {
-            return Ok(parent.and_then(|p| p.token(current)).or(fallback));
-        };
-        match local[i].1 {
-            StyleOperand::Value(v) | StyleOperand::Implied(v) => return Ok(Some(v)),
-            StyleOperand::Var { token, fallback: f } => {
-                path.try_reserve(1)?;
-                path.push(current);
-                current = token;
-                fallback = f.or(fallback);
+                Resolution::Fresh(StyleOperand::Value(v) | StyleOperand::Implied(v)) => {
+                    local[at].resolution = Resolution::Done(Some(v));
+                    break Some(v);
+                }
+                Resolution::Fresh(StyleOperand::Var { token, fallback }) => {
+                    local[at].resolution = Resolution::Active(path.len());
+                    path.push((at, fallback));
+                    let next = local.binary_search_by_key(&token, |d| {
+                        work.visit();
+                        d.token
+                    });
+                    match next {
+                        Ok(i) => at = i,
+                        Err(_) => break parent.and_then(|p| p.token(token)),
+                    }
+                }
             }
+        };
+        while let Some((i, fallback)) = path.pop() {
+            work.visit();
+            value = value.or(fallback);
+            local[i].resolution = Resolution::Done(value);
         }
     }
+
+    let mut tokens = Vec::new();
+    tokens.try_reserve_exact(local.len() + inherited.len())?;
+    let mut inherited = inherited.iter().copied().peekable();
+    for d in local {
+        while inherited.peek().is_some_and(|p| p.0 < d.token) {
+            work.visit();
+            tokens.push(inherited.next().unwrap());
+        }
+        if inherited.peek().is_some_and(|p| p.0 == d.token) {
+            inherited.next();
+        }
+        let Resolution::Done(value) = d.resolution else {
+            unreachable!()
+        };
+        tokens.push((d.token, value));
+    }
+    tokens.extend(inherited);
+    Ok(tokens)
 }
 
 /// Inherited presence and values used by the scene’s font and paragraph rows.

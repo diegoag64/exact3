@@ -1,0 +1,12 @@
+# test: exact-core order_allocation a_refused_order_reservation_preserves_the_turn
+# abort-bytes: 336
+--- a/engine/core/src/order_tree.rs
++++ b/engine/core/src/order_tree.rs
+@@ -390,7 +390,6 @@
+             (leaf, pos)
+         };
+         let mut block = self.edit(leaf)?;
+-        block.entries.try_reserve(1)?;
+         block.entries.insert(
+             pos,
+             Entry {

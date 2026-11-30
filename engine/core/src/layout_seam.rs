@@ -250,6 +250,7 @@ pub struct LayoutCounters {
     pub child_visits: u64,
     pub line_item_reads: u64,
     pub restyle_visits: u64,
+    pub custom_property_steps: u64,
     /// Host text questions: receipts, unwrapped and minimum-content measurements.
     pub host_measurements: u64,
     /// Questions the delegated solver asked its children's solvers.
@@ -348,6 +349,7 @@ impl LayoutRow {
 }
 #[derive(Default)]
 pub struct LayoutSeam {
+    token_work: crate::style_ir::TokenWork,
     column: named::FontColumn,
     needs_flush: bool,
     pub(crate) rows: PagedColumn<LayoutRow>,
@@ -359,6 +361,7 @@ impl LayoutSeam {
         #[cfg(debug_assertions)]
         {
             self.counters = LayoutCounters::default();
+            self.token_work.0.set(0);
         }
         self.needs_flush = false;
         if let Some(d) = driver.as_mut() {
@@ -406,7 +409,10 @@ impl LayoutSeam {
     pub fn counters(&self) -> LayoutCounters {
         #[cfg(debug_assertions)]
         {
-            self.counters
+            LayoutCounters {
+                custom_property_steps: self.token_work.0.get(),
+                ..self.counters
+            }
         }
         #[cfg(not(debug_assertions))]
         {
@@ -474,6 +480,7 @@ impl LayoutSeam {
             row.parent.and_then(|p| self.style(p)),
             self.column,
             row.kind,
+            &self.token_work,
         )?;
         let root_space = row.parent.is_none().then_some(row.space);
         if let Some(d) = driver.as_mut() {
@@ -698,6 +705,7 @@ impl LayoutSeam {
                 row.parent.and_then(|p| self.style(p)),
                 self.column,
                 row.kind,
+                &self.token_work,
             )?;
             if new == row.style {
                 continue;

@@ -1,17 +1,22 @@
 //! Counted B+ tree. Occurrences address their leaf directly. Only moving an
 //! entry between two blocks changes its locator.
 pub use crate::splices::coalesce_splices;
-use crate::{directory::Directory, CoreFault, SlotId};
+mod storage;
+use crate::{CoreFault, SlotId};
 use alloc::{vec, vec::Vec};
 #[cfg(debug_assertions)]
 use core::cell::Cell;
-use core::slice;
+use core::cell::{Ref, RefMut};
 
 const FANOUT: usize = 32;
 const MIN: usize = FANOUT / 2;
 #[derive(Default, Copy, Clone, Debug, PartialEq, Eq)]
 pub struct OrderCounters {
     pub tree_steps: u64,
+    /// Shared directory nodes copied before a write.
+    pub node_copies: u64,
+    /// Copied node storage and initialized block entries.
+    pub copy_bytes: u64,
     pub nodes_split_or_merged: u64,
 }
 #[derive(Default, Copy, Clone)]
@@ -35,11 +40,24 @@ struct Entry {
     target: Target,
     counts: Counts,
 }
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Block {
     parent: Option<u64>,
     entries: Vec<Entry>,
 }
+fn copy_entries(entries: &[Entry]) -> Result<Vec<Entry>, CoreFault> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(entries.len())?;
+    copy.extend_from_slice(entries);
+    Ok(copy)
+}
+
+fn split_entries(entries: &mut Vec<Entry>, at: usize) -> Result<Vec<Entry>, CoreFault> {
+    let right = copy_entries(&entries[at..])?;
+    entries.truncate(at);
+    Ok(right)
+}
+
 impl Block {
     fn counts(&self) -> Counts {
         let mut c = Counts::default();
@@ -51,8 +69,7 @@ impl Block {
 }
 #[derive(Clone)]
 pub struct CountedOrderTree {
-    blocks: Directory<Block>,
-    locations: Directory<u64>,
+    storage: storage::Storage,
     root: u64,
     next: u64,
     counts: Counts,
@@ -61,11 +78,8 @@ pub struct CountedOrderTree {
 }
 impl Default for CountedOrderTree {
     fn default() -> Self {
-        let mut blocks = Directory::default();
-        blocks.put(0, Block::default());
         Self {
-            blocks,
-            locations: Directory::default(),
+            storage: Default::default(),
             root: 0,
             next: 1,
             counts: Counts::default(),
@@ -87,29 +101,34 @@ impl CountedOrderTree {
     pub fn counters(&self) -> OrderCounters {
         #[cfg(debug_assertions)]
         {
-            self.work.get()
+            let mut work = self.work.get();
+            (work.node_copies, work.copy_bytes) = self.storage.copied();
+            work
         }
         #[cfg(not(debug_assertions))]
         {
             Default::default()
         }
     }
-    fn block(&self, id: u64) -> &Block {
+    fn block_index(&self, id: u64) -> usize {
         #[cfg(debug_assertions)]
         {
             let mut work = self.work.get();
             work.tree_steps += 1;
             self.work.set(work);
         }
-        self.blocks.get(id).expect("live order block")
+        self.storage.index(id)
     }
-    fn edit(&mut self, id: u64) -> &mut Block {
-        self.blocks.get_mut(id).expect("live order block")
+    fn block(&self, id: u64) -> Ref<'_, Block> {
+        self.storage.block(self.block_index(id))
+    }
+    fn edit(&mut self, id: u64) -> Result<RefMut<'_, Block>, CoreFault> {
+        self.storage.edit(id)
     }
     fn locate(&self, handle: SlotId) -> Result<(u64, usize), CoreFault> {
-        let leaf = *self
-            .locations
-            .get(handle.slot.into())
+        let leaf = self
+            .storage
+            .location(handle.slot)
             .ok_or(CoreFault::StaleBase)?;
         self.block(leaf)
             .entries
@@ -181,19 +200,20 @@ impl CountedOrderTree {
     pub fn select_logical(&self, n: u32) -> Result<SlotId, CoreFault> {
         Ok(self.select(n, false)?.0)
     }
-    fn allocate(&mut self, b: Block) -> u64 {
+    fn allocate(&mut self, b: Block) -> Result<u64, CoreFault> {
         let id = self.next;
+        self.storage.put_block(id, b)?;
         self.next += 1;
-        self.blocks.put(id, b);
-        id
+        Ok(id)
     }
-    fn adopt(&mut self, id: u64, entries: &[Entry]) {
+    fn adopt(&mut self, id: u64, entries: &[Entry]) -> Result<(), CoreFault> {
         for e in entries {
             match e.target {
-                Target::Row(h) => self.locations.put(h.slot.into(), id),
-                Target::Child(c) => self.edit(c).parent = Some(id),
+                Target::Row(h) => self.storage.locate(h.slot, id)?,
+                Target::Child(c) => self.edit(c)?.parent = Some(id),
             }
         }
+        Ok(())
     }
     fn child(&self, id: u64) -> Entry {
         Entry {
@@ -201,30 +221,39 @@ impl CountedOrderTree {
             counts: self.block(id).counts(),
         }
     }
-    fn rebalance(&mut self, mut id: u64) {
+    fn rebalance(&mut self, mut id: u64) -> Result<(), CoreFault> {
         loop {
             let b = self.block(id);
-            let (len, parent) = (b.entries.len(), b.parent);
+            let (len, parent, first) = (b.entries.len(), b.parent, b.entries.first().copied());
+            drop(b);
             if len > FANOUT {
-                let right = self.edit(id).entries.split_off(MIN);
+                let right = split_entries(&mut self.edit(id)?.entries, MIN)?;
+                let left = copy_entries(&self.block(id).entries)?;
+                if parent.is_none() && matches!(first.map(|e| e.target), Some(Target::Row(_))) {
+                    self.adopt(id, &left)?;
+                }
+                self.edit(id)?.entries = left;
                 let sibling = self.allocate(Block {
                     parent,
                     entries: Vec::new(),
-                });
-                self.adopt(sibling, &right);
-                self.edit(sibling).entries = right;
+                })?;
+                self.adopt(sibling, &right)?;
+                self.edit(sibling)?.entries = right;
                 let (left, right) = (self.child(id), self.child(sibling));
                 id = if let Some(p) = parent {
                     let i = self.child_index(p, id);
-                    self.edit(p).entries.splice(i..=i, [left, right]);
+                    let mut parent = self.edit(p)?;
+                    parent.entries.try_reserve(1)?;
+                    parent.entries[i] = left;
+                    parent.entries.insert(i + 1, right);
                     p
                 } else {
                     let p = self.allocate(Block {
                         parent: None,
-                        entries: vec![left, right],
-                    });
-                    self.edit(id).parent = Some(p);
-                    self.edit(sibling).parent = Some(p);
+                        entries: copy_entries(&[left, right])?,
+                    })?;
+                    self.edit(id)?.parent = Some(p);
+                    self.edit(sibling)?.parent = Some(p);
                     self.root = p;
                     p
                 };
@@ -239,40 +268,57 @@ impl CountedOrderTree {
                     ) else {
                         unreachable!()
                     };
-                    let mut merged = core::mem::take(&mut self.edit(left).entries);
-                    merged.append(&mut self.edit(right).entries);
+                    let mut merged = core::mem::take(&mut self.edit(left)?.entries);
+                    {
+                        let mut right = self.edit(right)?;
+                        merged.try_reserve(right.entries.len())?;
+                        merged.append(&mut right.entries);
+                    }
                     if merged.len() <= FANOUT {
-                        self.adopt(left, &merged);
-                        self.edit(left).entries = merged;
-                        self.blocks.remove(right);
-                        self.edit(p).entries.remove(a + 1);
+                        self.adopt(left, &merged)?;
+                        self.edit(left)?.entries = merged;
+                        self.storage.remove(right)?;
+                        self.edit(p)?.entries.remove(a + 1);
                         self.structural_change();
                     } else {
-                        let r = merged.split_off(merged.len() / 2);
-                        self.adopt(right, &r);
-                        self.adopt(left, &merged);
-                        self.edit(left).entries = merged;
-                        self.edit(right).entries = r;
-                        self.edit(p).entries[a + 1] = self.child(right);
+                        let middle = merged.len() / 2;
+                        let r = split_entries(&mut merged, middle)?;
+                        self.adopt(right, &r)?;
+                        self.adopt(left, &merged)?;
+                        self.edit(left)?.entries = merged;
+                        self.edit(right)?.entries = r;
+                        self.edit(p)?.entries[a + 1] = self.child(right);
                     }
-                    self.edit(p).entries[a] = self.child(left);
+                    self.edit(p)?.entries[a] = self.child(left);
                 } else {
-                    self.edit(p).entries[i] = self.child(id);
+                    self.edit(p)?.entries[i] = self.child(id);
                 }
                 id = p;
             } else {
-                if let [Entry {
-                    target: Target::Child(child),
-                    ..
-                }] = b.entries.as_slice()
+                if let (
+                    1,
+                    Some(Entry {
+                        target: Target::Child(child),
+                        ..
+                    }),
+                ) = (len, first)
                 {
-                    let child = *child;
-                    self.blocks.remove(id);
+                    let leaf = self
+                        .block(child)
+                        .entries
+                        .first()
+                        .is_some_and(|e| matches!(e.target, Target::Row(_)));
+                    if leaf {
+                        self.storage.keep_block(child);
+                    } else {
+                        self.storage.remove(id)?;
+                    }
                     self.root = child;
-                    self.edit(child).parent = None;
+                    self.edit(child)?.parent = None;
                 }
-                self.counts = self.block(self.root).counts();
-                return;
+                let counts = self.block(self.root).counts();
+                self.counts = counts;
+                return Ok(());
             }
         }
     }
@@ -335,7 +381,17 @@ impl CountedOrderTree {
         handle: SlotId,
         rendered_width: u32,
     ) -> Result<u32, CoreFault> {
-        if self.locations.get(handle.slot.into()).is_some() {
+        self.change(|tree| tree.insert_in_turn(index, handle, rendered_width))
+    }
+    // The turn journal retains the original order until commit. A standalone
+    // operation retains its own original in change().
+    pub(crate) fn insert_in_turn(
+        &mut self,
+        index: u32,
+        handle: SlotId,
+        rendered_width: u32,
+    ) -> Result<u32, CoreFault> {
+        if self.storage.location(handle.slot).is_some() {
             return Err(CoreFault::StaleBase);
         }
         self.len()
@@ -355,7 +411,9 @@ impl CountedOrderTree {
             let (leaf, pos, _) = self.seek(index, false).ok_or(CoreFault::OutOfBounds)?;
             (leaf, pos)
         };
-        self.edit(leaf).entries.insert(
+        let mut block = self.edit(leaf)?;
+        block.entries.try_reserve(1)?;
+        block.entries.insert(
             pos,
             Entry {
                 target: Target::Row(handle),
@@ -365,17 +423,25 @@ impl CountedOrderTree {
                 },
             },
         );
-        self.locations.put(handle.slot.into(), leaf);
-        self.rebalance(leaf);
+        drop(block);
+        if leaf != self.root {
+            self.storage.locate(handle.slot, leaf)?;
+        }
+        self.rebalance(leaf)?;
         self.rank_rendered(handle)
     }
     /// Returns the rendered start and width before removal.
     pub fn remove(&mut self, h: SlotId) -> Result<(u32, u32), CoreFault> {
+        self.change(|tree| tree.remove_in_turn(h))
+    }
+    pub(crate) fn remove_in_turn(&mut self, h: SlotId) -> Result<(u32, u32), CoreFault> {
         let rank = self.rank_rendered(h)?;
         let (leaf, i) = self.locate(h)?;
-        let e = self.edit(leaf).entries.remove(i);
-        self.locations.remove(h.slot.into());
-        self.rebalance(leaf);
+        let e = self.edit(leaf)?.entries.remove(i);
+        if leaf != self.root {
+            self.storage.forget_slot(h.slot)?;
+        }
+        self.rebalance(leaf)?;
         Ok((rank, e.counts.rendered_count))
     }
     pub fn move_to_post_removal(
@@ -383,34 +449,59 @@ impl CountedOrderTree {
         h: SlotId,
         dest: u32,
     ) -> Result<(u32, u32, u32), CoreFault> {
+        self.change(|tree| tree.move_in_turn(h, dest))
+    }
+    pub(crate) fn move_in_turn(
+        &mut self,
+        h: SlotId,
+        dest: u32,
+    ) -> Result<(u32, u32, u32), CoreFault> {
         if dest >= self.len() {
             return Err(CoreFault::OutOfBounds);
         }
-        let (from, width) = self.remove(h)?;
-        let to = self.insert_at(dest, h, width)?;
+        let (from, width) = self.remove_in_turn(h)?;
+        let to = self.insert_in_turn(dest, h, width)?;
         Ok((from, to, width))
+    }
+    fn change<T>(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<T, CoreFault>,
+    ) -> Result<T, CoreFault> {
+        let mut candidate = self.clone();
+        let result = edit(&mut candidate)?;
+        *self = candidate;
+        Ok(result)
     }
     pub fn iter(&self) -> OrderCursor<'_> {
         OrderCursor {
             tree: self,
-            stack: vec![self.block(self.root).entries.iter()],
+            stack: vec![(self.block_index(self.root), 0)],
         }
     }
 }
 pub struct OrderCursor<'a> {
     tree: &'a CountedOrderTree,
-    stack: Vec<slice::Iter<'a, Entry>>,
+    stack: Vec<(usize, usize)>,
 }
 impl Iterator for OrderCursor<'_> {
     type Item = SlotId;
     fn next(&mut self) -> Option<SlotId> {
         loop {
-            match self.stack.last_mut()?.next().map(|e| e.target) {
+            let (block, at) = self.stack.last_mut()?;
+            let next = self
+                .tree
+                .storage
+                .block(*block)
+                .entries
+                .get(*at)
+                .map(|e| e.target);
+            *at += 1;
+            match next {
                 None => {
                     self.stack.pop();
                 }
                 Some(Target::Row(h)) => return Some(h),
-                Some(Target::Child(id)) => self.stack.push(self.tree.block(id).entries.iter()),
+                Some(Target::Child(id)) => self.stack.push((self.tree.block_index(id), 0)),
             }
         }
     }

@@ -33,8 +33,15 @@ impl CoreSession {
     pub(crate) fn append_child(&mut self, p: SlotId, id: SlotId) -> Result<(), CoreFault> {
         self.scratch.journal.before_keyed(&self.keyed)?;
         let order = self.keyed.children(p);
-        let edit = order.insert_contribution(order.len(), id, vec![id])?;
-        self.stage_children(p, edit)
+        let index = order.insert_in_turn(order.len(), id, 1)?;
+        self.stage_children(
+            p,
+            [SpliceEdit::Replace {
+                index,
+                remove: 0,
+                insert: vec![id],
+            }],
+        )
     }
     pub(crate) fn place_child(
         &mut self,
@@ -54,7 +61,7 @@ impl CoreSession {
             .select_rendered(order.rank_rendered(anchor)?)
             .ok()
             .map(|v| v.0);
-        let (from, dest, width) = order.move_to_post_removal(id, to)?;
+        let (from, dest, width) = order.move_in_turn(id, to)?;
         if from == dest {
             return Ok(());
         }
@@ -93,7 +100,7 @@ impl CoreSession {
         self.keyed.windows.remove(id.bits());
         if let Some(p) = parent {
             let order = self.keyed.children(p);
-            let (index, remove) = order.remove(id)?;
+            let (index, remove) = order.remove_in_turn(id)?;
             self.stage_children(
                 p,
                 [

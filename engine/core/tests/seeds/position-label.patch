@@ -1,0 +1,13 @@
+# test: exact-core order_allocation a_position_label_reservation_can_refuse_after_an_insertion
+# expect: Err(Refused(Fault(AllocationRefused)))
+--- a/engine/core/src/keyed.rs
++++ b/engine/core/src/keyed.rs
+@@ -287,7 +287,7 @@
+             return Err(CoreFault::TypeMismatch);
+         };
+         match self.binding.render_with_position {
+-            Some(render) => render(title, count, position),
++            Some(render) => Ok(render(title, count, position).unwrap_or_default()),
+             None => crate::scene_delta::owned_text(title),
+         }
+     }

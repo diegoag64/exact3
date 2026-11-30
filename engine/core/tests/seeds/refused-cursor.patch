@@ -1,0 +1,13 @@
+# test: exact-core order_allocation order_edits_survive_each_allocation_refusal
+# expect: SlotId
+--- a/engine/core/src/order_tree.rs
++++ b/engine/core/src/order_tree.rs
+@@ -462,7 +462,7 @@
+                 .storage
+                 .block(*block)
+                 .entries
+-                .get(*at)
++                .get(at.saturating_add(1))
+                 .map(|e| e.target);
+             *at += 1;
+             match next {

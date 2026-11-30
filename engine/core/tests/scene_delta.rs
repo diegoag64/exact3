@@ -554,3 +554,120 @@ fn a_stale_identifier_write_leaves_the_name_index() {
     assert_eq!(names.show(stale, false), Err(CoreFault::StaleBase));
     assert_eq!(names.find("live"), Some(node));
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn an_acknowledgement_reclaims_no_projection_rows_or_pages() {
+    fn reading(n: u64) -> (u64, u64) {
+        let mut s = exact_core::CoreSession::new(1);
+        let ids = s
+            .turn(|t| {
+                (0..n)
+                    .map(|_| t.create_text("old"))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap();
+        let first = s.take_revision().unwrap().epoch;
+        s.acknowledge(first).unwrap();
+        let before = s.table_work().read().commit_reclaims;
+        s.turn(|t| ids.into_iter().try_for_each(|id| t.remove(id)))
+            .unwrap();
+        let released = s.table_work().read().commit_reclaims - before;
+        let removal = s.take_revision().unwrap().epoch;
+        let before = s.table_work().read().acknowledgement_visits;
+        s.acknowledge(removal).unwrap();
+        (
+            released,
+            s.table_work().read().acknowledgement_visits - before,
+        )
+    }
+    // Each projection has four directory levels of fanout 16.
+    for (n, pages) in [(1, 4), (16, 4), (256, 19), (1024, 70)] {
+        assert_eq!(reading(n), (n + pages, 0), "{n} removals");
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn reads_follow_the_pending_update_on_reedit_and_removal() {
+    use exact_core::{
+        layout_seam::{Constraints, LayoutKind},
+        CoreSession,
+    };
+    let mut s = CoreSession::new(1);
+    s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+    let (child, root) = s
+        .turn(|t| {
+            let p = t.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(6400, 6400),
+                Default::default(),
+            )?;
+            let c = t.layout_node(
+                "aa",
+                Some(p),
+                LayoutKind::Text,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            Ok((c, t.create_text("aa")?))
+        })
+        .unwrap();
+    let epoch = s.take_revision().unwrap().epoch;
+    s.acknowledge(epoch).unwrap();
+    s.turn(|t| {
+        t.set_text(child, "ab")?;
+        t.set_text(root, "ab")
+    })
+    .unwrap();
+    let before = s.counters();
+    s.turn(|t| t.set_text(child, "ac")).unwrap();
+    let middle = s.counters();
+    s.turn(|t| t.remove(root)).unwrap();
+    let after = s.counters();
+    let reads = |a: exact_core::scene_delta::CoreCounters,
+                 b: exact_core::scene_delta::CoreCounters| {
+        (
+            b.reader_row_reads - a.reader_row_reads,
+            b.delta_row_reads - a.delta_row_reads,
+        )
+    };
+    assert_eq!(reads(before, middle), (3, 1));
+    assert_eq!(reads(middle, after), (2, 2));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn the_first_reader_installation_reclaims_no_pages() {
+    use exact_core::layout_seam::{Constraints, LayoutKind};
+    let mut session = exact_core::CoreSession::new(1);
+    session.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+    session
+        .turn(|turn| {
+            let parent = turn.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(6400, 6400),
+                Default::default(),
+            )?;
+            for text in ["a", "b", "c"] {
+                turn.layout_node(
+                    text,
+                    Some(parent),
+                    LayoutKind::Text,
+                    Constraints::default(),
+                    Default::default(),
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        session.table_work().read().commit_reclaims,
+        0,
+        "installing over an empty reader"
+    );
+}

@@ -1,0 +1,13 @@
+# test: exact-core scene_delta the_first_reader_installation_reclaims_no_pages
+# expect: installing over an empty reader
+--- a/engine/core/src/lib.rs
++++ b/engine/core/src/lib.rs
+@@ -323,7 +323,7 @@
+                 self.commit_demand();
+                 reader.epoch = epoch;
+                 #[cfg(debug_assertions)]
+-                let before = reader.reclaims();
++                let before = self.scene.reader.reclaims();
+                 self.scene.reader = reader;
+                 self.scene.pending = pending;
+                 #[cfg(debug_assertions)]

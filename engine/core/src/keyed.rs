@@ -340,12 +340,32 @@ impl CoreSession {
     pub fn collection(&self, parent: SlotId) -> Option<&KeyedCollection> {
         self.keyed.get(parent)
     }
+    /// Count both orders a repeated site edits: the collection and its parent's mixed children.
+    pub fn order_counters(&self, parent: SlotId) -> crate::order_tree::OrderCounters {
+        let mut work = self
+            .collection(parent)
+            .map(|c| c.order.counters())
+            .unwrap_or_default();
+        if let Some(order) = self.keyed.parents.get(parent.bits()) {
+            let children = order.counters();
+            work.tree_steps += children.tree_steps;
+            work.nodes_split_or_merged += children.nodes_split_or_merged;
+            work.node_copies += children.node_copies;
+            work.copy_bytes += children.copy_bytes;
+        }
+        work
+    }
     pub fn scene_base(&self) -> SceneBase {
         self.scene.splice_base()
     }
 }
 impl Turn<'_> {
     pub fn collection(&self, parent: SlotId) -> Option<&KeyedCollection> {
+        if self.fault.is_some() {
+            if let Some(original) = self.session.scratch.journal.original_keyed() {
+                return original.get(parent);
+            }
+        }
         self.session.collection(parent)
     }
     pub fn mount_collection(
@@ -361,7 +381,7 @@ impl Turn<'_> {
             let collection = KeyedCollection::empty(s.keyed.session, parent, schema, binding)?;
             s.scratch.journal.before_keyed(&s.keyed)?;
             let order = s.keyed.children(parent);
-            order.insert_at(order.len(), parent, 0)?;
+            order.insert_in_turn(order.len(), parent, 0)?;
             s.keyed.items.put(parent.bits(), collection);
             Ok(())
         })
@@ -455,7 +475,7 @@ impl Turn<'_> {
                     self.session.place_child(p, id, anchor.unwrap_or(p), None)?;
                     let c = self.session.keyed.edit(p);
                     c.add_key(&fields[c.schema.key_field])?;
-                    c.order.insert_at(at, id, 1)?;
+                    c.order.insert_in_turn(at, id, 1)?;
                     c.rows.put(
                         id.bits(),
                         KeyedRow {
@@ -498,7 +518,7 @@ impl Turn<'_> {
                         c.row(id).ok_or(CoreFault::StaleBase)?.fields[c.schema.key_field].clone();
                     let at = c.order.rank_logical(id)?;
                     let c = self.session.keyed.edit(p);
-                    c.order.remove(id)?;
+                    c.order.remove_in_turn(id)?;
                     c.drop_key(&key);
                     c.rows.remove(id.bits());
                     #[cfg(debug_assertions)]
@@ -527,7 +547,7 @@ impl Turn<'_> {
                         continue;
                     }
                     let c = self.session.keyed.edit(p);
-                    c.order.move_to_post_removal(id, to)?;
+                    c.order.move_in_turn(id, to)?;
                     let anchor = c.order.select_logical(to + 1).ok();
                     self.session
                         .place_child(p, id, anchor.unwrap_or(p), Some(to > old))?;

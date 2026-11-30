@@ -559,3 +559,204 @@ fn loader_rejects_a_sorted_subscription_to_the_wrong_predicate() {
     reversed[16..20].copy_from_slice(&2u32.to_le_bytes());
     assert_eq!(StyleIr::decode(&reversed), Err(CoreFault::MalformedStyle));
 }
+
+#[test]
+fn custom_property_chains_have_bounded_resolution_work() {
+    let mut readings = Vec::new();
+    for n in [10u16, 100, 1000] {
+        let mut s = CoreSession::new(1);
+        s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+        let mut rules: Vec<_> = (0..n - 1)
+            .map(|i| var(P::custom(i).unwrap(), i + 1, V::Length(1)))
+            .collect();
+        rules.push(declaration(P::custom(n - 1).unwrap(), V::Length(640)));
+        rules.push(var(P::HEIGHT, 0, V::Length(1)));
+        let site = site(&rules);
+        let id = s
+            .turn(|t| {
+                t.layout_node(
+                    "",
+                    None,
+                    LayoutKind::Container,
+                    Constraints::new(6400, 6400),
+                    site,
+                )
+            })
+            .unwrap();
+        assert_eq!(s.reader().get(id).unwrap().layout.unwrap().rect.height, 640);
+        let work = s.layout_counters().custom_property_steps;
+        readings.push((u64::from(n), work));
+    }
+    #[cfg(debug_assertions)]
+    assert!(
+        readings
+            .iter()
+            .all(|&(n, work)| work > 0 && work <= 8 * n * (1 + u64::from(n.ilog2()))),
+        "{readings:?}"
+    );
+    println!("Custom property steps {readings:?}");
+}
+
+#[test]
+fn custom_property_chains_preserve_cycle_and_fallback_values() {
+    for n in [10u16, 100, 1000] {
+        for tail in [None, Some(0), Some(n / 2), Some(n - 1)] {
+            let mut rules: Vec<_> = (0..n)
+                .rev()
+                .map(|i| {
+                    let target = if i + 1 < n { i + 1 } else { tail.unwrap_or(n) };
+                    var(P::custom(i).unwrap(), target, V::Length(i32::from(i)))
+                })
+                .collect();
+            // A later declaration at the same cascade rank wins.
+            rules.insert(0, declaration(P::custom(0).unwrap(), V::Length(-1)));
+            let mut s = CoreSession::new(1);
+            s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+            let ir = site(&rules);
+            let id = s
+                .turn(|t| {
+                    t.layout_node(
+                        "",
+                        None,
+                        LayoutKind::Container,
+                        Constraints::new(6400, 6400),
+                        ir,
+                    )
+                })
+                .unwrap();
+            let style = s.computed_style(id).unwrap();
+            for i in 0..n {
+                let expected = match tail {
+                    Some(first) if i >= first => None,
+                    Some(first) => Some(V::Length(i32::from(first) - 1)),
+                    None => Some(V::Length(i32::from(n) - 1)),
+                };
+                assert_eq!(
+                    style.token(i),
+                    expected,
+                    "length {n}, cycle {tail:?}, token {i}"
+                );
+            }
+            #[cfg(debug_assertions)]
+            {
+                let count = u64::from(n);
+                assert!(
+                    s.layout_counters().custom_property_steps
+                        <= 8 * count * u64::from(1 + n.ilog2())
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn custom_property_chains_match_a_plain_cascade_on_drawn_declarations() {
+    const NAMES: u16 = 8;
+
+    // Start a new walk for each name. Search all declarations for the winner at
+    // each hop. A repeated name discards fallbacks from that cycle only.
+    fn resolve(start: u16, rules: &[StyleRule], inherited: &[Option<V>]) -> Option<V> {
+        let mut token = start;
+        let mut path = Vec::<(u16, Option<V>)>::new();
+        let value = loop {
+            if let Some(cycle) = path.iter().position(|entry| entry.0 == token) {
+                path.truncate(cycle);
+                break None;
+            }
+            let winner = rules
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.property == P::custom(token).unwrap())
+                .max_by_key(|(index, r)| (r.specificity, r.order, *index));
+            match winner.map(|(_, r)| r.operand) {
+                None => break inherited.get(usize::from(token)).copied().flatten(),
+                Some(StyleOperand::Value(v) | StyleOperand::Implied(v)) => break Some(v),
+                Some(StyleOperand::Var {
+                    token: next,
+                    fallback,
+                }) => {
+                    path.push((token, fallback));
+                    token = next;
+                }
+            }
+        };
+        value.or_else(|| path.into_iter().rev().find_map(|(_, fallback)| fallback))
+    }
+
+    for seed in 1..=256u64 {
+        let mut bits = seed;
+        let mut draw = |n: u16| {
+            bits ^= bits << 13;
+            bits ^= bits >> 7;
+            bits ^= bits << 17;
+            (bits % u64::from(n)) as u16
+        };
+        let mut declarations = || {
+            (0..draw(24))
+                .map(|_| {
+                    let property = P::custom(draw(NAMES)).unwrap();
+                    let value = V::Length(i32::from(draw(256)));
+                    let operand = if draw(3) == 0 {
+                        StyleOperand::Value(value)
+                    } else {
+                        StyleOperand::Var {
+                            token: draw(NAMES + 2),
+                            fallback: (draw(2) == 0).then_some(value),
+                        }
+                    };
+                    StyleRule {
+                        specificity: draw(3),
+                        order: u32::from(draw(4)),
+                        operand,
+                        ..declaration(property, value)
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let parent = declarations();
+        let mut child = declarations();
+        let inline = declarations();
+        let mut s = CoreSession::new(seed);
+        s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+        let (root, id) = s
+            .turn(|t| {
+                let root = t.layout_node(
+                    "",
+                    None,
+                    LayoutKind::Container,
+                    Constraints::new(6400, 6400),
+                    site(&parent),
+                )?;
+                let id = t.layout_node(
+                    "",
+                    Some(root),
+                    LayoutKind::Text,
+                    Constraints::default(),
+                    site(&child),
+                )?;
+                for rule in &inline {
+                    t.set_style_value(id, rule.property, Some(rule.operand))?;
+                }
+                Ok((root, id))
+            })
+            .unwrap();
+        child.extend(inline.into_iter().map(|r| StyleRule {
+            specificity: u16::MAX,
+            order: 0,
+            ..r
+        }));
+        let inherited: Vec<_> = (0..NAMES).map(|t| resolve(t, &parent, &[])).collect();
+        for token in 0..NAMES {
+            assert_eq!(
+                s.computed_style(root).unwrap().token(token),
+                inherited[usize::from(token)],
+                "parent {seed}, token {token}"
+            );
+            assert_eq!(
+                s.computed_style(id).unwrap().token(token),
+                resolve(token, &child, &inherited),
+                "child {seed}, token {token}"
+            );
+        }
+    }
+}

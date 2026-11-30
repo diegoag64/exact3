@@ -19,6 +19,8 @@ impl<T> Default for Entry<T> {
     }
 }
 struct Storage<T> {
+    #[cfg(debug_assertions)]
+    reclaims: u64,
     pages: Pages<Entry<T>>,
     next: u32,
     free: Option<u32>,
@@ -32,6 +34,8 @@ impl<T> Clone for Pool<T> {
 impl<T> Default for Pool<T> {
     fn default() -> Self {
         Self(Rc::new(RefCell::new(Storage {
+            #[cfg(debug_assertions)]
+            reclaims: 0,
             pages: Pages::default(),
             next: 0,
             free: None,
@@ -39,6 +43,10 @@ impl<T> Default for Pool<T> {
     }
 }
 impl<T> Pool<T> {
+    #[cfg(debug_assertions)]
+    pub(crate) fn reclaims(&self) -> u64 {
+        self.0.borrow().reclaims
+    }
     #[cfg(test)]
     pub(crate) fn allocated_slots(&self) -> u32 {
         self.0.borrow().next
@@ -112,6 +120,10 @@ impl<T> Drop for Handle<T> {
             let value = entry.value.take();
             entry.next = next;
             storage.free = Some(self.slot);
+            #[cfg(debug_assertions)]
+            {
+                storage.reclaims += 1;
+            }
             // A branch may release children from this same pool.
             drop(storage);
             drop(value);

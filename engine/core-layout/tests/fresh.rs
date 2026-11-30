@@ -44,6 +44,14 @@ fn everything_published_is_a_fresh_layout_after_every_generated_turn() {
         let first: String = failure.lines().take(4).collect::<Vec<_>>().join("\n  ");
         println!("FAILS {first}");
     }
+    assert!(
+        coverage.unsent_promotions_in_flight > 0,
+        "no promotion of a previously updated child during flight"
+    );
+    println!(
+        "Promotions of unsent child updates during flight: {}",
+        coverage.unsent_promotions_in_flight
+    );
     let missing = coverage.missing();
     assert!(missing.is_empty(), "never generated: {missing:?}");
     assert!(
@@ -113,4 +121,54 @@ fn a_caption_moved_among_its_buttons_captions_keeps_its_place() {
         &mut Coverage::default(),
     );
     assert!(found.is_ok(), "{}", found.unwrap_err());
+}
+
+#[test]
+fn a_promoted_child_publishes_its_rectangle_in_its_own_viewport() {
+    use exact_core::layout_seam::{Constraints, LayoutKind};
+    use exact_core::style_ir::{StylePropId, StyleValue};
+    let (mut s, _) = generated::session(Seed::None, 0);
+    let (parent, child) = s
+        .turn(|t| {
+            let parent = t.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(6400, 6400),
+                generated::site(&[(StylePropId::PADDING, StyleValue::Length(640))]),
+            )?;
+            let child = t.layout_node(
+                "a",
+                Some(parent),
+                LayoutKind::Text,
+                Constraints::new(3200, 3200),
+                Default::default(),
+            )?;
+            Ok((parent, child))
+        })
+        .unwrap();
+    let before = s.reader().get(child).unwrap().layout.unwrap();
+    assert_eq!((before.parent, before.rect.y), (Some(parent), 640));
+    let first = s.take_revision().unwrap();
+    s.acknowledge(first.epoch).unwrap();
+    s.turn(|t| t.remove(parent)).unwrap();
+    let after = s.reader().get(child).unwrap().layout.unwrap();
+    let (mut fresh, _) = generated::session(Seed::None, 0);
+    let root = fresh
+        .turn(|t| {
+            t.layout_node(
+                "a",
+                None,
+                LayoutKind::Text,
+                Constraints::new(3200, 3200),
+                Default::default(),
+            )
+        })
+        .unwrap();
+    assert_eq!(after, fresh.reader().get(root).unwrap().layout.unwrap());
+    let delta = s.take_revision().unwrap();
+    assert!(
+        delta.delta.records().any(|(edit, _)| matches!(edit,
+        exact_core::scene_delta::NodeEdit::Updated(n) if n.id == child && n.layout == Some(after)))
+    );
 }

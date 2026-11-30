@@ -82,6 +82,14 @@ impl TxnJournal {
         }
         Ok(())
     }
+    // A caller can inspect a refused turn before replay. Its partially edited
+    // order is no longer readable; the retained collection is.
+    pub(crate) fn original_keyed(&self) -> Option<&crate::keyed::Collections> {
+        self.records.iter().find_map(|undo| match undo {
+            Undo::Keyed(original, _) => Some(original),
+            _ => None,
+        })
+    }
     pub(crate) fn before_keyed(
         &mut self,
         old: &crate::keyed::Collections,

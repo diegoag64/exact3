@@ -18,6 +18,8 @@ pub struct TableCounters {
     pub sites_projected: u64,
     /// Node items and side rows the revision builder compared.
     pub entries_compared: u64,
+    /// Projection rows and directory pages released when a turn installs its reader and delta.
+    pub commit_reclaims: u64,
     /// Node items and side rows an acknowledgement released or visited.
     pub acknowledgement_visits: u64,
     /// Bytes of retained scene copied to build or keep a revision.

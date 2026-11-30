@@ -81,11 +81,13 @@ pub struct Coverage {
     pub driver: [usize; DRIVER.len()],
     pub properties: BTreeMap<StylePropId, usize>,
     pub measurers: [usize; 2],
+    pub unsent_promotions_in_flight: usize,
 }
 
 impl Coverage {
     pub fn add(&mut self, other: &Coverage) {
         let sum = |a: &mut [usize], b: &[usize]| a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
+        self.unsent_promotions_in_flight += other.unsent_promotions_in_flight;
         sum(&mut self.kinds, &other.kinds);
         sum(&mut self.roots, &other.roots);
         sum(&mut self.edits, &other.edits);
@@ -966,12 +968,32 @@ fn run(
     let mut items: Vec<Item> = Vec::new();
     let mut ids: Vec<Option<SlotId>> = Vec::new();
     let mut counts = [0; 6];
+    let mut presented = HashMap::new();
+    let mut roots = Vec::new();
+    let mut flight = None;
+    let mut schedule = Bits::new(!seed_bits);
     let fail = |turn_index: usize, what: String| {
         format!("sequence {seed_bits:#x} turn {turn_index}: {what}")
     };
     for turn_index in 0..turns {
         let (replay, after) = generate(&mut bits, &items, &table, coverage);
         let items_before = items.clone();
+        // An unequal row already sent to the host and still parented in the
+        // reader has an unsent update before this turn starts.
+        let edited_children: Vec<_> = items
+            .iter()
+            .enumerate()
+            .filter_map(|(at, item)| {
+                let id = ids[at]?;
+                (flight.is_some()
+                    && item.alive
+                    && item.parent.is_some()
+                    && presented
+                        .get(&id)
+                        .is_some_and(|old| live.reader().get(id).as_ref() != Some(old)))
+                .then_some(at)
+            })
+            .collect();
         if prefixes && !items.is_empty() {
             for cut in 1..replay.len() {
                 let state = replay[cut].1.clone();
@@ -1070,6 +1092,78 @@ fn run(
                 "after {edits:?} the kept job lays out and a fresh session refuses with {refused:?}"
             ),
             ));
+        }
+        coverage.unsent_promotions_in_flight += edited_children
+            .iter()
+            .filter(|&&at| items[at].alive && items[at].parent.is_none())
+            .count();
+        let drain = turn_index + 1 == turns;
+        if drain || schedule.next(3) == 0 {
+            if let Some(epoch) = flight.take() {
+                live.acknowledge(epoch).unwrap();
+            }
+        }
+        if drain || schedule.next(2) == 0 {
+            let can_take = flight.is_none();
+            let revision = live.take_revision();
+            if flight.is_some() && revision.is_some() {
+                return Err(fail(turn_index, "took a second revision in flight".into()));
+            }
+            if let Some(revision) = revision {
+                use exact_core::scene_delta::NodeEdit;
+                flight = Some(revision.epoch);
+                for (edit, splice) in revision.delta.records() {
+                    if let Some(splice) = splice {
+                        let index = splice.index as usize;
+                        if index + splice.remove_count as usize > roots.len() {
+                            return Err(fail(
+                                turn_index,
+                                "root splice outside presentation".into(),
+                            ));
+                        }
+                        roots.splice(index..index + splice.remove_count as usize, splice.inserted);
+                    }
+                    match edit {
+                        NodeEdit::Created(row) | NodeEdit::Updated(row) => {
+                            presented.insert(row.id, row);
+                        }
+                        NodeEdit::Removed(id) => {
+                            presented.remove(&id);
+                        }
+                    }
+                }
+            }
+            if can_take {
+                let mut expected_roots = Vec::new();
+                let mut alive = 0;
+                for (at, item) in items.iter().enumerate().filter(|(_, i)| i.alive) {
+                    alive += 1;
+                    let id = ids[at].unwrap();
+                    let layout = presented.get(&id).and_then(|r| r.layout);
+                    let expected = fresh
+                        .reader()
+                        .get(fresh_ids[at].unwrap())
+                        .and_then(|r| r.layout);
+                    if layout.map(|l| (l.parent, l.rect))
+                        != expected.map(|l| (item.parent.and_then(|p| ids[p]), l.rect))
+                    {
+                        return Err(fail(
+                            turn_index,
+                            format!("published parent or rectangle of box {at}"),
+                        ));
+                    }
+                    if item.parent.is_none() {
+                        expected_roots.push(id);
+                    }
+                }
+                expected_roots.sort_by_key(|id| id.slot);
+                if roots != expected_roots || alive != presented.len() {
+                    return Err(fail(
+                        turn_index,
+                        "published roots or row count differ from fresh".into(),
+                    ));
+                }
+            }
         }
         let (a, b) = (
             published(&live, &seen.borrow(), &items, &ids),

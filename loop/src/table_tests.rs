@@ -339,6 +339,32 @@ fn resource_schedule_replay_preserves_the_tier_and_its_bounds() {
 }
 
 #[test]
+fn generated_turn_inputs_select_the_short_campaign() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let units = Units::load(root, None).unwrap();
+    let short = units.units.iter().position(|unit| unit.id == "core-engine-generated").unwrap();
+    let hourly = units.units.iter().find(|unit| unit.id == "core-engine-generated-hourly").unwrap();
+    let inputs = hourly.paths.iter().map(String::as_str).chain([
+        "apps/hello/app.contract",
+        "apps/notes/app.forma",
+        "kernel/tables/schema.json",
+        "gpu/metal/Cargo.toml",
+        "tools/browser/cargo.rs",
+        "js/hermes-sys/Cargo.toml",
+        "data/storage.d.ts",
+    ]);
+    // Workspace resolution opens the other local manifests even in a warm, package-only build.
+    let manifests = units.packages.values().map(|p| format!("{}/Cargo.toml", p.directory));
+    for input in inputs.map(str::to_string).chain(manifests) {
+        let selected = units.select(&[input.clone()].into(), |_| false, false, None);
+        assert!(
+            selected.widened.is_none() && selected.gate.contains(&short),
+            "{input} must select the short turn campaign"
+        );
+    }
+}
+
+#[test]
 fn real_table_policy_uses_one_discovery() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut units = Units::load(root, None).unwrap();

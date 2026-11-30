@@ -10,12 +10,13 @@ fn release_sampler_storage_is_absent() {
     // eight bytes point to its plan's static placement links: every session carries the
     // pointer so that only a product whose plan has an absolute box or a button box links
     // their code.
+    // The scene carries one 32-byte root for the originals of pending updates.
     let sizes = [
-        ("CoreSession", size_of::<CoreSession>(), 1536),
+        ("CoreSession", size_of::<CoreSession>(), 1376),
         ("CompletionDoor", size_of::<CompletionDoor>(), 104),
         ("LayoutSeam", size_of::<layout_seam::LayoutSeam>(), 64),
         ("DemandGraph", size_of::<demand::DemandGraph>(), 48),
-        ("Scene", size_of::<Scene>(), 376),
+        ("Scene", size_of::<Scene>(), 240),
         ("KeyedCollection", size_of::<keyed::KeyedCollection>(), 160),
         ("KeyedIndex", size_of::<codec::KeyedIndex>(), 32),
         (

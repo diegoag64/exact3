@@ -192,7 +192,12 @@ impl CoreSession {
         )
     }
     pub fn acknowledge(&mut self, epoch: u64) -> Result<(), CoreFault> {
+        #[cfg(debug_assertions)]
+        let before = self.scene.reader.reclaims();
         self.scene.ack(epoch)?;
+        #[cfg(debug_assertions)]
+        self.table
+            .count(|c| c.acknowledgement_visits += self.scene.reader.reclaims() - before);
         self.arena.advance_ack(epoch);
         Ok(())
     }
@@ -317,8 +322,13 @@ impl CoreSession {
                 self.layout.commit(&mut self.layout_links.driver);
                 self.commit_demand();
                 reader.epoch = epoch;
+                #[cfg(debug_assertions)]
+                let before = reader.reclaims();
                 self.scene.reader = reader;
                 self.scene.pending = pending;
+                #[cfg(debug_assertions)]
+                self.table
+                    .count(|c| c.commit_reclaims += self.scene.reader.reclaims() - before);
                 self.effects
                     .extend_from_slice(&self.scratch.effects[mark.effects..]);
                 self.timers.append(&mut self.scratch.timers);
@@ -462,7 +472,7 @@ impl CoreSession {
                 &mut self.counters,
             )?;
             pending.compose(
-                self.scene.base(),
+                &self.scene.reader,
                 id,
                 new,
                 directed,
