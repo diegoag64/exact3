@@ -5,7 +5,7 @@ use exact_collection_api::{
     Apart, Collection, CollectionId, Cut, Identity, Invalid, Position, Refusal, Row, Scalar,
     SourceId, Value, Wire,
 };
-use exact_store_api::{validate_key, Range, Store, MAX_KEY_BYTES};
+use exact_store_api::{validate_key, Bound, Range, Store, MAX_KEY_BYTES};
 
 /// Every field inline. Still written for a record that holds no summary.
 const PRIMARY_VERSION: u8 = 1;
@@ -40,14 +40,69 @@ pub fn state_key(source: SourceId) -> Vec<u8> {
     [prefix(b'S', source).as_slice(), b"state"].concat()
 }
 
-pub fn primary_key(collection: &Collection<'_>, key: &[Value]) -> Result<Vec<u8>, Refusal> {
-    let mut bytes = family_key(collection.id, 1, false);
-    bytes.extend(collection.key(key).map_err(|_| Refusal::WrongKey)?);
-    validate_key(&bytes).map_err(|_| Refusal::WrongKey)?;
-    // Every field key derived from this record key must be a valid key too.
-    if marker(collection).is_some() && bytes.len() + 4 > MAX_KEY_BYTES {
+const RECORD: &[u8] = b"record/";
+const RECORD_PREFIX_BYTES: usize = 6 + RECORD.len();
+const MAX_RECORD_NAME: usize = MAX_KEY_BYTES - RECORD_PREFIX_BYTES;
+
+fn source_record_key(source: SourceId, name: &[u8]) -> Vec<u8> {
+    [prefix(b'S', source).as_slice(), RECORD, name].concat()
+}
+
+pub(crate) fn named_record_key(source: SourceId, name: &[u8]) -> Result<Vec<u8>, Refusal> {
+    if !(1..=MAX_RECORD_NAME).contains(&name.len()) {
         return Err(Refusal::WrongKey);
     }
+    Ok(source_record_key(source, name))
+}
+
+pub(crate) fn visit_records(
+    store: &impl Store,
+    source: SourceId,
+    prefix: &[u8],
+    after: Option<&[u8]>,
+    limit: usize,
+    visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+) -> Result<(), Refusal> {
+    if prefix.len() > MAX_RECORD_NAME {
+        return Err(Refusal::WrongKey);
+    }
+    let start = source_record_key(source, prefix);
+    let mut end = start.clone();
+    let last = end
+        .iter()
+        .rposition(|&byte| byte != u8::MAX)
+        .expect("record family has a prefix");
+    end.truncate(last + 1);
+    end[last] += 1;
+    let resume = match after {
+        Some(name) if name.starts_with(prefix) => Some(named_record_key(source, name)?),
+        None => None,
+        _ => return Err(Refusal::WrongKey),
+    };
+    let lo = resume
+        .as_deref()
+        .map_or(Bound::Included(start.as_slice()), Bound::Excluded);
+    store
+        .range(
+            Range {
+                lo,
+                hi: Bound::Excluded(&end),
+                limit,
+                reverse: false,
+            },
+            &mut |key, value| visit(&key[RECORD_PREFIX_BYTES..], value),
+        )
+        .map_err(crate::store_refusal)
+}
+
+pub fn primary_key(collection: &Collection<'_>, key: &[Value]) -> Result<Vec<u8>, Refusal> {
+    // The collection prefix takes six bytes, the family one, and a field number four.
+    let limit = MAX_KEY_BYTES - 7 - 4 * usize::from(marker(collection).is_some());
+    let key = collection
+        .key_with_limit(key, limit)
+        .map_err(|_| Refusal::WrongKey)?;
+    let mut bytes = family_key(collection.id, 1, false);
+    bytes.extend(key);
     Ok(bytes)
 }
 

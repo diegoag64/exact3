@@ -374,6 +374,7 @@ fn all_numbering_refusals_and_acknowledgements_round_trip() {
         Refusal::LeaseExists,
         Refusal::GenerationExhausted,
         Refusal::TooManyTickets,
+        Refusal::StrictRequired,
     ];
     for refusal in refusals {
         let generated_code = match &refusal {
@@ -414,6 +415,7 @@ fn all_numbering_refusals_and_acknowledgements_round_trip() {
             Refusal::LeaseExists => 23,
             Refusal::GenerationExhausted => 26,
             Refusal::TooManyTickets => 27,
+            Refusal::StrictRequired => 28,
         };
         assert_eq!(packet(&refusal)[2], generated_code);
         assert!(!refusal.remedy().is_empty());

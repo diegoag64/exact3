@@ -435,3 +435,9 @@ fn a_version_two_record_is_frozen() {
 fn a_superseded_point_keeps_its_field_for_the_newer_commit() {
     apart::superseded_point().unwrap();
 }
+
+#[path = "model/source_records.rs"]
+mod source_records;
+
+#[path = "model/local_points.rs"]
+mod local_points;

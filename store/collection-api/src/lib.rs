@@ -12,7 +12,7 @@ mod schema;
 mod validate;
 
 pub use apart::{
-    field_key, Access, Apart, Puts, Stored, Summary, Values, APART, DELETE_RECORD_BYTES,
+    field_key, Access, Apart, Layout, Puts, Stored, Summary, Values, APART, DELETE_RECORD_BYTES,
     LOG_RECORD_HEADER, MAX_APART,
 };
 pub use descriptor::*;

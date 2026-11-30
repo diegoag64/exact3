@@ -1,8 +1,8 @@
 use super::*;
-#[cfg(test)]
+#[cfg(any(test, feature = "powercut-native"))]
 use exact_store_faults::NativeOp;
 use exact_store_files::NativeNames;
-#[cfg(test)]
+#[cfg(any(test, feature = "powercut-native"))]
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::OpenOptionsExt;
 
@@ -117,6 +117,9 @@ pub(super) fn read_whole(path: &Path) -> io::Result<Vec<u8>> {
 pub(super) type Fault =
     std::rc::Rc<std::cell::RefCell<Option<Box<dyn FnMut(&NativeOp) -> Option<io::ErrorKind>>>>>;
 
+#[cfg(feature = "powercut-native")]
+pub(super) type Trace = std::rc::Rc<std::cell::RefCell<Vec<NativeOp>>>;
+
 #[derive(Default)]
 pub(super) struct Names {
     /// The stop record: the first failure at or after a call's first visible write, which
@@ -134,6 +137,8 @@ pub(super) struct Names {
     /// The file operations of every `Names` a directory builds, in order.
     #[cfg(test)]
     pub events: std::rc::Rc<std::cell::RefCell<Vec<NativeOp>>>,
+    #[cfg(feature = "powercut-native")]
+    pub trace: Option<Trace>,
     #[cfg(test)]
     pub fail: Fault,
     #[cfg(test)]
@@ -171,12 +176,14 @@ impl NativeNames for Names {
             {
                 _n.io.renames += 1;
             }
-            #[cfg(test)]
-            _n.note(NativeOp::Rename(
-                fs::metadata(from)?.ino(),
-                from.clone(),
-                to.clone(),
-            ))?;
+            #[cfg(any(test, feature = "powercut-native"))]
+            _n.record(|| {
+                Ok(NativeOp::Rename(
+                    fs::metadata(from)?.ino(),
+                    from.clone(),
+                    to.clone(),
+                ))
+            })?;
             #[cfg(test)]
             _n.medium.borrow_mut().release(to);
             fs::rename(from, to)?;
@@ -195,8 +202,8 @@ impl NativeNames for Names {
             {
                 _n.io.unlinks += 1;
             }
-            #[cfg(test)]
-            _n.note(NativeOp::Unlink(name.clone()))?;
+            #[cfg(any(test, feature = "powercut-native"))]
+            _n.record(|| Ok(NativeOp::Unlink(name.clone())))?;
             #[cfg(test)]
             _n.medium.borrow_mut().release(name);
             fs::remove_file(name)?;
@@ -207,6 +214,20 @@ impl NativeNames for Names {
     }
 }
 impl Names {
+    #[cfg(any(test, feature = "powercut-native"))]
+    fn record(&mut self, operation: impl FnOnce() -> io::Result<NativeOp>) -> io::Result<()> {
+        #[cfg(feature = "powercut-native")]
+        if let Some(trace) = &self.trace {
+            trace.borrow_mut().push(operation()?);
+            return Ok(());
+        }
+        #[cfg(test)]
+        self.note(operation()?)?;
+        #[cfg(not(test))]
+        let _ = operation;
+        Ok(())
+    }
+
     /// Every file operation answers the stop record, and its failure sets it once armed.
     fn latch<T>(&mut self, op: impl FnOnce(&mut Self) -> io::Result<T>) -> io::Result<T> {
         self.check()?;
@@ -264,8 +285,9 @@ impl Names {
     /// A read of a file's bytes or a directory's names, which the instruments can fail.
     #[inline(always)]
     pub fn read(&mut self, _path: &Path) -> io::Result<()> {
-        #[cfg(test)]
-        if let Err(e) = self.note(NativeOp::Read(_path.to_owned())) {
+        #[cfg(any(test, feature = "powercut-native"))]
+        if let Err(e) = self.record(|| Ok(NativeOp::Read(_path.to_owned()))) {
+            #[cfg(test)]
             if self.medium.borrow().defect == super::explore_tests::Defect::ReadStops {
                 self.armed = true;
             }
@@ -275,14 +297,14 @@ impl Names {
         Ok(())
     }
     pub fn exists(&mut self, path: &Path) -> io::Result<bool> {
-        #[cfg(test)]
-        self.note(NativeOp::Exists(path.to_owned()))?;
+        #[cfg(any(test, feature = "powercut-native"))]
+        self.record(|| Ok(NativeOp::Exists(path.to_owned())))?;
         path.try_exists()
     }
     /// Takes the exclusive lease on `path`, opened as `lease`.
     pub fn claim(&mut self, lease: File, _path: &Path) -> Result<Lease, Refusal> {
-        #[cfg(test)]
-        self.note(NativeOp::Claim(_path.to_owned()))
+        #[cfg(any(test, feature = "powercut-native"))]
+        self.record(|| Ok(NativeOp::Claim(_path.to_owned())))
             .map_err(host_error)?;
         Lease::claim(lease)
     }
@@ -302,8 +324,8 @@ impl Names {
                 .open(path)?;
             tally(path, Op::Create);
             _n.made.push(path.to_owned());
-            #[cfg(test)]
-            _n.note(NativeOp::Create(file.metadata()?.ino(), path.to_owned()))?;
+            #[cfg(any(test, feature = "powercut-native"))]
+            _n.record(|| Ok(NativeOp::Create(file.metadata()?.ino(), path.to_owned())))?;
             Ok(file)
         })
     }
@@ -311,8 +333,8 @@ impl Names {
         self.latch(|_n| {
             #[cfg(test)]
             _n.medium.borrow_mut().grow(file, len)?;
-            #[cfg(test)]
-            _n.note(NativeOp::Truncate(file.metadata()?.ino(), len as usize))?;
+            #[cfg(any(test, feature = "powercut-native"))]
+            _n.record(|| Ok(NativeOp::Truncate(file.metadata()?.ino(), len as usize)))?;
             file.set_len(len)
         })
     }
@@ -332,15 +354,15 @@ impl Names {
     }
     pub fn mkdir(&mut self, dir: &Path) -> io::Result<()> {
         self.latch(|_n| {
-            #[cfg(test)]
-            _n.note(NativeOp::Mkdir(dir.to_owned()))?;
+            #[cfg(any(test, feature = "powercut-native"))]
+            _n.record(|| Ok(NativeOp::Mkdir(dir.to_owned())))?;
             fs::create_dir(dir)
         })
     }
     pub fn rmdir(&mut self, dir: &Path) -> io::Result<()> {
         self.latch(|_n| {
-            #[cfg(test)]
-            _n.note(NativeOp::Rmdir(dir.to_owned()))?;
+            #[cfg(any(test, feature = "powercut-native"))]
+            _n.record(|| Ok(NativeOp::Rmdir(dir.to_owned())))?;
             fs::remove_dir(dir)
         })
     }
@@ -350,8 +372,8 @@ impl Names {
             {
                 _n.io.directory_syncs += 1;
             }
-            #[cfg(test)]
-            _n.note(NativeOp::Directory(dir.to_owned()))?;
+            #[cfg(any(test, feature = "powercut-native"))]
+            _n.record(|| Ok(NativeOp::Directory(dir.to_owned())))?;
             let dir = File::open(dir)?;
             _n.synced(|| dir.sync_all())
         })
@@ -362,8 +384,8 @@ impl Names {
             {
                 _n.io.sync_calls += 1;
             }
-            #[cfg(test)]
-            _n.note(NativeOp::Sync(file.metadata()?.ino()))?;
+            #[cfg(any(test, feature = "powercut-native"))]
+            _n.record(|| Ok(NativeOp::Sync(file.metadata()?.ino())))?;
             _n.synced(|| sync(file))
         })
     }
@@ -376,12 +398,14 @@ impl Names {
             }
             #[cfg(test)]
             _n.medium.borrow_mut().grow(file, at + b.len() as u64)?;
-            #[cfg(test)]
-            _n.note(NativeOp::Write(
-                file.metadata()?.ino(),
-                at as usize,
-                b.to_vec(),
-            ))?;
+            #[cfg(any(test, feature = "powercut-native"))]
+            _n.record(|| {
+                Ok(NativeOp::Write(
+                    file.metadata()?.ino(),
+                    at as usize,
+                    b.to_vec(),
+                ))
+            })?;
             file.write_all_at(b, at)
         })
     }

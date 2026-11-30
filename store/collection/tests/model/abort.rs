@@ -56,7 +56,9 @@ fn abandoning_a_prepared_successor_preserves_every_record() {
         entries
     };
     let before = read(engine.store());
-    let Prepared::Commit(staged, _, _, _) = engine.prepare(0, &input, None).unwrap() else {
+    let Prepared::Commit(staged, _, _, _) =
+        engine.prepare(0, &input, None, false, |_| Ok(())).unwrap()
+    else {
         panic!("successor was not prepared")
     };
     assert_eq!(staged.entries().count(), 9);
@@ -98,7 +100,9 @@ fn abandoning_prepared_marks_preserves_coverage_jobs_and_counter() {
         coverage: Coverage::Hole,
     }));
     let input = batch(2, [hole.clone(), hole]);
-    let Prepared::Commit(staged, _, jobs, _) = engine.prepare(0, &input, None).unwrap() else {
+    let Prepared::Commit(staged, _, jobs, _) =
+        engine.prepare(0, &input, None, false, |_| Ok(())).unwrap()
+    else {
         panic!("mark successor was not prepared");
     };
     assert_eq!(staged.entries().count(), 8);
@@ -151,7 +155,7 @@ fn abandoning_a_prepared_page_preserves_tickets_remove_stamps_and_rows() {
         rows: vec![message("committed", 0.0), message("aborted", 1.0)],
     }));
     let input = batch(2, [absent("aborted"), fill.clone()]);
-    let prepared = engine.prepare(1, &input, None).unwrap();
+    let prepared = engine.prepare(1, &input, None, false, |_| Ok(())).unwrap();
     assert!(matches!(prepared, Prepared::Commit(..)));
     drop(prepared);
     assert_eq!(engine.resume(CHAT).unwrap().head, 1);

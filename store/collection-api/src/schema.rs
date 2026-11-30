@@ -1,5 +1,5 @@
 use crate::ordered::{Map, Set};
-use crate::{CollectionId, Descriptor, SourceId};
+use crate::{CollectionId, Descriptor, Holding, SourceId};
 use std::fmt;
 
 /// An engine opening error identifies the declaration or store to correct.
@@ -17,6 +17,7 @@ pub enum DescriptorError {
     UnknownCollection(SourceId, CollectionId),
     DuplicateOwner(CollectionId, SourceId, SourceId),
     MissingOwner(CollectionId),
+    OwnershipChanged(CollectionId),
     OpenStore(CollectionId, &'static str),
 }
 
@@ -54,6 +55,10 @@ impl fmt::Display for DescriptorError {
                 "list collection {id} once across sources {first} and {second}"
             ),
             Self::MissingOwner(id) => write!(f, "assign a source to collection {id}"),
+            Self::OwnershipChanged(id) => write!(
+                f,
+                "collection {id} has conflicting local or sourced ownership. Change the declaration to match the store. Nothing was written."
+            ),
             Self::OpenStore(id, remedy) => write!(f, "collection {id} open failed ({remedy})"),
         }
     }
@@ -63,6 +68,15 @@ impl std::error::Error for DescriptorError {}
 
 impl Descriptor<'_> {
     pub fn validate(&self) -> Result<(), DescriptorError> {
+        self.validate_owners(false)
+    }
+
+    /// Native owners can keep resident collections outside all sources.
+    pub fn validate_with_local_collections(&self) -> Result<(), DescriptorError> {
+        self.validate_owners(true)
+    }
+
+    fn validate_owners(&self, allow_local: bool) -> Result<(), DescriptorError> {
         use DescriptorError::*;
 
         let mut collections = Set::new();
@@ -116,10 +130,13 @@ impl Descriptor<'_> {
                 }
             }
         }
-        if let Some(id) = collections
-            .into_iter()
-            .map(|(id, ())| id)
-            .find(|id| !owners.contains(id))
+        if let Some(id) = self
+            .collections
+            .iter()
+            .filter(|c| !(allow_local && c.holding == Holding::Resident))
+            .map(|c| c.id)
+            .filter(|id| !owners.contains(id))
+            .min()
         {
             return Err(MissingOwner(id));
         }

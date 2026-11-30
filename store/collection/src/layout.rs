@@ -1,38 +1,51 @@
-//! What the store remembers of a collection's layout: which fields it stores apart.
+//! What the store remembers of a collection's layout (LLP 1172.026.005 §4).
 
-use crate::storage::{family_key, marker};
-use exact_collection_api::{CollectionId, Descriptor, DescriptorError, Refusal};
-use exact_store_api::Store;
+use crate::{
+    storage::{family_key, marker},
+    store_refusal,
+};
+use exact_collection_api::{CollectionId, Descriptor, DescriptorError, Layout};
+use exact_store_api::{Batch, Durability, Store};
 
 pub use exact_collection_api::MAX_APART;
 
-const LAYOUT_FAMILY: u8 = 7;
-
 pub fn layout_key(collection: CollectionId) -> Vec<u8> {
-    family_key(collection, LAYOUT_FAMILY, false)
+    family_key(collection, 7, false)
 }
 
-/// Checks each collection's stored set of fields apart before any write. A schema that marks
-/// nothing needs only that no collection holds a set; a marked schema compares the sets
-/// through its mark.
 pub(crate) fn open<S: Store>(
     schema: &Descriptor<'_>,
     store: &mut S,
+    allow_local: bool,
 ) -> Result<(), DescriptorError> {
-    if let Some(mark) = schema.collections.iter().find_map(marker) {
-        return (mark.open)(schema, layout_key, store);
-    }
-    for collection in schema.collections {
-        let id = collection.id;
-        let stored = store.get(&layout_key(id));
-        let stored =
-            stored.map_err(|e| DescriptorError::OpenStore(id, crate::store_refusal(e).remedy()))?;
-        if stored.is_some_and(|bytes| !bytes.is_empty()) {
-            return Err(DescriptorError::OpenStore(
-                id,
-                Refusal::SchemaChanged.remedy(),
-            ));
+    let opened = |id, error| DescriptorError::OpenStore(id, store_refusal(error).remedy());
+    let mut writes = Vec::new();
+    let first = if let Some(mark) = schema.collections.iter().find_map(marker) {
+        (mark.open)(schema, layout_key, store, allow_local, &mut writes)?
+    } else {
+        let mut first = None;
+        for collection in schema.collections {
+            let id = collection.id;
+            let key = layout_key(id);
+            let stored = store.get(&key).map_err(|e| opened(id, e))?;
+            let layout = Layout::read(
+                schema,
+                collection,
+                stored.as_deref().unwrap_or_default(),
+                allow_local,
+            )?;
+            if let Some(operation) = layout.edit(id, key, None, store)? {
+                first.get_or_insert(id);
+                writes.push(operation);
+            }
         }
+        first
+    };
+    if let Some(id) = first {
+        let batch = Batch::new(writes).map_err(|e| opened(id, e))?;
+        store
+            .commit(&batch, Durability::Strict)
+            .map_err(|e| opened(id, e))?;
     }
     Ok(())
 }

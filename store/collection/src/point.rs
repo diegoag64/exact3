@@ -1,12 +1,13 @@
 use crate::{
     coverage,
     reclaim::Jobs,
-    storage::{marker, order_key, primary_key, read_primary, PrimaryRecord},
+    storage::{marker, named_record_key, order_key, primary_key, read_primary, PrimaryRecord},
     store_refusal,
 };
 use exact_collection_api::ordered::Map;
 use exact_collection_api::{
-    Collection, Counts, Identity, Invalid, Position, Refusal, Row, Size, Value,
+    Collection, Counts, Delta, DeltaEdit, Descriptor, Holding, Identity, Invalid, Position,
+    RecordEdit, Refusal, Row, Size, SourceId, Value,
 };
 use exact_store_api::{
     Batch as StoreBatch, Bound, Operation, Store, ENTRY_HEADER_BYTES, MAX_BATCH_BYTES,
@@ -57,6 +58,19 @@ impl Writes {
         Ok(())
     }
 
+    pub(crate) fn row_payload(&self, row: &Row) -> Result<(), Refusal> {
+        self.payload(
+            row.fields
+                .iter()
+                .map(|field| match field {
+                    Value::Bytes(bytes) => bytes.len(),
+                    Value::Text(text) => text.len(),
+                    _ => 0,
+                })
+                .sum(),
+        )
+    }
+
     pub(crate) fn put(&mut self, key: Vec<u8>, value: Vec<u8>) -> Result<(), Refusal> {
         self.write(key, Some(value), false)
     }
@@ -102,6 +116,64 @@ impl Writes {
         }
         if self.submitted > MAX_BATCH_BYTES {
             return Err(oversize(self.submitted, MAX_BATCH_BYTES));
+        }
+        Ok(())
+    }
+
+    // LLP 1172.026.005 §4. Charge the final namespaced keys to the same write set.
+    pub(crate) fn source_records(
+        &mut self,
+        source: SourceId,
+        records: &[RecordEdit<'_>],
+    ) -> Result<(), Refusal> {
+        for &edit in records {
+            self.visit()?;
+            match edit {
+                RecordEdit::Put { name, value } => {
+                    let key = named_record_key(source, name)?;
+                    if value.len() > MAX_BATCH_BYTES {
+                        return Err(oversize(value.len(), MAX_BATCH_BYTES));
+                    }
+                    self.payload(value.len())?;
+                    self.put(key, value.to_vec())?;
+                }
+                RecordEdit::Delete { name } => self.delete(named_record_key(source, name)?)?,
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn local_points(
+        &mut self,
+        schema: &Descriptor<'_>,
+        store: &impl Store,
+        jobs: &Jobs,
+        local: &[Delta],
+    ) -> Result<(), Refusal> {
+        let mut rows = Rows::new();
+        let mut ignored = Counts::default();
+        for delta in local {
+            self.visit()?;
+            let collection = schema
+                .collection(delta.collection)
+                .map_err(|_| Refusal::WrongCollection)?;
+            if collection.holding != Holding::Resident
+                || schema
+                    .sources
+                    .iter()
+                    .any(|source| source.collections.contains(&collection.id))
+            {
+                return Err(Refusal::WrongCollection);
+            }
+            let point = match &delta.edit {
+                DeltaEdit::Put(row) => {
+                    self.row_payload(row)?;
+                    Point::put(collection, row)?
+                }
+                DeltaEdit::Remove(key) => Point::remove(collection, key)?,
+                DeltaEdit::Replace(_) | DeltaEdit::Mark(_) => return Err(Refusal::WrongShape),
+            };
+            point.apply(store, jobs, 0, &mut rows, self, &mut ignored)?;
         }
         Ok(())
     }

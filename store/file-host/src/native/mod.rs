@@ -182,6 +182,8 @@ pub struct NativeDirectory {
     by_name: std::rc::Rc<std::cell::Cell<usize>>,
     #[cfg(test)]
     events: std::rc::Rc<std::cell::RefCell<Vec<exact_store_faults::NativeOp>>>,
+    #[cfg(feature = "powercut-native")]
+    trace: Option<names::Trace>,
     #[cfg(test)]
     medium: std::rc::Rc<std::cell::RefCell<explore_tests::Medium>>,
     #[cfg(any(test, feature = "observe"))]
@@ -217,6 +219,8 @@ impl NativeDirectory {
             by_name: Default::default(),
             #[cfg(test)]
             events: Default::default(),
+            #[cfg(feature = "powercut-native")]
+            trace: None,
             #[cfg(test)]
             medium: Default::default(),
             // The instruments draw a sequence of their own, which differs by partition.
@@ -323,9 +327,28 @@ impl NativeDirectory {
         #[cfg(not(test))]
         false
     }
+    /// Drains the recorded file operations since the last call.
+    #[cfg(feature = "powercut-native")]
+    pub fn take_file_operations(&self) -> Vec<exact_store_faults::NativeOp> {
+        self.trace
+            .as_ref()
+            .map_or_else(Vec::new, |trace| trace.take())
+    }
+
+    /// Records attempted file operations from this directory and handles opened after
+    /// this call. Replay through a successful call boundary, or up to a selected attempt.
+    #[cfg(feature = "powercut-native")]
+    pub fn record_file_operations(&mut self) {
+        self.trace.get_or_insert_with(Default::default);
+    }
+
     fn names(&self) -> Names {
         #[allow(unused_mut)]
         let mut names = Names::default();
+        #[cfg(feature = "powercut-native")]
+        {
+            names.trace = self.trace.clone();
+        }
         #[cfg(test)]
         {
             names.fail = self.fault.clone();

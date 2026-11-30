@@ -172,7 +172,7 @@ impl<'a, S: Store> Apply<'a, S> {
                     .ticket_edits
                     .protected(self.tickets, collection.id, &point.key, capture)
             {
-                check_payload(row, writes)?;
+                writes.row_payload(row)?;
                 self.point(point, capture, writes)?;
             }
         }
@@ -238,20 +238,6 @@ fn put<'a, 'row>(
     row: &'row Row,
     writes: &Writes,
 ) -> Result<Point<'a, 'row>, Refusal> {
-    check_payload(row, writes)?;
+    writes.row_payload(row)?;
     Point::put(collection, row)
-}
-
-fn check_payload(row: &Row, writes: &Writes) -> Result<(), Refusal> {
-    use exact_collection_api::Value;
-    writes.payload(
-        row.fields
-            .iter()
-            .map(|field| match field {
-                Value::Bytes(bytes) => bytes.len(),
-                Value::Text(text) => text.len(),
-                _ => 0,
-            })
-            .sum(),
-    )
 }

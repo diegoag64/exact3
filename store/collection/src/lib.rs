@@ -15,11 +15,15 @@ mod window;
 use exact_collection_api::ordered::Map;
 pub(crate) use exact_collection_api::store_refusal;
 use exact_collection_api::{
-    Ack, Advance, ApplyReply, Batch, CollectionId, Coverage, Cut, Descriptor, DescriptorError,
-    Durability, Refusal, Resume, Row, SourceId, SourceState, Span, Ticket, Value,
+    Ack, Advance, ApplyReply, Batch, CollectionId, Coverage, Cut, Delta, Descriptor,
+    DescriptorError, Durability, RecordEdit, Refusal, Resume, Row, SourceId, SourceState, Span,
+    Ticket, Value,
 };
 use exact_store_api::{Batch as StoreBatch, Refusal as StoreRefusal, Store};
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Deref,
+};
 use storage::{head_key, primary_key, read_head, read_primary, state_key};
 use tickets::Tickets;
 
@@ -35,18 +39,30 @@ pub struct Engine<'a, S> {
     window: window::Window,
 }
 
-/// The source port borrows the partition for one call under a caller-owned grant.
-pub struct SourceGrant<'engine, 'schema, S> {
+/// The partition owner's plain batch port for the binary carrier.
+pub struct PartitionGrant<'engine, 'schema, S> {
     engine: &'engine mut Engine<'schema, S>,
     grant: u64,
 }
 
-impl<S: Store> SourceGrant<'_, '_, S> {
+impl<S: Store> PartitionGrant<'_, '_, S> {
     pub fn begin_page(&mut self, collection: CollectionId, span: Span) -> Result<Ticket, Refusal> {
+        self.begin_page_for(None, collection, span)
+    }
+
+    fn begin_page_for(
+        &mut self,
+        bound: Option<SourceId>,
+        collection: CollectionId,
+        span: Span,
+    ) -> Result<Ticket, Refusal> {
         if self.engine.uncertain.get() {
             return Err(Refusal::LostAuthority);
         }
         let (descriptor, source) = self.engine.collection_source(collection)?;
+        if bound.is_some_and(|bound| bound != source) {
+            return Err(Refusal::WrongSource);
+        }
         let keys = coverage::SpanKeys::new(descriptor, &span)?;
         let captured_seq = self.engine.head(source)?;
         let ticket = self.engine.tickets.get_mut().capture(
@@ -71,14 +87,158 @@ impl<S: Store> SourceGrant<'_, '_, S> {
     }
 
     pub fn apply(&mut self, input: &Batch) -> ApplyReply {
-        self.engine
-            .apply_inner(self.grant, input)
-            .unwrap_or_else(ApplyReply::Refused)
+        let prepared = self
+            .engine
+            .prepare(self.grant, input, None, false, |_| Ok(()));
+        self.engine.apply_prepared(input, prepared)
     }
 
     /// Stops when the packet or the work used to classify it exceeds the light budget.
     pub fn fits_packet(&self, input: &Batch, limit: usize) -> Result<bool, Refusal> {
-        self.engine.fits_packet_for(self.grant, input, limit)
+        let prepared = self
+            .engine
+            .prepare(self.grant, input, Some(limit), false, |_| Ok(()));
+        self.engine.packet_fits(prepared, limit)
+    }
+}
+
+/// The native port is bound to one source. A shared borrow allows record reads.
+pub struct SourceGrant<E> {
+    engine: E,
+    grant: u64,
+    source: SourceId,
+}
+
+impl<'schema, S: Store, E: Deref<Target = Engine<'schema, S>>> SourceGrant<E> {
+    fn check_batch(&self, input: &Batch) -> Result<(), Refusal> {
+        if self.engine.uncertain.get() {
+            return Err(Refusal::LostAuthority);
+        }
+        (input.source == self.source)
+            .then_some(())
+            .ok_or(Refusal::WrongSource)
+    }
+
+    /// Reads this source's committed head and resume tokens under the partition fence.
+    pub fn resume(&self) -> Result<Resume, Refusal> {
+        self.engine.resume(self.source)
+    }
+
+    /// Reads an opaque record by name at the committed head.
+    pub fn record(&self, name: &[u8]) -> Result<Option<Vec<u8>>, Refusal> {
+        self.check_read()?;
+        let key = storage::named_record_key(self.source, name)?;
+        self.engine
+            .fence(self.engine.store.get(&key).map_err(store_refusal))
+    }
+
+    /// Visits at most `limit` records in ascending name order, strictly after `after`.
+    /// Pass the last visited name to resume. Returning false stops after that record.
+    pub fn records(
+        &self,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        limit: usize,
+        visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> Result<(), Refusal> {
+        self.check_read()?;
+        self.engine.fence(storage::visit_records(
+            &self.engine.store,
+            self.source,
+            prefix,
+            after,
+            limit,
+            visit,
+        ))
+    }
+
+    fn check_read(&self) -> Result<(), Refusal> {
+        if self.engine.uncertain.get() {
+            return Err(Refusal::LostAuthority);
+        }
+        self.engine.check_source(self.source)
+    }
+}
+
+impl<S: Store> SourceGrant<&mut Engine<'_, S>> {
+    pub fn begin_page(&mut self, collection: CollectionId, span: Span) -> Result<Ticket, Refusal> {
+        self.engine
+            .source_grant(self.grant)
+            .begin_page_for(Some(self.source), collection, span)
+    }
+
+    pub fn cancel_page(&mut self, ticket: &Ticket) -> Result<(), Refusal> {
+        if ticket.source != self.source {
+            return Err(Refusal::WrongSource);
+        }
+        self.engine.source_grant(self.grant).cancel_page(ticket)
+    }
+
+    pub fn apply(&mut self, input: &Batch) -> ApplyReply {
+        if let Err(error) = self.check_batch(input) {
+            return ApplyReply::Refused(error);
+        }
+        self.engine.source_grant(self.grant).apply(input)
+    }
+
+    /// Applies byte records owned by this source in the same commit as rows and tokens.
+    ///
+    /// A byte-store operation is not a named record edit.
+    /// ```compile_fail,E0308
+    /// use exact_collection::Engine;
+    /// use exact_collection_api::Batch;
+    /// use exact_store_api::{Operation, Store};
+    /// fn apply<S: Store>(engine: &mut Engine<'_, S>, batch: &Batch, raw: &[Operation]) {
+    ///     engine.source_grant_for(batch.source, 7).apply_with_records(batch, raw);
+    /// }
+    /// ```
+    pub fn apply_with_records(&mut self, input: &Batch, records: &[RecordEdit<'_>]) -> ApplyReply {
+        self.apply_with_local(input, records, &[])
+    }
+
+    /// Stages point edits to owner-local collections alongside a source batch.
+    pub fn apply_with_local(
+        &mut self,
+        input: &Batch,
+        records: &[RecordEdit<'_>],
+        local: &[Delta],
+    ) -> ApplyReply {
+        let prepared = self.prepare_mixed(input, records, local, None);
+        self.engine.apply_prepared(input, prepared)
+    }
+
+    pub fn fits_packet(&self, input: &Batch, limit: usize) -> Result<bool, Refusal> {
+        self.check_batch(input)?;
+        let prepared = self
+            .engine
+            .prepare(self.grant, input, Some(limit), false, |_| Ok(()));
+        self.engine.packet_fits(prepared, limit)
+    }
+
+    pub fn fits_packet_with_local(
+        &self,
+        input: &Batch,
+        records: &[RecordEdit<'_>],
+        local: &[Delta],
+        limit: usize,
+    ) -> Result<bool, Refusal> {
+        let prepared = self.prepare_mixed(input, records, local, Some(limit));
+        self.engine.packet_fits(prepared, limit)
+    }
+
+    fn prepare_mixed(
+        &self,
+        input: &Batch,
+        records: &[RecordEdit<'_>],
+        local: &[Delta],
+        limit: Option<usize>,
+    ) -> Result<Prepared, Refusal> {
+        self.check_batch(input)?;
+        let engine = &self.engine;
+        engine.prepare(self.grant, input, limit, !local.is_empty(), |writes| {
+            writes.source_records(self.source, records)?;
+            writes.local_points(engine.schema, &engine.store, &engine.jobs, local)
+        })
     }
 }
 
@@ -98,11 +258,28 @@ enum Prepared {
 }
 
 impl<'a, S: Store> Engine<'a, S> {
-    pub fn new(schema: &'a Descriptor<'a>, mut store: S) -> Result<Self, DescriptorError> {
+    pub fn new(schema: &'a Descriptor<'a>, store: S) -> Result<Self, DescriptorError> {
         schema.validate()?;
+        Self::open_partition(schema, store, false)
+    }
+
+    /// Opens a native partition with resident collections owned by the caller.
+    pub fn new_with_local_collections(
+        schema: &'a Descriptor<'a>,
+        store: S,
+    ) -> Result<Self, DescriptorError> {
+        schema.validate_with_local_collections()?;
+        Self::open_partition(schema, store, true)
+    }
+
+    fn open_partition(
+        schema: &'a Descriptor<'a>,
+        mut store: S,
+        allow_local: bool,
+    ) -> Result<Self, DescriptorError> {
         let jobs = reclaim::load(schema, &store)
             .map_err(|(id, error)| DescriptorError::OpenStore(id, error.remedy()))?;
-        layout::open(schema, &mut store)?;
+        layout::open(schema, &mut store, allow_local)?;
         Ok(Self {
             schema,
             store,
@@ -123,11 +300,29 @@ impl<'a, S: Store> Engine<'a, S> {
         self.store
     }
 
-    /// Use the owner’s grant identifier, fresh across reopened handles.
-    pub fn source_grant(&mut self, grant: u64) -> SourceGrant<'_, 'a, S> {
+    /// Returns the unbound partition owner's grant for the binary carrier's plain operations.
+    pub fn source_grant(&mut self, grant: u64) -> PartitionGrant<'_, 'a, S> {
+        PartitionGrant {
+            engine: self,
+            grant,
+        }
+    }
+
+    /// Returns the source-bound grant a native driver uses.
+    /// Use the owner's grant identifier, fresh across reopened handles.
+    pub fn source_grant_for(&mut self, source: SourceId, grant: u64) -> SourceGrant<&mut Self> {
         SourceGrant {
             engine: self,
             grant,
+            source,
+        }
+    }
+
+    pub fn source_read_grant(&self, source: SourceId, grant: u64) -> SourceGrant<&Self> {
+        SourceGrant {
+            engine: self,
+            grant,
+            source,
         }
     }
 
@@ -235,15 +430,29 @@ impl<'a, S: Store> Engine<'a, S> {
         ))
     }
 
+    /// Commits local point edits strictly without advancing any source.
+    pub fn apply_local(&mut self, local: &[Delta]) -> Result<(), Refusal> {
+        if self.uncertain.get() {
+            return Err(Refusal::LostAuthority);
+        }
+        if local.is_empty() {
+            return Ok(());
+        }
+        let mut writes = point::Writes::new(None);
+        self.fence(writes.local_points(self.schema, &self.store, &self.jobs, local))?;
+        let batch = writes.finish(false)?;
+        if batch.entries().next().is_none() {
+            return Ok(());
+        }
+        self.commit(&batch, exact_store_api::Durability::Strict)
+    }
+
     /// Evicts a span without advancing its source.
     pub fn mark_hole(&mut self, collection: CollectionId, span: &Span) -> Result<(), Refusal> {
         if self.uncertain.get() {
             return Err(Refusal::LostAuthority);
         }
-        let descriptor = self
-            .schema
-            .collection(collection)
-            .map_err(|_| Refusal::WrongCollection)?;
+        let (descriptor, _) = self.collection_source(collection)?;
         let mut marks = coverage::Marks::default();
         let keys = coverage::SpanKeys::new(descriptor, span)?;
         let mut writes = point::Writes::new(None);
@@ -321,24 +530,44 @@ impl<'a, S: Store> Engine<'a, S> {
         read_head(self.fence(self.store.get(&head_key(source)).map_err(store_refusal))?)
     }
 
-    fn begin(
+    fn packet_fits(
         &self,
+        prepared: Result<Prepared, Refusal>,
+        limit: usize,
+    ) -> Result<bool, Refusal> {
+        match self.fence(prepared) {
+            Ok(_) => Ok(true),
+            Err(Refusal::OversizeBatch(size)) if size.limit == limit as u64 => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn prepare(
+        &self,
+        grant: u64,
         input: &Batch,
         limit: Option<usize>,
-    ) -> Result<(u64, Option<point::Writes>), Refusal> {
+        needs_strict: bool,
+        stage_extra: impl FnOnce(&mut point::Writes) -> Result<(), Refusal>,
+    ) -> Result<Prepared, Refusal> {
+        if self.uncertain.get() {
+            return Err(Refusal::LostAuthority);
+        }
         self.check_source(input.source)?;
-        let head_key = head_key(input.source);
         let head = self.head(input.source)?;
         if input.seq <= head {
-            return Ok((head, None));
+            return Ok(Prepared::Repeated(head));
         }
         let successor = head + 1;
         if input.seq != successor {
             return Err(Refusal::Gap(successor));
         }
 
+        if needs_strict && input.durability != Durability::Strict {
+            return Err(Refusal::StrictRequired);
+        }
         let mut writes = point::Writes::new(limit);
-        writes.put(head_key, successor.to_be_bytes().into())?;
+        writes.put(head_key(input.source), successor.to_be_bytes().into())?;
         match &input.state {
             SourceState::Keep => {}
             SourceState::Advance(Advance { expected, next }) => {
@@ -351,30 +580,6 @@ impl<'a, S: Store> Engine<'a, S> {
                 writes.put(key, next.clone())?;
             }
         }
-        Ok((successor, Some(writes)))
-    }
-
-    fn fits_packet_for(&self, grant: u64, input: &Batch, limit: usize) -> Result<bool, Refusal> {
-        match self.fence(self.prepare(grant, input, Some(limit))) {
-            Ok(_) => Ok(true),
-            Err(Refusal::OversizeBatch(size)) if size.limit == limit as u64 => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn prepare(
-        &self,
-        grant: u64,
-        input: &Batch,
-        limit: Option<usize>,
-    ) -> Result<Prepared, Refusal> {
-        if self.uncertain.get() {
-            return Err(Refusal::LostAuthority);
-        }
-        let (successor, writes) = self.begin(input, limit)?;
-        let Some(mut writes) = writes else {
-            return Ok(Prepared::Repeated(successor));
-        };
         let tickets = self.tickets.borrow();
         #[cfg(debug_assertions)]
         tickets.visits.set((0, 0));
@@ -387,6 +592,7 @@ impl<'a, S: Store> Engine<'a, S> {
             input,
             &mut writes,
         )?;
+        stage_extra(&mut writes)?;
         let batch = writes.finish(staged.has_hole)?;
         Ok(Prepared::Commit(
             batch,
@@ -406,18 +612,21 @@ impl<'a, S: Store> Engine<'a, S> {
         self.tickets.borrow().visits.get()
     }
 
-    fn apply_inner(&mut self, grant: u64, input: &Batch) -> Result<ApplyReply, Refusal> {
-        let (batch, ack, jobs, tickets) = match self.fence(self.prepare(grant, input, None))? {
-            Prepared::Repeated(head) => return Ok(ApplyReply::Repeated(head)),
-            Prepared::Commit(batch, ack, jobs, tickets) => (batch, ack, jobs, tickets),
+    fn apply_prepared(&mut self, input: &Batch, prepared: Result<Prepared, Refusal>) -> ApplyReply {
+        let (batch, ack, jobs, tickets) = match self.fence(prepared) {
+            Ok(Prepared::Repeated(head)) => return ApplyReply::Repeated(head),
+            Ok(Prepared::Commit(batch, ack, jobs, tickets)) => (batch, ack, jobs, tickets),
+            Err(error) => return ApplyReply::Refused(error),
         };
         let durability = match input.durability {
             Durability::Strict => exact_store_api::Durability::Strict,
             Durability::Relaxed => exact_store_api::Durability::Relaxed,
         };
-        self.commit_marks(&batch, durability, jobs, tickets)?;
+        if let Err(error) = self.commit_marks(&batch, durability, jobs, tickets) {
+            return ApplyReply::Refused(error);
+        }
         self.view_notice(ViewNotice::Commit(input, &batch, ack.seq));
-        Ok(ApplyReply::Accepted(ack))
+        ApplyReply::Accepted(ack)
     }
 
     fn commit_marks(

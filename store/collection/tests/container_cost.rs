@@ -18,8 +18,14 @@ use std::time::Instant;
 
 struct Counting;
 
+#[derive(Clone, Copy, Default)]
+struct AllocationCounts {
+    calls: usize,
+    largest: usize,
+}
+
 thread_local! {
-    static ALLOCATIONS: Cell<Option<usize>> = const { Cell::new(None) };
+    static ALLOCATIONS: Cell<Option<AllocationCounts>> = const { Cell::new(None) };
 }
 
 #[global_allocator]
@@ -27,17 +33,17 @@ static ALLOCATOR: Counting = Counting;
 
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count();
+        count(layout.size());
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        count();
+        count(layout.size());
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, old: Layout, size: usize) -> *mut u8 {
-        count();
+        count(size);
         unsafe { System.realloc(ptr, old, size) }
     }
 
@@ -46,20 +52,51 @@ unsafe impl GlobalAlloc for Counting {
     }
 }
 
-fn count() {
+fn count(size: usize) {
     let _ = ALLOCATIONS.try_with(|count| {
-        if let Some(current) = count.get() {
-            count.set(Some(current + 1));
+        if let Some(mut counts) = count.get() {
+            counts.calls += 1;
+            counts.largest = counts.largest.max(size);
+            count.set(Some(counts));
         }
     });
 }
 
+#[test]
+fn road_port_rejects_oversize_remove_keys_before_allocating_for_encoding() {
+    let local_schema = Descriptor {
+        sources: &[],
+        collections: &[Collection {
+            holding: Holding::Resident,
+            ..SCHEMA.collections[0]
+        }],
+    };
+    let dirs = Directories::default();
+    let store = dirs.open(Path::new("remove-bound"), 1).unwrap();
+    let mut engine = Engine::new_with_local_collections(&local_schema, store).unwrap();
+    for zeros in [1 << 20, 508] {
+        let delta = delta(DeltaEdit::Remove(key(&"\0".repeat(zeros))));
+        ALLOCATIONS.set(Some(AllocationCounts::default()));
+        let reply = engine.apply_local(&[delta]);
+        let largest = ALLOCATIONS.take().unwrap().largest;
+        assert_eq!(reply, Err(Refusal::WrongKey));
+        assert_eq!(
+            largest, 0,
+            "largest allocation for a {zeros}-byte component"
+        );
+    }
+
+    let at_limit = "\0".repeat(507) + "a";
+    let delta = delta(DeltaEdit::Remove(key(&at_limit)));
+    assert_eq!(engine.apply_local(&[delta]), Ok(()));
+}
+
 fn measure(work: impl FnOnce()) -> usize {
-    ALLOCATIONS.set(Some(0));
+    ALLOCATIONS.set(Some(AllocationCounts::default()));
     let start = Instant::now();
     work();
     let elapsed = start.elapsed();
-    let allocations = ALLOCATIONS.replace(None).unwrap();
+    let allocations = ALLOCATIONS.take().unwrap().calls;
     println!(
         "{allocations} allocations {:.3} ms",
         elapsed.as_secs_f64() * 1000.0

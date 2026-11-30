@@ -790,7 +790,7 @@ fn checked_open_refusal<S: Store>(
             .cloned()
             .expect("the fixture has a row or a layout set");
         if matches!(seed, OpenSeed::Rewrite) {
-            value.push(0);
+            *value.last_mut().unwrap() ^= 1;
         }
         store
             .commit(

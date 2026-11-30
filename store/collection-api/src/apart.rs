@@ -6,7 +6,7 @@ use crate::{
     store_refusal, Collection, CollectionId, Descriptor, DescriptorError, Invalid, Position,
     Refusal, Row, Scalar, Value,
 };
-use exact_store_api::{Batch, Bound, Durability, Operation, Range, Refusal as StoreRefusal, Store};
+use exact_store_api::{Batch, Bound, Operation, Range, Refusal as StoreRefusal, Store};
 
 const SUMMARY_TAG: u8 = 7;
 /// The store keeps room for a delete-only log record of this many bytes (LLP 1172.026.005 §6).
@@ -81,8 +81,10 @@ pub struct Apart {
     pub open: fn(
         &Descriptor<'_>,
         fn(CollectionId) -> Vec<u8>,
-        &mut dyn Access,
-    ) -> Result<(), DescriptorError>,
+        &dyn Access,
+        bool,
+        &mut Vec<Operation>,
+    ) -> Result<Option<CollectionId>, DescriptorError>,
     /// Whole rows in one `get_many`: each record's value, then its field keys' values.
     pub rows: fn(&Collection<'_>, &[&[u8]], &dyn Access) -> Result<Vec<Option<Vec<u8>>>, Refusal>,
     /// Indexes a collection's field puts from a commit, returning them in descriptor order
@@ -100,7 +102,6 @@ pub trait Access {
         range: Range<'_>,
         visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
     ) -> Result<(), StoreRefusal>;
-    fn write(&mut self, batch: &Batch, durability: Durability) -> Result<(), StoreRefusal>;
 }
 
 impl<S: Store> Access for S {
@@ -113,9 +114,6 @@ impl<S: Store> Access for S {
         visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
     ) -> Result<(), StoreRefusal> {
         Store::range(self, range, visit)
-    }
-    fn write(&mut self, batch: &Batch, durability: Durability) -> Result<(), StoreRefusal> {
-        Store::commit(self, batch, durability)
     }
 }
 
@@ -157,14 +155,122 @@ fn validate(schema: &Descriptor<'_>) -> Result<(), DescriptorError> {
     Ok(())
 }
 
-/// Absence and a zero-byte value both represent an empty set. A different set is a changed
-/// schema while the collection holds a record or a field key. Install changes together after
-/// comparing every set.
+/// A local collection's marker follows the four-byte field numbers in its layout.
+#[doc(hidden)]
+pub struct Layout<'a> {
+    fields: &'a [u8],
+    local_collection: bool,
+    adopt: bool,
+}
+
+impl<'a> Layout<'a> {
+    pub fn read(
+        schema: &Descriptor<'_>,
+        collection: &Collection<'_>,
+        stored: &'a [u8],
+        allow_local: bool,
+    ) -> Result<Self, DescriptorError> {
+        let id = collection.id;
+        let (fields, suffix) = stored.split_at(stored.len() / 4 * 4);
+        let local = allow_local
+            && !schema
+                .sources
+                .iter()
+                .any(|source| source.collections.contains(&id));
+        let adopt = match suffix {
+            [] => local,
+            [0] if local => false,
+            [0] => return Err(DescriptorError::OwnershipChanged(id)),
+            _ => {
+                return Err(DescriptorError::OpenStore(
+                    id,
+                    Refusal::DamagedStore.remedy(),
+                ))
+            }
+        };
+        Ok(Self {
+            fields,
+            local_collection: local,
+            adopt,
+        })
+    }
+
+    /// A schema without fields apart passes `None` and requires an empty stored field set.
+    pub fn edit(
+        self,
+        id: CollectionId,
+        key: Vec<u8>,
+        wanted: Option<Vec<u8>>,
+        store: &dyn Access,
+    ) -> Result<Option<Operation>, DescriptorError> {
+        let opened = |error| DescriptorError::OpenStore(id, store_refusal(error).remedy());
+        let changed = self.fields != wanted.as_deref().unwrap_or_default();
+        if self.adopt {
+            let prefix = &key[..6];
+            let mut end: [u8; 6] = prefix.try_into().unwrap();
+            let last = end.iter().rposition(|&byte| byte != u8::MAX).unwrap();
+            end[last] += 1;
+            if changed && !self.fields.is_empty()
+                || has_entry(store, prefix, &end[..=last], Some(&key)).map_err(opened)?
+            {
+                return Err(DescriptorError::OwnershipChanged(id));
+            }
+        } else if changed {
+            // Records and fields apart must be gone before changing their layout.
+            let holds = |family| {
+                let (mut lo, mut hi) = (key.clone(), key.clone());
+                (lo[6], hi[6]) = (family, family + 1);
+                has_entry(store, &lo, &hi, None).map_err(opened)
+            };
+            if wanted.is_none() || holds(1)? || holds(6)? {
+                return Err(DescriptorError::OpenStore(
+                    id,
+                    Refusal::SchemaChanged.remedy(),
+                ));
+            }
+        } else {
+            return Ok(None);
+        }
+        let mut fields = wanted.unwrap_or_default();
+        if self.local_collection {
+            fields.push(0);
+        }
+        Ok(Some(if fields.is_empty() {
+            Operation::Delete(key)
+        } else {
+            Operation::Put(key, fields)
+        }))
+    }
+}
+
+fn has_entry(
+    store: &dyn Access,
+    lo: &[u8],
+    hi: &[u8],
+    skip: Option<&[u8]>,
+) -> Result<bool, StoreRefusal> {
+    let mut found = false;
+    let range = Range {
+        lo: Bound::Included(lo),
+        hi: Bound::Excluded(hi),
+        limit: 1 + usize::from(skip.is_some()),
+        reverse: false,
+    };
+    store.visit(range, &mut |key, _| {
+        found = Some(key) != skip;
+        !found
+    })?;
+    Ok(found)
+}
+
+/// A different field set requires an empty collection. Stage all changes after comparison.
 fn open(
     schema: &Descriptor<'_>,
     layout_key: fn(CollectionId) -> Vec<u8>,
-    store: &mut dyn Access,
-) -> Result<(), DescriptorError> {
+    store: &dyn Access,
+    allow_local: bool,
+    writes: &mut Vec<Operation>,
+) -> Result<Option<CollectionId>, DescriptorError> {
     let opened = |id, error| DescriptorError::OpenStore(id, store_refusal(error).remedy());
     let layouts: Vec<_> = schema
         .collections
@@ -179,53 +285,24 @@ fn open(
             Refusal::DamagedStore.remedy(),
         ));
     }
-    let mut writes = Vec::new();
     let mut first_change = None;
     for ((collection, key), stored) in schema.collections.iter().zip(layouts).zip(stored) {
         let id = collection.id;
         let wanted: Vec<u8> = apart(collection)
             .flat_map(|(_, field)| field.number.to_be_bytes())
             .collect();
-        if stored.unwrap_or_default() == wanted {
-            continue;
+        let layout = Layout::read(
+            schema,
+            collection,
+            stored.as_deref().unwrap_or_default(),
+            allow_local,
+        )?;
+        if let Some(operation) = layout.edit(id, key, Some(wanted), store)? {
+            first_change.get_or_insert(id);
+            writes.push(operation);
         }
-        // Records are family 01 and fields apart 06, beside the layout key's 07.
-        let holds = |family: u8| {
-            let (mut lo, mut hi) = (key.clone(), key.clone());
-            (lo[6], hi[6]) = (family, family + 1);
-            let mut found = false;
-            let range = Range {
-                lo: Bound::Included(&lo),
-                hi: Bound::Excluded(&hi),
-                limit: 1,
-                reverse: false,
-            };
-            store.visit(range, &mut |_, _| {
-                found = true;
-                false
-            })?;
-            Ok(found)
-        };
-        if holds(1).map_err(|e| opened(id, e))? || holds(6).map_err(|e| opened(id, e))? {
-            return Err(DescriptorError::OpenStore(
-                id,
-                Refusal::SchemaChanged.remedy(),
-            ));
-        }
-        first_change.get_or_insert(id);
-        writes.push(if wanted.is_empty() {
-            Operation::Delete(key)
-        } else {
-            Operation::Put(key, wanted)
-        });
     }
-    if let Some(id) = first_change {
-        let batch = Batch::new(writes).map_err(|e| opened(id, e))?;
-        store
-            .write(&batch, Durability::Strict)
-            .map_err(|e| opened(id, e))?;
-    }
-    Ok(())
+    Ok(first_change)
 }
 
 fn rows(

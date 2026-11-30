@@ -115,6 +115,14 @@ impl Collection<'_> {
         self.components(key, self.primary.iter().map(|&field| (field, false)))
     }
 
+    /// Refuses a primary key wider than the given bound before encoding any component.
+    pub fn key_with_limit(&self, key: &[Value], limit: usize) -> Result<Vec<u8>, Invalid> {
+        key.iter()
+            .try_fold(limit, component_room)
+            .ok_or(Invalid::Length)?;
+        self.key(key)
+    }
+
     pub fn prefix_key(&self, prefix: &[Value]) -> Result<Vec<u8>, Invalid> {
         let projections = self
             .order
@@ -236,4 +244,18 @@ fn escaped(bytes: &[u8]) -> Vec<u8> {
     }
     key.extend([0, 0]);
     key
+}
+
+fn component_room(remaining: usize, value: &Value) -> Option<usize> {
+    let bytes = match value {
+        Value::Text(text) => text.as_bytes(),
+        Value::Bytes(bytes) => bytes,
+        Value::Boolean(_) => return remaining.checked_sub(1),
+        Value::Unsigned(_) | Value::Signed(_) | Value::Number(_) => {
+            return remaining.checked_sub(8)
+        }
+        Value::Null => return None,
+    };
+    let remaining = remaining.checked_sub(bytes.len())?.checked_sub(2)?;
+    remaining.checked_sub(bytes.iter().filter(|&&byte| byte == 0).count())
 }

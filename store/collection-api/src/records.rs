@@ -68,6 +68,7 @@ record! {
     }
 }
 record! {
+    /// Counts of the source batch's rows.
     #[derive(Default)]
     Counts {
         inserted: u32,
@@ -79,6 +80,13 @@ record! {
     }
 }
 record! { Ack { seq: u64, durability: Durability, counts: Counts } }
+
+/// An edit of an opaque source record by its name within the grant's source.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecordEdit<'a> {
+    Put { name: &'a [u8], value: &'a [u8] },
+    Delete { name: &'a [u8] },
+}
 choice! { ApplyReply { 0 Accepted(Ack), 1 Repeated(u64), 2 Refused(Refusal) } }
 record! {
     /// An oversize refusal reports bytes or rows in the unit of the named limit.
@@ -97,7 +105,7 @@ choice! {
         11 Aborted, 12 Unposted, 13 LostAuthority, 14 Full, 15 Busy, 16 IncompatibleStore,
         17 DamagedStore, 18 Exhausted, 19 LostReply, 20 HostFailure, 21 SchemaChanged,
         22 OversizeDemand(DemandSize), 23 LeaseExists,
-        26 GenerationExhausted, 27 TooManyTickets,
+        26 GenerationExhausted, 27 TooManyTickets, 28 StrictRequired,
     }
 }
 
@@ -131,6 +139,7 @@ impl Refusal {
             Self::LeaseExists => "close the current lease before opening another",
             Self::GenerationExhausted => "refill the replica into a new collection id",
             Self::TooManyTickets => "cancel or finish a page first",
+            Self::StrictRequired => "submit local edits in a strict batch",
         }
     }
 }
