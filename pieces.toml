@@ -1106,9 +1106,14 @@ seeded = "cargo test -p exact-partition-writer seeded_"
 interface = "engine/partition-writer/src/lib.rs"
 # The one writer of a partition's directory (LLP 1172.026.006 §9 patch 4): the epoch a
 # launch takes, one posted edit at a time, idle maintenance and a reopen at the same epoch.
-# Under the 420 lines §9 plans for the native carrier.
+# §9 planned 420 lines for the whole native carrier; the writer and its thread are over
+# that plan, and each grow pair says what it holds.
 ceiling = 209
-grow = []
+grow = [
+  [351, "The writer on its own named thread (worker.rs, 231 lines): launched there, posted to without blocking through a queue of four, each answer reported once with one coalesced wake, owed slices run before it blocks, a drop that joins. In the writer (+120): a read or open runs before a posted edit that has not started, a busy edit runs the owed slices and once more, the path made absolute at launch, a read above 256 rows refused at post, and the seed arms of each new rule. 209 to 560 counted lines."],
+  [27, "One unit a step and a smaller worker: the writer's Step and its active edit, tended one slice a step with at most one read passing it, replace the owed and stalled flags and the in-step retry loop (lib.rs 329 to 347); one bounded inbox with closed admission until launch, its directory built on the thread from a factory, replaces the channel, its local queue and the probe entry point (worker.rs 231 to 240). 560 to 587 counted lines; about 90 of them are seed arms and test counters that stay beside the decisions they mutate."],
+  [27, "Three slots by kind replace the queues: in the writer (lib.rs 347 to 316) the posted deque, the ordering code, the seeded launch, five seed arms and the path adapter go; in the worker (worker.rs 240 to 298) the slots, a read replaced and answered under the lock that orders every report, the rest after sixteen owed idle slices, a guard that closes admission on every exit, waits that recover a poisoned lock and a drop that releases values after the lock come in. 587 to 614 counted lines."],
+]
 
 [[piece]]
 path = "loop"

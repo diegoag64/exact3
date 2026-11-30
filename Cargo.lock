@@ -2388,6 +2388,7 @@ dependencies = [
  "exact-store-file-host",
  "exact-store-memory",
  "exact-store-sqlite",
+ "serde_json",
  "tempfile",
 ]
 
