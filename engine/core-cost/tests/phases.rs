@@ -46,9 +46,18 @@ fn phases<E: exact_engine_api::Engine>(
 }
 
 /// The heap a note adds to the core after typing, from 10 to 10,000 notes, at most (LLP
-/// 1190 C9.2). Before the turn's emptied scratch gave its capacity back, a list reply left
-/// 12,688 bytes a note, which this refuses.
-pub const CORE_BYTES_A_NOTE: usize = 9_500;
+/// 1190 C9.2): a note is two boxes, and the 11,803 bytes read are the session's own
+/// and what the solvers' job keeps to answer the next turn without laying the list out
+/// again. The bound is that reading and what one more node kind's tables would add to
+/// each note's two boxes: a table keyed by box, a fifth of the five such tables' 279
+/// bytes, and a record of the driver's size (176 bytes) held apart for each box. The
+/// reading was 11,989 while a row's title carried an alignment row in the applied
+/// scene. Read then, boxes styled alike share one style, and a box that holds its own
+/// copy in the job and in the driver leaves 18,098 bytes a note; a job whose tables
+/// hold each box's node, answers and questions in place, each question as wide as an
+/// intrinsic answer, 12,540; and a bulk turn whose undo and scratch lists keep the
+/// capacity it grew them to 32,334. Each is over this bound less those 186 bytes too.
+pub const CORE_BYTES_A_NOTE: usize = 11_803 + 279 / 5 + 2 * 176;
 
 #[test]
 #[ignore = "release heap readings by phase at 10 and 10,000 notes"]

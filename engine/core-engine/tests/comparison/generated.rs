@@ -114,7 +114,7 @@ fn label(host: &mut Host<impl Engine + Deadlines>) -> Option<u32> {
     find(host, "label")
 }
 
-fn find(host: &mut Host<impl Engine + Deadlines>, test_id: &str) -> Option<u32> {
+pub fn find(host: &mut Host<impl Engine + Deadlines>, test_id: &str) -> Option<u32> {
     match host.engine.sync(Question::Find {
         test_id: test_id.into(),
     }) {
@@ -145,15 +145,7 @@ pub struct Tally {
     /// Each admitted program the engines disagree on, with the first difference.
     pub differ: Vec<String>,
     pub lines: String,
-    /// Programs the core refused at open while the current engine opened them: a
-    /// difference, unless the table permits such a refusal and pins its count.
-    pub open_refused: usize,
-    /// The one fault a table permits the core to refuse an open with, by name.
-    pub permit_open_refusal: Option<&'static str>,
 }
-
-/// The first difference of a run the core refused at open and the current engine did not.
-const OPEN_REFUSAL: &str = "open\tcanonical URL or refusal reason: core Err(";
 
 impl Tally {
     pub fn note(&mut self, name: &str, outcome: Outcome) {
@@ -172,7 +164,7 @@ impl Tally {
                 self.differ.push(format!("{name}\t{detail}"));
                 ("differs", detail)
             }
-            Outcome::Ran(run) => match (run.other, run.geometry) {
+            Outcome::Ran(run) => match (run.other.or(run.summed), run.geometry) {
                 (None, None) => {
                     self.equal += 1;
                     ("equal", String::new())
@@ -180,15 +172,6 @@ impl Tally {
                 (None, Some(detail)) => {
                     self.unit += 1;
                     ("unit", detail)
-                }
-                (Some(d), _)
-                    if d.starts_with(OPEN_REFUSAL)
-                        && self
-                            .permit_open_refusal
-                            .is_some_and(|f| d.ends_with(&format!("Refused(Fault({f}))"))) =>
-                {
-                    self.open_refused += 1;
-                    ("open-refused", d)
                 }
                 (Some(d), _) => {
                     self.differ.push(format!("{name}\t{d}"));
@@ -204,38 +187,47 @@ impl Tally {
     }
 
     /// Writes the per-program lines where `EXACT_CORE_GENERATED_OUTPUT` names a
-    /// directory, and returns a failure for any admitted difference or an admission
-    /// under `floor`.
+    /// directory, and returns a failure for each admitted difference the work list
+    /// does not name, each work-list row whose count moved, each case equal on main
+    /// that is now neither equal, within the unit nor a named difference, and an
+    /// admission under `floor`.
+    ///
+    /// The current engine's frame is evidence, not the bar (the bar is the browser's
+    /// recording, `browser.rs`): a case the two engines differ on stays admitted where
+    /// `work-list.tsv` names its family and says whose the difference is.
     pub fn check(&self, table: &str, floor: usize) -> Vec<String> {
         if let Some(dir) = std::env::var_os("EXACT_CORE_GENERATED_OUTPUT") {
             std::fs::write(Path::new(&dir).join(format!("{table}.tsv")), &self.lines).unwrap();
         }
         println!(
-            "{table}: {} equal, {} unit, {} differs, {} refused at open, {} uncompiled, refused {:?}",
+            "{table}: {} equal, {} unit, {} differs, {} uncompiled, refused {:?}",
             self.equal,
             self.unit,
             self.differ.len(),
-            self.open_refused,
             self.uncompiled,
             self.refused
         );
-        let mut failures: Vec<_> = self
-            .differ
-            .iter()
-            .map(|d| format!("{table}\t{d}"))
-            .collect();
-        // Every case this table read as equal on main is equal now, by name.
-        let equal: std::collections::BTreeSet<_> = self
+        let column = catalogue_column();
+        let list = include_str!("../work-list.tsv");
+        let (mut failures, _) = work_list(table, &self.differ, list, column == 0);
+        // Every case this table read as equal on main is admitted now, by name.
+        let admitted: std::collections::BTreeSet<_> = self
             .lines
             .lines()
-            .filter_map(|l| l.strip_suffix("\tequal\t"))
+            .filter_map(|l| {
+                l.strip_suffix("\tequal\t").or_else(|| {
+                    let (case, rest) = l.split_once("\tunit\t").or(l.split_once("\tdiffers\t"))?;
+                    (!rest.is_empty()).then_some(case)
+                })
+            })
             .collect();
-        let column = catalogue_column();
         for line in include_str!("../equal-main.tsv").lines().skip(1) {
             let (row, flags) = line.rsplit_once('\t').unwrap();
             let (name, case) = row.split_once('\t').unwrap();
-            if name == table && flags.as_bytes()[column] == b'1' && !equal.contains(case) {
-                failures.push(format!("{table}\t{case}\twas equal on main and is not now"));
+            if name == table && flags.as_bytes()[column] == b'1' && !admitted.contains(case) {
+                failures.push(format!(
+                    "{table}\t{case}\twas equal on main and is not admitted now"
+                ));
             }
         }
         if self.admitted() < floor {
@@ -248,9 +240,108 @@ impl Tally {
     }
 }
 
+/// A difference with its numbers removed: the family a work-list row names.
+pub fn family(detail: &str) -> String {
+    let mut out = String::new();
+    let mut chars = detail.chars().peekable();
+    while let Some(c) = chars.next() {
+        let signed = c == '-' && chars.peek().is_some_and(char::is_ascii_digit);
+        if c.is_ascii_digit() || signed {
+            while chars
+                .peek()
+                .is_some_and(|d| d.is_ascii_digit() || *d == '.')
+            {
+                chars.next();
+            }
+            out.push('N');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A failure for each difference of `table` no row of the work list names and, where
+/// `counted`, for each row whose count is not the number of differences it names; with
+/// the number named. A row is `table`, a prefix of the case's name (its fields parted
+/// by `|`), the family of its last difference, the count on the default catalogue, a
+/// class, the recording the class rests on and a note; a difference is counted by the
+/// first row that names it. The class says whose the difference is: `core` where the
+/// named recording of the pinned browser states the differing field for that shape and
+/// gives the solvers' answer, `summed` where the frame is on the grid and within one
+/// unit for each measured text, `precision` where the current engine's binary32 cannot
+/// hold the frame, and `unrecorded` where no recording states the case. `browser.rs`
+/// holds each class to that.
+pub fn work_list(
+    table: &str,
+    differ: &[String],
+    list: &str,
+    counted: bool,
+) -> (Vec<String>, usize) {
+    let rows: Vec<Vec<&str>> = list
+        .lines()
+        .skip(1)
+        .map(|l| l.split('\t').collect())
+        .filter(|r: &Vec<&str>| r[0] == table)
+        .collect();
+    let mut found = vec![0usize; rows.len()];
+    let mut failures = vec![];
+    for d in differ {
+        let detail = d.rsplit('\t').next().unwrap();
+        let last = family(detail);
+        let names = |r: &&Vec<&str>| d.starts_with(&r[1].replace('|', "\t")) && last == r[2];
+        match rows.iter().position(|r| names(&r)) {
+            Some(row) => {
+                found[row] += 1;
+                if rows[row].get(4) == Some(&"precision") {
+                    failures.extend(binary32(detail).err().map(|e| format!("{table}\t{d}: {e}")));
+                }
+            }
+            None => failures.push(format!("{table}\t{d}")),
+        }
+    }
+    for (row, &n) in rows.iter().zip(&found) {
+        if counted && row[3].parse() != Ok(n) {
+            failures.push(format!(
+                "{table}: the work list names {} of {:?} {:?}, and {n} differ so",
+                row[3], row[1], row[2]
+            ));
+        }
+    }
+    (failures, found.iter().sum())
+}
+
+/// The check a `precision` row names: the core's coordinate is one binary32 cannot
+/// hold, and the current engine's is the binary32 value nearest it.
+pub fn binary32(detail: &str) -> Result<(), String> {
+    let number = |label: &str| {
+        let at = detail.find(label)? + label.len();
+        let text: String = detail[at..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | 'e'))
+            .collect();
+        text.parse::<f64>().ok()
+    };
+    let (Some(core), Some(current)) = (number("core "), number("interim ")) else {
+        return Err("states no core and current coordinate".into());
+    };
+    let nearest = f64::from(core as f32);
+    if nearest == core {
+        return Err(format!("binary32 holds the core's {core}"));
+    }
+    if current != nearest {
+        return Err(format!(
+            "the current engine's {current} is not binary32's {nearest}"
+        ));
+    }
+    Ok(())
+}
+
 impl Tally {
-    /// A failure for each named case whose class is not the one stated: `equal`, `unit`,
-    /// or a refusal that carries the stated key.
+    /// A failure for each named case whose class is not the one stated: `equal` (which
+    /// a case within the unit also is, the core's frames being on the solvers' grid),
+    /// `unit`, `differs` (which the work list then names), or a refusal that carries
+    /// the stated key.
     pub fn expect(&self, table: &str, cases: &[(&str, &str)]) -> Vec<String> {
         let mut failures = vec![];
         for &(case, want) in cases {
@@ -260,8 +351,8 @@ impl Tally {
             });
             let met = match found {
                 Some(("equal", _)) => want == "equal",
-                Some(("unit", _)) => want == "unit",
-                Some(("open-refused", _)) => want == "open-refused",
+                Some(("unit", _)) => want == "unit" || want == "equal",
+                Some(("differs", _)) => want == "differs",
                 Some(("refused", keys)) => keys.split(' ').any(|k| k == want),
                 _ => false,
             };
@@ -291,17 +382,15 @@ impl Tally {
 #[test]
 fn a_pinned_count_or_a_named_case_that_moved_is_refused() {
     let mut tally = Tally::default();
-    tally.note("a\tb", Outcome::Refused("layout.flex-shrink".into()));
+    tally.note("a\tb", Outcome::Refused("layout.depth".into()));
     tally.equal += 1;
     writeln!(tally.lines, "c\tequal\t").unwrap();
     assert!(tally
-        .expect("t", &[("a\tb", "layout.flex-shrink"), ("c", "equal")])
+        .expect("t", &[("a\tb", "layout.depth"), ("c", "equal")])
         .is_empty());
     assert_eq!(tally.expect("t", &[("a\tb", "equal")]).len(), 1);
     assert_eq!(
-        tally
-            .expect("t", &[("a\tb", "layout.absolute-geometry")])
-            .len(),
+        tally.expect("t", &[("a\tb", "layout.overflow-axis")]).len(),
         1
     );
     assert_eq!(tally.expect("t", &[("missing", "equal")]).len(), 1);
@@ -309,9 +398,11 @@ fn a_pinned_count_or_a_named_case_that_moved_is_refused() {
     assert_eq!(tally.pinned("t", [Some(2); 5]).len(), 1);
 }
 
-/// Seed: a case equal on main noted as one unit off is refused by name.
+/// Seeds: a case equal on main and refused now is a failure by name, and one that is
+/// within the unit now is not; a difference no work-list row names, and a row whose
+/// count moved, each fail.
 #[test]
-fn a_case_equal_on_main_and_unit_now_is_refused() {
+fn a_case_no_longer_admitted_or_a_difference_off_the_work_list_is_refused() {
     let column = catalogue_column();
     let (case, table) = include_str!("../equal-main.tsv")
         .lines()
@@ -322,14 +413,31 @@ fn a_case_equal_on_main_and_unit_now_is_refused() {
             (flags.as_bytes()[column] == b'1').then_some((case, table))
         })
         .unwrap();
+    let was_equal = |failures: Vec<String>| {
+        let name = format!("{table}\t{case}\twas equal on main");
+        failures.iter().any(|f| f.starts_with(&name))
+    };
+    let mut tally = Tally::default();
+    tally.note(case, Outcome::Refused("layout.seeded".into()));
+    assert!(was_equal(tally.check(table, 0)));
     let mut tally = Tally::default();
     tally.unit += 1;
     writeln!(tally.lines, "{case}\tunit\tseeded").unwrap();
-    let failures = tally.check(table, 0);
-    assert!(
-        failures.iter().any(|f| f.contains("was equal on main")),
-        "{failures:?}"
+    assert!(!was_equal(tally.check(table, 0)));
+
+    let list = "table\tcase\tfamily\tcount\tclass\tevidence\tnote\nt\tScroll\twidth: core N, interim N\t2\tunrecorded\t-\tnote\n";
+    let differ = |detail: &str| vec![format!("Scroll\ta\topen\t{detail}"); 2];
+    let named = differ("width: core 1.5, interim -2");
+    assert_eq!(work_list("t", &named, list, true), (vec![], 2));
+    assert_eq!(work_list("t", &named[..1], list, true).0.len(), 1);
+    assert!(work_list("t", &named[..1], list, false).0.is_empty());
+    assert_eq!(
+        work_list("t", &differ("height: core 1, interim 2"), list, false)
+            .0
+            .len(),
+        2
     );
+    assert_eq!(work_list("u", &named, list, false).0.len(), 2);
 }
 
 #[test]

@@ -449,10 +449,9 @@ fn each_agrees(lines: &[String]) {
     let bad: Vec<_> = lines
         .iter()
         .filter(|line| {
-            !line
-                .split('\t')
-                .nth(2)
-                .is_some_and(|c| c == "equal" || c.starts_with("refused "))
+            // A scene of several measured texts may sum their units.
+            let held = |c: &str| c == "equal" || c == "unit" || c.starts_with("refused ");
+            !line.split('\t').nth(2).is_some_and(held) && !line.ends_with(coordinate::SUMMED)
         })
         .collect();
     assert!(

@@ -1,0 +1,443 @@
+//! The kept job against a fresh layout and the browser's recording, at shapes the
+//! generated laws do not reach. Each test names one behaviour and fails on a driver
+//! without it.
+#![forbid(unsafe_code)]
+use exact_core::{
+    layout_seam::{
+        Constraints, DriverStats, Grid, GridMeasure, LayoutDelta, LayoutDriver, LayoutKind,
+        LayoutRefusalKey, Measurement, Rect, TextSource,
+    },
+    style_ir::*,
+    CoreFault, CoreSession, CoreVerdict, RefusalCause, SlotId,
+};
+use exact_core_layout::driver_all_without_inline;
+use std::{cell::RefCell, rc::Rc};
+
+fn site(rules: &[(StylePropId, StyleValue)]) -> StyleSite {
+    let rules: Vec<_> = rules
+        .iter()
+        .map(|&(property, value)| StyleRule {
+            selector: Selector::default(),
+            specificity: 1,
+            order: 0,
+            property,
+            operand: StyleOperand::Value(value),
+        })
+        .collect();
+    StyleSite::new(StyleIr::compile(&rules).unwrap())
+}
+
+fn px(units: i32) -> StyleValue {
+    StyleValue::Length(units * 64)
+}
+
+fn session() -> CoreSession {
+    let mut s = CoreSession::new(1);
+    s.set_layout_factory(Some(driver_all_without_inline));
+    s
+}
+
+fn rect(s: &CoreSession, id: SlotId) -> Rect {
+    s.reader().get(id).unwrap().layout.unwrap().rect
+}
+
+fn in_px(x: i32, y: i32, width: i32, height: i32) -> Rect {
+    Rect {
+        x: x * 64,
+        y: y * 64,
+        width: width * 64,
+        height: height * 64,
+    }
+}
+
+const NONE: Constraints = Constraints {
+    width: 0,
+    height: 0,
+};
+
+/// The browser's recording `position/abs_left_top` puts a sole absolutely positioned
+/// box of 30 by 40 with `left: 10` and `top: 20` at its insets in the viewport.
+#[test]
+fn a_sole_positioned_root_is_placed_at_its_insets() {
+    let mut s = session();
+    let style = site(&[
+        (StylePropId::POSITION, StyleValue::Keyword(2)),
+        (StylePropId::LEFT, px(10)),
+        (StylePropId::TOP, px(20)),
+        (StylePropId::WIDTH, px(30)),
+        (StylePropId::HEIGHT, px(40)),
+    ]);
+    let space = Constraints::new(800 * 64, 600 * 64);
+    let root = s
+        .turn(|t| t.layout_node("", None, LayoutKind::Container, space, style))
+        .unwrap();
+    assert_eq!(rect(&s, root), in_px(10, 20, 30, 40));
+}
+
+/// A root 30 wide in a viewport 800 wide stays at the viewport's left edge whether it
+/// is mounted right-to-left or restyled so: the pinned browser records it there
+/// (`position/579/direction:rtl;width:30px;height:40px`), a box's own direction not
+/// placing it.
+#[test]
+fn a_roots_own_direction_does_not_move_it() {
+    let narrow = |direction| {
+        site(&[
+            (StylePropId::WIDTH, px(30)),
+            (StylePropId::HEIGHT, px(10)),
+            (StylePropId::DIRECTION, StyleValue::Direction(direction)),
+        ])
+    };
+    let space = Constraints::new(800 * 64, 600 * 64);
+    let mut kept = session();
+    let root = kept
+        .turn(|t| {
+            t.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                space,
+                narrow(Direction::Ltr),
+            )
+        })
+        .unwrap();
+    assert_eq!(rect(&kept, root), in_px(0, 0, 30, 10));
+    kept.turn(|t| t.set_layout_style(root, narrow(Direction::Rtl)))
+        .unwrap();
+    let mut fresh = session();
+    let fresh_root = fresh
+        .turn(|t| {
+            t.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                space,
+                narrow(Direction::Rtl),
+            )
+        })
+        .unwrap();
+    assert_eq!(rect(&fresh, fresh_root), in_px(0, 0, 30, 10));
+    assert_eq!(rect(&kept, root), rect(&fresh, fresh_root));
+}
+
+/// An automatic-width button box holding a 30-wide box, under a flex container 400
+/// wide: when only the container's display changes to block, the button takes its
+/// contents' width, as a button mounted under a block does.
+#[test]
+fn a_button_box_follows_its_parents_display() {
+    let container = |display| {
+        site(&[
+            (StylePropId::DISPLAY, StyleValue::Display(display)),
+            (StylePropId::WIDTH, px(400)),
+        ])
+    };
+    let build = |s: &mut CoreSession, display| {
+        s.turn(|t| {
+            let space = Constraints::new(800 * 64, 600 * 64);
+            let parent =
+                t.layout_node("", None, LayoutKind::Container, space, container(display))?;
+            let none = StyleSite::default();
+            let button = t.layout_node("", Some(parent), LayoutKind::ButtonBox, NONE, none)?;
+            let inner = site(&[(StylePropId::WIDTH, px(30)), (StylePropId::HEIGHT, px(10))]);
+            t.layout_node("", Some(button), LayoutKind::Container, NONE, inner)?;
+            Ok((parent, button))
+        })
+        .unwrap()
+    };
+    let mut kept = session();
+    let (parent, button) = build(&mut kept, Display::Flex);
+    kept.turn(|t| t.set_layout_style(parent, container(Display::Block)))
+        .unwrap();
+    let mut fresh = session();
+    let (_, fresh_button) = build(&mut fresh, Display::Block);
+    assert_eq!(rect(&fresh, fresh_button).width, 30 * 64);
+    assert_eq!(rect(&kept, button), rect(&fresh, fresh_button));
+}
+
+/// A host whose first line sits at 8 for a text beginning with `b` and at 12
+/// otherwise, in a box of one size.
+struct Host;
+impl GridMeasure for Host {
+    fn measure(&self, text: &str, font: i32, width: i32) -> Result<Measurement, CoreFault> {
+        Ok(Measurement {
+            width: (font / 2).min(width),
+            height: font,
+            baseline: if text.starts_with('b') {
+                font / 2
+            } else {
+                font - font / 4
+            },
+        })
+    }
+}
+
+/// A driver double that keeps every frame the driver emits.
+struct Recorder {
+    inner: Box<dyn LayoutDriver>,
+    frames: Rc<RefCell<Vec<LayoutDelta>>>,
+}
+impl LayoutDriver for Recorder {
+    fn begin(&mut self) {
+        self.inner.begin()
+    }
+    fn commit(&mut self) {
+        self.inner.commit()
+    }
+    fn rollback(&mut self) -> u64 {
+        self.inner.rollback()
+    }
+    fn mount(
+        &mut self,
+        id: SlotId,
+        parent: Option<SlotId>,
+        kind: LayoutKind,
+        style: &ComputedStyle,
+        text: &str,
+        root_space: Option<Constraints>,
+    ) -> Result<(), CoreFault> {
+        self.inner.mount(id, parent, kind, style, text, root_space)
+    }
+    fn unmount(&mut self, id: SlotId) -> Result<(), CoreFault> {
+        self.inner.unmount(id)
+    }
+    fn place_before(
+        &mut self,
+        id: SlotId,
+        parent: SlotId,
+        before: Option<SlotId>,
+    ) -> Result<(), CoreFault> {
+        self.inner.place_before(id, parent, before)
+    }
+    fn set_style(&mut self, id: SlotId, style: &ComputedStyle) -> Result<(), CoreFault> {
+        self.inner.set_style(id, style)
+    }
+    fn set_text(&mut self, id: SlotId, text: &str) -> Result<(), CoreFault> {
+        self.inner.set_text(id, text)
+    }
+    fn set_kind(&mut self, id: SlotId, kind: LayoutKind) -> Result<(), CoreFault> {
+        self.inner.set_kind(id, kind)
+    }
+    fn constrain_root(&mut self, id: SlotId, space: Constraints) -> Result<(), CoreFault> {
+        self.inner.constrain_root(id, space)
+    }
+    fn flush(
+        &mut self,
+        text: &TextSource,
+        emit: &mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
+    ) -> Result<DriverStats, CoreFault> {
+        let frames = self.frames.clone();
+        self.inner.flush(text, &mut |delta| {
+            frames.borrow_mut().push(delta);
+            emit(delta)
+        })
+    }
+}
+
+/// A text box 5 high holds both baselines at 5. The first line still moves from 12 to
+/// 8 when the text changes, and the driver publishes the box again with it.
+#[test]
+fn a_first_line_that_moves_inside_a_held_baseline_is_published() {
+    let frames = Rc::new(RefCell::new(Vec::new()));
+    let mut s = CoreSession::with_text_measurer(1, Box::new(Grid(Host)));
+    s.set_layout_driver(Some(Box::new(Recorder {
+        inner: driver_all_without_inline(),
+        frames: frames.clone(),
+    })));
+    let space = Constraints::new(200 * 64, 200 * 64);
+    let short = site(&[(StylePropId::HEIGHT, px(5))]);
+    let id = s
+        .turn(|t| {
+            let root =
+                t.layout_node("", None, LayoutKind::Container, space, StyleSite::default())?;
+            t.layout_node("a", Some(root), LayoutKind::Text, NONE, short)
+        })
+        .unwrap();
+    let last = |frames: &Rc<RefCell<Vec<LayoutDelta>>>| {
+        let frames = frames.borrow();
+        frames.iter().rfind(|d| d.id == id).copied()
+    };
+    let first = last(&frames).expect("the text box is published");
+    assert_eq!((first.baseline, first.first_line), (5 * 64, 12 * 64));
+    frames.borrow_mut().clear();
+    s.turn(|t| t.set_text(id, "b")).unwrap();
+    let second = last(&frames).expect("the text box is published again");
+    assert_eq!((second.baseline, second.first_line), (5 * 64, 8 * 64));
+    assert_eq!(second.rect, first.rect);
+}
+
+/// With typography on, the session publishes that first line: the kept session's
+/// output is the fresh one's.
+#[cfg(exact_typography)]
+#[test]
+fn the_session_publishes_a_moved_first_line() {
+    let build = |text: &str| {
+        let mut s = CoreSession::with_text_measurer(1, Box::new(Grid(Host)));
+        s.set_layout_factory(Some(driver_all_without_inline));
+        let space = Constraints::new(200 * 64, 200 * 64);
+        let short = site(&[(StylePropId::HEIGHT, px(5))]);
+        let id = s
+            .turn(|t| {
+                let root =
+                    t.layout_node("", None, LayoutKind::Container, space, StyleSite::default())?;
+                t.layout_node(text, Some(root), LayoutKind::Text, NONE, short)
+            })
+            .unwrap();
+        (s, id)
+    };
+    let (mut kept, id) = build("a");
+    kept.turn(|t| t.set_text(id, "b")).unwrap();
+    let (fresh, fresh_id) = build("b");
+    let output = |s: &CoreSession, id| {
+        let mut layout = s.reader().get(id).unwrap().layout.unwrap();
+        layout.parent = None;
+        format!("{layout:?}")
+    };
+    assert_eq!(output(&kept, id), output(&fresh, fresh_id));
+}
+
+fn refused(verdict: Result<SlotId, CoreVerdict>) -> Option<&'static str> {
+    match verdict {
+        Err(CoreVerdict::Refused(RefusalCause::Fault(CoreFault::LayoutRefused(key)))) => {
+            Some(key.key())
+        }
+        _ => None,
+    }
+}
+
+/// An absolutely positioned box with `align-self: end` and automatic insets, in a
+/// positioned block: the block solver has no positioned alignment and says so. The
+/// box is not published at its static position as if the property were absent.
+#[test]
+fn a_positioned_boxs_own_alignment_reaches_the_solver_and_is_refused_by_name() {
+    let mut s = session();
+    let verdict = s.turn(|t| {
+        let space = Constraints::new(800 * 64, 600 * 64);
+        let parent = site(&[
+            (StylePropId::POSITION, StyleValue::Keyword(1)),
+            (StylePropId::WIDTH, px(400)),
+            (StylePropId::HEIGHT, px(200)),
+        ]);
+        let parent = t.layout_node("", None, LayoutKind::Container, space, parent)?;
+        let child = site(&[
+            (StylePropId::POSITION, StyleValue::Keyword(2)),
+            (StylePropId::WIDTH, px(30)),
+            (StylePropId::HEIGHT, px(40)),
+            (StylePropId::ALIGN_SELF, StyleValue::Keyword(3)),
+        ]);
+        let child = t.layout_node("", Some(parent), LayoutKind::Container, NONE, child)?;
+        t.into_view(|q| q.layout(child).map(|_| child))
+    });
+    assert_eq!(refused(verdict), Some("layout.positioned-block-alignment"));
+    assert_eq!(
+        LayoutRefusalKey::PositionedBlockAlignment.key(),
+        "layout.positioned-block-alignment"
+    );
+}
+
+/// A bare grid of 4,097 children needs 4,097 implicit rows: the grid solver's limit
+/// of 4,096 tracks reaches the session as that refusal.
+#[test]
+fn a_grid_past_its_track_limit_is_refused_by_name() {
+    let mut s = session();
+    let verdict = s.turn(|t| {
+        let space = Constraints::new(800 * 64, 600 * 64);
+        let grid = site(&[(StylePropId::DISPLAY, StyleValue::Display(Display::Grid))]);
+        let grid = t.layout_node("", None, LayoutKind::Container, space, grid)?;
+        for _ in 0..4097 {
+            let cell = site(&[(StylePropId::HEIGHT, px(1))]);
+            t.layout_node("", Some(grid), LayoutKind::Container, NONE, cell)?;
+        }
+        t.into_view(|q| q.layout(grid).map(|_| grid))
+    });
+    assert_eq!(refused(verdict), Some("layout.grid-track-limit"));
+    // Admission counts against the limit the solver holds.
+    assert_eq!(
+        exact_core::layout_seam::GRID_TRACK_LIMIT,
+        exact_layout_grid::MAX_GRID_TRACKS
+    );
+}
+
+/// A field's sample is measured at the width it is offered: with the monospace grid and
+/// a 16 px font the 20-character sample takes four lines at 40 px and one at 160 px, so
+/// a field restyled from 40 px wide to 160 is 16 px high, as a fresh session lays it
+/// out.
+#[test]
+fn a_field_is_measured_again_at_a_new_width() {
+    let wide = |width: i32| site(&[(StylePropId::WIDTH, px(width))]);
+    let mount = |s: &mut CoreSession, width: i32| {
+        let space = Constraints::new(800 * 64, 600 * 64);
+        s.turn(|t| {
+            let p = t.layout_node("", None, LayoutKind::Container, space, site(&[]))?;
+            t.layout_node("", Some(p), LayoutKind::Field, NONE, wide(width))
+        })
+        .unwrap()
+    };
+    let mut kept = session();
+    let f = mount(&mut kept, 40);
+    assert_eq!(rect(&kept, f), in_px(0, 0, 40, 64));
+    kept.turn(|t| t.set_layout_style(f, wide(160))).unwrap();
+    let mut fresh = session();
+    let g = mount(&mut fresh, 160);
+    assert_eq!(
+        (rect(&kept, f), rect(&fresh, g)),
+        (in_px(0, 0, 160, 16), in_px(0, 0, 160, 16))
+    );
+}
+
+/// A root button box of automatic width holding a 30-wide box, in a viewport 400 wide,
+/// takes its contents' width as it does under a 400-wide block: its solver places it in
+/// its viewport, a block. So too when it is restyled, and when its parent is removed
+/// and it becomes a root.
+#[test]
+fn a_root_button_box_reads_its_viewport_as_its_parent() {
+    let space = Constraints::new(400 * 64, 600 * 64);
+    let inner = || site(&[(StylePropId::WIDTH, px(30)), (StylePropId::HEIGHT, px(10))]);
+    let mut s = session();
+    let (button, other) = s
+        .turn(|t| {
+            let none = StyleSite::default();
+            let button = t.layout_node("", None, LayoutKind::ButtonBox, space, none.clone())?;
+            t.layout_node("", Some(button), LayoutKind::Container, NONE, inner())?;
+            let flex = site(&[(StylePropId::DISPLAY, StyleValue::Display(Display::Flex))]);
+            let holder = t.layout_node("", None, LayoutKind::Container, space, flex)?;
+            let other = t.layout_node("", Some(holder), LayoutKind::ButtonBox, NONE, none)?;
+            t.layout_node("", Some(other), LayoutKind::Container, NONE, inner())?;
+            t.remove(holder)?;
+            t.constrain_root(other, space)?;
+            Ok((button, other))
+        })
+        .unwrap();
+    assert_eq!(rect(&s, button).width, 30 * 64);
+    assert_eq!(rect(&s, other).width, 30 * 64);
+    let padded = site(&[(StylePropId::PADDING, px(1))]);
+    s.turn(|t| t.set_layout_style(button, padded)).unwrap();
+    assert_eq!(rect(&s, button).width, 32 * 64);
+}
+
+/// A native button's caption is no box of the solvers; when only the button is removed
+/// the core makes the caption a root, and the driver lays it out as one: a 30 by 10
+/// text, as a fresh root of the same text is. A caption holding a caption brings it
+/// along as its child.
+#[test]
+fn a_caption_left_by_its_removed_button_is_laid_out_as_a_root() {
+    let sized = || site(&[(StylePropId::WIDTH, px(30)), (StylePropId::HEIGHT, px(10))]);
+    let space = Constraints::new(400 * 64, 600 * 64);
+    let mut s = session();
+    let (button, caption, nested) = s
+        .turn(|t| {
+            let none = StyleSite::default();
+            let button = t.layout_node("", None, LayoutKind::Button, space, none.clone())?;
+            let caption = t.layout_node("ok", Some(button), LayoutKind::Text, NONE, sized())?;
+            let holder = t.layout_node("", Some(button), LayoutKind::Container, NONE, none)?;
+            let nested = t.layout_node("ok", Some(holder), LayoutKind::Text, NONE, sized())?;
+            Ok((button, caption, nested))
+        })
+        .unwrap();
+    s.turn(|t| t.remove(button)).unwrap();
+    let mut fresh = session();
+    let alone = fresh
+        .turn(|t| t.layout_node("ok", None, LayoutKind::Text, NONE, sized()))
+        .unwrap();
+    assert_eq!(rect(&fresh, alone), in_px(0, 0, 30, 10));
+    assert_eq!(rect(&s, caption), rect(&fresh, alone));
+    assert_eq!(rect(&s, nested), in_px(0, 0, 30, 10));
+}

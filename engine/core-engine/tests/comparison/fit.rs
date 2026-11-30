@@ -132,12 +132,12 @@ fn members() -> Vec<(String, String, &'static str)> {
         (
             "image-through-a-block".into(),
             page(&format!("column\n  view\n    {image}")),
-            "layout.fit-content",
+            "layout.image-paint-order",
         ),
         (
             "sized-view-through-a-block".into(),
             page("column\n  view\n    view width=40 height=10"),
-            "layout.fit-content",
+            "equal",
         ),
         (
             "fixed-block-holding-text".into(),

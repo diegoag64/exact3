@@ -36,6 +36,8 @@ enum Answer {
     Failure(FailureKind),
     CallFailure(CallFailureKind),
     WrongClass,
+    /// A durable completion, which no one-shot work of either class takes.
+    Durable,
     Hostile(strict::Hostile),
 }
 
@@ -49,6 +51,14 @@ fn response(status: u16, body: impl Into<Vec<u8>>) -> Reply {
 
 impl Answer {
     fn for_release(self, release: &Release) -> Reply {
+        if matches!(self, Self::Durable) {
+            return Reply::Durable(DurableCompletion {
+                operation: 1,
+                attempt: 1,
+                recovery: Recovery::Idempotent,
+                outcome: Ok(exact_plan::Value::Number(1.).to_bytes()),
+            });
+        }
         if matches!(release, Release::Call(_)) {
             return match self {
                 Self::Value(n) => {
@@ -90,6 +100,7 @@ impl Answer {
             }
             Self::WrongClass => return Reply::Called(Ok(exact_plan::Value::Number(1.).to_bytes())),
             Self::CallFailure(_) => unreachable!("call failure requires app work"),
+            Self::Durable => unreachable!("a durable completion is answered above"),
         };
         response(200, body)
     }
@@ -424,13 +435,7 @@ fn compare(run: &mut Run, step: &str, a: Receipt, b: Receipt) {
     run.compare(step, "cancelled tickets", a.cancelled, b.cancelled);
     let mut d = classify::classify(&a.scene, &b.scene);
     run.journal(step, a.turns, b.turns, &mut d);
-    if let Some(detail) = d.other {
-        run.difference(step, detail);
-    }
-    if let Some(detail) = d.geometry {
-        run.geometry
-            .get_or_insert_with(|| format!("{step}\t{detail}"));
-    }
+    run.found(step, d);
     run.compare(step, "revision", a.revision, b.revision);
     run.compare(step, "later read", a.texts, b.texts);
     run.compare(step, "URL", a.url, b.url);
@@ -861,7 +866,7 @@ fn run_schedule<E: Engine + Deadlines>(
         return Ran::Summary(controller.join(" | "));
     }
     let class = ["equal", "unit", "differs", "refused"][run.class()];
-    Ran::Class(class, run.other)
+    Ran::Class(class, run.other.or(run.summed))
 }
 
 fn current_carrier(fixture: &plans::Fixture) -> Box<dyn Fn() -> Carrier<Interim> + '_> {
@@ -1047,6 +1052,47 @@ fn refused_source_delivery_keeps_the_presented_value_reports_failure_and_spends_
     assert!(landed.scene.published);
 }
 
+/// A durable completion answers no one-shot work. Delivered to an app call or to HTTP
+/// work it is a refused reply that spends the capability, in the core as in the current
+/// engine, journal and scene alike; a core that took it for the work's answer is caught.
+#[test]
+fn a_durable_completion_is_a_refused_reply_in_both_engines() {
+    use Answer::{Durable, Value};
+    use Input::{Open, Reply};
+    for name in ["source-slice", "app-source", "state-arguments"] {
+        let fixture = plans::fixtures()
+            .into_iter()
+            .find(|p| p.name == name)
+            .unwrap();
+        let steps = [Reply(0, Durable), Reply(0, Value(1))];
+        match run_named(&fixture, "durable", &steps, true, strict::Seed::None) {
+            Ran::Class("equal" | "unit", _) => {}
+            Ran::Class(class, detail) => panic!("{name}: {class} {detail:?}"),
+            Ran::Refused(keys) => panic!("{name}: refused {keys:?}"),
+            Ran::Summary(summary) => panic!("{name}: {summary}"),
+        }
+        let core = || {
+            let mut carrier =
+                Carrier::new(hosts(&fixture.plan, false).unwrap().0, Calls::take_calls);
+            carrier.receipt(&Open("/"));
+            carrier
+        };
+        let mut host = core();
+        let refused = host.receipt(&Reply(0, Durable));
+        assert_eq!(refused.outcome, Outcome::Delivery(Verdict::ReplyRefused));
+        let spent = host.receipt(&Reply(0, Value(1)));
+        assert_eq!(spent.outcome, Outcome::Delivery(Verdict::Consumed));
+        let mut taken = Run::default();
+        compare(
+            &mut taken,
+            "a durable completion taken for the answer",
+            core().receipt(&Reply(0, Value(1))),
+            core().receipt(&Reply(0, Durable)),
+        );
+        assert!(taken.other.is_some(), "{name}: the seed is not caught");
+    }
+}
+
 #[test]
 fn reply_comparison_catches_each_seed_at_its_own_checkpoint() {
     use Answer::Value;
@@ -1148,7 +1194,7 @@ component App
                 current.receipt(&input),
             );
         }
-        assert_eq!(run.class(), 0, "{:?}", run.other.or(run.geometry));
+        assert!(run.class() < 2, "{:?}", run.other.or(run.summed));
         let expected = format!("state seen = \"{seen}\"");
         assert_eq!(source.matches("state seen = \"unset\"").count(), 1);
         let cold_source = source.replace("state seen = \"unset\"", &expected);
@@ -1157,7 +1203,7 @@ component App
         let cold = cold.receipt(&Input::Open("/"));
         let live = observe(&mut core.host, true);
         let difference = classify::classify(&live, &cold.scene);
-        assert_eq!(difference, classify::Difference::default());
+        assert_eq!((difference.geometry, difference.other), (None, None));
     }
 }
 

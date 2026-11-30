@@ -93,6 +93,13 @@ impl Scene {
         scene
     }
 
+    /// The nodes that are not containers: each text and field, whose size the host
+    /// measured.
+    pub fn measured(&self) -> usize {
+        let leaf = |((_, name), kind): &(&(u32, String), &Value)| name == "kind" && **kind != 0;
+        self.properties.iter().filter(leaf).count()
+    }
+
     pub fn first_difference(&self, reference: &Self) -> Option<String> {
         first_field(&self.properties, &reference.properties)
     }

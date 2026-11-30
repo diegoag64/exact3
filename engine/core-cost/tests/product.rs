@@ -2,7 +2,7 @@
 //! on each engine by one recipe, its stripped bytes, its bytes by crate from the link map,
 //! and launch to the first acknowledged frame in retired instructions, microseconds and
 //! peak footprint; the text-free container products' bytes; and Notes as a product on
-//! each engine, with the placement families linked only into the core's Notes.
+//! each engine, with each solver a plan selects linked only into the products that use it.
 #[cfg(target_os = "macos")]
 use std::collections::BTreeMap;
 #[cfg(target_os = "macos")]
@@ -189,8 +189,13 @@ fn launch(exe: &Path) -> serde_json::Value {
 }
 
 #[cfg(target_os = "macos")]
-/// The placement families as mangled path segments, which v0 and legacy names share.
-const PLACEMENT: [&str; 2] = ["11layout_seam8absolute", "11layout_seam10button_box"];
+/// The solvers a plan selects, as mangled path segments, which v0 and legacy names
+/// share, each with the core products whose plans use it: flex, and the button frame of
+/// a pressable without a destination.
+const SELECTED: [(&str, &[&str]); 2] = [
+    ("17exact_layout_flex", &["notes_core", "product_flex"]),
+    ("11ButtonFrame", &["notes_core"]),
+];
 
 #[cfg(target_os = "macos")]
 #[test]
@@ -234,12 +239,13 @@ fn hello_and_text_free_products_on_both_engines() {
         let line = serde_json::json!({"product": example, "stripped_bytes": bytes,
             "families": by, "launch": launch});
         println!("PRODUCT {line}");
-        // The out-of-flow pass and a button box's centring link only where a plan has
-        // such a node: Notes has both, Hello and the text-free products neither.
+        // A solver links only where a plan can produce its boxes: Notes has a flex
+        // container and a pressable without a destination, the flex product the first,
+        // Hello and the scroll product neither.
         if example.ends_with("core") || example.starts_with("product_") {
-            let notes = example == "notes_core";
-            for family in PLACEMENT {
-                assert_eq!(map.contains(family), notes, "{example}: {family}");
+            for (family, users) in SELECTED {
+                let used = users.contains(&example);
+                assert_eq!(map.contains(family), used, "{example}: {family}");
             }
         }
         if example == "hello_core" {

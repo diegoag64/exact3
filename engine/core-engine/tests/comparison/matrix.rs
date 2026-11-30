@@ -394,6 +394,10 @@ fn class(outcome: &generated::Outcome) -> usize {
     }
 }
 
+/// The matrix's cases on the default catalogue: equal, within the unit, and differing
+/// (each differing case a row of the work list).
+const MATRIX: (usize, usize, usize) = (6120, 34504, 2202);
+
 #[test]
 fn every_admitted_property_on_every_node_kind_and_parent_matches_the_current_engine() {
     let kinds = admitted_kinds();
@@ -452,7 +456,8 @@ fn every_admitted_property_on_every_node_kind_and_parent_matches_the_current_eng
     for (i, kind, outcome) in results {
         let case = &all[i];
         let c = class(&outcome);
-        if c == 0 {
+        // A shape equal on main still runs: its frames agree, or the work list names it.
+        if c <= 2 {
             if let Some(mask) = expected.get_mut(case.witness.as_str()) {
                 *mask &= !case.shape;
             }
@@ -478,14 +483,14 @@ fn every_admitted_property_on_every_node_kind_and_parent_matches_the_current_eng
     }
     for (name, mask) in expected.into_iter().filter(|(_, mask)| *mask != 0) {
         failures.push(format!(
-            "{name}: previously equal parent shapes {mask:x} lost exact equality"
+            "{name}: parent shapes {mask:x} were equal on main and are refused now"
         ));
     }
     // The counts LLP 1190 states for the default catalogue.
-    if exact_core_plan::CATALOGUE.is_empty() && (tally.equal < 14_680 || tally.unit > 9) {
+    let counts = (tally.equal, tally.unit, tally.differ.len());
+    if exact_core_plan::CATALOGUE.is_empty() && counts != MATRIX {
         failures.push(format!(
-            "matrix: {} equal and {} unit, against at least 14,680 and at most 9",
-            tally.equal, tally.unit
+            "matrix: {counts:?} equal, unit and differing, against {MATRIX:?}"
         ));
     }
     failures.extend(tally.check(

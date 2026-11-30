@@ -402,6 +402,7 @@ fn mixed_static_and_repeated_siblings_share_the_published_parent() {
         CoreSession,
     };
     let mut s = CoreSession::new(5);
+    s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
     let space = Constraints::new(64000, 64000);
     let (p, first, last) = s
         .turn(|t| {
@@ -449,6 +450,7 @@ fn mixed_static_and_repeated_siblings_share_the_published_parent() {
 fn a_property_update_carries_each_field_in_mask_order_and_a_refusal_keeps_its_bytes() {
     use exact_core::{scene_delta::StringProperty::*, CoreSession};
     let mut session = CoreSession::new(1);
+    session.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
     let node = session.turn(|turn| turn.create_text("x")).unwrap();
     let cold = session.take_revision().unwrap();
     session.acknowledge(cold.epoch).unwrap();
@@ -530,6 +532,7 @@ fn a_stale_identifier_write_leaves_the_name_index() {
     use exact_core::scene_delta::{Field, Operand, StringProperty::TestId};
     use exact_core::{scene_names::Names, CoreSession};
     let mut session = CoreSession::new(1);
+    session.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
     let node = session.turn(|turn| turn.create_text("x")).unwrap();
     let mut names = Names::default();
     names.show(node, true).unwrap();

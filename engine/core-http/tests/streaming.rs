@@ -15,6 +15,7 @@ const fn field(id: u16, wire_kind: WireKind, max_len: u32) -> FieldDesc {
 }
 fn mount(fields: &'static [FieldDesc]) -> (CoreSession, SlotId) {
     let mut s = CoreSession::new(97);
+    s.set_layout_factory(Some(exact_core_layout::driver_block_without_inline));
     let p = s
         .turn(|t| {
             let p = t.layout_node(

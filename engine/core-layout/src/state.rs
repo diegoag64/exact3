@@ -1,0 +1,72 @@
+//! The driver's tables and its job written out whole, for a check that compares them
+//! before and after a turn that is rolled back (LLP 1190 C5).
+use super::CoreLayoutDriver;
+use std::fmt::Write;
+
+impl CoreLayoutDriver {
+    /// Every member of the driver, each named here so that a member added later is
+    /// written or stated before this compiles: every box's record, the roots in order,
+    /// the boxes placed outside their parent, the button rules, the slots by key, the
+    /// shared styles and the turn's own state; then the job. Not written: the text
+    /// source and the count of host questions, each set anew by every flush.
+    pub fn state_text(&self) -> String {
+        let CoreLayoutDriver {
+            job,
+            key_to_slot,
+            nodes,
+            roots,
+            abs_nodes,
+            buttons,
+            measurer: _,
+            asked: _,
+            txn_active,
+            releafed,
+            undo,
+            meta_saved,
+            styled,
+            styled_before,
+            captions,
+            captions_before,
+        } = self;
+        let mut out = String::new();
+        let mut nodes: Vec<_> = nodes.iter().collect();
+        nodes.sort_by_key(|(slot, _)| **slot);
+        for (slot, n) in nodes {
+            // The leaf's own cell holds its last measurement, kept or not: the box's
+            // record holds the one a flush read.
+            let first_line = n.first_line.as_ref().map(std::rc::Rc::as_ptr);
+            let first_line = (first_line, n.first_baseline);
+            let _ = writeln!(
+                out,
+                "box {slot:?} key {:?} parent {:?} kind {:?} text {:?} space {:?} viewport {:?} caption {} placed in {:?} at {:?} size {:?} baseline {:?} scroll {:?} participates {} first line {first_line:?} published {:?}\n  {:?}",
+                n.key, n.parent, n.kind, n.text, n.root_space(), n.viewport(), n.is_caption,
+                n.placed_parent, n.placed_offset, n.size, n.baseline, n.scroll, n.participates,
+                n.last_delta, n.style,
+            );
+        }
+        let mut slots: Vec<_> = key_to_slot.iter().collect();
+        slots.sort();
+        let mut rules = Vec::new();
+        if let Some(map) = buttons {
+            rules.extend(map.borrow().iter().map(|(key, rule)| (*key, *rule)));
+        }
+        rules.sort_by_key(|(key, _)| *key);
+        let _ = writeln!(
+            out,
+            "roots {roots:?}\noutside parent {abs_nodes:?}\nbuttons {rules:?}\nslots {slots:?}\nturn {txn_active} releafed {releafed:?} undo {} saved {}",
+            undo.len(),
+            meta_saved.len(),
+        );
+        let _ = writeln!(
+            out,
+            "captions {captions:?} kept {} styles kept {}",
+            captions_before.is_some(),
+            styled_before.is_some()
+        );
+        for (kind, computed, solved) in styled {
+            let _ = writeln!(out, "styled {kind:?} {computed:?}\n  {solved:?}");
+        }
+        out.push_str(&job.state_text());
+        out
+    }
+}

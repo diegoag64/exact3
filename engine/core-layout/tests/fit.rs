@@ -1,54 +1,89 @@
-//! The adapter's job sizes a root the surrounding layout does not size to its content.
+//! A container whose parent sizes it to its content fits its children instead of
+//! taking the full available width.
 use exact_core::{
-    layout_seam::{Constraints, Container, ContainerItem, ContainerReceipt},
-    style_ir::{Align, StyleValue},
-    CoreFault, SlotId,
+    layout_seam::{Constraints, LayoutDriverFactory, LayoutKind},
+    style_ir::{
+        Align, Display, FlexDirection, Selector, StyleIr, StyleOperand, StylePropId, StyleRule,
+        StyleSite, StyleValue,
+    },
+    CoreSession,
 };
 
-fn item(slot: u32) -> ContainerItem {
-    ContainerItem {
-        leaf: None,
-        child: None,
-        node: SlotId {
-            slot,
-            generation: 0,
-        },
-        size: [StyleValue::Length(40 * 64), StyleValue::Length(10 * 64)],
-        limits: [[StyleValue::Auto; 2]; 2],
-        padding: [StyleValue::Length(0); 4],
-        border: [0; 4],
-        border_box: false,
-        align_self: 0,
-        overflow: [0, 0],
-        shrink: 1.,
+fn rule(property: StylePropId, value: StyleValue) -> StyleRule {
+    StyleRule {
+        selector: Selector::default(),
+        specificity: 0,
+        order: 0,
+        property,
+        operand: StyleOperand::Value(value),
     }
 }
 
-/// Two 40 px blocks in a 200 px space: a definite root is 200 px wide, a fitted one 40.
-fn check(
-    job: fn(&Container, &[ContainerItem]) -> Result<ContainerReceipt, CoreFault>,
-) -> Result<(), String> {
-    for (definite, width) in [(true, None), (false, Some(40 * 64))] {
-        let container = Container {
-            overflow: [0, 0],
-            space: Constraints::new(200 * 64, 0),
-            width_is_definite: definite,
-            height_is_definite: false,
-            flex: false,
-            wrap: 0,
-            row: false,
-            rtl: false,
-            align: Align::Stretch,
-            gap: [0, 0],
-            justify: 0,
-            align_content: 0,
-        };
-        let receipt = job(&container, &[item(1), item(2)]).map_err(|e| format!("{e:?}"))?;
-        let ys: Vec<_> = receipt.frames.iter().map(|f| f.rect.y).collect();
-        if receipt.width != width || ys != [0, 10 * 64] {
+fn site(rules: &[StyleRule]) -> StyleSite {
+    StyleSite::new(StyleIr::compile(rules).unwrap())
+}
+
+/// Two 40x10 blocks inside a block container in a 200px flex column:
+/// stretched (`align-items: stretch`) is 200px wide; fitted (`align-items: start`) is 40px wide.
+fn check(driver: LayoutDriverFactory, fit_align: Align) -> Result<(), String> {
+    for (align, expected_width) in [(Align::Stretch, 200 * 64), (fit_align, 40 * 64)] {
+        let mut s = CoreSession::new(1);
+        s.set_layout_factory(Some(driver));
+        let outer = site(&[
+            rule(StylePropId::DISPLAY, StyleValue::Display(Display::Flex)),
+            rule(
+                StylePropId::FLEX_DIRECTION,
+                StyleValue::FlexDirection(FlexDirection::Column),
+            ),
+            rule(StylePropId::ALIGN, StyleValue::Align(align)),
+            rule(StylePropId::WIDTH, StyleValue::Length(200 * 64)),
+        ]);
+        let item = site(&[
+            rule(StylePropId::WIDTH, StyleValue::Length(40 * 64)),
+            rule(StylePropId::HEIGHT, StyleValue::Length(10 * 64)),
+        ]);
+        let (box_id, c1, c2) = s
+            .turn(|t| {
+                let root = t.layout_node(
+                    "",
+                    None,
+                    LayoutKind::Container,
+                    Constraints::new(200 * 64, 120 * 64),
+                    outer,
+                )?;
+                let box_id = t.layout_node(
+                    "",
+                    Some(root),
+                    LayoutKind::Container,
+                    Constraints::default(),
+                    StyleSite::default(),
+                )?;
+                let c1 = t.layout_node(
+                    "",
+                    Some(box_id),
+                    LayoutKind::Container,
+                    Constraints::default(),
+                    item.clone(),
+                )?;
+                let c2 = t.layout_node(
+                    "",
+                    Some(box_id),
+                    LayoutKind::Container,
+                    Constraints::default(),
+                    item,
+                )?;
+                Ok((box_id, c1, c2))
+            })
+            .map_err(|e| format!("{e:?}"))?;
+        let reader = s.reader();
+        let w = reader.get(box_id).unwrap().layout.unwrap().rect.width;
+        let ys = [
+            reader.get(c1).unwrap().layout.unwrap().rect.y,
+            reader.get(c2).unwrap().layout.unwrap().rect.y,
+        ];
+        if w != expected_width || ys != [0, 10 * 64] {
             return Err(format!(
-                "definite {definite}: width {:?}, item tops {ys:?}",
-                receipt.width
+                "align {align:?}: width {w} (expected {expected_width}), item tops {ys:?}"
             ));
         }
     }
@@ -56,19 +91,17 @@ fn check(
 }
 
 #[test]
-fn a_root_without_a_definite_width_takes_its_contents_fit() {
-    check(exact_core_layout::job).unwrap();
+fn a_box_without_a_definite_width_takes_its_contents_fit() {
+    check(exact_core_layout::driver_flex_without_inline, Align::Start).unwrap();
 }
 
-/// Seed: the adapter's own job, with the root's fitted width dropped.
+/// Seed: stretching the fitted box to the full available width is refused.
 #[test]
-fn a_job_that_lays_a_fitted_root_out_at_the_available_width_is_refused() {
-    fn seeded(c: &Container, items: &[ContainerItem]) -> Result<ContainerReceipt, CoreFault> {
-        let definite = Container {
-            width_is_definite: true,
-            ..*c
-        };
-        exact_core_layout::job(&definite, items)
-    }
-    assert!(check(seeded).unwrap_err().contains("definite false"));
+fn stretching_a_fitted_box_to_available_width_is_refused() {
+    let err = check(
+        exact_core_layout::driver_flex_without_inline,
+        Align::Stretch,
+    )
+    .unwrap_err();
+    assert!(err.contains("expected 2560"), "{err}");
 }

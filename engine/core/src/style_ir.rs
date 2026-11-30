@@ -53,7 +53,19 @@ impl StylePropId {
     pub const ALIGN_SELF: Self = Self(44);
     pub const OVERFLOW_X: Self = Self(45);
     pub const OVERFLOW_Y: Self = Self(46);
-    const LAST: Self = Self::OVERFLOW_Y;
+    pub const FLEX_GROW: Self = Self(47);
+    pub const FLEX_BASIS: Self = Self(48);
+    pub const MARGIN_TOP: Self = Self(49);
+    pub const MARGIN_RIGHT: Self = Self(50);
+    pub const MARGIN_BOTTOM: Self = Self(51);
+    pub const MARGIN_LEFT: Self = Self(52);
+    const LAST: Self = Self::MARGIN_LEFT;
+    pub fn margin_side(self) -> Option<usize> {
+        self.0
+            .checked_sub(Self::MARGIN_TOP.0)
+            .filter(|&n| n < 4)
+            .map(usize::from)
+    }
     pub fn limit(self) -> Option<(usize, usize)> {
         match self {
             Self::MIN_WIDTH => Some((0, 0)),
@@ -85,16 +97,8 @@ impl StylePropId {
             _ => None,
         }
     }
-    pub fn admission_gap(
-        self,
-        value: StyleValue,
-        control: bool,
-        root_or_direct_child: bool,
-    ) -> Option<&'static str> {
+    pub fn admission_gap(self, value: StyleValue, control: bool) -> Option<&'static str> {
         match (self, value) {
-            (Self::POSITION, StyleValue::Keyword(1)) if !root_or_direct_child => {
-                Some("layout.positioned-paint-order")
-            }
             (Self::APPEARANCE, StyleValue::Keyword(1)) if control => {
                 Some("layout.native-control-size")
             }
@@ -109,12 +113,20 @@ impl StylePropId {
     }
     fn accepts(self, v: StyleValue) -> bool {
         use StyleValue::*;
-        if let (Self::FONT_SIZE | Self::SHRINK, Factor(bits)) = (self, v) {
+        if let (Self::FONT_SIZE | Self::SHRINK | Self::FLEX_GROW, Factor(bits)) = (self, v) {
             let factor = f32::from_bits(bits);
             return factor.is_finite() && factor >= 0.;
         }
         match self {
-            Self::TOP | Self::RIGHT | Self::BOTTOM | Self::LEFT => matches!(v, Length(_) | Auto),
+            Self::TOP
+            | Self::RIGHT
+            | Self::BOTTOM
+            | Self::LEFT
+            | Self::FLEX_BASIS
+            | Self::MARGIN_TOP
+            | Self::MARGIN_RIGHT
+            | Self::MARGIN_BOTTOM
+            | Self::MARGIN_LEFT => matches!(v, Length(_) | Percent(_) | Auto | Calc(_)),
             Self::WIDTH
             | Self::HEIGHT
             | Self::MIN_WIDTH
@@ -175,6 +187,7 @@ pub enum Display {
     Block,
     Flex,
     None,
+    Grid,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlexDirection {
@@ -498,6 +511,7 @@ impl StyleSite {
         inline: &InlineStyle,
         parent: Option<&ComputedStyle>,
         column: named::FontColumn,
+        kind: crate::layout_seam::LayoutKind,
     ) -> Result<ComputedStyle, CoreFault> {
         let mut style = ComputedStyle::default();
         if let Some(p) = parent {
@@ -532,6 +546,7 @@ impl StyleSite {
         }
         let mut named = None;
         let mut shorthand = false;
+        let mut implied = 0u64;
         for (i, operand) in winners.into_iter().enumerate() {
             let Some(op) = operand else { continue };
             let prop = StylePropId(i as u16 + 1);
@@ -540,7 +555,9 @@ impl StyleSite {
                 StyleOperand::Var { token, fallback } => style.token(token).or(fallback),
             };
             if let Some(v) = value.filter(|&v| prop.accepts(v)) {
-                if !matches!(op, StyleOperand::Implied(_)) {
+                if matches!(op, StyleOperand::Implied(_)) {
+                    implied |= 1 << i;
+                } else {
                     style.written |= 1 << i;
                 }
                 match (prop, v) {
@@ -562,6 +579,9 @@ impl StyleSite {
         if let Some(id) = named {
             style.font_start(column, id, shorthand);
         }
+        style
+            .text
+            .author(implied, style.written, kind, style.appearance);
         Ok(style)
     }
 }
@@ -618,11 +638,58 @@ pub struct TextPresentation {
     pub font: bool,
     pub colour: bool,
     pub directed: bool,
+    /// The alignment a box computes, authored or not.
     pub alignment: u8,
+    /// Whether the nearest alignment declared was written by the author.
+    pub aligned: bool,
     pub weight: u16,
     pub own_weight: bool,
 }
 impl TextPresentation {
+    /// A text row is authored by the nearest box that declares it, and only when its
+    /// author wrote the declaration: a declaration the compiler implied decides the row
+    /// and authors nothing. A native control keeps the platform's rows, so a colour,
+    /// size, weight or alignment it does not write is authored by nothing above it. The
+    /// values a box computes are not changed here.
+    fn author(
+        &mut self,
+        implied: u64,
+        written: u64,
+        kind: crate::layout_seam::LayoutKind,
+        appearance: u8,
+    ) {
+        use crate::layout_seam::LayoutKind as K;
+        use StylePropId as P;
+        /// The keyword of `appearance: none`.
+        const PLAIN: u8 = 2;
+        let control = match kind {
+            K::Button => true,
+            K::Field | K::TextArea => appearance != PLAIN,
+            _ => false,
+        };
+        let bit = |p: StylePropId| 1u64 << (p.0 - 1);
+        let unauthored = |p: StylePropId, bounded: bool| {
+            implied & bit(p) != 0 || (control && bounded && written & bit(p) == 0)
+        };
+        if unauthored(P::COLOR, true) {
+            self.colour = false;
+        }
+        if unauthored(P::FONT_SIZE, true) {
+            self.font = false;
+        }
+        if unauthored(P::WEIGHT, true) {
+            self.weight = 0;
+        }
+        self.own_weight &= written & bit(P::WEIGHT) != 0;
+        self.aligned = if written & bit(P::TEXT_ALIGN) != 0 {
+            true
+        } else {
+            self.aligned && !unauthored(P::TEXT_ALIGN, true)
+        };
+        if unauthored(P::DIRECTION, false) {
+            self.directed = false;
+        }
+    }
     pub fn size(self, fixed: i32) -> f32 {
         if self.precise_size == 0 {
             fixed as f32 / 64.
@@ -637,10 +704,14 @@ impl TextPresentation {
             self.weight
         }
     }
+    /// The alignment the scene's row carries: none unless an author wrote an alignment or
+    /// a direction, and under a written direction the computed alignment resolved.
     pub fn alignment(self, direction: Direction) -> u32 {
         let rtl = direction == Direction::Rtl;
+        if !self.aligned && !self.directed {
+            return 0;
+        }
         match self.alignment {
-            0 if !self.directed => 0,
             0 | 5 if self.directed => {
                 if rtl {
                     3
@@ -665,6 +736,7 @@ impl TextPresentation {
             | u8::from(self.own_weight) << 3
             | u8::from(self.start != Default::default()) << 4
             | u8::from(self.precise_size != 0) << 5
+            | u8::from(self.aligned) << 6
     }
 }
 
@@ -676,6 +748,7 @@ pub struct ComputedStyle {
     pub width: StyleValue,
     pub height: StyleValue,
     pub padding: [StyleValue; 4],
+    pub margin: [StyleValue; 4],
     pub gap: [StyleValue; 2],
     pub justify: u16,
     pub align_content: u16,
@@ -693,10 +766,11 @@ pub struct ComputedStyle {
     pub wrap: u16,
     pub border_box: bool,
     pub relative: bool,
-    /// Out of flow, placed at its insets in its parent's box.
-    pub absolute: bool,
-    insets: [Option<i32>; 4],
+    pub position: u8,
+    pub insets: [StyleValue; 4],
     pub(crate) shrink_bits: u32,
+    pub(crate) grow_bits: u32,
+    pub flex_basis: StyleValue,
     written: u64,
     pub(crate) inherits: u8,
     tokens: Vec<(u16, Option<StyleValue>)>,
@@ -708,6 +782,7 @@ impl Default for ComputedStyle {
             width: StyleValue::Auto,
             height: StyleValue::Auto,
             padding: [StyleValue::Length(0); 4],
+            margin: [StyleValue::Length(0); 4],
             gap: [StyleValue::Length(0); 2],
             justify: 0,
             align_content: 0,
@@ -725,9 +800,11 @@ impl Default for ComputedStyle {
             wrap: 0,
             border_box: true,
             relative: false,
-            absolute: false,
-            insets: [None; 4],
+            position: 0,
+            insets: [StyleValue::Auto; 4],
             shrink_bits: 1f32.to_bits(),
+            grow_bits: 0f32.to_bits(),
+            flex_basis: StyleValue::Auto,
             text: Default::default(),
             appearance: 0,
             written: 0,
@@ -759,6 +836,9 @@ impl ComputedStyle {
     pub fn shrink(&self) -> f32 {
         f32::from_bits(self.shrink_bits)
     }
+    pub fn grow(&self) -> f32 {
+        f32::from_bits(self.grow_bits)
+    }
     pub fn written(&self, property: StylePropId) -> bool {
         (1..=64).contains(&property.0) && self.written & (1 << (property.0 - 1)) != 0
     }
@@ -773,6 +853,7 @@ impl ComputedStyle {
             && self.width == other.width
             && self.height == other.height
             && self.padding == other.padding
+            && self.margin == other.margin
             && self.justify == other.justify
             && self.overflow == other.overflow
             && self.align_self == other.align_self
@@ -791,30 +872,12 @@ impl ComputedStyle {
             && self.flex_direction == other.flex_direction
             && self.border_box == other.border_box
             && self.shrink_bits == other.shrink_bits
-            && self.relative == other.relative
-            && self.absolute == other.absolute
+            && self.grow_bits == other.grow_bits
+            && self.flex_basis == other.flex_basis
+            && self.position == other.position
             && self.insets == other.insets
             && self.wrap == other.wrap
             && self.align == other.align
-    }
-    /// Top, right, bottom and left, each a length or automatic.
-    pub(crate) fn insets(&self) -> [Option<i32>; 4] {
-        self.insets
-    }
-    pub(crate) fn inset_shift(&self, direction: Direction) -> [i32; 2] {
-        let [top, right, bottom, left] = self.insets;
-        if !self.relative {
-            return [0, 0];
-        }
-        let x = if direction == Direction::Rtl {
-            right.map(|n| -n).or(left)
-        } else {
-            left.or_else(|| right.map(|n| -n))
-        };
-        [
-            x.unwrap_or(0),
-            top.or_else(|| bottom.map(|n| -n)).unwrap_or(0),
-        ]
     }
     pub fn token(&self, k: u16) -> Option<StyleValue> {
         self.tokens
@@ -833,7 +896,10 @@ impl ComputedStyle {
                 self.direction != other.direction || self.text.directed != other.text.directed,
             ) << 2
             | u8::from(self.tokens != other.tokens) << 3
-            | u8::from(self.text.alignment != other.text.alignment) << 4
+            | u8::from(
+                self.text.alignment != other.text.alignment
+                    || self.text.aligned != other.text.aligned,
+            ) << 4
             | u8::from(
                 self.text.weight != other.text.weight
                     || self.text.start.weight != other.text.start.weight
@@ -855,6 +921,10 @@ impl ComputedStyle {
             self.padding[side] = v;
             return true;
         }
+        if let Some(side) = p.margin_side() {
+            self.margin[side] = v;
+            return true;
+        }
         if let (Some(side), StyleValue::Keyword(k)) = (p.border_style_side(), v) {
             self.border_style[side] = k;
             return true;
@@ -866,10 +936,12 @@ impl ComputedStyle {
         match (p, v) {
             (P::BOX_SIZING, StyleValue::Keyword(k)) => self.border_box = k == 1,
             (P::POSITION, StyleValue::Keyword(k)) => {
-                self.relative = k == 1;
-                self.absolute = k == 2;
+                self.position = k as u8;
+                self.relative = k != 0;
             }
             (P::SHRINK, StyleValue::Factor(bits)) => self.shrink_bits = bits,
+            (P::FLEX_GROW, StyleValue::Factor(bits)) => self.grow_bits = bits,
+            (P::FLEX_BASIS, v) => self.flex_basis = v,
             (P::WIDTH, v) => self.width = v,
             (P::HEIGHT, v) => self.height = v,
             (P::PADDING, v) => self.padding = [v; 4],
@@ -914,11 +986,10 @@ impl ComputedStyle {
         }
         match (p, v) {
             (P::TOP | P::RIGHT | P::BOTTOM | P::LEFT, value) => {
-                self.insets[usize::from(p.0 - P::TOP.0)] = match value {
-                    StyleValue::Auto => None,
-                    StyleValue::Length(n) if n != i32::MIN => Some(n),
-                    _ => return Err(MalformedStyle),
-                };
+                if matches!(value, StyleValue::Length(i32::MIN)) {
+                    return Err(MalformedStyle);
+                }
+                self.insets[usize::from(p.0 - P::TOP.0)] = value;
             }
             (P::COLOR, StyleValue::Color(c)) => self.color = c,
             (P::TEXT_ALIGN, StyleValue::Keyword(k)) => self.text.alignment = k as u8,
@@ -944,5 +1015,6 @@ impl ComputedStyle {
     }
 }
 
+pub mod admitted;
 pub mod literal;
 pub mod named;

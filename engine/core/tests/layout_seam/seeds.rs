@@ -45,6 +45,7 @@ pub(super) fn edit_list(
     seed: impl FnOnce(&mut Turn<'_>) -> Result<(), CoreFault>,
 ) -> LayoutCounters {
     let mut session = CoreSession::new(1);
+    session.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
     let (_, rows) = list(&mut session, 10_000);
     session
         .turn(|t| {

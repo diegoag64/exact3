@@ -40,48 +40,6 @@ pub(super) fn compile_entry(apps: &Path, app: &str, entry: &str) -> Plan {
     }
 }
 
-/// Run after applying the test-only admission mutation. Keep every other refusal.
-#[test]
-#[ignore = "probe one admission key using the companion source mutation"]
-fn scenes_after_lifting_flex_shrink() {
-    let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
-    let mut counts = [0; 4];
-    for row in include_str!("../../../core-plan/tests/census.tsv").lines() {
-        let f: Vec<_> = row.split('\t').collect();
-        if f[0] != "plan"
-            || !f.get(5).is_some_and(|keys| {
-                keys.split_whitespace()
-                    .any(|k| k.starts_with("layout.flex-shrink="))
-            })
-        {
-            continue;
-        }
-        let plan = compile_entry(&apps, f[1], f[2]);
-        let admission = exact_core_link::admit(&plan).unwrap();
-        assert!(
-            !admission.missing.contains_key("layout.flex-shrink"),
-            "apply the probe mutation first"
-        );
-        if !admission.missing.is_empty() {
-            counts[3] += 1;
-            println!("probe {}/{} refused {:?}", f[1], f[2], admission.missing);
-            continue;
-        }
-        let (mut a, mut b) = pair(&plan, false).unwrap();
-        let mut run = Run::default();
-        open(&mut run, &mut a, &mut b);
-        counts[run.class()] += 1;
-        println!(
-            "probe {}/{} {} {:?}",
-            f[1],
-            f[2],
-            run.class(),
-            run.other.or(run.geometry)
-        );
-    }
-    println!("probe plans equal/unit/differs/refused {counts:?}");
-}
-
 pub(super) fn plan_census() -> &'static str {
     catalogue(
         include_str!("../../../core-plan/tests/census.tsv"),
@@ -165,7 +123,7 @@ fn ledger() -> (String, [usize; 4]) {
     let mut details = String::new();
     let mut note = |family: &str, case: &str, run: Run| {
         let class = ["equal", "unit", "differs", "refused"][run.class()];
-        let detail = match (run.other, run.geometry) {
+        let detail = match (run.other.or(run.summed), run.geometry) {
             (Some(other), _) if run.differences > 1 => {
                 format!("{other} (and {} more)", run.differences - 1)
             }
@@ -263,5 +221,17 @@ fn host_comparison_matches_its_ledger() {
         include_str!("../ledger-images.tsv"),
     );
     check_ledger(&actual, expected).unwrap();
-    assert_eq!(counts[2], 0, "a reference program differs between hosts");
+    // A program of several measured texts may sum their units, and differs by nothing
+    // else.
+    let differing = actual
+        .lines()
+        .filter(|l| l.split('\t').nth(2) == Some("differs"));
+    let other: Vec<_> = differing
+        .filter(|l| !l.ends_with(coordinate::SUMMED))
+        .collect();
+    assert!(
+        other.is_empty(),
+        "reference programs differ between hosts: {other:?}"
+    );
+    let _ = counts;
 }

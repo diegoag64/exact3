@@ -15,6 +15,11 @@ pub enum LeafSizing {
     Block {
         em: [u8; 2],
     },
+    /// A block-level host-measured text leaf: in block flow (or as a layout root)
+    /// its automatic inline size fills a definite inline offer and wraps there,
+    /// while still answering intrinsic min/max contributions and constrained
+    /// widths from the host source.
+    BlockText,
     Replaced {
         ratio_from_host: bool,
     },
@@ -200,6 +205,38 @@ impl SimpleTree {
         Ok(())
     }
 
+    /// Replace an existing measured leaf's source without walking ancestor epochs.
+    /// Returns `true` when table membership (and therefore `SubtreeDeps`) did not
+    /// change, so only `node`'s local epoch was bumped.
+    pub fn replace_measured_leaf_local(&mut self, node: NodeKey, source: Option<Source>) -> bool {
+        assert!(self.contains(node), "measured leaf requires a live node");
+        let current = self.leaves.as_ref().and_then(|t| t.get(node));
+        let was = current.is_some();
+        if match (current, &source) {
+            (None, None) => true,
+            (Some(Some(old)), Some(new)) => std::ptr::addr_eq(Rc::as_ptr(old), Rc::as_ptr(new)),
+            _ => false,
+        } {
+            return true;
+        }
+        let present = source.is_some();
+        self.leaves
+            .get_or_insert_with(|| Box::new(HashMap::<NodeKey, Option<Source>>::new()))
+            .set(node, source.map(Some));
+        if was == present {
+            self.touch_local(node);
+            true
+        } else {
+            let reads = |on: bool| SubtreeDeps {
+                available_block: u64::from(on),
+                ..Default::default()
+            };
+            self.adjust(Some(node), reads(was), reads(present));
+            self.touch_local(node);
+            false
+        }
+    }
+
     /// The source posted for `node`'s current inputs, if any.
     pub fn measured_leaf(&self, node: NodeKey) -> Option<&Source> {
         self.leaves.as_ref()?.get(node)?
@@ -222,7 +259,21 @@ pub(crate) fn apply_block_offer(
         return Ok(());
     };
     let style = tree.style(node);
-    if matches!(style.leaf_sizing, LeafSizing::Block { .. })
+    let fills_block = match style.leaf_sizing {
+        LeafSizing::Block { .. } => {
+            space.ignore_own_size[0]
+                || resolve_length(style.size[0], space.percent_basis[0], tree.calc_table())?
+                    .is_none()
+        }
+        LeafSizing::BlockText => {
+            style.float == FloatSide::None
+                && !space.ignore_own_size[0]
+                && resolve_length(style.size[0], space.percent_basis[0], tree.calc_table())?
+                    .is_none()
+        }
+        _ => false,
+    };
+    if fills_block
         && tree.measured_leaf(node).is_some()
         && space.fixed[0].is_none()
         && style.aspect_ratio.is_none()
@@ -230,8 +281,6 @@ pub(crate) fn apply_block_offer(
         && tree
             .parent(node)
             .is_none_or(|p| matches!(tree.style(p).display, Display::Block | Display::InlineBlock))
-        && (space.ignore_own_size[0]
-            || resolve_length(style.size[0], space.percent_basis[0], tree.calc_table())?.is_none())
     {
         space.fixed[0] = Some((width, Definite(true)));
     }

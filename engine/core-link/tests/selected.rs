@@ -91,9 +91,9 @@ fn an_alias_and_a_literal_absent_from_the_links_are_refused() {
         let p = contract::compile(&source).unwrap();
         assert!(exact_core_link::admit(&p).unwrap().missing.is_empty());
         exact_core_link::boot(&p, 1, Default::default()).unwrap();
-        // Keep the body's selection fixed while the new container selects its solver.
         let mut links = include!("fixtures/body.expr");
-        links.layout = exact_core_plan::needs_layout(&p).then_some(exact_core_layout::solve);
+        links.layout = exact_core_plan::needs_layout(&p)
+            .then_some(exact_core_layout::driver_all_without_inline);
         let refused = exact_core_plan::boot_selected(&p, 7, Default::default(), "/", 0., links)
             .err()
             .unwrap();
@@ -101,35 +101,47 @@ fn an_alias_and_a_literal_absent_from_the_links_are_refused() {
     }
 }
 
-/// A plan with no node that can hold text links block flow without its inline phase, and
-/// the solver its links name lays out exactly as the full solver lays it out; a plan with
-/// text keeps the inline phase.
+/// Every plan selects the narrowest LLP 1186 driver it needs (block, flex, buttons, grid)
+/// without linking the inline text shaper, and lays out identically to `driver_all_without_inline`.
+/// A plan whose only solver is grid selects grid alone, and a display bound to an
+/// expression selects the solvers its alternatives name.
 #[test]
-fn a_text_free_plan_links_block_flow_without_its_inline_phase() {
-    type Solver = exact_core::layout_seam::ContainerSolver;
-    let shipped: [(&str, &str, Solver); 3] = [
+fn plans_select_the_narrowest_delegated_driver_without_inline() {
+    type Driver = exact_core::layout_seam::LayoutDriverFactory;
+    let shipped: [(&str, &str, Driver); 5] = [
         (
             include_str!("fixtures/products/flex.contract"),
-            "exact_core_layout::solve_without_inline",
-            exact_core_layout::solve_without_inline,
+            "exact_core_layout::driver_flex_without_inline",
+            exact_core_layout::driver_flex_without_inline,
+        ),
+        (
+            include_str!("fixtures/products/grid.contract"),
+            "exact_core_layout::driver_grid_without_inline",
+            exact_core_layout::driver_grid_without_inline,
         ),
         (
             include_str!("fixtures/products/scroll.contract"),
-            "exact_core_layout::solve_block_without_inline",
-            exact_core_layout::solve_block_without_inline,
+            "exact_core_layout::driver_block_without_inline",
+            exact_core_layout::driver_block_without_inline,
         ),
         (
             include_str!("fixtures/products/style.contract"),
-            "exact_core_layout::solve_block)",
-            exact_core_layout::solve_block,
+            "exact_core_layout::driver_block_without_inline",
+            exact_core_layout::driver_block_without_inline,
+        ),
+        // A text marked as a grid is a measured leaf: its display names no solver.
+        (
+            include_str!("fixtures/products/textgrid.contract"),
+            "exact_core_layout::driver_block_without_inline",
+            exact_core_layout::driver_block_without_inline,
         ),
     ];
-    for (source, expected, solver) in shipped {
+    for (source, expected, driver) in shipped {
         let p = contract::compile(source).unwrap();
         let p = Plan::decode(&p.encode()).unwrap();
         let links = exact_core_link::emit(&p).unwrap();
         assert!(links.contains(expected), "{source}: {links}");
-        let frames = |layout: exact_core::layout_seam::ContainerSolver| {
+        let frames = |layout: Driver| {
             let mut links = exact_core_link::DYNAMIC;
             links.layout = Some(layout);
             let session =
@@ -142,47 +154,57 @@ fn a_text_free_plan_links_block_flow_without_its_inline_phase() {
                     .collect::<Vec<_>>(),
             )
         };
-        let full = frames(exact_core_layout::solve).unwrap();
+        let full = frames(exact_core_layout::driver_all_without_inline).unwrap();
         assert!(
             full.iter().any(|f| f != "None"),
             "{source} lays nothing out"
         );
-        // The solver the product's links name lays out as the full solver does.
-        assert_eq!(frames(solver), Some(full.clone()), "{expected}");
-        if expected.ends_with("solve_without_inline") {
-            // Seed: block flow without flex refuses the row or places its items otherwise,
-            // and the comparison sees it.
+        assert_eq!(frames(driver), Some(full.clone()), "{expected}");
+        if !expected.ends_with("driver_block_without_inline") {
+            // Seed: the block driver alone refuses the flex or grid container.
             assert_ne!(
-                frames(exact_core_layout::solve_block_without_inline),
+                frames(exact_core_layout::driver_block_without_inline),
                 Some(full)
             );
         }
     }
 }
 
-/// A selection without the inline phase admits no plan with a node that can hold text: the
-/// plan the links were emitted for cannot meet text, and any other plan is refused by key.
+/// A display bound to a slot whose values are `flex` and `none` names the flex solver
+/// and no other. Admission refuses the binding today (`style-binding.computed`), so no
+/// product is built from it; the selection is read directly.
 #[test]
-fn a_text_free_selection_refuses_a_plan_that_can_hold_text() {
-    let keys = |source: &str| {
-        let p = contract::compile(source).unwrap();
-        let p = Plan::decode(&p.encode()).unwrap();
-        let links = exact_core_plan::Links {
-            layout: Some(exact_core_layout::solve_without_inline),
-            inline: false,
-            ..exact_core_link::DYNAMIC
-        };
-        links.admit(&p).unwrap().missing
-    };
-    let text = keys(include_str!("fixtures/products/style.contract"));
-    assert_eq!(text.get("layout.inline-unlinked"), Some(&1), "{text:?}");
-    let free = keys(include_str!("fixtures/products/flex.contract"));
-    assert!(!free.contains_key("layout.inline-unlinked"), "{free:?}");
+fn a_display_bound_to_an_expression_selects_the_solvers_its_forms_name() {
+    let p = contract::compile(include_str!("fixtures/choice.contract")).unwrap();
+    let p = Plan::decode(&p.encode()).unwrap();
+    let forms = exact_core_plan::display_forms(&p).unwrap();
+    assert_eq!(forms.into_iter().collect::<Vec<_>>(), ["flex", "none"]);
+    assert_eq!(
+        exact_core_link::layout_link(&p),
+        "Some(exact_core_layout::driver_flex_without_inline)"
+    );
+    let refused = exact_core_link::emit(&p).unwrap_err();
+    assert!(refused.contains("style-binding.computed"), "{refused}");
 }
 
-/// Kept rows are selected by a keyed region alone: a plan whose only region is conditional
-/// links the region link without them, so its product neither links nor runs any kept-row
-/// code; a keyed plan selects them. Each product boots on its emitted links.
+/// Unlinked layout (`layout: None`) refuses any plan with nodes.
+#[test]
+fn unlinked_layout_refuses_any_plan_with_nodes() {
+    let p = contract::compile(include_str!("fixtures/products/style.contract")).unwrap();
+    let p = Plan::decode(&p.encode()).unwrap();
+    let links = exact_core_plan::Links {
+        layout: None,
+        ..exact_core_link::DYNAMIC
+    };
+    let missing = links.admit(&p).unwrap().missing;
+    assert_eq!(
+        missing.get("layout.container-unlinked"),
+        Some(&1),
+        "{missing:?}"
+    );
+}
+
+/// Kept rows are selected by a keyed region alone.
 #[test]
 fn only_a_keyed_plan_selects_kept_rows() {
     let cases = [
@@ -197,6 +219,12 @@ fn only_a_keyed_plan_selects_kept_rows() {
             include_str!("fixtures/products/keyed.contract"),
             include_str!("fixtures/products/keyed.expr"),
             true,
+        ),
+        (
+            "textgrid",
+            include_str!("fixtures/products/textgrid.contract"),
+            include_str!("fixtures/products/textgrid.expr"),
+            false,
         ),
     ];
     for (name, source, fixture, keyed) in cases {

@@ -191,6 +191,6 @@ fn a_computed_edit_remeasures_the_resolved_run_and_paragraph() {
         super::super::styles::press(&mut a, "edit");
         super::super::styles::press(&mut b, "edit");
         run.checkpoint("edit", &mut a, &mut b);
-        assert_eq!(run.class(), 0, "{attr}: {:?} {:?}", run.other, run.geometry);
+        assert!(run.class() < 2, "{attr}: {:?} {:?}", run.other, run.summed);
     }
 }

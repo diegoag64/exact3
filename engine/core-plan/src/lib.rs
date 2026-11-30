@@ -9,7 +9,9 @@ pub use catalog::CATALOGUE;
 pub use catalog::IMAGE_NODES;
 mod code;
 mod computed;
-pub use computed::{bind_style, forms, BoundStyle, Declaration, StyleLink, StyleUnit};
+pub use computed::{
+    bind_style, display_forms, forms, BoundStyle, Declaration, StyleLink, StyleUnit,
+};
 pub use exact_core::style_ir::{Direction, StyleValue};
 pub use exact_core_data::{
     Capability as WorkCapability, Events as WorkEvents, Issued as IssuedCall, IssuedHttp,
@@ -20,16 +22,14 @@ mod field;
 mod regions;
 mod sites;
 mod state;
-pub use sites::{needs_clips, Site};
+pub use sites::{button_box, needs_clips, Site};
 pub use state::{boot_product, boot_selected, direct, needs_session, ActionError, Session};
 #[derive(Clone, Copy)]
 pub struct Links {
     pub body: BodyLink,
-    /// Present when a formatting context has child nodes or an attached region.
-    pub layout: Option<exact_core::layout_seam::ContainerSolver>,
-    /// Whether the layout link has block flow's inline phase. A product whose plan has no
-    /// node that can hold text links none, and admission refuses a plan with such a node.
-    pub inline: bool,
+    /// The session's layout driver over the solvers of LLP 1186: present exactly when the
+    /// plan has a node or a region, and built from the solvers the plan's boxes use.
+    pub layout: Option<exact_core::layout_seam::LayoutDriverFactory>,
     /// Present exactly when the plan needs a session.
     pub run: Option<RunLink>,
     pub styles: Option<StyleUnit>,
@@ -44,8 +44,6 @@ pub struct Links {
     pub fetches: Option<exact_core_data::FetchLink>,
     /// Present exactly when the plan has a theme.
     pub theme: Option<ThemeLink>,
-    /// Each present exactly when the plan has an absolutely positioned box or a button box.
-    pub placement: &'static exact_core::layout_seam::Placement,
 }
 /// A theme's fixed colour entry by name; a product whose plan has no theme names none.
 #[derive(Clone, Copy)]
@@ -61,34 +59,7 @@ pub const THEME: ThemeLink = ThemeLink {
 };
 mod theme;
 pub fn needs_layout(p: &Plan) -> bool {
-    p.nodes.iter().any(|n| n.parent.is_some()) || p.regions.iter().any(|r| r.parent.is_some())
-}
-/// Whether a node can hold text: a text, a field, a control or an image's alternative.
-/// A plan with none lays out no text, so its block flow needs no inline phase.
-/// Whether a node's winning `position` declaration, its last, is or can be `absolute`.
-pub fn has_absolute(p: &Plan) -> bool {
-    p.nodes.iter().any(|n| {
-        n.bindings
-            .iter()
-            .map(|id| p.binding(id))
-            .filter(|b| {
-                b.kind == BindingKind::Style && b.id == exact_kernel::StyleId::PositionType as u16
-            })
-            .last()
-            .is_some_and(|b| {
-                direct(p.code(b.expr), Opcode::Str)
-                    .is_none_or(|s| p.str(exact_plan::StrId(s)) == "absolute")
-            })
-    })
-}
-/// Whether a node is a pressable without a destination.
-pub fn has_button_box(p: &Plan) -> bool {
-    p.nodes.iter().any(|n| sites::button_box(p, &n))
-}
-pub fn lays_out_text(p: &Plan) -> bool {
-    p.nodes
-        .iter()
-        .any(|n| !catalog::TEXT_FREE_NODES.contains(&n.node_type.into()))
+    !p.nodes.is_empty() || !p.regions.is_empty()
 }
 pub type LaunchRoute =
     fn(&Plan, &str) -> Result<(exact_core_eval::routes::Routes, exact_plan::Value), String>;
@@ -240,7 +211,7 @@ mod support;
 mod translate;
 pub use translate::mount_order;
 
-use exact_core::{layout_seam::Constraints, style_ir::StylePropId};
+use exact_core::layout_seam::Constraints;
 use exact_plan::{BindingKind, BindingsRow, Opcode, Plan, SlotsId};
 use std::collections::BTreeMap;
 use support::Lower;
@@ -538,12 +509,11 @@ fn inspect_selected<const DATA: bool>(
         }
         bindings.push((key, rule, constant, computed_style));
     }
-    use exact_core::layout_seam::eligibility::{tree_gaps, BindingUse, BoxKind, BoxStyle};
+    use exact_core::layout_seam::eligibility::{
+        caption_gaps, paint_gaps, solver_gaps, tree_gaps, BindingUse, BoxKind, BoxStyle,
+    };
     if links.layout.is_none() && needs_layout(p) {
         mapped("layout.container-unlinked".into(), 1);
-    }
-    if links.layout.is_some() && !links.inline && lays_out_text(p) {
-        mapped("layout.inline-unlinked".into(), 1);
     }
 
     let mut boxes = Vec::with_capacity(p.nodes.len());
@@ -605,6 +575,7 @@ fn inspect_selected<const DATA: bool>(
         if clips.is_none() && sites::needs_clips(p, &n) {
             mapped("layout.clips-unlinked".into(), 1);
         }
+        // The scene clips a node on both axes or neither.
         if name == Some("ScrollView") {
             let [x, y] = sites::axes(clips, p, &n);
             if x != y {
@@ -615,81 +586,14 @@ fn inspect_selected<const DATA: bool>(
         if name == Some("Control") && !sites::button(p, &n) {
             mapped("layout.control-metrics".into(), 1);
         }
-        // The kernel lays a pressable without a destination out as a button box, and so
-        // does the core (`LayoutKind::ButtonBox`); one whose destination is computed is a
-        // button or a link only at run time.
-        let button_box = sites::button_box(p, &n);
-        if name == Some("Pressable") && !button_box && sites::literal_prop(p, &n, "href").is_none()
+        // A pressable without a destination is a button box and one with a destination
+        // a link: two layouts. One whose destination is computed is either at run time,
+        // and the seam fixes a node's kind when it mounts.
+        if name == Some("Pressable")
+            && !sites::button_box(p, &n)
+            && sites::literal_prop(p, &n, "href").is_none()
         {
             mapped("layout.button-table-item".into(), 1);
-        }
-        if button_box && links.placement.button_boxes.is_none() {
-            mapped("layout.button-box-unlinked".into(), 1);
-        }
-        // The winning declaration, the last, decides whether the box is positioned.
-        if links.placement.absolute.is_none()
-            && n.bindings
-                .iter()
-                .filter_map(|b| match bindings[b.0 as usize].2 {
-                    Some(translate::Binding::Style(StylePropId::POSITION, v)) => Some(v),
-                    _ => None,
-                })
-                .last()
-                == Some(StyleValue::Keyword(2))
-        {
-            mapped("layout.absolute-unlinked".into(), 1);
-        }
-        // The current engine's scroll range includes a shifted descendant and the
-        // overflow of a box whose height is fixed and which does not clip.
-        let mut under_scroll = false;
-        let mut at = n.parent;
-        while let Some(id) = at.filter(|_| !under_scroll) {
-            let ancestor = p.node(id);
-            under_scroll =
-                catalog::name(catalog::NODES, ancestor.node_type.into()) == Some("ScrollView");
-            at = ancestor.parent;
-        }
-        let style = |id: exact_plan::BindingsId| match bindings[id.0 as usize].2 {
-            Some(translate::Binding::Style(p, v)) => Some((p, v)),
-            _ => None,
-        };
-        if under_scroll {
-            if n.bindings.iter().filter_map(style).any(|(p, v)| {
-                matches!(
-                    p,
-                    StylePropId::TOP | StylePropId::BOTTOM | StylePropId::LEFT | StylePropId::RIGHT
-                ) && !matches!(v, StyleValue::Auto | StyleValue::Length(0))
-            }) {
-                mapped("layout.scroll-inset".into(), 1);
-            }
-            let clips = name == Some("ScrollView") && sites::axes(clips, p, &n)[1];
-            let fixed = n.bindings.iter().any(|id| {
-                p.binding(id).kind == BindingKind::Style
-                    && p.binding(id).id == exact_kernel::StyleId::Height as u16
-                    && !matches!(style(id), Some((_, StyleValue::Auto)))
-            });
-            let content = children[i] > 0 || text || name == Some("TextInput");
-            if fixed && !clips && content {
-                mapped("layout.scroll-overflow".into(), 1);
-            }
-        }
-        if name == Some("Pressable")
-            && n.parent.is_none()
-            && n.bindings.iter().any(|b| {
-                matches!(bindings[b.0 as usize].2, Some(translate::Binding::NoLayout))
-                    && matches!(bindings[b.0 as usize].1, Some(Lower::EmptyShadow))
-            })
-            && !n.bindings.iter().any(|b| {
-                matches!(
-                    bindings[b.0 as usize].2,
-                    Some(translate::Binding::Style(
-                        StylePropId::WIDTH,
-                        StyleValue::Length(_)
-                    ))
-                )
-            })
-        {
-            mapped("layout.button-intrinsics".into(), 1);
         }
         for h in n.handlers.iter().map(|id| p.handler(id)) {
             if fields_selected
@@ -723,25 +627,11 @@ fn inspect_selected<const DATA: bool>(
                 }),
             text,
             button: sites::button(p, &n),
+            button_box: sites::button_box(p, &n),
             control: name == Some("Control"),
             field: name == Some("TextInput"),
             image: name == Some("Image"),
-            scroll: name == Some("ScrollView"),
-            button_box: sites::button_box(p, &n),
         };
-        if n.parent.is_none() && n.arm.is_none() {
-            for id in n.bindings.iter() {
-                if let Some(translate::Binding::Style(
-                    StylePropId::TOP | StylePropId::BOTTOM | StylePropId::LEFT | StylePropId::RIGHT,
-                    v,
-                )) = bindings[id.0 as usize].2
-                {
-                    if !matches!(v, StyleValue::Auto | StyleValue::Length(0)) {
-                        mapped("layout.root-inset".into(), 1);
-                    }
-                }
-            }
-        }
         let declarations = n.bindings.iter().map(|id| {
             let (key, rule, literal, _) = &bindings[id.0 as usize];
             let value = match literal {
@@ -758,50 +648,49 @@ fn inspect_selected<const DATA: bool>(
         let parent = exact_core_regions::template::layout_parent;
         let direct_child = parent(p, &n).is_none_or(|id| parent(p, &p.node(id)).is_none());
         boxes.push(BoxStyle::inspect(kind, direct_child, declarations, |key| {
-            // A positioned descendant can escape its parent. Along a chain of
-            // only children this cannot isolate or reorder a sibling.
-            if key == "layout.positioned-paint-order" && p.regions.is_empty() {
-                let mut at = n.parent;
-                let mut depth = 0;
-                while let Some(parent) = at {
-                    at = p.node(parent).parent;
-                    if at.is_some_and(|id| children[id.0 as usize] != 1) {
-                        break;
-                    }
-                    if at.is_none() {
-                        return;
-                    }
-                    depth += 1;
-                    if depth >= exact_core::layout_seam::MAX_LAYOUT_DEPTH {
-                        break;
-                    }
-                }
-            }
             mapped(key, 1)
         }));
     }
+    let layout_parent = |i: usize| {
+        let n = p.node(exact_plan::NodesId(i as u32));
+        exact_core_regions::template::layout_parent(p, &n).map(|id| id.0 as usize)
+    };
+    paint_gaps(&boxes, layout_parent, |node| {
+        // Along a chain of only children a positioned box has no box outside its
+        // parent to lie under.
+        if p.regions.is_empty() {
+            let mut at = p.node(exact_plan::NodesId(node as u32)).parent;
+            let mut depth = 0;
+            while let Some(parent) = at {
+                at = p.node(parent).parent;
+                if at.is_some_and(|id| children[id.0 as usize] != 1) {
+                    break;
+                }
+                if at.is_none() {
+                    return;
+                }
+                depth += 1;
+                if depth >= exact_core::layout_seam::MAX_LAYOUT_DEPTH {
+                    break;
+                }
+            }
+        }
+        mapped("layout.positioned-paint-order".into(), 1)
+    });
+    caption_gaps(&boxes, layout_parent, |_| {
+        mapped("layout.button-text-direction".into(), 1)
+    });
+    solver_gaps(&boxes, layout_parent, |key| mapped(key.into(), 1));
     tree_gaps(
         &boxes,
-        links.layout.is_some(),
         |i| {
             p.node(exact_plan::NodesId(i as u32))
                 .parent
                 .map(|n| n.0 as usize)
         },
-        |i| p.node(exact_plan::NodesId(i as u32)).arm.is_none(),
         p.regions
             .iter()
             .filter_map(|r| r.parent.map(|n| n.0 as usize)),
-        // Each region root, with the node its region fills.
-        p.nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| n.arm.is_some() && n.parent.is_none())
-            .filter_map(|(i, n)| {
-                let at = exact_core_regions::template::layout_parent(p, &n)?;
-                Some((at.0 as usize, i))
-            }),
-        &links.placement.checks(),
         |key| mapped(key.into(), 1),
     );
     Ok(a)
@@ -853,8 +742,7 @@ mod dynamic_style;
 /// The dynamic loader's links, for this crate's own tests.
 #[cfg(test)]
 const DYNAMIC: Links = Links {
-    layout: Some(exact_core_layout::solve),
-    inline: true,
+    layout: Some(exact_core_layout::driver_all_without_inline),
     body: exact_core_eval::lower,
     run: Some(exact_core_eval::run),
     styles: Some(StyleUnit {
@@ -867,10 +755,6 @@ const DYNAMIC: Links = Links {
     data: Some(SOURCES),
     fetches: None,
     theme: Some(THEME),
-    placement: &exact_core::layout_seam::Placement {
-        absolute: Some(exact_core::layout_seam::ABSOLUTE),
-        button_boxes: Some(exact_core::layout_seam::BUTTON_BOXES),
-    },
 };
 #[cfg(test)]
 fn admit(plan: &Plan) -> Result<Admission, String> {

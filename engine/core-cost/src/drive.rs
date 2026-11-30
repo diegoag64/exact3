@@ -5,10 +5,26 @@ use exact_engine_cost::{measured, Sample};
 use exact_scene::Snapshot;
 use serde_json::json;
 
+/// One bracket of a reading. A host without the instruction counter still reads counted
+/// work: its brackets carry no cost, and [`instructions`] refuses to read one.
 pub fn phase<T>(s: &mut Sample, label: &str, f: impl FnOnce() -> T) -> T {
-    let (v, c) = measured(f);
+    let (v, c) = if COUNTER {
+        measured(f)
+    } else {
+        (f(), exact_engine_cost::Cost::default())
+    };
     s.phases.push((label.into(), c));
     v
+}
+/// Whether this host counts retired instructions.
+const COUNTER: bool = cfg!(target_os = "macos");
+/// A bracket's instructions, on a host that counted them.
+pub fn instructions(c: &exact_engine_cost::Cost) -> u64 {
+    assert!(
+        COUNTER,
+        "instruction measurements need macOS ri_instructions; run on a counter-capable host"
+    );
+    c.instructions
 }
 fn accepted(v: Verdict) {
     assert_eq!(v, Verdict::Accepted);
@@ -471,7 +487,7 @@ pub fn cheapest(v: &[Sample]) -> Vec<(String, u64)> {
     let phases = |s: &Sample| -> Vec<(String, u64)> {
         s.phases
             .iter()
-            .map(|(n, c)| (n.clone(), c.instructions))
+            .map(|(n, c)| (n.clone(), instructions(c)))
             .collect()
     };
     v.iter()
@@ -644,7 +660,7 @@ pub fn consecutive<E: Engine>(mut e: E, n: usize, kind: Consecutive, times: usiz
         let phases: Vec<_> = s
             .phases
             .iter()
-            .map(|(n, c)| (n.clone(), c.instructions))
+            .map(|(n, c)| (n.clone(), instructions(c)))
             .collect();
         total(&phases)
     };

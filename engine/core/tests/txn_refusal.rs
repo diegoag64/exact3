@@ -15,6 +15,7 @@ use support::{container, refused, Fixture, Site};
 #[test]
 fn query_error_ends_the_scoped_read_before_returning() {
     let mut s = CoreSession::new(1);
+    s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
     let x = s.source(Int(1)).unwrap();
     assert_eq!(
         s.turn(|t| {
@@ -309,6 +310,7 @@ fn constant_window_edits_and_refusals_visit_only_departures_and_arrivals() {
 fn backward_and_disjoint_seeks_keep_the_window_between_its_siblings() {
     use exact_core::layout_seam::{Constraints, LayoutKind};
     let mut s = CoreSession::new(1);
+    s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
     let (parent, prefix, suffix) = s
         .turn(|t| {
             let p = t.layout_node(

@@ -119,3 +119,34 @@ pub fn forms(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option<Vec<(Value, 
             .collect(),
     )
 }
+
+/// The display keywords the plan's display bindings name: a literal's, and each closed
+/// alternative of a computed one. `None` where a binding's domain is open, so that any
+/// keyword may arrive and a product links every solver. A measured leaf's display names
+/// no solver: a text, field or native button is laid out as a leaf whatever it says.
+pub fn display_forms(p: &Plan) -> Option<std::collections::BTreeSet<String>> {
+    let mut forms = std::collections::BTreeSet::new();
+    let display = exact_kernel::StyleId::Display as u16;
+    let leaf = |kind: exact_core::layout_seam::LayoutKind| {
+        kind.is_text() || kind == exact_core::layout_seam::LayoutKind::Button
+    };
+    let boxes = p
+        .nodes
+        .iter()
+        .filter(|n| !crate::regions::layout_kind(p, n).is_some_and(leaf));
+    for b in boxes.flat_map(|n| n.bindings.iter().map(|id| p.binding(id))) {
+        if b.kind != exact_plan::BindingKind::Style || b.id != display {
+            continue;
+        }
+        match crate::direct(p.code(b.expr), exact_plan::Opcode::Str) {
+            Some(id) => {
+                forms.insert(p.str(exact_plan::StrId(id)).to_owned());
+            }
+            None => closed_values(p, &b, |v| {
+                forms.insert(v.as_str()?.to_owned());
+                Some(())
+            })?,
+        }
+    }
+    Some(forms)
+}

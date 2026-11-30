@@ -69,8 +69,8 @@ fn fixed_theme_colours_publish_the_same_scene_in_both_engines() {
             }
             println!("{}", tally.lines);
             assert!(tally.differ.is_empty(), "{:#?}", tally.differ);
-            assert_eq!(tally.unit, 0);
-            assert!(tally.equal >= 31, "{} theme cases equal", tally.equal);
+            let held = tally.equal + tally.unit;
+            assert!(held >= 31, "{held} theme cases equal or within the unit");
             let contextual: usize = tally
                 .refused
                 .iter()

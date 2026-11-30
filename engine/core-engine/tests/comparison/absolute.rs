@@ -64,21 +64,32 @@ fn members() -> Vec<(&'static str, String, &'static str)> {
             with("    main width=\"100%\" height=\"100%\"\n      view position=\"absolute\" left=6 top=5 width=100 height=50 padding=4\n        text \"x\"\n"),
             "equal",
         ),
+        // A static root is not the containing block of its absolute boxes: the core
+        // places them in the viewport, and the engines part (the work list).
         (
             "inset-height-shrinks-an-item",
             with("    main width=\"100%\" height=100\n      column position=\"absolute\" inset=0\n        view height=200\n        text \"after\"\n"),
-            "open-refused",
+            "differs",
         ),
         (
-            // Alone in its root: a scroll view beside a positioned box is refused.
             "inset-scroll-implied-axis",
-            format!("{app}    main width=\"100%\" height=100\n      column position=\"absolute\" inset=0\n        scroll height=\"auto\"\n          view height=200\n        text \"after\"\n"),
-            "open-refused",
+            with("    main width=\"100%\" height=100\n      column position=\"absolute\" inset=0\n        scroll height=\"auto\"\n          view height=200\n        text \"after\"\n"),
+            "differs",
+        ),
+        (
+            "inset-height-shrinks-an-item-of-a-positioned-root",
+            with("    main width=\"100%\" height=100 position=\"relative\"\n      column position=\"absolute\" inset=0\n        view height=200\n        text \"after\"\n"),
+            "equal",
+        ),
+        (
+            "inset-scroll-implied-axis-of-a-positioned-root",
+            with("    main width=\"100%\" height=100 position=\"relative\"\n      column position=\"absolute\" inset=0\n        scroll height=\"auto\"\n          view height=200\n        text \"after\"\n"),
+            "equal",
         ),
         (
             "rtl-both-inline-insets",
             relative(" direction=\"rtl\"", "left=60 right=60 top=0 height=10"),
-            "layout.absolute-rtl-insets",
+            "equal",
         ),
         (
             "ltr-both-inline-insets",
@@ -193,7 +204,11 @@ pub fn cases() -> Vec<(String, String)> {
 /// Notes' columns from their insets, in roots from 40 to 120 high across each height
 /// where their items stop fitting: the detail's field and native button, with the error
 /// line an edit shows and without it, and the missing page's heading, message and
-/// button; and the missing page with a message longer than a 480-high viewport.
+/// button; and the missing page with a message longer than a 480-high viewport. Each
+/// is run in a positioned root, which contains its columns, and in a static one, whose
+/// columns the viewport contains.
+const POSITIONED: &str = "notes-positioned";
+
 fn notes_columns() -> Vec<(String, String)> {
     const HEIGHTS: [u32; 20] = [
         40, 48, 56, 57, 58, 59, 60, 61, 62, 64, 72, 80, 87, 88, 89, 90, 96, 104, 108, 120,
@@ -203,20 +218,22 @@ fn notes_columns() -> Vec<(String, String)> {
     let missing = |path: &str| {
         format!("column position=\"absolute\" inset=0 gap=8\n  h1 \"Page not found\"\n  text \"There is no page at /{path}.\"\n  button press=noop\n    text \"Home\"\nview position=\"absolute\" top=600 left=0 width=100 height=20\n  text \"edit\" input=go testId=\"label\"\n")
     };
-    let page = |height: u32, body: &str| {
-        format!(
-            "{app}    main width=\"100%\" height={height}\n{}",
-            indent(body, 6)
-        )
-    };
     let mut out = vec![];
-    for h in HEIGHTS {
-        out.push((format!("notes\tdetail\t{h}"), page(h, detail)));
-        out.push((format!("notes\tmissing\t{h}"), page(h, &missing("x"))));
-    }
-    let long = "x".repeat(1500);
-    for h in [120, 480, 640] {
-        out.push((format!("notes\tlong\t{h}"), page(h, &missing(&long))));
+    for (name, position) in [("notes", ""), (POSITIONED, " position=\"relative\"")] {
+        let page = |height: u32, body: &str| {
+            format!(
+                "{app}    main width=\"100%\" height={height}{position}\n{}",
+                indent(body, 6)
+            )
+        };
+        for h in HEIGHTS {
+            out.push((format!("{name}\tdetail\t{h}"), page(h, detail)));
+            out.push((format!("{name}\tmissing\t{h}"), page(h, &missing("x"))));
+        }
+        let long = "x".repeat(1500);
+        for h in [120, 480, 640] {
+            out.push((format!("{name}\tlong\t{h}"), page(h, &missing(&long))));
+        }
     }
     out
 }
@@ -249,10 +266,7 @@ fn absolutely_positioned_boxes_lay_out_alike_in_both_engines() {
             .iter()
             .map(|(n, s, _)| (format!("member\t{n}"), s.clone())),
     );
-    let mut tally = Tally {
-        permit_open_refusal: Some("ShrinkUnsupported"),
-        ..Tally::default()
-    };
+    let mut tally = Tally::default();
     for ((name, _), outcome) in all.iter().zip(run(&all, 3)) {
         tally.note(name, outcome);
     }
@@ -261,17 +275,16 @@ fn absolutely_positioned_boxes_lay_out_alike_in_both_engines() {
         .iter()
         .map(|(n, _, want)| (format!("member\t{n}"), *want))
         .chain(stacks().into_iter().map(|(n, _)| (n, "equal")))
-        .chain(notes_columns().into_iter().map(|(n, _)| (n, "equal")))
+        .chain(
+            notes_columns()
+                .into_iter()
+                .filter(|(n, _)| n.starts_with(POSITIONED))
+                .map(|(n, _)| (n, "equal")),
+        )
         .collect();
     let wanted: Vec<_> = wanted.iter().map(|(n, w)| (n.as_str(), *w)).collect();
     failures.extend(tally.expect("absolute", &wanted));
     failures.extend(tally.pinned("absolute", PINNED));
-    if tally.open_refused != OPEN_REFUSED {
-        failures.push(format!(
-            "absolute: the core refused {} programs at open, pinned at {OPEN_REFUSED}",
-            tally.open_refused
-        ));
-    }
     for (name, src) in &all {
         for state in ["1", "2"] {
             if let Some(d) = super::super::live_against_cold(src, state) {
@@ -284,11 +297,7 @@ fn absolutely_positioned_boxes_lay_out_alike_in_both_engines() {
 
 /// The programs this family admits on each catalogue: default, native, fields, native
 /// with typography, images.
-const PINNED: [Option<usize>; 5] = [Some(402); 5];
-/// The programs whose inset column's items overflow it with one that can shrink, which
-/// the core refuses at open with `ShrinkUnsupported`: the 100-high root's under each
-/// inset box, the one with a border, and the two members.
-const OPEN_REFUSED: usize = 13;
+const PINNED: [Option<usize>; 5] = [Some(928); 5];
 
 /// A turn that would change an absolute column's content, a centred button box's text
 /// and a gap column's items, and also sets a heading level the core refuses at commit,
@@ -375,71 +384,6 @@ fn edits_the_rules_cannot_follow_are_refused_at_admission() {
     }
 }
 
-/// A live edit that makes a column from its insets overflow with an item that can
-/// shrink is refused at layout with `ShrinkUnsupported`, the fault a cold open of the
-/// same state names, and publishes nothing. Right after it, after an edit beside it and
-/// after the retry, the live session's geometry and properties equal a clean control's.
-#[test]
-fn an_edit_that_overflows_a_column_from_its_insets_is_refused_and_restores_every_record() {
-    use super::super::{case_input, frames_by_path, hosts, open, scene, Run, Verdict};
-    use contract_difftest::script::Event;
-    let source = |v: &str| {
-        format!("component App\n  state v = \"{v}\"\n  state w = \"0\"\n  action go(value: string)\n    v = value\n  action other(value: string)\n    w = value\n  view\n    main width=\"100%\" height=100\n      column position=\"absolute\" inset=0\n        for item in (v == \"over\" ? [\"a\", \"b\", \"c\", \"d\"] : [\"a\"]) key=item\n          view height=30\n        text w\n      view position=\"absolute\" top=600 left=0 width=100 height=20\n        input value=v input=go aria-label=\"Title\" testId=\"label\"\n      view position=\"absolute\" top=640 left=0 width=100 height=20\n        text w input=other testId=\"other\"\n")
-    };
-    use exact_engine_api::Engine as _;
-    let cold = contract::compile(&source("over")).unwrap();
-    assert!(exact_core_link::admit(&cold).unwrap().missing.is_empty());
-    let (mut core, _) = hosts(&cold, false).unwrap();
-    let refused = core.engine.open("/").expect_err("the overflowing state");
-    assert!(
-        refused
-            .detail
-            .ends_with("Refused(Fault(ShrinkUnsupported))"),
-        "{}",
-        refused.detail
-    );
-    let plan = contract::compile(&source("0")).unwrap();
-    let (mut live, _) = hosts(&plan, false).unwrap();
-    let (mut control, _) = hosts(&plan, false).unwrap();
-    for host in [&mut live, &mut control] {
-        let mut run = Run::default();
-        let (mut other, _) = hosts(&plan, false).unwrap();
-        open(&mut run, host, &mut other);
-        assert_eq!(run.other, None);
-    }
-    let same = |live: &mut super::super::Host<_>, control: &mut super::super::Host<_>, at: &str| {
-        assert_eq!(
-            frames_by_path(&live.scene),
-            frames_by_path(&control.scene),
-            "{at}: geometry"
-        );
-        let a = scene::Scene::read(&live.scene, &mut live.identities);
-        let b = scene::Scene::read(&control.scene, &mut control.identities);
-        assert_eq!(a.first_difference(&b), None, "{at}: properties");
-    };
-    let over = Event::Type("label".into(), "over".into());
-    assert_eq!(
-        case_input(&mut live, &over),
-        Ok((Verdict::Queued, Verdict::CommitRefused))
-    );
-    assert_eq!(live.receive(), Ok(None), "a refused turn publishes nothing");
-    same(&mut live, &mut control, "after the refusal");
-    for (step, event) in [
-        ("beside it", Event::Type("other".into(), "5".into())),
-        ("the retry", Event::Type("label".into(), "1".into())),
-    ] {
-        for host in [&mut live, &mut control] {
-            assert_eq!(
-                case_input(host, &event),
-                Ok((Verdict::Queued, Verdict::Accepted)),
-                "{step}"
-            );
-            assert_eq!(host.receive(), Ok(Some(Verdict::Accepted)), "{step}");
-        }
-        same(&mut live, &mut control, step);
-    }
-}
-
 /// The cost of a keyed move of one out-of-flow box: it lays the parent out again, one
 /// node measured and a visit to every sibling, the same work as a keyed move in flow in
 /// the same parent. Counted at 100 and 1,000 siblings, each in both forms.
@@ -484,8 +428,14 @@ fn a_keyed_move_of_an_out_of_flow_box_lays_its_parent_out_again() {
         }
     }
     // Out of flow, as in flow, the move lays the parent out again: one node measured and
-    // a visit to each sibling and the label's box.
-    for &(n, _, measured, visits) in &counts {
-        assert_eq!((measured, visits), (1, n as u64 + 1), "{counts:?}");
+    // a visit to each sibling and the label's box. The absolute boxes of a static root
+    // are placed by the viewport, which is laid out with it: one more node and visit.
+    for &(n, absolute, measured, visits) in &counts {
+        let more = u64::from(absolute);
+        assert_eq!(
+            (measured, visits),
+            (1 + more, n as u64 + 1 + more),
+            "{counts:?}"
+        );
     }
 }

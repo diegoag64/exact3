@@ -74,6 +74,11 @@ pub struct CoreEngine<'p, const DATA: bool = true, const EDITS: bool = true> {
     #[cfg(exact_native)]
     receiver: submit::Receiver,
     turns: Vec<Turn>,
+    /// The name a solver's refusal carried, by the index of the turn it refused: what
+    /// the author reads beside the turn's verdict, which says only that it was refused.
+    refused: Vec<(u64, &'static str)>,
+    /// The name of a refusal the delivery landing now carries, until it is recorded.
+    named: Option<&'static str>,
     clock: Option<Box<dyn FnMut() -> f64>>,
     scene: Scene,
     reply_epoch: Option<reply_authority::ReplyEpoch>,
@@ -236,6 +241,8 @@ where
             url: String::new(),
             queue: VecDeque::new(),
             turns: Vec::new(),
+            refused: Vec::new(),
+            named: None,
             clock: None,
             scene: Scene::new(id, generation)?,
             generation,
@@ -288,6 +295,14 @@ where
             captured: _captured,
         });
         Verdict::Queued
+    }
+
+    /// The name of the solver's refusal that refused recorded turn `turn`, if one did.
+    pub fn refusal(&self, turn: u64) -> Option<&'static str> {
+        self.refused
+            .iter()
+            .find(|(at, _)| *at == turn)
+            .map(|(_, key)| *key)
     }
 
     fn record(&mut self, cause: Cause, verdict: Verdict, writes: Vec<Write>) {

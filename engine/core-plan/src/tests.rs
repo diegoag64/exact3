@@ -281,7 +281,7 @@ component App
 }
 
 #[test]
-fn decimal_percent_parses_exact_basis_points_and_stays_a_layout_refusal() {
+fn decimal_percent_parses_exact_basis_points_and_admits() {
     let source = "component App\n  view\n    view width=\"0.29%\"\n";
     let inspect = |source: &str| {
         let plan = contract::compile(source).unwrap();
@@ -291,11 +291,7 @@ fn decimal_percent_parses_exact_basis_points_and_stays_a_layout_refusal() {
     };
     for value in ["0.29%", ".2900%", "29e-2%", "21474836.47%"] {
         let missing = inspect(&source.replace("0.29%", value));
-        assert_eq!(
-            missing.keys().collect::<Vec<_>>(),
-            ["layout.percentage"],
-            "{value}"
-        );
+        assert!(missing.is_empty(), "{value}: {missing:?}");
     }
     for value in ["0.291%", "21474836.48%"] {
         assert!(
@@ -351,41 +347,4 @@ fn each_schema_property_reaches_its_wire_disposition() {
             }));
         }
     }
-}
-
-/// Link selection and the missing-link check read a node's winning `position`, its last
-/// declaration: a shadowed `absolute` links nothing and needs nothing, and a winning one
-/// is refused by links that do not lay it out.
-#[test]
-fn the_winning_position_declaration_selects_the_absolute_link() {
-    let source = "component App\n  view\n    main width=\"100%\" height=\"100%\"\n      view position=\"absolute\" text-align=\"center\" top=0 left=0 width=10 height=10\n        text \"x\"\n      view position=\"static\" width=10 height=10\n";
-    let winning = contract::compile(source).unwrap();
-    let style = |p: &Plan, id: exact_kernel::StyleId| -> Vec<usize> {
-        p.bindings
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| b.kind == BindingKind::Style && b.id == id as u16)
-            .map(|(i, _)| i)
-            .collect()
-    };
-    let positions = style(&winning, exact_kernel::StyleId::PositionType);
-    let aligned = style(&winning, exact_kernel::StyleId::TextAlign);
-    assert_eq!((positions.len(), aligned.len()), (2, 1));
-    // The static box's declaration, written over the absolute box's next one.
-    let mut shadowed = winning.clone();
-    let written = shadowed.bindings.to_mut();
-    written[aligned[0]].id = exact_kernel::StyleId::PositionType as u16;
-    written[aligned[0]].expr = written[positions[1]].expr;
-    let unlinked = Links {
-        placement: &exact_core::layout_seam::Placement {
-            absolute: None,
-            button_boxes: Some(exact_core::layout_seam::BUTTON_BOXES),
-        },
-        ..DYNAMIC
-    };
-    let missing = |p: &Plan| unlinked.admit(p).unwrap().missing;
-    assert!(has_absolute(&winning));
-    assert!(missing(&winning).contains_key("layout.absolute-unlinked"));
-    assert!(!has_absolute(&shadowed));
-    assert!(!missing(&shadowed).contains_key("layout.absolute-unlinked"));
 }

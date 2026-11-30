@@ -44,10 +44,16 @@ component App
     assert_eq!(unmodified.other, None, "the pair agrees before a seed");
     assert!(control.finds.contains_key("a") && control.finds.contains_key("b"));
     assert_eq!(control.controls.len(), 2, "both fields take input");
-    // Start with the same observed frame in both hosts and alter only its x coordinate.
+    // Start with the same observed frame in both hosts and alter only its x coordinate:
+    // a quarter unit and a whole unit off (each within the unit), two units off (which
+    // the scene's two measured texts sum to, and which differs), a pixel off, and off
+    // the grid.
+    assert!(control.scene.measured() >= 2);
     for (a, b, changed_text, want) in [
+        (1., 1. + 0.25 / 64., false, 1),
         (1., 1. + 1. / 64., false, 1),
         (1., 1. + 2. / 64., false, 2),
+        (10., 11., false, 2),
         (1. + 0.5 / 64., 1. + 1.5 / 64., false, 2),
         (1., 1. + 1. / 64., true, 2),
     ] {
@@ -74,6 +80,7 @@ component App
         let d = classify::classify(&core, &interim);
         let run = Run {
             geometry: d.geometry,
+            summed: d.summed,
             other: d.other,
             ..Default::default()
         };
@@ -148,27 +155,32 @@ component App
             })
         }),
         (
-            "a control centred over its sibling",
-            "around core control",
+            "a control's centre selecting its sibling",
+            "hit around control",
             {
                 let (a, b) = (node("a"), node("b"));
                 Box::new(move |o, _| {
-                    // The fourth of seven columns and rows is the centre.
-                    let over = o.controls[&b][3 * 7 + 3].0;
-                    o.controls.insert(a, vec![(over, a)]);
+                    // The third of five columns and rows is the centre.
+                    o.controls.get_mut(&b).unwrap()[2 * 5 + 2].1 = a;
                 })
             },
         ),
         (
-            "a point one unit inside a corner selecting the sibling",
-            "around core control",
+            "a point half a unit inside a corner selecting the sibling",
+            "hit around control",
             {
                 let (a, b) = (node("a"), node("b"));
                 Box::new(move |o, _| {
-                    o.controls.get_mut(&a).unwrap()[2 * 7 + 2].1 = b;
+                    o.controls.get_mut(&a).unwrap()[5 + 1].1 = b;
                 })
             },
         ),
+        ("a control only one host has", "control", {
+            let a = node("a");
+            Box::new(move |o, _| {
+                o.controls.remove(&a);
+            })
+        }),
         (
             "one side publishing nothing",
             "publication",

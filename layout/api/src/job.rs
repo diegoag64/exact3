@@ -252,31 +252,35 @@ pub enum FrameStep {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stale;
 #[derive(Clone, Copy)]
-enum CacheInput {
+pub(crate) enum CacheInput {
     Box(CacheKind, SpaceId, Epoch),
     Intrinsic(IntrinsicInput),
 }
-struct ActiveFrame {
-    solver_id: Solver,
-    node: NodeKey,
-    input: CacheInput,
-    solver: Box<dyn SolverFrame>,
-    shaping: Vec<ShapeResult>,
-    provisional: Option<EstimateRevision>,
+pub(crate) struct ActiveFrame {
+    pub(crate) solver_id: Solver,
+    pub(crate) node: NodeKey,
+    pub(crate) caller: Option<(NodeKey, Solver, Epoch, u64)>,
+    pub(crate) run_serial: u64,
+    pub(crate) input: CacheInput,
+    pub(crate) solver: Box<dyn SolverFrame>,
+    pub(crate) shaping: Vec<ShapeResult>,
+    pub(crate) provisional: Option<EstimateRevision>,
 }
 type Answer = Result<FrameAnswer, LayoutRefusal>;
 #[derive(Default)]
-struct Work {
-    stack: Vec<ActiveFrame>,
-    answer: Option<Answer>,
-    diff: Option<ReceiptDiffJob>,
-    root: Option<FragmentId>,
-    next_run: u32,
-    requested: usize,
-    received: usize,
+pub(crate) struct Work {
+    pub(crate) stack: Vec<ActiveFrame>,
+    pub(crate) answer: Option<Answer>,
+    pub(crate) diff: Option<ReceiptDiffJob>,
+    pub(crate) root: Option<FragmentId>,
+    pub(crate) preserve_layout_root: bool,
+    pub(crate) record_observations: bool,
+    pub(crate) next_run: u32,
+    pub(crate) requested: usize,
+    pub(crate) received: usize,
 }
 impl Work {
-    fn clear_answer(&mut self, arena: &FragmentArena) {
+    pub(crate) fn clear_answer(&mut self, arena: &FragmentArena) {
         if let Some(Ok(FrameAnswer::Layout(id))) = self.answer.take() {
             arena.release(id)
         }
@@ -315,22 +319,32 @@ pub enum WriteDisposition {
 }
 type Write = Box<dyn FnOnce(&mut SimpleTree)>;
 pub struct LayoutJob {
-    session: u64,
-    generation: u64,
-    serial: u64,
-    tree: SimpleTree,
-    registry: SolverRegistry,
-    arena: FragmentArena,
-    caches: HashMap<NodeKey, NodeCache>,
-    current: Option<Work>,
-    retired: LinkedList<Work>,
-    reclaim_next: bool,
-    accepted: Option<FragmentId>,
-    cancellations: u32,
-    writes: VecDeque<Write>,
-    pending: HashMap<ShapeTicket, (usize, ShapeInput)>,
-    shapes: HashMap<Rc<ShapeInput>, Rc<ShapedRun>>,
-    shape_order: VecDeque<Rc<ShapeInput>>,
+    pub(crate) session: u64,
+    pub(crate) generation: u64,
+    pub(crate) serial: u64,
+    pub(crate) tree: SimpleTree,
+    pub(crate) registry: SolverRegistry,
+    pub(crate) arena: FragmentArena,
+    /// A box's answers and what its parent asked it are held apart from their tables,
+    /// whose spare room is then a pointer wide.
+    pub(crate) caches: HashMap<NodeKey, Box<NodeCache>>,
+    pub(crate) observed: HashMap<NodeKey, Box<crate::incremental::ObservedNode>>,
+    pub(crate) accepted_roots: HashMap<NodeKey, (SpaceId, Solver, FragmentId)>,
+    pub(crate) patched_live: crate::receipt::PatchedLive,
+    /// For each node above a patched boundary, how many lie below it.
+    pub(crate) patched_above: HashMap<NodeKey, u32>,
+    pub(crate) txn: crate::incremental::TxnState,
+    pub(crate) pass_serial: u64,
+    pub(crate) last_root_run_serial: u64,
+    pub(crate) current: Option<Work>,
+    pub(crate) retired: LinkedList<Work>,
+    pub(crate) reclaim_next: bool,
+    pub(crate) accepted: Option<FragmentId>,
+    pub(crate) cancellations: u32,
+    pub(crate) writes: VecDeque<Write>,
+    pub(crate) pending: HashMap<ShapeTicket, (usize, ShapeInput)>,
+    pub(crate) shapes: HashMap<Rc<ShapeInput>, Rc<ShapedRun>>,
+    pub(crate) shape_order: VecDeque<Rc<ShapeInput>>,
 }
 impl LayoutJob {
     pub fn new(
@@ -348,6 +362,13 @@ impl LayoutJob {
             registry,
             arena: FragmentArena::default(),
             caches: HashMap::new(),
+            observed: HashMap::new(),
+            accepted_roots: HashMap::new(),
+            patched_live: HashMap::new(),
+            patched_above: HashMap::new(),
+            txn: crate::incremental::TxnState::default(),
+            pass_serial: 0,
+            last_root_run_serial: 0,
             current: None,
             retired: LinkedList::new(),
             reclaim_next: false,
@@ -394,7 +415,30 @@ impl LayoutJob {
         self.current = Some(work);
         Ok(())
     }
-    fn ask(&mut self, work: &mut Work, mut q: Question) -> Result<(), LayoutRefusal> {
+    /// The epoch `node` is asked at. A boundary that held below `node` left every
+    /// answer cached for it, at any space, holding what the boundary replaced: the first
+    /// question after that retires them all by advancing the node's own epoch.
+    fn retire_patched(&mut self, node: NodeKey) -> Epoch {
+        let patched = self.observed.get(&node);
+        if patched.is_some_and(|o| o.has_patched_descendant) {
+            self.save_observed_for_txn(node);
+            self.observed.get_mut(&node).unwrap().has_patched_descendant = false;
+            let old_epoch = self.tree.epoch(node);
+            if old_epoch != self.tree.turn() {
+                if self.txn.active {
+                    let undo = crate::incremental::TxnUndo::Epoch {
+                        key: node,
+                        old_epoch,
+                    };
+                    self.txn.undo.push(undo);
+                }
+                self.tree.touch_local(node);
+            }
+        }
+        self.tree.epoch(node)
+    }
+
+    pub(crate) fn ask(&mut self, work: &mut Work, mut q: Question) -> Result<(), LayoutRefusal> {
         if !self.tree.contains(q.node) {
             return Err(LayoutRefusal::UnknownNode);
         }
@@ -419,7 +463,10 @@ impl LayoutJob {
         {
             q.solver = Solver::Columns;
         }
-        let cache = self.caches.get(&q.node);
+        let caller = work
+            .stack
+            .last()
+            .map(|f| (f.node, f.solver_id, self.tree.epoch(f.node), f.run_serial));
         let kind = if matches!(q.kind, QuestionKind::Measure(_)) {
             CacheKind::Measure
         } else {
@@ -427,7 +474,9 @@ impl LayoutJob {
         };
         let input = match &mut q.kind {
             QuestionKind::Layout(space) | QuestionKind::Measure(space) => {
-                space.layout_root = work.stack.is_empty();
+                if !(work.preserve_layout_root && work.stack.is_empty()) {
+                    space.layout_root = work.stack.is_empty();
+                }
                 if let Some(leaf) = self.registry.leaf.filter(|_| self.tree.leaves.is_some()) {
                     (leaf.apply_offer)(&self.tree, q.node, space)?;
                 }
@@ -445,8 +494,22 @@ impl LayoutJob {
                         deps
                     };
                 let id = self.arena.intern_space(space, deps);
-                let epoch = self.tree.epoch(q.node);
-                if let Some((hit, _)) = cache.and_then(|c| c.lookup(q.solver, kind, (id, epoch))) {
+                let epoch = self.retire_patched(q.node);
+                let hit = self
+                    .caches
+                    .get(&q.node)
+                    .and_then(|c| c.lookup(q.solver, kind, (id, epoch)));
+                if let Some((hit, _)) = hit {
+                    if work.record_observations && caller.is_some() {
+                        self.record_observation(
+                            caller,
+                            q.node,
+                            q.solver,
+                            CacheInput::Box(kind, id, epoch),
+                            FrameAnswer::Layout(hit),
+                            None,
+                        );
+                    }
                     self.arena.release_space(id);
                     self.arena.retain(hit);
                     work.answer = Some(Ok(FrameAnswer::Layout(hit)));
@@ -456,8 +519,22 @@ impl LayoutJob {
                 CacheInput::Box(kind, id, epoch)
             }
             QuestionKind::Intrinsic(i) => {
-                i.epoch = self.tree.epoch(q.node);
-                if let Some(hit) = cache.and_then(|c| c.intrinsic(q.solver, *i)) {
+                i.epoch = self.retire_patched(q.node);
+                let hit = self
+                    .caches
+                    .get(&q.node)
+                    .and_then(|c| c.intrinsic(q.solver, *i));
+                if let Some(hit) = hit {
+                    if work.record_observations && caller.is_some() {
+                        self.record_observation(
+                            caller,
+                            q.node,
+                            q.solver,
+                            CacheInput::Intrinsic(*i),
+                            FrameAnswer::Intrinsic(hit),
+                            None,
+                        );
+                    }
                     work.answer = Some(Ok(FrameAnswer::Intrinsic(hit)));
                     return Ok(());
                 }
@@ -469,10 +546,20 @@ impl LayoutJob {
             Ok(solver) => {
                 self.caches
                     .entry(q.node)
-                    .or_insert_with(|| NodeCache::new(&self.arena, q.node));
+                    .or_insert_with(|| Box::new(NodeCache::new(&self.arena, q.node)));
+                let run_serial = if work.record_observations
+                    && matches!(input, CacheInput::Box(CacheKind::Layout, _, _))
+                {
+                    self.pass_serial = self.pass_serial.wrapping_add(1).max(1);
+                    self.pass_serial
+                } else {
+                    0
+                };
                 work.stack.push(ActiveFrame {
                     solver_id: q.solver,
                     node: q.node,
+                    caller,
+                    run_serial,
                     input,
                     solver,
                     shaping: Vec::new(),
@@ -519,6 +606,9 @@ impl LayoutJob {
         if let Some(removed) = &mut self.tree.removed {
             for node in removed.drain(..) {
                 self.caches.remove(&node);
+                if let Some(mut obs) = self.observed.remove(&node) {
+                    obs.release_all(&self.arena);
+                }
             }
         }
         let tree = &self.tree;
@@ -759,8 +849,19 @@ impl LayoutJob {
 impl Drop for LayoutJob {
     fn drop(&mut self) {
         self.cancel();
+        self.txn.clear(&self.arena);
         if let Some(id) = self.accepted.take() {
             self.arena.release(id)
+        }
+        for (_, (s, _, f)) in self.accepted_roots.drain() {
+            self.arena.release_space(s);
+            self.arena.release(f);
+        }
+        for (_, (f, _)) in self.patched_live.drain() {
+            self.arena.release(f);
+        }
+        for (_, mut obs) in self.observed.drain() {
+            obs.release_all(&self.arena);
         }
         self.caches.clear();
         while self.drain_releases(RELEASE_PER_CHARGE) > 0 {}

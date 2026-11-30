@@ -1,10 +1,8 @@
-//! Columns whose items the host measures or a region repeats (`layout.flex-shrink`): an
-//! automatic column with gaps, padding or border, which the current engine sizes as its
-//! items' sum, then the gaps' total, then the padding and border, in binary32; and a
-//! definite column its items overflow. Where no item can shrink (an automatic height,
-//! visible overflow, no limits, or a zero shrink factor) the core admits the column and
-//! must lay it out alike; where one can, through a padding round trip or an overflow,
-//! the key stays. Each parent stretches the column, so its width is never its content's.
+//! Columns whose items the host measures or a region repeats: an automatic column with
+//! gaps, padding or border, which the current engine sizes as its items' sum, then the
+//! gaps' total, then the padding and border, in binary32; and a definite column its
+//! items overflow, whose items the solvers shrink as CSS flex does. Each parent
+//! stretches the column, so its width is never its content's.
 use super::fit::run;
 use super::generated::Tally;
 
@@ -66,9 +64,10 @@ fn source(parent: &str, column: &str, items: &str, i: usize) -> String {
 }
 
 /// Texts at widths around their own, rounded down to the 1/64 grid: the width there, one
-/// unit under and one over. A text keeps its lines at its unrounded width and wraps below
-/// it, so the rounded width is in the band where the two differ. The fixture measurer
-/// advances 0.6 of the size a character.
+/// unit under and one over. A line within one layout unit of its offer fits (LLP 1186),
+/// so the core keeps a text's line at its rounded width, where the current engine wraps
+/// it (the work list's `band` row); further under both wrap and over both keep it. The
+/// fixture measurer advances 0.6 of the size a character.
 fn band() -> Vec<(String, String)> {
     let mut out = vec![];
     for size in [9, 11, 13, 16, 19] {
@@ -128,7 +127,7 @@ fn members() -> Vec<(String, String, &'static str)> {
     let mut out = vec![(
         "fit-content-gap-column".to_string(),
         format!("{app}    column width=200 align-items=\"start\"\n      column gap=8\n        text \"one\"\n        text \"two\"\n      text v input=go testId=\"label\"\n"),
-        "layout.fit-content",
+        "equal",
     )];
     for (name, attribute) in [
         ("height", "height=(v == \"1\" ? 100 : 10)"),
@@ -164,17 +163,17 @@ fn automatic_columns_with_gaps_lay_out_alike_in_both_engines() {
     }
     let mut failures = tally.check("gap-columns", 0);
     // Notes' detail and missing-page columns.
-    // and texts at their own rounded widths: in a row, alone, beside a box, in a line
-    // their unrounded widths overflow, and beside a rigid one.
+    // and texts a unit under and over their own rounded widths: in a row, alone, in a
+    // line their unrounded widths overflow, and beside a rigid one.
     let required = [
         ("column\tcolumn gap=8\t1", "equal"),
         ("column\tcolumn gap=8\t5", "equal"),
-        ("band\trow\t16\t3\t0", "equal"),
-        ("band\tcolumn\t16\t3\t0", "equal"),
-        ("band\tbeside\t16\t3\t0", "unit"),
-        ("band\ttwo\t16\t3\t0", "equal"),
+        ("band\trow\t16\t3\t-1", "unit"),
+        ("band\tcolumn\t16\t3\t-1", "unit"),
+        ("band\ttwo\t16\t3\t-1", "unit"),
+        ("band\trow\t16\t3\t1", "unit"),
+        ("band\tcolumn\t16\t3\t1", "equal"),
         ("band\trigid\t19\t5\t0", "unit"),
-        ("band\trow\t11\t5\t1", "equal"),
     ];
     let wanted: Vec<_> = named
         .iter()
@@ -196,4 +195,4 @@ fn automatic_columns_with_gaps_lay_out_alike_in_both_engines() {
 
 /// The programs this family admits on each catalogue: default, native, fields, native
 /// with typography, images.
-const PINNED: [Option<usize>; 5] = [Some(502); 5];
+const PINNED: [Option<usize>; 5] = [Some(865); 5];

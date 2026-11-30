@@ -59,9 +59,8 @@ pub enum CoreFault {
     StaleBase,
     BudgetExceeded,
     StaleScope,
-    /// A column's items overflow the height its insets give it and one of them can
-    /// shrink: the current engine would shrink it, and the core does not.
-    ShrinkUnsupported,
+    /// A solver refused the layout, by the key the author reads.
+    LayoutRefused(layout_seam::LayoutRefusalKey),
 }
 impl From<TryReserveError> for CoreFault {
     fn from(_: TryReserveError) -> Self {
@@ -294,7 +293,7 @@ impl CoreSession {
     ) -> Result<T, CoreVerdict> {
         self.scratch.journal.begin(stamp);
         let mark = self.scratch.mark();
-        self.layout.begin();
+        self.layout.begin(&mut self.layout_links.driver);
         let mut turn = Turn {
             session: self,
             fault: None,
@@ -315,7 +314,7 @@ impl CoreSession {
         });
         match prepared {
             Ok(value) => {
-                self.layout.commit();
+                self.layout.commit(&mut self.layout_links.driver);
                 self.commit_demand();
                 reader.epoch = epoch;
                 self.scene.reader = reader;
@@ -332,7 +331,7 @@ impl CoreSession {
                 let mut journal = core::mem::take(&mut self.scratch.journal);
                 let replayed = journal.replay(mark.records, self);
                 self.scratch.journal = journal;
-                self.layout.commit();
+                self.layout.rollback(&mut self.layout_links.driver);
                 let fault = match replayed {
                     Ok(_n) => {
                         #[cfg(debug_assertions)]
@@ -721,10 +720,19 @@ impl CoreSession {
     }
     fn stage(&mut self, write: Write) -> Result<(), CoreFault> {
         match &write {
-            Write::Set(id, text) => self.layout.set_text(*id, text, &mut self.scratch.journal)?,
+            Write::Set(id, text) => self.layout.set_text(
+                *id,
+                text,
+                &mut self.scratch.journal,
+                &mut self.layout_links.driver,
+            )?,
             Write::Remove(id) => {
                 self.detach_order(*id)?;
-                self.layout.unmount(*id, &mut self.scratch.journal)?
+                self.layout.unmount(
+                    *id,
+                    &mut self.scratch.journal,
+                    &mut self.layout_links.driver,
+                )?
             }
             Write::Create(..) | Write::Property(..) => {}
         }

@@ -320,6 +320,7 @@ fn admission_examines_one_issuing_record_across_owner_counts() {
 fn abort_after_replacing_work_restores_the_old_ticket_and_allocator() {
     use exact_core::door::Completion;
     let mut core = exact_core::CoreSession::new(7);
+    core.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
     let old = core.turn(|turn| turn.issue_work()).unwrap();
     let mut attempted = None;
     let aborted = core.turn::<()>(|turn| {

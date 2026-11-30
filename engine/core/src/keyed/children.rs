@@ -58,8 +58,14 @@ impl CoreSession {
         if from == dest {
             return Ok(());
         }
-        self.layout
-            .place_before(id, p, before, forward, &mut self.scratch.journal)?;
+        self.layout.place_before(
+            id,
+            p,
+            before,
+            forward,
+            &mut self.scratch.journal,
+            &mut self.layout_links.driver,
+        )?;
         self.stage_children(
             p,
             [

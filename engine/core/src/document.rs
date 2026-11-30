@@ -93,6 +93,9 @@ mod tests {
     fn following_read_detects_a_document_left_open_by_refusal() {
         for leak in [false, true] {
             let mut s = CoreSession::new(1);
+            s.set_layout_driver(Some(alloc::boxed::Box::new(
+                crate::layout_seam::tests::MockDriver::default(),
+            )));
             let root = s
                 .turn(|t| {
                     t.layout_node(

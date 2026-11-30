@@ -203,6 +203,8 @@ fn normalize_event(event: &mut Event, ids: &scene::Identities, received: &[u64])
 #[derive(Default)]
 struct Run {
     geometry: Option<String>,
+    /// A difference past the unit and within one unit for each measured text.
+    summed: Option<String>,
     other: Option<String>,
     /// Both hosts refused the document at boot, for the same reason.
     refused: bool,
@@ -214,6 +216,21 @@ impl Run {
         self.differences += 1;
         self.other
             .get_or_insert_with(|| format!("{step}\t{detail}"));
+    }
+
+    /// What a classified checkpoint found, the first of each kind kept.
+    fn found(&mut self, step: &str, found: classify::Difference) {
+        if let Some(detail) = found.other {
+            self.difference(step, detail);
+        }
+        for (slot, detail) in [
+            (&mut self.summed, found.summed),
+            (&mut self.geometry, found.geometry),
+        ] {
+            if let Some(detail) = detail {
+                slot.get_or_insert_with(|| format!("{step}\t{detail}"));
+            }
+        }
     }
 
     fn compare<T: PartialEq + Debug>(&mut self, step: &str, property: &str, core: T, interim: T) {
@@ -264,13 +281,7 @@ impl Run {
         let b = observe(interim, published[1]);
         let mut found = classify::classify(&a, &b);
         self.journal(step, core.new_turns(), interim.new_turns(), &mut found);
-        if let Some(detail) = found.other {
-            self.difference(step, detail);
-        }
-        if let Some(detail) = found.geometry {
-            self.geometry
-                .get_or_insert_with(|| format!("{step}\t{detail}"));
-        }
+        self.found(step, found);
         self.compare(step, "URL", core.engine.url(), interim.engine.url());
         self.compare(
             step,
@@ -300,7 +311,7 @@ impl Run {
 
     /// Equal, unit, differs, or refused by both at boot.
     fn class(&self) -> usize {
-        match (&self.other, &self.geometry) {
+        match (self.other.as_ref().or(self.summed.as_ref()), &self.geometry) {
             (Some(_), _) => 2,
             _ if self.refused => 3,
             (None, Some(_)) => 1,
@@ -875,6 +886,21 @@ fn host_publishes_authored_inherited_text_properties() {
     }
 }
 
+/// A container that writes a colour, a size, a weight and an alignment authors those rows
+/// of its text and of the text in a button box. A field and a native button keep the
+/// platform's, and a button box's implied alignment authors none.
+#[test]
+fn a_native_control_and_an_implied_declaration_author_no_text_row() {
+    let plan = contract::compile(
+        "component App\n  state v = \"x\"\n  action edit(t: string)\n    v = t\n  action go\n    v = \"y\"\n  view\n    column\n      view color=\"#224466\" font-size=12 font-weight=700 text-align=\"right\"\n        text \"label\" testId=\"label\"\n        input value=v input=edit aria-label=\"Field\" testId=\"field\"\n        button \"Go\" press=go testId=\"native\"\n        button press=go appearance=\"none\" testId=\"box\"\n          text \"inside\" testId=\"inside\"\n      button press=go appearance=\"none\" testId=\"bare\"\n        text \"bare\" testId=\"plain\"\n",
+    )
+    .unwrap();
+    let (mut core, mut interim) = pair(&plan, false).unwrap();
+    let mut run = Run::default();
+    open(&mut run, &mut core, &mut interim);
+    assert!(run.other.is_none(), "{:?}", run.other);
+}
+
 #[path = "comparison/ledger.rs"]
 mod ledger;
 
@@ -917,6 +943,8 @@ mod boundary;
 #[path = "comparison/seeds.rs"]
 mod seeds;
 
+#[path = "comparison/browser.rs"]
+mod browser;
 #[path = "comparison/generated.rs"]
 mod generated;
 #[path = "comparison/styles.rs"]

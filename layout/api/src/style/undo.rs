@@ -1,0 +1,206 @@
+//! A node's fields and a removed node, captured for a turn's undo records.
+use super::*;
+
+impl SimpleTree {
+    /// O(1) snapshot of one node's own mutable fields for transactional rollback.
+    pub(crate) fn snapshot_fields(&self, k: NodeKey) -> NodeFieldsSnapshot {
+        let n = self.node(k);
+        NodeFieldsSnapshot {
+            style: n.style.clone(),
+            text_style: n.text_style.clone(),
+            text: n.text.clone(),
+            paragraph_limit: n.paragraph_limit,
+            epoch: n.epoch,
+            leaf: self.measured_leaf(k).cloned(),
+            has_leaf: self.has_measured_leaf(k),
+        }
+    }
+    /// Restore a node's own fields captured by `snapshot_fields`, repairing ancestor
+    /// `SubtreeDeps` and `vertical_boxes` in O(depth).
+    pub(crate) fn restore_fields(&mut self, k: NodeKey, snap: NodeFieldsSnapshot) {
+        let old_vert = self.vertical_boxes(k);
+        let parent = self.parent(k);
+        // What the node counts for now, read before its leaf is put back: a removed
+        // leaf no longer counts, and the restored one must be counted again.
+        let cur_own_deps = self.own_deps(k);
+        if let Some(table) = &mut self.leaves {
+            table.set(k, snap.has_leaf.then_some(snap.leaf));
+        } else if snap.has_leaf {
+            self.leaves
+                .get_or_insert_with(|| Box::new(std::collections::HashMap::new()))
+                .set(k, Some(snap.leaf));
+        }
+        let node = self.node_mut(k);
+        let child_vert = node.vertical_boxes
+            - vertical_box(&node.style, &node.text, node.text_style.white_space);
+        node.style = snap.style;
+        node.anonymous = std::cell::OnceCell::new();
+        node.text_style = snap.text_style;
+        node.text = snap.text;
+        node.paragraph_limit = snap.paragraph_limit;
+        node.epoch = snap.epoch;
+        node.vertical_boxes =
+            child_vert + vertical_box(&node.style, &node.text, node.text_style.white_space);
+        let new_own_deps = self.own_deps(k);
+        self.adjust(Some(k), cur_own_deps, new_own_deps);
+        let new_vert = self.vertical_boxes(k);
+        self.adjust_vertical(parent, old_vert, new_vert);
+    }
+    /// Undo a reparent of a box that had no parent: take it out of the parent the
+    /// turn gave it, with what it counted there, and leave it a root again.
+    pub(crate) fn undo_adoption(&mut self, k: NodeKey) {
+        let Some(p) = self.parent(k) else { return };
+        self.node_mut(p).children.retain(|&child| child != k);
+        self.adjust_vertical(Some(p), self.vertical_boxes(k), 0);
+        self.adjust(Some(p), *self.deps(k), SubtreeDeps::default());
+        self.node_mut(k).parent = None;
+    }
+    fn own_deps(&self, k: NodeKey) -> SubtreeDeps {
+        let n = self.node(k);
+        let mut d = n.style.dependencies(&self.calc);
+        if matches!(n.text_style.vertical_align, VerticalAlign::Length(l) if l.has_nan(&self.calc))
+        {
+            d.nan_lengths += 1;
+        }
+        if self.has_measured_leaf(k) {
+            d.available_block += 1;
+        }
+        d
+    }
+    /// Undo `insert_local` in O(depth + siblings), restoring exact slot/free-list state
+    /// without advancing generation.
+    pub(crate) fn undo_insert(&mut self, k: NodeKey, grew_slots: bool) {
+        if let Some(p) = self.parent(k) {
+            let children = &mut self.node_mut(p).children;
+            if children.last() == Some(&k) {
+                children.pop();
+            } else {
+                children.retain(|&c| c != k);
+            }
+            self.adjust_vertical(Some(p), self.vertical_boxes(k), 0);
+            self.adjust(Some(p), *self.deps(k), SubtreeDeps::default());
+        }
+        if let Some(table) = &mut self.leaves {
+            table.set(k, None);
+        }
+        self.slots[k.index as usize].1 = None;
+        if grew_slots {
+            debug_assert_eq!(k.index as usize + 1, self.slots.len());
+            self.slots.pop();
+        } else {
+            self.free.push(k.index);
+        }
+    }
+    pub(crate) fn will_grow_slots(&self) -> bool {
+        self.free.is_empty()
+    }
+    /// Remove a single node while capturing everything needed for exact O(1) rollback.
+    pub(crate) fn remove_one_capturing(
+        &mut self,
+        k: NodeKey,
+        crossed: &mut Vec<NodeKey>,
+    ) -> RemovedNode {
+        let parent = self.parent(k);
+        let index = parent.map(|p| {
+            self.children(p)
+                .iter()
+                .position(|&c| c == k)
+                .expect("child in parent")
+        });
+        let parent_epoch = parent.map(|p| self.epoch(p));
+        if let Some(p) = parent {
+            self.node_mut(p).children.remove(index.unwrap());
+            self.adjust_vertical(Some(p), self.vertical_boxes(k), 0);
+            self.adjust_crossed(Some(p), *self.deps(k), SubtreeDeps::default(), crossed);
+            self.touch_local(p);
+            self.node_mut(k).parent = None;
+        }
+        let has_leaf = self.has_measured_leaf(k);
+        let leaf = self.measured_leaf(k).cloned();
+        if let Some(table) = &mut self.leaves {
+            table.set(k, None);
+        }
+        let slot = &mut self.slots[k.index as usize];
+        let mut node = slot.1.take().unwrap();
+        slot.0 += 1;
+        assert!(
+            slot.0 < NodeKey::ANONYMOUS_TEXT,
+            "node generation exhausted"
+        );
+        let child_epochs: Vec<(NodeKey, Epoch)> =
+            node.children.iter().map(|&c| (c, self.epoch(c))).collect();
+        for &(c, _) in &child_epochs {
+            self.node_mut(c).parent = None;
+            self.touch_local(c);
+        }
+        node.parent = parent;
+        self.free.push(k.index);
+        if let Some(removed) = &mut self.removed {
+            removed.push(k);
+        }
+        RemovedNode {
+            key: k,
+            parent,
+            parent_epoch,
+            index,
+            node,
+            child_epochs,
+            has_leaf,
+            leaf,
+        }
+    }
+    /// Exact inverse of `remove_one_capturing`.
+    pub(crate) fn restore_removed(&mut self, removed: RemovedNode) {
+        let popped = self.free.pop();
+        debug_assert_eq!(popped, Some(removed.key.index));
+        let slot = &mut self.slots[removed.key.index as usize];
+        slot.0 -= 1;
+        debug_assert_eq!(slot.0, removed.key.generation);
+        let deps = removed.node.deps;
+        let vert = if removed.node.style.display == Display::None {
+            0
+        } else {
+            removed.node.vertical_boxes
+        };
+        slot.1 = Some(removed.node);
+        if removed.has_leaf {
+            self.leaves
+                .get_or_insert_with(|| Box::new(std::collections::HashMap::new()))
+                .set(removed.key, Some(removed.leaf));
+        }
+        for (c, epoch) in removed.child_epochs {
+            let child = self.node_mut(c);
+            child.parent = Some(removed.key);
+            child.epoch = epoch;
+        }
+        if let (Some(p), Some(idx)) = (removed.parent, removed.index) {
+            self.node_mut(p).children.insert(idx, removed.key);
+            self.adjust_vertical(Some(p), 0, vert);
+            self.adjust(Some(p), SubtreeDeps::default(), deps);
+            if let Some(ep) = removed.parent_epoch {
+                self.node_mut(p).epoch = ep;
+            }
+        }
+    }
+}
+
+pub(crate) struct NodeFieldsSnapshot {
+    style: std::rc::Rc<BoxStyle>,
+    text_style: std::rc::Rc<TextStyle>,
+    text: String,
+    paragraph_limit: Option<std::num::NonZeroU32>,
+    epoch: Epoch,
+    leaf: Option<std::rc::Rc<dyn crate::MeasureLeaf>>,
+    has_leaf: bool,
+}
+
+pub(crate) struct RemovedNode {
+    pub(crate) key: NodeKey,
+    parent: Option<NodeKey>,
+    parent_epoch: Option<Epoch>,
+    index: Option<usize>,
+    node: Box<TreeNode>,
+    pub(crate) child_epochs: Vec<(NodeKey, Epoch)>,
+    has_leaf: bool,
+    leaf: Option<std::rc::Rc<dyn crate::MeasureLeaf>>,
+}

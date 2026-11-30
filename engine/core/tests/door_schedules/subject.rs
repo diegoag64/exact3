@@ -49,6 +49,7 @@ pub fn reply(cap: CapabilityRecord) -> Completion {
 impl Subject {
     pub fn new(fixture: Fixture, host: Host) -> Self {
         let mut core = CoreSession::new(100);
+        core.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
         core.boot_plan(INTERIM_TEXT_PLAN).unwrap();
         let values = std::array::from_fn(|_| core.source(Int(0)).unwrap());
         Self {

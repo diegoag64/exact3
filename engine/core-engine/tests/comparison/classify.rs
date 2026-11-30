@@ -11,14 +11,13 @@ pub struct Observation {
     pub scene: Scene,
     /// Each authored string that `Find` resolves, to its normalised node.
     pub finds: BTreeMap<String, u32>,
-    /// For each control, by normalised node: points on and around its frame in this
-    /// host's own scene, each with the normalised node a hit there selects.
+    /// For each control, by normalised node: its centre and the points half a unit
+    /// either side of each edge of its frame in this host's own scene, each with the
+    /// normalised node a hit there selects.
     pub controls: BTreeMap<u32, Vec<((f32, f32), u32)>>,
     /// What pressing and typing into each node does on a fresh boot, by normalised node;
     /// probed once, at boot.
     pub handlers: BTreeMap<(u32, &'static str), String>,
-    pub snapshot: Snapshot,
-    pub identities: BTreeMap<u32, u32>,
 }
 
 impl Observation {
@@ -46,12 +45,16 @@ impl Observation {
                 continue;
             }
             let (x, y) = origin[&node];
-            let (w, h) = (item.node.width, item.node.height);
-            // The centre, each corner and edge midpoint, and one layout unit either
-            // side of each edge, which is where a neighbour shares it.
-            let u = 1. / 64.;
-            let xs = [x - u, x, x + u, x + w / 2., x + w - u, x + w, x + w + u];
-            let ys = [y - u, y, y + u, y + h / 2., y + h - u, y + h, y + h + u];
+            let w = item.node.width;
+            // The centre, and half a unit either side of each edge at its nearest unit,
+            // which is where a neighbour shares it. The current engine's edge can lie
+            // off the grid, within half a unit of the core's: a point on the edge
+            // itself asks which side of that half unit it fell.
+            let h = (super::coordinate::UNIT / 2.) as f32;
+            let snap = |v: f32| super::coordinate::snapped(f64::from(v)) as f32;
+            let (x0, x1, y0, y1) = (snap(x), snap(x + w), snap(y), snap(y + item.node.height));
+            let xs = [x0 - h, x0 + h, x + w / 2., x1 - h, x1 + h];
+            let ys = [y0 - h, y0 + h, y + item.node.height / 2., y1 - h, y1 + h];
             let points = xs
                 .iter()
                 .flat_map(|&px| ys.iter().map(move |&py| (px, py)))
@@ -65,14 +68,7 @@ impl Observation {
             finds,
             controls,
             handlers: BTreeMap::new(),
-            snapshot: snapshot.clone(),
-            identities: ids,
         }
-    }
-
-    /// The normalised node a hit at `at` selects in this host's scene; 0 for none.
-    pub fn hit(&self, at: (f32, f32)) -> u32 {
-        hit(&self.snapshot, &self.identities, at)
     }
 }
 
@@ -104,16 +100,26 @@ pub fn classify(core: &Observation, interim: &Observation) -> Difference {
             note(&mut d.other, detail);
         }
     }
-    for (name, own, reference) in [("core", core, interim), ("interim", interim, core)] {
-        for (control, points) in &own.controls {
-            for (at, selected) in points {
-                let there = reference.hit(*at);
-                if there != *selected {
-                    let detail = format!(
-                        "hit at {at:?} around {name} control {control}: {name} selects {selected}, the other host {there}"
-                    );
-                    note(&mut d.other, detail);
-                }
+    // Each host is asked around its own frames, and the answers are compared point for
+    // point: where two frames are one unit apart, the same point lies on different
+    // sides of their edges, and that difference is the frame's, already classed.
+    for control in core.controls.keys().chain(interim.controls.keys()) {
+        let (a, b) = (core.controls.get(control), interim.controls.get(control));
+        let (Some(a), Some(b)) = (a, b) else {
+            let detail = format!(
+                "control {control}: core {}, interim {}",
+                a.is_some(),
+                b.is_some()
+            );
+            note(&mut d.other, detail);
+            continue;
+        };
+        for ((at, selected), (there, other)) in a.iter().zip(b) {
+            if selected != other {
+                let detail = format!(
+                    "hit around control {control}: core selects {selected} at {at:?}, interim {other} at {there:?}"
+                );
+                note(&mut d.other, detail);
             }
         }
     }

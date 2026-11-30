@@ -35,6 +35,7 @@ pub fn mount(position: bool) -> (CoreSession, SlotId) {
 }
 pub fn mount_with_binding(binding: RowBinding) -> (CoreSession, SlotId) {
     let mut session = CoreSession::new(19);
+    session.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
     let parent = session
         .turn(|t| {
             let p = t.layout_node(

@@ -19,8 +19,7 @@ pub use style::parse as parse_style;
 
 /// Every link, each answering at run time: the dynamic loader's.
 pub const DYNAMIC: Links = Links {
-    layout: Some(exact_core_layout::solve),
-    inline: true,
+    layout: Some(exact_core_layout::driver_all_without_inline),
     body: exact_core_eval::lower,
     run: Some(exact_core_eval::run),
     styles: Some(StyleUnit {
@@ -33,10 +32,6 @@ pub const DYNAMIC: Links = Links {
     data: Some(exact_core_plan::SOURCES),
     fetches: Some(exact_core_fetch::FETCHES),
     theme: Some(exact_core_plan::THEME),
-    placement: &exact_core::layout_seam::Placement {
-        absolute: Some(exact_core::layout_seam::ABSOLUTE),
-        button_boxes: Some(exact_core::layout_seam::BUTTON_BOXES),
-    },
 };
 
 /// Inspect table rows and referenced bodies, without issuing work or booting.
@@ -66,6 +61,34 @@ pub fn boot_at<'p>(
     exact_core_plan::boot_selected(plan, session_id, space, location, now, DYNAMIC)
 }
 
+/// The layout driver a plan's product links, as the path the generated links name.
+/// Each solver is linked where a display form names it: a literal's keyword, or a
+/// closed alternative of a computed binding. An open domain names them all.
+pub fn layout_link(p: &Plan) -> &'static str {
+    let forms = exact_core_plan::display_forms(p);
+    let names = |solver: fn(&str) -> bool| {
+        forms
+            .as_ref()
+            .is_none_or(|forms| forms.iter().any(|form| solver(form)))
+    };
+    let grid = names(|form| form == "grid");
+    let flex = names(|form| !matches!(form, "block" | "none" | "grid"));
+    let buttons = p.nodes.iter().any(|n| exact_core_plan::button_box(p, &n));
+    match (exact_core_plan::needs_layout(p), grid, flex, buttons) {
+        (false, ..) => "None",
+        (true, true, true, true) => "Some(exact_core_layout::driver_all_without_inline)",
+        (true, true, true, false) => "Some(exact_core_layout::driver_grid_flex_without_inline)",
+        (true, true, false, true) => "Some(exact_core_layout::driver_grid_buttons_without_inline)",
+        (true, true, false, false) => "Some(exact_core_layout::driver_grid_without_inline)",
+        (true, false, true, true) => "Some(exact_core_layout::driver_flex_buttons_without_inline)",
+        (true, false, true, false) => "Some(exact_core_layout::driver_flex_without_inline)",
+        (true, false, false, true) => {
+            "Some(exact_core_layout::driver_block_buttons_without_inline)"
+        }
+        (true, false, false, false) => "Some(exact_core_layout::driver_block_without_inline)",
+    }
+}
+
 /// A Rust expression for the plan's runtime links. Matching the complete
 /// wire body prevents a different plan's operand from selecting stale code.
 pub fn emit(p: &Plan) -> Result<String, String> {
@@ -91,20 +114,7 @@ pub fn emit(p: &Plan) -> Result<String, String> {
         }
     }
     out.push_str("        _ => Err(\"unlinked Contract body; regenerate the evaluator links\".into()),\n    },\n");
-    let flex = p.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style
-            && b.id == exact_kernel::StyleId::Display as u16
-            && exact_core_plan::direct(p.code(b.expr), Opcode::Str)
-                .is_none_or(|id| !matches!(p.str(exact_plan::StrId(id)), "block" | "none"))
-    });
-    let inline = exact_core_plan::lays_out_text(p);
-    let layout = match (exact_core_plan::needs_layout(p), flex, inline) {
-        (false, ..) => "None",
-        (true, true, true) => "Some(exact_core_layout::solve)",
-        (true, false, true) => "Some(exact_core_layout::solve_block)",
-        (true, true, false) => "Some(exact_core_layout::solve_without_inline)",
-        (true, false, false) => "Some(exact_core_layout::solve_block_without_inline)",
-    };
+    let layout = layout_link(p);
     let routes = if p.router.is_some() {
         "Some(exact_core_plan::ROUTES)"
     } else {
@@ -148,19 +158,9 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     } else {
         "Some(exact_core_plan::THEME)"
     };
-    let absolute = if exact_core_plan::has_absolute(p) {
-        "Some(exact_core::layout_seam::ABSOLUTE)"
-    } else {
-        "None"
-    };
-    let button_boxes = if exact_core_plan::has_button_box(p) {
-        "Some(exact_core::layout_seam::BUTTON_BOXES)"
-    } else {
-        "None"
-    };
     writeln!(
         out,
-        "    run: {run},\n    layout: {layout},\n    inline: {inline},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    placement: &exact_core::layout_seam::Placement {{ absolute: {absolute}, button_boxes: {button_boxes} }},\n}}"
+        "    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n}}"
     )
     .unwrap();
     Ok(out)

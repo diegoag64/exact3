@@ -2952,9 +2952,9 @@ grow = []
 
 [[piece]]
 path = "engine/core-layout"
-check = "cargo test -p exact-core-layout --test fit"
-seeded = "cargo test -p exact-core-layout --test fit a_job_that_lays_a_fitted_root_out_at_the_available_width_is_refused"
-interface = "engine/core/src/layout_seam/container.rs"
+check = "cargo test -p exact-core-layout --test laws"
+seeded = "cargo test -p exact-core-layout --test fresh everything_published_is_a_fresh_layout_after_every_generated_turn"
+interface = "engine/core/src/layout_seam/driver.rs"
 ceiling = 331
 grow = []
 

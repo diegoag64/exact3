@@ -1,4 +1,4 @@
-//! The host's text receipt in points. Grid geometry remains the solver input.
+//! The host's text receipt in points.
 use super::*;
 use alloc::rc::Rc;
 
@@ -88,7 +88,8 @@ pub(super) fn points(n: i32) -> f32 {
     n as f32 / 64.
 }
 
-/// Point-space frame and first baseline. Only a fractional host receipt needs storage.
+/// Point-space frame and first baseline. Retained for scene wire compatibility;
+/// the delegated 1/64 px solvers always emit exact grid frames (`None`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PointFrame(pub(crate) [u32; 5]);
 impl PointFrame {
@@ -98,158 +99,16 @@ impl PointFrame {
     pub(super) fn unpack(precise: Option<Self>, rect: Rect, baseline: i32) -> [f32; 5] {
         precise.map_or_else(|| Self::fixed(rect, baseline), |v| v.0.map(f32::from_bits))
     }
-    pub(super) fn pack(values: [f32; 5], rect: Rect, baseline: i32) -> Option<Self> {
-        (values != Self::fixed(rect, baseline)).then(|| Self(values.map(f32::to_bits)))
-    }
 }
 impl LayoutOutput {
     pub fn points(&self) -> [f32; 5] {
         PointFrame::unpack(self.precise, self.rect, self.baseline)
     }
 }
-impl LayoutRow {
-    pub(super) fn points(&self) -> [f32; 5] {
-        PointFrame::unpack(self.precise, self.rect, self.baseline)
-    }
-}
 
-#[derive(Default)]
-pub(super) struct PointFlow {
-    cursor: f32,
-    cross: f32,
-    baseline: f32,
-    active: bool,
-    /// The items' main sizes summed alone, and how many: the current engine sizes an
-    /// automatic column as that sum, then the gaps' total, in binary32, and places its
-    /// items by the cursor.
-    mains: f32,
-    items: u32,
-    gap: f32,
-    /// The main offset the current engine places the next item from: the start edge,
-    /// then each item's gap and size added as one term.
-    offset: Option<f32>,
-}
-impl PointFlow {
-    pub(super) fn place(
-        &mut self,
-        frame: [f32; 5],
-        flow: &Flow,
-        occupied: bool,
-        extent: f32,
-        inner: i32,
-    ) -> [f32; 2] {
-        let [_, _, w, h, baseline] = frame;
-        let (main, cross) = if flow.row { (w, h) } else { (h, w) };
-        let total = *self
-            .offset
-            .get_or_insert(points(flow.edge[if flow.row { 3 } else { 0 }]));
-        let spacing = if occupied { points(flow.gap) } else { 0. };
-        let at = total + spacing;
-        self.offset = Some(total + (spacing + main));
-        if occupied {
-            self.cursor += points(flow.gap);
-        }
-        self.gap = points(flow.gap);
-        self.mains += main;
-        self.items += 1;
-        let free = extent - cross;
-        let offset = match flow.align {
-            Align::Center => free / 2.,
-            Align::End | Align::FlexEnd => free,
-            _ => 0.,
-        };
-        let (mut x, y) = if flow.row {
-            (self.cursor, offset)
-        } else {
-            (offset, self.cursor)
-        };
-        if flow.rtl {
-            x = points(inner) - (x + w);
-        }
-        if !occupied {
-            self.baseline = y + baseline;
-        }
-        self.cursor += main;
-        self.cross = self.cross.max(cross);
-        let mut origin = [x + points(flow.edge[3]), y + points(flow.edge[0])];
-        if !(flow.row && flow.rtl) {
-            origin[usize::from(!flow.row)] = at;
-        }
-        origin
-    }
-    pub(super) fn observe(&mut self, precise: bool) {
-        self.active |= precise;
-    }
-    pub(super) fn result(self, row: bool) -> Option<[f32; 3]> {
-        let (w, h) = if row {
-            (self.cursor, self.cross)
-        } else {
-            let gaps = self.gap * self.items.saturating_sub(1) as f32;
-            (self.cross, self.mains + gaps)
-        };
-        self.active.then_some([w, h, self.baseline])
-    }
-}
-
-/// Hosts read local frames obtained from absolute point-space origins. Floating
-/// addition along the parent path is observable when the parent origin is large.
+/// Hosts read local frames in points.
 impl crate::CoreSession {
     pub fn host_frame(&self, row: &crate::scene_delta::TextNode) -> [f32; 4] {
-        let [x, y, w, h] = row.frame();
-        let mut parent = row.layout.and_then(|l| l.parent);
-        let mut path = Vec::new();
-        while let Some(p) = parent.and_then(|id| self.layout.rows.get(id)) {
-            let [px, py, ..] = p.points();
-            path.push((px, py));
-            parent = p.parent;
-        }
-        let (px, py) = path
-            .into_iter()
-            .rev()
-            .fold((0., 0.), |(x, y), (dx, dy)| (x + dx, y + dy));
-        [(px + x) - px, (py + y) - py, w, h]
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// An automatic column is its items' sum, then the gaps' total, as the current engine
-    /// sizes it in binary32; the cursor that places the items interleaves the gaps and
-    /// rounds differently on these heights.
-    #[test]
-    fn a_column_is_its_items_sum_then_its_gaps() {
-        // Text heights at 1.2 times sizes from 9 to 24 points: the first three whose two
-        // orders round apart.
-        let sizes =
-            (9..25).flat_map(|a| (9..25).flat_map(move |b| (9..25).map(move |c| [a, b, c])));
-        let heights = sizes
-            .map(|s| s.map(|n| n as f32 * 1.2))
-            .find(|h| ((h[0] + 13.) + h[1] + 13.) + h[2] != h.iter().sum::<f32>() + 26.)
-            .expect("two orders that round apart");
-        let taffy = heights.iter().sum::<f32>() + 13. * 2.;
-        let flow = Flow {
-            overflow: [0; 2],
-            row: false,
-            align: Align::Stretch,
-            rtl: false,
-            gap: 13 * 64,
-            edge: [0; 4],
-            content: Constraints::new(320 * 64, 640 * 64),
-            definite_width: true,
-            definite_height: false,
-            flex: true,
-            wrap: 0,
-            cross_gap: 0,
-            justify: 0,
-            align_content: 0,
-        };
-        let mut points = PointFlow::default();
-        for (i, h) in heights.into_iter().enumerate() {
-            points.observe(true);
-            points.place([0., 0., 100., h, h * 0.8], &flow, i > 0, 320., 320 * 64);
-        }
-        assert_eq!(points.result(false).unwrap()[1], taffy);
+        row.frame()
     }
 }

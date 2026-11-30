@@ -1,0 +1,116 @@
+//! The fresh-layout law of the delegated seam (LLP 1190 C4), generated over a forest.
+//!
+//! After every turn of a generated sequence, kept or refused, everything the core
+//! publishes from layout is what a fresh session built in the final state publishes:
+//! each box's output whole, its scroll port, and the frame the driver last emitted for
+//! it (rectangle, baseline, first line, participation and scroll bounds). A turn a
+//! solver refuses is refused alike, under the same name, by a fresh session built in
+//! the state the turn would have left; a turn the kept job lays out is laid out fresh.
+//! A turn refused part-way (before any layout) or wholly (after its layout was read)
+//! is rolled back, and the driver's tables and its kept job, written out whole, are
+//! then what they were before it.
+//!
+//! The trees and edits are drawn by `generated`, from the tables admission reads: every
+//! node kind, every edit the core hands the driver and every admitted property value
+//! that reaches it; the coverage check fails for any of them never produced.
+//!
+//! The seeds are driver doubles: one withholds a frame, one keeps the scroll range of
+//! a box whose frame stands, one leaves an edit behind a rollback.
+#![forbid(unsafe_code)]
+mod generated;
+use generated::{sequence, Coverage, Seed};
+
+const SEQUENCES: u64 = 96;
+const TURNS: usize = 48;
+
+#[test]
+fn everything_published_is_a_fresh_layout_after_every_generated_turn() {
+    let mut total = [0; 6];
+    let mut coverage = Coverage::default();
+    let mut failures = Vec::new();
+    for sequence_index in 1..=SEQUENCES {
+        let bits = sequence_index.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        match sequence(bits, Seed::None, TURNS, false, &mut coverage) {
+            Ok(counts) => (0..6).for_each(|i| total[i] += counts[i]),
+            Err(failure) => failures.push(failure),
+        }
+    }
+    println!(
+        "LAW fresh, forest: {SEQUENCES} sequences of {TURNS} turns; {} boxes compared whole; {} turns kept, {} refused part-way, {} refused wholly, {} refused by a solver and alike fresh; {} sequences fail",
+        total[0], total[1], total[2], total[3], total[4], failures.len()
+    );
+    println!("COVERAGE {}", coverage.summary());
+    for failure in &failures {
+        let first: String = failure.lines().take(4).collect::<Vec<_>>().join("\n  ");
+        println!("FAILS {first}");
+    }
+    let missing = coverage.missing();
+    assert!(missing.is_empty(), "never generated: {missing:?}");
+    assert!(
+        failures.is_empty(),
+        "{} of {SEQUENCES} sequences fail",
+        failures.len()
+    );
+    assert!(total[2] > 0 && total[3] > 0, "both refusals are generated");
+    for (seed, name) in [
+        (Seed::StaleFrame, "withheld frame"),
+        (Seed::LeftEdit, "left edit"),
+        (Seed::StaleScroll, "stale scroll range"),
+        (
+            Seed::RefusesAlone,
+            "a refusal a fresh session does not make",
+        ),
+    ] {
+        let refused = (1..=SEQUENCES)
+            .find_map(|s| sequence(s, seed, TURNS, false, &mut Coverage::default()).err())
+            .unwrap_or_else(|| panic!("the seed is found: {name}"));
+        println!(
+            "SEED {name}: {}",
+            refused.lines().next().unwrap_or_default()
+        );
+    }
+}
+
+/// The coverage check is seen to fail: a generator that never removes a native button
+/// with its caption, or never draws one property, is named by it.
+#[test]
+fn the_coverage_check_names_what_was_never_generated() {
+    let mut coverage = Coverage::default();
+    sequence(
+        0x9e37_79b9_7f4a_7c15,
+        Seed::None,
+        TURNS,
+        false,
+        &mut coverage,
+    )
+    .ok();
+    let mut without_caption = coverage.clone();
+    without_caption.edits[3] = 0;
+    assert!(without_caption
+        .missing()
+        .contains(&"edit remove, promoting a caption".to_string()));
+    let mut without_property = coverage.clone();
+    let (property, _) = exact_core::style_ir::admitted::layout_values()[0];
+    without_property.properties.remove(&property);
+    assert!(without_property
+        .missing()
+        .contains(&format!("property {property:?}")));
+    let mut without_kind = coverage;
+    without_kind.kinds[2] = 0;
+    assert!(without_kind.missing().contains(&"kind Field".to_string()));
+}
+
+/// The sequence that found a keyed row placed among the captions of a native button
+/// ignored: the rows kept their order of mounting, and when the button was removed the
+/// holder's first child was the wrong one, its baseline 2 where a fresh session's is 12.
+#[test]
+fn a_caption_moved_among_its_buttons_captions_keeps_its_place() {
+    let found = sequence(
+        0xd533_6963_eefb_a1f8,
+        Seed::None,
+        40,
+        false,
+        &mut Coverage::default(),
+    );
+    assert!(found.is_ok(), "{}", found.unwrap_err());
+}

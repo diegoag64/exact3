@@ -1,6 +1,6 @@
 use super::*;
 use exact_core::door::DoorVerdict;
-use exact_core::CoreVerdict;
+use exact_core::{CoreFault, CoreVerdict, RefusalCause};
 use exact_core_plan::{ActionError, TicketState, WorkCapability};
 
 #[derive(Clone, Debug)]
@@ -76,6 +76,9 @@ impl<const EDITS: bool> CoreEngine<'_, true, EDITS> {
     pub(super) fn deliver_reply(&mut self, cap: &Capability, reply: Reply) -> Verdict {
         let ticket = cap.record.ticket();
         let (verdict, writes) = self.land_reply(cap, reply);
+        if let Some(key) = self.named.take() {
+            self.refused.push((self.turns.len() as u64, key));
+        }
         #[cfg(test)]
         if verdict == Verdict::CommitRefused && self.seed == crate::Seed::RefusalDropsProjection {
             self.last = None;
@@ -157,7 +160,6 @@ impl<const EDITS: bool> CoreEngine<'_, true, EDITS> {
             }
             _ => (None, true),
         };
-        let answered = value.is_some();
         let settled = session.settle_work(cap.record, value.clone());
         if let Ok(changed) = &settled {
             for &slot in changed {
@@ -186,19 +188,12 @@ impl<const EDITS: bool> CoreEngine<'_, true, EDITS> {
             // The spent request reported its failure in a following commit.
             self.publication.changed(false);
         }
-        // A valid app-source answer whose commit was refused journals the value kept.
-        if let (Err(_), false, false, true, Some(index)) =
-            (&settled, live, http, answered, resource)
+        // A solver's refusal keeps its name for the author.
+        if let Err(ActionError::Core(CoreVerdict::Refused(RefusalCause::Fault(
+            CoreFault::LayoutRefused(key),
+        )))) = &settled
         {
-            if let Some(kept) = session.resource_value(index) {
-                let mut text = String::new();
-                exact_core_plan::untyped(kept, &mut text);
-                writes.push(Write {
-                    slot: self.plan.str(self.plan.resources[index].name).to_owned(),
-                    value: text,
-                    source: None,
-                });
-            }
+            self.named = Some(key.key());
         }
         let verdict = match settled {
             _ if live => match settled {
@@ -208,7 +203,9 @@ impl<const EDITS: bool> CoreEngine<'_, true, EDITS> {
                 Err(ActionError::Core(CoreVerdict::Door(_))) => Verdict::UnknownCapability,
                 _ => Verdict::QueueFull,
             },
-            Ok(_) if !invalid => Verdict::Accepted,
+            // A reply of another kind or type than its work declares is refused as a reply.
+            _ if invalid => Verdict::ReplyRefused,
+            Ok(_) => Verdict::Accepted,
             _ => Verdict::CommitRefused,
         };
         (verdict, writes)

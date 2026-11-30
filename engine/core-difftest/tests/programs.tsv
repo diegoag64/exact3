@@ -19,7 +19,7 @@ corpus/options	8	0	0	0	3
 corpus/persist	0	0	0	0	4
 corpus/properties	10	0	0	1	10
 corpus/records	10	0	0	0	2
-corpus/resources	6	0	0	0	10
+corpus/resources	7	0	0	0	9
 corpus/routes	4	0	0	0	28
 corpus/rows	3	0	0	0	15
 corpus/shell	1	0	0	0	3
@@ -109,22 +109,22 @@ case	corpus/components	"corpus/components/provide-inject.contract: provided valu
 case	corpus/components	"corpus/components/provide-view-shadow.contract: a provided value keeps its defining scope under root view binders"	refused	opcode.LoadBound
 case	corpus/components	"corpus/components/slot-in-rows.contract: fills per row"	refused	opcode.Ge
 case	corpus/components	"corpus/components/state-fn.contract: state values leave function calls intact"	refused	slots.late
-case	corpus/components	"corpus/components/tab-eligibility.contract: literal panels defer across components and fills, stopping at a route"	refused	layout.flex-min-content
-case	corpus/components	"corpus/components/tab-eligibility.contract: literal panels defer across components and fills, stopping at a route (prerendered)"	refused	layout.flex-min-content
+case	corpus/components	"corpus/components/tab-eligibility.contract: literal panels defer across components and fills, stopping at a route"	refused	layout.positioned-paint-order
+case	corpus/components	"corpus/components/tab-eligibility.contract: literal panels defer across components and fills, stopping at a route (prerendered)"	refused	layout.positioned-paint-order
 case	corpus/components	"corpus/components/tab-list.contract: a virtualized panel keeps its for as its state owner"	refused	layout.positioned-paint-order
 case	corpus/components	"corpus/components/tab-list.contract: a virtualized panel keeps its for as its state owner (prerendered)"	refused	layout.positioned-paint-order
-case	corpus/components	"corpus/components/tab-order.contract: tab order finds the route and a held route beats aria-selected"	refused	layout.flex-min-content
-case	corpus/components	"corpus/components/tab-order.contract: tab order finds the route and a held route beats aria-selected (prerendered)"	refused	layout.flex-min-content
-case	corpus/components	"corpus/components/tab-order.contract: an unknown root key opens every panel"	refused	layout.flex-min-content
-case	corpus/components	"corpus/components/tab-order.contract: an unknown root key opens every panel (prerendered)"	refused	layout.flex-min-content
-case	corpus/components	"corpus/components/tab-order.contract: a panel opens when its tab leaves"	refused	layout.flex-min-content
-case	corpus/components	"corpus/components/tab-order.contract: a panel opens when its tab leaves (prerendered)"	refused	layout.flex-min-content
-case	corpus/components	"corpus/components/tab-panel-in-list.contract: a panel inside its tablist waits until its tab is chosen"	refused	layout.flex-min-content
-case	corpus/components	"corpus/components/tab-panel-in-list.contract: a panel inside its tablist waits until its tab is chosen (prerendered)"	refused	layout.flex-min-content
+case	corpus/components	"corpus/components/tab-order.contract: tab order finds the route and a held route beats aria-selected"	refused	layout.positioned-paint-order
+case	corpus/components	"corpus/components/tab-order.contract: tab order finds the route and a held route beats aria-selected (prerendered)"	refused	layout.positioned-paint-order
+case	corpus/components	"corpus/components/tab-order.contract: an unknown root key opens every panel"	refused	layout.positioned-paint-order
+case	corpus/components	"corpus/components/tab-order.contract: an unknown root key opens every panel (prerendered)"	refused	layout.positioned-paint-order
+case	corpus/components	"corpus/components/tab-order.contract: a panel opens when its tab leaves"	refused	layout.positioned-paint-order
+case	corpus/components	"corpus/components/tab-order.contract: a panel opens when its tab leaves (prerendered)"	refused	layout.positioned-paint-order
+case	corpus/components	"corpus/components/tab-panel-in-list.contract: a panel inside its tablist waits until its tab is chosen"	refused	layout.positioned-paint-order
+case	corpus/components	"corpus/components/tab-panel-in-list.contract: a panel inside its tablist waits until its tab is chosen (prerendered)"	refused	layout.positioned-paint-order
 case	corpus/components	"corpus/components/tab-panels.contract: first selection initializes state and revisits retain it"	refused	layout.positioned-paint-order
 case	corpus/components	"corpus/components/tab-panels.contract: first selection initializes state and revisits retain it (prerendered)"	refused	layout.positioned-paint-order
-case	corpus/components	"corpus/components/tab-rows.contract: selected rows initialize on first visit and survive reordering"	refused	layout.flex-min-content
-case	corpus/components	"corpus/components/tab-rows.contract: selected rows initialize on first visit and survive reordering (prerendered)"	refused	layout.flex-min-content
+case	corpus/components	"corpus/components/tab-rows.contract: selected rows initialize on first visit and survive reordering"	refused	layout.positioned-paint-order
+case	corpus/components	"corpus/components/tab-rows.contract: selected rows initialize on first visit and survive reordering (prerendered)"	refused	layout.positioned-paint-order
 case	corpus/components	"corpus/components/tail-call.contract: tail"	refused	slots.late
 case	corpus/components	"corpus/components/value-prop-fn.contract: value props leave function calls intact"	refused	slots.late
 case	corpus/components	"corpus/components/view-surface-names.contract: explored"	refused	node.Canvas
@@ -346,7 +346,7 @@ case	corpus/resources	"corpus/resources/nonfinite-args.contract: non-finite argu
 case	corpus/resources	"corpus/resources/pending-failed.contract: never pending"	refused	opcode.FailureResource
 case	corpus/resources	"corpus/resources/primitive.contract: requery on change"	equal
 case	corpus/resources	"corpus/resources/record-args.contract: args"	equal
-case	corpus/resources	"corpus/resources/resource-in-rows.contract: renders"	refused	layout.flex-min-content
+case	corpus/resources	"corpus/resources/resource-in-rows.contract: renders"	equal
 case	corpus/resources	"corpus/resources/select-outside.contract: a missing reply after an unsupported select is outside"	refused	completion.timers.interval_ms
 case	corpus/routes	"corpus/routes/binding-trap.contract: a handler can unset a bad href and recover"	refused	completion.timers.interval_ms
 case	corpus/routes	"corpus/routes/binding-trap.contract: a timer can unset a bad href and keep firing"	refused	completion.timers.interval_ms
@@ -684,14 +684,14 @@ case	corpus/typescript	"corpus/typescript/uppercase.contract: 'ᾳ'.toUpperCase(
 case	corpus/typescript	"corpus/typescript/uppercase.contract: 'ὀδυσσεύς'.toUpperCase()"	refused	stdlib.toUpperCase
 case	corpus/typescript	"corpus/typescript/uppercase.contract: 'i̇'.toUpperCase()"	refused	stdlib.toUpperCase
 case	corpus/views	"corpus/views/button-without-press.contract: a button without a press handler refuses and the next press runs"	equal
-case	corpus/views	"corpus/views/delete-row-components.contract: component props preserve list admission and the generated action"	refused	layout.button-box-fit
-case	corpus/views	"corpus/views/delete-row-components.contract: an enum argument is admitted as its string is"	refused	layout.button-box-fit
-case	corpus/views	"corpus/views/delete-row-contexts.contract: delete expands through regions in grouped and cell lists"	refused	layout.button-box-fit
-case	corpus/views	"corpus/views/delete-row-contexts.contract: authored attributes override a class's admission and nested lists start their own context"	refused	layout.button-box-fit
-case	corpus/views	"corpus/views/delete-row-contexts.contract: an authored grouped swipe takes precedence and a cell still expands delete"	refused	layout.button-box-fit
-case	corpus/views	"corpus/views/delete-row-contexts.contract: authored and class attributes override a grouped row's layout"	refused	layout.button-box-fit
-case	corpus/views	"corpus/views/delete-row-contexts.contract: delete outside an admitted row generates no button"	refused	layout.button-box-fit
-case	corpus/views	"corpus/views/delete-rows.contract: a row's delete button runs its action and respects its lock"	refused	layout.button-box-fit
+case	corpus/views	"corpus/views/delete-row-components.contract: component props preserve list admission and the generated action"	refused	layout.positioned-paint-order
+case	corpus/views	"corpus/views/delete-row-components.contract: an enum argument is admitted as its string is"	refused	layout.positioned-paint-order
+case	corpus/views	"corpus/views/delete-row-contexts.contract: delete expands through regions in grouped and cell lists"	refused	layout.positioned-paint-order
+case	corpus/views	"corpus/views/delete-row-contexts.contract: authored attributes override a class's admission and nested lists start their own context"	refused	layout.positioned-paint-order
+case	corpus/views	"corpus/views/delete-row-contexts.contract: an authored grouped swipe takes precedence and a cell still expands delete"	refused	layout.positioned-paint-order
+case	corpus/views	"corpus/views/delete-row-contexts.contract: authored and class attributes override a grouped row's layout"	refused	layout.positioned-paint-order
+case	corpus/views	"corpus/views/delete-row-contexts.contract: delete outside an admitted row generates no button"	refused	layout.positioned-paint-order
+case	corpus/views	"corpus/views/delete-rows.contract: a row's delete button runs its action and respects its lock"	refused	layout.positioned-paint-order
 case	corpus/views	"corpus/views/each-empty.contract: empty each"	equal
 case	corpus/views	"corpus/views/nested-regions.contract: regions"	refused	opcode.LoadBound
 case	corpus/views	"corpus/views/press-on-child.contract: direct dispatch to a label has no press handler"	equal
@@ -708,7 +708,7 @@ case	generated	"gen-5"	refused	command.stopSounds
 case	generated	"gen-6"	refused	command.stopSounds
 case	generated	"gen-7"	refused	opcode.Ge
 case	generated	"gen-8"	refused	command.setSounds
-case	generated	"gen-9"	refused	layout.flex-min-content
+case	generated	"gen-9"	refused	mutations.then
 case	generated	"gen-10"	refused	opcode.Le
 case	generated	"gen-11"	refused	command.sendMIDI
 case	generated	"gen-12"	refused	completion.timers.interval_ms
@@ -730,7 +730,7 @@ case	generated	"gen-27"	refused	completion.timers.interval_ms
 case	generated	"gen-28"	refused	command.sendMIDI
 case	generated	"gen-29"	refused	completion.timers.interval_ms
 case	generated	"gen-30"	refused	command.stopSounds
-case	generated	"gen-31"	refused	layout.flex-min-content
+case	generated	"gen-31"	refused	opcode.Le
 case	controls	"hello"	equal
 case	controls	"string-slot"	equal
 case	controls	"number-slot"	equal

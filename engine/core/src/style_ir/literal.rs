@@ -60,10 +60,23 @@ pub fn value(property: P, value: Literal<'_>) -> Option<V> {
         };
         return (n >= 0. && (n as f32).is_finite()).then_some(V::Factor((n as f32).to_bits()));
     }
-    if matches!(property, P::LEFT | P::RIGHT | P::TOP | P::BOTTOM) {
+    if matches!(
+        property,
+        P::LEFT
+            | P::RIGHT
+            | P::TOP
+            | P::BOTTOM
+            | P::MARGIN_TOP
+            | P::MARGIN_RIGHT
+            | P::MARGIN_BOTTOM
+            | P::MARGIN_LEFT
+    ) {
         let n = match value {
             Literal::Number(n) => n,
             Literal::Str("auto") => return Some(V::Auto),
+            Literal::Str(s) if s.ends_with('%') => {
+                return basis_points(s.strip_suffix('%')?).map(V::Percent);
+            }
             Literal::Str(s) => s.strip_suffix("px")?.parse().ok()?,
             Literal::Bool(_) => return None,
         };
@@ -105,7 +118,9 @@ pub fn value(property: P, value: Literal<'_>) -> Option<V> {
             Some(V::Keyword(1))
         }
         (P::POSITION, Literal::Str("absolute")) => Some(V::Keyword(2)),
-        (P::SHRINK, Literal::Number(n)) if n == 0. || (1. / 1048576. ..=1048576.).contains(&n) => {
+        (P::SHRINK | P::FLEX_GROW, Literal::Number(n))
+            if n == 0. || (1. / 1048576. ..=1048576.).contains(&n) =>
+        {
             Some(V::Factor((n as f32).to_bits()))
         }
         (
@@ -115,6 +130,7 @@ pub fn value(property: P, value: Literal<'_>) -> Option<V> {
             | P::MIN_HEIGHT
             | P::MAX_WIDTH
             | P::MAX_HEIGHT
+            | P::FLEX_BASIS
             | P::FONT_SIZE
             | P::PADDING
             | P::PAD_TOP
@@ -128,7 +144,13 @@ pub fn value(property: P, value: Literal<'_>) -> Option<V> {
             Literal::Number(n),
         ) => fixed(n, 64.).map(V::Length),
         (
-            P::WIDTH | P::HEIGHT | P::MIN_WIDTH | P::MIN_HEIGHT | P::MAX_WIDTH | P::MAX_HEIGHT,
+            P::WIDTH
+            | P::HEIGHT
+            | P::MIN_WIDTH
+            | P::MIN_HEIGHT
+            | P::MAX_WIDTH
+            | P::MAX_HEIGHT
+            | P::FLEX_BASIS,
             Literal::Str("auto"),
         ) => Some(V::Auto),
         (
@@ -138,6 +160,7 @@ pub fn value(property: P, value: Literal<'_>) -> Option<V> {
             | P::MIN_HEIGHT
             | P::MAX_WIDTH
             | P::MAX_HEIGHT
+            | P::FLEX_BASIS
             | P::PADDING
             | P::PAD_TOP
             | P::PAD_RIGHT
@@ -152,6 +175,7 @@ pub fn value(property: P, value: Literal<'_>) -> Option<V> {
             | P::MIN_HEIGHT
             | P::MAX_WIDTH
             | P::MAX_HEIGHT
+            | P::FLEX_BASIS
             | P::FONT_SIZE
             | P::PADDING
             | P::PAD_TOP
@@ -180,6 +204,7 @@ pub fn value(property: P, value: Literal<'_>) -> Option<V> {
             "block" => Display::Block,
             "flex" => Display::Flex,
             "none" => Display::None,
+            "grid" => Display::Grid,
             _ => return None,
         })),
         (P::FLEX_DIRECTION, Literal::Str(s)) => Some(V::FlexDirection(match s {

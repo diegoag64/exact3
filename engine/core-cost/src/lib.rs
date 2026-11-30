@@ -111,6 +111,7 @@ pub mod product {
             }
         };
     }
+    product!(hello, "/hello.plan", "/hello.links.rs");
     product!(rows, "/rows.plan", "/rows.links.rs");
     product!(scroll, "/scroll.plan", "/scroll.links.rs");
     product!(notes, "/notes.plan", "/notes.links.rs");

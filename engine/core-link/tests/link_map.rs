@@ -14,7 +14,7 @@ struct Product {
     links: &'static str,
 }
 
-const PRODUCTS: [Product; 11] = [
+const PRODUCTS: [Product; 13] = [
     Product {
         name: "state",
         contract: include_str!("fixtures/state.contract"),
@@ -70,6 +70,17 @@ const PRODUCTS: [Product; 11] = [
         contract: include_str!("fixtures/products/keyed.contract"),
         links: include_str!("fixtures/products/keyed.expr"),
     },
+    Product {
+        name: "grid",
+        contract: include_str!("fixtures/products/grid.contract"),
+        links: include_str!("fixtures/products/grid.expr"),
+    },
+    // Its one node is a text marked as a grid: a measured leaf, which no grid solver lays out.
+    Product {
+        name: "textgrid",
+        contract: include_str!("fixtures/products/textgrid.contract"),
+        links: include_str!("fixtures/products/textgrid.expr"),
+    },
 ];
 
 /// A family is the sections whose symbol path starts with `path`; a one-segment
@@ -84,8 +95,10 @@ struct Family {
 
 const ALL: &[&str] = &[
     "state", "style", "colour", "scroll", "link", "field", "flex", "source", "fetch", "branch",
-    "keyed",
+    "keyed", "grid", "textgrid",
 ];
+/// Plans with a button box.
+const BUTTONS: &[&str] = &[];
 /// Plans with state, actions or a property other than text need a session.
 const SESSIONS: &[&str] = &[
     "state", "colour", "link", "field", "source", "fetch", "branch", "keyed",
@@ -121,69 +134,61 @@ const FAMILIES: &[Family] = &[
         users: &["fetch"],
         bound: Some(16_000),
     },
-    // 10,832 B read on Linux before a text kept its lines only at its own rounded width,
-    // plus the 3,132 B that rule adds to this family in the arm64 macOS style product
-    // (16,916 against 13,784): the sum is not yet read on Linux.
-    Family {
-        path: &["exact_core", "layout_seam", "container"],
-        users: &["style", "scroll", "link", "flex", "branch", "keyed"],
-        bound: Some(10_832 + 3_132),
-    },
-    // The out-of-flow pass and a button box's centring link only into a product whose
-    // plan has an absolutely positioned box or a pressable without a destination.
-    Family {
-        path: &["exact_core", "layout_seam", "absolute"],
-        users: &[],
-        bound: None,
-    },
-    Family {
-        path: &["exact_core", "layout_seam", "button_box"],
-        users: &[],
-        bound: None,
-    },
+    // One layout path (LLP 1190 C4): every product whose plan has a node holds the driver,
+    // the solvers' job and block flow without its inline phase. The bounds are the
+    // measured maxima on Linux, the grid product's (85,519 and 197,261 B in a product
+    // without a second solver). The driver's 6,177 B over the earlier
+    // reading make a native button's captions boxes when it goes, keep their order, and
+    // restore a rolled-back turn's shared styles and captions; the job's 405 B give back
+    // a revalidation's answers when it is refused part-way and cut the calculation table.
     Family {
         path: &["exact_core_layout"],
-        users: &["style", "scroll", "link", "flex", "branch", "keyed"],
-        bound: Some(16_473),
+        users: ALL,
+        bound: Some(92_120),
     },
     Family {
         path: &["exact_layout"],
-        users: &["style", "scroll", "link", "flex", "branch", "keyed"],
-        bound: Some(134_257),
+        users: ALL,
+        bound: Some(201_050),
     },
     Family {
         path: &["exact_layout_block"],
-        users: &["style", "scroll", "link", "flex", "branch", "keyed"],
-        // The block solver measures a minimum text segment between its rounded run endpoints.
-        bound: Some(114_648),
+        users: ALL,
+        bound: Some(48_817),
     },
     Family {
         path: &["exact_layout_flex"],
         users: &["flex"],
-        bound: Some(69_977),
+        bound: Some(69_555),
     },
+    // No product links the solvers' inline phase or the text engine: every core text
+    // reaches the solvers as a measured leaf, which asks the host. Of the unit crate a
+    // grid holds the one function its tracks divide by.
     Family {
         path: &["exact_layout_unit"],
-        users: &["style", "link", "branch", "keyed"],
-        bound: Some(434),
+        users: &["grid"],
+        bound: Some(580),
     },
-    // An exception, bounded: the block solver's inline phase holds the text engine in
-    // every product whose plan has a node that can hold text, though every core text
-    // reaches the solver as a measured leaf. A plan with none links block flow without
-    // that phase.
     Family {
         path: &["exact_text"],
-        users: &["style", "link", "branch", "keyed"],
-        bound: Some(139_997),
+        users: &[],
+        bound: None,
     },
     Family {
         path: &["exact_text_tables"],
-        users: &["style", "link", "branch", "keyed"],
-        bound: Some(48_842),
+        users: &[],
+        bound: None,
     },
+    // A plan whose only solver is grid links grid, and neither flex nor the button
+    // frame: each is linked where a display form or a button box names it.
     Family {
         path: &["exact_layout_grid"],
-        users: &[],
+        users: &["grid"],
+        bound: Some(140_705),
+    },
+    Family {
+        path: &["exact_layout_block", "button"],
+        users: BUTTONS,
         bound: None,
     },
     Family {
@@ -671,8 +676,9 @@ fn a_family_over_its_bound_is_refused() {
         size,
     };
     for (product, path, bytes) in [
-        ("style", "exact_text", 139_997),
-        ("style", "exact_layout_block", 114_648),
+        ("style", "exact_core_layout", 92_120),
+        ("style", "exact_layout", 201_050),
+        ("style", "exact_layout_block", 48_817),
         ("source", "exact_core_data", 112_000),
         ("source", "exact_core_data::lower", 32_768),
         ("source", "exact_core_plan::state::data", 24_576),

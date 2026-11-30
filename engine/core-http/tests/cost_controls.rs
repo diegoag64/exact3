@@ -57,6 +57,7 @@ struct App {
 impl App {
     fn new(n: usize, rows: bool) -> Self {
         let mut session = CoreSession::new(199);
+        session.set_layout_factory(Some(exact_core_layout::driver_block_without_inline));
         let parent = session
             .turn(|t| {
                 let p =
@@ -373,7 +374,18 @@ fn extra_linear_row_work() {
                         a.session.turn(|t| t.apply_keyed(r)).unwrap();
                         Default::default()
                     });
-                    assert_eq!((s.visits, s.children, s.containers), (2, 2, 0));
+                    // A move by one place dirties the column, which is laid out again:
+                    // one box, and a question to each of its `n` rows, every one
+                    // answered from the job's cache without laying a row out. Its size
+                    // stands, so the layout stops there and no root is laid out from
+                    // the top. The two rows that moved are the row updates. Asking only
+                    // those two needs the column's solver to keep its item table
+                    // between runs (LLP 1190 C4); until it does the count is `n`,
+                    // pinned here so that it cannot grow unseen.
+                    assert_eq!(
+                        (s.visits, s.children, s.containers, s.measured),
+                        (2, n as u64, 0, 1)
+                    );
                     assert_eq!(
                         a.session.reader().child_order(a.parent).get(i as u32 - 1),
                         Some(id)
@@ -391,6 +403,11 @@ fn extra_linear_row_work() {
                         rate,
                     );
                 }
+                // The moves left the rows out of the reply's order: restore it, so the
+                // replies measured below are equal ones.
+                let cap = a.issue();
+                a.reply(cap, &b);
+                a.present();
             } else {
                 let frame = a.detail();
                 let s = a.measure(|a| {

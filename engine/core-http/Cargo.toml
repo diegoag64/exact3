@@ -7,3 +7,6 @@ publish = false
 
 [dependencies]
 exact-core = { path = "../core" }
+
+[dev-dependencies]
+exact-core-layout = { path = "../core-layout" }

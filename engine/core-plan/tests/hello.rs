@@ -92,12 +92,10 @@ fn explicit_content_width_with_padding_requires_content_box() {
 }
 
 #[test]
-fn a_box_line_shrinks_on_each_axis_and_an_unmeasured_subtree_is_refused() {
+fn a_box_line_shrinks_on_each_axis_including_stretched_nested_column() {
     let missing = |source: &str| {
-        exact_core_link::admit(&compile(source))
-            .unwrap()
-            .missing
-            .contains_key("layout.flex-shrink")
+        let admission = exact_core_link::admit(&compile(source)).unwrap();
+        admission.missing.keys().any(|k| k.starts_with("layout."))
     };
     let row =
         "component App\n  view\n    row width=100\n      view width=80\n      view width=80\n";
@@ -109,52 +107,69 @@ fn a_box_line_shrinks_on_each_axis_and_an_unmeasured_subtree_is_refused() {
     let fixed = column.replace("column", "column height=100");
     assert!(!missing(&fixed));
     assert_eq!(layout(&compile(&fixed))[1].height, 50 * 64);
-    // A row's stretch can give an automatic column a definite height.
-    assert!(missing(
-        "component App\n  view\n    row height=100\n      column\n        view height=80\n        view height=80\n"
-    ));
+    // A row's stretch gives an automatic column a definite height; delegated flex shrinks both items.
+    let nested = "component App\n  view\n    row height=100\n      column\n        view height=80\n        view height=80\n";
+    assert!(!missing(nested));
+    assert_eq!(layout(&compile(nested))[2].height, 50 * 64);
 }
 
 /// A column item whose height is automatic, whose overflow is visible and which has no
 /// limits has its content height as its automatic minimum, so it cannot shrink: a column
-/// of such items that overflows its height, or loses a unit through its padding, keeps
-/// every item at its base size and is admitted. An item that can shrink keeps the key.
+/// of such items that overflows its height keeps every one at its base size. An item
+/// that can shrink (a declared height, a scroll port) takes the whole deficit, and a
+/// zero shrink factor keeps it.
 #[test]
-fn a_column_whose_items_cannot_shrink_is_admitted_and_one_that_can_is_refused() {
-    let missing = |source: &str| {
-        exact_core_link::admit(&compile(source))
-            .unwrap()
-            .missing
-            .contains_key("layout.flex-shrink")
+fn a_column_item_keeps_its_content_height_and_one_that_can_shrink_gives_way() {
+    let admitted = |source: &str| {
+        let missing = exact_core_link::admit(&compile(source)).unwrap().missing;
+        assert!(missing.is_empty(), "{source}: {missing:?}");
+        layout(&compile(source))
     };
+    let heights =
+        |source: &str| -> Vec<i32> { admitted(source).iter().map(|r| r.height / 64).collect() };
     let items = "      text \"one\" font-size=13\n      column\n        text \"two\"\n";
     let definite = format!("component App\n  view\n    column height=10 gap=8\n{items}");
     let padded = format!("component App\n  view\n    column gap=8 padding=5\n{items}");
-    assert!(!missing(&definite));
-    assert!(!missing(&padded));
-    for item in [
-        "      view height=12\n",
-        "      scroll height=30\n        text \"in a port\"\n",
-        "      view max-height=40\n        text \"limited\"\n",
+    assert_eq!(heights(&definite), [10, 13, 16, 16]);
+    assert_eq!(heights(&padded), [47, 13, 16, 16]);
+    for (item, own, shrunk) in [
+        ("      view height=12\n", 12, 0),
+        (
+            "      scroll height=30\n        text \"in a port\"\n",
+            30,
+            0,
+        ),
+        (
+            "      view max-height=40\n        text \"limited\"\n",
+            16,
+            16,
+        ),
+        ("      view height=12 flex-shrink=0\n", 12, 12),
     ] {
-        assert!(missing(&format!("{definite}{item}")), "{item}");
-        assert!(missing(&format!("{padded}{item}")), "{item}");
+        assert_eq!(
+            heights(&format!("{definite}{item}"))[..5],
+            [10, 13, 16, 16, shrunk]
+        );
+        assert_eq!(
+            heights(&format!("{padded}{item}"))[..5],
+            [47 + 8 + own, 13, 16, 16, own]
+        );
     }
-    assert!(!missing(&format!(
-        "{definite}      view height=12 flex-shrink=0\n"
-    )));
-    // A region's items are read where the region fills its parent.
+    // A region's items are laid out where the region fills its parent.
     let repeated = "component App\n  view\n    column height=10\n      for item in [\"a\", \"b\"] key=item\n        view height=12\n";
-    assert!(missing(repeated));
-    assert!(!missing(&repeated.replace("view height=12", "text item")));
+    assert_eq!(heights(repeated), [10, 5, 5]);
+    assert_eq!(
+        heights(&repeated.replace("view height=12", "text item")),
+        [10, 16, 16]
+    );
 }
 
-/// A pressable without a destination is the current engine's button box: a block one
-/// centres its content safely in a definite height, a flex one does not, and one whose
-/// width would be its fit-content width is refused, as is one whose destination is
-/// computed.
+/// A pressable without a destination is a button box: a block one centres its content
+/// safely in a definite height, a flex one lays out as any flex container, and one whose
+/// width is automatic takes its fit-content width outside a stretching column. One whose
+/// destination is computed is a button or a link only at run time and is refused.
 #[test]
-fn a_button_box_centres_its_content_and_its_fit_content_width_is_refused() {
+fn a_button_box_centres_its_content_and_fits_it() {
     let keys = |source: &str| exact_core_link::admit(&compile(source)).unwrap().missing;
     let source = |parent: &str, button: &str| {
         format!("component App\n  view\n    {parent}\n      button press=go appearance=\"none\"{button}\n        text \"Go\"\n  action go\n")
@@ -173,78 +188,74 @@ fn a_button_box_centres_its_content_and_its_fit_content_width_is_refused() {
     let flex = layout(&compile(&source("column", " height=60 display=\"flex\"")));
     assert_eq!(flex[2].y, 0, "a flex button lays out as any flex container");
     assert!(keys(&source("column", " width=120")).is_empty());
-    for (parent, button) in [
-        ("view", ""),
-        ("column align-items=\"center\"", ""),
-        ("row", ""),
+    // "Go" is 16 units wide at the fixtures' half-size advance.
+    for (parent, x) in [
+        ("view", 0),
+        ("column align-items=\"center\"", 152),
+        ("row", 0),
     ] {
-        let missing = keys(&source(parent, button));
-        assert!(
-            missing.contains_key("layout.button-box-fit"),
-            "{parent}: {missing:?}"
-        );
+        let fitted = source(parent, "");
+        assert!(keys(&fitted).is_empty(), "{parent}: {:?}", keys(&fitted));
+        let button = layout(&compile(&fitted))[1];
+        assert_eq!((button.x, button.width), (x * 64, 16 * 64), "{parent}");
     }
     let computed = "component App\n  state to = \"/a\"\n  view\n    column\n      link href=to\n        text \"Go\"\n";
     assert!(keys(computed).contains_key("layout.button-table-item"));
 }
 
-/// An absolutely positioned box is out of flow and placed at its insets in its parent's
-/// box, where that box is its containing block: the document root or a positioned box
-/// of definite size without a border. Other containing blocks, inset forms and in-flow
-/// neighbours stay refused, each by its own key.
+/// An absolutely positioned box is out of flow and placed at its insets in its
+/// containing block: the nearest positioned ancestor's padding box, or the viewport.
+/// Its frame is published relative to its parent. A box sized by neither its insets nor
+/// a declaration shrinks to fit its content.
 #[test]
-fn an_absolute_box_is_placed_at_its_insets_and_other_forms_are_refused() {
+fn an_absolute_box_is_placed_at_its_insets_in_its_containing_block() {
     let keys = |source: &str| exact_core_link::admit(&compile(source)).unwrap().missing;
     let page = |block: &str, boxes: &str| format!("component App\n  view\n    {block}\n{boxes}");
     let root = "main width=\"100%\" height=\"100%\"";
     let inset = "      column position=\"absolute\" top=10 right=30 bottom=40 left=20\n        text \"in\"\n";
     let sized = "      view position=\"absolute\" top=5 left=6 width=100 height=50\n";
-    let source = page(root, &format!("{inset}{sized}"));
-    assert!(keys(&source).is_empty(), "{:?}", keys(&source));
-    let rects = layout(&compile(&source));
     let r = |x: i32, y: i32, w: i32, h: i32| (x * 64, y * 64, w * 64, h * 64);
-    let got = |i: usize| (rects[i].x, rects[i].y, rects[i].width, rects[i].height);
-    assert_eq!(got(0), r(0, 0, 320, 640));
-    assert_eq!(got(1), r(20, 10, 270, 590), "sized by its insets");
+    let frames = |source: &str| -> Vec<(i32, i32, i32, i32)> {
+        assert!(keys(source).is_empty(), "{source}: {:?}", keys(source));
+        layout(&compile(source))
+            .iter()
+            .map(|f| (f.x, f.y, f.width, f.height))
+            .collect()
+    };
+    let got = frames(&page(root, &format!("{inset}{sized}")));
+    assert_eq!(got[0], r(0, 0, 320, 640));
+    assert_eq!(got[1], r(20, 10, 270, 590), "sized by its insets");
     assert_eq!(
-        got(3),
+        got[3],
         r(6, 5, 100, 50),
         "sized by its own size, out of flow"
     );
-    // Leaf boxes alone under the root: items a container job would lay out in flow.
     let leaves = page(
         root,
         &format!("{sized}      view position=\"absolute\" inset=40\n"),
     );
-    assert!(keys(&leaves).is_empty(), "{:?}", keys(&leaves));
-    let rects = layout(&compile(&leaves));
-    let got = |i: usize| (rects[i].x, rects[i].y, rects[i].width, rects[i].height);
-    assert_eq!(got(1), r(6, 5, 100, 50));
-    assert_eq!(got(2), r(40, 40, 240, 560), "out of any job's flow");
-    let refused = |source: String, key: &str| {
-        let missing = keys(&source);
-        assert!(missing.contains_key(key), "{key}: {missing:?}");
-    };
+    let got = frames(&leaves);
+    assert_eq!(got[1], r(6, 5, 100, 50));
+    assert_eq!(got[2], r(40, 40, 240, 560));
     let auto = "      column position=\"absolute\" top=5 left=6\n        text \"in\"\n";
-    refused(page(root, auto), "layout.absolute-geometry");
+    assert_eq!(
+        frames(&page(root, auto))[1],
+        r(6, 5, 16, 16),
+        "shrinks to fit"
+    );
+    // Under a static parent the containing block is the viewport; under a positioned
+    // one, that parent.
     let nested: String = inset.lines().map(|l| format!("  {l}\n")).collect();
     let static_block = "column width=\"100%\" height=\"100%\"\n      column width=200 height=300";
-    refused(
-        page(static_block, &nested),
-        "layout.absolute-containing-block",
-    );
+    assert_eq!(frames(&page(static_block, &nested))[2], r(20, 10, 270, 590));
     let relative = "column width=\"100%\" height=\"100%\"\n      column width=200 height=300 position=\"relative\"";
-    let inner = keys(&page(relative, &nested));
-    assert!(
-        !inner.contains_key("layout.absolute-containing-block"),
-        "{inner:?}"
+    assert_eq!(frames(&page(relative, &nested))[2], r(20, 10, 150, 250));
+    // A box in flow beside it keeps its place.
+    let beside = frames(&page(root, &format!("{inset}      text \"in flow\"\n")));
+    assert_eq!(
+        (beside[1], beside[3]),
+        (r(20, 10, 270, 590), r(0, 0, 320, 16))
     );
-    refused(
-        page(root, &format!("{inset}      text \"in flow\"\n")),
-        "layout.positioned-paint-order",
-    );
-    let bordered = "main width=\"100%\" height=\"100%\" border-width=2 border-style=\"solid\"";
-    refused(page(bordered, inset), "layout.absolute-containing-block");
 }
 
 #[test]

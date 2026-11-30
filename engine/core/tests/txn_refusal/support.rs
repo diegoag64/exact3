@@ -46,6 +46,7 @@ pub fn length(n: i32) -> Option<StyleOperand> {
 impl Fixture {
     pub fn new(n: u32) -> Self {
         let mut s = CoreSession::new(10);
+        s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
         let source = s.source(Int(16)).unwrap();
         let divisor = s.source(Int(0)).unwrap();
         let binding = s.derive(Expr::Divide(source, divisor)).unwrap();

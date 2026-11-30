@@ -51,6 +51,14 @@ impl FromStr for AuthoredPercentage {
 }
 
 impl AuthoredPercentage {
+    /// Construct from basis points where `10_000` equals `100%`.
+    pub const fn from_basis_points(basis_points: i32) -> Self {
+        Self {
+            coefficient: basis_points as i64,
+            exponent: -4,
+        }
+    }
+
     /// The nearest binary fraction, for bounds that need no exact units.
     pub fn fraction(self) -> f64 {
         self.coefficient as f64 * 10f64.powi(self.exponent)

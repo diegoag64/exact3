@@ -364,7 +364,12 @@ fn a_border_width_without_its_style_has_no_frame_or_paint() {
         let (mut core, mut interim) = hosts(&plan, false).unwrap();
         let mut run = Run::default();
         open(&mut run, &mut core, &mut interim);
-        assert_eq!(run.class(), 0, "{:?} {:?}", run.other, run.geometry);
+        assert!(
+            run.class() < 2,
+            "{:?} {:?}",
+            run.other.as_ref().or(run.summed.as_ref()),
+            run.geometry
+        );
         let charged = contract::compile(&source.replace("padding=3", "padding=10")).unwrap();
         let (mut seeded, _) = hosts(&charged, false).unwrap();
         let (_, mut reference) = hosts(&plan, false).unwrap();

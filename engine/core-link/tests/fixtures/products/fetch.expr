@@ -8,8 +8,7 @@ exact_core_plan::Links {
         _ => Err("unlinked Contract body; regenerate the evaluator links".into()),
     },
     run: Some(exact_core_eval::run),
-    layout: None,
-    inline: true,
+    layout: Some(exact_core_layout::driver_block_without_inline),
     routes: None,
     regions: None,
     clips: None,
@@ -17,5 +16,4 @@ exact_core_plan::Links {
     data: Some(exact_core_plan::SOURCES),
     fetches: Some(exact_core_fetch::FETCHES),
     theme: None,
-    placement: &exact_core::layout_seam::Placement { absolute: None, button_boxes: None },
 }

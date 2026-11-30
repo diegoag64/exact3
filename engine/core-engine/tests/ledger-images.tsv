@@ -1,122 +1,124 @@
 script	equal	unit	differs	joint_refusal	key_refusal
-hello	1	0	0	0	0
-oracle	255	2	0	2	530
-plans	20	0	0	0	70
-hello	hello	equal	applied scenes agree
-plan	hello/app	equal	applied scenes agree
+hello	0	1	0	0	0
+oracle	15	225	18	2	529
+plans	4	14	4	0	68
+hello	hello	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+plan	hello/app	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 plan	notes/app	equal	applied scenes agree
-plan	web-fixture/back-hint/app	equal	applied scenes agree
-plan	web-fixture/counter/app	equal	applied scenes agree
-plan	web-fixture/draft/app	equal	applied scenes agree
-plan	web-fixture/form/items/app	equal	applied scenes agree
+plan	web-fixture/back-hint/app	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+plan	web-fixture/counter/app	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+plan	web-fixture/draft/app	differs	open	node 1 height: core 168.421875, interim 168.39999389648438, a unit a measured text
+plan	web-fixture/form/items/app	unit	open	node 1 height: core 70.8125, interim 70.80000305175781
 plan	web-fixture/pages/app	equal	applied scenes agree
+plan	web-fixture/requests/joined-handler-index.contract	unit	open	node 2 height: core 19.203125, interim 19.200000762939453
 plan	web-fixture/requests/joined-index.contract	equal	applied scenes agree
-plan	web-fixture/requests/resource.contract	equal	applied scenes agree
-plan	web-fixture/requests/reuse.contract	equal	applied scenes agree
-plan	web-fixture/routes/gates/app	equal	applied scenes agree
-plan	web-fixture/routes/gates/boolean.contract	equal	applied scenes agree
-plan	web-fixture/routes/navigate/app	equal	applied scenes agree
-plan	web-fixture/src3-constructors/app	equal	applied scenes agree
-plan	web-fixture/turn-shop/push-retained/app	equal	applied scenes agree
-plan	web-fixture/turn-startup/independent/app	equal	applied scenes agree
+plan	web-fixture/requests/resource.contract	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+plan	web-fixture/requests/reuse.contract	differs	open	node 1 height: core 270.421875, interim 270.3999938964844, a unit a measured text
+plan	web-fixture/routes/gates/app	unit	open	node 1 height: core 212.8125, interim 212.8000030517578
+plan	web-fixture/routes/gates/boolean.contract	unit	open	node 1 height: core 91.609375, interim 91.60000610351563
+plan	web-fixture/routes/navigate/app	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+plan	web-fixture/src3-constructors/app	unit	open	node 1 height: core 72.40625, interim 72.4000015258789
+plan	web-fixture/tabs/app	differs	open	node 1 height: core 192.03125, interim 191.99998474121094, a unit a measured text
+plan	web-fixture/turn-shop/push-retained/app	differs	open	node 1 height: core 459.625, interim 459.60003662109375, a unit a measured text
+plan	web-fixture/turn-startup/independent/app	unit	open	node 1 height: core 427.203125, interim 427.20001220703125
 plan	web-fixture/turn-startup/owned-visit/app	equal	applied scenes agree
-plan	web-fixture/turn-startup/slots/app	equal	applied scenes agree
-plan	web-fixture/wprops/navigation.contract	equal	applied scenes agree
-plan	web-fixture/wprops/state.contract	equal	applied scenes agree
-corpus/actions	corpus/actions/calls/chain.contract: chain	equal	applied scenes agree
-corpus/actions	corpus/actions/calls/prop-row.contract: prop call in a row	equal	applied scenes agree
-corpus/actions	corpus/actions/calls/sequence.contract: positions	equal	applied scenes agree
-corpus/actions	corpus/actions/calls/shadow.contract: shadow	equal	applied scenes agree
-corpus/actions	corpus/actions/calls/trap.contract: nothing lands	equal	applied scenes agree
-corpus/actions	corpus/actions/input-change.contract: typing	equal	applied scenes agree
-corpus/actions	corpus/actions/input-change.contract: retype replaces	equal	applied scenes agree
-corpus/actions	corpus/actions/input-change.contract: tap an input does nothing	equal	applied scenes agree
-corpus/actions	corpus/actions/last-write-wins.contract: last write wins, reads see pre-state	equal	applied scenes agree
-corpus/actions	corpus/actions/last-write-wins.contract: read after write sees old value	equal	applied scenes agree
-corpus/actions	corpus/actions/last-write-wins.contract: chain uses pre-state throughout	equal	applied scenes agree
-corpus/actions	corpus/actions/last-write-wins.contract: three writes	equal	applied scenes agree
-corpus/actions	corpus/actions/let.contract: local after write sees pre-state	equal	applied scenes agree
-corpus/actions	corpus/actions/let.contract: block scoping	equal	applied scenes agree
-corpus/actions	corpus/actions/let.contract: let chain	equal	applied scenes agree
-corpus/actions	corpus/actions/match-first.contract: scan	equal	applied scenes agree
-corpus/actions	corpus/actions/params.contract: curried args	equal	applied scenes agree
-corpus/actions	corpus/actions/params.contract: args track state	equal	applied scenes agree
-corpus/actions	corpus/actions/params.contract: bool arg	equal	applied scenes agree
-corpus/actions	corpus/actions/record-param.contract: record params	equal	applied scenes agree
-corpus/actions	corpus/actions/refused-taps.contract: missing testId	equal	applied scenes agree
-corpus/actions	corpus/actions/refused-taps.contract: element without handler	equal	applied scenes agree
-corpus/actions	corpus/actions/refused-taps.contract: type into a button	equal	applied scenes agree
-corpus/actions	corpus/actions/refused-taps.contract: conditional element	equal	applied scenes agree
-corpus/actions	corpus/actions/swap.contract: swap	equal	applied scenes agree
-corpus/actions	corpus/actions/swap.contract: derive read in action is pre-state	equal	applied scenes agree
-corpus/components	corpus/components/child-derive-nonfinite.contract: child derive goes infinite	equal	applied scenes agree
-corpus/components	corpus/components/deep-derive.contract: deep	equal	applied scenes agree
-corpus/components	corpus/components/fn-binders.contract: binders preserve function calls and handlers still call the action	equal	applied scenes agree
+plan	web-fixture/turn-startup/slots/app	unit	open	node 1 height: core 144.8125, interim 144.8000030517578
+plan	web-fixture/wprops/navigation.contract	unit	open	node 1 height: core 566.40625, interim 566.4000244140625
+plan	web-fixture/wprops/state.contract	unit	open	node 1 height: core 73.203125, interim 73.19999694824219
+corpus/actions	corpus/actions/calls/chain.contract: chain	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/actions	corpus/actions/calls/prop-row.contract: prop call in a row	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/actions	corpus/actions/calls/sequence.contract: positions	unit	open	node 1 height: core 189.203125, interim 189.1999969482422
+corpus/actions	corpus/actions/calls/shadow.contract: shadow	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/actions	corpus/actions/calls/trap.contract: nothing lands	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/actions	corpus/actions/input-change.contract: typing	unit	open	node 1 height: core 76.8125, interim 76.80000305175781
+corpus/actions	corpus/actions/input-change.contract: retype replaces	unit	open	node 1 height: core 76.8125, interim 76.80000305175781
+corpus/actions	corpus/actions/input-change.contract: tap an input does nothing	unit	open	node 1 height: core 76.8125, interim 76.80000305175781
+corpus/actions	corpus/actions/last-write-wins.contract: last write wins, reads see pre-state	unit	open	node 1 height: core 155.203125, interim 155.1999969482422
+corpus/actions	corpus/actions/last-write-wins.contract: read after write sees old value	unit	open	node 1 height: core 155.203125, interim 155.1999969482422
+corpus/actions	corpus/actions/last-write-wins.contract: chain uses pre-state throughout	unit	open	node 1 height: core 155.203125, interim 155.1999969482422
+corpus/actions	corpus/actions/last-write-wins.contract: three writes	unit	open	node 1 height: core 155.203125, interim 155.1999969482422
+corpus/actions	corpus/actions/let.contract: local after write sees pre-state	unit	open	node 1 height: core 155.203125, interim 155.1999969482422
+corpus/actions	corpus/actions/let.contract: block scoping	unit	open	node 1 height: core 155.203125, interim 155.1999969482422
+corpus/actions	corpus/actions/let.contract: let chain	unit	open	node 1 height: core 155.203125, interim 155.1999969482422
+corpus/actions	corpus/actions/match-first.contract: scan	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/actions	corpus/actions/params.contract: curried args	unit	open	node 1 height: core 208.40625, interim 208.39999389648438
+corpus/actions	corpus/actions/params.contract: args track state	unit	open	node 1 height: core 208.40625, interim 208.39999389648438
+corpus/actions	corpus/actions/params.contract: bool arg	unit	open	node 1 height: core 208.40625, interim 208.39999389648438
+corpus/actions	corpus/actions/record-param.contract: record params	unit	open	node 1 height: core 155.203125, interim 155.1999969482422
+corpus/actions	corpus/actions/refused-taps.contract: missing testId	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/actions	corpus/actions/refused-taps.contract: element without handler	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/actions	corpus/actions/refused-taps.contract: type into a button	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/actions	corpus/actions/refused-taps.contract: conditional element	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/actions	corpus/actions/swap.contract: swap	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
+corpus/actions	corpus/actions/swap.contract: derive read in action is pre-state	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
+corpus/components	corpus/components/child-derive-nonfinite.contract: child derive goes infinite	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/components	corpus/components/deep-derive.contract: deep	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/components	corpus/components/fn-binders.contract: binders preserve function calls and handlers still call the action	differs	open	node 1 height: core 168.421875, interim 168.39999389648438, a unit a measured text
 corpus/components	corpus/components/hidden-resets-state.contract: hide and show resets the count	equal	applied scenes agree
-corpus/components	corpus/components/prop-event-time.contract: a bound prop follows its argument; a handler reads at its event	equal	applied scenes agree
-corpus/components	corpus/components/prop-sharing-refused.contract: a shared prop refusal unsets only its display binding	equal	applied scenes agree
-corpus/components	corpus/components/props.contract: props follow	equal	applied scenes agree
-corpus/components	corpus/components/provide-inject.contract: provided values	equal	applied scenes agree
-corpus/counter.contract	corpus/counter.contract: increments	equal	applied scenes agree
-corpus/derives	corpus/derives/chain.contract: chain	equal	applied scenes agree
-corpus/derives	corpus/derives/chain.contract: propagates	equal	applied scenes agree
-corpus/derives	corpus/derives/root-derive-nonfinite.contract: root derive refuses	equal	applied scenes agree
+corpus/components	corpus/components/prop-event-time.contract: a bound prop follows its argument; a handler reads at its event	differs	open	node 1 height: core 372.421875, interim 372.4000244140625, a unit a measured text
+corpus/components	corpus/components/prop-sharing-refused.contract: a shared prop refusal unsets only its display binding	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/components	corpus/components/props.contract: props follow	unit	open	node 1 height: core 91.609375, interim 91.60000610351563
+corpus/components	corpus/components/provide-inject.contract: provided values	unit	open	node 1 height: core 72.40625, interim 72.4000015258789
+corpus/counter.contract	corpus/counter.contract: increments	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
+corpus/derives	corpus/derives/chain.contract: chain	unit	open	node 1 height: core 106.40625, interim 106.4000015258789
+corpus/derives	corpus/derives/chain.contract: propagates	unit	open	node 1 height: core 106.40625, interim 106.4000015258789
+corpus/derives	corpus/derives/root-derive-nonfinite.contract: root derive refuses	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
 corpus/edge	corpus/edge/action-body-now.contract: body reads the clock	equal	applied scenes agree
-corpus/edge	corpus/edge/argument-nonfinite.contract: non-finite arguments are refused	equal	applied scenes agree
-corpus/edge	corpus/edge/body-reads-clock-derive.contract: the body reads the pre-state	equal	applied scenes agree
+corpus/edge	corpus/edge/argument-nonfinite.contract: non-finite arguments are refused	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
+corpus/edge	corpus/edge/body-reads-clock-derive.contract: the body reads the pre-state	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
 corpus/edge	corpus/edge/handler-arg-now.contract: argument reads the clock	equal	applied scenes agree
-corpus/edge	corpus/edge/input-handler-not-change.contract: events	equal	applied scenes agree
-corpus/edge	corpus/edge/open-list-slot.contract: list slot	equal	applied scenes agree
-corpus/edge	corpus/edge/resource-arg-signed-zero.contract: negate the argument	equal	applied scenes agree
-corpus/edge	corpus/edge/resource-chain.contract: chain settles	equal	applied scenes agree
-corpus/edge	corpus/edge/row-key-signed-zero.contract: a retained position changing to negative zero rechecks its key	equal	applied scenes agree
-corpus/edge	corpus/edge/tap-child-of-button.contract: tap the button	unit	open	node 5 width: core 38.40625, interim 38.400001525878906
-corpus/edge	corpus/edge/tap-child-of-button.contract: tap a child text	unit	open	node 5 width: core 38.40625, interim 38.400001525878906
-corpus/edge	corpus/edge/tostring-shortest-tie.contract: tie goes to even digit	equal	applied scenes agree
-corpus/fns	corpus/fns/records-options.contract: fn records	equal	applied scenes agree
-corpus/format	corpus/format/to-fixed.contract: values	equal	applied scenes agree
-corpus/format	corpus/format/to-fixed.contract: changed	equal	applied scenes agree
-corpus/lists	corpus/lists/construct.contract: construct	equal	applied scenes agree
-corpus/lists	corpus/lists/equality.contract: list equality	equal	applied scenes agree
-corpus/lists	corpus/lists/flat.contract: one level, in order	equal	applied scenes agree
-corpus/lists	corpus/lists/join.contract: joins	equal	applied scenes agree
-corpus/lists	corpus/lists/literals.contract: literals	equal	applied scenes agree
-corpus/lists	corpus/lists/map-filter.contract: list properties	equal	applied scenes agree
-corpus/lists	corpus/lists/positions.contract: positions	equal	applied scenes agree
-corpus/lists	corpus/lists/range.contract: counts from zero	equal	applied scenes agree
-corpus/lists	corpus/lists/range.contract: a count that is not whole refuses the commit	equal	applied scenes agree
-corpus/lists	corpus/lists/range.contract: past the bound	equal	applied scenes agree
-corpus/logic	corpus/logic/bool-ops.contract: ff	equal	applied scenes agree
-corpus/logic	corpus/logic/bool-ops.contract: tf	equal	applied scenes agree
-corpus/logic	corpus/logic/bool-ops.contract: ft	equal	applied scenes agree
-corpus/logic	corpus/logic/bool-ops.contract: tt	equal	applied scenes agree
-corpus/logic	corpus/logic/compare-strings.contract: equal	equal	applied scenes agree
-corpus/logic	corpus/logic/compare-strings.contract: edits	equal	applied scenes agree
-corpus/logic	corpus/logic/short-circuit.contract: zero	equal	applied scenes agree
-corpus/logic	corpus/logic/short-circuit.contract: nonzero	equal	applied scenes agree
-corpus/numbers	corpus/numbers/ceil-round.contract: values	equal	applied scenes agree
-corpus/numbers	corpus/numbers/ceil-round.contract: negative, integer, fraction	equal	applied scenes agree
-corpus/numbers	corpus/numbers/magnitudes.contract: magnitudes	equal	applied scenes agree
-corpus/numbers	corpus/numbers/print-stress.contract: printed as JavaScript prints	equal	applied scenes agree
-corpus/numbers	corpus/numbers/print.contract: boot prints	equal	applied scenes agree
-corpus/numbers	corpus/numbers/print.contract: grow refused: maxd would overflow to Infinity	equal	applied scenes agree
-corpus/numbers	corpus/numbers/print.contract: shrink by ten	equal	applied scenes agree
+corpus/edge	corpus/edge/input-handler-not-change.contract: events	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
+corpus/edge	corpus/edge/open-list-slot.contract: list slot	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
+corpus/edge	corpus/edge/resource-arg-signed-zero.contract: negate the argument	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/edge	corpus/edge/resource-chain.contract: chain settles	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
+corpus/edge	corpus/edge/row-key-signed-zero.contract: a retained position changing to negative zero rechecks its key	unit	open	node 1 height: core 72.40625, interim 72.4000015258789
+corpus/edge	corpus/edge/tap-child-of-button.contract: tap the button	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+corpus/edge	corpus/edge/tap-child-of-button.contract: tap a child text	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+corpus/edge	corpus/edge/tostring-shortest-tie.contract: tie goes to even digit	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+corpus/fns	corpus/fns/records-options.contract: fn records	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
+corpus/format	corpus/format/to-fixed.contract: values	differs	open	node 7 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/format	corpus/format/to-fixed.contract: changed	differs	open	node 7 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/lists	corpus/lists/construct.contract: construct	unit	open	node 1 height: core 140.40625, interim 140.39999389648438
+corpus/lists	corpus/lists/equality.contract: list equality	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/lists	corpus/lists/flat.contract: one level, in order	unit	open	node 1 height: core 125.609375, interim 125.60000610351563
+corpus/lists	corpus/lists/join.contract: joins	unit	open	node 1 height: core 76.8125, interim 76.80000305175781
+corpus/lists	corpus/lists/literals.contract: literals	unit	open	node 1 height: core 106.40625, interim 106.4000015258789
+corpus/lists	corpus/lists/map-filter.contract: list properties	differs	open	node 1 height: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/lists	corpus/lists/positions.contract: positions	unit	open	node 1 height: core 140.40625, interim 140.39999389648438
+corpus/lists	corpus/lists/range.contract: counts from zero	differs	tap "five"	node 1 height: core 304.421875, interim 304.3999938964844, a unit a measured text
+corpus/lists	corpus/lists/range.contract: a count that is not whole refuses the commit	unit	open	node 1 height: core 266.015625, interim 266.0
+corpus/lists	corpus/lists/range.contract: past the bound	unit	open	node 1 height: core 266.015625, interim 266.0
+corpus/logic	corpus/logic/bool-ops.contract: ff	unit	open	node 1 height: core 106.40625, interim 106.4000015258789
+corpus/logic	corpus/logic/bool-ops.contract: tf	unit	open	node 1 height: core 106.40625, interim 106.4000015258789
+corpus/logic	corpus/logic/bool-ops.contract: ft	unit	open	node 1 height: core 106.40625, interim 106.4000015258789
+corpus/logic	corpus/logic/bool-ops.contract: tt	unit	open	node 1 height: core 106.40625, interim 106.4000015258789
+corpus/logic	corpus/logic/compare-strings.contract: equal	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+corpus/logic	corpus/logic/compare-strings.contract: edits	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+corpus/logic	corpus/logic/short-circuit.contract: zero	unit	open	node 1 height: core 155.203125, interim 155.1999969482422
+corpus/logic	corpus/logic/short-circuit.contract: nonzero	unit	open	node 1 height: core 155.203125, interim 155.1999969482422
+corpus/numbers	corpus/numbers/ceil-round.contract: values	unit	open	node 1 height: core 178.796875, interim 178.8000030517578
+corpus/numbers	corpus/numbers/ceil-round.contract: negative, integer, fraction	unit	open	node 1 height: core 178.796875, interim 178.8000030517578
+corpus/numbers	corpus/numbers/magnitudes.contract: magnitudes	unit	open	node 1 height: core 96.015625, interim 96.0
+corpus/numbers	corpus/numbers/print-stress.contract: printed as JavaScript prints	differs	open	node 1 height: core 1440.234375, interim 1439.9993896484375, a unit a measured text
+corpus/numbers	corpus/numbers/print.contract: boot prints	differs	open	node 1 height: core 279.234375, interim 279.1999816894531, a unit a measured text
+corpus/numbers	corpus/numbers/print.contract: grow refused: maxd would overflow to Infinity	differs	open	node 1 height: core 279.234375, interim 279.1999816894531, a unit a measured text
+corpus/numbers	corpus/numbers/print.contract: shrink by ten	differs	open	node 1 height: core 279.234375, interim 279.1999816894531, a unit a measured text
 corpus/numbers	corpus/numbers/refuse-boot.contract: boot refused	refused	both hosts refused the document at boot
-corpus/numbers	corpus/numbers/refuse-derive.contract: zero would make inverse infinite	equal	applied scenes agree
-corpus/numbers	corpus/numbers/refuse-derive.contract: two would make root NaN	equal	applied scenes agree
-corpus/numbers	corpus/numbers/refuse-nonfinite.contract: infinity refused	equal	applied scenes agree
-corpus/numbers	corpus/numbers/refuse-nonfinite.contract: nan refused, then ok commits	equal	applied scenes agree
-corpus/numbers	corpus/numbers/refuse-nonfinite.contract: parameterised divide	equal	applied scenes agree
-corpus/options	corpus/options/compare.contract: none none	equal	applied scenes agree
-corpus/options	corpus/options/compare.contract: some vs none	equal	applied scenes agree
-corpus/options	corpus/options/match-expr.contract: none	equal	applied scenes agree
-corpus/options	corpus/options/match-expr.contract: some	equal	applied scenes agree
-corpus/options	corpus/options/match-stmt.contract: save with nothing	equal	applied scenes agree
-corpus/options	corpus/options/match-stmt.contract: save a draft	equal	applied scenes agree
-corpus/options	corpus/options/match-stmt.contract: counter option	equal	applied scenes agree
-corpus/options	corpus/options/match-stmt.contract: nested none	equal	applied scenes agree
+corpus/numbers	corpus/numbers/refuse-derive.contract: zero would make inverse infinite	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
+corpus/numbers	corpus/numbers/refuse-derive.contract: two would make root NaN	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
+corpus/numbers	corpus/numbers/refuse-nonfinite.contract: infinity refused	unit	open	node 1 height: core 189.203125, interim 189.1999969482422
+corpus/numbers	corpus/numbers/refuse-nonfinite.contract: nan refused, then ok commits	unit	open	node 1 height: core 189.203125, interim 189.1999969482422
+corpus/numbers	corpus/numbers/refuse-nonfinite.contract: parameterised divide	unit	open	node 1 height: core 189.203125, interim 189.1999969482422
+corpus/options	corpus/options/compare.contract: none none	unit	open	node 1 height: core 155.203125, interim 155.1999969482422
+corpus/options	corpus/options/compare.contract: some vs none	unit	open	node 1 height: core 155.203125, interim 155.1999969482422
+corpus/options	corpus/options/match-expr.contract: none	unit	open	node 1 height: core 212.8125, interim 212.8000030517578
+corpus/options	corpus/options/match-expr.contract: some	unit	open	node 1 height: core 212.8125, interim 212.8000030517578
+corpus/options	corpus/options/match-stmt.contract: save with nothing	unit	open	node 1 height: core 174.40625, interim 174.39999389648438
+corpus/options	corpus/options/match-stmt.contract: save a draft	unit	open	node 1 height: core 174.40625, interim 174.39999389648438
+corpus/options	corpus/options/match-stmt.contract: counter option	unit	open	node 1 height: core 174.40625, interim 174.39999389648438
+corpus/options	corpus/options/match-stmt.contract: nested none	unit	open	node 1 height: core 174.40625, interim 174.39999389648438
 corpus/properties	corpus/properties/false.contract: explored	equal	applied scenes agree
-corpus/properties	corpus/properties/holds.contract: add twice	equal	applied scenes agree
+corpus/properties	corpus/properties/holds.contract: add twice	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
 corpus/properties	corpus/properties/stays-false.contract: explored	equal	applied scenes agree
 corpus/properties	corpus/properties/stays.contract: load twice	equal	applied scenes agree
 corpus/properties	corpus/properties/suggest-frame.contract: the search has not reached the extra write	equal	applied scenes agree
@@ -126,159 +128,160 @@ corpus/properties	corpus/properties/suggest-whole.contract: whole observations d
 corpus/properties	corpus/properties/value-refusals.contract: a non-finite write rolls back	equal	applied scenes agree
 corpus/properties	corpus/properties/value-refusals.contract: a non-finite argument refuses before the body	equal	applied scenes agree
 corpus/properties	corpus/properties/value-refusals.contract: a non-finite derive rolls back	equal	applied scenes agree
-corpus/records	corpus/records/build-copy.contract: initial	equal	applied scenes agree
-corpus/records	corpus/records/build-copy.contract: copy with one field replaced	equal	applied scenes agree
-corpus/records	corpus/records/build-copy.contract: nested copy	equal	applied scenes agree
-corpus/records	corpus/records/build-copy.contract: record argument	equal	applied scenes agree
-corpus/records	corpus/records/equality.contract: equal records	equal	applied scenes agree
-corpus/records	corpus/records/equality.contract: after a change	equal	applied scenes agree
-corpus/records	corpus/records/length-field.contract: a field named length is read and written	equal	applied scenes agree
-corpus/records	corpus/records/nested-equality.contract: nested equality	equal	applied scenes agree
-corpus/records	corpus/records/option-fields.contract: options in records	equal	applied scenes agree
-corpus/records	corpus/records/option-fields.contract: option of record	equal	applied scenes agree
-corpus/resources	corpus/resources/gate-status-count-first.contract: status dependency settles at boot	equal	applied scenes agree
-corpus/resources	corpus/resources/gate-status-count-first.contract: status dependency settles when the gate opens	equal	applied scenes agree
-corpus/resources	corpus/resources/gate-status-more-first.contract: status dependency settles at boot	equal	applied scenes agree
-corpus/resources	corpus/resources/gate-status-more-first.contract: status dependency settles when the gate opens	equal	applied scenes agree
-corpus/resources	corpus/resources/primitive.contract: requery on change	equal	applied scenes agree
-corpus/resources	corpus/resources/record-args.contract: args	equal	applied scenes agree
-corpus/routes	corpus/routes/location-values.contract: mixed case capture and text query names	equal	applied scenes agree
-corpus/routes	corpus/routes/location-values.contract: decoded path and query controls are text	equal	applied scenes agree
-corpus/routes	corpus/routes/location-values.contract: unmatched location keeps its path and query	equal	applied scenes agree
-corpus/routes	corpus/routes/location-values.contract: text values exceed the trial byte limit	equal	applied scenes agree
-corpus/rows	corpus/rows/nested-each.contract: nested taps	equal	applied scenes agree
-corpus/rows	corpus/rows/row-slot-write-nonfinite.contract: an owned slot keeps its type	equal	applied scenes agree
+corpus/records	corpus/records/build-copy.contract: initial	unit	open	node 1 height: core 212.8125, interim 212.8000030517578
+corpus/records	corpus/records/build-copy.contract: copy with one field replaced	unit	open	node 1 height: core 212.8125, interim 212.8000030517578
+corpus/records	corpus/records/build-copy.contract: nested copy	unit	open	node 1 height: core 212.8125, interim 212.8000030517578
+corpus/records	corpus/records/build-copy.contract: record argument	unit	open	node 1 height: core 212.8125, interim 212.8000030517578
+corpus/records	corpus/records/equality.contract: equal records	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
+corpus/records	corpus/records/equality.contract: after a change	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
+corpus/records	corpus/records/length-field.contract: a field named length is read and written	unit	open	node 1 height: core 110.8125, interim 110.80000305175781
+corpus/records	corpus/records/nested-equality.contract: nested equality	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
+corpus/records	corpus/records/option-fields.contract: options in records	unit	open	node 1 height: core 193.609375, interim 193.60000610351563
+corpus/records	corpus/records/option-fields.contract: option of record	unit	open	node 1 height: core 193.609375, interim 193.60000610351563
+corpus/resources	corpus/resources/gate-status-count-first.contract: status dependency settles at boot	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/resources	corpus/resources/gate-status-count-first.contract: status dependency settles when the gate opens	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/resources	corpus/resources/gate-status-more-first.contract: status dependency settles at boot	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/resources	corpus/resources/gate-status-more-first.contract: status dependency settles when the gate opens	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/resources	corpus/resources/primitive.contract: requery on change	unit	open	node 1 height: core 96.015625, interim 96.0
+corpus/resources	corpus/resources/record-args.contract: args	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
+corpus/resources	corpus/resources/resource-in-rows.contract: renders	differs	deliver posts	node 15 x: core 201.625, interim 201.60000610351563, a unit a measured text
+corpus/routes	corpus/routes/location-values.contract: mixed case capture and text query names	unit	open	node 1 height: core 212.8125, interim 212.8000030517578
+corpus/routes	corpus/routes/location-values.contract: decoded path and query controls are text	unit	open	node 1 height: core 212.8125, interim 212.8000030517578
+corpus/routes	corpus/routes/location-values.contract: unmatched location keeps its path and query	unit	open	node 1 height: core 212.8125, interim 212.8000030517578
+corpus/routes	corpus/routes/location-values.contract: text values exceed the trial byte limit	unit	open	node 1 height: core 212.8125, interim 212.8000030517578
+corpus/rows	corpus/rows/nested-each.contract: nested taps	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/rows	corpus/rows/row-slot-write-nonfinite.contract: an owned slot keeps its type	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
 corpus/rows	corpus/rows/string-keys-dup.contract: duplicate keys across pages	equal	applied scenes agree
-corpus/shell	corpus/shell/boot-answer.contract: a synchronous source supplies the boot observation	equal	applied scenes agree
-corpus/text	corpus/text/combining.contract: combining	equal	applied scenes agree
-corpus/text	corpus/text/concat.contract: initial	equal	applied scenes agree
-corpus/text	corpus/text/concat.contract: after edits	equal	applied scenes agree
-corpus/text	corpus/text/controls-raw.contract: raw controls	equal	applied scenes agree
-corpus/text	corpus/text/controls.contract: escapes	equal	applied scenes agree
-corpus/text	corpus/text/encode.contract: reserved characters	equal	applied scenes agree
-corpus/text	corpus/text/encode.contract: non-ascii	equal	applied scenes agree
-corpus/text	corpus/text/encode.contract: controls and quotes	equal	applied scenes agree
-corpus/text	corpus/text/length.contract: ascii	equal	applied scenes agree
-corpus/text	corpus/text/length.contract: emoji counts two	equal	applied scenes agree
-corpus/text	corpus/text/length.contract: bmp non-ascii counts one	equal	applied scenes agree
-corpus/text	corpus/text/length.contract: empty	equal	applied scenes agree
-corpus/text	corpus/text/length.contract: family emoji with joiners	equal	applied scenes agree
-corpus/text	corpus/text/parse-number.contract: values	equal	applied scenes agree
-corpus/text	corpus/text/parse-number.contract: typed	equal	applied scenes agree
-corpus/text	corpus/text/replace-all.contract: initial	equal	applied scenes agree
-corpus/text	corpus/text/replace-all.contract: flip	equal	applied scenes agree
-corpus/text	corpus/text/search.contract: suffix	equal	applied scenes agree
-corpus/text	corpus/text/search.contract: prefix and case	equal	applied scenes agree
-corpus/text	corpus/text/search.contract: empty needle	equal	applied scenes agree
-corpus/text	corpus/text/search.contract: needle longer than hay	equal	applied scenes agree
-corpus/text	corpus/text/search.contract: unicode	equal	applied scenes agree
-corpus/text	corpus/text/search.contract: whole string	equal	applied scenes agree
-corpus/text	corpus/text/slice.contract: initial	equal	applied scenes agree
-corpus/text	corpus/text/slice.contract: backspace	equal	applied scenes agree
-corpus/text	corpus/text/template-escapes.contract: escapes	equal	applied scenes agree
-corpus/text	corpus/text/templates.contract: templates	equal	applied scenes agree
-corpus/text	corpus/text/tostring.contract: toString	equal	applied scenes agree
-corpus/text	corpus/text/trim.contract: ascii	equal	applied scenes agree
-corpus/text	corpus/text/trim.contract: unicode spaces stripped	equal	applied scenes agree
-corpus/text	corpus/text/trim.contract: not stripped	equal	applied scenes agree
-corpus/timers	corpus/timers/derive-now-idle.contract: idle advance	equal	applied scenes agree
-corpus/timers	corpus/timers/derive-now.contract: now in a derive	equal	applied scenes agree
-corpus/timers	corpus/timers/now.contract: marks	equal	applied scenes agree
-corpus/timers	corpus/timers/view-now.contract: view now	equal	applied scenes agree
-corpus/views	corpus/views/button-without-press.contract: a button without a press handler refuses and the next press runs	equal	applied scenes agree
-corpus/views	corpus/views/each-empty.contract: empty each	equal	applied scenes agree
-corpus/views	corpus/views/press-on-child.contract: direct dispatch to a label has no press handler	equal	applied scenes agree
-corpus/views	corpus/views/testid-dynamic.contract: duplicate testId goes to the first	equal	applied scenes agree
-corpus/views	corpus/views/testid-dynamic.contract: after flip	equal	applied scenes agree
-controls	hello	equal	applied scenes agree
-controls	string-slot	equal	applied scenes agree
-controls	number-slot	equal	applied scenes agree
-controls	bool-slot	equal	applied scenes agree
+corpus/shell	corpus/shell/boot-answer.contract: a synchronous source supplies the boot observation	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/text	corpus/text/combining.contract: combining	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/text	corpus/text/concat.contract: initial	differs	open	node 1 height: core 168.421875, interim 168.39999389648438, a unit a measured text
+corpus/text	corpus/text/concat.contract: after edits	differs	open	node 1 height: core 168.421875, interim 168.39999389648438, a unit a measured text
+corpus/text	corpus/text/controls-raw.contract: raw controls	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+corpus/text	corpus/text/controls.contract: escapes	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
+corpus/text	corpus/text/encode.contract: reserved characters	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+corpus/text	corpus/text/encode.contract: non-ascii	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+corpus/text	corpus/text/encode.contract: controls and quotes	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+corpus/text	corpus/text/length.contract: ascii	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
+corpus/text	corpus/text/length.contract: emoji counts two	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
+corpus/text	corpus/text/length.contract: bmp non-ascii counts one	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
+corpus/text	corpus/text/length.contract: empty	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
+corpus/text	corpus/text/length.contract: family emoji with joiners	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
+corpus/text	corpus/text/parse-number.contract: values	differs	open	node 1 height: core 221.625, interim 221.60000610351563, a unit a measured text
+corpus/text	corpus/text/parse-number.contract: typed	differs	open	node 1 height: core 221.625, interim 221.60000610351563, a unit a measured text
+corpus/text	corpus/text/replace-all.contract: initial	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/text	corpus/text/replace-all.contract: flip	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/text	corpus/text/search.contract: suffix	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
+corpus/text	corpus/text/search.contract: prefix and case	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
+corpus/text	corpus/text/search.contract: empty needle	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
+corpus/text	corpus/text/search.contract: needle longer than hay	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
+corpus/text	corpus/text/search.contract: unicode	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
+corpus/text	corpus/text/search.contract: whole string	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
+corpus/text	corpus/text/slice.contract: initial	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/text	corpus/text/slice.contract: backspace	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/text	corpus/text/template-escapes.contract: escapes	differs	open	node 1 height: core 192.03125, interim 191.99998474121094, a unit a measured text
+corpus/text	corpus/text/templates.contract: templates	differs	open	node 1 height: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/text	corpus/text/tostring.contract: toString	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/text	corpus/text/trim.contract: ascii	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+corpus/text	corpus/text/trim.contract: unicode spaces stripped	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+corpus/text	corpus/text/trim.contract: not stripped	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+corpus/timers	corpus/timers/derive-now-idle.contract: idle advance	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/timers	corpus/timers/derive-now.contract: now in a derive	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/timers	corpus/timers/now.contract: marks	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/timers	corpus/timers/view-now.contract: view now	unit	open	node 1 height: core 72.40625, interim 72.4000015258789
+corpus/views	corpus/views/button-without-press.contract: a button without a press handler refuses and the next press runs	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
+corpus/views	corpus/views/each-empty.contract: empty each	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+corpus/views	corpus/views/press-on-child.contract: direct dispatch to a label has no press handler	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/views	corpus/views/testid-dynamic.contract: duplicate testId goes to the first	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
+corpus/views	corpus/views/testid-dynamic.contract: after flip	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
+controls	hello	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+controls	string-slot	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+controls	number-slot	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+controls	bool-slot	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 departures	refused-text-binding	equal	applied scenes agree
-departures	long-decimal	equal	applied scenes agree
+departures	long-decimal	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 departures	empty-arm-key	refused	both hosts refused the document at boot
-departures	clock-limit-stateless	equal	applied scenes agree
-departures	clock-limit-state	equal	applied scenes agree
-expression	change-label	equal	applied scenes agree
-regions	each	equal	applied scenes agree
-regions	nested	equal	applied scenes agree
-regions	when	equal	applied scenes agree
-arithmetic	multiply-negative	equal	applied scenes agree
-arithmetic	multiply-overflow	equal	applied scenes agree
-events	text-input	equal	applied scenes agree
-events	bound-argument-trap	equal	applied scenes agree
-expression	not-equal	equal	applied scenes agree
-regions	row-owner	equal	applied scenes agree
-roster	toString	equal	applied scenes agree
-roster	length	equal	applied scenes agree
-roster	range	equal	applied scenes agree
-roster	encodeRouteSegment	equal	applied scenes agree
-roster	join	equal	applied scenes agree
-roster	slice	equal	applied scenes agree
-roster	includes	equal	applied scenes agree
-roster	parseNumber	equal	applied scenes agree
-roster	concat	equal	applied scenes agree
-roster	toFixed	equal	applied scenes agree
-roster	at	equal	applied scenes agree
-roster	first	equal	applied scenes agree
-roster	max	equal	applied scenes agree
-roster	trim	equal	applied scenes agree
-roster	min	equal	applied scenes agree
-roster	floor	equal	applied scenes agree
-roster	formatTime	equal	applied scenes agree
-roster	isEmpty	equal	applied scenes agree
-roster	indexOf	equal	applied scenes agree
-roster	round	equal	applied scenes agree
-roster	ceil	equal	applied scenes agree
-roster	startsWith	equal	applied scenes agree
-roster	replaceAll	equal	applied scenes agree
-roster	sortBy	equal	applied scenes agree
-roster	split	equal	applied scenes agree
-roster	encodeURIComponent	equal	applied scenes agree
-roster	endsWith	equal	applied scenes agree
-roster	flat	equal	applied scenes agree
-roster	sum	equal	applied scenes agree
-roster	top	equal	applied scenes agree
-roster	push	equal	applied scenes agree
-roster	go	equal	applied scenes agree
-roster	select	equal	applied scenes agree
-roster	stack	equal	applied scenes agree
-roster	open	equal	applied scenes agree
-roster	back	equal	applied scenes agree
-roster	searchParam	equal	applied scenes agree
-roster	replace	equal	applied scenes agree
-roster	performanceNow	equal	applied scenes agree
-generated/state	state-0	equal	applied scenes agree
-generated/state	state-1	equal	applied scenes agree
-generated/state	state-2	equal	applied scenes agree
-generated/state	state-3	equal	applied scenes agree
-generated/state	state-4	equal	applied scenes agree
-generated/state	state-5	equal	applied scenes agree
-generated/state	state-6	equal	applied scenes agree
-generated/state	state-7	equal	applied scenes agree
-generated/state	state-8	equal	applied scenes agree
-generated/state	state-9	equal	applied scenes agree
-generated/state	state-10	equal	applied scenes agree
-generated/state	state-11	equal	applied scenes agree
-generated/state	state-12	equal	applied scenes agree
-generated/state	state-13	equal	applied scenes agree
-generated/state	state-14	equal	applied scenes agree
-generated/state	state-15	equal	applied scenes agree
-generated/state	state-16	equal	applied scenes agree
-generated/state	state-17	equal	applied scenes agree
-generated/state	state-18	equal	applied scenes agree
-generated/state	state-19	equal	applied scenes agree
-generated/state	state-20	equal	applied scenes agree
-generated/state	state-21	equal	applied scenes agree
-generated/state	state-22	equal	applied scenes agree
-generated/state	state-23	equal	applied scenes agree
-generated/state	state-24	equal	applied scenes agree
-generated/state	state-25	equal	applied scenes agree
-generated/state	state-26	equal	applied scenes agree
-generated/state	state-27	equal	applied scenes agree
-generated/state	state-28	equal	applied scenes agree
-generated/state	state-29	equal	applied scenes agree
-generated/state	state-30	equal	applied scenes agree
-generated/state	state-31	equal	applied scenes agree
-turns	refused-text-binding-turn	equal	applied scenes agree
-turns	refused-row-binding-turn	equal	applied scenes agree
+departures	clock-limit-stateless	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+departures	clock-limit-state	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+expression	change-label	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+regions	each	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
+regions	nested	differs	open	node 1 height: core 172.828125, interim 172.79998779296875, a unit a measured text
+regions	when	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+arithmetic	multiply-negative	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+arithmetic	multiply-overflow	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+events	text-input	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+events	bound-argument-trap	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+expression	not-equal	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+regions	row-owner	unit	open	node 1 height: core 76.8125, interim 76.80000305175781
+roster	toString	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	length	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	range	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	encodeRouteSegment	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	join	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	slice	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	includes	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	parseNumber	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	concat	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	toFixed	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	at	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	first	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	max	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	trim	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	min	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	floor	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	formatTime	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	isEmpty	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	indexOf	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	round	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	ceil	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	startsWith	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	replaceAll	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	sortBy	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	split	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	encodeURIComponent	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	endsWith	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	flat	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	sum	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	top	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	push	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	go	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	select	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	stack	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	open	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	back	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	searchParam	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	replace	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	performanceNow	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-0	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-1	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-2	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-3	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-4	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-5	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-6	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-7	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-8	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-9	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-10	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-11	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-12	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-13	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-14	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-15	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-16	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-17	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-18	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-19	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-20	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-21	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-22	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-23	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-24	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-25	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-26	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-27	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-28	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-29	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-30	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+generated/state	state-31	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+turns	refused-text-binding-turn	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+turns	refused-row-binding-turn	unit	open	node 1 height: core 19.203125, interim 19.200000762939453

@@ -6,6 +6,10 @@ use crate::{
 };
 use exact_layout_unit::*;
 
+mod state;
+mod undo;
+pub(crate) use undo::{NodeFieldsSnapshot, RemovedNode};
+
 macro_rules! keywords {
     ($($name:ident { $first:ident $(, $rest:ident)* });+ $(;)?) => {
         $(
@@ -614,15 +618,27 @@ fn renders_text(text: &str, white_space: WhiteSpace) -> bool {
 struct TreeNode {
     parent: Option<NodeKey>,
     children: Vec<NodeKey>,
-    style: BoxStyle,
-    text_style: TextStyle,
+    /// Shared by every node handed the same style: the rows of a list hold one.
+    style: std::rc::Rc<BoxStyle>,
+    /// Shared with every node that never set one: the tree's default.
+    text_style: std::rc::Rc<TextStyle>,
     text: String,
     paragraph_limit: Option<std::num::NonZeroU32>,
     epoch: Epoch,
     deps: SubtreeDeps,
     vertical_boxes: u32,
-    /// The style of the node's anonymous text box.
-    anonymous: Box<BoxStyle>,
+    /// The style of the node's anonymous text box, made when first read: a tree whose
+    /// texts are all measured leaves never reads one.
+    anonymous: std::cell::OnceCell<Box<BoxStyle>>,
+}
+/// A style with its two overflow axes computed together. One already so stays shared.
+fn computed(style: impl Into<std::rc::Rc<BoxStyle>>) -> std::rc::Rc<BoxStyle> {
+    let mut style: std::rc::Rc<BoxStyle> = style.into();
+    let overflow = Overflow::computed_pair(style.overflow);
+    if overflow != style.overflow {
+        std::rc::Rc::make_mut(&mut style).overflow = overflow;
+    }
+    style
 }
 fn vertical_box(style: &BoxStyle, text: &str, white_space: WhiteSpace) -> u32 {
     u32::from(
@@ -645,26 +661,38 @@ pub struct SimpleTree {
     /// The dependencies of every anonymous text box: none.
     anonymous_deps: SubtreeDeps,
     pub(crate) leaves: Option<Box<dyn crate::leaf::LeafTable>>,
-    slots: Vec<(u32, Option<TreeNode>)>,
+    /// A node is held apart from the table, whose spare room is then a pointer wide.
+    slots: Vec<(u32, Option<Box<TreeNode>>)>,
     free: Vec<u32>,
     pub(crate) removed: Option<Vec<NodeKey>>,
     turn: Epoch,
     pub calc: CalcTable,
+    /// The text style of a node that sets none.
+    plain_text: std::rc::Rc<TextStyle>,
 }
 impl SimpleTree {
+    pub fn turn(&self) -> Epoch {
+        self.turn
+    }
     pub fn begin_turn(&mut self) -> Epoch {
         self.turn = Epoch(self.turn.0.checked_add(1).expect("turn counter exhausted"));
         self.turn
     }
+    pub fn touch_local(&mut self, key: NodeKey) {
+        self.node_mut(key).epoch = self.turn;
+    }
+    pub fn set_epoch(&mut self, key: NodeKey, epoch: Epoch) {
+        self.node_mut(key).epoch = epoch;
+    }
     fn node(&self, key: NodeKey) -> &TreeNode {
         let (generation, n) = &self.slots[key.index as usize];
         assert_eq!(*generation, key.owner().generation);
-        n.as_ref().expect("removed node")
+        n.as_deref().expect("removed node")
     }
     fn node_mut(&mut self, key: NodeKey) -> &mut TreeNode {
         let (generation, n) = &mut self.slots[key.index as usize];
         assert_eq!(*generation, key.generation);
-        n.as_mut().expect("removed node")
+        n.as_deref_mut().expect("removed node")
     }
     /// Whether the node is in the tree; an anonymous text key is while its
     /// owner is.
@@ -695,6 +723,207 @@ impl SimpleTree {
             next = n.parent;
         }
     }
+    /// Update ancestor `SubtreeDeps` and record any ancestor whose zero/non-zero
+    /// dependency bitmask changed (the only condition that alters space normalization).
+    pub(crate) fn adjust_crossed(
+        &mut self,
+        mut next: Option<NodeKey>,
+        old: SubtreeDeps,
+        new: SubtreeDeps,
+        crossed: &mut Vec<NodeKey>,
+    ) {
+        if old == new {
+            return;
+        }
+        let mask = |d: &SubtreeDeps| {
+            u8::from(d.percentage[0] != 0)
+                | (u8::from(d.percentage[1] != 0) << 1)
+                | (u8::from(d.calc[0] != 0) << 2)
+                | (u8::from(d.calc[1] != 0) << 3)
+                | (u8::from(d.available_block != 0) << 4)
+                | (u8::from(d.clearance != 0) << 5)
+                | (u8::from(d.nan_lengths != 0) << 6)
+        };
+        while let Some(k) = next {
+            let n = self.node_mut(k);
+            let before = mask(&n.deps);
+            n.deps.replace(old, new);
+            if mask(&n.deps) != before {
+                crossed.push(k);
+            }
+            next = n.parent;
+        }
+    }
+    /// Insert a node at the end of `parent`'s children without walking ancestor epochs.
+    /// Appends any ancestors whose normalized dependency mask changed to `crossed`.
+    pub fn insert_local(
+        &mut self,
+        parent: Option<NodeKey>,
+        style: BoxStyle,
+        crossed: &mut Vec<NodeKey>,
+    ) -> NodeKey {
+        self.insert_shared(parent, std::rc::Rc::new(style), crossed)
+    }
+    /// As [`Self::insert_local`], the node sharing a style other nodes may hold.
+    pub(crate) fn insert_shared(
+        &mut self,
+        parent: Option<NodeKey>,
+        style: std::rc::Rc<BoxStyle>,
+        crossed: &mut Vec<NodeKey>,
+    ) -> NodeKey {
+        if let Some(p) = parent {
+            self.node(p);
+        }
+        let style = computed(style);
+        let deps = style.dependencies(&self.calc);
+        let vertical_boxes = vertical_box(&style, "", WhiteSpace::Normal);
+        let n = TreeNode {
+            vertical_boxes,
+            parent,
+            children: vec![],
+            anonymous: std::cell::OnceCell::new(),
+            style,
+            text_style: self.plain_text.clone(),
+            text: String::new(),
+            paragraph_limit: None,
+            epoch: self.turn,
+            deps,
+        };
+        let index = self.free.pop().unwrap_or_else(|| {
+            let i = self.slots.len().try_into().expect("node table exhausted");
+            self.slots.push((0, None));
+            i
+        });
+        let slot = &mut self.slots[index as usize];
+        slot.1 = Some(Box::new(n));
+        let key = NodeKey {
+            index,
+            generation: slot.0,
+        };
+        if let Some(p) = parent {
+            self.node_mut(p).children.push(key);
+            self.adjust_vertical(Some(p), 0, vertical_boxes);
+            self.adjust_crossed(Some(p), SubtreeDeps::default(), deps, crossed);
+            self.touch_local(p);
+        }
+        key
+    }
+    /// Update `k`'s `BoxStyle` without walking ancestor epochs; touches `k` and its
+    /// direct parent (if any) because a parent reads its child's `BoxStyle` directly.
+    pub fn set_style_local(&mut self, k: NodeKey, style: BoxStyle, crossed: &mut Vec<NodeKey>) {
+        self.set_shared_style(k, std::rc::Rc::new(style), crossed);
+    }
+    /// As [`Self::set_style_local`], the node sharing a style other nodes may hold.
+    pub(crate) fn set_shared_style(
+        &mut self,
+        k: NodeKey,
+        style: std::rc::Rc<BoxStyle>,
+        crossed: &mut Vec<NodeKey>,
+    ) {
+        let style = computed(style);
+        let old = self.style(k).dependencies(&self.calc);
+        let new = style.dependencies(&self.calc);
+        let visible = self.vertical_boxes(k);
+        let node = self.node_mut(k);
+        node.vertical_boxes = node.vertical_boxes
+            - vertical_box(&node.style, &node.text, node.text_style.white_space)
+            + vertical_box(&style, &node.text, node.text_style.white_space);
+        node.anonymous = std::cell::OnceCell::new();
+        node.style = style;
+        let new_visible = self.vertical_boxes(k);
+        if visible != new_visible {
+            self.adjust_vertical(self.parent(k), visible, new_visible);
+            let mut a = self.parent(k);
+            while let Some(anc) = a {
+                crossed.push(anc);
+                a = self.parent(anc);
+            }
+        }
+        self.adjust_crossed(Some(k), old, new, crossed);
+        self.touch_local(k);
+        if let Some(p) = self.parent(k) {
+            self.touch_local(p);
+        }
+    }
+    /// Update `k`'s text without walking ancestor epochs.
+    pub fn set_text_local(&mut self, k: NodeKey, text: String, crossed: &mut Vec<NodeKey>) {
+        let n = self.node(k);
+        let (old, new) = (
+            vertical_box(&n.style, &n.text, n.text_style.white_space),
+            vertical_box(&n.style, &text, n.text_style.white_space),
+        );
+        if old != new {
+            self.adjust_vertical(Some(k), old, new);
+            let mut a = self.parent(k);
+            while let Some(anc) = a {
+                crossed.push(anc);
+                a = self.parent(anc);
+            }
+        }
+        self.node_mut(k).text = text;
+        self.touch_local(k);
+    }
+    /// Move `k` to `index` among `p`'s children without walking ancestor epochs.
+    pub fn reparent_local(
+        &mut self,
+        k: NodeKey,
+        p: NodeKey,
+        index: usize,
+        crossed: &mut Vec<NodeKey>,
+    ) {
+        let mut ancestor = Some(p);
+        while let Some(a) = ancestor {
+            assert_ne!(a, k, "cycle in layout tree");
+            ancestor = self.parent(a);
+        }
+        let same_parent = self.parent(k) == Some(p);
+        assert!(index <= self.children(p).len() - usize::from(same_parent));
+        if let Some(old_p) = self.parent(k) {
+            self.node_mut(old_p).children.retain(|&child| child != k);
+            if !same_parent {
+                self.adjust_vertical(Some(old_p), self.vertical_boxes(k), 0);
+                self.adjust_crossed(Some(old_p), *self.deps(k), SubtreeDeps::default(), crossed);
+                self.touch_local(old_p);
+            }
+        }
+        self.node_mut(k).parent = Some(p);
+        self.node_mut(p).children.insert(index, k);
+        if !same_parent {
+            self.adjust_vertical(Some(p), 0, self.vertical_boxes(k));
+            self.adjust_crossed(Some(p), SubtreeDeps::default(), *self.deps(k), crossed);
+        }
+        self.touch_local(p);
+    }
+    /// Detach `k` from its parent and promote its direct children to roots, without
+    /// walking ancestor epochs. Returns the removed node's former children.
+    pub fn remove_one_local(&mut self, k: NodeKey, crossed: &mut Vec<NodeKey>) -> Vec<NodeKey> {
+        if let Some(p) = self.parent(k) {
+            self.node_mut(p).children.retain(|&child| child != k);
+            self.adjust_vertical(Some(p), self.vertical_boxes(k), 0);
+            self.adjust_crossed(Some(p), *self.deps(k), SubtreeDeps::default(), crossed);
+            self.touch_local(p);
+            self.node_mut(k).parent = None;
+        }
+        if let Some(table) = &mut self.leaves {
+            table.set(k, None);
+        }
+        let slot = &mut self.slots[k.index as usize];
+        let children = slot.1.take().unwrap().children;
+        slot.0 += 1;
+        assert!(
+            slot.0 < NodeKey::ANONYMOUS_TEXT,
+            "node generation exhausted"
+        );
+        for &c in &children {
+            self.node_mut(c).parent = None;
+            self.touch_local(c);
+        }
+        self.free.push(k.index);
+        if let Some(removed) = &mut self.removed {
+            removed.push(k);
+        }
+        children
+    }
     pub(crate) fn vertical_boxes(&self, k: NodeKey) -> u32 {
         if k.is_anonymous_text() {
             return u32::from(self.style(k).writing.mode != WritingMode::HorizontalTb);
@@ -723,20 +952,23 @@ impl SimpleTree {
             parent = n.parent;
         }
     }
-    pub fn insert(&mut self, parent: Option<NodeKey>, mut style: BoxStyle) -> NodeKey {
+}
+
+impl SimpleTree {
+    pub fn insert(&mut self, parent: Option<NodeKey>, style: BoxStyle) -> NodeKey {
         if let Some(p) = parent {
             self.node(p);
         }
-        style.overflow = Overflow::computed_pair(style.overflow);
+        let style = computed(style);
         let deps = style.dependencies(&self.calc);
         let vertical_boxes = vertical_box(&style, "", WhiteSpace::Normal);
         let n = TreeNode {
             vertical_boxes,
             parent,
             children: vec![],
-            anonymous: anonymous_style(&style),
+            anonymous: std::cell::OnceCell::new(),
             style,
-            text_style: TextStyle::default(),
+            text_style: self.plain_text.clone(),
             text: String::new(),
             paragraph_limit: None,
             epoch: self.turn,
@@ -748,7 +980,7 @@ impl SimpleTree {
             i
         });
         let slot = &mut self.slots[index as usize];
-        slot.1 = Some(n);
+        slot.1 = Some(Box::new(n));
         let key = NodeKey {
             index,
             generation: slot.0,
@@ -761,8 +993,8 @@ impl SimpleTree {
         }
         key
     }
-    pub fn set_style(&mut self, k: NodeKey, mut style: BoxStyle) {
-        style.overflow = Overflow::computed_pair(style.overflow);
+    pub fn set_style(&mut self, k: NodeKey, style: BoxStyle) {
+        let style = computed(style);
         let old = self.style(k).dependencies(&self.calc);
         let new = style.dependencies(&self.calc);
         let visible = self.vertical_boxes(k);
@@ -770,7 +1002,7 @@ impl SimpleTree {
         node.vertical_boxes = node.vertical_boxes
             - vertical_box(&node.style, &node.text, node.text_style.white_space)
             + vertical_box(&style, &node.text, node.text_style.white_space);
-        node.anonymous = anonymous_style(&style);
+        node.anonymous = std::cell::OnceCell::new();
         node.style = style;
         self.adjust_vertical(self.parent(k), visible, self.vertical_boxes(k));
         self.adjust(Some(k), old, new);
@@ -816,7 +1048,7 @@ impl SimpleTree {
         let before = vertical_box(&n.style, &n.text, n.text_style.white_space);
         let after = vertical_box(&n.style, &n.text, style.white_space);
         self.adjust_vertical(Some(k), before, after);
-        self.node_mut(k).text_style = style;
+        self.node_mut(k).text_style = std::rc::Rc::new(style);
         self.adjust(Some(k), old, new);
         self.touch(k)
     }
@@ -890,7 +1122,7 @@ impl LayoutTree for SimpleTree {
     fn style(&self, k: NodeKey) -> &BoxStyle {
         let n = self.node(k);
         if k.is_anonymous_text() {
-            &n.anonymous
+            n.anonymous.get_or_init(|| anonymous_style(&n.style))
         } else {
             &n.style
         }

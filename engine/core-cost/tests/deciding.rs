@@ -54,7 +54,7 @@ fn cell(v: &[Sample]) -> Value {
             let phases: Vec<_> = s
                 .phases
                 .iter()
-                .map(|(n, c)| (n.clone(), c.instructions))
+                .map(|(n, c)| (n.clone(), exact_core_cost::drive::instructions(c)))
                 .collect();
             total(&phases)
         })
@@ -299,7 +299,7 @@ impl Read {
             let p: Vec<_> = s
                 .phases
                 .iter()
-                .map(|(n, c)| (n.clone(), c.instructions))
+                .map(|(n, c)| (n.clone(), exact_core_cost::drive::instructions(c)))
                 .collect();
             r.total += total(&p) as f64 / n;
             r.action += by_kind(&p)["input"].as_u64().unwrap_or(0) as f64 / n;
@@ -581,7 +581,7 @@ fn notes_consecutive_turns_on_both_engines() {
                         let p: Vec<_> = s
                             .phases
                             .iter()
-                            .map(|(n, c)| (n.clone(), c.instructions))
+                            .map(|(n, c)| (n.clone(), exact_core_cost::drive::instructions(c)))
                             .collect();
                         total(&p)
                     })

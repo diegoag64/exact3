@@ -349,7 +349,7 @@ fn each_comparison_seed_differs_at_its_own_property() {
         else {
             panic!("{name} is admitted")
         };
-        assert_eq!(class, "equal", "{name} {label}: {unseeded:?}");
+        assert_ne!(class, "differs", "{name} {label}: {unseeded:?}");
         let Ran::Class(class, detail) = run_named(fixture, label, &steps, true, seed) else {
             panic!("{name} is admitted")
         };

@@ -7,8 +7,9 @@ enum HostText {
     Custom(Box<dyn TextMeasurer>),
 }
 
+/// Cloneable, `'static` handle to the session's host text measurer.
 #[derive(Default, Clone)]
-pub(super) struct TextSource(Option<Rc<HostText>>);
+pub struct TextSource(Option<Rc<HostText>>);
 
 impl core::ops::Deref for TextSource {
     type Target = dyn TextMeasurer;
@@ -22,22 +23,11 @@ impl core::ops::Deref for TextSource {
     }
 }
 
-/// The text source, the optional container link and the placement a plan links: one
-/// pointer to the product's static placement, so that only a product whose plan names
-/// a rule links its code.
+/// The text source and per-session layout driver owned by `CoreSession`.
+#[derive(Default)]
 pub(crate) struct LayoutLinks {
     pub(super) text: TextSource,
-    pub(super) solver: Option<ContainerSolver>,
-    pub(super) placement: &'static Placement,
-}
-impl Default for LayoutLinks {
-    fn default() -> Self {
-        Self {
-            text: TextSource::default(),
-            solver: None,
-            placement: &Placement::NONE,
-        }
-    }
+    pub(crate) driver: Option<Box<dyn LayoutDriver>>,
 }
 
 /// Inputs consumed when booting a fresh layout session.
@@ -45,6 +35,7 @@ pub struct SessionInputs {
     pub id: u64,
     pub measure: Option<MeasurePoints>,
     pub column: named::FontColumn,
+    pub driver: Option<LayoutDriverFactory>,
 }
 impl From<u64> for SessionInputs {
     fn from(id: u64) -> Self {
@@ -52,6 +43,7 @@ impl From<u64> for SessionInputs {
             id,
             measure: None,
             column: Default::default(),
+            driver: None,
         }
     }
 }
@@ -61,6 +53,7 @@ impl SessionInputs {
             id,
             measure: None,
             column: named::FontColumn::from_index(index)?,
+            driver: None,
         })
     }
     pub fn session(self) -> CoreSession {
@@ -69,42 +62,39 @@ impl SessionInputs {
         result.layout_links.text.0 = self
             .measure
             .map(|f| Rc::new(HostText::Platform(points::PlatformText(f))));
+        result.layout_links.driver = self.driver.map(|make| make());
         result
     }
 }
 impl CoreSession {
-    pub fn set_container_solver(&mut self, solver: Option<ContainerSolver>) {
-        self.layout_links.solver = solver;
+    pub fn set_layout_driver(&mut self, driver: Option<Box<dyn LayoutDriver>>) {
+        self.layout_links.driver = driver;
     }
-    pub fn set_placement(&mut self, placement: &'static Placement) {
-        self.layout_links.placement = placement;
+    pub fn set_layout_factory(&mut self, factory: Option<LayoutDriverFactory>) {
+        self.layout_links.driver = factory.map(|make| make());
     }
     pub fn with_text_measurer(session_id: u64, measurer: Box<dyn TextMeasurer>) -> Self {
         let mut s = Self::new(session_id);
         s.layout_links.text.0 = Some(Rc::new(HostText::Custom(measurer)));
         s
     }
-    /// The layout pass measured the children. A scroll reads only the settled container.
+    /// The layout driver reported scrollport bounds on flush. A scroll reads only the settled row.
     pub fn scroll_port(&self, id: SlotId) -> Option<ScrollPort> {
         let r = self.layout.rows.get(id)?;
-        let width = r.available.space.width;
-        let border = dimension(r.style.border, width).ok()?;
-        let top = dimension(r.style.padding[0], width).ok()?;
-        let bottom = dimension(r.style.padding[2], width).ok()?;
-        let paint = r.style.painted_border();
-        let used = paint.map(|n| points(border) + n);
-        let inner = |size: i32, i: usize, j: usize| (points(size) - used[i] - used[j]).max(0f32);
-        // The current engine's range is its binary32 content height and both paddings,
-        // less the port, as the measured children reported it.
-        let content = r.natural.map_or(points(r.measured.height), f32::from_bits);
-        let extent = points(top) + content + points(bottom);
-        let height = inner(r.rect.height, 0usize, 2usize);
+        let s = r.scroll.unwrap_or(ScrollBounds {
+            left: 0,
+            top: 0,
+            width: r.rect.width,
+            height: r.rect.height,
+            overflow_bottom: r.rect.height,
+        });
+        let height = points(s.height);
         Some(ScrollPort {
-            left: used[3],
-            top: used[0],
-            width: inner(r.rect.width, 1usize, 3usize),
+            left: points(s.left),
+            top: points(s.top),
+            width: points(s.width),
             height,
-            maximum: (f64::from(extent) - f64::from(height)).max(0.),
+            maximum: (f64::from(s.overflow_bottom) / 64. - f64::from(s.height) / 64.).max(0.),
         })
     }
     pub fn layout_counters(&self) -> LayoutCounters {
@@ -115,7 +105,7 @@ impl CoreSession {
     }
     pub(crate) fn flush_layout(&mut self) -> Result<(), CoreFault> {
         self.layout
-            .flush(&mut self.scratch.journal, &self.layout_links)
+            .flush(&mut self.scratch.journal, &mut self.layout_links)
     }
 }
 impl Turn<'_> {
@@ -138,9 +128,13 @@ impl Turn<'_> {
                 return Ok(());
             };
             if (row.kind == off || row.kind == on) && (row.kind == on) != enable {
+                let kind = if enable { on } else { off };
                 let j = &mut s.scratch.journal;
-                s.layout.edit(id, j)?.kind = if enable { on } else { off };
-                s.layout.invalidate(id, j)?;
+                s.layout.edit(id, j)?.kind = kind;
+                if let Some(driver) = s.layout_links.driver.as_mut() {
+                    driver.set_kind(id, kind)?;
+                }
+                s.layout.needs_flush = true;
             }
             Ok(())
         })
@@ -156,16 +150,12 @@ impl Turn<'_> {
     ) -> Result<SlotId, CoreFault> {
         let id = self.create_text(text)?;
         self.stage(|s| {
-            // A button box is laid out only by the placement link a plan with one links.
-            if kind == LayoutKind::ButtonBox && s.layout_links.placement.button_boxes.is_none() {
-                return Err(CoreFault::InvalidPlan);
-            }
-            let Some(Write::Create(_, text)) = s.scratch.writes.last() else {
+            let Some(Write::Create(_, text_val)) = s.scratch.writes.last() else {
                 return Err(CoreFault::StaleSlot);
             };
             let row = LayoutRow {
                 kind,
-                text: text.clone(),
+                text: text_val.clone(),
                 site,
                 state: SelectorState::default(),
                 style: ComputedStyle::default(),
@@ -178,20 +168,21 @@ impl Turn<'_> {
                 last: None,
                 prev: None,
                 next: None,
-                available: Available::root(space.validate()?),
-                measured: Measurement::default(),
-                precise: None,
-                natural: None,
+                space: space.validate()?,
                 #[cfg(exact_typography)]
                 content_baseline: 0,
                 rect: Rect::default(),
                 baseline: 0,
-                dirty: false,
+                scroll: None,
                 participates: false,
-                caption: false,
-                job: false,
             };
-            s.layout.mount(id, row, &mut s.scratch.journal)?;
+            s.layout.mount(
+                id,
+                row,
+                text,
+                &mut s.scratch.journal,
+                &mut s.layout_links.driver,
+            )?;
             if let Some(p) = parent {
                 s.append_child(p, id)?;
             }
@@ -202,7 +193,8 @@ impl Turn<'_> {
         self.stage(|s| {
             let row = s.layout.edit(id, &mut s.scratch.journal)?;
             if row.site.event(&mut row.state, change)? {
-                s.layout.restyle(id, &mut s.scratch.journal)?;
+                s.layout
+                    .restyle(id, &mut s.scratch.journal, &mut s.layout_links.driver)?;
             }
             Ok(())
         })
@@ -219,7 +211,8 @@ impl Turn<'_> {
                 .inline
                 .set(property, value)?
             {
-                s.layout.restyle(id, &mut s.scratch.journal)?;
+                s.layout
+                    .restyle(id, &mut s.scratch.journal, &mut s.layout_links.driver)?;
             }
             Ok(())
         })
@@ -230,7 +223,8 @@ impl Turn<'_> {
             r.site = site;
             let last = r.parent.is_some() && r.next.is_none();
             r.site.last(&mut r.state, last)?;
-            s.layout.restyle(id, &mut s.scratch.journal)
+            s.layout
+                .restyle(id, &mut s.scratch.journal, &mut s.layout_links.driver)
         })
     }
     pub fn constrain_root(&mut self, id: SlotId, space: Constraints) -> Result<(), CoreFault> {
@@ -240,9 +234,12 @@ impl Turn<'_> {
             if row.parent.is_some() {
                 return Err(CoreFault::TypeMismatch);
             }
-            if row.available.space != space {
-                s.layout.edit(id, &mut s.scratch.journal)?.available = Available::root(space);
-                s.layout.invalidate(id, &mut s.scratch.journal)?;
+            if row.space != space {
+                s.layout.edit(id, &mut s.scratch.journal)?.space = space;
+                if let Some(driver) = s.layout_links.driver.as_mut() {
+                    driver.constrain_root(id, space)?;
+                }
+                s.layout.needs_flush = true;
             }
             Ok(())
         })

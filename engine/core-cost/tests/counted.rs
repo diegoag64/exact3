@@ -1,7 +1,7 @@
-//! The core's own counted work for each Rows operation on its product links, in a
-//! development build, at 10 and 10,000 rows: the scene, layout and demand counters
-//! `CoreEngine::work` exports, beside the instruction table.
-use exact_core_cost::drive::{rows_op, Op};
+//! The core's own counted work for each Rows operation and each Notes turn on its
+//! product links, in a development build, at 10 and 10,000 rows: the scene, layout and
+//! demand counters `CoreEngine::work` exports, beside the instruction table.
+use exact_core_cost::drive::{notes_reply, notes_turn, rows_op, NotesStep, Op};
 use exact_core_cost::*;
 
 fn counted(n: usize, op: Op) -> Vec<(String, i64)> {
@@ -17,10 +17,15 @@ fn counted(n: usize, op: Op) -> Vec<(String, i64)> {
     delta(&before, &readings[1])
 }
 
+/// The counters exist in a development build alone.
+fn development() {
+    assert!(cfg!(debug_assertions), "counting is development-only");
+}
+
 #[test]
 #[ignore = "development counters over every Rows operation at 10 and 10,000 rows"]
 fn rows_counted_work() {
-    assert!(cfg!(debug_assertions), "counting is development-only");
+    development();
     let sizes: Vec<usize> = std::env::var("EXACT_CORE_COST_SIZES")
         .map(|v| v.split(',').map(|n| n.parse().unwrap()).collect())
         .unwrap_or(vec![10, 10_000]);
@@ -32,5 +37,43 @@ fn rows_counted_work() {
                 serde_json::json!({"n": n, "op": op.name(n), "work": work})
             );
         }
+    }
+}
+
+/// Notes' press to the detail, typed character, Back and one-row reply, on the plan its
+/// product links, with `n` notes listed.
+fn counted_notes(n: usize, step: Option<NotesStep>) -> Vec<(String, i64)> {
+    let decoded = decode(product::notes::BYTES);
+    let mut readings = vec![];
+    let e = product::notes::core(&decoded);
+    match step {
+        Some(step) => notes_turn(e, n, step, |e| readings.push(counts(e))),
+        None => notes_reply(e, n, |e| readings.push(counts(e))),
+    };
+    delta(&readings[0], &readings[1])
+}
+
+#[test]
+#[ignore = "development counters over Notes' turns at 10 and 10,000 notes"]
+fn notes_counted_work() {
+    development();
+    for (op, step) in [
+        ("notes-press", Some(NotesStep::Press)),
+        ("notes-type", Some(NotesStep::Type)),
+        ("notes-back", Some(NotesStep::Back)),
+        ("notes-reply-one", None),
+    ] {
+        let layout = |n| {
+            let work = counted_notes(n, step);
+            println!(
+                "COUNTED {}",
+                serde_json::json!({"n": n, "op": op, "work": work})
+            );
+            let of_layout = |(name, _): &(String, i64)| name.starts_with("layout.");
+            work.into_iter().filter(of_layout).collect::<Vec<_>>()
+        };
+        // The flat law on the real plan (LLP 1190 C4): a Notes turn asks the driver
+        // for the same layout work whatever the list holds.
+        assert_eq!(layout(10), layout(10_000), "{op}: layout work grew");
     }
 }

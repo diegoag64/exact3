@@ -203,6 +203,7 @@ fn site(rules: &[StyleRule]) -> StyleSite {
 #[test]
 fn cascade_inherits_at_the_provider_resolves_variables_and_cuts_equal_values() {
     let mut s = CoreSession::new(2);
+    s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
     let mut active = declaration(P::COLOR, V::Color(99));
     active.selector.hover = true;
     active.specificity = 3;
@@ -292,6 +293,7 @@ fn last_child_and_attribute_equality_invalidate_their_subscribers() {
     attr.selector.focus = true;
     let style = site(&[last, attr]);
     let mut s = CoreSession::new(9);
+    s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
     let (parent, a) = s
         .turn(|t| {
             let p = t.layout_node(
@@ -430,6 +432,7 @@ fn unused_descriptors_and_unrelated_style_sites_have_flat_work() {
         };
         let site = site(&[hover, focus]);
         let mut s = CoreSession::new(n as u64);
+        s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
         let target = s
             .turn(|t| {
                 let mut target = None;
@@ -453,12 +456,12 @@ fn unused_descriptors_and_unrelated_style_sites_have_flat_work() {
             #[cfg(debug_assertions)]
             {
                 let c = s.layout_counters();
+                // A hover restyles the root: its viewport, which places it, lays it
+                // out as its one child. A focus changes no style a layout reads.
+                let restyled = u64::from(matches!(event, StateChange::Hover(_)));
                 assert_eq!(c.restyle_visits, 1);
-                assert_eq!(c.child_visits, 0);
-                assert_eq!(
-                    c.nodes_measured,
-                    u64::from(matches!(event, StateChange::Hover(_)))
-                );
+                assert_eq!(c.child_visits, restyled);
+                assert_eq!(c.nodes_measured, restyled);
             }
         }
         let style = s.computed_style(target).unwrap();
@@ -467,10 +470,11 @@ fn unused_descriptors_and_unrelated_style_sites_have_flat_work() {
             .unwrap();
         #[cfg(debug_assertions)]
         {
+            // The root's viewport lays it out as its one child.
             let c = s.layout_counters();
             assert_eq!(
                 (c.restyle_visits, c.nodes_measured, c.child_visits),
-                (1, 1, 0)
+                (1, 1, 1)
             );
         }
         assert_eq!(

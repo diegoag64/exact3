@@ -1,0 +1,198 @@
+//! A computed style as the solvers' box style.
+use super::CoreLayoutDriver;
+use exact_core::{
+    layout_seam::LayoutKind,
+    style_ir::{
+        Align, ComputedStyle, Direction as CoreDir, Display as CoreDisplay,
+        FlexDirection as CoreFlexDir, StylePropId, StyleValue,
+    },
+    CoreFault,
+};
+use exact_layout::*;
+
+impl CoreLayoutDriver {
+    pub(crate) fn box_style(
+        &mut self,
+        kind: LayoutKind,
+        style: &ComputedStyle,
+    ) -> Result<BoxStyle, CoreFault> {
+        let px = |units: i32| LengthValue::Px(units as f32 / 64.);
+        let mut length = |v: StyleValue| -> Result<LengthValue, CoreFault> {
+            Ok(match v {
+                StyleValue::Auto => LengthValue::Auto,
+                StyleValue::Length(n) => px(n),
+                StyleValue::Percent(bp) => {
+                    LengthValue::AuthoredPercent(AuthoredPercentage::from_basis_points(bp))
+                }
+                StyleValue::Calc(c) => {
+                    let id = self.job.intern_calc(CalcExpression {
+                        px: f64::from(c.length) / 64.,
+                        fraction: 0.,
+                        percent: AuthoredPercentage::from_basis_points(c.basis_points),
+                    });
+                    LengthValue::Calc(id)
+                }
+                _ => return Err(CoreFault::MalformedStyle),
+            })
+        };
+        let uniform_border = style.border.length(0)?.unwrap_or(0).max(0);
+        let painted = style.painted_border();
+        let border_side = |i: usize| -> Result<LayoutUnit, CoreFault> {
+            let scaled = f64::from(painted[i]) * 64. + 0.5;
+            if painted[i] < 0. || scaled >= f64::from(i32::MAX) + 1. {
+                return Err(CoreFault::OutOfBounds);
+            }
+            let sum = uniform_border
+                .checked_add(scaled as i32)
+                .ok_or(CoreFault::IntegerOverflow)?;
+            Ok(LayoutUnit::from_raw(sum))
+        };
+        let mut ov = style.overflow;
+        if kind == LayoutKind::Scroll && !style.written(StylePropId::OVERFLOW_Y) {
+            ov[1] = 3;
+        }
+        let overflow_axis = |code: u16| -> Result<Overflow, CoreFault> {
+            match code {
+                0 => Ok(Overflow::Visible),
+                1 => Ok(Overflow::Hidden),
+                2 => Ok(Overflow::Scroll),
+                3 => Ok(Overflow::Auto),
+                4 => Ok(Overflow::Clip),
+                _ => Err(CoreFault::MalformedStyle),
+            }
+        };
+        let display = match style.display {
+            CoreDisplay::Block => Display::Block,
+            CoreDisplay::Flex => Display::Flex,
+            CoreDisplay::None => Display::None,
+            CoreDisplay::Grid => Display::Grid,
+        };
+        let position = match style.position {
+            0 => Position::Static,
+            1 => Position::Relative,
+            2 => Position::Absolute,
+            _ => return Err(CoreFault::MalformedStyle),
+        };
+        let writing = Writing {
+            direction: match style.direction {
+                CoreDir::Ltr => Direction::Ltr,
+                CoreDir::Rtl => Direction::Rtl,
+            },
+            mode: WritingMode::HorizontalTb,
+        };
+        let leaf_sizing = match kind {
+            LayoutKind::Text | LayoutKind::AbsentText => LeafSizing::BlockText,
+            _ => LeafSizing::Intrinsic,
+        };
+        let mut out = BoxStyle {
+            display,
+            position,
+            inset: [
+                length(style.insets[0])?,
+                length(style.insets[1])?,
+                length(style.insets[2])?,
+                length(style.insets[3])?,
+            ],
+            size: [length(style.width)?, length(style.height)?],
+            min_size: [length(style.limits[0][0])?, length(style.limits[0][1])?],
+            max_size: [length(style.limits[1][0])?, length(style.limits[1][1])?],
+            box_sizing: if style.border_box {
+                BoxSizing::BorderBox
+            } else {
+                BoxSizing::ContentBox
+            },
+            padding: [
+                length(style.padding[0])?,
+                length(style.padding[1])?,
+                length(style.padding[2])?,
+                length(style.padding[3])?,
+            ],
+            margin: [
+                length(style.margin[0])?,
+                length(style.margin[1])?,
+                length(style.margin[2])?,
+                length(style.margin[3])?,
+            ],
+            border: LayoutSides {
+                top: border_side(0)?,
+                right: border_side(1)?,
+                bottom: border_side(2)?,
+                left: border_side(3)?,
+            },
+            overflow: [overflow_axis(ov[0])?, overflow_axis(ov[1])?],
+            flex_direction: match style.flex_direction {
+                CoreFlexDir::Row => FlexDirection::Row,
+                CoreFlexDir::Column => FlexDirection::Column,
+            },
+            flex_wrap: match style.wrap {
+                0 => FlexWrap::Nowrap,
+                1 => FlexWrap::Wrap,
+                2 => FlexWrap::WrapReverse,
+                _ => return Err(CoreFault::MalformedStyle),
+            },
+            flex_grow: style.grow(),
+            flex_shrink: style.shrink(),
+            flex_basis: length(style.flex_basis)?,
+            gap: [length(style.gap[1])?, length(style.gap[0])?],
+            align_items: match style.align {
+                Align::Start => AlignItems::Start,
+                Align::Center => AlignItems::Center,
+                Align::End => AlignItems::End,
+                Align::Stretch => AlignItems::Stretch,
+                Align::FlexStart => AlignItems::FlexStart,
+                Align::FlexEnd => AlignItems::FlexEnd,
+                Align::Baseline => AlignItems::Baseline,
+            },
+            align_self: pick(
+                &[
+                    AlignSelf::Auto,
+                    AlignSelf::Normal,
+                    AlignSelf::Start,
+                    AlignSelf::End,
+                    AlignSelf::Center,
+                    AlignSelf::FlexStart,
+                    AlignSelf::FlexEnd,
+                    AlignSelf::Stretch,
+                    AlignSelf::Baseline,
+                ],
+                style.align_self,
+            )?,
+            justify_content: pick(&CONTENT, style.justify)?.0,
+            align_content: pick(&CONTENT, style.align_content)?.1,
+            writing,
+            leaf_sizing,
+            ..Default::default()
+        };
+        // The block solver reads a positioned box's own alignment from the item's.
+        out.grid_item.align_self = GridAlignment::Standard(out.align_self);
+        if kind == LayoutKind::ButtonBox && self.buttons.is_some() {
+            exact_layout_block::configure_button_content(&mut out)
+                .map_err(|_| CoreFault::MalformedStyle)?;
+        }
+        Ok(out)
+    }
+}
+
+fn pick<T: Copy>(table: &[T], index: u16) -> Result<T, CoreFault> {
+    table
+        .get(usize::from(index))
+        .copied()
+        .ok_or(CoreFault::MalformedStyle)
+}
+
+const CONTENT: [(JustifyContent, AlignContent); 10] = {
+    use AlignContent as A;
+    use JustifyContent as J;
+    [
+        (J::Normal, A::Normal),
+        (J::Start, A::Start),
+        (J::End, A::End),
+        (J::Center, A::Center),
+        (J::FlexStart, A::FlexStart),
+        (J::FlexEnd, A::FlexEnd),
+        (J::SpaceBetween, A::SpaceBetween),
+        (J::SpaceAround, A::SpaceAround),
+        (J::SpaceEvenly, A::SpaceEvenly),
+        (J::Stretch, A::Stretch),
+    ]
+};

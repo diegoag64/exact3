@@ -327,6 +327,7 @@ fn replacing_duplicate_keys_deletes_every_occurrence() {
     };
     let text: fn(&String) -> &str = String::as_str;
     let mut session = CoreSession::new(23);
+    session.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
     let space = exact_core::layout_seam::Constraints::new(64000, 64000);
     let parent = session
         .turn(|t| mount(t, space, vec![row("a"), row("b"), row("a")], text))

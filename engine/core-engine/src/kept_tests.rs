@@ -636,3 +636,27 @@ fn notes_checked(seed: Seed) -> (usize, Vec<String>) {
     step(&mut host, Op::Back);
     host.engine.check.take().unwrap()
 }
+
+/// A grid holding a repeated row is admitted; a delivery of 4,097 rows needs 4,097
+/// implicit rows, past the grid solver's 4,096 tracks. The delivery is refused, and its
+/// turn keeps the solver's name for the author.
+#[test]
+fn a_delivery_a_solver_refuses_keeps_the_refusals_name() {
+    let source = "shape Row\n  id: number\n\nsource rows() as shape Row[]\n  url \"https://grid.example/rows\"\n\ncomponent Grid\n  resource list = rows() as shape Row[] else empty()\n  view\n    view display=\"grid\" width=101\n      for r in list key=r.id\n        view height=1\n";
+    let plan = contract::compile(source).unwrap();
+    let mut host = booted(&plan);
+    let work = host.engine.take_work();
+    let w = work.iter().find(|w| w.url.ends_with("/rows")).unwrap();
+    let rows: Vec<String> = (1..=4097).map(|i| format!("{{\"id\":{i}}}")).collect();
+    let reply = Reply::Response {
+        status: 200,
+        headers: vec![],
+        body: format!("[{}]", rows.join(",")).into_bytes(),
+    };
+    assert_eq!(
+        host.engine.deliver(&w.capability, reply),
+        Verdict::CommitRefused
+    );
+    let turn = host.engine.next_turn_index() - 1;
+    assert_eq!(host.engine.refusal(turn), Some("layout.grid-track-limit"));
+}

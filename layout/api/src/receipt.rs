@@ -101,6 +101,15 @@ impl Children {
         })
     }
 }
+/// The boundaries patched since the fragments being compared were made: the live
+/// fragment of each, and for each node above one how many lie below it. Lent by the
+/// job for one comparison, so a comparison costs what it visits, not what is patched.
+struct DiffOverrides {
+    live: PatchedLive,
+    above: HashMap<NodeKey, u32>,
+    consumed: Vec<NodeKey>,
+}
+pub(crate) type PatchedLive = HashMap<NodeKey, (FragmentId, Vec<NodeKey>)>;
 pub struct ReceiptDiffJob {
     arena: FragmentArena,
     base: Option<FragmentId>,
@@ -112,6 +121,7 @@ pub struct ReceiptDiffJob {
     // Parents are allocated after their children. Expand unmatched parents first so a
     // reparented subtree can meet its other incoming edge before either side walks it.
     by_id: BTreeMap<FragmentId, SceneKey>,
+    overrides: Option<DiffOverrides>,
     finished: bool,
 }
 impl ReceiptDiffJob {
@@ -136,8 +146,45 @@ impl ReceiptDiffJob {
             lists: vec![],
             unmatched: HashMap::new(),
             by_id: BTreeMap::new(),
+            overrides: None,
             finished: false,
         }
+    }
+    /// Compare with the patched boundaries standing in for their stale fragments. The
+    /// two maps are taken for the comparison and put back; the boundaries the
+    /// comparison met are returned.
+    pub(crate) fn diff_with_patches(
+        arena: &FragmentArena,
+        base: Option<FragmentId>,
+        root: FragmentId,
+        live: &mut PatchedLive,
+        above: &mut HashMap<NodeKey, u32>,
+    ) -> (LayoutReceipt, Vec<NodeKey>) {
+        let mut job = Self::new(arena, base, root);
+        if !live.is_empty() {
+            job.overrides = Some(DiffOverrides {
+                live: std::mem::take(live),
+                above: std::mem::take(above),
+                consumed: Vec::new(),
+            });
+        }
+        let receipt = loop {
+            if let Some(r) = job.step(&mut Budget::new(1024)) {
+                break r;
+            }
+        };
+        let Some(lent) = job.overrides.take() else {
+            return (receipt, Vec::new());
+        };
+        (*live, *above) = (lent.live, lent.above);
+        (receipt, lent.consumed)
+    }
+    fn has_patched_descendant(&self, id: FragmentId) -> bool {
+        let Some(ov) = &self.overrides else {
+            return false;
+        };
+        let f = self.arena.get(id);
+        ov.above.contains_key(&f.node)
     }
     fn unmatched(&mut self, visit: Visit, old: bool) {
         let k = key(&self.arena.get(visit.id));
@@ -173,7 +220,7 @@ impl ReceiptDiffJob {
             return;
         }
         if let (Some(a), Some(b)) = (old, new) {
-            if a.id == b.id && a.place == b.place {
+            if a.id == b.id && a.place == b.place && !self.has_patched_descendant(a.id) {
                 return;
             }
             if a.id == b.id || key(&self.arena.get(a.id)) == key(&self.arena.get(b.id)) {
@@ -208,11 +255,14 @@ impl ReceiptDiffJob {
                     })
                 }
                 if a.id == b.id {
-                    return;
-                }
-                let geometry = Geometry::from(new.as_deref().unwrap());
-                if geometry != Geometry::from(old.as_deref().unwrap()) {
-                    self.ops.push(ReceiptOp::Update { key: k, geometry })
+                    if !self.has_patched_descendant(a.id) {
+                        return;
+                    }
+                } else {
+                    let geometry = Geometry::from(new.as_deref().unwrap());
+                    if geometry != Geometry::from(old.as_deref().unwrap()) {
+                        self.ops.push(ReceiptOp::Update { key: k, geometry })
+                    }
                 }
             }
             (_, Some(b)) => {
@@ -244,7 +294,13 @@ impl ReceiptDiffJob {
                 .map(|f| f.children.len())
                 .max()
                 .unwrap();
+            let old_has_patch = cursor.old.as_ref().is_some_and(|f| {
+                self.overrides
+                    .as_ref()
+                    .is_some_and(|ov| ov.above.contains_key(&f.node))
+            });
             if idx % CHUNK_SIZE == 0
+                && !old_has_patch
                 && cursor
                     .old
                     .as_ref()
@@ -257,13 +313,22 @@ impl ReceiptDiffJob {
                 }
                 return;
             }
-            let (a, b) = (
+            let (mut a, b) = (
                 Children::child(&cursor.old, idx),
                 Children::child(&cursor.new, idx),
             );
             cursor.index += 1;
             if cursor.index == len {
                 self.lists.pop();
+            }
+            if let (Some(visit), Some(ov)) = (&mut a, &mut self.overrides) {
+                let f = self.arena.get(visit.id);
+                if f.index == 0 {
+                    if let Some(&(live_id, _)) = ov.live.get(&f.node) {
+                        visit.id = live_id;
+                        ov.consumed.push(f.node);
+                    }
+                }
             }
             self.match_entries(a, b);
             return;

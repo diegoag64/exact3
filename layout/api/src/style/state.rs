@@ -1,0 +1,31 @@
+//! The tree written out whole, for a check that compares it before and after a turn.
+use super::*;
+use std::fmt::Write;
+
+impl SimpleTree {
+    /// Every slot, its generation and its node's fields, the free list and each
+    /// measured leaf by the address of its source. The turn counter is left out: it
+    /// only advances.
+    pub fn state_text(&self, out: &mut String) {
+        for (index, (generation, node)) in self.slots.iter().enumerate() {
+            let _ = write!(out, "slot {index} generation {generation}");
+            let Some(n) = node else {
+                out.push_str(" free\n");
+                continue;
+            };
+            let key = NodeKey {
+                index: index as u32,
+                generation: *generation,
+            };
+            let leaf = self.leaves.as_ref().and_then(|table| table.get(key));
+            let leaf = leaf.map(|source| source.map(|s| std::rc::Rc::as_ptr(s).cast::<()>()));
+            let _ = writeln!(
+                out,
+                " parent {:?} children {:?} epoch {:?} deps {:?} vertical {} leaf {leaf:?} text {:?} limit {:?}\n  {:?}\n  {:?}",
+                n.parent, n.children, n.epoch, n.deps, n.vertical_boxes, n.text,
+                n.paragraph_limit, n.style, n.text_style,
+            );
+        }
+        let _ = writeln!(out, "free list {:?}", self.free);
+    }
+}

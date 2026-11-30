@@ -557,9 +557,18 @@ fn canonical<'p>(plan: &'p Plan, state: &mut Host<'_>) -> Result<Option<Host<'p>
             .ok_or("no router")?;
         routes.router(value).ok_or("an invalid router")?
     };
-    let text = |v: Option<&exact_plan::Value>| v.and_then(|v| v.as_str()).map(String::from);
-    let draft = text(slot_named(e, "draft")).ok_or("no draft")?;
-    let draft_of = text(slot_named(e, "draftOf")).ok_or("no draftOf")?;
+    // The draft is a record: its variant's name, then the note and the text of `Editing`,
+    // both empty in `Clean`.
+    let Some(exact_plan::Value::Record(fields)) = slot_named(e, "draft") else {
+        return Err("no draft".into());
+    };
+    let [variant, draft_of, draft] = &fields[..] else {
+        return Err("a draft of another shape".into());
+    };
+    let text = |v: &exact_plan::Value| v.as_str().map(String::from);
+    let editing = variant.as_str() == Some("Editing");
+    let draft_of = text(draft_of).ok_or("no note of the draft")?;
+    let draft = text(draft).ok_or("no text of the draft")?;
     let top = exact_route::top(&router).ok_or("no top visit")?;
     let open = (top.name == "note")
         .then(|| top.params.get("id").cloned())
@@ -567,7 +576,9 @@ fn canonical<'p>(plan: &'p Plan, state: &mut Host<'_>) -> Result<Option<Host<'p>
         .unwrap_or_default();
     // Read without numbering a node of the live session.
     let failed_save = (e.session.as_ref()).is_some_and(|s| s.target("error").is_some());
-    if (!draft_of.is_empty() && draft_of != open) || (failed_save && open.is_empty()) {
+    // A draft of another note, or of none under an open one, is typed nowhere here: its
+    // record differs from a clean one in what the title reads.
+    if (editing && draft_of != open) || (failed_save && open.is_empty()) {
         return Ok(None);
     }
     let mut h = Host::new(plan);
@@ -633,8 +644,8 @@ fn canonical<'p>(plan: &'p Plan, state: &mut Host<'_>) -> Result<Option<Host<'p>
         }
     }
     // A draft typed into a covered note column while no note is open belongs to no note
-    // and shows until one opens; a draft of no note under an open one shows nowhere.
-    if draft_of == open && !(draft.is_empty() && draft_of.is_empty()) {
+    // and is typed again into that column.
+    if editing {
         let shown = h.engine.sync(Question::Find {
             test_id: "title".into(),
         });

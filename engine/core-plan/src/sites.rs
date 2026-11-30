@@ -63,9 +63,9 @@ pub(super) fn literal_prop(p: &Plan, node: &exact_plan::NodesRow, name: &str) ->
         .and_then(|b| crate::direct(p.code(b.expr), Opcode::Str))
         .map(StrId)
 }
-/// A pressable with no destination declared: the current engine's button box. One whose
-/// destination is computed is decided at run time and is refused.
-pub(super) fn button_box(p: &Plan, n: &exact_plan::NodesRow) -> bool {
+/// A pressable with no destination declared: a button box. One whose destination is
+/// computed is decided at run time and is refused.
+pub fn button_box(p: &Plan, n: &exact_plan::NodesRow) -> bool {
     catalog::name(catalog::NODES, n.node_type.into()) == Some("Pressable")
         && !n.bindings.iter().map(|id| p.binding(id)).any(|b| {
             b.kind == BindingKind::Prop && catalog::name(catalog::PROPS, b.id) == Some("href")

@@ -24,7 +24,7 @@ fn read_value(tag: u8, input: &mut &[u8]) -> Result<StyleValue, CoreFault> {
         3 => V::Auto,
         4 => V::Color(u32::from_le_bytes(bytes(input)?)),
         5 => V::Display(
-            *[Display::Block, Display::Flex, Display::None]
+            *[Display::Block, Display::Flex, Display::None, Display::Grid]
                 .get(byte(input)? as usize)
                 .ok_or(MalformedStyle)?,
         ),

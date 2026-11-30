@@ -4,6 +4,13 @@
 //! current engine is recorded, not refused. Each case pins the core's present frame for the
 //! node at `path`, so that a change to it is seen; the current engine's frame is printed
 //! beside it and not asserted, since that engine is not this record's to hold still.
+//!
+//! Each of the five is a text whose size is off the 1/64 grid: its width is raised to the
+//! unit, its height rounded to it, and a line within a unit of its offer fits. Four more
+//! shapes were recorded before the core asked the solvers (a percentage padding on a
+//! column from its insets, a box whose only content is padding, a hidden child of a
+//! button box and a native button in a fitted column); the solvers lay each out as the
+//! current engine does, and the generated families hold them.
 use super::*;
 
 /// One recorded difference: its key, its plan, and the core's frame at each pinned path.
@@ -22,14 +29,14 @@ fn differences() -> Vec<Difference> {
         Difference {
             key: "layout.difference.text-own-width",
             source: app("    row width=100\n      text \"xxxxxxx\" font-size=9\n"),
-            pins: vec![(vec![0, 0], [0.0, 0.0, 37.796875, 10.8])],
+            pins: vec![(vec![0, 0], [0.0, 0.0, 37.8125, 10.796875])],
         },
         Difference {
             key: "layout.difference.nested-text-width",
             source: app(
                 "    row width=100\n      view width=28.796875\n        text \"xxx\" font-size=16\n",
             ),
-            pins: vec![(vec![0, 0, 0], [0.0, 0.0, 28.796875, 19.2])],
+            pins: vec![(vec![0, 0, 0], [0.0, 0.0, 28.796875, 19.203125])],
         },
         Difference {
             key: "layout.difference.rounded-row-sum",
@@ -38,16 +45,9 @@ fn differences() -> Vec<Difference> {
             ),
             pins: vec![
                 (vec![0, 0, 1], [0.0, 19.921875, 29.890625, 19.921875]),
-                (vec![0, 1, 0], [0.0, 0.0, 29.890625, 39.84375]),
-                (vec![0, 1, 1], [29.890625, 0.0, 29.875, 39.84375]),
+                (vec![0, 1, 0], [0.0, 0.0, 29.890625, 19.921875]),
+                (vec![0, 1, 1], [29.890625, 0.0, 29.875, 19.921875]),
             ],
-        },
-        Difference {
-            key: "layout.difference.inset-percentage-padding",
-            source: app(
-                "    view width=200 height=100\n      column position=\"absolute\" left=0 width=100 top=0 bottom=0 padding=\"10%\"\n        view height=66\n          view height=5\n",
-            ),
-            pins: vec![(vec![0, 0, 0], [20.0, 20.0, 100.0, 66.0])],
         },
         Difference {
             key: "layout.difference.rounded-column-sum",
@@ -55,38 +55,14 @@ fn differences() -> Vec<Difference> {
                 "    view width=320 height=189.9375\n      column position=\"absolute\" inset=0 gap=1\n{}        view height=20 padding=2\n",
                 "        text \"x\" font-size=13 flex-shrink=0\n".repeat(10)
             )),
-            pins: vec![(vec![0, 0, 10], [0.0, 166.00002, 320.0, 24.0])],
-        },
-        Difference {
-            key: "layout.difference.padding-only-width",
-            source: app(
-                "    column width=200 align-items=\"start\"\n      column\n        view\n          view padding=5\n",
-            ),
-            pins: vec![(vec![0, 0], [0.0, 0.0, 200.0, 10.0])],
-        },
-        Difference {
-            key: "layout.difference.button-hidden-child",
-            source: app(
-                "    column\n      button press=toggle appearance=\"none\" aria-label=\"Box\" width=120 height=60\n        view width=30 height=20\n        view display=\"none\"\n",
-            ),
-            pins: vec![
-                (vec![0, 0, 0], [0.0, 20.0, 30.0, 20.0]),
-                (vec![0, 0, 1], [0.0, 20.0, 0.0, 0.0]),
-            ],
+            pins: vec![(vec![0, 0, 10], [0.0, 165.9375, 320.0, 24.0])],
         },
         Difference {
             key: "layout.difference.padded-text-width",
             source: app(
                 "    column width=36.796875\n      row\n        text \"xxx\" font-size=16 padding=4\n",
             ),
-            pins: vec![(vec![0, 0, 0], [0.0, 0.0, 36.796875, 27.2])],
-        },
-        Difference {
-            key: "layout.difference.native-button-fit",
-            source: app(
-                "    column width=200 align-items=\"start\"\n      column\n        button press=toggle aria-label=\"Go\"\n          view\n",
-            ),
-            pins: vec![(vec![0, 0, 0], [0.0, 0.0, 200.0, 0.0])],
+            pins: vec![(vec![0, 0, 0], [0.0, 0.0, 36.796875, 27.203125])],
         },
     ]
 }

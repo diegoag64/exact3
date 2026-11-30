@@ -301,6 +301,23 @@ impl FragmentArena {
     pub fn get(&self, id: FragmentId) -> Rc<Fragment> {
         self.store.borrow().fragments[&id].0.clone()
     }
+    /// Each fragment held with its references, and the fragments each distinct child
+    /// list holds one reference to: for a check that every reference has an owner.
+    pub(crate) fn references(&self) -> (Vec<(FragmentId, usize)>, Vec<FragmentId>, usize) {
+        let s = self.store.borrow();
+        let mut counts: Vec<_> = s.fragments.iter().map(|(id, (_, n))| (*id, *n)).collect();
+        counts.sort();
+        let mut lists = std::collections::HashSet::new();
+        let mut held = Vec::new();
+        for (fragment, _) in s.fragments.values() {
+            for chunk in fragment.children.chunks() {
+                if lists.insert(chunk.as_ptr()) {
+                    held.extend(chunk.iter().map(|child| child.fragment));
+                }
+            }
+        }
+        (counts, held, s.pending.len())
+    }
     /// How many fragments the arena holds: what a session retains.
     pub fn fragment_count(&self) -> usize {
         self.store.borrow().fragments.len()
@@ -339,6 +356,11 @@ impl FragmentArena {
     }
     pub fn release_space(&self, id: SpaceId) {
         self.store.borrow_mut().release_space(id)
+    }
+    pub fn retain_space(&self, id: SpaceId) {
+        let mut s = self.store.borrow_mut();
+        s.spaces.retain(id);
+        s.retain_space_edges(id);
     }
     pub fn intern_exclusions(&self, v: ExclusionSpace) -> Option<ExclusionSpaceId> {
         self.store.borrow_mut().exclusions.intern(v)
@@ -484,8 +506,11 @@ pub struct NodeCache {
     node: NodeKey,
     layouts: [Option<Entry>; 2],
     measure: Option<Entry>,
-    intrinsics: [Option<((crate::Solver, IntrinsicInput), MinMaxSizes)>; 2],
+    /// Made when a parent first asks the box an intrinsic question: most boxes are
+    /// asked none.
+    intrinsics: Option<Box<[Intrinsic; 2]>>,
 }
+type Intrinsic = Option<((crate::Solver, IntrinsicInput), MinMaxSizes)>;
 fn put<K: Copy + Eq, V: Copy>(slots: &mut [Option<(K, V)>], key: K, value: V) -> Option<V> {
     let end = slots
         .iter()
@@ -503,7 +528,7 @@ impl NodeCache {
             node,
             layouts: [None; 2],
             measure: None,
-            intrinsics: [None; 2],
+            intrinsics: None,
         }
     }
     pub fn store(&mut self, solver: crate::Solver, kind: CacheKind, id: FragmentId) {
@@ -520,6 +545,14 @@ impl NodeCache {
         if let Some(old) = put(slots, (solver, f.key), id) {
             self.arena.release(old)
         }
+    }
+    /// The fragments the cache holds a reference to.
+    pub(crate) fn held(&self) -> impl Iterator<Item = FragmentId> + '_ {
+        self.layouts
+            .iter()
+            .chain([&self.measure])
+            .flatten()
+            .map(|(_, id)| *id)
     }
     /// A borrowed cache answer. Retain the id when giving it to another owner.
     pub fn lookup(
@@ -541,11 +574,13 @@ impl NodeCache {
         key: IntrinsicInput,
         sizes: MinMaxSizes,
     ) {
-        put(&mut self.intrinsics, (solver, key), sizes);
+        let slots = self.intrinsics.get_or_insert_with(|| Box::new([None; 2]));
+        put(&mut slots[..], (solver, key), sizes);
     }
     pub fn intrinsic(&self, solver: crate::Solver, key: IntrinsicInput) -> Option<MinMaxSizes> {
         self.intrinsics
             .iter()
+            .flat_map(|slots| slots.iter())
             .flatten()
             .find(|(k, _)| *k == (solver, key))
             .map(|(_, s)| *s)
