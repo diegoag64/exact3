@@ -166,7 +166,7 @@ mod tests {
                 white_space: WhiteSpace::PreWrap,
                 ..Default::default()
             };
-            let p = Prepared::new(&items, &[style], Settings::default(), &mut shaper);
+            let p = Prepared::new(&items, &[style], Settings::default(), &mut shaper).unwrap();
             let cells = 1 + 2 * groups;
             assert_eq!(p.flow.cells.len(), cells);
             let paint = || {
@@ -243,7 +243,7 @@ mod tests {
                 ..Default::default()
             };
             let mut shaper = DeterministicShaper { em: 1. };
-            let p = Prepared::new(&items, &[style], Settings::default(), &mut shaper);
+            let p = Prepared::new(&items, &[style], Settings::default(), &mut shaper).unwrap();
             let end = p.flow.cells.len() - usize::from(walk == 2);
             let b = *p
                 .breaks

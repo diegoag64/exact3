@@ -223,6 +223,15 @@ The hourly row sets it to `hour`, the hours since the Unix epoch at the
 run, so every document is rechecked every 32 hours; the run prints the
 value, and a failure is reproducible with it.
 
+The standalone control pages in `data/controls-calculated-width.html`,
+`data/controls-text-properties.html` and `data/controls-paragraph-runs.html` publish their observations in the
+`readings` element. Its text is the matching TSV after the header.
+Paragraph rows include the observed space advance used by the tab controls.
+The replay compares the same box, first glyph, tab stop and inherited height
+in layout units. Intrinsic widths cover floats and row flex items. The
+first-line and tab controls also measure text in an inline child. Calculated
+offsets include division by signed zero and a zero numerator.
+
 ## Commands
 
 ```sh
@@ -393,7 +402,7 @@ bidirectional text. By family:
 - Within an end border the scrolling area is read from the children's
   overflow contributions and the block solver's line records; a solver that
   leaves a child out of its own overflow there reads as including it. A
-  change to the line record format fails the instrument.
+  line contributes its typed scrollable inline extent, block offset and height.
 - The browser serialises `normal` gaps and spacing, which the engine
   stores as zero; the observation compares those as zero.
 - A held-out digest says per seed whether the engine matched. It also

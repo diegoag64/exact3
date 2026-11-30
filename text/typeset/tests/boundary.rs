@@ -68,6 +68,27 @@ fn the_engines_lines_keep_the_law_and_a_caller_may_stop() {
     assert_eq!(lawful(&none, &Items::plain(""), &styles), Ok(()));
 }
 
+#[test]
+fn the_paragraph_keeps_its_computed_indent_on_rewind_and_names_a_refused_style() {
+    let items = Items::plain("one two");
+    let mut style = TextStyle::default();
+    style.properties_mut().indent.amount = LengthValue::Percent(0.25);
+    let mut engine = EngineTypesetter::new(DeterministicShaper::default());
+    let mut paragraph = engine
+        .paragraph(&items, std::slice::from_ref(&style), &settings(80.))
+        .unwrap();
+    for width in [80., 160.] {
+        paragraph.rewind(&settings(width));
+        let line = paragraph.next_line(None).unwrap().unwrap();
+        assert_eq!(line.origin.to_f64(), width / 4.);
+    }
+    style.properties_mut().transform.case = TextCase::Uppercase;
+    assert_eq!(
+        lines(&mut engine, &items, &[style], &settings(80.), None),
+        Err(Refusal("text-transform"))
+    );
+}
+
 /// A breaker that changes each line the engine breaks.
 struct Seeded(fn(usize, &mut Line), EngineTypesetter<DeterministicShaper>);
 struct SeededLines(fn(usize, &mut Line), Box<dyn ParagraphLines>, usize);

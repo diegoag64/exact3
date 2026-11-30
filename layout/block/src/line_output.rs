@@ -1,9 +1,39 @@
 use super::*;
 use exact_text::lines::{Line, PlacedInline, Prepared};
 use std::collections::HashMap;
-fn range(bytes: &mut Vec<u8>, r: &std::ops::Range<usize>) {
-    for n in [r.start, r.end] {
-        bytes.extend((n as u64).to_le_bytes())
+/// Installed by the first inline line. Block flow without inline content
+/// has no line allocator, interner or coordinate translation to link.
+pub(super) trait PendingLines {
+    fn records(&mut self) -> &mut Vec<LineRecord>;
+    fn publish(self: Box<Self>, arena: &FragmentArena) -> LinesId;
+    fn shift_one(&mut self, line: &mut usize, coordinate: &mut usize, dy: U) -> bool;
+}
+impl PendingLines for Vec<LineRecord> {
+    fn records(&mut self) -> &mut Vec<LineRecord> {
+        self
+    }
+    fn publish(self: Box<Self>, arena: &FragmentArena) -> LinesId {
+        arena.intern_lines(*self)
+    }
+    fn shift_one(&mut self, index: &mut usize, coordinate: &mut usize, dy: U) -> bool {
+        let Some(line) = self.get_mut(*index) else {
+            return false;
+        };
+        let i = *coordinate;
+        let y = if i == 0 {
+            &mut line.origin.y
+        } else if i <= line.glyphs.len() {
+            &mut line.glyphs[i - 1].position.y
+        } else {
+            &mut line.atomics[i - 1 - line.glyphs.len()].bounds.y
+        };
+        *y = *y + dy;
+        *coordinate += 1;
+        if *coordinate == 1 + line.glyphs.len() + line.atomics.len() {
+            *coordinate = 0;
+            *index += 1;
+        }
+        true
     }
 }
 pub(super) struct LineOutput {
@@ -142,26 +172,21 @@ impl LineOutput {
                 offset.y + line.block,
             );
         }
-        let bytes = &mut f.lines;
-        range(bytes, &line.bytes);
-        range(bytes, &line.source);
-        for (i, n) in [
-            offset.x + line.origin,
-            offset.y + line.block,
-            line.height,
-            line.baseline,
-            line.used,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if i == 1 {
-                f.alignment.coordinate(bytes.len());
-            }
-            bytes.extend(n.raw().to_le_bytes())
-        }
-        bytes.push(line.forced.into());
-        bytes.extend((line.glyphs.len() as u64).to_le_bytes());
+        f.lines
+            .get_or_insert_with(|| Box::<Vec<LineRecord>>::default())
+            .records()
+            .push(LineRecord {
+                bytes: line.bytes.clone(),
+                source: line.source.clone(),
+                origin: point(offset.x + line.origin, offset.y + line.block),
+                height: line.height,
+                baseline: line.baseline,
+                used: line.used,
+                forced: line.forced,
+                glyphs: Vec::with_capacity(line.glyphs.len()),
+                atomics: Vec::with_capacity(line.atomics.len()),
+                inline_extent: [Z; 2],
+            });
 
         let left = offset.x + line.origin;
         Self {
@@ -335,7 +360,7 @@ impl LineOutput {
         if !self.out_of_flow.is_empty() {
             self.read_line_places(f, fragments);
         }
-        let bytes = &mut f.lines;
+        let record = f.lines.as_mut().unwrap().records().last_mut().unwrap();
         let line = &self.line;
         let offset = self.offset;
         let end = (self.glyph + 128).min(line.glyphs.len());
@@ -349,25 +374,16 @@ impl LineOutput {
             self.font_edges = Some((style, edges));
             self.block_extent[0] = self.block_extent[0].min(g.baseline + edges[0]);
             self.block_extent[1] = self.block_extent[1].max(g.baseline + edges[1]);
-            for n in [
-                g.glyph.id,
-                g.glyph.cluster,
-                g.font.0,
-                g.glyph.advance.to_bits(),
-                g.glyph.x_offset.to_bits(),
-                g.glyph.y_offset.to_bits(),
-            ] {
-                bytes.extend(n.to_le_bytes())
-            }
-            range(bytes, &g.source);
             let shift = shifts.cell(prepared, cell);
-            bytes.extend((offset.x + g.inline + shift.x).raw().to_le_bytes());
-            f.alignment.coordinate(bytes.len());
-            bytes.extend(
-                (offset.y + line.block + g.baseline + shift.y)
-                    .raw()
-                    .to_le_bytes(),
-            );
+            record.glyphs.push(LineGlyph {
+                glyph: g.glyph.clone(),
+                face: g.font.0,
+                source: g.source.clone(),
+                position: point(
+                    offset.x + g.inline + shift.x,
+                    offset.y + line.block + g.baseline + shift.y,
+                ),
+            });
         }
 
         self.glyph = end;
@@ -395,33 +411,29 @@ impl LineOutput {
         if self.atomic == 0 {
             // The line's scrollable inline extent, final once its pieces are
             // placed: the justified ranges and each inline box's edges.
-            for n in self.inline_extent {
-                bytes.extend(n.raw().to_le_bytes());
-            }
-            bytes.extend((line.atomics.len() as u64).to_le_bytes());
+            record.inline_extent = self.inline_extent;
             if !self.placeholders {
                 self.publish_overflow(f, ctx);
             }
         }
-        let bytes = &mut f.lines;
         if let Some(a) = line.atomics.get(self.atomic) {
-            bytes.extend(a.node.index.to_le_bytes());
-            bytes.extend(a.node.generation.to_le_bytes());
-            range(bytes, &a.source);
-            for (i, n) in [
-                a.inline + offset.x,
-                line.block + a.top + offset.y,
-                a.size.width,
-                a.size.height,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if i == 1 {
-                    f.alignment.coordinate(bytes.len());
-                }
-                bytes.extend(n.raw().to_le_bytes())
-            }
+            f.lines
+                .as_mut()
+                .unwrap()
+                .records()
+                .last_mut()
+                .unwrap()
+                .atomics
+                .push(LineAtomic {
+                    node: a.node,
+                    source: a.source.clone(),
+                    bounds: LayoutRect {
+                        x: a.inline + offset.x,
+                        y: line.block + a.top + offset.y,
+                        width: a.size.width,
+                        height: a.size.height,
+                    },
+                });
 
             let pos = translate(offset, point(a.inline, line.block + a.top));
             if let Some(&id) = fragments.get(&a.node) {
@@ -629,116 +641,43 @@ impl LineOutput {
     }
 }
 
-/// The byte span of each line record in published line bytes, and the
-/// offsets of its block coordinates: the line box top, each glyph's
-/// baseline and each atomic inline's top.
-fn line_records(bytes: &[u8]) -> Vec<(std::ops::Range<usize>, Vec<usize>)> {
-    let word = |at: usize, n: usize| -> usize {
-        let mut raw = [0; 8];
-        raw[..n].copy_from_slice(&bytes[at..at + n]);
-        u64::from_le_bytes(raw) as usize
-    };
-    let mut records = Vec::new();
-    let mut at = 0;
-    while at < bytes.len() {
-        let begin = at;
-        let mut coordinates = vec![at + 36];
-        at += 32 + 20 + 1;
-        let glyphs = word(at, 8);
-        at += 8;
-        for _ in 0..glyphs {
-            coordinates.push(at + 44);
-            at += 48;
-        }
-        at += 8;
-        let atomics = word(at, 8);
-        at += 8;
-        for _ in 0..atomics {
-            coordinates.push(at + 28);
-            at += 40;
-        }
-        records.push((begin..at, coordinates));
-    }
-    records
+/// Line box tops and heights in record order.
+pub fn line_boxes(lines: &[LineRecord]) -> Vec<(U, U)> {
+    lines.iter().map(|l| (l.origin.y, l.height)).collect()
 }
 
-fn read_unit(bytes: &[u8], at: usize) -> U {
-    U::from_raw(i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()))
+pub fn cut_lines(lines: &[LineRecord], from: U, to: U, dy: U) -> Vec<LineRecord> {
+    cut_lines_with_baselines(lines, from, to, dy).0
 }
-
-/// The line box top and height of the record at byte `at`, whether the line
-/// holds both glyphs and an atomic inline, and where the next record begins;
-/// none past the last record.
-pub fn line_box_at(bytes: &[u8], at: usize) -> Option<((U, U), bool, usize)> {
-    if at >= bytes.len() {
-        return None;
-    }
-    let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()) as usize;
-    let mut next = at + 32 + 20 + 1;
-    let glyphs = word(next);
-    next += 8 + 48 * glyphs;
-    next += 8;
-    let atomics = word(next);
-    next += 8 + 40 * atomics;
-    let mixed = glyphs > 0 && atomics > 0;
-    Some((
-        (read_unit(bytes, at + 36), read_unit(bytes, at + 40)),
-        mixed,
-        next,
-    ))
-}
-
-/// Each line box's top and height, in record order.
-pub fn line_boxes(bytes: &[u8]) -> Vec<(U, U)> {
-    line_records(bytes)
-        .into_iter()
-        .map(|(range, _)| {
-            (
-                read_unit(bytes, range.start + 36),
-                read_unit(bytes, range.start + 40),
-            )
-        })
-        .collect()
-}
-
-/// The line records whose line box top lies in `[from, to)`, each block
-/// coordinate moved by `dy`.
-pub fn cut_lines(bytes: &[u8], from: U, to: U, dy: U) -> Vec<u8> {
-    cut_lines_with_baselines(bytes, from, to, dy).0
-}
-
-/// The kept lines carry their baselines in the fragment's coordinates.
-pub fn cut_lines_with_baselines(bytes: &[u8], from: U, to: U, dy: U) -> (Vec<u8>, Baselines) {
+/// Keep the lines in the cut and translate their fragment-relative coordinates.
+pub fn cut_lines_with_baselines(
+    lines: &[LineRecord],
+    from: U,
+    to: U,
+    dy: U,
+) -> (Vec<LineRecord>, Baselines) {
     let mut out = Vec::new();
     let mut baselines = Baselines::default();
-    for (range, coordinates) in line_records(bytes) {
-        let top = read_unit(bytes, range.start + 36);
-        if top < from || top >= to {
-            continue;
+    for source in lines
+        .iter()
+        .filter(|l| from <= l.origin.y && l.origin.y < to)
+    {
+        let mut line = source.clone();
+        line.origin.y = line.origin.y + dy;
+        for glyph in &mut line.glyphs {
+            glyph.position.y = glyph.position.y + dy;
         }
-        let baseline = top + dy + read_unit(bytes, range.start + 44);
+        for atomic in &mut line.atomics {
+            atomic.bounds.y = atomic.bounds.y + dy;
+        }
+        let baseline = line.origin.y + line.baseline;
         baselines.first.get_or_insert(baseline);
         baselines.last = Some(baseline);
-        let base = out.len();
-        out.extend_from_slice(&bytes[range.clone()]);
-        for at in coordinates {
-            let moved = read_unit(bytes, at) + dy;
-            let at = base + at - range.start;
-            out[at..at + 4].copy_from_slice(&moved.raw().to_le_bytes());
-        }
+        out.push(line);
     }
     (out, baselines)
 }
 
-/// Each line box's inline start and used inline size, in record order.
-pub fn line_inline_extents(bytes: &[u8]) -> Vec<(U, U)> {
-    line_records(bytes)
-        .into_iter()
-        .map(|(range, _)| {
-            (
-                read_unit(bytes, range.start + 32),
-                read_unit(bytes, range.start + 48),
-            )
-        })
-        .collect()
+pub fn line_inline_extents(lines: &[LineRecord]) -> Vec<(U, U)> {
+    lines.iter().map(|l| (l.origin.x, l.used)).collect()
 }

@@ -22,7 +22,7 @@ struct Slot {
     measured: bool,
 }
 fn extents(m: FontMetrics, s: &TextStyle) -> Extent {
-    let leading = s.line_height.map_or(f64::from(m.line_gap), |h| {
+    let leading = s.used_line_height().map_or(f64::from(m.line_gap), |h| {
         h.to_f64() - f64::from(m.ascent + m.descent)
     });
     let above = f64::from(m.ascent) + (leading * 0.5).floor();
@@ -686,7 +686,7 @@ impl PaintJob {
                 || run_of(p, i) == run_of(p, i - 1));
         if p.flow.cells[i].kind == ItemKind::Tab && (self.first..self.ink_end).contains(&i) {
             let t = p.tabs.binary_search_by_key(&i, |p| p.0).unwrap();
-            slot.advance = tab_advance(self.x + p.edge_width[i].0, p.tabs[t].1);
+            slot.advance = p.tabs[t].1.advance(self.x + p.edge_width[i].0);
         }
         slot.advance += p.edge_width[i].0 + p.edge_width[i].1;
         let advance = slot.advance;
@@ -970,7 +970,8 @@ mod tests {
                             ..Settings::default()
                         },
                         &mut shaper,
-                    );
+                    )
+                    .unwrap();
                     let b = *p
                         .breaks
                         .iter()
@@ -1075,7 +1076,8 @@ mod tests {
                         ..Settings::default()
                     },
                     &mut shaper,
-                );
+                )
+                .unwrap();
                 let cells = count + 2;
                 let ancestry = (count + 1) * depth as usize;
                 let pieces = if depth == 0 { 0 } else { 3 };
@@ -1152,7 +1154,8 @@ mod tests {
                 &[TextStyle::default()],
                 Settings::default(),
                 &mut shaper,
-            );
+            )
+            .unwrap();
             let limit = cells + 2 * cells * depth as usize + 2 * depth as usize + 3;
             let mut paint = |duplicate_observation| {
                 let mut job =

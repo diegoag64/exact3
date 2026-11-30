@@ -309,7 +309,10 @@ fn law(edit: Edit, seeded: bool) -> Tally {
         let (at, style) = edited(&shape, edit, &mut rng);
         shape.styles[at] = style.clone();
         let key = keys[at];
-        live.write(move |tree| tree.set_style(key, style));
+        assert_eq!(
+            live.write(move |tree| tree.set_style(key, style)),
+            WriteDisposition::Applied
+        );
         let after = run(&mut live, keys[ROOT], 400, 64).root;
         let in_place = geometry(live.arena(), after);
 

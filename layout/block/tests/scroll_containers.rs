@@ -57,7 +57,10 @@ fn posted_gutters_leave_the_border_box_and_resize_the_scrollport() {
             },
             ..style
         };
-        job.write(move |tree| tree.set_style(root, guttered));
+        assert_eq!(
+            job.write(move |tree| tree.set_style(root, guttered)),
+            WriteDisposition::Applied
+        );
         job.start(root, space(500), solver).unwrap();
         assert!(matches!(job.step(&mut Budget::new(1)), Poll::Yielded));
         job.cancel();
@@ -138,18 +141,21 @@ fn a_refused_update_leaves_the_accepted_scroll_geometry() {
     );
     let accepted = run(&mut job, root, 70, 1);
     let scroll = job.arena().get(accepted.root).scroll;
-    job.write(move |tree| {
-        let mut style = tree.style(root).clone();
-        style.scrollbar_gutter.right = px(13);
-        tree.set_style(root, style);
-        tree.set_style(
-            child,
-            BoxStyle {
-                display: Display::Flex,
-                ..sized(100., 120.)
-            },
-        );
-    });
+    assert_eq!(
+        job.write(move |tree| {
+            let mut style = tree.style(root).clone();
+            style.scrollbar_gutter.right = px(13);
+            tree.set_style(root, style);
+            tree.set_style(
+                child,
+                BoxStyle {
+                    display: Display::Flex,
+                    ..sized(100., 120.)
+                },
+            );
+        }),
+        WriteDisposition::Applied
+    );
     job.start(root, space(70), Solver::Block).unwrap();
     let mut budget = Budget::new(40);
     assert!(matches!(

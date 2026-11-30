@@ -109,7 +109,10 @@ fn cancelled_shaping_cannot_resume_and_its_metric_result_is_reused() {
     let (mut j, k) = session(32, "first", 4.);
     start(&mut j, k);
     let first = run(&mut j).root;
-    j.write(move |t| t.set_text(k, "second".into()));
+    assert_eq!(
+        j.write(move |t| t.set_text(k, "second".into())),
+        WriteDisposition::Applied
+    );
     start(&mut j, k);
     let (stale, request) = wait_shape(&mut j);
     assert_eq!(j.write(move |t| t.touch(k)), WriteDisposition::Applied);
@@ -127,8 +130,11 @@ fn cancelled_shaping_cannot_resume_and_its_metric_result_is_reused() {
         }
     };
     let (mut fresh, k2) = session(80, "first", 4.);
-    fresh.write(move |t| t.set_text(k2, "second".into()));
-    fresh.write(move |t| t.touch(k2));
+    assert_eq!(
+        fresh.write(move |t| t.set_text(k2, "second".into())),
+        WriteDisposition::Applied
+    );
+    assert_eq!(fresh.write(move |t| t.touch(k2)), WriteDisposition::Applied);
     start(&mut fresh, k2);
     let fresh_root = run(&mut fresh).root;
     assert_eq!(
@@ -364,11 +370,17 @@ fn editing_a_paragraph_evicts_old_shapes() {
     start(&mut job, node);
     run(&mut job);
     for i in 0..256 {
-        job.write(move |tree| tree.set_text(node, i.to_string()));
+        assert_eq!(
+            job.write(move |tree| tree.set_text(node, i.to_string())),
+            WriteDisposition::Applied
+        );
         start(&mut job, node);
         run(&mut job);
     }
-    job.write(move |tree| tree.set_text(node, "initial".into()));
+    assert_eq!(
+        job.write(move |tree| tree.set_text(node, "initial".into())),
+        WriteDisposition::Applied
+    );
     start(&mut job, node);
     let (_, request) = wait_shape(&mut job);
     assert_eq!(&*request.paragraph, "initial");
@@ -379,12 +391,15 @@ fn dispatch_refusal_preserves_the_root_until_a_vertical_box_leaves_layout() {
     let (mut job, root) = session(7, "root", 0.);
     start(&mut job, root);
     let accepted = run(&mut job).root;
-    job.write(move |tree| {
-        let parent = tree.insert(Some(root), BoxStyle::default());
-        let mut vertical = BoxStyle::default();
-        vertical.writing.mode = WritingMode::VerticalRl;
-        tree.insert(Some(parent), vertical);
-    });
+    assert_eq!(
+        job.write(move |tree| {
+            let parent = tree.insert(Some(root), BoxStyle::default());
+            let mut vertical = BoxStyle::default();
+            vertical.writing.mode = WritingMode::VerticalRl;
+            tree.insert(Some(parent), vertical);
+        }),
+        WriteDisposition::Applied
+    );
     for solver in [Solver::Block, Solver::Flex, Solver::Grid, Solver::Columns] {
         assert_eq!(
             job.start(root, ConstraintSpace::default(), solver),
@@ -393,23 +408,32 @@ fn dispatch_refusal_preserves_the_root_until_a_vertical_box_leaves_layout() {
         assert_eq!(job.accepted_root(), Some(accepted));
     }
     let parent = job.tree().children(root)[0];
-    job.write(move |tree| {
-        tree.set_style(
-            parent,
-            BoxStyle {
-                display: Display::None,
-                ..Default::default()
-            },
-        )
-    });
+    assert_eq!(
+        job.write(move |tree| {
+            tree.set_style(
+                parent,
+                BoxStyle {
+                    display: Display::None,
+                    ..Default::default()
+                },
+            )
+        }),
+        WriteDisposition::Applied
+    );
     start(&mut job, root);
     run(&mut job);
-    job.write(move |tree| tree.set_style(parent, BoxStyle::default()));
+    assert_eq!(
+        job.write(move |tree| tree.set_style(parent, BoxStyle::default())),
+        WriteDisposition::Applied
+    );
     assert_eq!(
         job.start(root, ConstraintSpace::default(), Solver::Block),
         Err(LayoutRefusal::UnsupportedWritingMode)
     );
-    job.write(move |tree| tree.remove(parent));
+    assert_eq!(
+        job.write(move |tree| tree.remove(parent)),
+        WriteDisposition::Applied
+    );
     start(&mut job, root);
     run(&mut job);
 }
@@ -417,33 +441,42 @@ fn dispatch_refusal_preserves_the_root_until_a_vertical_box_leaves_layout() {
 #[test]
 fn vertical_contents_counts_only_text_that_produces_a_box() {
     let (mut job, root) = session(1, "root", 0.);
-    job.write(move |tree| {
-        let mut style = BoxStyle {
-            display: Display::Contents,
-            ..Default::default()
-        };
-        style.writing.mode = WritingMode::VerticalRl;
-        let wrapper = tree.insert(Some(root), style);
-        tree.set_text(wrapper, " ".into());
-    });
+    assert_eq!(
+        job.write(move |tree| {
+            let mut style = BoxStyle {
+                display: Display::Contents,
+                ..Default::default()
+            };
+            style.writing.mode = WritingMode::VerticalRl;
+            let wrapper = tree.insert(Some(root), style);
+            tree.set_text(wrapper, " ".into());
+        }),
+        WriteDisposition::Applied
+    );
     start(&mut job, root);
     let accepted = run(&mut job).root;
     let wrapper = job.tree().children(root)[0];
-    job.write(move |tree| {
-        tree.set_text_style(
-            wrapper,
-            TextStyle {
-                white_space: WhiteSpace::Pre,
-                ..Default::default()
-            },
-        )
-    });
+    assert_eq!(
+        job.write(move |tree| {
+            tree.set_text_style(
+                wrapper,
+                TextStyle {
+                    white_space: WhiteSpace::Pre,
+                    ..Default::default()
+                },
+            )
+        }),
+        WriteDisposition::Applied
+    );
     assert_eq!(
         job.start(root, ConstraintSpace::default(), Solver::Block),
         Err(LayoutRefusal::UnsupportedWritingMode)
     );
     assert_eq!(job.accepted_root(), Some(accepted));
-    job.write(move |tree| tree.set_text(wrapper, String::new()));
+    assert_eq!(
+        job.write(move |tree| tree.set_text(wrapper, String::new())),
+        WriteDisposition::Applied
+    );
     start(&mut job, root);
     run(&mut job);
 }
@@ -482,13 +515,25 @@ fn moving_an_intrinsic_keyword_between_formatting_contexts_updates_admission() {
     let accepted_context = LayoutRefusal::UnlinkedSolver("test");
     let refused_context = LayoutRefusal::MisplacedFlexItemKeywords;
     check(&mut job, accepted_context);
-    job.write(move |tree| tree.reparent(group, block, 0));
+    assert_eq!(
+        job.write(move |tree| tree.reparent(group, block, 0)),
+        WriteDisposition::Applied
+    );
     check(&mut job, refused_context);
-    job.write(move |tree| tree.set_style(block, flex));
+    assert_eq!(
+        job.write(move |tree| tree.set_style(block, flex)),
+        WriteDisposition::Applied
+    );
     check(&mut job, accepted_context);
-    job.write(move |tree| tree.set_style(group, BoxStyle::default()));
+    assert_eq!(
+        job.write(move |tree| tree.set_style(group, BoxStyle::default())),
+        WriteDisposition::Applied
+    );
     check(&mut job, refused_context);
-    job.write(move |tree| tree.remove(item));
+    assert_eq!(
+        job.write(move |tree| tree.remove(item)),
+        WriteDisposition::Applied
+    );
     check(&mut job, accepted_context);
 }
 
@@ -579,16 +624,25 @@ fn an_intrinsic_keyword_edited_in_place_updates_admission_and_undoing_restores_i
         before = after;
     }
     // The same edits made on the tree itself.
-    job.write(move |tree| tree.set_style_local(group, BoxStyle::default(), &mut Vec::new()));
+    assert_eq!(
+        job.write(move |tree| tree.set_style_local(group, BoxStyle::default(), &mut Vec::new())),
+        WriteDisposition::Applied
+    );
     check(&mut job, &unread);
-    job.write(move |tree| {
-        for key in [tree.children(group)[1], stray] {
-            tree.remove_one_local(key, &mut Vec::new());
-        }
-    });
+    assert_eq!(
+        job.write(move |tree| {
+            for key in [tree.children(group)[1], stray] {
+                tree.remove_one_local(key, &mut Vec::new());
+            }
+        }),
+        WriteDisposition::Applied
+    );
     check(&mut job, &read);
-    job.write(move |tree| {
-        tree.insert_local(Some(group), keyword, &mut Vec::new());
-    });
+    assert_eq!(
+        job.write(move |tree| {
+            tree.insert_local(Some(group), keyword, &mut Vec::new());
+        }),
+        WriteDisposition::Applied
+    );
     check(&mut job, &unread);
 }

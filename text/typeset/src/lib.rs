@@ -1,7 +1,7 @@
 //! Who breaks a paragraph's lines (LLP 1186 §5.7). Layout reads lines through
 //! this boundary and cannot tell which implementation wrote them.
 #![forbid(unsafe_code)]
-use exact_layout::{Budget, Direction, Shaper, TextStyle};
+use exact_layout::{Budget, Direction, LayoutRefusal, Shaper, TextIndent, TextStyle};
 use exact_text::{
     items::{Cell, Flow, ItemKind, Items},
     lines::{Exclusions, Line, LineJob, Prepared, Settings},
@@ -74,7 +74,7 @@ impl<S> EngineTypesetter<S> {
 
 struct EngineLines<S> {
     prepared: Prepared,
-    job: LineJob,
+    job: Result<LineJob, Refusal>,
     shaper: Rc<RefCell<S>>,
 }
 
@@ -86,9 +86,16 @@ impl<S: Shaper + 'static> Typesetter for EngineTypesetter<S> {
         settings: &Settings,
     ) -> Result<Box<dyn ParagraphLines>, Refusal> {
         let shaper = &mut *self.0.borrow_mut();
-        let prepared = Prepared::new(items, styles, settings.clone(), shaper);
+        let prepared = Prepared::new(items, styles, settings.clone(), shaper).map_err(|why| {
+            match why {
+                LayoutRefusal::UnlinkedSolver(name) => Refusal(name),
+                // Only the resolved first-line offset carries a length diagnostic here.
+                LayoutRefusal::InvalidLength(_) => Refusal("text-indent"),
+                _ => Refusal("paragraph preparation"),
+            }
+        })?;
         Ok(Box::new(EngineLines {
-            job: prepared.job(),
+            job: Ok(prepared.job()),
             prepared,
             shaper: self.0.clone(),
         }))
@@ -97,20 +104,33 @@ impl<S: Shaper + 'static> Typesetter for EngineTypesetter<S> {
 
 impl<S: Shaper> ParagraphLines for EngineLines<S> {
     fn next_line(&mut self, exclusions: Option<&Exclusions<'_>>) -> Result<Option<Line>, Refusal> {
+        let job = self.job.as_mut().map_err(|why| *why)?;
         let shaper = &mut *self.shaper.borrow_mut();
         loop {
             let mut budget = Budget::new(u32::MAX);
-            if let Poll::Ready(line) =
-                self.job
-                    .next(&self.prepared, shaper, exclusions, &mut budget)
-            {
+            if let Poll::Ready(line) = job.next(&self.prepared, shaper, exclusions, &mut budget) {
                 return Ok(line);
             }
         }
     }
     fn rewind(&mut self, settings: &Settings) {
         self.prepared.settings = settings.clone();
-        self.job = self.prepared.job();
+        if let Some(properties) = self
+            .prepared
+            .styles
+            .first()
+            .and_then(|style| style.properties.as_ref())
+            .filter(|p| p.indent != TextIndent::default())
+        {
+            match properties.resolve_indent(Some(settings.width), None) {
+                Ok(indent) => self.prepared.settings.indent = indent,
+                Err(_) => {
+                    self.job = Err(Refusal("text-indent"));
+                    return;
+                }
+            }
+        }
+        self.job = Ok(self.prepared.job());
     }
 }
 

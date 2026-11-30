@@ -120,44 +120,18 @@ pub fn owners(document: &Node) -> Vec<Option<Vec<[i32; 4]>>> {
     owners
 }
 
-struct Reader<'a>(&'a [u8]);
-
-impl Reader<'_> {
-    fn take(&mut self, n: usize) -> Result<&[u8], String> {
-        if self.0.len() < n {
-            return Err("the line records end early; their format has changed".into());
-        }
-        let (head, rest) = self.0.split_at(n);
-        self.0 = rest;
-        Ok(head)
-    }
-    fn int(&mut self) -> Result<i32, String> {
-        Ok(i32::from_le_bytes(self.take(4)?.try_into().unwrap()))
-    }
-    fn word(&mut self) -> Result<u32, String> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
-    }
-    fn count(&mut self) -> Result<usize, String> {
-        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()) as usize)
-    }
-    fn range(&mut self) -> Result<Range<usize>, String> {
-        Ok(self.count()?..self.count()?)
-    }
-}
-
 /// Adds the text rectangles of one block fragment's lines to their owners:
 /// for each box, on each line, the span of its glyphs' inline positions and
 /// advances, from the baseline less the ascent to the descent below it.
 /// `origin` is the fragment's page position; `metrics` gives the ascent and
 /// descent in sixty-fourths at a font size.
 pub fn attribute(
-    bytes: &[u8],
+    records: &[exact_layout::LineRecord],
     paragraphs: &[Paragraph],
     origin: [i32; 2],
     text: &mut [Option<Vec<[i32; 4]>>],
     metrics: &dyn Fn(f32) -> [i32; 2],
 ) -> Result<(), String> {
-    let mut reader = Reader(bytes);
     let mut paragraph = 0;
     // Where in its paragraph's text the solver's source positions count
     // from: past zero when the solver ended the paragraph early and began
@@ -165,28 +139,15 @@ pub fn attribute(
     let mut base = 0;
     let mut previous_end = 0;
     let mut first = true;
-    while !reader.0.is_empty() {
-        reader.range()?;
-        let source = reader.range()?;
-        let [x, y, _, line_baseline, _] = [(); 5].map(|()| reader.int());
-        let [x, y, line_baseline] = [x?, y?, line_baseline?];
-        reader.take(1)?;
-        // Each glyph: its advance, source range, inline position and baseline.
-        let mut glyphs = Vec::new();
-        for _ in 0..reader.count()? {
-            let [id, _, _, advance, _, _] = [(); 6].map(|()| reader.word());
-            let advance = f32::from_bits(advance?);
-            glyphs.push((id?, advance, reader.range()?, reader.int()?, reader.int()?));
-        }
-        // The line's scrollable inline extent.
-        reader.take(8)?;
-        let atomics = reader.count()?;
-        reader.take(atomics.saturating_mul(40))?;
+    for record in records {
+        let source = &record.source;
+        let (x, y) = (record.origin.x.raw(), record.origin.y.raw());
+        let line_baseline = record.baseline.raw();
         // An empty line (white space the solver kept no glyph of) belongs to
         // no paragraph the browser draws, unless a preserved newline ends
         // it: the browser draws that newline as a zero-width rectangle at
         // the line's start edge, in its box's font.
-        if glyphs.is_empty() && atomics == 0 {
+        if record.glyphs.is_empty() && record.atomics.is_empty() {
             let restart = !first && source.start < previous_end;
             let from = if restart { paragraph + 1 } else { paragraph };
             let newline = (from..paragraphs.len()).find_map(|p| {
@@ -218,9 +179,10 @@ pub fn attribute(
         // or its glyphs are not that paragraph's text; then it is the next
         // paragraph's whose text they are (white space the browser draws no
         // line for can still make one in the solver).
-        let characters: Vec<_> = glyphs
+        let characters: Vec<_> = record
+            .glyphs
             .iter()
-            .map(|(id, _, range, ..)| (*id, range.start))
+            .map(|g| (g.glyph.id, g.source.start))
             .collect();
         let restart = !first && source.start < previous_end;
         first = false;
@@ -247,7 +209,10 @@ pub fn attribute(
         let segments = paragraphs[paragraph].segments.as_slice();
         // Per box on this line: left, right, baseline.
         let mut line: Vec<(usize, [i32; 3], f32)> = Vec::new();
-        for (_, advance, glyph, inline, baseline) in glyphs {
+        for placed in &record.glyphs {
+            let (inline, baseline) = (placed.position.x.raw(), placed.position.y.raw());
+            let advance = placed.glyph.advance;
+            let glyph = &placed.source;
             let Some(&(owner, _, size)) = segments
                 .iter()
                 .find(|(_, r, _)| r.contains(&(base + glyph.start)))

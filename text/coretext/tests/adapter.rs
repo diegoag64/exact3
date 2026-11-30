@@ -623,6 +623,51 @@ fn what_the_typesetter_cannot_be_told_is_refused_by_name() {
             Err(Refusal(name))
         );
     }
+    for (properties, name) in [
+        (
+            TextProperties {
+                indent: TextIndent {
+                    amount: LengthValue::Percent(0.25),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "text-indent",
+        ),
+        (
+            TextProperties {
+                tab_size: Some(TabSize::Length(unit)),
+                ..Default::default()
+            },
+            "tab-size",
+        ),
+        (
+            TextProperties {
+                transform: TextTransform {
+                    full_width: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            "text-transform",
+        ),
+        (
+            TextProperties {
+                line_height_number: Some(1.5),
+                ..Default::default()
+            },
+            "line-height",
+        ),
+    ] {
+        let style = TextStyle {
+            properties: Some(properties.into()),
+            ..base.clone()
+        };
+        assert_eq!(
+            platform("some text", &style, &settings(100.)),
+            Err(Refusal(name))
+        );
+    }
     // Two wrapping rules in one paragraph, an inline box and an atomic inline.
     let mut typesetter = CoreTextTypesetter::default();
     let mut refuse = |items: &Items, styles: &[TextStyle]| {

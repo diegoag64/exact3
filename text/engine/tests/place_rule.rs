@@ -79,7 +79,9 @@ fn seeded(
     #[cfg(not(debug_assertions))]
     let _ = omitted;
     let mut shaper = DeterministicShaper { em: 1. };
-    Prepared::new(&items, &styles, settings, &mut shaper).layout(&mut shaper, None)
+    Prepared::new(&items, &styles, settings, &mut shaper)
+        .unwrap()
+        .layout(&mut shaper, None)
 }
 
 /// What a seed must change: the lines with the part of the rule left out,

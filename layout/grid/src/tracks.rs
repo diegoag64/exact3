@@ -1,4 +1,3 @@
-use crate::style::reads_basis;
 use exact_layout::*;
 use std::ops::Range;
 
@@ -76,14 +75,17 @@ fn breadth(
 }
 
 fn track_reads_basis(track: &GridTrackSize, calc: &CalcTable) -> bool {
-    let reads = |track: &GridTrackSize| match track {
-        GridTrackSize::Length(v) | GridTrackSize::FitContent(v) => reads_basis(*v, calc),
-        GridTrackSize::MinLength(values) => values.iter().any(|&v| reads_basis(v, calc)),
-        _ => false,
-    };
+    #[inline(never)]
+    fn reads(track: &GridTrackSize, calc: &CalcTable) -> bool {
+        match track {
+            GridTrackSize::Length(v) | GridTrackSize::FitContent(v) => v.reads_basis(calc),
+            GridTrackSize::MinLength(values) => values.iter().any(|&v| v.reads_basis(calc)),
+            _ => false,
+        }
+    }
     match track {
-        GridTrackSize::MinMax(pair) => reads(&pair.0) || reads(&pair.1),
-        _ => reads(track),
+        GridTrackSize::MinMax(pair) => reads(&pair.0, calc) || reads(&pair.1, calc),
+        _ => reads(track, calc),
     }
 }
 

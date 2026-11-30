@@ -623,7 +623,8 @@ fn read(tree: Tree, seed: Seed, cancel: Option<usize>, into: Vec<Raw>) -> (Vec<R
     r.layout(usize::MAX).unwrap();
     r.reclaim();
     if tree == Tree::Removal {
-        let (_, cost) = bracket(|| r.job.write(move |t| t.remove(t.children(root)[0])));
+        let (result, cost) = bracket(|| r.job.write(move |t| t.remove(t.children(root)[0])));
+        assert_eq!(result, WriteDisposition::Applied);
         r.runs.push((cost, Site::Write, None));
     }
     let mut second = r.runs.len();

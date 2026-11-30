@@ -314,11 +314,8 @@ const SCROLL_FIELDS: [&str; 6] = [
 const ITEM_EDGES: [&str; 4] = ["item x", "item y", "item width", "item height"];
 
 fn geometry(arena: &FragmentArena, f: &Fragment, x: f64, y: f64, read_line: bool) -> Geometry {
-    let first_line_y = f.lines.filter(|_| read_line).map(|id| {
-        let bytes = arena.lines(id);
-        // Two pairs of u64 range endpoints and the inline coordinate precede block.
-        let raw = i32::from_le_bytes(bytes[36..40].try_into().unwrap());
-        y + LayoutUnit::from_raw(raw).to_f64()
+    let first_line_y = f.lines.filter(|_| read_line).and_then(|id| {
+        arena.with_lines(id, |lines| lines.first().map(|l| y + l.origin.y.to_f64()))
     });
     Geometry {
         index: f.index,

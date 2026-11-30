@@ -362,10 +362,10 @@ impl Paragraph {
             let mut text_style = ctx.tree.text_style(n).clone();
             if let VerticalAlign::Length(LengthValue::Calc(id)) = text_style.vertical_align {
                 // The text engine resolves one linear entry against the line
-                // height; a comparison is refused by name.
+                // height. Other calculation trees need the owning table.
                 if ctx.tree.calc_table().get(id).fraction.is_infinite() {
                     return Ok(Some(FrameStep::Refuse(LayoutRefusal::UnlinkedSolver(
-                        "comparison vertical-align",
+                        "vertical-align calculation tree",
                     ))));
                 }
                 let at = CalcId(self.vertical_calc.len() as u32);
@@ -568,6 +568,16 @@ impl Paragraph {
             self.waiting = false;
         }
         if self.prepared.is_none() {
+            if (f.has_content || f.preceding_block)
+                && self.styles[0]
+                    .properties
+                    .as_ref()
+                    .is_some_and(|p| p.indent != TextIndent::default())
+            {
+                return InlineStep::Work(FrameStep::Refuse(LayoutRefusal::UnlinkedSolver(
+                    "text-indent",
+                )));
+            }
             let settings = Settings {
                 width: f.metrics.inner(0).unwrap_or(match f.space.available[0] {
                     Available::MinContent => Z,
@@ -584,7 +594,17 @@ impl Paragraph {
             } else {
                 &self.items
             };
-            let mut p = Prepared::new(items, &self.styles, settings, &mut self.shaper);
+            let mut p = match Prepared::try_new(
+                items,
+                &self.styles,
+                settings,
+                &mut self.shaper,
+                f.metrics.inner(0),
+                ctx.tree.calc_table(),
+            ) {
+                Ok(prepared) => prepared,
+                Err(reason) => return InlineStep::Work(FrameStep::Refuse(reason)),
+            };
             if !self.shaper.pending.is_empty() {
                 return self.request(ctx);
             }
@@ -690,7 +710,12 @@ impl Paragraph {
                         } else {
                             line.used
                         };
-                        self.intrinsic_width = self.intrinsic_width.max(width);
+                        let indent = if self.committed == 1 {
+                            p.settings.indent
+                        } else {
+                            Z
+                        };
+                        self.intrinsic_width = self.intrinsic_width.max(indent + width);
                     } else {
                         #[cfg(debug_assertions)]
                         {

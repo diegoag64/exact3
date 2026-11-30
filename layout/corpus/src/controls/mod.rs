@@ -343,3 +343,11 @@ mod column_context;
 mod column_row_height;
 #[cfg(test)]
 mod style_support;
+
+#[cfg(test)]
+mod calculated_width;
+
+#[cfg(test)]
+mod paragraph_runs;
+#[cfg(test)]
+mod text_properties;

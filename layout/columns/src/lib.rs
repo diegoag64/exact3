@@ -122,6 +122,7 @@ impl Gap {
                 px: f64::from(font),
                 ..Default::default()
             },
+            LengthValue::Keyword(k) => return Err(LayoutRefusal::UnlinkedSolver(k.name())),
             LengthValue::Px(px) => CalcExpression {
                 px: f64::from(px),
                 ..Default::default()
@@ -1157,6 +1158,26 @@ impl Drop for Columns {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calculated_infinite_gaps_reach_the_same_limits_as_box_lengths() {
+        use exact_layout::{CalcOperator, CalcValue};
+        let mut calc = CalcTable::default();
+        for (px, expected) in [(10., U::MAX), (-10., U::ZERO), (0., U::ZERO)] {
+            let length = CalcExpression {
+                px,
+                ..Default::default()
+            };
+            let quotient =
+                CalcValue::binary(CalcOperator::Divide, length.into(), CalcValue::Number(0.))
+                    .unwrap();
+            let gap = LengthValue::Calc(calc.insert_length(quotient).unwrap());
+            assert_eq!(
+                Gap::new(gap, 16., U::ZERO, &calc).unwrap().sum(1),
+                i64::from(expected.raw())
+            );
+        }
+    }
 
     /// `count` gaps of a decimal percentage sum to the exact product, toward zero, in
     /// each spelling, with and without a pixel term. The seeded defect is the product

@@ -8,7 +8,7 @@ use crate::{
 };
 use exact_layout::{
     Direction, FontId, Glyph, LayoutUnit, LineBreak, Rounding, TextAlign, TextStyle, TextWrap,
-    UnicodeBidi, WhiteSpace, WordBreak,
+    UnicodeBidi, WhiteSpace, WordBreak, Writing,
 };
 use exact_text::{
     items::{Flow, ItemKind, Items},
@@ -77,9 +77,20 @@ fn unit(px: f64, rounding: Rounding) -> LayoutUnit {
 }
 
 /// How the paragraph wraps, or the property the typesetter cannot honour.
-fn wrap(styles: &[TextStyle]) -> Result<Wrap, Refusal> {
+fn wrap(styles: &[TextStyle], direction: Direction) -> Result<Wrap, Refusal> {
     let mut wrap = None;
+    let writing = Writing {
+        direction,
+        ..Default::default()
+    };
     for style in styles {
+        if let Some(name) = style
+            .properties
+            .as_ref()
+            .and_then(|p| p.unsupported_measurement(style, writing))
+        {
+            return Err(Refusal(name));
+        }
         let this = match (style.line_break, style.word_break) {
             (LineBreak::Loose | LineBreak::Normal | LineBreak::Strict, _) => {
                 return Err(Refusal("line-break"))
@@ -146,7 +157,7 @@ impl CoreTextTypesetter {
         styles: &[TextStyle],
         settings: &Settings,
     ) -> Result<Text, Refusal> {
-        let wrap = wrap(styles)?;
+        let wrap = wrap(styles, settings.direction)?;
         // White-space collapsing is CSS's, done once by the engine's rule.
         let flow = whitespace::phase_one(items, styles);
         if !flow.edges.is_empty() {

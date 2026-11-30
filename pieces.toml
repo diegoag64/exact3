@@ -2489,7 +2489,7 @@ ceiling = 600
 [[piece]]
 path = "layout/api"
 check = "cargo test -p exact-layout"
-seeded = "cargo test -p exact-layout -- --exact cached_root_return_removal_and_same_offset_reorder_refuse_seeded_receipts cache_hits_require_the_solver_that_answered_each_question editing_a_paragraph_evicts_old_shapes measured_leaf_rejects_a_malformed_or_refused_snapshot_before_publication constrained_snapshot_reads_are_independent_of_retained_nodes cached_leaf_follows_its_current_formatting_context a_leaf_answers_intrinsic_offers_on_both_axes a_snapshot_describes_only_the_epoch_it_was_measured_at reposting_the_installed_snapshot_keeps_every_cache a_leaf_answers_no_question_for_a_solver_that_is_not_linked a_min_content_width_is_measured_for_its_own_height"
+seeded = "cargo test -p exact-layout -- --exact cached_root_return_removal_and_same_offset_reorder_refuse_seeded_receipts cache_hits_require_the_solver_that_answered_each_question editing_a_paragraph_evicts_old_shapes measured_leaf_rejects_a_malformed_or_refused_snapshot_before_publication constrained_snapshot_reads_are_independent_of_retained_nodes cached_leaf_follows_its_current_formatting_context a_leaf_answers_intrinsic_offers_on_both_axes a_snapshot_describes_only_the_epoch_it_was_measured_at reposting_the_installed_snapshot_keeps_every_cache a_leaf_answers_no_question_for_a_solver_that_is_not_linked a_min_content_width_is_measured_for_its_own_height inherited_line_height_preserves_a_number_and_resolves_a_percentage_once unrealisable_text_styles_refuse_their_property_even_below_contents measured_text_refuses_paragraph_options_absent_from_its_offer typed_lines_preserve_the_canonical_payload_and_refuse_changed_fields arithmetic_keeps_dimensions_operands_and_the_percentage_basis size_keywords_are_refused_before_any_parent_reads_or_caches_a_child_size two_tree_stores_answer_the_same_documents_and_charge_the_same_work"
 interface = "layout/api/src/lib.rs"
 ceiling = 2600
 grow = [
@@ -2501,10 +2501,11 @@ grow = [
 ]
 
 # Seeded refusals are kept as tests.
+
 [[piece]]
 path = "layout/block"
 check = "cargo test -p exact-layout-block"
-seeded = "cargo test -p exact-layout-block --tests -- --exact receipt_edits_moves_removals_and_cached_return non_finite_aspect_ratio_refuses_before_layout"
+seeded = "cargo test -p exact-layout-block --tests -- --exact the_same_block_flex_and_grid_documents_have_identical_fragments_and_charges receipt_edits_moves_removals_and_cached_return non_finite_aspect_ratio_refuses_before_layout"
 interface = "layout/block/src/lib.rs"
 ceiling = 2400
 grow = [
@@ -2512,6 +2513,7 @@ grow = [
 ]
 
 # Seeded refusals are kept as tests.
+
 [[piece]]
 path = "layout/flex"
 check = "cargo test -p exact-layout-flex"
@@ -2547,11 +2549,12 @@ ceiling = 700
 [[piece]]
 path = "text"
 check = "cargo test -p exact-layout-unit -p exact-layout -p exact-layout-block -p exact-layout-flex -p exact-layout-grid -p exact-layout-shapes -p exact-text -p exact-text-tables -p exact-text-balance -p exact-layout-parity --tests -- --exact conversion_and_saturation_edges exact_distribution_in_css_order style::tests::authored_lengths_resolve_with_one_rounding_rule inline_edges_atomic_baseline_and_async_advances missing_nested_solver_refuses_and_keeps_the_accepted_root stable_order_and_reverse_wrap sized_tracks_fit_limits_and_stretch shape_margin_expands_the_circle line_break bidi_characters tests::version_and_table_budget tests::minimizes_squared_slack_at_fixed_count tests::resumes_inside_row_and_honors_limit comparison_refuses_an_offset inverted_shaping_range_is_provisional_and_never_cached unordered_clusters_are_provisional_and_never_cached direct_preparation_refuses_a_cluster_at_paragraph_end infinite_percentage_with_zero_basis_refuses_in_flex_job nan_padding_refuses_in_fast_path_diagnostic lines::tests::paint_progress_refuses_a_deferred_traversal lines::tests::a_whole_joining_run_is_charged_even_when_only_one_glyph_paints no_process_state_and_interleaved_sessions"
-seeded = "cargo test -p exact-text -- --exact bracket_stack_overflow_discards_preceding_pairs harness_rejects_seeded_rule_failures law_refuses_a_full_preparation_window direct_preparation_refuses_a_cluster_at_paragraph_end lines::tests::paint_progress_refuses_a_deferred_traversal"
+seeded = "cargo test -p exact-text -- --exact bracket_stack_overflow_discards_preceding_pairs harness_rejects_seeded_rule_failures law_refuses_a_full_preparation_window direct_preparation_refuses_a_cluster_at_paragraph_end direct_paragraph_input_resolves_indent_and_refuses_unmapped_source_text lines::tests::paint_progress_refuses_a_deferred_traversal"
 interface = "text/engine/src/lib.rs"
 ceiling = 0
 
 # Seeded refusals are kept as tests.
+
 [[piece]]
 path = "text/tables"
 check = "cargo test -p exact-text-tables"
@@ -2563,7 +2566,7 @@ ceiling = 3000
 [[piece]]
 path = "text/engine"
 check = "cargo test -p exact-text"
-seeded = "cargo test -p exact-text -- --exact bracket_stack_overflow_discards_preceding_pairs harness_rejects_seeded_rule_failures law_refuses_a_full_preparation_window direct_preparation_refuses_a_cluster_at_paragraph_end lines::tests::paint_progress_refuses_a_deferred_traversal"
+seeded = "cargo test -p exact-text -- --exact bracket_stack_overflow_discards_preceding_pairs harness_rejects_seeded_rule_failures law_refuses_a_full_preparation_window direct_preparation_refuses_a_cluster_at_paragraph_end direct_paragraph_input_resolves_indent_and_refuses_unmapped_source_text lines::tests::paint_progress_refuses_a_deferred_traversal"
 interface = "text/engine/src/lib.rs"
 ceiling = 2800
 grow = [
@@ -3955,6 +3958,7 @@ check = "cargo test -p exact-text-coretext"
 seeded = "cargo test -p exact-text-coretext seeded_"
 interface = "text/typeset/src/lib.rs"
 ceiling = 1518
+grow = [[11, "The paragraph adapter names computed styles its measurement cannot express."]]
 
 # Seeded refusals are kept as tests. The engine is the boundary's interim.
 
@@ -3964,5 +3968,6 @@ check = "cargo test -p exact-text-typeset"
 seeded = "cargo test -p exact-text-typeset seeded_"
 interface = "text/typeset/src/lib.rs"
 ceiling = 238
+grow = [[19, "The paragraph returns preparation refusals and resolves the computed indent at each new width."]]
 
 # Seeded refusals are kept as tests.

@@ -407,7 +407,7 @@ fn unequal_lines<S: Subject>(
         direction: paragraph.direction,
         ..Default::default()
     };
-    let p = Prepared::new(&paragraph.items, &paragraph.styles, settings, shaper);
+    let p = Prepared::new(&paragraph.items, &paragraph.styles, settings, shaper).unwrap();
     let lines = p.layout(shaper, None);
     let mut unequal = vec![];
     for line in &lines {
@@ -463,7 +463,8 @@ fn widths(shaper: &mut CoreTextShaper, paragraph: &Paragraph) -> Vec<f64> {
         &paragraph.styles,
         Settings::default(),
         shaper,
-    );
+    )
+    .unwrap();
     let widest = p.max_content_width(shaper).to_f64();
     (0..20)
         .map(|i| 32. + (widest - 32.) * f64::from(i) / 19.)

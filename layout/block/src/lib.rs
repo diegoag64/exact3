@@ -255,6 +255,7 @@ pub struct BlockFrame {
     adjoins: bool,
     separate: bool,
     has_content: bool,
+    preceding_block: bool,
     own_text: bool,
     width: U,
     height: U,
@@ -262,7 +263,7 @@ pub struct BlockFrame {
     float_top: Option<U>,
     baselines: Baselines,
     intrinsics: MinMaxSizes,
-    lines: Vec<u8>,
+    lines: Option<Box<dyn line_output::PendingLines>>,
     alignment: content_alignment::Alignment,
     overflow: LayoutRect,
     scroll_content: Option<ScrollContent>,
@@ -356,6 +357,7 @@ impl BlockFrame {
             adjoins: false,
             separate: false,
             has_content: false,
+            preceding_block: false,
             own_text: false,
             width: Z,
             height: Z,
@@ -363,7 +365,7 @@ impl BlockFrame {
             float_top: None,
             baselines: Baselines::default(),
             intrinsics: MinMaxSizes::default(),
-            lines: vec![],
+            lines: None,
             alignment: content_alignment::Alignment::default(),
             overflow: LayoutRect::default(),
             scroll_content: None,
@@ -893,6 +895,7 @@ impl BlockFrame {
         {
             return FrameStep::Refuse(LayoutRefusal::UnlinkedSolver("block alignment"));
         }
+        self.preceding_block |= !positioned(s) && s.float == FloatSide::None;
         if positioned(s) {
             if !self.intrinsic() {
                 let writing = ctx.tree.style(ctx.node).writing;
@@ -948,8 +951,7 @@ impl BlockFrame {
             width: self.metrics.used(0, self.width),
             height: self.height,
         };
-        let lines = (!self.lines.is_empty())
-            .then(|| ctx.arena.intern_lines(std::mem::take(&mut self.lines)));
+        let lines = self.lines.take().map(|lines| lines.publish(ctx.arena));
         let collapsing = !self.separate && !self.has_content && self.metrics.empty();
         let end = if collapsing {
             join(self.leading, self.pending)

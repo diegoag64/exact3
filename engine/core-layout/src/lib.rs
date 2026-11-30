@@ -291,7 +291,7 @@ impl CoreLayoutDriver {
 
     fn new(registry: SolverRegistry, buttons: Option<ButtonMap>) -> Self {
         Self {
-            job: LayoutJob::new(1, 1, SimpleTree::default(), registry),
+            job: LayoutJob::empty(1, 1, registry),
             key_to_slot: HashMap::new(),
             nodes: HashMap::new(),
             roots: Vec::new(),

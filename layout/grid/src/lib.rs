@@ -19,7 +19,7 @@ use position::Positioned;
 use repeat::RepeatPlan;
 use sizing::{AxisSizing, Progress};
 use std::collections::{BTreeMap, VecDeque};
-use style::{as_self, reads_basis, resolve_alignment, ContentAlign};
+use style::{as_self, resolve_alignment, ContentAlign};
 use tracks::{unit, Contribution};
 
 pub fn register_grid(registry: &mut SolverRegistry) {
@@ -225,8 +225,10 @@ impl GridFrame {
         let placement = self.placement.as_ref().unwrap();
         let geometry = self.geometry.as_ref().unwrap();
         let basis = retry.or(geometry.basis[axis]);
-        let gap_value = ctx.tree.style(ctx.node).gap[axis];
-        let gap = resolve_length(gap_value, basis, ctx.tree.calc_table())?
+        let style = ctx.tree.style(ctx.node);
+        let calc = ctx.tree.calc_table();
+        let gap_value = style.gap[axis];
+        let gap = resolve_length(gap_value, basis, calc)?
             .unwrap_or_default()
             .max(LayoutUnit::ZERO);
         let mut sizing = AxisSizing::new(
@@ -238,10 +240,9 @@ impl GridFrame {
             geometry.align[axis],
         );
         sizing.ratio_minimum = geometry.ratio_minimum[axis];
-        sizing.fit_range = self.repeats[axis]
-            .fit_range(ctx.tree.style(ctx.node).grid_container.auto_repeat[axis].as_ref());
-        sizing.cyclic_percentages =
-            basis.is_none() && reads_basis(gap_value, ctx.tree.calc_table());
+        sizing.fit_range =
+            self.repeats[axis].fit_range(style.grid_container.auto_repeat[axis].as_ref());
+        sizing.cyclic_percentages = basis.is_none() && gap_value.reads_basis(calc);
         self.axes[axis] = Some(sizing);
         self.phase = Phase::Size(axis);
         Ok(())

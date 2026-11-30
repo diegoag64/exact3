@@ -62,6 +62,34 @@ impl Default for Settings {
         }
     }
 }
+impl Settings {
+    fn admit(
+        &mut self,
+        styles: &[TextStyle],
+        basis: Option<LayoutUnit>,
+        calc: Option<&CalcTable>,
+    ) -> Result<(), LayoutRefusal> {
+        let writing = Writing {
+            direction: self.direction,
+            ..Default::default()
+        };
+        for (i, style) in styles.iter().enumerate() {
+            if let Some(name) = style
+                .properties
+                .as_ref()
+                .and_then(|p| p.unsupported(style, (i == 0).then_some(writing)))
+            {
+                return Err(LayoutRefusal::UnlinkedSolver(name));
+            }
+        }
+        if let Some(properties) = styles.first().and_then(|s| s.properties.as_ref()) {
+            if properties.indent != TextIndent::default() {
+                self.indent = properties.resolve_indent(basis, calc)?;
+            }
+        }
+        Ok(())
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedGlyph {
     pub glyph: Glyph,
@@ -131,7 +159,7 @@ pub struct Prepared {
     pub(crate) cluster_starts: Vec<usize>,
     bases: Vec<u8>,
     prefix: Vec<f64>,
-    tabs: Vec<(usize, f64)>,
+    tabs: Vec<(usize, TabStop)>,
     trim_end: Vec<usize>,
     trim_start: Vec<usize>,
     edge_width: Vec<(f64, f64)>,
@@ -143,7 +171,7 @@ pub struct Prepared {
     strut: FontMetrics,
 }
 pub(crate) fn height(m: FontMetrics, s: &TextStyle) -> f64 {
-    s.line_height.map_or(
+    s.used_line_height().map_or(
         f64::from(m.ascent) + f64::from(m.descent) + f64::from(m.line_gap),
         LayoutUnit::to_f64,
     )
@@ -162,12 +190,25 @@ impl Prepared {
     pub fn new(
         items: &Items,
         styles: &[TextStyle],
-        settings: Settings,
+        mut settings: Settings,
         shaper: &mut dyn Shaper,
-    ) -> Self {
-        Self::from_checkpoint(items, styles, settings, shaper, None)
+    ) -> Result<Self, LayoutRefusal> {
+        settings.admit(styles, Some(settings.width), None)?;
+        Ok(Self::prepare(items, styles, settings, shaper, None))
     }
-    pub(crate) fn from_checkpoint(
+    /// Prepare computed paragraph inputs with the owning tree's percentage basis and calculations.
+    pub fn try_new(
+        items: &Items,
+        styles: &[TextStyle],
+        mut settings: Settings,
+        shaper: &mut dyn Shaper,
+        basis: Option<LayoutUnit>,
+        calc: &CalcTable,
+    ) -> Result<Self, LayoutRefusal> {
+        settings.admit(styles, basis, Some(calc))?;
+        Ok(Self::prepare(items, styles, settings, shaper, None))
+    }
+    pub(crate) fn prepare(
         items: &Items,
         styles: &[TextStyle],
         settings: Settings,
@@ -284,7 +325,18 @@ impl Prepared {
                         .iter()
                         .map(|g| f64::from(g.advance))
                         .sum::<f64>();
-                        tabs.push((span.start, width * settings.tab_size));
+                        let interval = match style.properties.as_deref().and_then(|p| p.tab_size) {
+                            Some(exact_layout::TabSize::Length(length)) => length.to_f64(),
+                            Some(exact_layout::TabSize::Spaces(count)) => width * f64::from(count),
+                            None => width * settings.tab_size,
+                        };
+                        tabs.push((
+                            span.start,
+                            TabStop {
+                                interval,
+                                minimum: width * 0.5,
+                            },
+                        ));
                         shaped.glyphs = Box::default();
                     }
                     _ => (),
@@ -563,11 +615,23 @@ impl Prepared {
         out
     }
 }
-fn tab_advance(x: f64, stop: f64) -> f64 {
-    if stop > 0. {
-        stop - x.rem_euclid(stop)
-    } else {
-        0.
+#[derive(Clone, Copy, Debug)]
+struct TabStop {
+    interval: f64,
+    minimum: f64,
+}
+impl TabStop {
+    fn advance(self, x: f64) -> f64 {
+        let at = unit(x, Rounding::NearestAway).to_f64();
+        let mut distance = if self.interval > 0. {
+            self.interval - at.rem_euclid(self.interval)
+        } else {
+            0.
+        };
+        if distance < self.minimum {
+            distance += self.interval;
+        }
+        unit(at + distance, Rounding::NearestAway).to_f64() - x
     }
 }
 /// Candidate ends increase monotonically. Each preserved tab is visited once per line.
@@ -636,7 +700,7 @@ impl Measure {
                 return None;
             }
             self.x += p.prefix[i] - p.prefix[self.settled] + p.edge_width[i].0;
-            self.x += tab_advance(self.x, stop) + p.edge_width[i].1;
+            self.x += stop.advance(self.x) + p.edge_width[i].1;
             self.settled = i + 1;
             self.next_tab += 1;
         }
@@ -1003,7 +1067,8 @@ mod tests {
                         ..Settings::default()
                     },
                     &mut shaper,
-                );
+                )
+                .unwrap();
                 for seeded in [false, true] {
                     let mut job = p.job();
                     job.atomic_break_work.repeat_check = seeded;
@@ -1044,7 +1109,8 @@ mod tests {
                     ..Settings::default()
                 },
                 &mut shaper,
-            );
+            )
+            .unwrap();
             let lines = p.layout(&mut shaper, None);
             lines
                 .iter()
@@ -1096,7 +1162,8 @@ mod tests {
                     ..Settings::default()
                 },
                 &mut shaper,
-            );
+            )
+            .unwrap();
             let mut job = p.job();
             let law = len..=11 * len + 32;
             let (line, work, peak) = check_paint_law(law.clone(), || {
@@ -1144,7 +1211,8 @@ mod tests {
                     ..Default::default()
                 },
                 &mut shaper,
-            );
+            )
+            .unwrap();
             assert_eq!(p.runs.len(), 1);
             let end = p.flow.byte(len);
             assert!(p.runs[0].run.bytes.contains(&end));

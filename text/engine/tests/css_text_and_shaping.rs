@@ -19,6 +19,7 @@ fn prepare(text: &str, style: TextStyle, width: f64) -> Prepared {
         },
         &mut DeterministicShaper { em: 1. },
     )
+    .unwrap()
 }
 fn simple(text: &str, mode: WhiteSpace, width: f64) -> Vec<exact_text::lines::Line> {
     let p = prepare(
@@ -120,7 +121,8 @@ fn browser_corpus() {
                 ..Default::default()
             },
             &mut host,
-        );
+        )
+        .unwrap();
         let actual: BTreeSet<_> = p
             .layout(&mut host, None)
             .iter()
@@ -195,7 +197,8 @@ fn contextual_glyphs_and_span_edges() {
             std::slice::from_ref(&style),
             Settings::default(),
             &mut shaper,
-        );
+        )
+        .unwrap();
         let lines = p.layout(&mut shaper, None);
         if pad == 0 {
             assert_eq!(lines[0].glyphs.len(), 1);
@@ -211,7 +214,8 @@ fn contextual_glyphs_and_span_edges() {
         &[style],
         Settings::default(),
         &mut shaper,
-    );
+    )
+    .unwrap();
     let cached = &p.runs[0];
     let a = cached
         .on_line(
@@ -248,7 +252,8 @@ fn soft_hyphen_is_a_shaped_source_cluster() {
             ..Default::default()
         },
         &mut s,
-    );
+    )
+    .unwrap();
     let l = p.layout(&mut s, None);
     assert_eq!(l.len(), 2);
     let hyphen = l[0].glyphs.last().unwrap();
@@ -259,7 +264,8 @@ fn soft_hyphen_is_a_shaped_source_cluster() {
         &[TextStyle::default()],
         Settings::default(),
         &mut s,
-    );
+    )
+    .unwrap();
     assert_eq!(p.layout(&mut s, None)[0].glyphs.len(), 4);
 }
 #[test]
@@ -279,7 +285,8 @@ fn tabs_indent_and_bands() {
             ..Default::default()
         },
         &mut s,
-    );
+    )
+    .unwrap();
     let l = p.layout(&mut s, None);
     assert_eq!(l[0].glyphs[1].inline, px(4.));
     assert_eq!(l[1].glyphs[1].inline, px(4.));
@@ -303,7 +310,8 @@ fn emergency_joining_and_cluster_assignment() {
                 ..Default::default()
             },
             &mut s,
-        );
+        )
+        .unwrap();
         let l = p.layout(&mut s, None);
         assert_eq!(l.len(), 2);
         for glyph in l.iter().flat_map(|l| &l.glyphs) {
@@ -324,7 +332,8 @@ fn emergency_joining_and_cluster_assignment() {
             ..Default::default()
         },
         &mut s,
-    );
+    )
+    .unwrap();
     let l = p.layout(&mut s, None);
     assert!(l.iter().all(|l| l.bytes.end != 4));
 }
@@ -342,7 +351,8 @@ fn logarithmic_refit_and_budgeted_walk() {
             ..Default::default()
         },
         &mut s,
-    );
+    )
+    .unwrap();
     s.calls = 0;
     let mut job = p.job();
     let std::task::Poll::Ready(Some(l)) = job.next(&p, &mut s, None, &mut Budget::new(999)) else {
@@ -384,7 +394,8 @@ fn intrinsic_emergency_and_rounding() {
             &[TextStyle::default()],
             Settings::default(),
             &mut shaper,
-        );
+        )
+        .unwrap();
         assert_eq!(prepared.min_content_width(&mut shaper).raw(), width);
     }
     for (width, expected) in [(1.004, 64), (1.006, 64), (1.015625, 64), (1.016, 66)] {
@@ -397,7 +408,8 @@ fn intrinsic_emergency_and_rounding() {
                 ..Default::default()
             },
             &mut s,
-        );
+        )
+        .unwrap();
         assert_eq!(p.layout(&mut s, None)[0].used.raw(), expected);
     }
 }
@@ -477,7 +489,7 @@ fn script_extensions_brackets_and_metric_identity() {
         },
     ];
     let mut host = Contextual::default();
-    let p = Prepared::new(&items, &styles, Settings::default(), &mut host);
+    let p = Prepared::new(&items, &styles, Settings::default(), &mut host).unwrap();
     assert_eq!(p.runs.len(), 2);
 }
 #[test]
@@ -508,7 +520,8 @@ fn atomic_baseline_half_leading_and_tall_exclusion_band() {
             ..Default::default()
         },
         &mut s,
-    );
+    )
+    .unwrap();
     let l = p.layout(
         &mut s,
         Some(&|top, bottom| {
@@ -561,7 +574,9 @@ fn around_an_atomic(
         direction,
         ..Default::default()
     };
-    Prepared::new(&items, &[style], settings, &mut shaper).layout(&mut shaper, None)
+    Prepared::new(&items, &[style], settings, &mut shaper)
+        .unwrap()
+        .layout(&mut shaper, None)
 }
 /// An out-of-flow box's place is no content of its line (CSS Text 3 §4.1.3
 /// and §5.1, UAX #9 L1). Each leg has its seed: the same atomic with a
@@ -648,7 +663,8 @@ fn checkpoints_resume_weak_types_and_lookahead() {
         &[TextStyle::default()],
         Settings::default(),
         &mut host,
-    );
+    )
+    .unwrap();
     assert_eq!(
         p.layout(&mut host, None)[0]
             .glyphs
@@ -670,8 +686,101 @@ fn direct_preparation_refuses_a_cluster_at_paragraph_end() {
         &[TextStyle::default()],
         Settings::default(),
         &mut host,
-    );
+    )
+    .unwrap();
     assert_eq!(host.calls, 1);
     assert_eq!(p.shape_failure, Some(ShapeFailure::InvalidReply));
     assert!(p.runs[0].shaped.glyphs.is_empty());
+}
+
+#[test]
+fn direct_paragraph_input_resolves_indent_and_refuses_unmapped_source_text() {
+    let mut style = TextStyle::default();
+    let mut calc = CalcTable::default();
+    style.properties_mut().indent.amount = LengthValue::Calc(calc.insert(CalcExpression {
+        fraction: 0.25,
+        ..Default::default()
+    }));
+    let prepare = |style, direction| {
+        Prepared::try_new(
+            &Items::plain("source"),
+            &[style],
+            Settings {
+                width: px(80.),
+                direction,
+                ..Default::default()
+            },
+            &mut DeterministicShaper { em: 1. },
+            Some(px(80.)),
+            &calc,
+        )
+    };
+    assert_eq!(
+        prepare(style.clone(), Direction::Ltr)
+            .unwrap()
+            .settings
+            .indent,
+        px(20.)
+    );
+    assert!(matches!(
+        prepare(style.clone(), Direction::Rtl),
+        Err(LayoutRefusal::UnlinkedSolver("text-indent"))
+    ));
+    style.properties_mut().transform.case = TextCase::Lowercase;
+    assert!(matches!(
+        prepare(style, Direction::Ltr),
+        Err(LayoutRefusal::UnlinkedSolver("text-transform"))
+    ));
+    assert_eq!(
+        prepare(TextStyle::default(), Direction::Ltr)
+            .unwrap()
+            .settings
+            .indent,
+        px(0.)
+    );
+}
+
+#[test]
+fn paragraph_constructors_return_the_unresolved_property() {
+    use exact_text::edit::ParagraphState;
+    for property in ["text-indent", "text-transform"] {
+        let mut style = TextStyle::default();
+        if property == "text-indent" {
+            style.properties_mut().indent.amount = LengthValue::Calc(CalcId(0));
+        } else {
+            style.properties_mut().transform.case = TextCase::Uppercase;
+        }
+        let items = Items::plain("x");
+        let mut shaper = DeterministicShaper::default();
+        let expected = Some(LayoutRefusal::UnlinkedSolver(property));
+        assert_eq!(
+            Prepared::new(&items, &[style.clone()], Settings::default(), &mut shaper).err(),
+            expected
+        );
+        assert_eq!(
+            ParagraphState::new(
+                "x".into(),
+                style.clone(),
+                Settings::default(),
+                Epoch(1),
+                &mut shaper,
+                None
+            )
+            .err(),
+            expected
+        );
+        assert_eq!(
+            ParagraphState::with_items(
+                "x".into(),
+                &items,
+                vec![style],
+                Settings::default(),
+                Epoch(1),
+                &mut shaper,
+                None
+            )
+            .err(),
+            expected
+        );
+    }
 }

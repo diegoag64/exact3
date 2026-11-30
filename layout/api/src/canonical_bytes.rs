@@ -196,6 +196,54 @@ impl Encode for ChildList {
         }
     }
 }
+impl Encode for std::ops::Range<usize> {
+    fn encode(&self, out: &mut Vec<u8>) {
+        (self.start as u64).encode(out);
+        (self.end as u64).encode(out);
+    }
+}
+impl Encode for LineGlyph {
+    fn encode(&self, out: &mut Vec<u8>) {
+        for word in self.words() {
+            word.encode(out);
+        }
+        self.source.encode(out);
+        self.position.encode(out);
+    }
+}
+record!(LineAtomic {
+    node,
+    source,
+    bounds
+});
+impl LineRecord {
+    /// Append this record in the canonical little-endian fragment format.
+    pub fn encode_into(&self, out: &mut Vec<u8>) {
+        self.bytes.encode(out);
+        self.source.encode(out);
+        self.origin.encode(out);
+        self.height.encode(out);
+        self.baseline.encode(out);
+        self.used.encode(out);
+        self.forced.encode(out);
+        self.glyphs.encode(out);
+        for edge in self.inline_extent {
+            edge.encode(out);
+        }
+        self.atomics.encode(out);
+    }
+}
+impl Encode for std::rc::Rc<Vec<LineRecord>> {
+    fn encode(&self, out: &mut Vec<u8>) {
+        let at = out.len();
+        0u64.encode(out);
+        for line in self.iter() {
+            line.encode_into(out);
+        }
+        let size = (out.len() - at - 8) as u64;
+        out[at..at + 8].copy_from_slice(&size.to_le_bytes());
+    }
+}
 impl CanonicalTree {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();
