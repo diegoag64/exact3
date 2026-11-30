@@ -5,6 +5,7 @@ const PINS: &[(&str, usize, usize, usize)] = &[
     ("small", 7, 39_949, 206_427),
     ("lean", 6, 2_266, 13_237),
     ("altered", 6, 2_698, 14_182),
+    ("unknown_reason", 8, 2_351, 18_121),
     ("unregistered", 6, 2_872, 17_232),
     ("copied", 6, 4_534, 21_842),
     ("tight", 6, 1_730, 10_553),

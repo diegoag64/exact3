@@ -447,6 +447,71 @@ fn poll_and_writes_cover_the_full_state_and_dismissal() {
 }
 
 #[test]
+fn unknown_refusal_retires_the_run_and_can_be_dismissed() {
+    let mut store = Store::new(LIMITS);
+    let first = store.save(replace(b"absent", b"reserved"));
+    let saved = store.owner.act(&add(b"kept title"), &[]);
+    let (second, key) = store.applied(saved, true);
+    let key = key.unwrap();
+    let before = store.image();
+    let first_op = before.stored.pending[&first.number].as_slice();
+    let second_op = before.stored.pending[&second.number].as_slice();
+    let reply = Response {
+        outcomes: &[(first.number, Some(9)), (second.number, None)],
+        images: &[(&key, Some((b"kept title", b"")))],
+        ..Response::at(2, &[first_op, second_op])
+    }
+    .packet();
+
+    let answer = store.owner.install(&reply);
+    assert_eq!((answer, store.image().stored.pending.len()), (Ok(()), 0));
+    let after = store.image();
+    assert_eq!(after.commits, before.commits + 1);
+    assert_eq!(after.last_strict, Some(true));
+    assert_eq!(store.owner.poll(first), Ok(Poll::Refused(9)));
+    assert_eq!(store.owner.poll(second), Ok(Poll::Settled));
+    assert_eq!(
+        store.writes(),
+        [Write {
+            handle: first,
+            refused: Some(9),
+            operation: first_op.to_vec()
+        }]
+    );
+    assert_eq!(
+        store.owner.window().unwrap(),
+        [view(&key, b"kept title", b"", false)]
+    );
+    assert_eq!(store.owner.dismiss(first, &[]), Ok(()));
+    assert!(store.writes().is_empty());
+}
+
+#[test]
+fn every_outcome_reason_byte_is_kept() {
+    use exact_sync_client::notes::{UNKNOWN_REASON_CODE, is_known_reason};
+
+    assert_eq!(UNKNOWN_REASON_CODE, "unknown");
+    let op = operation(2, b"a", None);
+    for reason in u8::MIN..=u8::MAX {
+        assert_eq!(
+            is_known_reason(reason),
+            [1, 2, 3, 4, 6, 7].contains(&reason)
+        );
+        let mut store = Store::new(LIMITS);
+        let handle = store.save(remove(b"a"));
+        let reply = Response {
+            outcomes: &[(handle.number, Some(reason))],
+            ..Response::at(1, &[&op])
+        }
+        .packet();
+        assert_eq!(store.owner.install(&reply), Ok(()), "reason {reason}");
+        assert_eq!(store.owner.poll(handle), Ok(Poll::Refused(reason)));
+        assert_eq!(store.image().stored.kept[&handle.number].reason, reason);
+        assert_eq!(store.writes()[0].refused, Some(reason));
+    }
+}
+
+#[test]
 fn fold_uses_pending_number_order_and_marks_only_byte_differences() {
     let mut store = Store::new(Limits {
         kept: 20,
@@ -790,11 +855,18 @@ fn packet_reader_requires_complete_bounded_ordered_fields() {
         (103, 2),   // body length high byte
         (105, 255), // body UTF-8
         (109, 255), // outcome count
-        (119, 3),   // verdict
-        (120, 5),   // forbidden rule reason
     ] {
         let mut malformed = good.clone();
         malformed[index] = value;
+        rejects(&malformed);
+    }
+    for verdict in [0, 3] {
+        let mut malformed = Response {
+            outcomes: &[(1, None)],
+            ..response
+        }
+        .packet();
+        *malformed.last_mut().unwrap() = verdict;
         rejects(&malformed);
     }
     let oversized_key = [b'k'; 129];
@@ -827,8 +899,6 @@ fn packet_reader_requires_complete_bounded_ordered_fields() {
     for outcomes in [
         &[(1, None), (0, None)][..],
         &[(1, None), (1, None)],
-        &[(1, Some(0))],
-        &[(1, Some(8))],
         &too_many,
     ] {
         rejects(

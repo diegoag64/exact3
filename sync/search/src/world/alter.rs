@@ -100,12 +100,12 @@ pub(super) fn alter(menu: &Menu, bytes: &[u8], how: u8) -> Option<Vec<u8>> {
             r.outcomes.push(last);
             wire::encode_response(&r)
         }
-        19 => {
-            r.outcomes.first_mut()?.1 = wire::Verdict::Refused(5);
-            wire::encode_response(&r)
-        }
-        20 => {
-            r.outcomes.first()?;
+        19 | 20 => {
+            let (_, verdict) = r.outcomes.first_mut()?;
+            if how == 19 {
+                // Verdict 3 has no reason. Canonicalize the bytes following it.
+                *verdict = wire::Verdict::Accepted;
+            }
             // The first outcome's verdict byte: after the fields before the outcomes
             // (their count included) and its 8-byte number.
             let at = wire::encode_response(&Response {
@@ -115,7 +115,7 @@ pub(super) fn alter(menu: &Menu, bytes: &[u8], how: u8) -> Option<Vec<u8>> {
             .len()
                 + 8;
             let mut b = wire::encode_response(&r);
-            b[at] = 0;
+            b[at] = if how == 19 { 3 } else { 0 };
             b
         }
         21 => {

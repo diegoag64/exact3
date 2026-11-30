@@ -9,6 +9,7 @@ support::fixed_menus! {
     reference_small: "small", 7;
     reference_lean: "lean", 6;
     reference_altered: "altered", 6;
+    reference_unknown_reason: "unknown_reason", 8;
     reference_unregistered: "unregistered", 6;
     reference_copied: "copied", 6;
     reference_tight: "tight", 6;

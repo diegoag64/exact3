@@ -78,6 +78,7 @@ pub struct Server {
     /// Position of the newest dropped removal; 0 when none dropped.
     floor: u64,
     installations: BTreeMap<[u8; 16], Installation>,
+    refused_operation: Option<(Vec<u8>, u8)>,
 }
 
 // ---- LLP 1203.000 §5.2 hashes -------------------------------------------------------------
@@ -319,7 +320,14 @@ impl Server {
             gone: BTreeMap::new(),
             floor: 0,
             installations: BTreeMap::new(),
+            refused_operation: None,
         }
+    }
+
+    /// Give one operation an additional rule refusal for compatibility checks.
+    pub fn with_refused_operation(mut self, operation: Vec<u8>, reason: u8) -> Self {
+        self.refused_operation = Some((operation, reason));
+        self
     }
 
     /// Registers an installation (LLP 1203.000 §5.6). One already registered changes nothing.
@@ -344,6 +352,11 @@ impl Server {
     /// Bytes that are not a Notes operation are refused malformed (4);
     /// a removed key is absent here (LLP 1203.000 §5.4). Rows are checked in table order.
     fn judge(&self, operation: &[u8]) -> Judged {
+        if let Some((bytes, reason)) = &self.refused_operation {
+            if bytes == operation {
+                return Judged::Refused(*reason);
+            }
+        }
         let Some(operation) = read_operation(operation) else {
             return Judged::Refused(4);
         };

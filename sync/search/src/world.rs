@@ -106,7 +106,7 @@ pub const ALTERATIONS: &[&str] = &[
     "a key repeated",
     "outcomes out of order",
     "a number repeated",
-    "an outcome's reason 5",
+    "a verdict 3",
     "a verdict 0",
     "a response kind 5",
     "a presence 2",
@@ -279,6 +279,9 @@ impl<C: Core> Clone for World<C> {
 impl<C: Core> World<C> {
     pub fn new(menu: &Menu) -> Self {
         let mut server = Server::start(menu.setup.incarnation, menu.server_limits(), 0);
+        if let Some((operation, reason)) = &menu.refused_operation {
+            server = server.with_refused_operation(operation.clone(), *reason);
+        }
         server.register(menu.setup.observer);
         if !menu.register_event {
             server.register(menu.setup.installation);

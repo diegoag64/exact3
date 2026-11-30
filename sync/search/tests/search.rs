@@ -13,6 +13,7 @@ support::fixed_menus! {
     plain_small: "small", 7;
     plain_lean: "lean", 6;
     plain_altered: "altered", 6;
+    plain_unknown_reason: "unknown_reason", 8;
     plain_unregistered: "unregistered", 6;
     plain_copied: "copied", 6;
     plain_tight: "tight", 6;
@@ -148,6 +149,7 @@ seeds! {
     seeded_54: 54, "small", 1, 2, 2;
     seeded_installation_precedes_incarnation: 60, "altered", 6, 2_359, 11_724;
     seeded_incarnation_precedes_copied_store: 61, "altered", 6, 2_361, 11_758;
+    seeded_unknown_reason_is_unreadable: 62, "unknown_reason", 3, 5, 23;
 }
 
 /// The altered fields are unreadable under LLP 1203.000 §5.2, except the gap with no

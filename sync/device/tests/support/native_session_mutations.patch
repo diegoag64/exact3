@@ -98,3 +98,24 @@
              Ok((handle, key)) => {
                  self.advance();
 # END ReuseLostNumber
+
+# BEGIN NormalizeUnknownReasonAtLoad native::native_session::native_session_reopens_with_unknown_refusal
+--- a/sync/device/src/lib.rs
++++ b/sync/device/src/lib.rs
+@@ -127,7 +127,14 @@
+             .map_err(Error::Record)?;
+         let limit = usize::from(self.limits.pending);
+         let pending = read_run(&self.collection, PENDING, limit, decode_pending)?;
+-        let kept = read_run(&self.collection, KEPT, limit, decode_kept)?;
++        let kept = read_run(&self.collection, KEPT, limit, |bytes| {
++            decode_kept(bytes).map(|mut kept| {
++                if kept.reason == 9 {
++                    kept.reason = 0;
++                }
++                kept
++            })
++        })?;
+         if pending.len() + kept.len() > limit {
+             return Err(Error::EntryLimit);
+         }
+# END NormalizeUnknownReasonAtLoad

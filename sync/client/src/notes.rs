@@ -36,6 +36,14 @@ pub fn encode_saved(
     Some((bytes?, None))
 }
 
+/// The binding code for an outcome reason this build does not recognize.
+pub const UNKNOWN_REASON_CODE: &str = "unknown";
+
+/// Whether the Notes rule has a code and message for this outcome reason.
+pub const fn is_known_reason(reason: u8) -> bool {
+    matches!(reason, 1..=4 | 6..=7)
+}
+
 pub fn operation(tag: u8, key: &[u8], content: Option<&[u8]>) -> Option<Vec<u8>> {
     if !(1..=KEY_BYTES).contains(&key.len()) || std::str::from_utf8(key).is_err() {
         return None;

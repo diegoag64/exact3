@@ -177,10 +177,7 @@ fn response<'a>(reader: &mut Reader<'a>, limits: Limits) -> Option<Response<'a>>
         }
         let refusal = match reader.byte()? {
             1 => None,
-            2 => match reader.byte()? {
-                reason @ (1..=4 | 6..=7) => Some(reason),
-                _ => return None,
-            },
+            2 => Some(reader.byte()?),
             _ => return None,
         };
         outcomes.push((number, refusal));

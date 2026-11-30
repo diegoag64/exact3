@@ -311,12 +311,7 @@ fn decode_response(r: &mut Reader, rows_limit: u16, kept_limit: u16) -> Option<R
         let number = r.u64()?;
         let verdict = match r.u8()? {
             1 => Verdict::Accepted,
-            // LLP 1203.000 §5.2: a reason that is not one of §5.3's is
-            // out of range.
-            2 => match r.u8()? {
-                reason @ (1..=4 | 6..=7) => Verdict::Refused(reason),
-                _ => return None,
-            },
+            2 => Verdict::Refused(r.u8()?),
             _ => return None,
         };
         // Outcomes must be strictly ascending by number.
@@ -634,6 +629,22 @@ mod tests {
         extra.push(0);
         assert_eq!(decode_reply(&extra, 2, 4), Reply::Unreadable);
         assert_eq!(decode_reply(&[3, 2], 2, 4), Reply::Refusal(2));
+        assert_eq!(decode_reply(&[3, 0], 2, 4), Reply::Unreadable);
         assert_eq!(decode_reply(&[3, 6], 2, 4), Reply::Unreadable);
+        let accepted = encode_response(&Response {
+            outcomes: vec![(1, Verdict::Accepted)],
+            ..r.clone()
+        });
+        for verdict in [0, 3] {
+            let mut malformed = accepted.clone();
+            *malformed.last_mut().unwrap() = verdict;
+            assert_eq!(decode_reply(&malformed, 2, 4), Reply::Unreadable);
+        }
+        for reason in u8::MIN..=u8::MAX {
+            let mut response = r.clone();
+            response.outcomes[0].1 = Verdict::Refused(reason);
+            let bytes = encode_response(&response);
+            assert_eq!(decode_reply(&bytes, 2, 4), Reply::Response(response));
+        }
     }
 }

@@ -198,6 +198,7 @@ pub const SEEDED: &[(u32, &str, &str)] = &[
         "P11",
         "install checks for a copied store before incarnation",
     ),
+    (62, "P9", "install reads an unknown reason as unreadable"),
 ];
 
 pub struct Plain<const BUG: u32>;
@@ -482,6 +483,13 @@ impl<const BUG: u32> Core for Plain<BUG> {
                 Reply::Unreadable => return Err(NotAReply),
                 Reply::Response(response) => response,
             };
+        if BUG == 62
+            && r.outcomes.iter().any(|&(_, verdict)| {
+                matches!(verdict, Verdict::Refused(reason) if !matches!(reason, 1..=4 | 6..=7))
+            })
+        {
+            return Err(NotAReply);
+        }
         if BUG == 60 && r.incarnation != head.incarnation {
             return Err(WrongPeer);
         }

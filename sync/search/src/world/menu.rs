@@ -12,6 +12,7 @@ pub struct Menu {
     pub(crate) oversized_edit: Option<Edit>,
     pub(super) device_edit_bytes: usize,
     pub others: Vec<Vec<u8>>,
+    pub(super) refused_operation: Option<(Vec<u8>, u8)>,
     /// At most this many requests, and this many replies, held by the network at once.
     pub held: usize,
     /// Whether the menu starts with the installation still to be registered.
@@ -139,6 +140,7 @@ impl Menu {
             oversized_edit: None,
             device_edit_bytes: usize::MAX,
             others,
+            refused_operation: None,
             held: 2,
             register_event: false,
             alter: false,
@@ -239,6 +241,21 @@ impl Menu {
         m
     }
 
+    /// The server refuses one operation with a reason absent from the client's Notes table.
+    pub fn unknown_reason() -> Menu {
+        let mut m = Menu::lean();
+        let key = b"k".to_vec();
+        let title = b"reserved".to_vec();
+        let operation = wire::encode_op(1, &key, Some(&title)).unwrap();
+        m.intents.truncate(1);
+        m.intents
+            .insert(0, (Intent::Replace { key, title }, vec![]));
+        m.refused_operation = Some((operation, 9));
+        m.others.clear();
+        m.held = 1;
+        m
+    }
+
     /// Fewer intents and other writers, for deeper runs: add (with and without the edit), a
     /// rule-refused replace, and other writers' add and remove of each key. The
     /// same world, events and predicates otherwise.
@@ -264,6 +281,7 @@ impl Menu {
             "small" => Menu::small(),
             "lean" => Menu::lean(),
             "altered" => Menu::altered(),
+            "unknown_reason" => Menu::unknown_reason(),
             "unregistered" => Menu::unregistered(),
             "copied" => Menu::copied(),
             "tight" => Menu::tight(),

@@ -785,6 +785,73 @@ fn native_session_stops_and_power_cuts() {
 }
 
 #[test]
+fn native_session_reopens_with_unknown_refusal() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("store");
+    let native = Rc::new(NativeDirectory::new(PARTITION, Default::default()));
+    drop(native.create(&path, PARTITION, 1).unwrap());
+    let calls = Rc::new(NativeCalls::default());
+    let (mut host, blank) = open(&native, &path, &calls);
+    certify(&mut host, &blank, &calls);
+
+    let (_, first_op) = caller_operation(&refused_add(), 1);
+    let (second_key, _) = caller_operation(&add(), 2);
+    let second_key = second_key.unwrap();
+    for (number, intent) in [(1, refused_add()), (2, add())] {
+        let (key, _) = caller_operation(&intent, number);
+        Call::Write {
+            number,
+            key,
+            intent,
+            edits: vec![],
+        }
+        .send(&mut host, Fate::Returned);
+    }
+    let mut server = road_server();
+    let reply = server.request(&host.request().unwrap());
+    let Reply::Response(mut reply) = wire::decode_reply(&reply, LIMITS.rows, LIMITS.kept) else {
+        panic!("the registered installation must get a response");
+    };
+    assert_eq!(
+        reply.outcomes,
+        [(1, Verdict::Refused(1)), (2, Verdict::Accepted)]
+    );
+    reply.outcomes[0].1 = Verdict::Refused(9);
+
+    let commits = calls.commits.get();
+    assert_eq!(
+        (host.install(&wire::encode_response(&reply)), host.waiting()),
+        (Installed::Installed, Some(0))
+    );
+    assert_eq!(calls.commits.get(), commits + 1);
+    let writes = host.writes().unwrap();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].handle, handle(1));
+    assert_eq!(writes[0].refused, Some(9));
+    assert_eq!(writes[0].operation, first_op);
+    assert_eq!(host.poll(handle(1)), Some(Ok(Poll::Refused(9))));
+    assert_eq!(host.poll(handle(2)), Some(Ok(Poll::Settled)));
+    assert!(host
+        .window()
+        .unwrap()
+        .iter()
+        .any(|row| row.key == second_key && !row.pending));
+    drop(host);
+
+    let (mut reopened, loaded) = open(&native, &path, &calls);
+    assert!(calls.durable.get());
+    assert!(loaded.stored.pending.is_empty());
+    assert_eq!(loaded.stored.kept[&1].reason, 9);
+    assert_eq!(loaded.stored.head.as_ref().unwrap().strict_frontier, 2);
+    certify(&mut reopened, &loaded, &calls);
+    assert_eq!(reopened.writes(), Some(writes));
+    assert_eq!(reopened.poll(handle(1)), Some(Ok(Poll::Refused(9))));
+    assert_eq!(reopened.poll(handle(2)), Some(Ok(Poll::Settled)));
+    assert_eq!(reopened.dismiss(handle(1), &[]), Dismissed::Dismissed);
+    assert!(reopened.writes().unwrap().is_empty());
+}
+
+#[test]
 #[ignore = "hourly release native session stop and cut exploration"]
 fn hourly_native_session_stops_and_power_cuts() {
     run_native_session(true, &[None, Some(0x5a)]);
