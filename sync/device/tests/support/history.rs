@@ -94,6 +94,7 @@ fn same<T: std::fmt::Debug + PartialEq, R: std::fmt::Debug + PartialEq>(
         CallError::Refused(reason) => CallError::Refused(reason),
         CallError::InvalidBatch(reason) => CallError::InvalidBatch(reason),
         CallError::TooLarge => CallError::TooLarge,
+        CallError::Busy => CallError::Busy,
     });
     assert_eq!(got, expected, "{at}");
 }

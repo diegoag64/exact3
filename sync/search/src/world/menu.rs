@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 
 use crate::judge::Setup;
+use crate::store::{Fate, FATES};
 use crate::wire::{self, Request};
 use exact_sync_api::{Edit, Installation, Intent, Limits};
 use exact_sync_reference as reference;
@@ -16,6 +17,7 @@ pub struct Menu {
     pub(super) device_edit_bytes: usize,
     pub others: Vec<Vec<u8>>,
     pub(super) refused_operation: Option<(Vec<u8>, u8)>,
+    busy: bool,
     /// At most this many requests, and this many replies, held by the network at once.
     pub held: usize,
     /// Whether the menu starts with the installation still to be registered.
@@ -147,6 +149,7 @@ impl Menu {
             device_edit_bytes: usize::MAX,
             others,
             refused_operation: None,
+            busy: false,
             held: 2,
             register_event: false,
             alter: false,
@@ -264,6 +267,17 @@ impl Menu {
         m
     }
 
+    /// The refusal menu, with a busy fate for each committing call.
+    pub fn busy() -> Menu {
+        let mut m = Menu::unknown_reason();
+        m.busy = true;
+        m
+    }
+
+    pub(super) fn commit_fates(&self) -> impl Iterator<Item = Fate> {
+        FATES.into_iter().chain(self.busy.then_some(Fate::Busy))
+    }
+
     /// Fewer intents and other writers, for deeper runs: add (with and without the edit), a
     /// rule-refused replace, and other writers' add and remove of each key. The
     /// same world, events and predicates otherwise.
@@ -317,6 +331,7 @@ impl Menu {
     pub fn named(name: &str) -> Menu {
         match name {
             "small" => Menu::small(),
+            "busy" => Menu::busy(),
             "lean" => Menu::lean(),
             "altered" => Menu::altered(),
             "unknown_reason" => Menu::unknown_reason(),

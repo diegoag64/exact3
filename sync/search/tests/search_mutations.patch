@@ -83,3 +83,43 @@ diff --git a/sync/client/src/core.rs b/sync/client/src/core.rs
              return Err(NotSaved::Full);
          }
 # END RefuseDuplicateAtSave
+
+# BEGIN G-B01_apply_a_busy_batch_to_the_owner busy_menu_preserves_the_promises
+diff --git a/sync/api/src/owner.rs b/sync/api/src/owner.rs
+--- a/sync/api/src/owner.rs
++++ b/sync/api/src/owner.rs
+@@ -353,7 +353,10 @@
+                 Ok(())
+             }
+             Commit::Refused => Err(CallError::TooLarge),
+-            Commit::Busy => Err(CallError::Busy),
++            Commit::Busy => {
++                Arc::make_mut(&mut self.stored).apply_in_place(batch);
++                Err(CallError::Busy)
++            }
+             Commit::Failed(error) => {
+                 self.lost = true;
+                 Err(CallError::Store(error))
+# END G-B01_apply_a_busy_batch_to_the_owner
+
+# BEGIN G-B02_take_the_busy_write_number busy_menu_preserves_the_promises busy_write_reuses_the_first_action_number
+diff --git a/sync/api/src/owner.rs b/sync/api/src/owner.rs
+--- a/sync/api/src/owner.rs
++++ b/sync/api/src/owner.rs
+@@ -353,7 +353,14 @@
+                 Ok(())
+             }
+             Commit::Refused => Err(CallError::TooLarge),
+-            Commit::Busy => Err(CallError::Busy),
++            Commit::Busy => {
++                if let Some(head) = self.stored.head.as_ref() {
++                    if batch.pending.contains_key(&(head.last_saved + 1)) {
++                        Arc::make_mut(&mut self.stored).head.as_mut().unwrap().last_saved += 1;
++                    }
++                }
++                Err(CallError::Busy)
++            }
+             Commit::Failed(error) => {
+                 self.lost = true;
+                 Err(CallError::Store(error))
+# END G-B02_take_the_busy_write_number

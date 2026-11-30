@@ -14,8 +14,6 @@ use exact_sync_device::{CollectionPort, DevicePort, Error};
 
 use crate::{handle::Handle, Partition};
 
-const BUSY_COMMIT_SLICE_LIMIT: usize = 28;
-
 pub(crate) struct Grant<'a, D: StoreDirectory>(Arc<Mutex<Lease<'a, D>>>);
 
 struct Lease<'a, D: StoreDirectory> {
@@ -70,7 +68,7 @@ impl<'a, D: StoreDirectory> Grant<'a, D> {
         self.lease()
             .engine
             .as_ref()
-            .is_some_and(|engine| engine.store().owed())
+            .is_some_and(Engine::maintenance_owed)
     }
 
     pub(crate) fn tending(&self) -> Option<StoreRefusal> {
@@ -88,20 +86,16 @@ impl<'a, D: StoreDirectory> Grant<'a, D> {
         self.lease().retired
     }
 
-    /// True if the slice fenced the engine and the session must recover.
-    pub(crate) fn maintain(&self) -> bool {
+    pub(crate) fn maintain(&self) -> Result<bool, Refusal> {
         let mut lease = self.lease();
         if lease.engine.is_none() {
-            return false;
+            return Ok(false);
         }
-        lease
-            .with_engine(|engine, _, _| engine.store().maintain_idle().map_err(store_refusal))
-            .as_ref()
-            .is_err_and(fences)
+        lease.with_engine(|engine, _, _| engine.maintain())
     }
 }
 
-fn fences(error: &Refusal) -> bool {
+pub(crate) fn fences(error: &Refusal) -> bool {
     matches!(
         error,
         Refusal::HostFailure | Refusal::LostReply | Refusal::LostAuthority
@@ -194,38 +188,17 @@ impl<D: StoreDirectory> CollectionPort for Grant<'_, D> {
         records: &[RecordEdit<'_>],
         local: &[Delta],
     ) -> ApplyReply {
-        let mut lease = self.lease();
-        let apply = |engine: &mut Engine<'_, Handle<D::Handle>>, source, id| {
-            engine.store().take_commit_busy();
-            match engine
-                .source_grant_for(source, id)
-                .apply_with_local(batch, records, local)
-            {
-                ApplyReply::Refused(error) => Err(error),
-                reply => Ok(reply),
-            }
-        };
-        let mut applied = lease.with_engine(apply);
-        let refused_commit = matches!(applied, Err(Refusal::Busy))
-            && lease
-                .engine
-                .as_ref()
-                .is_some_and(|engine| engine.store().take_commit_busy());
-        if refused_commit {
-            let serviced = lease.with_engine(|engine, _, _| {
-                for _ in 0..BUSY_COMMIT_SLICE_LIMIT {
-                    if !engine.store().maintain_if_owed().map_err(store_refusal)? {
-                        return Ok(true);
-                    }
+        self.lease()
+            .with_engine(|engine, source, id| {
+                match engine
+                    .source_grant_for(source, id)
+                    .apply_with_local(batch, records, local)
+                {
+                    ApplyReply::Refused(error) => Err(error),
+                    reply => Ok(reply),
                 }
-                Ok(false)
-            });
-            // Keep the busy answer if service was refused or more work is owed.
-            if serviced == Ok(true) {
-                applied = lease.with_engine(apply);
-            }
-        }
-        applied.unwrap_or_else(ApplyReply::Refused)
+            })
+            .unwrap_or_else(ApplyReply::Refused)
     }
 }
 

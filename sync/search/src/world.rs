@@ -3,7 +3,7 @@
 pub(crate) use crate::judge::ledger::Ledger;
 use crate::judge::{self, require, Facts, Fields, Judged, Refusal, Stand};
 use crate::print::Shared;
-use crate::store::{Attempt, Contents, Driver, ModelPort, StoreFailure, FATES};
+use crate::store::{Attempt, Contents, Driver, ModelPort, StoreFailure};
 use crate::wire::{self, Reply, Request, Rows};
 use exact_sync_api::{CallError, Core, Handle, Owner, OwnerIdentity};
 use exact_sync_reference::Server;
@@ -396,18 +396,18 @@ impl<C: Core> World<C> {
                         .map(Event::Probe),
                 );
                 if stage == Stage::Uncertified {
-                    events.extend(FATES.into_iter().map(Event::Certify));
+                    events.extend(menu.commit_fates().map(Event::Certify));
                 }
                 events.push(Event::Stop);
             }
             Stage::Certified => {
                 for intent in 0..menu.intents.len() as u8 {
-                    events.extend(FATES.into_iter().map(|fate| Event::Act { intent, fate }));
+                    events.extend(menu.commit_fates().map(|fate| Event::Act { intent, fate }));
                 }
                 let last = port.contents().stored.last_saved();
                 for number in 1..=last {
                     for edit in [false, true] {
-                        events.extend(FATES.into_iter().map(|fate| Event::Dismiss {
+                        events.extend(menu.commit_fates().map(|fate| Event::Dismiss {
                             number,
                             edit,
                             fate,
@@ -431,9 +431,12 @@ impl<C: Core> World<C> {
                     events.push(Event::Take);
                 }
                 for reply in 0..self.packets.replies.len() as u8 {
-                    events.extend(FATES.into_iter().map(|fate| Event::Install { reply, fate }));
+                    events.extend(
+                        menu.commit_fates()
+                            .map(|fate| Event::Install { reply, fate }),
+                    );
                 }
-                events.extend(FATES.into_iter().map(Event::Edit));
+                events.extend(menu.commit_fates().map(Event::Edit));
                 if menu.oversized_edit.is_some() {
                     events.push(Event::EditOversized);
                 }

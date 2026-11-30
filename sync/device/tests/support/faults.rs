@@ -26,6 +26,7 @@ impl<S: Store> Store for FaultStore<S> {
         match self.fate.take() {
             Fate::Returned => self.store.commit(batch, durability),
             Fate::Failed => Err(Refusal::Full),
+            Fate::Busy => Err(Refusal::Busy),
             Fate::NotAppliedLost => Err(Refusal::HostFailure("reply lost before commit".into())),
             Fate::AppliedLost => {
                 self.store.commit(batch, durability)?;

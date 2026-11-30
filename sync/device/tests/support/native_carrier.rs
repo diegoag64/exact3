@@ -65,7 +65,7 @@ impl Store for NativeBytes {
             Fate::NotAppliedLost => {
                 Err(StoreRefusal::HostFailure("reply lost before commit".into()))
             }
-            Fate::Failed => panic!("this carrier only schedules lost replies"),
+            Fate::Failed | Fate::Busy => panic!("this carrier only schedules lost replies"),
         }
     }
 

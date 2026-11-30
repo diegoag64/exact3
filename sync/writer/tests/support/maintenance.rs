@@ -5,7 +5,7 @@ use exact_store_sqlite::SqliteDirectory;
 use exact_sync_api::{Availability, Edit, Written};
 use exact_sync_writer::{Reply, Work, Writer};
 
-use super::{native, partition, road::add, root, step, Call, Observed};
+use super::{drive_active, native, partition, road::add, root, step, Call, Observed};
 
 fn drain<D: StoreDirectory>(writer: &mut Writer<'_, D, usize>, observed: &Observed) -> usize {
     for slices in 0..256 {
@@ -64,7 +64,7 @@ fn history<D: StoreDirectory>(
                 value: Some(vec![number as u8; draft_bytes]),
             }],
         };
-        let reply = step(&mut writer, number, work);
+        let reply = drive_active(&mut writer, number, work);
         assert!(
             matches!(reply, Reply::Written(Written::Saved { handle, .. }) if handle.number == number as u64),
             "{path:?}, write {number}: {reply:?}, {} bytes",
@@ -94,7 +94,7 @@ fn history<D: StoreDirectory>(
             .refuse_commits
             .borrow_mut()
             .push_back(Refusal::Busy);
-        let reply = step(&mut writer, 201, write());
+        let reply = drive_active(&mut writer, 201, write());
         assert!(
             matches!(reply, Reply::Written(Written::Saved { handle, .. }) if handle.number == 201),
             "the probe write must save: {reply:?}"
@@ -357,174 +357,6 @@ fn a_failed_slice_fences_the_engine_and_recovers_once() {
 }
 
 #[test]
-fn busy_commit_requests_service_and_reapplies_the_batch_once() {
-    use exact_store_api::{Durability, Refusal};
-
-    let root = root();
-    let observed = Rc::new(Observed::default());
-    let mut writer = Writer::launch(
-        observed.directory(SqliteDirectory),
-        &root.path().join("notes"),
-        partition(1),
-    )
-    .unwrap();
-    assert!(matches!(
-        step(&mut writer, 0, Work::Certify),
-        Reply::Certified(Availability::Ready)
-    ));
-    observed.take_calls();
-    drain(&mut writer, &observed);
-    assert!(!writer.owed());
-
-    observed
-        .refuse_commits
-        .borrow_mut()
-        .push_back(Refusal::Busy);
-    observed.more_maintain.set(true);
-    let answer = step(&mut writer, 1, write());
-    assert!(
-        matches!(answer, Reply::Written(Written::Saved { handle, .. }) if handle.number == 1),
-        "the retry must save: {answer:?}"
-    );
-    let calls: Vec<_> = observed
-        .take_calls()
-        .into_iter()
-        .filter(|call| matches!(call, Call::Commit(_) | Call::Maintain))
-        .collect();
-    assert_eq!(
-        calls,
-        [
-            Call::Commit(Durability::Strict),
-            Call::Maintain,
-            Call::Maintain,
-            Call::Commit(Durability::Strict)
-        ]
-    );
-    assert_eq!(writer.waiting(), Some(1));
-    assert!(writer.owed());
-    assert!(writer.recover().is_none());
-}
-
-#[test]
-fn busy_reapply_is_final_and_a_busy_read_runs_no_service() {
-    use exact_collection_api::Refusal as CollectionRefusal;
-    use exact_store_api::{Durability, Refusal};
-    use exact_sync_api::{CallError, Failure};
-    use exact_sync_device::Error;
-
-    for refusals in [
-        [Refusal::Busy, Refusal::Busy].as_slice(),
-        &[Refusal::Full],
-        &[],
-    ] {
-        let root = root();
-        let observed = Rc::new(Observed::default());
-        let mut writer = Writer::launch(
-            observed.directory(SqliteDirectory),
-            &root.path().join("notes"),
-            partition(1),
-        )
-        .unwrap();
-        assert!(matches!(
-            step(&mut writer, 0, Work::Certify),
-            Reply::Certified(Availability::Ready)
-        ));
-        observed.take_calls();
-        if refusals.is_empty() {
-            observed.fail_get.set(Some(Refusal::Busy));
-        }
-        observed
-            .refuse_commits
-            .borrow_mut()
-            .extend(refusals.iter().cloned());
-        let reason = if refusals == [Refusal::Full] {
-            CollectionRefusal::Full
-        } else {
-            CollectionRefusal::Busy
-        };
-        let answer = step(&mut writer, 1, write());
-        assert!(
-            matches!(&answer, Reply::Written(Written::StoreFailed(Failure::Commit(CallError::Store(Error::Collection(cause))))) if cause == &reason),
-            "the first non-busy refusal or the second busy commit must answer: {answer:?}"
-        );
-        let calls = observed.take_calls();
-        let before_load = calls.iter().take_while(|call| **call != Call::GetMany);
-        let attempts = before_load
-            .clone()
-            .filter(|call| **call == Call::Commit(Durability::Strict))
-            .count();
-        assert_eq!(attempts, refusals.len());
-        assert_eq!(
-            before_load.filter(|call| **call == Call::Maintain).count(),
-            usize::from(refusals.len() == 2)
-        );
-        assert_eq!(writer.waiting(), Some(0));
-        assert_eq!(writer.held(), None);
-    }
-}
-
-#[test]
-fn a_service_failure_leaves_a_busy_commit_definitely_absent() {
-    use exact_collection_api::Refusal as CollectionRefusal;
-    use exact_store_api::{Durability, Refusal};
-    use exact_sync_api::{CallError, Failure};
-    use exact_sync_device::Error;
-
-    let root = root();
-    let observed = Rc::new(Observed::default());
-    let mut writer = Writer::launch(
-        observed.directory(native()),
-        &root.path().join("notes"),
-        partition(1),
-    )
-    .unwrap();
-    assert!(matches!(
-        step(&mut writer, 0, Work::Certify),
-        Reply::Certified(Availability::Ready)
-    ));
-    observed.take_calls();
-    observed
-        .refuse_commits
-        .borrow_mut()
-        .push_back(Refusal::Busy);
-    observed.fail_maintain.set(true);
-    observed.fail_open.set(true);
-    let answer = step(&mut writer, 1, write());
-    assert!(matches!(
-        answer,
-        Reply::Written(Written::StoreFailed(Failure::Commit(CallError::Store(
-            Error::Collection(CollectionRefusal::Busy)
-        ))))
-    ));
-    let calls: Vec<_> = observed
-        .take_calls()
-        .into_iter()
-        .filter(|call| matches!(call, Call::Commit(_) | Call::Maintain | Call::Open(_)))
-        .collect();
-    assert_eq!(
-        calls,
-        [
-            Call::Commit(Durability::Strict),
-            Call::Maintain,
-            Call::Open(writer.epoch())
-        ]
-    );
-    assert_eq!(writer.held(), None);
-    assert!(writer.recover().is_none());
-    assert_eq!(writer.availability(), Availability::Ready);
-    assert_eq!(writer.waiting(), Some(0));
-}
-
-fn busy_write() -> Written<exact_sync_device::Error> {
-    use exact_collection_api::Refusal;
-    use exact_sync_api::{CallError, Failure};
-
-    Written::StoreFailed(Failure::Commit(CallError::Store(
-        exact_sync_device::Error::Collection(Refusal::Busy),
-    )))
-}
-
-#[test]
 fn a_refused_idle_slice_leaves_maintenance_owed() {
     use exact_store_api::Refusal;
 
@@ -543,49 +375,6 @@ fn a_refused_idle_slice_leaves_maintenance_owed() {
     assert!(writer.owed());
     assert!(writer.step().is_none());
     assert_eq!(observed.take_calls(), [Call::Maintain]);
-}
-
-#[test]
-fn a_full_slice_leaves_a_busy_write_absent_and_maintenance_owed() {
-    use exact_store_api::{Durability, Refusal};
-
-    let root = root();
-    let observed = Rc::new(Observed::default());
-    let mut writer = Writer::launch(
-        observed.directory(native()),
-        &root.path().join("notes"),
-        partition(1),
-    )
-    .unwrap();
-    assert!(matches!(
-        step(&mut writer, 0, Work::Certify),
-        Reply::Certified(Availability::Ready)
-    ));
-    observed.take_calls();
-    observed
-        .refuse_commits
-        .borrow_mut()
-        .push_back(Refusal::Busy);
-    observed.refuse_maintain.set(Some(Refusal::Full));
-    let Reply::Written(answer) = step(&mut writer, 1, write()) else {
-        panic!("expected a write reply");
-    };
-    assert_eq!(answer, busy_write());
-    let calls = observed.take_calls();
-    // The session loads and certifies after a definite failure. Its certification
-    // is a separate batch from either attempt at the write.
-    let write_attempts: Vec<_> = calls
-        .into_iter()
-        .take_while(|call| *call != Call::GetMany)
-        .filter(|call| matches!(call, Call::Commit(_) | Call::Maintain))
-        .collect();
-    assert_eq!(
-        write_attempts,
-        [Call::Commit(Durability::Strict), Call::Maintain]
-    );
-    assert_eq!(writer.waiting(), Some(0));
-    assert_eq!(writer.window(), Some(vec![]));
-    assert!(writer.owed());
 }
 
 #[test]

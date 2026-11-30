@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
+    ops::Bound,
     path::Path,
     rc::Rc,
 };
@@ -29,9 +30,14 @@ pub struct LostCommit {
     pub applied: bool,
 }
 
+pub type Image = Vec<(Vec<u8>, Vec<u8>)>;
+
 #[derive(Default)]
 pub struct Observed {
     pub calls: RefCell<Vec<Call>>,
+    pub snapshot_commits: Cell<bool>,
+    pub commits: RefCell<Vec<(Batch, Image)>>,
+    pub committed_image: RefCell<Image>,
     pub lose_commit: Cell<Option<LostCommit>>,
     pub refuse_commits: RefCell<VecDeque<Refusal>>,
     pub fail_get: Cell<Option<Refusal>>,
@@ -119,6 +125,25 @@ pub struct Handle<S> {
     fail_get_many: Cell<Option<Refusal>>,
 }
 
+impl<S: Store> Handle<S> {
+    fn image(&self) -> Result<Image, Refusal> {
+        let mut image = Vec::new();
+        self.inner.range(
+            Range {
+                lo: Bound::Unbounded,
+                hi: Bound::Unbounded,
+                limit: usize::MAX,
+                reverse: false,
+            },
+            &mut |key, value| {
+                image.push((key.to_vec(), value.to_vec()));
+                true
+            },
+        )?;
+        Ok(image)
+    }
+}
+
 impl<S: Store> Store for Handle<S> {
     fn opened_durable(&self) -> bool {
         self.observed.log(Call::Durable);
@@ -152,11 +177,24 @@ impl<S: Store> Store for Handle<S> {
 
     fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
         self.observed.log(Call::Commit(durability));
+        if self.observed.snapshot_commits.get() {
+            self.observed
+                .commits
+                .borrow_mut()
+                .push((batch.clone(), self.image()?));
+        }
         if let Some(error) = self.observed.refuse_commits.borrow_mut().pop_front() {
             return Err(error);
         }
         match self.observed.lose_commit.take() {
-            None => self.inner.commit(batch, durability),
+            None => {
+                self.inner.commit(batch, durability)?;
+                if self.observed.snapshot_commits.get() {
+                    // An observation error after acknowledgment must fail the test.
+                    self.observed.committed_image.replace(self.image().unwrap());
+                }
+                Ok(())
+            }
             Some(LostCommit { applied: true }) => {
                 self.inner.commit(batch, durability)?;
                 Err(Refusal::HostFailure("answer lost after commit".into()))

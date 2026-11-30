@@ -68,6 +68,9 @@ pub enum Commit<E> {
     /// The store cannot hold this batch. No records changed, and an identical retry
     /// against the same store state would also be refused. The port remains usable.
     Refused,
+    /// The store asks for maintenance before another attempt. No record changed,
+    /// and the port and owner's authority stand.
+    Busy,
     Failed(E),
     Unknown,
 }
@@ -109,6 +112,8 @@ pub enum CallError<E, R = Infallible> {
     InvalidBatch(Inadmissible),
     /// The port preserved the store, and this owner can still be used.
     TooLarge,
+    /// The port declined the commit without writing or fencing the owner.
+    Busy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -348,6 +353,7 @@ impl<C: Core, P: Port, O: CoreCalls> Owner<C, P, O> {
                 Ok(())
             }
             Commit::Refused => Err(CallError::TooLarge),
+            Commit::Busy => Err(CallError::Busy),
             Commit::Failed(error) => {
                 self.lost = true;
                 Err(CallError::Store(error))

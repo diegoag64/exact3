@@ -238,6 +238,7 @@ fn write_settles_against_every_fate_and_reopening() {
                 ),
                 Fate::NotAppliedLost => assert_eq!(answer, Written::NotApplied),
                 Fate::Failed => assert_eq!(answer, Written::StoreFailed(COMMIT_FAILURE)),
+                Fate::Busy => unreachable!("this road uses the original fates"),
             }
             assert!(host.revision() > revision);
             assert_reads(&host, &contents.stored);
@@ -854,6 +855,7 @@ impl CollectionChoice {
                     }
                     Fate::NotAppliedLost => Dismissed::NotApplied,
                     Fate::Failed => Dismissed::StoreFailed(COMMIT_FAILURE),
+                    Fate::Busy => unreachable!("this road uses the original fates"),
                 };
                 assert_eq!(answer, Answer::Dismiss(result), "{self:?} at {step}");
             }
@@ -861,6 +863,7 @@ impl CollectionChoice {
                 let result = match self.fate {
                     Fate::Returned => Installed::Installed,
                     Fate::Failed => Installed::StoreFailed(COMMIT_FAILURE),
+                    Fate::Busy => unreachable!("this road uses the original fates"),
                     Fate::AppliedLost | Fate::NotAppliedLost => Installed::Reopened,
                 };
                 assert_eq!(answer, Answer::Install(result), "{self:?} at {step}");

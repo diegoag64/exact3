@@ -422,6 +422,18 @@ impl<C: Core> World<C> {
         if let Some(attempt) = attempt {
             if attempt.refused {
                 judge_refused_owner(&before_owner, self.owner().unwrap())?;
+            } else if attempt.fate == Fate::Busy {
+                let after_owner = self.owner().unwrap();
+                require!(
+                    after_owner.first_view() != Err(CallError::LostAuthority),
+                    judge::BUSY_AUTHORITY,
+                    "the owner lost authority after a busy commit"
+                );
+                require!(
+                    after_owner.identity() == before_owner.identity(),
+                    judge::BUSY_FORM,
+                    "the owner changed its form or consumed an action number after a busy commit"
+                );
             } else if attempt.fate != Fate::Returned {
                 let Partition::Live { stage, .. } = &mut self.partition else {
                     unreachable!("an invocation has an owner");
@@ -637,7 +649,7 @@ impl<C: Core> World<C> {
             call.strict(),
             call.written(),
         )?;
-        if matches!(call.answer, Err(CallError::TooLarge)) {
+        if matches!(call.answer, Err(CallError::TooLarge | CallError::Busy)) {
             return Ok(());
         }
         if call.attempt.is_none() {
@@ -693,7 +705,7 @@ impl<C: Core> World<C> {
                 call.answer
             )
         });
-        if !matches!(call.answer, Err(CallError::TooLarge)) {
+        if !matches!(call.answer, Err(CallError::TooLarge | CallError::Busy)) {
             let mut packets = self.packets.edit();
             packets.replies[i].deliveries += 1;
             if packets.replies[i].deliveries == 2 {
@@ -978,6 +990,11 @@ pub(crate) fn judge_fate<T, R>(
             answer.is_ok(),
             judge::P2_NONE,
             "owner did not report an applied batch as successful"
+        ),
+        Fate::Busy => require!(
+            matches!(answer, Err(CallError::Busy)),
+            judge::P2_NONE,
+            "owner did not return busy for a definitely absent batch"
         ),
         Fate::Failed => require!(
             matches!(answer, Err(CallError::Store(StoreFailure::Injected))),

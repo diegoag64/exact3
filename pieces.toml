@@ -4003,7 +4003,7 @@ seeded = "cargo test -p exact-sync-api seeded_"
 interface = "sync/api/src/lib.rs"
 # The owner's calls and the session of LLP 1203.000 §10: version 1's records, a port and a logic.
 ceiling = 1145
-grow = []
+grow = [[67, "A commit refused as busy is its own answer of the port, the owner and each session call, and recovery goes on with the owner that kept its authority"]]
 
 [[piece]]
 path = "sync/client"
@@ -4021,7 +4021,7 @@ seeded = "cargo test -p exact-sync-search seeded_"
 interface = "sync/search/src/lib.rs"
 # The search of LLP 1203.000 §3.7: every small history of a client, a server and a store, judged by P1 to P11.
 ceiling = 5947
-grow = []
+grow = [[133, "A key given by the caller with its repeated-key menu and promise (95), and a busy fate on a menu of its own with what the judge holds through it (38)"]]
 
 [[piece]]
 path = "sync/device"
@@ -4030,7 +4030,7 @@ seeded = "cargo test -p exact-sync-device seeded_"
 interface = "sync/device/src/lib.rs"
 # The owner's port over the collection engine.
 ceiling = 415
-grow = []
+grow = [[1, "An apply the engine refuses as busy is the port's busy answer"]]
 
 [[piece]]
 path = "sync/writer"
@@ -4041,4 +4041,4 @@ seeded = "cargo test -p exact-sync-writer"
 interface = "sync/writer/src/lib.rs"
 # A synced partition's one writer (LLP 1203.000 §6.1).
 ceiling = 535
-grow = [[34, "A bound on the slices one step runs after a busy commit, the refusal of an idle slice shown to the host, retirement that is only ever set, and answer types that admit later fields"]]
+grow = [[34, "A bound on the slices one step runs after a busy commit, the refusal of an idle slice shown to the host, retirement that is only ever set, and answer types that admit later fields"], [41, "One unit a step: a call refused as busy kept active across steps, its slices bounded, and a definite answer when a slice costs the writer its store"]]

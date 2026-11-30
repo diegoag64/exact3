@@ -47,6 +47,7 @@ pub trait CollectionPort {
     ) -> Result<(), Refusal>;
     fn open_window(&mut self, demand: Demand) -> Result<Receipt, Refusal>;
     fn close_window(&mut self, lease: u64) -> Result<(), Refusal>;
+    /// A busy refusal leaves the grant usable and the entire batch absent.
     fn apply_with_local(
         &mut self,
         batch: &Batch,
@@ -238,6 +239,7 @@ impl<P: CollectionPort> Port for DevicePort<P> {
             ApplyReply::Refused(Refusal::OversizeBatch(_) | Refusal::WrongKey) => {
                 return Commit::Refused
             }
+            ApplyReply::Refused(Refusal::Busy) => return Commit::Busy,
             ApplyReply::Refused(Refusal::LostReply | Refusal::HostFailure) => {
                 self.sequence = None;
                 return Commit::Unknown;

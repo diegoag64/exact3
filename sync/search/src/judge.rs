@@ -69,6 +69,10 @@ pub const P8_CUT: &str = "P8: A power cut takes back nothing else: no saved acti
 pub const P9_RUN: &str = "P9: A request made while actions are pending carries a leading part of them that is not empty; its length is the client's choice.";
 pub const P9: &str = "P9: Then each exchange retires the run it sent, and after at most *p* exchanges, or one when *p* is 0, nothing is pending, the position is the server's last, and the view equals the server's rows.";
 pub const P10: &str = "P10: A store failure or lost result fences the owner. Every later call of that owner returns *lost authority* without reading or writing. *Too large* (§3.3) leaves the whole batch out of the store and the owner retains authority.";
+pub const BUSY_AUTHORITY: &str =
+    "P10: A commit refused as busy leaves the owner's authority and certification unchanged.";
+pub const BUSY_FORM: &str =
+    "P2: A commit refused as busy leaves the owner's form unchanged and takes no action number.";
 pub const REFUSED_AUTHORITY: &str =
     "P10: An owner whose store answers too large retains its authority.";
 pub const P11: &str = "P11: `install` applies a reply in one batch or changes nothing. A reply whose position is not above the owner's changes nothing.";

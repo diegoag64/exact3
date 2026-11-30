@@ -20,6 +20,7 @@ pub enum Fate {
     AppliedLost,
     NotAppliedLost,
     Failed,
+    Busy,
 }
 
 pub const FATES: [Fate; 4] = [
@@ -267,6 +268,7 @@ impl Port for ModelPort {
         }
         match fate {
             Fate::Failed => Commit::Failed(StoreFailure::Injected),
+            Fate::Busy => Commit::Busy,
             Fate::NotAppliedLost => Commit::Unknown,
             Fate::Returned | Fate::AppliedLost => {
                 let stored = self.contents().stored.apply(batch);

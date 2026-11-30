@@ -249,6 +249,32 @@ fn every_commit_fate_matches_on_reopen() {
     check_commit_fates(None);
 }
 
+#[test]
+fn busy_commit_keeps_the_port_loaded_and_the_same_batch_can_save() {
+    let dirs = Directories::default();
+    let control = Rc::new(Cell::new(Fate::Returned));
+    let collection = CollectionOn::new(faults::FaultStore {
+        store: memory(&dirs, 1),
+        fate: control.clone(),
+    });
+    let mut device = DevicePort::new(collection, BINDING, LIMITS);
+    let mut model = exact_sync_search::store::ModelPort::new(LIMITS, usize::MAX);
+    assert_eq!(device.load().unwrap(), model.load().unwrap());
+    let batch = Batch {
+        strict: true,
+        ..generated::batch(0, 3, &Stored::default())
+    };
+    control.set(Fate::Busy);
+    model.choose_fate(Fate::Busy);
+    assert_eq!(device.commit(&batch), Commit::Busy);
+    assert_eq!(model.commit(&batch), Commit::Busy);
+    assert_eq!(model.contents().stored, Stored::default());
+    assert_eq!(device.commit(&batch), Commit::Applied);
+    model.choose_fate(Fate::Returned);
+    assert_eq!(model.commit(&batch), Commit::Applied);
+    assert_eq!(device.load().unwrap(), model.load().unwrap());
+}
+
 fn check_commit_fates(change: Option<Change>) {
     for fate in [
         Fate::Returned,
@@ -290,6 +316,7 @@ fn check_commit_fates(change: Option<Change>) {
         let expected = match fate {
             Fate::Returned => Commit::Applied,
             Fate::Failed => Commit::Failed(Error::Collection(Refusal::Full)),
+            Fate::Busy => unreachable!("busy does not need a reopen"),
             Fate::NotAppliedLost | Fate::AppliedLost => Commit::Unknown,
         };
         assert_eq!(result, expected, "commit fate {fate:?}");
@@ -329,6 +356,7 @@ impl TestAnswer for Commit<Error> {
         match self {
             Commit::Applied => Commit::Applied,
             Commit::Refused => Commit::Refused,
+            Commit::Busy => Commit::Busy,
             Commit::Unknown => Commit::Unknown,
             Commit::Failed(Error::Collection(Refusal::Full)) => {
                 Commit::Failed(StoreFailure::Injected)

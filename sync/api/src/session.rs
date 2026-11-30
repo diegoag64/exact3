@@ -22,6 +22,8 @@ pub enum Failure<E> {
 pub enum Availability<E> {
     /// The port loaded and the stored view is available before certification.
     Opened,
+    /// A certification attempt was refused as busy. Availability remains opened.
+    Busy,
     /// The current owner is certified.
     Ready,
     /// A commit lost its result and the call is still awaiting recovery.
@@ -34,6 +36,7 @@ impl<E> Clone for Availability<E> {
     fn clone(&self) -> Self {
         match self {
             Self::Opened => Self::Opened,
+            Self::Busy => Self::Busy,
             Self::Ready => Self::Ready,
             Self::Unsettled => Self::Unsettled,
             Self::Failed(cause) => Self::Failed(Arc::clone(cause)),
@@ -58,6 +61,7 @@ pub enum Written<E> {
     NotSaved(NotSaved),
     NotApplied,
     TooLarge,
+    Busy,
     InvalidBatch(Inadmissible),
     StoreFailed(Failure<E>),
     Unsettled {
@@ -72,6 +76,7 @@ pub enum Dismissed<E> {
     NotKept,
     NotApplied,
     TooLarge,
+    Busy,
     InvalidBatch(Inadmissible),
     StoreFailed(Failure<E>),
     Unsettled,
@@ -82,6 +87,7 @@ pub enum Dismissed<E> {
 pub enum Edited<E> {
     Edited,
     TooLarge,
+    Busy,
     InvalidBatch(Inadmissible),
     StoreFailed(Failure<E>),
     Unsettled,
@@ -97,6 +103,7 @@ pub enum Installed<E> {
     WrongPeer,
     CopiedStore,
     TooLarge,
+    Busy,
     InvalidBatch(Inadmissible),
     StoreFailed(Failure<E>),
     Unsettled,
@@ -136,6 +143,7 @@ pub struct Session<C: Core, P: Port> {
     settled: Option<Settlement<P::Error>>,
     failure: Option<Arc<Failure<P::Error>>>,
     stopped: Stopped,
+    recovery_busy: bool,
 }
 
 impl<C: Core, P: Port> Session<C, P> {
@@ -151,6 +159,7 @@ impl<C: Core, P: Port> Session<C, P> {
             settled: None,
             failure: None,
             stopped: Stopped::No,
+            recovery_busy: false,
         };
         session.load();
         session
@@ -174,11 +183,15 @@ impl<C: Core, P: Port> Session<C, P> {
         self.failure.as_deref()
     }
 
-    /// Certifies the image loaded by `open`. Use `recover` after a failed attempt.
+    /// Certifies the image loaded by `open`. A busy attempt leaves the loaded
+    /// owner available for another attempt. Use `recover` after a failure.
     pub fn certify(&mut self) -> Availability<P::Error> {
-        if matches!(self.store, Some(Store::Opened(_))) {
+        if self.pending.is_none() && matches!(self.store, Some(Store::Opened(_))) {
             let revision = self.revision();
-            self.certify_opened();
+            if matches!(self.certify_opened(), Err(CallError::Busy)) {
+                return Availability::Busy;
+            }
+            self.recovery_busy = false;
             if self.revision() == revision {
                 self.advance();
             }
@@ -190,15 +203,41 @@ impl<C: Core, P: Port> Session<C, P> {
         self.stopped
     }
 
-    /// Opens the store again and certifies, then settles any pending call.
-    /// A lost edit is attempted again before the session admits another call.
+    /// Opens and certifies the store, then settles any pending call. If recovery
+    /// was refused as busy, continues with the owner that kept its authority.
     pub fn recover(&mut self) -> Availability<P::Error> {
-        if let Some(last) = self.reopen() {
+        let last = if std::mem::take(&mut self.recovery_busy) {
+            match &self.store {
+                Some(Store::Ready(owner)) => owner.head_read().map(|head| head.last_saved),
+                _ => self.resume_certification(),
+            }
+        } else {
+            self.reopen()
+        };
+        if let Some(last) = last {
             if let Some(pending) = self.pending.take() {
                 self.settled = self.settle(pending, last);
             }
         }
         self.availability()
+    }
+
+    /// Starts recovery with a fresh load after a host operation fenced the port.
+    pub fn recover_after_fence(&mut self) -> Availability<P::Error> {
+        self.recovery_busy = false;
+        self.recover()
+    }
+
+    /// Reloads the port after fencing and leaves the new owner uncertified.
+    pub fn reload_after_fence(&mut self) -> Availability<P::Error> {
+        self.load();
+        self.availability()
+    }
+
+    /// The last recovery round stopped at a definitely declined certification or
+    /// replay. Its live port can be tended before another recovery round.
+    pub fn recovery_busy(&self) -> bool {
+        self.recovery_busy
     }
 
     /// The outcome of the last call deferred to recovery, until another call is deferred.
@@ -213,6 +252,7 @@ impl<C: Core, P: Port> Session<C, P> {
     /// | --- | --- |
     /// | Saved | `Saved` with the issued handle and key |
     /// | Refused | `NotSaved` with the owner's reason |
+    /// | Busy | `Busy`, with the owner and session unchanged |
     /// | TooLarge, InvalidBatch | `TooLarge`, `InvalidBatch` respectively, with the owner retained |
     /// | Store, LostAuthority, Uncertified | Reopen once, then return `StoreFailed` with the commit cause |
     /// | Unknown with number and optional key | Reopen. `Saved` with the handle and key if certified L ≥ number, `NotApplied` if L is below it, or `Unsettled` if reopening fails |
@@ -229,6 +269,7 @@ impl<C: Core, P: Port> Session<C, P> {
             }
             Err(CallError::Refused(reason)) => Written::NotSaved(reason),
             Err(CallError::TooLarge) => Written::TooLarge,
+            Err(CallError::Busy) => Written::Busy,
             Err(CallError::InvalidBatch(reason)) => Written::InvalidBatch(reason),
             Err(CallError::Unknown {
                 number: Some(number),
@@ -250,6 +291,7 @@ impl<C: Core, P: Port> Session<C, P> {
     /// | --- | --- |
     /// | Success | `Dismissed` |
     /// | Refused | `NotKept` |
+    /// | Busy | `Busy`, with the owner and session unchanged |
     /// | TooLarge, InvalidBatch | `TooLarge`, `InvalidBatch` respectively, with the owner retained |
     /// | Store, LostAuthority, Uncertified | Reopen once, then return `StoreFailed` with the commit cause |
     /// | Unknown | Reopen. `Dismissed` if the refusal is gone, `NotApplied` if still kept, or `Unsettled` if reopening fails |
@@ -266,6 +308,7 @@ impl<C: Core, P: Port> Session<C, P> {
             }
             Err(CallError::Refused(NotKept)) => Dismissed::NotKept,
             Err(CallError::TooLarge) => Dismissed::TooLarge,
+            Err(CallError::Busy) => Dismissed::Busy,
             Err(CallError::InvalidBatch(reason)) => Dismissed::InvalidBatch(reason),
             Err(CallError::Unknown { .. }) => match self.after_unknown(Pending::Dismiss(handle)) {
                 Some(Settlement::Dismiss(answer)) => answer,
@@ -289,6 +332,7 @@ impl<C: Core, P: Port> Session<C, P> {
     /// | --- | --- |
     /// | Success | `Edited` |
     /// | Refused | Uninhabited |
+    /// | Busy | `Busy`, with the owner and session unchanged |
     /// | TooLarge, InvalidBatch | `TooLarge`, `InvalidBatch` respectively, with the owner retained |
     /// | Store, LostAuthority, Uncertified | Reopen once, then return `StoreFailed` with the commit cause |
     /// | Unknown | Reopen once and replay once. Return `Edited` only on acknowledgment, or `Unsettled` with the edits held for `recover()` |
@@ -307,6 +351,7 @@ impl<C: Core, P: Port> Session<C, P> {
             }
             Err(CallError::Refused(never)) => match never {},
             Err(CallError::TooLarge) => Edited::TooLarge,
+            Err(CallError::Busy) => Edited::Busy,
             Err(CallError::InvalidBatch(reason)) => Edited::InvalidBatch(reason),
             Err(CallError::Unknown { .. }) => {
                 match self.after_unknown(Pending::Edit(edits.to_vec())) {
@@ -320,6 +365,9 @@ impl<C: Core, P: Port> Session<C, P> {
 
     /// The confirmed rows folded with pending actions, from the loaded or certified image.
     pub fn window(&self) -> Option<Vec<ViewRow>> {
+        if self.pending.is_some() {
+            return None;
+        }
         match &self.store {
             Some(Store::Opened(owner)) => Some(
                 owner
@@ -346,6 +394,9 @@ impl<C: Core, P: Port> Session<C, P> {
 
     /// Reads the action's status. An opened owner answers `Uncertified`.
     pub fn poll(&self, handle: Handle) -> Option<Result<Poll, CallError<P::Error>>> {
+        if self.pending.is_some() {
+            return None;
+        }
         match &self.store {
             Some(Store::Opened(owner) | Store::Ready(owner)) => Some(owner.poll(handle)),
             _ => None,
@@ -369,6 +420,7 @@ impl<C: Core, P: Port> Session<C, P> {
     /// | WrongPeer | `WrongPeer`, stopping requests |
     /// | RefusedByServer | `RefusedByServer` with the same reason, stopping requests for reason 2 |
     /// | CopiedStore | `CopiedStore`, stopping requests |
+    /// | Busy | `Busy`, with the owner and session unchanged |
     /// | TooLarge, InvalidBatch | `TooLarge`, `InvalidBatch` respectively, with the owner retained |
     /// | Store, LostAuthority, Uncertified | Reopen once, then return `StoreFailed` with the commit cause |
     /// | Unknown | Reopen. `Reopened` on certification, or `Unsettled` if reopening fails |
@@ -402,6 +454,7 @@ impl<C: Core, P: Port> Session<C, P> {
                 }
             },
             Err(CallError::TooLarge) => Installed::TooLarge,
+            Err(CallError::Busy) => Installed::Busy,
             Err(CallError::InvalidBatch(reason)) => Installed::InvalidBatch(reason),
             Err(CallError::Unknown { .. }) => {
                 self.after_unknown(Pending::Install);
@@ -424,6 +477,9 @@ impl<C: Core, P: Port> Session<C, P> {
     }
 
     fn ready(&self) -> Option<&Owner<C, P>> {
+        if self.pending.is_some() {
+            return None;
+        }
         match &self.store {
             Some(Store::Ready(owner)) => Some(owner),
             _ => None,
@@ -431,6 +487,9 @@ impl<C: Core, P: Port> Session<C, P> {
     }
 
     fn begin_call(&mut self) -> Option<&mut Owner<C, P>> {
+        if self.pending.is_some() {
+            return None;
+        }
         match &mut self.store {
             Some(Store::Ready(owner)) => Some(owner),
             _ => None,
@@ -452,6 +511,7 @@ impl<C: Core, P: Port> Session<C, P> {
     }
 
     fn load(&mut self) {
+        self.recovery_busy = false;
         self.advance();
         let port = self.take_port();
         match Owner::<C, _>::open(port, self.incarnation, self.installation, self.limits) {
@@ -482,9 +542,9 @@ impl<C: Core, P: Port> Session<C, P> {
         self.failure = Some(Arc::new(cause));
     }
 
-    fn certify_opened(&mut self) -> Option<u64> {
+    fn certify_opened(&mut self) -> Result<Option<u64>, CallError<P::Error, WrongPeer>> {
         if !matches!(self.store, Some(Store::Opened(_))) {
-            return None;
+            return Ok(None);
         }
         let Some(Store::Opened(mut owner)) = self.store.take() else {
             unreachable!();
@@ -495,18 +555,32 @@ impl<C: Core, P: Port> Session<C, P> {
                     self.advance();
                 }
                 self.store = Some(Store::Ready(owner));
-                Some(last)
+                Ok(Some(last))
+            }
+            Err(CallError::Busy) => {
+                self.store = Some(Store::Opened(owner));
+                Err(CallError::Busy)
             }
             Err(error) => {
                 self.close(owner.into_port(), Failure::Certify(error));
-                None
+                Ok(None)
             }
         }
     }
 
     fn reopen(&mut self) -> Option<u64> {
         self.load();
-        self.certify_opened()
+        self.resume_certification()
+    }
+
+    fn resume_certification(&mut self) -> Option<u64> {
+        match self.certify_opened() {
+            Ok(last) => last,
+            Err(_) => {
+                self.recovery_busy = true;
+                None
+            }
+        }
     }
 
     fn after_failure<R>(&mut self, error: CallError<P::Error, R>) -> Failure<P::Error> {
@@ -567,8 +641,12 @@ impl<C: Core, P: Port> Session<C, P> {
                 Some(Settlement::Edit(Edited::Edited))
             }
             Err(error) => {
-                let port = self.take_port();
-                self.close(port, Failure::Commit(error));
+                if matches!(error, CallError::Busy) {
+                    self.recovery_busy = true;
+                } else {
+                    let port = self.take_port();
+                    self.close(port, Failure::Commit(error));
+                }
                 self.pending = Some(Pending::Edit(edits));
                 None
             }

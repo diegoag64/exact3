@@ -6,10 +6,11 @@
 //! that call's answer because the store treats both handles as the same writer.
 //! Launch with a fresh candidate installation, read the loaded window and post
 //! certification before posting writes or exchanging bytes. Call [Writer::step]
-//! on the owning thread and deliver each returned reply with its capability. Read
-//! the session between steps.
-//! Dropping the writer drops every posted or held capability. Work still queued is
-//! discarded without running.
+//! on the owning thread and deliver each returned reply with its capability. Each
+//! step attempts one post or runs one maintenance slice. While [Writer::active]
+//! is true, keep stepping even after [Writer::owed] clears: the next step retries
+//! the post. Read the session between steps. An empty step tends the store.
+//! Dropping the writer discards its active and queued work and its held capability.
 //!
 //! The host carries [Writer::request] bytes to the server and posts its reply as
 //! [Work::Install]. The host paces [Writer::recover] after a failed or unsettled call
@@ -17,7 +18,9 @@
 //! write, dismissal, edit or install keeps its capability until recovery can deliver
 //! a definite reply. A certification whose commit loses its answer reports that
 //! failure at once, keeps no capability, and leaves certification to a later round.
-//! The outcome of a call kept by a retired writer is unknown to a later launch.
+//! If a slice for an active call fences the engine, that call answers with a definite
+//! failure after one recovery round, even if recovery retires the writer. A held
+//! call still awaiting settlement at retirement has an unknown outcome.
 
 #![forbid(unsafe_code)]
 
@@ -33,9 +36,11 @@ use exact_sync_api::{
 };
 use exact_sync_client::{notes, ReferenceClient};
 use exact_sync_device::{Binding, Error, Table};
-use std::{collections::VecDeque, fmt, path::Path};
+use std::{collections::VecDeque, fmt, path::Path, sync::Arc};
 
-use grant::{Grant, SessionPort};
+use grant::{fences, Grant, SessionPort};
+
+const BUSY_COMMIT_SLICE_LIMIT: usize = 28;
 
 /// The Notes source and its resident notes and device-only drafts tables.
 #[derive(Clone, Copy)]
@@ -154,7 +159,7 @@ pub struct Answer<C> {
     pub reply: Reply,
 }
 
-/// The call whose outcome this writer is still holding.
+/// A call whose commit outcome is still unknown.
 ///
 /// ```compile_fail,E0004
 /// use exact_sync_writer::Held;
@@ -178,6 +183,42 @@ pub enum Held {
     Install,
 }
 
+impl Reply {
+    fn is_busy(&self) -> bool {
+        matches!(
+            self,
+            Self::Certified(Availability::Busy)
+                | Self::Written(Written::Busy)
+                | Self::Dismissed(Dismissed::Busy)
+                | Self::Edited(Edited::Busy)
+                | Self::Installed(Installed::Busy)
+        )
+    }
+
+    fn after_failed_slice(self, error: exact_collection_api::Refusal) -> Self {
+        let error = Error::Collection(error);
+        if matches!(self, Self::Certified(_)) {
+            return Self::Certified(Availability::Failed(Arc::new(Failure::Certify(
+                CallError::Store(error),
+            ))));
+        }
+        let failure = Failure::Commit(CallError::Store(error));
+        match self {
+            Self::Written(_) => Self::Written(Written::StoreFailed(failure)),
+            Self::Dismissed(_) => Self::Dismissed(Dismissed::StoreFailed(failure)),
+            Self::Edited(_) => Self::Edited(Edited::StoreFailed(failure)),
+            Self::Installed(_) => Self::Installed(Installed::StoreFailed(failure)),
+            Self::Certified(_) => unreachable!("certification has its own failure type"),
+        }
+    }
+}
+
+struct Active<C> {
+    post: Posted<C>,
+    busy: Reply,
+    slices: usize,
+}
+
 /// Holds one directory lease and drives a Notes session. Both directory opens must
 /// grant exclusive handles. Use the same path for the lifetime of the writer.
 pub struct Writer<'a, D: StoreDirectory, C> {
@@ -185,6 +226,7 @@ pub struct Writer<'a, D: StoreDirectory, C> {
     session: Session<ReferenceClient, SessionPort<'a, D>>,
     grant: Grant<'a, D>,
     posted: VecDeque<Posted<C>>,
+    active: Option<Active<C>>,
     held: Option<(C, Held)>,
 }
 
@@ -215,6 +257,7 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
             session,
             grant,
             posted: VecDeque::new(),
+            active: None,
             held: None,
         })
     }
@@ -224,61 +267,121 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
         self.posted.push_back(work);
     }
 
-    /// Run the oldest post once and return its definite answer. An unsettled
-    /// write, dismissal, edit or install keeps its capability and returns `None`.
-    /// While a call is kept, steps leave queued work waiting and run no slice.
-    /// A recovery round may run slices if replaying the kept call meets a busy commit.
-    /// A certification whose commit loses its answer returns that failure at once,
-    /// keeps no capability, and leaves certification to a later recovery round.
-    /// With an empty queue, run at most one owed maintenance slice and return
-    /// `None`. A slice that fences the engine runs one recovery round in that step.
+    /// Attempt one post or tend the store once. A first busy answer keeps the
+    /// post active. Each subsequent step runs one owed slice, up to 28, and
+    /// later retries the post once. A refused slice ends the active call.
+    /// An unknown outcome keeps its capability for [Self::recover].
+    /// A slice that fences the engine runs one recovery round in that step.
     pub fn step(&mut self) -> Option<Answer<C>> {
         if self.held.is_some() {
             return None;
         }
-        let Some(Posted { capability, work }) = self.posted.pop_front() else {
-            if self.grant.maintain() {
-                self.session.recover();
+        if let Some(active) = self.active.take() {
+            return self.step_active(active);
+        }
+        let Some(post) = self.posted.pop_front() else {
+            if self.grant.maintain().as_ref().is_err_and(fences) {
+                self.session.recover_after_fence();
             }
             return None;
         };
-        let reply = match work {
+        self.attempt(post, false)
+    }
+
+    fn step_active(&mut self, mut active: Active<C>) -> Option<Answer<C>> {
+        if !self.owed() {
+            return self.attempt(active.post, true);
+        }
+        active.slices += 1;
+        let reply = match self.grant.maintain() {
+            Ok(more) if !more || active.slices < BUSY_COMMIT_SLICE_LIMIT => {
+                self.active = Some(active);
+                return None;
+            }
+            Err(error) if fences(&error) => {
+                if matches!(active.busy, Reply::Certified(_)) {
+                    // Recover the lease without committing the refused certification.
+                    self.session.reload_after_fence();
+                } else {
+                    self.session.recover_after_fence();
+                }
+                active.busy.after_failed_slice(error)
+            }
+            Ok(_) | Err(_) => active.busy,
+        };
+        Some(Answer {
+            capability: active.post.capability,
+            reply,
+        })
+    }
+
+    fn attempt(&mut self, post: Posted<C>, retry: bool) -> Option<Answer<C>> {
+        let mut unknown = None;
+        let reply = match &post.work {
             Work::Certify => Reply::Certified(self.session.certify()),
             Work::Write { intent, edits } => {
-                let written = self.session.write(&intent, &edits);
-                let unknown = self.grant.take_unknown_write();
-                if let Written::Unsettled { number } = written {
-                    let handle = unknown.expect("an unsettled write issued a handle");
-                    debug_assert_eq!(number, handle.number);
-                    let (_, key) =
-                        notes::encode_saved(&intent).expect("an unsettled write passed the codec");
-                    self.held = Some((capability, Held::Write { handle, key }));
-                    return None;
-                }
+                let written = self.session.write(intent, edits);
+                unknown = self.grant.take_unknown_write();
                 Reply::Written(written)
             }
             Work::Dismiss { handle, edits } => {
-                Reply::Dismissed(self.session.dismiss(handle, &edits))
+                Reply::Dismissed(self.session.dismiss(*handle, edits))
             }
-            Work::Edit(edits) => Reply::Edited(self.session.edit(&edits)),
-            Work::Install(bytes) => Reply::Installed(self.session.install(&bytes)),
+            Work::Edit(edits) => Reply::Edited(self.session.edit(edits)),
+            Work::Install(bytes) => Reply::Installed(self.session.install(bytes)),
         };
-        let held = match reply {
+        if !retry && reply.is_busy() {
+            self.active = Some(Active {
+                post,
+                busy: reply,
+                slices: 0,
+            });
+            return None;
+        }
+        let held = match &reply {
+            Reply::Written(Written::Unsettled { number }) => {
+                let handle = unknown.expect("an unsettled write issued a handle");
+                debug_assert_eq!(*number, handle.number);
+                let Work::Write { intent, .. } = &post.work else {
+                    unreachable!("a write reply belongs to a write");
+                };
+                let (_, key) =
+                    notes::encode_saved(intent).expect("an unsettled write passed the codec");
+                Held::Write { handle, key }
+            }
             Reply::Dismissed(Dismissed::Unsettled) => Held::Dismiss,
             Reply::Edited(Edited::Unsettled) => Held::Edit,
             Reply::Installed(Installed::Unsettled) => Held::Install,
-            _ => return Some(Answer { capability, reply }),
+            _ => {
+                return Some(Answer {
+                    capability: post.capability,
+                    reply,
+                })
+            }
         };
-        self.held = Some((capability, held));
+        self.held = Some((post.capability, held));
         None
     }
 
     /// Run one recovery round at this launch's epoch. Return a settled call with
     /// its original capability. Read [Self::availability] and [Self::failure]
     /// for the round's state. A busy reopen can be retried. A superseded writer
-    /// stays retired and keeps any unsettled call until it is dropped.
+    /// stays retired and keeps any unsettled call until it is dropped. Recovery
+    /// leaves an active call to `step`. If a recovery commit was busy, each round
+    /// tends at most one owed slice before a later round can retry.
     pub fn recover(&mut self) -> Option<Answer<C>> {
-        if self.retired() || self.session.recover() != Availability::Ready {
+        if self.retired() || self.active() {
+            return None;
+        }
+        let availability = if self.session.recovery_busy() && self.owed() {
+            if !self.grant.maintain().as_ref().is_err_and(fences) {
+                return None;
+            }
+            self.session.recover_after_fence()
+        } else {
+            self.session.recover()
+        };
+        if availability != Availability::Ready {
             return None;
         }
         let (capability, held) = self.held.take()?;
@@ -297,17 +400,22 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
         Some(Answer { capability, reply })
     }
 
-    /// The call still awaiting a definite answer, including after retirement.
+    /// Whether a definitely unsaved call is waiting for slices or its retry.
+    pub fn active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// The call whose outcome is still unknown, including after retirement.
     pub fn held(&self) -> Option<Held> {
         self.held.as_ref().map(|(_, call)| call.clone())
     }
 
-    /// Whether a step with an empty queue would run a maintenance slice.
+    /// Whether the live engine owes maintenance.
     pub fn owed(&self) -> bool {
-        self.held.is_none() && self.grant.owed()
+        self.grant.owed()
     }
 
-    /// The latest idle slice's refusal, cleared by a successful slice or when
+    /// The latest slice's refusal, cleared by a successful slice or when
     /// the engine drops. While present, wait at the host's pace before the
     /// next [Self::step]. If the refusal is full, free space.
     pub fn tending(&self) -> Option<Refusal> {
