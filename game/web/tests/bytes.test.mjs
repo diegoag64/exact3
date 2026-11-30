@@ -1,3 +1,4 @@
+import { demangle } from '../build-ledger.mjs';
 import { descriptionGuard, importsAt, missingRowGuard, recordGuard, subscriberGuard, textAssetGuard } from './build-guards.mjs';
 import assert from 'node:assert/strict';
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
@@ -132,7 +133,8 @@ describe('delivery byte table', () => {
     assert.throws(() => assertNoPost([], Buffer.from('struct PostPayload')), /effect-free wasm links post code/);
   });
   test('refuses zero or two session call drivers', () => {
-    assert.doesNotThrow(() => assertOneCallDriver(['<exact_game_session::Session>::call_driver']));
+    const driver = '_RNvMs_CskIaAloGgHFN_18exact_game_sessionNtB4_7Session11call_driver';
+    assertOneCallDriver(demangle([driver]));
     assert.throws(() => assertOneCallDriver([]), /one Session call driver/);
     assert.throws(() => assertOneCallDriver(['<exact_game_session::Session>::call_driver', '<exact_game_session::Session>::call_driver']), /one Session call driver/);
   });
@@ -808,6 +810,7 @@ describe('delivery JavaScript bundling and minification', () => {
     const dirA = await mkdtemp(join(tmpdir(), 'exact-checkout-a-'));
     const dirB = await mkdtemp(join(tmpdir(), 'exact-checkout-longer-b-'));
     const filesToCopy = [
+      'game/scripts/artifact.mjs',
       'game/scripts/optimizer.mjs',
       'game/web/tests/devices.mjs',
       'package.json',

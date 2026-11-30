@@ -4,7 +4,7 @@ assertBunVersion();
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { cargoArtifact } from '../../../scripts/artifact.mjs';
 import { brotliCompressSync } from 'node:zlib';
 import { assertNoOrderedMap, ledger, stripNames } from '../../../web/build-ledger.mjs';
 import { inspectWasm } from '../../../../gpu/ring/tests/wasm-bytes.mjs';
@@ -13,7 +13,6 @@ const explain = process.argv.includes('--ledger');
 // Seed: each exercised module with an added exported symbol of 8 KiB that
 // Brotli cannot shrink must exceed its byte bar.
 const seeded = process.argv.includes('--seeded-symbol');
-const target = resolve(process.env.CARGO_TARGET_DIR ?? 'game/target', 'wasm32-unknown-unknown/release');
 const env = { ...process.env, CARGO_PROFILE_RELEASE_LTO: 'fat', CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z',
   CARGO_PROFILE_RELEASE_STRIP: 'debuginfo' };
 const args = ['--manifest-path', 'game/Cargo.toml', '--release', '--target', 'wasm32-unknown-unknown'];
@@ -43,41 +42,30 @@ function checkSweepCosts(design) {
 }
 const design = new URL('../../../../llp/1188-cow-paged-deterministic-rigid-body-physics.rfc.md', import.meta.url);
 checkSweepCosts(readFileSync(design, 'utf8'));
-const build = (cmd, ...more) => execFileSync('cargo', [cmd, ...args, ...more], { env, stdio: 'inherit' });
-const example = (name) => readFileSync(resolve(target, 'examples', name + '.wasm'));
-const artifacts = [];
-build('build', '-p', 'exact-game-core', '--example', 'physics_baseline');
-artifacts.push(['core', example('physics_baseline')]);
-build('build', '-p', dims[0], '-p', dims[1], '--lib');
-// Hold the application source, crate identity and core inputs fixed. Supply the
-// same two --extern arguments Cargo passes to an app declaring both libraries.
-const libraries = dims.flatMap(pkg => {
-  const name = pkg.replaceAll('-', '_');
-  return ['--extern', name + '=' + resolve(target, 'lib' + name + '.rlib')];
-});
-build('rustc', '-p', 'exact-game-core', '--example', 'physics_baseline', '--', ...libraries);
-artifacts.push(['unused', example('physics_baseline')]);
+async function example(pkg, name, ...rustc) {
+  const command = rustc.length ? 'rustc' : 'build';
+  const path = await cargoArtifact([command, ...args, '-p', pkg, '--example', name, ...(rustc.length ? ['--', ...rustc] : [])],
+    { name, kind: 'example', extension: 'wasm' }, { env });
+  return readFileSync(path);
+}
+const artifacts = [['core', await example('exact-game-core', 'physics_baseline')]];
+// Supply the two libraries Cargo built to the same application source.
+const libs = dims.map(pkg => ({ name: pkg.replaceAll('-', '_'), kind: 'lib', extension: 'rlib' }));
+const paths = await cargoArtifact(['build', ...args, '-p', dims[0], '-p', dims[1], '--lib'], libs, { env });
+const libraries = paths.flatMap((path, i) => ['--extern', libs[i].name + '=' + path]);
+artifacts.push(['unused', await example('exact-game-core', 'physics_baseline', ...libraries)]);
 const examples = ['physics_planar', 'physics_spatial'];
+for (const [i, name] of examples.entries()) artifacts.push([dims[i], await example(dims[i], name)]);
+artifacts.push(['collision', await example('exact-game-physics-core', 'physics_collision_baseline')]);
 for (const [i, name] of examples.entries()) {
-  build('build', '-p', dims[i], '--example', name);
-  artifacts.push([dims[i], example(name)]);
-}
-build('build', '-p', 'exact-game-physics-core', '--example', 'physics_collision_baseline');
-artifacts.push(['collision', example('physics_collision_baseline')]);
-for (const [i, name] of examples.entries()) {
-  build('rustc', '-p', dims[i], '--example', name, '--', '--cfg', 'physics_collision_fixture');
-  artifacts.push([dims[i] + '+collision', example(name)]);
+  artifacts.push([dims[i] + '+collision', await example(dims[i], name, '--cfg', 'physics_collision_fixture')]);
 }
 for (const [i, name] of examples.entries()) {
-  build('rustc', '-p', dims[i], '--example', name, '--', '--cfg', 'physics_surface_fixture');
-  artifacts.push([dims[i] + '+authoring', example(name)]);
-  build('rustc', '-p', dims[i], '--example', name, '--', '--cfg', 'physics_surface_fixture', '--cfg', 'physics_query_fixture');
-  artifacts.push([dims[i] + '+queries', example(name)]);
+  artifacts.push([dims[i] + '+authoring', await example(dims[i], name, '--cfg', 'physics_surface_fixture')]);
+  artifacts.push([dims[i] + '+queries', await example(dims[i], name, '--cfg', 'physics_surface_fixture', '--cfg', 'physics_query_fixture')]);
 }
-build('rustc', '-p', dims[1], '--example', 'physics_spatial', '--', '--cfg', 'physics_prism_fixture');
-artifacts.push([dims[1] + '+prism', example('physics_spatial')]);
-build('rustc', '-p', dims[1], '--example', 'physics_spatial', '--', '--cfg', 'physics_point_hull_fixture');
-artifacts.push([dims[1] + '+point-hull', example('physics_spatial')]);
+artifacts.push([dims[1] + '+prism', await example(dims[1], 'physics_spatial', '--cfg', 'physics_prism_fixture')]);
+artifacts.push([dims[1] + '+point-hull', await example(dims[1], 'physics_spatial', '--cfg', 'physics_point_hull_fixture')]);
 assert.deepEqual(stripNames(artifacts[0][1]), stripNames(artifacts[1][1]));
 assert.throws(() => assertNoOrderedMap([{ name: 'alloc::collections::btree::map' }]));
 // The exercised modules' Brotli bars over the core fixture (LLP 1188 D5): the
@@ -93,8 +81,8 @@ function enforceByteBar(name, compressed, baseline) {
 if (seeded) {
   const base = brotliCompressSync(stripNames(artifacts[0][1])).length;
   for (const [i, name] of examples.entries()) {
-    build('rustc', '-p', dims[i], '--example', name, '--', '--cfg', 'physics_added_symbol');
-    const bytes = brotliCompressSync(stripNames(example(name))).length;
+    const seeded = await example(dims[i], name, '--cfg', 'physics_added_symbol');
+    const bytes = brotliCompressSync(stripNames(seeded)).length;
     assert.throws(() => enforceByteBar(dims[i], bytes, base),
       { message: `${dims[i]} exceeds its Brotli budget: ${bytes - base} > ${budgets.get(dims[i])}` });
     console.log(`${dims[i]} with added symbol refused at ${bytes - base} B`);

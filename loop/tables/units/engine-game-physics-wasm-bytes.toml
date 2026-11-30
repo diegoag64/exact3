@@ -5,7 +5,7 @@ exclusive = ["build-directory"]
 
 gate = false
 
-requires = ["command -v bun", "command -v c++filt"]
+requires = ["command -v bun", "command -v c++filt", "rustup target list --installed | grep -Fxq wasm32-unknown-unknown"]
 
 paths = ["game/physics", "game/core", "game/web/build-ledger.mjs", "gpu/ring/tests/wasm-bytes.mjs"]
 

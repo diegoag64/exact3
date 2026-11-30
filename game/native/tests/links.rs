@@ -21,11 +21,14 @@ fn target() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/links")
 }
 
-/// `example`'s map, the symbols the linker kept in it, and the binary's bytes.
-fn linked(example: &str) -> Result<(String, String, u64), String> {
+/// `example`'s map, the symbols the linker kept in it, and the binary Cargo reported.
+fn linked(example: &str) -> Result<(String, String, PathBuf), String> {
     let map = target().join(format!("{example}.map"));
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../Cargo.toml");
-    let out = Command::new(env!("CARGO"))
+    let helper = manifest.with_file_name("scripts").join("artifact.mjs");
+    let out = Command::new("bun")
+        .arg(helper)
+        .args(["--name", example, "--kind", "example", "--executable", "--"])
         .args([
             "rustc",
             "--release",
@@ -49,7 +52,7 @@ fn linked(example: &str) -> Result<(String, String, u64), String> {
         .arg("--")
         .arg(format!("-Clink-arg=-Wl,-map,{}", map.display()))
         .output()
-        .map_err(|e| format!("cargo: {e}"))?;
+        .map_err(|e| format!("building {example}: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).into_owned());
     }
@@ -63,9 +66,8 @@ fn linked(example: &str) -> Result<(String, String, u64), String> {
         .and_then(|s| s.split("# Dead Stripped Symbols:").next())
         .ok_or("the map lists no symbols")?
         .to_string();
-    let binary = target().join("release/examples").join(example);
-    let bytes = std::fs::metadata(&binary).map_err(|e| e.to_string())?.len();
-    Ok((text.into_owned(), kept, bytes))
+    let path = String::from_utf8(out.stdout).map_err(|e| e.to_string())?;
+    Ok((text.into_owned(), kept, PathBuf::from(path.trim_end())))
 }
 
 /// The crate whose code a mangled Rust symbol is: its path's root, the first
@@ -268,8 +270,10 @@ fn on_wgpu(symbols: &str) -> Check {
 #[test]
 #[ignore = "builds two examples in release"]
 fn each_screen_links_its_executor_and_not_the_other() {
-    let (metal_map, metal, metal_bytes) = linked("wharf-metal").unwrap();
-    let (wgpu_map, wgpu, wgpu_bytes) = linked("wharf").unwrap();
+    let (metal_map, metal, metal_binary) = linked("wharf-metal").unwrap();
+    let (wgpu_map, wgpu, wgpu_binary) = linked("wharf").unwrap();
+    let metal_bytes = metal_binary.metadata().unwrap().len();
+    let wgpu_bytes = wgpu_binary.metadata().unwrap().len();
     on_metal(&metal_map, &metal).unwrap();
     on_wgpu(&wgpu).unwrap();
     println!(
@@ -297,6 +301,6 @@ fn each_screen_links_its_executor_and_not_the_other() {
         size: [960.0, 540.0],
     };
     let bundle = bundle::bundle(&options, exact_game_wharf::producers, 60, "wharf");
-    let path = target().join("release/examples/wharf.shaders");
+    let path = metal_binary.with_file_name("wharf.shaders");
     std::fs::write(&path, bundle).unwrap();
 }
