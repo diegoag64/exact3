@@ -68,6 +68,8 @@ pub(crate) struct Buffers {
     newly: Vec<u32>,
     required: Vec<u32>,
     tested: Vec<Pair>,
+    pair_tmp: Vec<Pair>,
+    pair_counts: Vec<u32>,
     cold_keys: Vec<ManifoldKey>,
     cold_neighbors: ColdNeighbors,
     cold_only: Vec<Pair>,
@@ -103,6 +105,8 @@ impl Buffers {
             + bytes(&self.newly)
             + bytes(&self.required)
             + bytes(&self.tested)
+            + bytes(&self.pair_tmp)
+            + bytes(&self.pair_counts)
             + bytes(&self.cold_keys)
             + bytes(&self.cold_only)
             + bytes(&self.incident)
@@ -165,6 +169,7 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
         }
     };
     let counted = state.2.gather_work.take();
+    let setups = core::mem::take(&mut state.2.batch_setups);
     #[cfg(test)]
     if state.1.seed == crate::work_laws::Seed::Retain {
         let v = &mut state.1.frontier;
@@ -172,6 +177,7 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
     }
     let result = result.map(|mut tools| {
         tools.work.active_gathers = counted.active_gathers;
+        tools.batch_setups = setups;
         tools.work.stamped_slots = counted.stamped_slots;
         tools.work.joint_visits = counted.joint_visits;
         tools.indices = indices;
@@ -480,7 +486,7 @@ fn attempt(
         );
     }
     profile_start!(gather);
-    sort_unique(&mut b.tested);
+    boundary::sort_unique_pairs(&mut b.tested, &mut b.pair_tmp, &mut b.pair_counts);
     capacity(
         "max_active_pairs",
         b.tested.len() as u64,
@@ -516,8 +522,10 @@ fn attempt(
             b.cold_only.push(p);
         }
     }
-    b.tested.extend_from_slice(&b.cold_only);
-    sort_unique(&mut b.tested);
+    if !b.cold_only.is_empty() {
+        b.tested.extend_from_slice(&b.cold_only);
+        sort_unique(&mut b.tested);
+    }
 
     sort_unique(&mut b.required);
     for &i in b.required.iter() {
@@ -711,17 +719,30 @@ fn attempt(
             };
             let mut jn = [0.; 2];
             let mut jt = [0.; 2];
+            let t_new = tangent_2d(p.n);
+            let old_t = seed.map(|((m, _), _)| {
+                if m.normal == meta.normal {
+                    t_new
+                } else {
+                    tangent_2d(vec2(m.normal))
+                }
+            });
             for (i, pt) in p.points[..p.count].iter().enumerate() {
                 r.anchors[0][i] = unrotate(a.body.rot, (pt.a - a.body.p) - p.n * r.disc_radius[0]);
                 r.anchors[1][i] = unrotate(b.body.rot, (pt.b - b.body.p) + p.n * r.disc_radius[1]);
                 if let Some(((m, _), (v, _))) = seed {
                     let features = &m.features[..usize::from(m.count).min(2)];
-                    if let Some(j) = features.iter().position(|f| *f == pt.feature) {
+                    let found = if features.get(i) == Some(&pt.feature) {
+                        Some(i)
+                    } else {
+                        features.iter().position(|f| *f == pt.feature)
+                    };
+                    if let Some(j) = found {
                         let old = vec2(m.normal);
-                        let impulse = check_vec2(old * v.jn[j] + tangent_2d(old) * v.jt[j])?;
+                        let impulse = check_vec2(old * v.jn[j] + old_t.unwrap() * v.jt[j])?;
                         jn[i] = impulse.dot(p.n).max(0.);
                         let limit = mu * jn[i];
-                        jt[i] = clamp_ordered(impulse.dot(tangent_2d(p.n)), -limit, limit);
+                        jt[i] = clamp_ordered(impulse.dot(t_new), -limit, limit);
                     }
                 }
             }
@@ -853,8 +874,8 @@ fn attempt(
     let bytes = l.scratch_bytes(admitted, sweeps, SWEEP_STRIDE)?;
     let bytes = l.scratch_bytes(bytes, rows, 192)?;
     // The rolling solve order holds one index per row: eight bytes on every target.
-    l.scratch_bytes(bytes, scratch.rolls.len() as u64, 8)?;
-    scratch.solve(w, d)?;
+    let bytes = l.scratch_bytes(bytes, scratch.rolls.len() as u64, 8)?;
+    scratch.solve(w, d, u64::from(l.max_scratch_bytes) - bytes)?;
     let n = b.extra.len();
     for p in scratch.ccd.discovered.drain(..) {
         if b.tested.binary_search(&p).is_err() && !b.extra.contains(&p) {

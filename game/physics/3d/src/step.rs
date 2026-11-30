@@ -79,6 +79,8 @@ pub(crate) struct Buffers {
     /// warm impulse.
     reseed: Vec<u32>,
     tested: Vec<Pair>,
+    pair_tmp: Vec<Pair>,
+    pair_counts: Vec<u32>,
     cold_keys: Vec<ManifoldKey>,
     cold_neighbors: ColdNeighbors,
     cold_only: Vec<Pair>,
@@ -114,6 +116,8 @@ impl Buffers {
             + bytes(&self.required)
             + bytes(&self.reseed)
             + bytes(&self.tested)
+            + bytes(&self.pair_tmp)
+            + bytes(&self.pair_counts)
             + bytes(&self.cold_keys)
             + bytes(&self.cold_only)
             + bytes(&self.incident)
@@ -176,6 +180,7 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
         }
     };
     let counted = state.2.gather_work.take();
+    let setups = core::mem::take(&mut state.2.batch_setups);
     #[cfg(test)]
     if state.1.seed == crate::work_laws::Seed::Retain {
         let v = &mut state.1.frontier;
@@ -183,6 +188,7 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
     }
     let result = result.map(|mut tools| {
         tools.work.active_gathers = counted.active_gathers;
+        tools.batch_setups = setups;
         tools.work.stamped_slots = counted.stamped_slots;
         tools.work.joint_visits = counted.joint_visits;
         tools.indices = indices;
@@ -457,9 +463,9 @@ fn attempt(
         }
         b.newly.clear();
         for &id in b.frontier.iter() {
-            b.incident.clear();
             let include = |j: u32| j > id || !marked(&b.visiting, j);
             if !batch {
+                b.incident.clear();
                 d.neighbors(id, include, &mut b.incident);
             }
             let active = marked(&b.awake, id);
@@ -474,12 +480,21 @@ fn attempt(
                         scratch.previous.push(k);
                     }
                     if id == k.low.index || include(k.low.index) {
-                        b.incident.push(pair(k));
+                        let p = pair(k);
+                        if batch {
+                            if b.tested.last() != Some(&p) {
+                                b.tested.push(p);
+                            }
+                        } else {
+                            b.incident.push(p);
+                        }
                     }
                 }
             }
-            sort_unique(&mut b.incident);
-            b.tested.extend_from_slice(&b.incident);
+            if !batch {
+                sort_unique(&mut b.incident);
+                b.tested.extend_from_slice(&b.incident);
+            }
         }
         b.tested.extend_from_slice(&b.extra);
         for id in b.frontier.drain(..) {
@@ -518,7 +533,7 @@ fn attempt(
         );
     }
     profile_start!(gather);
-    sort_unique(&mut b.tested);
+    boundary::sort_unique_pairs(&mut b.tested, &mut b.pair_tmp, &mut b.pair_counts);
     capacity(
         "max_active_pairs",
         b.tested.len() as u64,
@@ -554,8 +569,10 @@ fn attempt(
             b.cold_only.push(p);
         }
     }
-    b.tested.extend_from_slice(&b.cold_only);
-    sort_unique(&mut b.tested);
+    if !b.cold_only.is_empty() {
+        b.tested.extend_from_slice(&b.cold_only);
+        sort_unique(&mut b.tested);
+    }
 
     sort_unique(&mut b.required);
     for &i in b.required.iter() {
@@ -755,20 +772,33 @@ fn attempt(
                 ..Default::default()
             };
 
-            let old_frame = seed.map(|((m, _), _)| tangent_basis_3d(vec3(m.normal)));
             let (t1, t2) = tangent_basis_3d(p.n);
             r.basis = [t1, t2];
+            let old_frame = seed.map(|((m, _), _)| {
+                if m.normal == meta.normal {
+                    (t1, t2)
+                } else {
+                    tangent_basis_3d(vec3(m.normal))
+                }
+            });
             // A save names a feature as the build that wrote it did.
             let named = [a.placed.part(i), b.placed.part(j)];
+            let mesh = named[0].is_mesh() || named[1].is_mesh();
+            let (inv_a, inv_b) = (a.body.rot.inverse(), b.body.rot.inverse());
+            let (pa, pb) = (a.body.p, b.body.p);
             for (i, pt) in p.points[..p.count].iter().enumerate() {
-                r.anchors[0][i] = unrotate(a.body.rot, pt.a - a.body.p);
-                r.anchors[1][i] = unrotate(b.body.rot, pt.b - b.body.p);
+                r.anchors[0][i] = inv_a.rotate(pt.a - pa);
+                r.anchors[1][i] = inv_b.rotate(pt.b - pb);
                 if let Some(((m, _), (v, _))) = seed {
                     let features = &m.features[..usize::from(m.count).min(4)];
-                    let same = |f: &[u32; 2]| {
-                        [named[0].canonical(f[0]), named[1].canonical(f[1])] == pt.feature
+                    let found = if !mesh && features.get(i) == Some(&pt.feature) {
+                        Some(i)
+                    } else {
+                        features.iter().position(|f| {
+                            [named[0].canonical(f[0]), named[1].canonical(f[1])] == pt.feature
+                        })
                     };
-                    if let Some(j) = features.iter().position(same) {
+                    if let Some(j) = found {
                         let old = vec3(m.normal);
                         let (u, t) = old_frame.unwrap();
                         let impulse = check_vec3(old * v.jn[j] + u * v.jt1[j] + t * v.jt2[j])?;

@@ -1358,6 +1358,6 @@ fn clamp_law_loaded_mobile_partners_keep_their_common_motion_after_relaxation() 
     drift.flight.resize(2, Flight::default());
     drift.flight[1].clamped = true;
     drift.flight[1].projected = true;
-    drift.relax_held_supports(&mut bodies, &[support]);
+    drift.relax_held_supports(&mut bodies, &[support], |k| k, |_| support.bears_load());
     assert_eq!(bodies.map(|b| b.v), [V::new(4., 2.), V::new(-2., 2.)]);
 }

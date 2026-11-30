@@ -34,6 +34,17 @@ pub enum StepError {
     SubnormalEnvironment,
 }
 
+/// The magnitudes a body may bring into a step (LLP 1188 D2): a dynamic
+/// body's inverse mass, each term of its inverse inertia, its reach, which
+/// bounds every lever arm, and each component of its linear and angular
+/// velocity. Inside them, with a combined friction coefficient of at most
+/// 2^28, no product in a solver kernel overflows binary32.
+pub const MAX_INVERSE_MASS: f32 = 1048576.0;
+pub const MIN_INVERSE_MASS: f32 = 1.0 / 1048576.0;
+pub const MAX_INVERSE_INERTIA: f32 = 1048576.0;
+pub const MAX_LEVER_ARM: f32 = 65536.0;
+pub const MAX_SPEED: f32 = 16384.0;
+
 /// Check one portable logical capacity before publishing the tick.
 pub fn capacity(
     field: &'static str,

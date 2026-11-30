@@ -18,7 +18,7 @@ const env = { ...process.env, CARGO_PROFILE_RELEASE_LTO: 'fat', CARGO_PROFILE_RE
   CARGO_PROFILE_RELEASE_STRIP: 'debuginfo' };
 const args = ['--manifest-path', 'game/Cargo.toml', '--release', '--target', 'wasm32-unknown-unknown'];
 const dims = ['2d', '3d'].map(d => 'exact-game-physics-' + d);
-const budgets = new Map([[dims[0], 122219], [dims[1], 154741]]);
+const budgets = new Map([[dims[0], 122219], [dims[1], 147926]]);
 
 // The signed removal costs include their compression interactions. The
 // remaining swept code reconciles those costs to the measured exception.
@@ -121,7 +121,7 @@ await assert.rejects(() => run(trap), WebAssembly.RuntimeError);
 const checked = await Promise.allSettled(artifacts.map(async ([name, named]) => {
   const accounting = inspectWasm(named);
   const input = accounting.functions.map(f => f.name).join('\n') + '\n';
-  const names = execFileSync('c++filt', ['-i'], { input, encoding: 'utf8', maxBuffer: 32 << 20 }).trim().split('\n');
+  const names = execFileSync('c++filt', { input, encoding: 'utf8', maxBuffer: 32 << 20 }).trim().split('\n');
   assert(names.some(n => n.includes('exact_game_core::')), 'expected demangled core symbols');
   assert(!names.some(n => /::flt2dec::|core::fmt::float::/.test(n)), `${name} links float formatting`);
   const { functions, rows } = ledger(named, accounting, names);

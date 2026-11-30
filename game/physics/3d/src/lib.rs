@@ -117,6 +117,9 @@ pub struct ToolReport {
     /// Impacts past `max_impacts` the step did not publish: the published
     /// list is the first `max_impacts` in canonical order (LLP 1188 D7).
     pub impacts_over_capacity: u64,
+    /// The steps of the attempt that coloured rows into batches for the
+    /// batched walk.
+    pub batch_setups: u64,
 }
 /// The tools' view of the most recent accepted step.
 pub fn tool_report(sim: &mut exact_game_core::Sim) -> ToolReport {

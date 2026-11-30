@@ -190,9 +190,8 @@ pub(crate) fn finalize(
         d.joints.retain(|(id, _)| *id != e);
         w.despawn(e);
     }
-    // Joint impulses are published in gathered order, whatever order solved them.
-    let joints = s.wide.then_some(&s.joints[..]);
-    solver::joint_rows(&s.rows, joints, |r| {
+    // Joint impulses are published in gathered order, which `s.rows` preserves.
+    for r in &s.rows {
         if let Some(e) = r.joint {
             let impulse = norm_zero(r.j[0]);
             if w.get::<JointImpulse3D>(e)
@@ -201,7 +200,7 @@ pub(crate) fn finalize(
                 set(w, e, JointImpulse3D { impulse });
             }
         }
-    });
+    }
     for &k in remove.iter() {
         w.resource_mut::<ManifoldMetas3D>().0.remove(&k);
         w.resource_mut::<ManifoldImpulses3D>().0.remove(&k);

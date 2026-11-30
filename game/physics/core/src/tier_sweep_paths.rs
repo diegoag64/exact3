@@ -128,8 +128,21 @@ fn add_plane(roots: &mut Vec<usize>, edges: &mut Vec<Plane>, i: usize, axis: V, 
 /// the remaining support impulse to the whole loaded component before drift
 /// resumes or the island tests its settled speed.
 impl Drift {
-    pub(crate) fn relax_held_supports(&self, b: &mut [Body], rows: &[Row]) {
-        if self.sweeps.is_empty() || !self.flight.iter().any(|f| f.clamped && f.projected) {
+    /// Whether `relax_held_supports` can change a velocity this substep.
+    pub(crate) fn holds_supports(&self) -> bool {
+        !self.sweeps.is_empty() && self.flight.iter().any(|f| f.clamped && f.projected)
+    }
+    /// `order(k)` is the row visited `k`th, and `loaded(r)` tells whether row
+    /// `r` bears load, read where the solver keeps that row's live impulses
+    /// and gaps.
+    pub(crate) fn relax_held_supports(
+        &self,
+        b: &mut [Body],
+        rows: &[Row],
+        order: impl Fn(usize) -> usize,
+        loaded: impl Fn(usize) -> bool,
+    ) {
+        if !self.holds_supports() {
             return;
         }
         let mut visited = vec![false; b.len()];
@@ -144,7 +157,9 @@ impl Drift {
                 let k = roots[i];
                 if b[k].dynamic() {
                     visited[k] = true;
-                    for row in rows {
+                    for at in 0..rows.len() {
+                        let r = order(at);
+                        let row = &rows[r];
                         let (axis, other) = if row.ids[0] == k {
                             (row.n, row.ids[1])
                         } else if row.ids[1] == k {
@@ -152,7 +167,7 @@ impl Drift {
                         } else {
                             continue;
                         };
-                        if row.bears_load()
+                        if loaded(r)
                             && !b[other].moving_prescription()
                             && self.flight[other].carrier.is_none()
                         {
