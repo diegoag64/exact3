@@ -274,7 +274,7 @@ impl<D: DataSource> Runner<D> {
         self.keep_sent(refused);
         self.hear_aborted();
         self.pin_canvas_captures();
-        self.sample();
+        self.end_conclusion(refused);
     }
 
     /// After any restore, or a request let go outside a commit: the source
@@ -417,7 +417,7 @@ impl<D: DataSource> Runner<D> {
             } else {
                 eval
             };
-            eval(self.plan.code(row.body), &env, &allowed).map_err(|t| {
+            Self::eval_action(self, eval, action, row.body, &env, &allowed).map_err(|t| {
                 RunnerError::from(t).evaluated(|| format!("action {:?}", self.plan.str(row.name)))
             })?
         };

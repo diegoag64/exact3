@@ -1416,3 +1416,5 @@ mod lifecycle;
 pub use lifecycle::Lifecycle;
 #[doc(hidden)]
 pub use lifecycle::{LifecycleCore, LifecycleDialogs, LifecyclePublisher};
+
+mod selected;

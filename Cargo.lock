@@ -1018,6 +1018,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-collection-door"
+version = "0.1.0"
+dependencies = [
+ "exact-collection-api",
+ "exact-engine-api",
+]
+
+[[package]]
 name = "exact-collection-host"
 version = "0.1.0"
 dependencies = [
@@ -1412,6 +1420,23 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "exact-engine-origin"
+version = "0.1.0"
+dependencies = [
+ "contract-analyze",
+ "contract-lower",
+ "contract-syntax",
+ "contract-types",
+ "exact-collection-api",
+ "exact-collection-door",
+ "exact-engine-api",
+ "exact-engine-interim",
+ "exact-engine-shell",
+ "exact-plan",
+ "exact-runner",
 ]
 
 [[package]]

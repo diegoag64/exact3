@@ -1038,6 +1038,8 @@ grow = [
   [52, "The slot snapshot holds the runner's values, and the turn record encodes an old value only when a difference cannot be shown without it."],
   [687, "Keep absolute turn cursors, discard forgotten records, and test deferred write and detail export against the eager journal."],
   [84, "Read absolute cursors and borrowed turn heads, distinguish null transitions, and let a measured data source count journal encodings in release tests."],
+  [794, "The origin collection's first slice (LLP 1172.026.006 §9 patch 3): its selected engine (engine/interim/origin, 651) over the interim's two generic entries (39), its receiver (engine/api/src/collections.rs, 92) and the shell's refusal by name (+10); counted from the diff of non-test sources."],
+  [-5, "The origin engine converts rows the runner checked at capture without a fallible path, and checks an answer against the outstanding work before its door spends anything (engine/interim/origin, 657 to 652)."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.

@@ -201,6 +201,8 @@ members = [
     "store/api",
     "store/collection",
     "store/collection-api",
+    "engine/api/collections",
+    "engine/interim/origin",
     "store/collection-host",
     "store/collection-slice",
     "store/conformance",

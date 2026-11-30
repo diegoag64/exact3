@@ -1,0 +1,493 @@
+//! A settled outcome against the turn that projects it, an answer against the work it
+//! answers, and a captured point against what the port can take (LLP 1172.026.006 §4–6).
+mod support;
+use exact_collection_api::origin::Uncertain;
+use exact_collection_door::*;
+use exact_engine_api::*;
+use exact_plan::collection::{CollectionPlan, Declaration, Operation, WriteSite};
+use exact_plan::{asm::Asm, builder::PlanBuilder, ActionsId, Opcode, Value};
+use exact_runner::runner::Draws;
+use support::*;
+
+/// Notes with a named add that marks itself sent, an action that disarms the view's trap,
+/// an add whose argument traps, and a view that refuses every turn in which each of
+/// `conditions` holds while the trap is armed.
+fn source(conditions: &[&str]) -> String {
+    let mut source = once(
+        &notes(true),
+        "  state draft = \"\"\n",
+        "  state draft = \"\"\n  state armed = true\n  state sent = false\n  state zero = 0\n",
+    );
+    source = once(
+        &source,
+        "  action remove(k: string)\n",
+        concat!(
+            "  action named\n",
+            "    write added = notes.add(Note(title=draft))\n",
+            "    sent = true\n",
+            "  action disarm\n",
+            "    armed = false\n",
+            "  action boom\n",
+            "    write notes.add(Note(title=`${range(1 / zero).length}`))\n",
+            "  action remove(k: string)\n",
+        ),
+    );
+    if conditions.is_empty() {
+        return once(
+            &source,
+            "      button \"Add note\" press=add testId=\"add\"\n",
+            "      button \"Add note\" press=add testId=\"add\"\n      button \"Named\" press=named testId=\"named\"\n      button \"Boom\" press=boom testId=\"boom\"\n",
+        );
+    }
+    let mut guard = String::from("      if armed\n");
+    let mut indent = String::from("        ");
+    for condition in conditions {
+        guard.push_str(&format!("{indent}if {condition}\n"));
+        indent.push_str("  ");
+    }
+    guard.push_str(&format!("{indent}for i in range(1 / zero) key=i\n"));
+    guard.push_str(&format!("{indent}  text \"never\"\n"));
+    once(
+        &source,
+        "      button \"Add note\" press=add testId=\"add\"\n",
+        &format!(
+            "      button \"Add note\" press=add testId=\"add\"\n      button \"Named\" press=named testId=\"named\"\n      button \"Disarm\" press=disarm testId=\"disarm\"\n      button \"Boom\" press=boom testId=\"boom\"\n{guard}"
+        ),
+    )
+}
+
+fn flag(world: &World, slot: &str) -> bool {
+    match world.slot(slot) {
+        Value::Bool(b) => b,
+        other => panic!("{slot} is {other:?}"),
+    }
+}
+
+/// A failure slot's (code, reason), or `None`.
+fn failure(world: &World, slot: &str) -> Option<(String, String)> {
+    match world.slot(slot) {
+        Value::Option(None) => None,
+        Value::Option(Some(record)) => {
+            let Value::Record(f) = &*record else {
+                panic!("a Failure")
+            };
+            let s = |i: usize| f[i].as_str().unwrap().to_owned();
+            Some((s(0), s(2)))
+        }
+        other => panic!("{slot} is {other:?}"),
+    }
+}
+
+fn opened(source: &str, draws: Draws) -> World {
+    let mut world = World::new(source, draws);
+    world.open();
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    world
+}
+
+fn held(world: &mut World) -> CollectionWork<exact_engine_origin::CollectionCapability> {
+    assert_eq!(world.take(), 1);
+    world.held.pop_front().unwrap()
+}
+
+fn deliver(
+    world: &mut World,
+    work: &CollectionWork<exact_engine_origin::CollectionCapability>,
+    reply: CollectionReply,
+) -> Verdict {
+    let verdict = world.engine.deliver_collection(&work.capability, reply);
+    world.present();
+    verdict
+}
+
+fn draw(n: u8) -> String {
+    let mut bytes = [0u8; 16];
+    bytes[0] = n;
+    key(&bytes)
+}
+
+/// A quiet frame after the answer: no turn, no work.
+fn quiet(world: &mut World) {
+    assert_eq!(world.engine.run(), Verdict::Idle);
+    world.present();
+    assert_eq!(world.take(), 0, "a quiet frame issues nothing");
+}
+
+#[test]
+fn a_refused_committed_turn_owes_its_projection_to_the_next_turn_that_stands() {
+    let mut world = opened(&source(&["sent", "not pending(added)"]), counting(1));
+    world.type_draft("one");
+    assert_eq!(world.press("named"), Verdict::Accepted);
+    assert!(flag(&world, "#collection:pending:added"));
+    let edit = held(&mut world);
+    let reply = world.perform(&edit.op);
+    assert_eq!(deliver(&mut world, &edit, reply), Verdict::CommitRefused);
+    // The port committed: the head is settled and the window is read at it.
+    assert_eq!(world.engine.head().map(|h| h.seq), Some(1));
+    let read = held(&mut world);
+    let reply = world.perform(&read.op);
+    let window = deliver(&mut world, &read, reply);
+    let published = world.engine.counts().publications;
+    quiet(&mut world);
+    assert_eq!(
+        world.engine.counts().publications,
+        published,
+        "a quiet frame publishes nothing"
+    );
+    // The next turn that stands publishes what the port settled, in one commit after it.
+    assert_eq!(world.press("disarm"), Verdict::Accepted);
+    assert_eq!(world.engine.counts().publications, published + 1);
+    assert!(
+        !flag(&world, "#collection:pending:added"),
+        "a turn stood, and the port settled the edit"
+    );
+    assert_eq!(world.window(), [(draw(1), "one".to_owned())]);
+    assert_eq!(
+        window,
+        Verdict::CommitRefused,
+        "the window's turn carried the owed projection, which the view refused"
+    );
+    quiet(&mut world);
+    world.type_draft("two");
+    assert_eq!(world.press("named"), Verdict::Accepted);
+    assert!(flag(&world, "#collection:pending:added"));
+    assert_eq!(world.take(), 1, "the next edit is admitted");
+    assert_eq!(
+        world.engine.counts().publications,
+        published + 1,
+        "an accepted turn with nothing owed publishes nothing"
+    );
+}
+
+#[test]
+fn a_refused_refusal_turn_owes_the_named_failure() {
+    let same = || Draws::Live(Box::new(|| [4; 16]));
+    let mut world = opened(&source(&["failed(added)"]), same());
+    world.type_draft("one");
+    assert_eq!(world.press("named"), Verdict::Accepted);
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    world.type_draft("collides");
+    assert_eq!(world.press("named"), Verdict::Accepted);
+    assert_eq!(world.serve(), [Verdict::CommitRefused]);
+    quiet(&mut world);
+    assert_eq!(world.press("disarm"), Verdict::Accepted);
+    assert_eq!(
+        failure(&world, "#collection:failure:added").map(|f| f.1),
+        Some("KeyPresent".into())
+    );
+    assert!(!flag(&world, "#collection:pending:added"));
+}
+
+#[test]
+fn a_refused_open_turn_owes_the_collection_failure() {
+    let mut world = World::new(&source(&["failed(notes)"]), counting(1));
+    world.open();
+    let open = held(&mut world);
+    let refused = CollectionReply::Opened(Err(OriginRefusal::Descriptor));
+    assert_eq!(deliver(&mut world, &open, refused), Verdict::CommitRefused);
+    quiet(&mut world);
+    assert_eq!(world.press("disarm"), Verdict::Accepted);
+    assert_eq!(
+        failure(&world, "#collection:failure:notes").map(|f| f.1),
+        Some("Descriptor".into())
+    );
+    assert!(!flag(&world, "#collection:pending:notes"));
+}
+
+#[test]
+fn a_refused_window_failure_turn_owes_the_collection_failure() {
+    let mut world = World::new(&source(&["failed(notes)"]), counting(1));
+    world.open();
+    let open = held(&mut world);
+    let reply = world.perform(&open.op);
+    assert_eq!(deliver(&mut world, &open, reply), Verdict::Accepted);
+    let read = held(&mut world);
+    let refused = CollectionReply::Read(Err(OriginRefusal::NotOpen));
+    assert_eq!(deliver(&mut world, &read, refused), Verdict::CommitRefused);
+    quiet(&mut world);
+    assert_eq!(world.press("disarm"), Verdict::Accepted);
+    assert_eq!(
+        failure(&world, "#collection:failure:notes").map(|f| f.1),
+        Some("NotOpen".into())
+    );
+    assert!(!flag(&world, "#collection:pending:notes"));
+    assert!(!flag(&world, "#collection:current:notes"));
+}
+
+#[test]
+fn a_refused_reconcile_turn_owes_the_collection_failure() {
+    let mut world = opened(&source(&["failed(notes)"]), counting(1));
+    world.arrange_uncertain(Uncertain::Applied);
+    world.type_draft("one");
+    assert_eq!(world.press("named"), Verdict::Accepted);
+    assert_eq!(world.serve(), [Verdict::CommitRefused]);
+    quiet(&mut world);
+    assert_eq!(world.press("disarm"), Verdict::Accepted);
+    assert_eq!(
+        failure(&world, "#collection:failure:notes").map(|f| f.1),
+        Some("RecoveryRequired".into())
+    );
+    assert!(
+        flag(&world, "#collection:pending:added"),
+        "the edit stays pending"
+    );
+}
+
+#[test]
+fn an_older_refusal_does_not_overwrite_a_newer_attempts_failure() {
+    let mut world = opened(&source(&[]), counting(1));
+    world.type_draft("one");
+    assert_eq!(world.press("named"), Verdict::Accepted);
+    let first = held(&mut world);
+    assert_eq!(world.press("named"), Verdict::Accepted);
+    assert_eq!(
+        failure(&world, "#collection:failure:added").map(|f| f.0),
+        Some("collection-busy".into())
+    );
+    let CollectionOp::Edit(edit) = &first.op else {
+        panic!("an edit")
+    };
+    let refused = CollectionReply::Edited(EditDelivery::Answer(EditReply::Refused {
+        op: edit.op,
+        why: OriginRefusal::KeyPresent { index: 0 },
+    }));
+    assert_eq!(deliver(&mut world, &first, refused), Verdict::Accepted);
+    assert_eq!(
+        failure(&world, "#collection:failure:added").map(|f| f.0),
+        Some("collection-busy".into()),
+        "the latest attempt's result stands"
+    );
+    assert!(!flag(&world, "#collection:pending:added"));
+}
+
+#[test]
+fn a_committed_answer_that_does_not_follow_the_settled_head_is_refused_before_it_is_spent() {
+    let mut world = opened(&source(&[]), counting(1));
+    world.type_draft("one");
+    assert_eq!(world.press("named"), Verdict::Accepted);
+    let work = held(&mut world);
+    let CollectionOp::Edit(edit) = &work.op else {
+        panic!("an edit")
+    };
+    let op = edit.op;
+    let other = OperationId {
+        epoch: op.epoch,
+        counter: op.counter + 1,
+    };
+    for head in [
+        OriginHead {
+            seq: 6,
+            last_op: Some(op),
+        },
+        OriginHead {
+            seq: 1,
+            last_op: Some(other),
+        },
+        OriginHead {
+            seq: 1,
+            last_op: None,
+        },
+    ] {
+        let bogus =
+            CollectionReply::Edited(EditDelivery::Answer(EditReply::Committed { op, head }));
+        assert_eq!(
+            deliver(&mut world, &work, bogus),
+            Verdict::ReplyRefused,
+            "{head:?}"
+        );
+        assert_eq!(world.engine.head().map(|h| h.seq), Some(0));
+    }
+    let reply = world.perform(&work.op);
+    assert_eq!(deliver(&mut world, &work, reply), Verdict::Accepted);
+    assert_eq!(world.serve(), [Verdict::Accepted]);
+    assert_eq!(world.window(), [(draw(1), "one".to_owned())]);
+    world.type_draft("two");
+    assert_eq!(world.press("add"), Verdict::Accepted);
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    assert_eq!(world.window().len(), 2, "the port took the next edit");
+}
+
+#[test]
+fn a_window_at_another_head_is_refused_before_the_read_is_spent() {
+    let mut world = World::new(&source(&[]), counting(1));
+    world.open();
+    let open = held(&mut world);
+    let reply = world.perform(&open.op);
+    assert_eq!(deliver(&mut world, &open, reply), Verdict::Accepted);
+    let read = held(&mut world);
+    let elsewhere = CollectionReply::Read(Ok(exact_collection_api::origin::OriginWindow {
+        head: OriginHead {
+            seq: 9,
+            last_op: Some(OperationId {
+                epoch: 1,
+                counter: 9,
+            }),
+        },
+        rows: Vec::new(),
+    }));
+    assert_eq!(deliver(&mut world, &read, elsewhere), Verdict::ReplyRefused);
+    assert!(flag(&world, "#collection:pending:notes"));
+    let reply = world.perform(&read.op);
+    assert_eq!(deliver(&mut world, &read, reply), Verdict::Accepted);
+    assert!(flag(&world, "#collection:current:notes"));
+    assert!(!flag(&world, "#collection:pending:notes"));
+}
+
+#[test]
+fn an_add_whose_argument_traps_consumes_its_draw() {
+    let mut world = opened(&source(&[]), counting(1));
+    assert_eq!(world.press("boom"), Verdict::CommitRefused);
+    assert_eq!(world.draws().len(), 1, "the reached add took its draw");
+    world.type_draft("next");
+    assert_eq!(world.press("add"), Verdict::Accepted);
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    assert_eq!(world.window(), [(draw(2), "next".to_owned())]);
+}
+
+/// The Notes envelope with `add`'s body replaced by `markers` adds, or with `save`'s put
+/// argument replaced by a unit that returns a number.
+fn hand_built(markers: usize, scalar_put: bool) -> Vec<u8> {
+    let opened = CollectionPlan::decode(
+        &envelope(&notes(false)),
+        exact_plan::collection::Admission::Open,
+    )
+    .unwrap();
+    let plan = opened.plan().clone();
+    let mut declaration: Declaration = opened.declaration().clone();
+    let action = |name: &str| {
+        ActionsId(
+            plan.actions
+                .iter()
+                .position(|a| plan.str(a.name) == name)
+                .unwrap() as u32,
+        )
+    };
+    let (add, save) = (action("add"), action("save"));
+    let argument = declaration
+        .sites
+        .iter()
+        .find(|s| s.action == add)
+        .unwrap()
+        .argument;
+    let mut builder = PlanBuilder::from_plan(plan);
+    let mut body = Asm::new();
+    let mut offsets = Vec::new();
+    for _ in 0..markers {
+        offsets.push(body.position());
+        body.simple(Opcode::Unit).simple(Opcode::Pop);
+    }
+    body.simple(Opcode::Unit);
+    let body = builder.code(body);
+    builder.set_action_body(add, body);
+    let mut scalar = Asm::new();
+    scalar.number(1.);
+    let scalar = builder.code(scalar);
+    let mut sites: Vec<WriteSite> = offsets
+        .into_iter()
+        .map(|statement_offset| WriteSite {
+            action: add,
+            statement_offset,
+            operation: Operation::Add,
+            argument,
+            result: None,
+            pending: None,
+        })
+        .collect();
+    for site in declaration.sites.iter().filter(|s| s.action != add) {
+        let mut site = site.clone();
+        if scalar_put && site.action == save {
+            site.argument = scalar;
+        }
+        sites.push(site);
+    }
+    sites.sort_by_key(|s| (s.action.0, s.statement_offset));
+    declaration.sites = sites;
+    let plan = builder.finish().unwrap();
+    let bytes = CollectionPlan::encode(&plan, &[declaration]).unwrap();
+    CollectionPlan::decode(&bytes, exact_plan::collection::Admission::Open)
+        .expect("the decoder admits the hand-built plan");
+    bytes
+}
+
+fn hand_opened(bytes: &[u8]) -> World {
+    let mut world = World::from_envelope(bytes, counting(1), 0);
+    world.open();
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    world
+}
+
+/// The runner's journal, where a refused turn names its refusal.
+fn refusal(world: &World) -> String {
+    let journal: Vec<String> = world
+        .engine
+        .runner()
+        .unwrap()
+        .journal()
+        .map(Into::into)
+        .collect();
+    journal.join("\n")
+}
+
+#[test]
+fn an_action_reaching_nine_markers_is_refused_at_capture() {
+    let mut world = hand_opened(&hand_built(8, false));
+    world.type_draft("eight");
+    assert_eq!(
+        world.press("add"),
+        Verdict::Accepted,
+        "eight points are one edit"
+    );
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    let mut world = hand_opened(&hand_built(9, false));
+    world.type_draft("nine");
+    assert_eq!(world.press("add"), Verdict::CommitRefused);
+    assert!(refusal(&world).contains("eight"), "{}", refusal(&world));
+    assert_eq!(world.take(), 0, "nothing is released");
+    assert_eq!(world.engine.counts().edits, 0, "no operation is minted");
+}
+
+#[test]
+fn a_put_whose_argument_is_not_a_row_is_refused_at_capture() {
+    let mut world = hand_opened(&hand_built(1, true));
+    world.type_draft("one");
+    assert_eq!(world.press("add"), Verdict::Accepted);
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    let title = world.window()[0].1.clone();
+    let save = world.node(&format!("save-{title}")).unwrap();
+    assert_eq!(
+        world.engine.post(Event::Press { node: save }),
+        Verdict::Queued
+    );
+    let verdict = world.engine.run();
+    world.present();
+    let taken = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| world.take()));
+    assert!(taken.is_ok(), "taking the turn's work panicked");
+    assert_eq!(taken.unwrap(), 0, "nothing is released");
+    assert_eq!(verdict, Verdict::CommitRefused);
+    assert!(refusal(&world).contains("row"), "{}", refusal(&world));
+}
+
+#[test]
+fn a_store_refusal_reaches_the_app_with_the_stores_remedy() {
+    let mut world = World::new(&source(&[]), counting(1));
+    world.open();
+    let open = held(&mut world);
+    let why = OriginRefusal::Store(exact_collection_api::origin::StoreWhy::ReopenStore);
+    let refused = CollectionReply::Opened(Err(why));
+    assert_eq!(deliver(&mut world, &open, refused), Verdict::Accepted);
+    let Value::Option(Some(record)) = world.slot("#collection:failure:notes") else {
+        panic!("a failure")
+    };
+    let Value::Record(fields) = &*record else {
+        panic!("a Failure")
+    };
+    let field = |i: usize| fields[i].as_str().unwrap().to_owned();
+    assert_eq!(
+        (field(0), field(1), field(2)),
+        (
+            "collection-open".to_owned(),
+            "resolve the I/O failure and reopen the store".to_owned(),
+            "Store".to_owned()
+        )
+    );
+}

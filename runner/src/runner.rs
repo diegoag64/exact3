@@ -1477,8 +1477,13 @@ impl<D: DataSource> Runner<D> {
 }
 #[cfg(test)]
 mod held_tests;
+mod origin;
 #[cfg(test)]
 mod stream_tests;
 #[cfg(test)]
 #[path = "../tests/txn_refusal/check.rs"]
 mod txn_refusal;
+pub use origin::{
+    DrawRefusal, Draws, Field, Head, Op, OriginAnswer, OriginCounts, OriginHooks, OriginState,
+    OriginWork, Point, PortRefusal, RecordedDraw, MAX_POINTS, MAX_WINDOW, WINDOW_LEAD,
+};
