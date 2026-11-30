@@ -2944,11 +2944,17 @@ grow = [
 
 [[piece]]
 path = "gpu/vulkan"
-check = "cargo test --manifest-path gpu/vulkan/Cargo.toml --features corpus --lib"
+check = "cargo test --manifest-path gpu/vulkan/Cargo.toml --features corpus --lib --test confinement -- --test-threads=1"
 seeded = "cargo test --manifest-path gpu/vulkan/Cargo.toml --features corpus --lib seeded_"
 interface = "gpu/device/src/lib.rs"
 ceiling = 3800
-grow = []
+grow = [
+  [2413, "Surface acquisition, presentation, bounded swapchain retirement and the native window boundary."],
+  [306, "Parked window adoption, continued presentation at the chain limits and bounded collection of native release evidence."],
+  [-215, "Presentation keeps a current chain and one retired chain under named release rules, without parking, adoption, chain limits or a retirement handle."],
+  [83, "Each queued present keeps its image's fence until collection, and each surface fault names its command and an available host repair."],
+  [92, "A missed bound stops the generation. Closure waits for queue idle and outstanding fences. Recovery retains each attached window, and a full present-timing queue enqueues its wait."],
+]
 
 [[piece]]
 path = "gpu/manifest/src/vulkan"

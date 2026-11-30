@@ -7,7 +7,6 @@
 //! image, a render pass or a pipeline, binds an index buffer or samples in a draw is checked at
 //! the boundary against the model, and anything the model does not support is recorded as a
 //! violation, which the generated frames fail on.
-#![allow(unsafe_code)]
 // The generated frames, built with the `corpus` feature, select models and read violations.
 #![cfg_attr(not(feature = "corpus"), allow(dead_code))]
 use ash::{khr, vk};
@@ -331,7 +330,7 @@ pub fn device(enabled: &vk::PhysicalDeviceFeatures) {
     let bits = |f: vk::PhysicalDeviceFeatures| unsafe {
         std::mem::transmute::<vk::PhysicalDeviceFeatures, [vk::Bool32; 55]>(f)
     };
-    // SAFETY: As above.
+    // SAFETY: PhysicalDeviceFeatures is an array of 55 VkBool32 fields.
     let all = unsafe {
         std::mem::transmute::<[vk::Bool32; 55], vk::PhysicalDeviceFeatures>([vk::TRUE; 55])
     };
@@ -494,10 +493,10 @@ pub fn pipeline(
     // SAFETY: The counts describe the arrays.
     let (bindings, attributes) = unsafe {
         unsafe fn part<'a, T>(p: *const T, n: u32) -> &'a [T] {
-            // SAFETY: The caller's count describes the array.
             if n == 0 {
                 &[]
             } else {
+                // SAFETY: The caller supplied a live array of this nonzero count.
                 unsafe { std::slice::from_raw_parts(p, n as usize) }
             }
         }
@@ -558,9 +557,9 @@ pub fn sampling<'a>(groups: impl Iterator<Item = &'a crate::resources::Group>) {
     let Some(m) = selected() else { return };
     let (mut linear, mut unfiltered) = (false, None);
     for g in groups {
-        linear |= g.samplers.iter().any(|s| s.linear);
-        for (view, _) in &g.images {
-            let format = crate::convert::format(view.texture.desc.format);
+        linear |= g.linear_sampler;
+        for image in &g.images {
+            let format = crate::convert::format(image.format);
             if !has(m, format, F::SAMPLED_IMAGE_FILTER_LINEAR, false) {
                 unfiltered = Some(format);
             }
