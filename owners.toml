@@ -548,3 +548,7 @@ owner = "kernel"
 [[owner]]
 path = "text/coretext"
 owner = "kernel"
+
+[[owner]]
+path = "js/builtins/structured-clone"
+owner = "runner"

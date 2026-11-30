@@ -14,6 +14,7 @@ enum Case {
     ModuleNamespace,
     ImportOptions,
     ArgumentCount,
+    CloneBuffer,
     NewFunction,
     DefineFields,
     ClassFields,
@@ -50,6 +51,22 @@ enum Entry {
 
 mod coverage;
 use coverage::{BUILTINS, OPCODES};
+
+/// The buffer copy of the clone seam, priced as the clone unit prices it.
+struct CopyBuffer;
+impl CloneProvider for CopyBuffer {
+    fn install(&self, realm: &mut Realm, global: V) -> Run<()> {
+        realm.define_structured_clone(global)
+    }
+
+    fn call(&self, cx: &mut CloneContext<'_>, args: &[V]) -> Run<V> {
+        cx.call(args, |cx, value, _| {
+            let bytes = cx.buffer_state(value)?.bytes;
+            cx.pay(bytes)?;
+            cx.buffer(value)
+        })
+    }
+}
 
 struct Local;
 impl Host for Local {
@@ -159,6 +176,16 @@ fn fixture(entry: Entry, case: Case, size: usize) -> (Realm, Vec<V>, V) {
             f.reg_count = (args.len() + 4) as u32;
             f.emit(Op::NewModuleNamespace, &[3, 0, args.len() as u32]);
             (args, V::number(size as f64))
+        }
+        // A buffer of `size` bytes cloned through the seam by a walk that
+        // pays a unit a byte before the copy, as the clone unit prices it.
+        Case::CloneBuffer => {
+            r.state.cloner = Some(&CopyBuffer);
+            let buffer = r
+                .allocate_bounded_buffer(size, BufferBounds::default())
+                .unwrap();
+            r.root(buffer).unwrap();
+            (vec![buffer], V::number(size as f64))
         }
         // A function that reads its own argument count, called with `size`
         // arguments: the helper or the direct instruction reads the frame.
@@ -633,6 +660,10 @@ fn measure(
             .and_then(|answer| {
                 if matches!(case, Case::EnumerateKeys) {
                     r.array_length(answer).map(|len| V::number(len as f64))
+                } else if matches!(case, Case::CloneBuffer) {
+                    assert_ne!(answer, args[0]);
+                    r.buffer_bytes(answer)
+                        .map(|bytes| V::number(bytes.len() as f64))
                 } else {
                     Ok(answer)
                 }
@@ -715,6 +746,7 @@ fn seeded_operations_pay_before_work() {
             | Case::ImportOptions
             | Case::ArrayAt
             | Case::ArgumentCount
+            | Case::CloneBuffer
             | Case::NewFunction
             | Case::ArrayIterator
             | Case::NativeIterator

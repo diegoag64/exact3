@@ -90,6 +90,7 @@ members = [
     "js/builtins/core",
     "js/builtins/typed-arrays",
     "js/builtins/normalize",
+    "js/builtins/structured-clone",
     "js/builtins/intl",
     "js/builtins/platform",
     "js/syntax",

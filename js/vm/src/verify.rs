@@ -12,8 +12,11 @@ pub(crate) const LINKED: u32 = BuiltinUnit::Core as u32
     | BuiltinUnit::RegExpProperties as u32
     | BuiltinUnit::Proxy as u32
     | exact_js_vm_api::platform::AUTHOR_UNITS;
-const SUPPORTED: u32 =
-    LINKED | BuiltinUnit::BigInt as u32 | BuiltinUnit::Normalize as u32 | BuiltinUnit::Intl as u32;
+const SUPPORTED: u32 = LINKED
+    | BuiltinUnit::BigInt as u32
+    | BuiltinUnit::Normalize as u32
+    | BuiltinUnit::Intl as u32
+    | BuiltinUnit::StructuredClone as u32;
 /// The oldest fuel schedule a program is admitted under outside a
 /// checkpoint. A program compiled for schedule 7 loads and runs with that
 /// schedule's answers and prices; its calls all copy.

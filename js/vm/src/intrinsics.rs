@@ -36,6 +36,9 @@ impl Realm {
         if units & BuiltinUnit::Intl as u32 != 0 {
             self.install_intl(global)?;
         }
+        if units & BuiltinUnit::StructuredClone as u32 != 0 {
+            self.install_structured_clone(global)?;
+        }
         Ok(())
     }
 

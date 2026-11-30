@@ -1681,6 +1681,7 @@ dependencies = [
  "exact-js-intl",
  "exact-js-normalize",
  "exact-js-regexp",
+ "exact-js-structured-clone",
  "exact-js-syntax",
  "exact-js-typed-arrays",
  "exact-js-value",
@@ -1710,6 +1711,7 @@ dependencies = [
  "exact-js-intl",
  "exact-js-platform",
  "exact-js-regexp",
+ "exact-js-structured-clone",
  "exact-js-syntax",
  "exact-js-typed-arrays",
  "exact-js-value",
@@ -1749,6 +1751,7 @@ dependencies = [
  "exact-js-normalize",
  "exact-js-platform",
  "exact-js-regexp",
+ "exact-js-structured-clone",
  "exact-js-syntax",
  "exact-js-typed-arrays",
  "exact-js-value",
@@ -1907,6 +1910,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-js-structured-clone"
+version = "0.1.0"
+dependencies = [
+ "exact-js-vm",
+ "exact-js-vm-api",
+]
+
+[[package]]
 name = "exact-js-syntax"
 version = "0.1.0"
 dependencies = [
@@ -1931,6 +1942,7 @@ dependencies = [
  "exact-js-intl",
  "exact-js-normalize",
  "exact-js-regexp",
+ "exact-js-structured-clone",
  "exact-js-syntax",
  "exact-js-typed-arrays",
  "exact-js-value",

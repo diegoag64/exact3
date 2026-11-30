@@ -136,6 +136,7 @@ paths = [
     "js/builtins/normalize/Cargo.toml",
     "js/builtins/platform/Cargo.toml",
     "js/builtins/regexp/Cargo.toml",
+    "js/builtins/structured-clone/Cargo.toml",
     "js/builtins/typed-arrays/Cargo.toml",
     "js/compile/Cargo.toml",
     "js/conformance/Cargo.toml",

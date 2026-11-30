@@ -59,6 +59,7 @@ mod regexp;
 mod seam;
 mod snapshot;
 mod string;
+mod structured_clone;
 mod typed;
 mod typed_array_methods;
 mod typed_statics;
@@ -90,6 +91,7 @@ pub use exact_js_builtins_core::Operation as RegExpOperation;
 pub use intl::{IntlClass, IntlContext, IntlMember, IntlPrimitive, IntlProvider, IntlState};
 pub use normalize::{NormalizeForm, NormalizeMeter, NormalizeProvider};
 pub use regexp::RegExpProvider;
+pub use structured_clone::{CloneBuffer, CloneContext, CloneKind, CloneMark, CloneProvider};
 pub use typed::{
     bigint_element_kind, BufferBounds, BufferView, BuiltinResult, TypedArrayProvider, TypedMember,
     SHARED_BUFFER_ID,
@@ -157,6 +159,7 @@ struct State {
     bigint: Option<&'static dyn BigIntProvider>,
     normalizer: Option<&'static dyn NormalizeProvider>,
     intl: Option<&'static dyn IntlProvider>,
+    cloner: Option<&'static dyn CloneProvider>,
     shapes: shape::Shapes,
     layouts: Vec<shape::ShapeId>,
     object_proto: V,

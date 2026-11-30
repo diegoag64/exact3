@@ -151,6 +151,9 @@ pub(super) fn package_realm(units: u32) -> Realm {
     if has(BuiltinUnit::Normalize) {
         r = r.with_normalizer(&exact_js_normalize::Unicode18);
     }
+    if has(BuiltinUnit::StructuredClone) {
+        r = r.with_structured_clone(&exact_js_structured_clone::StructuredClone);
+    }
     if has(BuiltinUnit::Intl) {
         r = r.with_intl(&exact_js_intl::EN);
     }

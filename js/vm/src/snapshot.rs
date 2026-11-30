@@ -774,6 +774,7 @@ pub(crate) fn restore(
         bigint,
         normalizer,
         intl,
+        cloner,
     } = providers;
     require(
         <[u8; 32]>::from(Sha256::digest(&encoded.bytes)) == encoded.digest,
@@ -821,6 +822,11 @@ pub(crate) fn restore(
             }
             | if normalizer.is_some() {
                 BuiltinUnit::Normalize as u32
+            } else {
+                0
+            }
+            | if cloner.is_some() {
+                BuiltinUnit::StructuredClone as u32
             } else {
                 0
             }
@@ -908,6 +914,7 @@ pub(crate) fn restore(
         bigint,
         normalizer,
         intl,
+        cloner,
         layouts: shapes.layouts(program.as_ref())?,
         shapes,
         attributes: Default::default(),

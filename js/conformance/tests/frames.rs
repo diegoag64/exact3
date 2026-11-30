@@ -358,6 +358,10 @@ const NATIVE_ROUTES: &[(&str, &str, u32)] = &[
         "Promise.resolve.call(function(ex){f(); ex(()=>{},()=>{})},1)",
         33,
     ),
+    // A unit a program links by naming it: a getter the clone's walk
+    // reads, and the form `normalize` converts.
+    ("clone getter", "structuredClone({get x(){return f()}})", 33),
+    ("normalization form", "'a'.normalize({toString:f})", 33),
 ];
 
 /// A realm with every provider linked, so a route may go through any
@@ -369,7 +373,9 @@ fn linked(src: &str) -> Realm {
     let mut realm = Realm::with_builtins(limits(), Default::default(), &BigIntTypedArrays)
         .with_bigint_provider(&BigInts)
         .with_regexp(&exact_js_regexp::RegExp)
-        .with_intl(&exact_js_intl::EN);
+        .with_intl(&exact_js_intl::EN)
+        .with_normalizer(&exact_js_normalize::Unicode18)
+        .with_structured_clone(&exact_js_structured_clone::StructuredClone);
     realm.load(program).unwrap();
     realm
 }

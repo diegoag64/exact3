@@ -1125,6 +1125,7 @@
 {"command":"cargo test --release -p exact-layout-block --test bounded_runs -- --include-ignored --test-threads=1 --nocapture","seconds":95.54,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-layout-unit --test unit_throughout -- --include-ignored --nocapture","seconds":4.751,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-layout-unit --test unit_throughout","seconds":0.096,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-js-structured-clone","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test --locked --release -p exact-js-vm --lib loop_differential","seconds":12.46,"build_seconds":0.17,"evidence":"measured"}
 {"command":"DRAWN_SEEDS=0..200000 DRAWN_OUTSIDE=0..20000 DRAWN_THREADS=8 cargo test --release --manifest-path game/Cargo.toml -p exact-game-physics-2d -p exact-game-physics-3d --test drawn -- --ignored --exact drawn::wide --nocapture","seconds":208.213,"build_seconds":8.446,"evidence":"measured"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-physics-2d -p exact-game-physics-3d --test drawn","seconds":0.411,"build_seconds":0.0,"evidence":"apportioned"}

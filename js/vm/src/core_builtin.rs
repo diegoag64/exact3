@@ -150,6 +150,7 @@ impl Realm {
             Group::Array | Group::StaticArray => self.array_method(name, recv, args, host),
             Group::String | Group::StaticString => self.string_method(name, recv, args, host),
             Group::Normalize => self.normalize_string(recv, x, host),
+            Group::StructuredClone => self.structured_clone(args, host),
             Group::StaticTypedArray => self.typed_static(name, recv, args, host),
             Group::TypedArrayTag => self.typed_array_tag(recv),
             Group::StaticObject | Group::Object => self.object_builtin(name, recv, args, host),

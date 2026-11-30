@@ -2991,7 +2991,7 @@ check = "cargo test -p exact-js-normalize"
 seeded = "cargo test -p exact-js-normalize seeded_"
 interface = "js/vm/src/normalize.rs"
 ceiling = 400
-grow = []
+grow = [[234, "Build the two-level trie and derive the quick-check answers, check a string before normalizing it, and price both by fuel schedule (LLP 1189 6.1)."]]
 
 [[piece]]
 path = "js/builtins/platform"
@@ -4042,3 +4042,11 @@ interface = "sync/writer/src/lib.rs"
 # A synced partition's one writer (LLP 1203.000 §6.1).
 ceiling = 535
 grow = [[34, "A bound on the slices one step runs after a busy commit, the refusal of an idle slice shown to the host, retirement that is only ever set, and answer types that admit later fields"], [41, "One unit a step: a call refused as busy kept active across steps, its slices bounded, and a definite answer when a slice costs the writer its store"]]
+
+[[piece]]
+path = "js/builtins/structured-clone"
+check = "cargo test -p exact-js-conformance --test structured_clone --test clone_kinds --test clone_regexp_room --test clone_determinism"
+seeded = "cargo test -p exact-js-conformance --test structured_clone --test clone_kinds --test clone_regexp_room --test clone_determinism seeded_"
+interface = "js/vm/src/structured_clone.rs"
+ceiling = 300
+grow = []
