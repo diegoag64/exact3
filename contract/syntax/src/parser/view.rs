@@ -87,7 +87,10 @@ impl Parser<'_> {
         let var = self.named_ident(span)?;
         let index = if self.at_punct(",") {
             self.next();
-            Some(self.named_ident(span)?)
+            let var_span = self.names.name(span);
+            let index = self.named_ident(span)?;
+            self.names.names.insert(self.names.name(span), var_span);
+            Some(index)
         } else {
             None
         };
@@ -95,7 +98,13 @@ impl Parser<'_> {
         let list = self.expr()?;
         // @ref LLP 1116.014 D1 — the edit, with the variable the author named. The
         // parser knows no item type, so the field is described, not named.
-        if !self.at_ident("key") {
+        let key = if self.at_ident("key") {
+            self.expect_word("key")?;
+            self.expect_punct("=")?;
+            self.expr()?
+        } else if let Some(key) = self.implicit_collection_key(&list, &var, span) {
+            key
+        } else {
             return self.err(
                 "syntax-expected",
                 format!(
@@ -103,10 +112,7 @@ impl Parser<'_> {
                      each row's state by its key"
                 ),
             );
-        }
-        self.expect_word("key")?;
-        self.expect_punct("=")?;
-        let key = self.expr()?;
+        };
         self.newline()?;
         let body = self.view_block()?;
         self.record_extent(span);

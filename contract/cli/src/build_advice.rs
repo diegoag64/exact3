@@ -50,7 +50,16 @@ pub fn compile_path_advised(
             };
         }
     };
-    let (surfaces, clocks) = if refused.errors.is_empty() {
+    let collection = !file.collections().is_empty();
+    let (surfaces, clocks) = if collection {
+        (
+            Ok(SurfaceFindings {
+                findings: Vec::new(),
+                newer: None,
+            }),
+            Vec::new(),
+        )
+    } else if refused.errors.is_empty() {
         (
             surface_advice(&root, &file, &sources),
             clock_advice(&file, &sources),
@@ -59,7 +68,7 @@ pub fn compile_path_advised(
         (Err(refused.errors.clone()), Vec::new())
     };
     let mut warnings = Vec::new();
-    if profile == contract_lower::Profile::Terminal {
+    if profile == contract_lower::Profile::Terminal && !collection {
         let unadmitted = crate::terminal::check(&file).err().unwrap_or_default();
         warnings.extend(unadmitted.into_iter().map(|e| CompileError {
             pass: "warning",
@@ -92,6 +101,7 @@ pub fn surface_findings(path: &Path) -> Found<SurfaceFindings> {
     let src = read_source(path).map_err(|e| vec![e])?;
     let root = app_root(path)?;
     let (file, sources) = sources::load(path, &src, &root)?;
+    contract_lower::check_collection_port(&file).map_err(|e| sources.resolve(e.into()))?;
     surface_advice(&root, &file, &sources)
 }
 
@@ -117,6 +127,7 @@ pub fn resource_clock_warnings(path: &Path) -> Found<Vec<CompileError>> {
     let src = read_source(path).map_err(|e| vec![e])?;
     let root = app_root(path)?;
     let (file, sources) = sources::load(path, &src, &root)?;
+    contract_lower::check_collection_port(&file).map_err(|e| sources.resolve(e.into()))?;
     Ok(clock_advice(&file, &sources))
 }
 

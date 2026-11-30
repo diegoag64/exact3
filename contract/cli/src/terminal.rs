@@ -168,6 +168,7 @@ fn walk(nodes: &[Node], errors: &mut Vec<CompileError>) {
 
 /// Every refusal in a terminal entry, in source order.
 pub(super) fn check(file: &File) -> Result<(), Vec<CompileError>> {
+    contract_lower::check_collection_port(file).map_err(CompileError::from)?;
     let mut errors = Vec::new();
     for c in &file.components {
         walk(&c.view, &mut errors);

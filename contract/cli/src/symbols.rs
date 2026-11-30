@@ -365,7 +365,7 @@ fn symbols(path: &Path, name: Option<&str>, editor: bool) -> Result<String, Part
         }
     };
     let checked = strings.and_then(|strings| {
-        if file.components.is_empty() {
+        let typed = if file.components.is_empty() {
             contract_types::check_declarations(&file, strings)
                 .map(|shapes| (shapes, Vec::new(), None))
                 .map_err(|e| vec![sources.resolve(e.into())])
@@ -377,7 +377,10 @@ fn symbols(path: &Path, name: Option<&str>, editor: bool) -> Result<String, Part
                         .map(|e| sources.resolve(authored_action_hint(&file, e.into())))
                         .collect()
                 })
-        }
+        }?;
+        contract_lower::check_collection_port(&file)
+            .map_err(|e| vec![sources.resolve(e.into())])?;
+        Ok(typed)
     });
     let typed = checked.is_ok();
     let mut left_out = Vec::new();

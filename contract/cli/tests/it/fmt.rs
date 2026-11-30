@@ -8,6 +8,9 @@ use contract_syntax::fmt::format;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "../../../tests/origin_collections.rs"]
+pub(super) mod origin_collections;
+
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -132,6 +135,12 @@ fn round_trip(path: &Path, ahead: &super::ahead::Ahead) -> String {
                 src.lines().count(),
                 formatted.lines().count()
             )
+        }
+        Err(error) if name == "contract/corpus/origin-collection.contract" => {
+            origin_collections::assert_port_refusal(&error);
+            let after = contract::compile_path_source(path, &formatted).unwrap_err();
+            assert_eq!(error, after, "{name}: the collection refusal changed");
+            format!("{name}: collection refusal, tree and idempotence unchanged")
         }
         Err(e) => {
             assert!(

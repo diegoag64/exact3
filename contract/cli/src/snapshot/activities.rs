@@ -24,6 +24,7 @@ pub(super) fn compile_file(
     app: Option<&Path>,
     capture: CaptureSites,
 ) -> Result<EntryPlan, Vec<CompileError>> {
+    contract_lower::check_collection_port(&file).map_err(CompileError::from)?;
     let root = file
         .components
         .iter_mut()

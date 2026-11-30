@@ -3,6 +3,13 @@
 Clear fields and close forms only on `ok: true`. On refusal, keep the draft and
 show its reason.
 
+| Origin collection write (LLP 1172.026.006) | Statement in an action |
+| --- | --- |
+| Insert with a generated key | `write collectionName.add(Shape(…))` with the key omitted. |
+| Store a complete row | `write collectionName.put(Shape(…))` with every field supplied. |
+| Remove a row | `write collectionName.remove(key)` with the row's string key. |
+| Observe a write | Bind a distinct result name with `write result = …`. Read `pending(result)`, `failed(result)` or `failure(result)` in the component. |
+
 ```contract
 shape Tag
   name: string

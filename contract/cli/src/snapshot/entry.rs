@@ -146,6 +146,7 @@ pub(crate) fn inspect_entries<T>(
     let path = app.join("app.contract");
     let src = crate::read_source(&path)?;
     let (file, sources) = crate::sources::load(&path, &src, &root)?;
+    contract_lower::check_collection_port(&file).map_err(|e| sources.resolve(e.into()))?;
     let mut entries = BTreeMap::new();
     let mut errors = Vec::new();
     for widget in widgets
@@ -415,6 +416,7 @@ fn compile_widget(
     app: Option<&Path>,
     capture: CaptureSites,
 ) -> Result<EntryPlan, Vec<CompileError>> {
+    contract_lower::check_collection_port(&file).map_err(CompileError::from)?;
     let admission_families: Vec<_> = widget
         .families
         .iter()

@@ -3,6 +3,10 @@
 Virtualize rows, each holding N cards (two here). The list has one direct keyed
 `for`; its template has one root in normal flow. Put conditions inside that root.
 
+| List input | Repeat |
+| --- | --- |
+| Origin collection (LLP 1172.026.006) | Put `for row in collectionName` directly under one `list virtualized=true` with literal `height` and `estimated-item-height`. The collection declaration supplies the row key. |
+
 ```contract
 shape Product
   id: string

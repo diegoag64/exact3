@@ -332,3 +332,17 @@ pub(super) fn timer_hint(word: &str, line: &[Token]) -> String {
         "a timer is a `task`: write `task {action}Timer{gate}` with `every({ms}, {action})` indented under it, and `{action}` an action; the task runs while its `when` holds, so start and stop are a state (docs/recipes/timers.md). There is no `{word}` section"
     )
 }
+
+/// Each attribute name once in `owner`.
+pub(super) fn unique_attrs(attrs: &[Attr], owner: &str) -> R<()> {
+    for (index, attr) in attrs.iter().enumerate() {
+        if attrs[..index].iter().any(|prior| prior.name == attr.name) {
+            return Err(SyntaxError {
+                id: "syntax-duplicate-attr",
+                message: format!("attribute `{}` appears twice in `{owner}`", attr.name),
+                span: attr.span,
+            });
+        }
+    }
+    Ok(())
+}

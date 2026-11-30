@@ -10,6 +10,7 @@ use crate::members::Deferred;
 use crate::Span;
 
 mod anatomy;
+mod collections;
 mod color_profile;
 mod component;
 mod decls;
@@ -23,6 +24,7 @@ mod migration;
 pub(crate) use migration::{attribute_value_end, parsed_with_edits};
 mod names;
 pub use names::is_reserved;
+use names::unique_attrs;
 mod params;
 mod parts;
 mod properties;
@@ -561,6 +563,10 @@ impl Parser<'_> {
                     file.routes = Some(self.routes_decl()?);
                 }
                 TokenKind::Ident(w) if w == "shape" => file.shapes.push(self.shape()?),
+                TokenKind::Ident(w) if w == "collection" => self.collection()?,
+                TokenKind::Ident(w) if w == "write" && self.at_view_write() => {
+                    return self.write_outside_action()
+                }
                 TokenKind::Ident(w) if w == "enum" => file.enums.push(self.enum_decl()?),
                 TokenKind::Ident(w) if w == "style" => file.styles.push(self.style()?),
                 TokenKind::Ident(w) if w == "decoration" => {
@@ -983,7 +989,7 @@ impl Parser<'_> {
             );
         }
         self.newline()?;
-        let (requires, body) = self.action_body()?;
+        let (requires, body) = self.action_body(span)?;
         Ok(Action {
             name,
             params,
@@ -993,12 +999,12 @@ impl Parser<'_> {
         })
     }
 
-    fn stmt(&mut self) -> R<Stmt> {
+    fn stmt(&mut self, action: Span) -> R<Stmt> {
         if self.at_ident("if") {
             let span = self.expect_word("if")?;
             let cond = self.expr()?;
             self.newline()?;
-            let then = self.required_block(span, "if", |p| p.stmt())?;
+            let then = self.required_block(span, "if", |p| p.stmt(action))?;
             let mut otherwise = Vec::new();
             if self.at_ident("else") {
                 self.next();
@@ -1006,12 +1012,12 @@ impl Parser<'_> {
                 // `if`: the tree, so the plan and the semantics, is the
                 // nested form's.
                 if self.at_ident("if") {
-                    otherwise = vec![self.stmt()?];
+                    otherwise = vec![self.stmt(action)?];
                 } else if self.at_ident("when") {
                     return self.err("syntax-else-keyword", "write `else if`");
                 } else {
                     self.after_else("if")?;
-                    otherwise = self.required_block(span, "else", |p| p.stmt())?;
+                    otherwise = self.required_block(span, "else", |p| p.stmt(action))?;
                 }
             }
             return Ok(Stmt::If {
@@ -1038,14 +1044,14 @@ impl Parser<'_> {
                     let var = p.named_ident(span)?;
                     p.expect_punct(")")?;
                     p.case_end(Some(&var), "statements")?;
-                    some = Some((var, p.block(|q| q.stmt())?));
+                    some = Some((var, p.block(|q| q.stmt(action))?));
                 } else {
                     p.case_word("none")?;
                     if none.is_some() {
                         return duplicate("match arm", "none", case_span, span);
                     }
                     p.case_end(None, "statements")?;
-                    none = Some(p.block(|q| q.stmt())?);
+                    none = Some(p.block(|q| q.stmt(action))?);
                 }
                 Ok(())
             })?;
@@ -1065,6 +1071,9 @@ impl Parser<'_> {
                 none,
                 span,
             });
+        }
+        if self.at_write() {
+            return self.collection_write(action);
         }
         // `send` is a keyword only where the send statement starts: `send`
         // then a name. Elsewhere (`send = x`, `send(x)`, a prop or state
@@ -1177,6 +1186,7 @@ impl Parser<'_> {
             );
         }
         match word.as_str() {
+            "write" if self.at_view_write() => self.write_outside_action(),
             // @ref LLP 1035.005.000 D9 — `provide` is a component section;
             // the nested view form, whose scope was its subtree, is gone.
             "provide" => {
@@ -1475,18 +1485,4 @@ fn describe(k: &TokenKind) -> String {
         TokenKind::Dedent => "the end of a block".into(),
         TokenKind::Eof => "end of file".into(),
     }
-}
-
-/// Each attribute name once in `owner`.
-fn unique_attrs(attrs: &[Attr], owner: &str) -> R<()> {
-    for (index, attr) in attrs.iter().enumerate() {
-        if attrs[..index].iter().any(|prior| prior.name == attr.name) {
-            return Err(SyntaxError {
-                id: "syntax-duplicate-attr",
-                message: format!("attribute `{}` appears twice in `{owner}`", attr.name),
-                span: attr.span,
-            });
-        }
-    }
-    Ok(())
 }

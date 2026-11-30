@@ -130,6 +130,7 @@ fn emit_file(
 /// expansion the checker refused, typed by the program it was mutated
 /// from, to give the Lean checker the mutant to judge.
 pub fn emit_checked(checked: &Checked, name: &str) -> Result<String, CompileError> {
+    contract_lower::check_collection_port(checked.file)?;
     // The same expansion, every prop's and inject's argument ascribed its
     // declared type: the checker's judgment of each use rides along.
     let (mut typed, _) = contract_syntax::expand_typed(checked.file);

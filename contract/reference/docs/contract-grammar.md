@@ -144,10 +144,10 @@ Compiler intrinsics and special forms additionally include:
 
 | Form | Meaning | Example |
 | --- | --- | --- |
-| `pending(resourceOrMutation)` | Boolean; request is in flight | `pending(saved)` is `true` from `send saved = …` until its reply |
-| `current(resource)` | Boolean; it shows an answer to its current call arguments: not its placeholder, not an answer kept from other call arguments or across idleness (`when`). A refresh of the same arguments, or a changed `with` value, leaves it true (LLP 1161.001) | `if not current(detail)` shows "loading" for a newly selected item, and not after a refresh |
-| `failed(resourceOrMutation)` | Boolean; current resource request failed without an answer | `failed(weather)` is `true` once the weather request fails |
-| `failure(resourceOrMutation)` | `option<Failure>`: `none` until the current request fails without an answer, then `some({ code, message, reason })` (LLP 1109 D3); `code` is the nonempty source `reason` when supplied, otherwise the infrastructure vocabulary below, the same on every host; `message` is what the agent's `state.failed` shows, and says more and differs by host; `reason` is the source error’s string `reason` (a Snapback refusal’s code such as `SLOT_FULL` or `E_RULE`), else `""`, on every host | `match failure(weather)` with `case some(f)` reads `f.code`, `"offline"` with no connection |
+| `pending(subject)` | Boolean. A resource or mutation request is in flight. A collection is opening. A named write has an admitted edit awaiting settlement. | `pending(saved)` is `true` from `send saved = …` until its reply |
+| `current(resourceOrCollection)` | Boolean. A resource shows an answer to its current call arguments. Placeholders and answers kept across a change of arguments or idleness (`when`) leave it false. A refresh of the same arguments, or a changed `with` value, leaves it true (LLP 1161.001). A collection has a usable run for its current demand. | `if not current(detail)` shows "loading" for a newly selected item, and not after a refresh |
+| `failed(subject)` | Boolean. The subject names a resource, mutation, collection or named write. For a resource, its current request failed without an answer. | `failed(weather)` is `true` once the weather request fails |
+| `failure(subject)` | `option<Failure>` for a resource, mutation, collection or named write. It is `none` until a failure, then `some({ code, message, reason })` (LLP 1109 D3). For a resource, only a failed current request without an answer supplies a failure. `code` is the nonempty source `reason` when supplied, otherwise the infrastructure vocabulary below, the same on every host. `message` is the detail shown in `state.failed` and can differ by host. `reason` is the source error’s string `reason` (a Snapback refusal’s code such as `SLOT_FULL` or `E_RULE`), else `""`, on every host. | `match failure(weather)` with `case some(f)` reads `f.code`, `"offline"` with no connection |
 | `path("route", args…)` | Checked encoded route location | `path("item", "7")` is `"/item/7"` |
 | `empty(field=value, …)` | Resource placeholder's zero record with overrides | `resource days = loadDays() as shape Days else empty()` shows `Days`' zero until the answer |
 | `some(expr)` | Construct an option | `some(3)` is an `option<number>` holding 3 |
@@ -231,3 +231,16 @@ plan; a host carries none.
   capital as a line does, the locale's first letter upper-cased (`Mercredi`,
   `Jeu. 15 oct.`, `Dim. 4 mai 2025`); its dates are CLDR's `MMMEd` and `yMMMEd`.
 - **`"iso"`** is `YYYY-MM-DD` in every locale.
+
+## Origin collection forms
+
+| Form | Rule |
+| --- | --- |
+| `collection name: Shape key field origin` | Declares rows of one shape with a `string` key field (LLP 1172.026.006). |
+| `order (field)` | The sole indented row in the declaration. Use its key field. |
+| `write name.add(Shape(…))` | In an action, give every field except the generated key. |
+| `write name.put(Shape(…))` | In an action, give every field, including the key. |
+| `write name.remove(key)` | In an action, give one string key. |
+| `write result = name.put(Shape(…))` | Bind a distinct name to this write. Read it with `pending(result)`, `failed(result)` or `failure(result)`. The same prefix names an `add` or `remove` result. |
+| `for row in name` | Read a collection once, directly under `list virtualized=true` with literal `height` and `estimated-item-height`. The repeat uses the declared key. |
+| Target admission | Lowering refuses at the collection's declaration until a target carries the collection port. |

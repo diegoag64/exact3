@@ -204,6 +204,7 @@ fn classes(file: &File, own: &[Attr], errors: &mut Vec<CompileError>) {
 
 /// Every refusal in a watch entry's file, each with the edit that admits it.
 pub fn check(file: &File) -> Result<(), Vec<CompileError>> {
+    contract_lower::check_collection_port(file).map_err(CompileError::from)?;
     let mut errors = Vec::new();
     // The driver stacks one tab's routes (LLP 1126.002 §4: tabs are stage 4's).
     if let Some(routes) = &file.routes {

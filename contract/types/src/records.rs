@@ -41,6 +41,27 @@ pub(crate) fn infer_record(
     scope: &Scope,
     shapes: &Shapes,
 ) -> Result<Ty, TypeError> {
+    infer_fields(shape, args, span, scope, shapes, Fields::Record)
+}
+
+pub(crate) enum Fields<'a> {
+    Record,
+    Add(&'a str),
+    Put,
+}
+
+pub(crate) fn infer_fields(
+    shape: &str,
+    args: &[Expr],
+    span: Span,
+    scope: &Scope,
+    shapes: &Shapes,
+    mode: Fields<'_>,
+) -> Result<Ty, TypeError> {
+    let generated_key = match mode {
+        Fields::Add(key) => Some(key),
+        _ => None,
+    };
     let fields = &shapes.map[shape];
     let list = || {
         fields
@@ -79,6 +100,15 @@ pub(crate) fn infer_record(
         let Expr::NamedArg(name, value, at) = arg else {
             continue;
         };
+        if generated_key == Some(name) {
+            return err(
+                "type-write-add-key",
+                format!(
+                    "`add` generates `{name}`; omit it from `{shape}(…)` or use `put` with the key"
+                ),
+                *at,
+            );
+        }
         let Some((_, want)) = shapes.field(shape, name) else {
             return err(
                 "type-record-unknown-field",
@@ -107,22 +137,24 @@ pub(crate) fn infer_record(
         let missing: Vec<&str> = fields
             .iter()
             .map(|(f, _)| f.as_str())
-            .filter(|f| !given.contains(f))
+            .filter(|f| Some(*f) != generated_key && !given.contains(f))
             .collect();
         if !missing.is_empty() {
-            return err(
-                "type-record-missing",
+            let fields = missing
+                .iter()
+                .map(|f| format!("`{f}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let message = if matches!(mode, Fields::Record) {
                 format!(
                     "`{shape}(…)` names every field, and {} {} missing: a field is never defaulted; `{shape}(base, field=value)` copies the rest from `base`",
-                    missing
-                        .iter()
-                        .map(|f| format!("`{f}`"))
-                        .collect::<Vec<_>>()
-                        .join(", "),
+                    fields,
                     if missing.len() == 1 { "is" } else { "are" }
-                ),
-                span,
-            );
+                )
+            } else {
+                format!("supply {fields} in the `{shape}(…)` constructor")
+            };
+            return err("type-record-missing", message, span);
         }
     }
     Ok(Ty::Record(shape.to_owned()))

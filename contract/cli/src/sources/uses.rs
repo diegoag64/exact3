@@ -461,6 +461,10 @@ pub(crate) fn use_fixes(
         if let Err(all) = loaded {
             return Err(resolve(&loader.sources, all));
         }
+        for unit in &loader.units {
+            contract_lower::check_collection_port(&unit.file)
+                .map_err(|e| vec![loader.sources.resolve(e.into())])?;
+        }
         let reached = loader.units.len();
         let beside = loader.load_beside(&root_key, &left_out);
         match loader.scope() {
@@ -628,6 +632,18 @@ impl Loader<'_> {
                     .cloned()
                     .unwrap_or_default();
                 if found.is_empty() {
+                    if self.units[target]
+                        .file
+                        .collections()
+                        .iter()
+                        .any(|decl| decl.name == n.name)
+                    {
+                        return Err(name_error(
+                            "contract-use-collection",
+                            format!("`{}` is a collection; declare the collection in the file that uses it", n.name),
+                            n.span,
+                        ));
+                    }
                     return Err(unknown(u, n, from));
                 }
                 if let Some(m) = self.data_only(unique, &found) {

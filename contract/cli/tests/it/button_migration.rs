@@ -156,6 +156,9 @@ fn every_app_and_corpus_compiles_and_the_button_migration_is_complete() {
                     }
                 }
             }
+            Err(e) if path.ends_with("contract/corpus/origin-collection.contract") => {
+                super::fmt::origin_collections::assert_port_refusal(&e);
+            }
             Err(e) => failures.push(e.to_string()),
         }
     }

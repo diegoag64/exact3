@@ -10,6 +10,7 @@ use contract_syntax::{Component, Expr, Span, Stmt};
 struct Lets<'a> {
     bound: Vec<(&'a str, Span)>,
     later: Vec<(&'a str, Span)>,
+    patterns: Vec<(&'a str, Span)>,
 }
 
 /// A component's states, mutations and actions by name, each to its first
@@ -98,6 +99,17 @@ impl Cx<'_, '_> {
                 continue;
             }
             if let Stmt::Let { name, expr, span } = stmt {
+                if !self.lifted {
+                    if let Some(error) = self
+                        .shapes
+                        .collections
+                        .as_ref()
+                        .and_then(|collections| collections.later_binding(name, *span))
+                    {
+                        self.sink.push(error);
+                        continue;
+                    }
+                }
                 let declared = self.declare(name, *span, &here, &scope);
                 self.sink.keep_unit(declared);
                 let ty = self.sink.keep(infer(expr, &scope, self.shapes));
@@ -154,6 +166,50 @@ impl Cx<'_, '_> {
             ),
             span,
         )
+    }
+
+    fn write_shadow(
+        &self,
+        name: &str,
+        action: Span,
+        binding: Ref,
+        lets: &Lets<'_>,
+    ) -> (&'static str, Span) {
+        let c = self.c;
+        let (kind, at) = match binding {
+            Ref::Slot(i) => ("state", c.states.get(i as usize).map(|b| b.span)),
+            Ref::Derive(i) => ("derive", c.derives.get(i as usize).map(|b| b.span)),
+            Ref::Resource(i) => ("resource", c.resources.get(i as usize).map(|b| b.span)),
+            Ref::Mutation(i) => ("mutation", c.mutations.get(i as usize).map(|b| b.span)),
+            Ref::Action(i) => ("action", c.actions.get(i as usize).map(|b| b.span)),
+            Ref::Prop(i) => (
+                "prop",
+                c.props
+                    .iter()
+                    .chain(&c.injects)
+                    .nth(i as usize)
+                    .map(|b| b.span),
+            ),
+            Ref::Param(i) => (
+                "parameter",
+                c.actions
+                    .iter()
+                    .find(|a| a.span == action)
+                    .and_then(|a| a.params.get(i as usize))
+                    .map(|b| b.span),
+            ),
+            Ref::Local(_) | Ref::Bound(_) | Ref::Index(_) | Ref::Item(_) => (
+                "local",
+                lets.bound
+                    .iter()
+                    .chain(&lets.patterns)
+                    .filter_map(|&(bound, at)| (bound == name).then_some(at))
+                    .max(),
+            ),
+        };
+        let names = &self.shapes.collections.as_ref().unwrap().names;
+        let at = at.unwrap_or(action);
+        (kind, names.get(&at).copied().unwrap_or(at))
     }
 
     fn stmt<'a>(
@@ -228,6 +284,16 @@ impl Cx<'_, '_> {
                 }
             }
             Stmt::Command { name, args, span } => {
+                if let Some(write) = shapes.collections.as_ref().and_then(|c| c.writes.get(span)) {
+                    return super::collections::check_write(
+                        write,
+                        args,
+                        scope,
+                        shapes,
+                        *span,
+                        |binding| self.write_shadow(&write.target, write.action, binding, lets),
+                    );
+                }
                 // A native module's send that answers nothing (LLP 1133.004
                 // D5): its one options record, as a `send`'s arguments are.
                 if shapes.effects.contains(name) {
@@ -323,7 +389,7 @@ impl Cx<'_, '_> {
                 subject,
                 some,
                 none,
-                ..
+                span,
             } => {
                 let ts = infer(subject, scope, shapes)?;
                 let Ty::Option(inner) = ts else {
@@ -335,7 +401,14 @@ impl Cx<'_, '_> {
                 };
                 let mut inner_scope = scope.clone();
                 inner_scope.push(vec![(some.0.clone(), Ref::Local(0), (*inner).clone())]);
-                self.block(&some.1, &inner_scope, lets);
+                if let Some(collections) = &shapes.collections {
+                    let mut inner_lets = lets.clone();
+                    let at = collections.names.get(span).copied().unwrap_or(*span);
+                    inner_lets.patterns.push((&some.0, at));
+                    self.block(&some.1, &inner_scope, &inner_lets);
+                } else {
+                    self.block(&some.1, &inner_scope, lets);
+                }
                 self.block(none, scope, lets);
             }
         }

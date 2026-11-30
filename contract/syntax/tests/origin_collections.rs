@@ -1,0 +1,104 @@
+#[test]
+fn origin_collection_declaration_parses() {
+    let file = contract_syntax::parse(
+        "shape Note\n  id: string\ncollection notes: Note key id origin\n  order (id)\ncomponent App\n  view\n    text \"ok\"\n",
+    )
+    .unwrap();
+    let [decl] = file.collections() else {
+        panic!("expected one collection");
+    };
+    assert_eq!(
+        (
+            decl.name.as_str(),
+            decl.shape.as_str(),
+            decl.key.as_str(),
+            decl.order.as_str()
+        ),
+        ("notes", "Note", "id", "id")
+    );
+    assert_eq!(decl.origin_span, contract_syntax::Span::at(3, 31, 37, 0));
+}
+
+#[test]
+fn origin_write_parses_three_point_operations() {
+    let file = contract_syntax::parse(
+        "shape Note\n  id: string\ncollection notes: Note key id origin\n  order (id)\ncomponent App\n  state order = \"\"\n  action write(v: string)\n    order = v\n  action edit\n    write notes.add(Note())\n    write saved = notes.put(Note(id=order))\n    write notes.remove(order)\n    write(order)\n  view\n    text order\n",
+    )
+    .unwrap();
+    let body = &file.components[0].actions[1].body;
+    let calls: Vec<_> = body
+        .iter()
+        .map(|stmt| match stmt {
+            contract_syntax::Stmt::Command { name, .. } => name.as_str(),
+            _ => panic!("expected an operation or action call"),
+        })
+        .collect();
+    assert_eq!(calls, ["notes.add", "notes.put", "notes.remove", "write"]);
+    use contract_syntax::CollectionOp::{Add, Put, Remove};
+    let writes: Vec<_> = file
+        .names
+        .collection_writes()
+        .map(|(at, write)| (*at, write.op))
+        .collect();
+    assert_eq!(
+        writes,
+        [
+            (body[0].span(), Add),
+            (body[1].span(), Put),
+            (body[2].span(), Remove)
+        ]
+    );
+}
+
+#[test]
+fn write_retains_view_elements() {
+    for line in [
+        "write width=1",
+        "write \"value\"",
+        "write",
+        "write title=\"Hi\"",
+    ] {
+        for view in [
+            format!("component App\n  view\n    {line}\n"),
+            format!(
+                "component App\n  view\n    text \"ok\"\ncomponent Spare\n  view\n    {line}\n"
+            ),
+        ] {
+            let file = contract_syntax::parse(&view).unwrap_or_else(|e| panic!("{line}: {e}"));
+            assert!(matches!(&file.components.last().unwrap().view[0],
+                contract_syntax::Node::Element { tag, .. } if tag == "write"));
+            assert_eq!(contract_syntax::fmt::format(&view).unwrap(), view);
+        }
+    }
+    for write in [
+        "write notes.remove(\"a\")",
+        "write saved = notes.remove(\"a\")",
+    ] {
+        let source = format!("component App\n  view\n    {write}\n");
+        assert_eq!(
+            contract_syntax::parse(&source).unwrap_err().id,
+            "syntax-write-outside-action"
+        );
+    }
+}
+
+#[test]
+fn write_does_not_consume_a_sibling_then() {
+    let source = "component App\n  action then\n    print(\"next\")\n  action run\n    write notes.remove(\"a\")\n    then()\n  view\n    text \"ok\"\n";
+    let file = contract_syntax::parse(source).unwrap();
+    assert!(matches!(&file.components[0].actions[1].body[1],
+        contract_syntax::Stmt::Command { name, .. } if name == "then"));
+    let error = contract_syntax::parse(&source.replace("then()", "else()")).unwrap_err();
+    assert_eq!(error.id, "syntax-expected-name");
+    assert!(error.message.contains("reserved"));
+}
+
+#[test]
+fn write_continuation_remedy_shows_the_result_form() {
+    for suffix in [" then done else refused", "\n      then done else refused"] {
+        let source = format!("component App\n  action run\n    write notes.remove(\"a\"){suffix}\n  view\n    text \"ok\"\n");
+        let error = contract_syntax::parse(&source).unwrap_err();
+        assert_eq!(error.id, "syntax-write-continuation");
+        assert!(error.message.contains("`write result ="), "{error}");
+    }
+}

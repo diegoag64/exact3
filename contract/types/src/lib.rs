@@ -23,11 +23,13 @@ pub use activities::option_type as activity_option_type;
 mod bounds;
 mod calls;
 mod checks;
+mod collections;
 mod component;
 mod decorations;
 mod each;
 mod enums;
 mod failure;
+pub use failure::StatusRef;
 mod frame;
 mod frame_commands;
 mod frames;
@@ -260,6 +262,7 @@ pub struct Shapes {
     /// Expression spans where a number-carried `Id<T, number>` widens to string.
     pub(crate) id_prints: Arc<std::sync::Mutex<std::collections::BTreeSet<Span>>>,
     track_list_maxima: bool,
+    collections: Option<Box<collections::Collections>>,
 }
 
 impl Shapes {
@@ -755,8 +758,30 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
             )
         }
         Expr::Ident(name, span) => match scope.lookup(name) {
+            Some(_) if shapes.collections.as_ref().is_some_and(|c| c.reads.contains(span)) => {
+                return err(
+                    "type-collection-window",
+                    format!("rename the value shadowing `{name}` to read that collection in one windowed list"),
+                    *span,
+                );
+            }
             Some((_, t)) => t.clone(),
             None => {
+                if let Some(collections) = &shapes.collections {
+                    if let Some(decl) = collections.collection(name, *span) {
+                        if collections.reads.contains(span) {
+                            return Ok(Ty::List(Box::new(Ty::Record(decl.shape.clone()))));
+                        }
+                        return Err(collections::window_error(name, *span));
+                    }
+                    if let Some(StatusRef::Write(_)) = collections.status(name, *span) {
+                        return err(
+                            "type-write-result-value",
+                            format!("read `{name}` with `pending({name})`, `failed({name})` or `failure({name})`"),
+                            *span,
+                        );
+                    }
+                }
                 let hint = if name.contains('-') {
                     " (a name may contain hyphens, as in CSS, so subtraction between two names needs spaces: `a - b`)".to_owned()
                 } else {
@@ -1080,6 +1105,7 @@ pub fn check_declarations(
     for decl in &file.enums {
         shapes.bounded(&Ty::TaggedEnum(decl.name.clone()), decl.span)?;
     }
+    shapes.collections = collections::declare(file, &shapes)?;
     // `fn`s (LLP 1017 P5): signatures first, then each body in a scope of
     // its parameters only — pure by construction — against the declared
     // result; a cycle through calls is refused, since a body is expanded
@@ -1239,6 +1265,9 @@ fn check_with_sites(
             message: e.message,
             span: e.span,
         });
+    }
+    if let Some(collections) = &types.shapes.collections {
+        collections::check_placements(collections, &expanded).map_err(|e| vec![e])?;
     }
     sink.surfaces = capture_sites.then(BTreeMap::new);
     let independent = check_root(file, &mut types, &expanded, &mut sink);

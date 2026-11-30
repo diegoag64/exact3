@@ -347,9 +347,7 @@ pub fn compile_warned(src: &str) -> (Result<Plan, CompileError>, Vec<CompileErro
             contract_syntax::resolve_clock_timelines(&mut file)?;
             params(&mut file)?;
             warned.extend(vars(&mut file)?);
-            picker::check(&file, None)
-                .and(orientationlock::check(&file, None))
-                .map_err(first)?;
+            check_text_profile(&file)?;
             compile_file_warned(
                 &file,
                 None,
@@ -667,6 +665,7 @@ pub fn shortcut_findings(path: &Path) -> Result<Vec<CompileError>, Vec<CompileEr
     let src = read_source(path).map_err(|e| vec![e])?;
     let app_root = app_root(path)?;
     let (file, sources) = sources::load(path, &src, &app_root)?;
+    contract_lower::check_collection_port(&file).map_err(|e| sources.resolve(e.into()))?;
     Ok(shortcut_warnings(&file, &app_root)
         .into_iter()
         .map(|e| sources.resolve(e))
@@ -895,6 +894,19 @@ fn compile_loaded(
     profile: contract_lower::Profile,
     warned: Option<&mut Vec<CompileError>>,
 ) -> Result<(Plan, Option<SourceMap>), Vec<CompileError>> {
+    if !file.collections().is_empty() {
+        retained::keep_paths(sources.paths());
+        let strings = strings::load(app_root, path)?;
+        let (plan, sites) =
+            compile_file_once(&file, Some(app_root), strings, capture, profile, None).map_err(
+                |all| {
+                    all.into_iter()
+                        .map(|e| sources.resolve(e))
+                        .collect::<Vec<_>>()
+                },
+            )?;
+        return Ok((plan, sites.map(|sites| SourceMap::new(sites, sources))));
+    }
     let app_root = app_root.to_path_buf();
     let views = native::check(&file, &app_root).map_err(|all| {
         all.into_iter()
@@ -972,12 +984,19 @@ fn compile_loaded(
 }
 
 fn compile_file(file: File, asset_root: Option<&Path>) -> Result<Plan, CompileError> {
-    // Media alone: a text has no app, so no `file_handlers` (LLP 1069.002 D1).
-    picker::check(&file, None)
-        .and(orientationlock::check(&file, None))
-        .map_err(first)?;
+    check_text_profile(&file)?;
     compile_file_output(&file, asset_root, None, false, contract_lower::Profile::Web)
         .map(|(plan, _)| plan)
+        .map_err(first)
+}
+
+fn check_text_profile(file: &File) -> Result<(), CompileError> {
+    if !file.collections().is_empty() {
+        return Ok(());
+    }
+    // A text has no app, so no `file_handlers` (LLP 1069.002 D1).
+    picker::check(file, None)
+        .and(orientationlock::check(file, None))
         .map_err(first)
 }
 
@@ -1058,6 +1077,7 @@ fn compile_file_once(
             fresh
         }
     };
+    contract_lower::check_collection_port(file).map_err(CompileError::from)?;
     let analysis = contract_analyze::check_all(&checked);
     let mut lower_warnings = Vec::new();
     let result = match analysis {

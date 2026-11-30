@@ -191,7 +191,7 @@ impl Parser<'_> {
         Ok(RequiresClause { expr, span })
     }
 
-    pub(super) fn action_body(&mut self) -> R<(Vec<RequiresClause>, Vec<Stmt>)> {
+    pub(super) fn action_body(&mut self, action: Span) -> R<(Vec<RequiresClause>, Vec<Stmt>)> {
         let mut requires = Vec::new();
         let mut body = Vec::new();
         self.block(|p| {
@@ -201,7 +201,7 @@ impl Parser<'_> {
             {
                 requires.push(p.requires_clause()?);
             } else {
-                body.push(p.stmt()?);
+                body.push(p.stmt(action)?);
             }
             Ok(())
         })?;

@@ -6,6 +6,9 @@ use crate::Span;
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
 
+mod collections;
+pub(crate) use collections::CollectionSyntax;
+pub use collections::{CollectionDecl, CollectionOp, CollectionWrite};
 #[cfg(test)]
 mod extent_tests;
 mod spelling;
@@ -21,6 +24,7 @@ pub struct NameSpans {
     /// Data source name in a resource or send, keyed by its construct.
     pub sources: BTreeMap<Span, Span>,
     pub(crate) expressions: ExpressionRanges,
+    pub(crate) collections: Option<Box<CollectionSyntax>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -45,6 +49,12 @@ impl NameSpans {
         self.names.extend(other.names);
         self.sources.extend(other.sources);
         self.expressions.0.extend(other.expressions.0);
+        if let Some(collections) = other.collections {
+            let local = self.collections.get_or_insert_with(Box::default);
+            local.declarations.extend(collections.declarations);
+            local.writes.extend(collections.writes);
+            local.reads.extend(collections.reads);
+        }
         Ok(())
     }
 

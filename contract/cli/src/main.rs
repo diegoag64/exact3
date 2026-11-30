@@ -542,7 +542,10 @@ fn fmt(args: &[String]) -> ExitCode {
     let result = std::fs::read_to_string(input)
         .map_err(|e| e.to_string())
         .and_then(|before| {
-            let after = contract_syntax::fmt::format(&before).map_err(|e| e.to_string())?;
+            let after = contract_syntax::fmt::format_checked(&before, |file| {
+                contract_lower::check_collection_port(file).map_err(contract::CompileError::from)
+            })
+            .map_err(|e| e.to_string())?;
             Ok((before, after))
         });
     match result {

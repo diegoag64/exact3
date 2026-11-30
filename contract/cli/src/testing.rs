@@ -31,9 +31,7 @@ fn compile_at(
         if !file.uses.is_empty() {
             return super::compile(src);
         }
-        super::picker::check(&file, None)
-            .and(super::orientationlock::check(&file, None))
-            .map_err(super::first)?;
+        super::check_text_profile(&file)?;
         let root = path.and_then(|p| p.parent());
         let strings = match (root, path) {
             (Some(root), Some(path)) => super::strings::load(root, path).map_err(super::first)?,
@@ -41,6 +39,7 @@ fn compile_at(
         };
         let checked = contract_types::check_all(&file, false, contract_lower::tags::style, strings)
             .map_err(|mut e| CompileError::from(e.remove(0)))?;
+        contract_lower::check_collection_port(&file)?;
         let stale = contract_analyze::read_after_assign(&checked);
         warnings.extend(stale.into_iter().map(|e| CompileError {
             pass: "warning",

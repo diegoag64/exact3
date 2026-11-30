@@ -366,6 +366,19 @@ pub fn lower(
         .map_err(|mut all| all.swap_remove(0))
 }
 
+/// Refuse publication at the first declaration until a target carries the port.
+pub fn check_collection_port(file: &contract_syntax::File) -> Result<(), LowerError> {
+    let Some(decl) = file.collections().first() else {
+        return Ok(());
+    };
+    let name = &decl.name;
+    Err(LowerError {
+        id: "lower-collection-port",
+        message: format!("no target carries the collection port yet for `{name}`"),
+        span: decl.span,
+    })
+}
+
 /// Lower, reporting every independent refusal: each element and each of its
 /// attributes is lowered whatever its siblings' fate (at most
 /// [`MAX_REFUSALS`]). `capture` selects the source sites to return;
@@ -379,6 +392,7 @@ pub fn lower_all(
     profile: Profile,
     warned: Option<&mut Vec<LowerError>>,
 ) -> Result<(Plan, Option<Sites>), Vec<LowerError>> {
+    check_collection_port(checked.file).map_err(|error| vec![error])?;
     let capture = capture.into();
     if capture.is_mapped() && checked.expanded.instances.is_empty() {
         return Err(vec![LowerError {

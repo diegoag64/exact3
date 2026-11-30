@@ -55,6 +55,7 @@ fn property_program(
     let src = crate::read_source(path)?;
     let root = path.parent().unwrap_or_else(|| Path::new("."));
     let (file, sources) = crate::sources::load(path, &src, root)?;
+    contract_lower::check_collection_port(&file).map_err(|e| sources.resolve(e.into()))?;
     let expanded = contract_syntax::expand(&file).map_err(|e| sources.resolve(e.into()))?;
     Ok((file, expanded))
 }

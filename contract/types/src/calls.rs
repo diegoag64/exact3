@@ -28,7 +28,7 @@ pub(super) fn infer_call(
     if !shapes.fns.contains_key(name) && strings::is_text_call(name, scope) {
         return strings::check_call(args, span, scope, shapes);
     }
-    if let Some(t) = failure::check(name, args, span, scope) {
+    if let Some(t) = failure::check(name, args, span, scope, shapes) {
         return t;
     }
     if records::is_record_call(name, shapes) {

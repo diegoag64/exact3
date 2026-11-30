@@ -249,7 +249,7 @@ fn walk(file: &mut File, scope: &Scope, seen: Option<&mut Seen>) -> Result<(), S
         seen,
     };
     let File {
-        names: _,
+        names,
         routes,
         uses: _,
         fonts: _,
@@ -283,6 +283,16 @@ fn walk(file: &mut File, scope: &Scope, seen: Option<&mut Seen>) -> Result<(), S
         // Decided by the loader once the component is whole.
         deferred: _,
     } = file;
+    if let Some(collections) = &mut names.collections {
+        for decl in &mut collections.declarations {
+            let mut ty = TypeExpr::Named(std::mem::take(&mut decl.shape), decl.shape_span);
+            r.ty(&mut ty)?;
+            let TypeExpr::Named(name, _) = ty else {
+                unreachable!()
+            };
+            decl.shape = name;
+        }
+    }
     for m in modules {
         r.scope.rename(Kind::Call, &mut m.name, m.span)?;
         let words = m.words.iter_mut().flat_map(|w| &mut w.words);

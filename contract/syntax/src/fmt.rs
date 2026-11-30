@@ -17,14 +17,23 @@ pub const WIDTH: usize = 100;
 /// Format valid Contract source without changing literal spelling or order.
 /// Formatting is explicit: no compiler or development loop calls this.
 pub fn format(src: &str) -> Result<String, SyntaxError> {
-    let (file, tokens) = parse_tokens(src, Lexer::tokenize(src, 1)?)?;
+    format_checked(src, |_| Ok(()))
+}
+
+/// Format only after the caller accepts the parsed source.
+pub fn format_checked<E: From<SyntaxError>>(
+    src: &str,
+    check: impl FnOnce(&File) -> Result<(), E>,
+) -> Result<String, E> {
+    let (file, tokens) = parse_tokens(src, Lexer::tokenize(src, 1).map_err(SyntaxError::from)?)?;
+    check(&file)?;
     let lines: Vec<&str> = src.lines().collect();
     let mut layout = Layout::new(&tokens, &lines);
     layout.file(&file);
     let out = layout.render();
     // Spacing must never turn subtraction into a hyphenated name, join
     // punctuation, or alter a literal. Reparse the newly introduced breaks.
-    let after = Lexer::tokenize(&out, 1)?;
+    let after = Lexer::tokenize(&out, 1).map_err(SyntaxError::from)?;
     let after_lines: Vec<&str> = out.lines().collect();
     let original = tokens
         .iter()
@@ -39,7 +48,8 @@ pub fn format(src: &str) -> Result<String, SyntaxError> {
             id: "fmt-token-change",
             message: "formatting would change a source token; source was not written".into(),
             span: Span::point(1, 1),
-        });
+        }
+        .into());
     }
     // Nor may a break change what a line means: a moved line that does not
     // begin `name=` would become a child. The tree, spans
@@ -50,7 +60,8 @@ pub fn format(src: &str) -> Result<String, SyntaxError> {
             id: "fmt-tree-change",
             message: "formatting would change the parsed program; source was not written".into(),
             span: Span::point(1, 1),
-        });
+        }
+        .into());
     }
     Ok(out)
 }
@@ -147,9 +158,9 @@ struct Layout<'a> {
     attached: BTreeSet<Span>,
     /// A conditional's `:`, spaced as its `?` is: `a ? b : c`.
     ternary_colons: BTreeSet<Span>,
-    /// An element's tag, which keeps its space before a positional expression:
-    /// `text (n > 0 ? a : b)`, not a call `text(…)`.
-    tags: BTreeSet<Span>,
+    /// A head that keeps a space before an opening parenthesis, as in
+    /// `text (n > 0 ? a : b)` and `order (id)`.
+    space_before_paren: BTreeSet<Span>,
     /// A prefix `-` or `!`, which stays against its operand: `-0.4`, `!done`.
     prefixes: BTreeSet<Span>,
     breaks: BTreeMap<Span, usize>,
@@ -222,7 +233,7 @@ impl<'a> Layout<'a> {
             type_angles: BTreeSet::new(),
             attached: BTreeSet::new(),
             ternary_colons,
-            tags: BTreeSet::new(),
+            space_before_paren: BTreeSet::new(),
             prefixes,
             breaks: BTreeMap::new(),
         }
@@ -237,6 +248,8 @@ impl<'a> Layout<'a> {
     }
 
     fn file(&mut self, file: &File) {
+        self.space_before_paren
+            .extend(file.collections().iter().map(|decl| decl.order_span));
         // A named argument's `=` stays against its name, as an attribute's
         // does: `Fields(base, title=value)`, `empty(field=value)`. Only a
         // call's arguments put a name and `=` after `(` or `,`.
@@ -462,7 +475,7 @@ impl<'a> Layout<'a> {
                         .position(*span)
                         .filter(|&i| text(&self.tokens[i], self.lines) == tag)
                     {
-                        self.tags.insert(self.tokens[i].span);
+                        self.space_before_paren.insert(self.tokens[i].span);
                         let mut last_positional = positional.iter().map(|e| e.span()).max();
                         if tag == "button" {
                             if let Some(Node::Element {
@@ -628,7 +641,7 @@ impl<'a> Layout<'a> {
                 || (b == "." && !matches!(previous.kind, TokenKind::Number(_)))
                 || (b == "("
                     && matches!(previous.kind, TokenKind::Ident(_))
-                    && !self.tags.contains(&previous.span)
+                    && !self.space_before_paren.contains(&previous.span)
                     && !matches!(
                         a,
                         "when" | "if" | "for" | "match" | "not" | "and" | "or" | "in" | "with"
