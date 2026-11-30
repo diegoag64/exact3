@@ -4075,3 +4075,11 @@ seeded = "cargo test --manifest-path game/fixtures/lantern-isle/Cargo.toml seede
 interface = "game/fixtures/lantern-isle/src/lib.rs"
 ceiling = 441
 grow = []
+
+[[piece]]
+path = "game/fixtures/arena-shooter"
+check = "cargo test --manifest-path game/fixtures/arena-shooter/Cargo.toml"
+seeded = "cargo test --manifest-path game/fixtures/arena-shooter/Cargo.toml seeded_"
+interface = "game/fixtures/arena-shooter/src/lib.rs"
+ceiling = 1423
+grow = []
