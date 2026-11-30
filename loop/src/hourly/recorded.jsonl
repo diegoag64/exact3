@@ -1111,3 +1111,6 @@
 {"command":"cargo test -p exact-sync-reference","seconds":0.37,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-sync-conformance","seconds":9.563,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test --release -p exact-sync-conformance --test conformance -- --ignored --exact control_at_the_default_budget first_count_long the_end_of_the_numbers","seconds":69.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --release -p exact-layout-block --test bounded_runs -- --include-ignored --test-threads=1 --nocapture","seconds":95.54,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-layout-unit --test unit_throughout -- --include-ignored --nocapture","seconds":4.751,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-layout-unit --test unit_throughout","seconds":0.096,"build_seconds":0.0,"evidence":"apportioned"}

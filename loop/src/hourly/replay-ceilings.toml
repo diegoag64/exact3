@@ -215,6 +215,7 @@ grow = [
   [2, "The short and full rigid sweep replay rows build both tiers in the shared game directory."],
   [1, "Bloom's rows add writers that each build in their own workspace's build directory."],
   [1, "The short core turn campaign prepares its optimized test executable in the shared build directory."],
+  [1, "the layout tests gain the instruction-count readings with their awaited entries and the float-site table"],
 ]
 
 [measured_seconds]
