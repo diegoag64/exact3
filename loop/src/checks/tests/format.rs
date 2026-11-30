@@ -250,10 +250,12 @@ fn added_formatted_swift_passes_beside_old_drift() {
 
 /// Stands first on the path. Its `rustfmt` and `swift-format` wait until two of them run at
 /// once, or `met` exists, and write the number running to `met`. Then the first runs the pinned
-/// rustfmt; the second spaces each `=`, fails on `broken` and does not return on `stall`.
+/// rustfmt; the second spaces each `=`, fails on `broken`, does not return on `stall` and on
+/// `held` waits while the file `held` stands. Each writes its batch's directory to `scratch`.
 const COUNTING: &str = r#"#!/bin/sh
 here=${0%/*}
 : > "$here/running/$$"
+echo "$EXACT_LOOP_SCRATCH" > "$here/scratch"
 tries=0
 until [ -e "$here/met" ]; do
     count=$(ls "$here/running" | wc -l)
@@ -268,6 +270,7 @@ if [ "${0##*/}" = rustfmt ]; then
 else
     case $(cat "$2") in
     *stall*) sleep 600 ;;
+    *held*) while [ -e "$here/held" ]; do sleep 0.01; done ;;
     *broken*) echo 'fixture: unreadable' >&2 && false ;;
     *) sed 's/\([^ ]\)=\([^ ]\)/\1 = \2/g' "$2" ;;
     esac
@@ -303,16 +306,27 @@ fn checked(
     path: &Path,
     wait: std::time::Duration,
 ) -> Result<Vec<(String, usize, &'static str, String)>, String> {
+    checked_within(repo, base, workers, &[("PATH", path)], Some(wait))
+}
+
+/// `checked` with these `tools`, with a deadline `wait` from the check's start or with none.
+fn checked_within(
+    repo: &Repo,
+    base: &str,
+    workers: Option<usize>,
+    tools: &[(&str, &Path)],
+    wait: Option<std::time::Duration>,
+) -> Result<Vec<(String, usize, &'static str, String)>, String> {
     use super::super::format::{refusals, refusals_with};
     let tree = git(repo, &["rev-parse", "HEAD^{tree}"]);
     let root = repo.directory.path().canonicalize().unwrap();
     let units = Units::load(&root, None).unwrap();
     let inputs = inputs::inventory(&root, None).unwrap();
-    let (change, deadline) = ((base, tree.as_str()), Some(Instant::now() + wait));
-    let (work, tools) = (crate::work::Work::default(), [("PATH", path)]);
+    let (change, deadline) = ((base, tree.as_str()), wait.map(|wait| Instant::now() + wait));
+    let work = crate::work::Work::default();
     match workers {
-        Some(n) => refusals_with(n, &root, change, &units, &inputs, deadline, &work, &tools),
-        None => refusals(&root, change, &units, &inputs, deadline, &work, &tools),
+        Some(n) => refusals_with(n, &root, change, &units, &inputs, deadline, &work, tools),
+        None => refusals(&root, change, &units, &inputs, deadline, &work, tools),
     }
 }
 
@@ -376,4 +390,169 @@ fn the_first_stop_in_file_order_is_the_one_returned() {
         assert!(stop.starts_with("budget-exceeded: sh -c "), "{stop}");
         assert!(stop.ends_with(" f00.swift was stopped with its process group"), "{stop}");
     }
+}
+
+/// Whether this process runs `test` alone, where a lowered limit reaches no other test; if not,
+/// one that does is started and held to passing.
+#[cfg(unix)]
+fn alone(test: &str) -> bool {
+    const ALONE: &str = "EXACT_LOOP_FORMAT_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return true;
+    }
+    let groups = crate::tests::FixtureGroups::new();
+    let mut launch = command(std::env::current_exe().unwrap());
+    launch
+        .args(["--exact", &format!("checks::tests::format::{test}"), "--nocapture"])
+        .env(ALONE, "1")
+        .env("EXACT_LOOP_FIXTURE_GROUPS", groups.path());
+    let wait = Instant::now() + crate::tests::FIXTURE_WAIT;
+    let output = crate::process::program(launch, wait).unwrap();
+    assert!(output.success && output.log.contains("1 passed; 0 failed"), "{}", output.log);
+    false
+}
+
+/// Sets this process's soft open-file limit and returns the one it replaces.
+#[cfg(unix)]
+fn open_files(limit: libc::rlim_t) -> libc::rlim_t {
+    let mut limits: libc::rlimit = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limits) }, 0);
+    let was = std::mem::replace(&mut limits.rlim_cur, limit);
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limits) }, 0);
+    was
+}
+
+/// A check with no deadline, stopped while f00's formatter runs: f01's waits until the limit
+/// leaves three descriptors, where a capture opens four and removing a directory one, then
+/// ends, and its worker meets the limit at f02. The stop, the process groups of the two
+/// formatters that ran, and what is left in their temporary directory and their batch's.
+#[cfg(unix)]
+fn stopped_while_running() -> (String, Vec<String>, Vec<String>) {
+    use std::os::fd::AsRawFd;
+    let (tools, path) = counting(true);
+    let repo = pinned(&channel());
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    for (i, text) in ["stall\n", "held\n", "let a=1\n"].iter().enumerate() {
+        repo.write(&format!("apple/stop/f{i:02}.swift"), text);
+    }
+    repo.commit();
+    let records = PathBuf::from(std::env::var_os("EXACT_LOOP_FIXTURE_GROUPS").unwrap());
+    let (running, held) = (tools.path().join("running"), tools.path().join("held"));
+    fs::write(&held, "").unwrap();
+    let names = |directory: &Path| -> Vec<String> {
+        let names = fs::read_dir(directory).into_iter().flatten();
+        names.map(|name| name.unwrap().file_name().into_string().unwrap()).collect()
+    };
+    let given = tempfile::tempdir().unwrap();
+    let free = fs::File::open("/dev/null").unwrap().as_raw_fd() as libc::rlim_t;
+    let tools_given = [("PATH", path.as_path()), ("TMPDIR", given.path())];
+    let (stop, (groups, limit)) = std::thread::scope(|scope| {
+        let lowered = scope.spawn(|| {
+            while names(&running).len() < 2 || names(&records).len() < 2 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let groups = names(&records);
+            let limit = open_files(free + 3);
+            fs::remove_file(&held).unwrap();
+            (groups, limit)
+        });
+        let stop = checked_within(&repo, &base, Some(2), &tools_given, None);
+        (stop, lowered.join().unwrap())
+    });
+    open_files(limit);
+    assert_eq!((groups.len(), names(&records).len()), (2, 0), "{groups:?}");
+    let scratch = fs::read_to_string(tools.path().join("scratch")).unwrap();
+    let left = names(given.path()).into_iter().chain(names(Path::new(scratch.trim())));
+    (stop.unwrap_err(), groups, left.collect())
+}
+
+#[test]
+#[cfg(unix)]
+fn a_stop_reaps_a_formatter_that_is_running() {
+    // Seed: a stop read only before a formatter starts leaves f00's running, and the check
+    // waits for it.
+    if !alone("a_stop_reaps_a_formatter_that_is_running") {
+        return;
+    }
+    let (stop, groups, _) = stopped_while_running();
+    assert!(stop.starts_with("machine-limit: open-file limit reached at "), "{stop}");
+    // A group's last member is gone once the process that inherits it has reaped it.
+    let wait = Instant::now() + std::time::Duration::from_secs(10);
+    for group in groups.iter().map(|group| group.parse::<i32>().unwrap()) {
+        assert_ne!(unsafe { libc::kill(group, 0) }, 0, "group {group} kept its leader");
+        while unsafe { libc::kill(-group, 0) } == 0 {
+            assert!(Instant::now() < wait, "group {group} is still running");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_stopped_formatter_leaves_no_temporary_file() {
+    // Seed: killed with its group, the Swift script removes nothing, and a copy kept in the
+    // temporary directory, or in a batch's directory that stays, is left.
+    if !alone("a_stopped_formatter_leaves_no_temporary_file") {
+        return;
+    }
+    let (_, _, left) = stopped_while_running();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_low_open_file_limit_is_met_with_one_formatter_at_a_time() {
+    // Seed: reported as sixteen formatters met it, the limit refuses a change that one
+    // formatter at a time passes.
+    use std::os::fd::AsRawFd;
+    if !alone("a_low_open_file_limit_is_met_with_one_formatter_at_a_time") {
+        return;
+    }
+    let (_tools, path) = counting(true);
+    let repo = pinned(&channel());
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    for i in 0..32 {
+        let text = if i % 2 == 0 { "let a=1\n" } else { "let a = 1\n" };
+        repo.write(&format!("apple/limit/f{i:02}.swift"), text);
+    }
+    repo.commit();
+    let one = checked(&repo, &base, Some(1), &path, crate::tests::FIXTURE_WAIT).unwrap();
+    assert_eq!(one.len(), 16, "{one:?}");
+    // Sixteen descriptors above the lowest free one hold a capture's four, and not the two
+    // that each of sixteen running captures keeps.
+    let free = fs::File::open("/dev/null").unwrap().as_raw_fd() as libc::rlim_t;
+    let limit = open_files(free + 16);
+    let found = checked(&repo, &base, Some(16), &path, crate::tests::FIXTURE_WAIT);
+    open_files(limit);
+    assert_eq!(found, Ok(one));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_thread_the_machine_refuses_leaves_its_files_to_the_calling_thread() {
+    // Seed: a worker that must be a new thread panics where there is no room for its stack.
+    if !alone("a_thread_the_machine_refuses_leaves_its_files_to_the_calling_thread") {
+        return;
+    }
+    let (_tools, path) = counting(true);
+    let repo = pinned(&channel());
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    for i in 0..4 {
+        repo.write(&format!("apple/refused/f{i:02}.swift"), "let a=1\n");
+    }
+    repo.commit();
+    let one = checked(&repo, &base, Some(1), &path, crate::tests::FIXTURE_WAIT).unwrap();
+    assert_eq!(one.len(), 4, "{one:?}");
+    // The address space this process has and a megabyte and a half: a thread's stack is two.
+    let pages = fs::read_to_string("/proc/self/statm").unwrap();
+    let pages: libc::rlim_t = pages.split(' ').next().unwrap().parse().unwrap();
+    let size = pages * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as libc::rlim_t;
+    let mut limits: libc::rlimit = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut limits) }, 0);
+    let all = std::mem::replace(&mut limits.rlim_cur, size + (3 << 19));
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_AS, &limits) }, 0);
+    let found = checked(&repo, &base, Some(4), &path, crate::tests::FIXTURE_WAIT);
+    limits.rlim_cur = all;
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_AS, &limits) }, 0);
+    assert_eq!(found, Ok(one));
 }

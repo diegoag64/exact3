@@ -1,5 +1,5 @@
 //! Added lines are checked for conflict markers, pinned Rust formatting, and Swift formatting.
-use crate::process::capture;
+use crate::process::{capture_unless, stopped, MACHINE_LIMIT};
 use crate::tree::Inputs;
 use crate::units::Units;
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,11 +12,12 @@ use std::time::Instant;
 /// into a file, and no hunk line then starts with `-` or `+`.
 pub(super) const SCRIPT: &str = r#"exec rustfmt "+$0" --color never --edition "$1" --check < "$2""#;
 
-/// Formats a Swift file into a temporary copy and emits unified zero-context hunks against the
-/// original file. On platforms without Swift tooling, prints a single marker line and exits 0.
+/// Formats a Swift file into a temporary copy in the batch's directory and emits unified
+/// zero-context hunks against the original file. On platforms without Swift tooling, prints a
+/// single marker line and exits 0.
 pub(super) const SWIFT_SCRIPT: &str = r#"set -e
 file=$0
-tmp=$(mktemp)
+tmp=$(mktemp "$EXACT_LOOP_SCRATCH/XXXXXXXX")
 trap 'rm -f "$tmp"' EXIT
 if command -v swift-format >/dev/null 2>&1; then
     swift-format format "$file" > "$tmp"
@@ -48,34 +49,69 @@ pub(crate) fn refusals(
     refusals_with(workers, root, change, units, inputs, deadline, work, tools)
 }
 
-/// Each file's command, run in the file's directory by at most `workers` processes at once, with
-/// the results in the files' order. A call of `capture` owns its process group, its logs and its
-/// signal flags and waits only for its own child; the calls share what they only read and the
-/// signal registry, which registers from any thread. A command taken after a stop is not started
-/// and carries that stop, so the first stop in the files' order is one that happened.
+/// `batch`, run again one command at a time when the machine's limit was all that stopped it: a
+/// capture then holds the descriptors it held before the commands ran at once.
 fn captures(
     commands: &[(PathBuf, Vec<&str>)],
     tools: &[(&str, &Path)],
     deadline: Option<Instant>,
     workers: usize,
 ) -> Vec<Result<String, String>> {
+    let results = batch(commands, tools, deadline, workers);
+    let mut stops =
+        results.iter().filter_map(|result| result.as_ref().err()).filter(|e| stopped(e)).peekable();
+    if workers > 1 && stops.peek().is_some() && stops.all(|e| e.starts_with(MACHINE_LIMIT)) {
+        return batch(commands, tools, deadline, 1);
+    }
+    results
+}
+
+/// Each file's command, run in the file's directory by at most `workers` processes at once, with
+/// the results in the files' order. A call of `capture` owns its process group, its logs and its
+/// signal flags and waits only for its own child; the calls share what they only read and the
+/// signal registry, which registers from any thread. A command taken after a stop is not started
+/// and carries that stop, so the first stop in the files' order is one that happened. A stop also
+/// ends each command that is running, whose capture reaps its process group. A command so ended
+/// removes nothing, so its temporary copy is in `EXACT_LOOP_SCRATCH`, which ends with the batch.
+fn batch(
+    commands: &[(PathBuf, Vec<&str>)],
+    tools: &[(&str, &Path)],
+    deadline: Option<Instant>,
+    workers: usize,
+) -> Vec<Result<String, String>> {
+    let scratch = match tempfile::tempdir() {
+        Ok(scratch) => scratch,
+        Err(e) => {
+            return commands.iter().map(|_| Err(format!("temporary directory: {e}"))).collect()
+        }
+    };
+    let tools: Vec<_> =
+        tools.iter().copied().chain([("EXACT_LOOP_SCRATCH", scratch.path())]).collect();
     let (next, stop) = (AtomicUsize::new(0), OnceLock::new());
     let results: Vec<_> = commands.iter().map(|_| OnceLock::new()).collect();
-    std::thread::scope(|scope| {
-        for _ in 0..workers.min(commands.len()) {
-            scope.spawn(|| loop {
-                let at = next.fetch_add(1, Ordering::Relaxed);
-                let Some((file, args)) = commands.get(at) else { break };
-                let result = match stop.get() {
-                    Some(stop) => Err(String::clone(stop)),
-                    None => capture(file.parent().unwrap(), args, tools, deadline),
-                };
-                if let Some(e) = result.as_ref().err().filter(|e| crate::process::stopped(e)) {
-                    let _ = stop.set(e.clone());
-                }
-                let _ = results[at].set(result);
-            });
+    let work = || loop {
+        let at = next.fetch_add(1, Ordering::Relaxed);
+        let Some((file, args)) = commands.get(at) else { break };
+        let result = match stop.get() {
+            Some(stop) => Err(String::clone(stop)),
+            None => {
+                let stop = || stop.get().cloned();
+                capture_unless(file.parent().unwrap(), args, &tools, deadline, stop)
+            }
+        };
+        if let Some(e) = result.as_ref().err().filter(|e| stopped(e)) {
+            let _ = stop.set(e.clone());
         }
+        let _ = results[at].set(result);
+    };
+    // The calling thread is one worker, and the only one where the machine gives no thread.
+    std::thread::scope(|scope| {
+        for _ in 1..workers.min(commands.len()) {
+            if std::thread::Builder::new().spawn_scoped(scope, &work).is_err() {
+                break;
+            }
+        }
+        work();
     });
     // A worker leaves only when every command is taken, and sets what it takes.
     results.into_iter().map(|result| result.into_inner().unwrap()).collect()
@@ -125,7 +161,7 @@ pub(super) fn refusals_with(
         let added_lines: BTreeSet<_> = lines.keys().copied().collect();
         let text = match text {
             Ok(text) => text,
-            Err(e) if crate::process::stopped(&e) => return Err(e),
+            Err(e) if stopped(&e) => return Err(e),
             Err(e) => {
                 let first = e.lines().next().unwrap_or_default();
                 refusals.push((
@@ -178,7 +214,7 @@ pub(super) fn refusals_with(
         let added: BTreeSet<_> = lines.keys().copied().collect();
         let text = match text {
             Ok(text) => text,
-            Err(e) if crate::process::stopped(&e) => return Err(e),
+            Err(e) if stopped(&e) => return Err(e),
             Err(e) => {
                 let error = e[e.find("error").unwrap_or(0)..].lines().next().unwrap_or_default();
                 let at = e.split("<stdin>:").nth(1).and_then(|r| r.split(':').next()?.parse().ok());

@@ -113,8 +113,19 @@ fn process_error(error: std::io::Error, context: impl FnOnce() -> String) -> Str
 }
 
 pub(crate) fn run_until(
+    command: Command,
+    expired: impl FnMut() -> bool,
+    merged: bool,
+) -> Result<Output, String> {
+    run_unless(command, expired, || None, merged)
+}
+
+/// `run_until`, where a reason `stop` gives while the command runs ends it as a signal does: its
+/// process group is reaped and the reason returned.
+pub(crate) fn run_unless(
     mut command: Command,
     mut expired: impl FnMut() -> bool,
+    stop: impl Fn() -> Option<String>,
     merged: bool,
 ) -> Result<Output, String> {
     #[cfg(test)]
@@ -151,6 +162,8 @@ pub(crate) fn run_until(
     }
     drop(command);
     let timed_out = loop {
+        // Read first, so a signal or an expiry that made the reason is this command's own.
+        let reason = stop();
         #[cfg(unix)]
         if signals.pending() {
             return Err(
@@ -163,6 +176,9 @@ pub(crate) fn run_until(
         }
         if expired() {
             break true;
+        }
+        if let Some(reason) = reason {
+            return Err(reason);
         }
         std::thread::sleep(Duration::from_millis(5));
     };
@@ -268,9 +284,21 @@ pub(crate) fn capture(
     envs: &[(&str, &Path)],
     deadline: Option<Instant>,
 ) -> Result<String, String> {
+    capture_unless(root, args, envs, deadline, || None)
+}
+
+/// `capture`, ended with its process group by a reason `stop` gives while the helper runs.
+pub(crate) fn capture_unless(
+    root: &Path,
+    args: &[&str],
+    envs: &[(&str, &Path)],
+    deadline: Option<Instant>,
+    stop: impl Fn() -> Option<String>,
+) -> Result<String, String> {
     let mut command = Command::new(args[0]);
     command.args(&args[1..]).current_dir(root).envs(envs.iter().map(|(k, v)| (k, v)));
-    let output = run_until(command, || deadline.is_some_and(|d| Instant::now() >= d), false)?;
+    let expired = || deadline.is_some_and(|d| Instant::now() >= d);
+    let output = run_unless(command, expired, stop, false)?;
     if output.timed_out {
         return Err(format!(
             "budget-exceeded: {} was stopped with its process group",
