@@ -41,7 +41,25 @@ pub enum Refusal {
     HostFailure(String),
     NotAByteStore,
     UnsupportedFormat { version: u32 },
+    DifferentStoreKind { found: StoreKind },
     CannotRecover(String),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StoreKind {
+    NumberedFiles,
+    NativeFileDirectory,
+    Sqlite,
+}
+
+impl fmt::Display for StoreKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NumberedFiles => "numbered files of format 1",
+            Self::NativeFileDirectory => "the native file directory of format 2",
+            Self::Sqlite => "a SQLite store",
+        })
+    }
 }
 
 impl fmt::Display for Refusal {
@@ -71,6 +89,12 @@ impl fmt::Display for Refusal {
                 write!(
                     f,
                     "store format {version} is unsupported; use a compatible build"
+                )
+            }
+            Self::DifferentStoreKind { found } => {
+                write!(
+                    f,
+                    "Directory holds {found}. Open it with that kind of store."
                 )
             }
             Self::CannotRecover(reason) => write!(f, "store cannot recover: {reason}"),

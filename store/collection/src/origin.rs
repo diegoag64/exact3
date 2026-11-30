@@ -217,7 +217,9 @@ pub(crate) fn store_reason(error: StoreRefusal) -> OriginRefusal {
         StoreRefusal::Full => StoreWhy::FreeSpaceAndRetry,
         StoreRefusal::HostFailure(_) => StoreWhy::ReopenStore,
         StoreRefusal::NotAByteStore => StoreWhy::UseByteStoreDirectory,
-        StoreRefusal::UnsupportedFormat { .. } => StoreWhy::UseCompatibleBuild,
+        StoreRefusal::UnsupportedFormat { .. } | StoreRefusal::DifferentStoreKind { .. } => {
+            StoreWhy::UseCompatibleBuild
+        }
         StoreRefusal::CannotRecover(_) => StoreWhy::RestoreIntactStore,
     };
     OriginRefusal::Store(why)

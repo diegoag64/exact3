@@ -994,7 +994,9 @@ fn format1_by(image: &Image, parent: bool, names: bool) -> Vec<(&'static str, St
                     format!("format 1's {call} panicked at '{target}'"),
                 ));
             }
-            if after != before {
+            let unmarked_partition =
+                parent && leaf == "p" && !store_kind_creation::has_native_evidence(image, "p/");
+            if after != before && !unmarked_partition {
                 let changed: BTreeSet<_> = after
                     .keys()
                     .chain(before.keys())
@@ -1337,9 +1339,8 @@ fn the_image_mutator_refuses_an_accepting_reader() {
     println!("seed: {}: {}", refused.0, refused.1);
 }
 
-/// Format 1's law over creation's images (§7, O6): format 1 pointed at any directory of
-/// any cut of a creation creates nothing; with format 2's guard reading headers alone, it
-/// creates a store in the staged incarnation directory before its slots file is there.
+/// Format 1 protects a partition once an image of native creation identifies it.
+/// Its reserved names also protect a staged incarnation before its slots file is there.
 fn format1_over_creation(names: bool) -> Vec<String> {
     let mut found = Vec::new();
     // What format 1 reads: the names, and the header of each unit of five in a file `0`.
@@ -1369,7 +1370,7 @@ fn format1_over_creation(names: bool) -> Vec<String> {
     found
 }
 #[test]
-fn format_1_creates_nothing_in_any_cut_of_a_creation() {
+fn format_1_preserves_identified_creation_and_reserved_names() {
     assert_eq!(format1_over_creation(true), Vec::<String>::new());
     let seeded = format1_over_creation(false);
     let at = "format1-changed | format 1's open at a staged incarnation directory";
@@ -1402,3 +1403,6 @@ fn format1_store() -> Vec<Violation> {
 
 mod runs_tests;
 mod values_tests;
+
+#[path = "../../../../conformance/tests/file_host/store_kind/creation_native.rs"]
+mod store_kind_creation;

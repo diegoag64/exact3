@@ -350,6 +350,13 @@ fn origin_store_refusals_give_the_next_action() {
             "open with a compatible build",
         ),
         (
+            StoreError::DifferentStoreKind {
+                found: exact_store_api::StoreKind::NumberedFiles,
+            },
+            StoreWhy::UseCompatibleBuild,
+            "open with a compatible build",
+        ),
+        (
             StoreError::CannotRecover("broken store".into()),
             StoreWhy::RestoreIntactStore,
             "preserve the data and restore from an intact store",

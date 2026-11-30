@@ -125,7 +125,9 @@ fn formats_refuse_before_mutation() {
     ] {
         assert_eq!(
             refusal,
-            Some(Refusal::UnsupportedFormat { version: 1 }),
+            Some(Refusal::DifferentStoreKind {
+                found: exact_store_api::StoreKind::NumberedFiles,
+            }),
             "format 2 must identify format 1"
         );
         assert_eq!(image(path), original);
@@ -135,7 +137,12 @@ fn formats_refuse_before_mutation() {
     for path in [root.path().to_owned(), native.active(root.path()).unwrap()] {
         let original = image(&path);
         for refusal in [legacy.open(&path, 2).err(), legacy.destroy(&path).err()] {
-            assert_eq!(refusal, Some(Refusal::UnsupportedFormat { version: 2 }));
+            assert_eq!(
+                refusal,
+                Some(Refusal::DifferentStoreKind {
+                    found: exact_store_api::StoreKind::NativeFileDirectory,
+                })
+            );
             assert_eq!(image(&path), original);
         }
     }
@@ -821,7 +828,11 @@ fn format_one_never_touches_a_format_two_directory() {
             ("open", legacy.open(&active, 1).err()),
             ("destroy", legacy.destroy(&active).err()),
         ] {
-            if refusal != Some(Refusal::UnsupportedFormat { version: 2 }) {
+            if refusal
+                != Some(Refusal::DifferentStoreKind {
+                    found: exact_store_api::StoreKind::NativeFileDirectory,
+                })
+            {
                 failures.push(format!("{case}: format 1 {call} answered {refusal:?}"));
             }
             if image(root.path()) != before {

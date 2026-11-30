@@ -80,7 +80,7 @@ fn common(mut b: Vec<u8>, kind: u8) -> Result<Vec<u8>, Outcome> {
 }
 
 /// The store identity a valid selector names, whatever its partition.
-fn selector_store(selector: &[u8]) -> Option<[u8; 16]> {
+pub(crate) fn selector_store(selector: &[u8]) -> Option<[u8; 16]> {
     let valid = selector.len() == 64
         && record_header(selector, SELECTOR)
         && u32_at(selector, 48) == Some(2)

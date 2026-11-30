@@ -13,6 +13,8 @@ use rusqlite::{
     Statement, Transaction, TransactionState,
 };
 
+mod kind;
+
 const FILE: &str = "store.sqlite";
 const LOCK: &str = "store.sqlite-lock";
 const STAGED_JOURNAL: &str = "store.sqlite-new-journal";
@@ -102,6 +104,7 @@ impl StoreDirectory for SqliteDirectory {
 
     /// The caller closes all handles before destroying the directory.
     fn destroy(&self, dir: &Path) -> Result<(), Refusal> {
+        kind::before_sqlite(dir)?;
         let mut lease = match Lease::open(dir) {
             Ok(lease) => lease,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -165,6 +168,7 @@ fn open_with_reserve(
         tests::opening::observe_stage(name);
         stage(name);
     };
+    kind::before_sqlite(dir)?;
     fs::create_dir_all(dir).map_err(io_refusal)?;
     let path = dir.join(FILE);
     let mut lease = Lease::open(dir).map_err(io_refusal)?;

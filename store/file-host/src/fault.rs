@@ -415,3 +415,6 @@ fn positioned_faults_match_the_file_model() {
     }
     println!("{} raw calls, {total} seeded cases", calls.len());
 }
+
+#[path = "../../conformance/tests/file_host/store_kind/creation_numbered.rs"]
+mod store_kind_creation;

@@ -4,9 +4,9 @@ use crate::disk::{file_error, Lease};
 use exact_store_files::{FileLayer, Refusal as FileError};
 use exact_store_web::native::runs::Layout;
 use exact_store_web::native::{
-    change_header, header_version, layout_slot_bytes, manifest_files, manifest_logs,
-    manifest_shown, read_selector, read_slots, run_header, selector_bytes, validate_epoch, Group,
-    Ids, Selector, Slot, HEADS, SELECTED, SLOTS, UNIT, VERSION,
+    change_header, layout_slot_bytes, manifest_files, manifest_logs, manifest_shown, read_selector,
+    read_slots, run_header, selector_bytes, validate_epoch, Group, Ids, Selector, Slot, HEADS,
+    SELECTED, SLOTS, UNIT, VERSION,
 };
 use std::{
     collections::BTreeMap,
@@ -21,6 +21,7 @@ mod fill;
 pub use fill::Seed as FillSeed;
 mod handles;
 mod heads;
+pub(crate) mod kind;
 #[cfg(any(test, feature = "observe"))]
 pub use handles::Seed as DescriptorSeed;
 mod log;
@@ -51,27 +52,6 @@ fn data_error(e: Refusal) -> io::Error {
 fn active_path(path: &Path, s: Selector) -> PathBuf {
     path.join(format!("{:032x}", s.store))
 }
-/// The first valid header in the slots file or the second numbered file.
-fn legacy_version(dir: &Path, names: &mut Names) -> Result<Option<u32>, Refusal> {
-    for (n, slots) in [("0", SLOTS as u64), ("1", 1)] {
-        names.read(&dir.join(n)).map_err(host_error)?;
-        names::tally(&dir.join(n), names::Op::Open);
-        let file = match File::open(dir.join(n)) {
-            Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(host_error(e)),
-        };
-        for at in (0..slots).map(|i| i * UNIT as u64) {
-            let mut b = [0; 16];
-            let read = file.read_at(&mut b, at).map_err(host_error)?;
-            names::tally(&dir.join(n), names::Op::Read(read));
-            if let Some(v) = header_version(&b[..read]) {
-                return Ok(Some(v.into()));
-            }
-        }
-    }
-    Ok(None)
-}
 fn incarnation_name(s: &str) -> bool {
     s.len() == 32
         && s.bytes()
@@ -83,57 +63,6 @@ pub(super) fn partition_name(s: &str) -> bool {
     s == "selector"
         || s == "selector.stage"
         || incarnation_name(s.strip_suffix(".stage").unwrap_or(s))
-}
-/// What format 1 checks before it makes a directory `dir` or anything in it (§5): the
-/// name is not format 2's, no partition name of format 2 is in `dir` or, while `dir` is
-/// absent, in its parent, and no unit of five in `dir`'s file `0` has a header of version 2
-/// or 3, as format 2's slots have had.
-pub(super) fn legacy_guard(dir: &Path, names: bool) -> Result<(), Refusal> {
-    let two = Err(Refusal::UnsupportedFormat { version: 2 });
-    let leaf = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    if names && (leaf.ends_with(".stage") || incarnation_name(leaf)) {
-        return two;
-    }
-    let listed = match dir.try_exists().map_err(host_error)? {
-        true => dir,
-        false => match dir.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p,
-            _ => Path::new("."),
-        },
-    };
-    let mut entries = match fs::read_dir(listed) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(host_error(e)),
-    };
-    // Every name is read before the answer, which the directory's order does not decide.
-    let mut found = false;
-    for entry in entries.by_ref() {
-        let name = entry.map_err(host_error)?.file_name();
-        found |= names && name.to_str().is_some_and(partition_name);
-    }
-    let file = match File::open(dir.join("0")) {
-        Ok(file) => Some(file),
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            None
-        }
-        Err(e) => return Err(host_error(e)),
-    };
-    for at in (0..SLOTS as u64).map(|i| i * UNIT as u64) {
-        let Some(file) = &file else { break };
-        let mut b = [0; 16];
-        let read = file.read_at(&mut b, at).map_err(host_error)?;
-        found |= matches!(header_version(&b[..read]), Some(2..=4));
-    }
-    match found {
-        true => two,
-        false => Ok(()),
-    }
 }
 /// Whether a staged or unselected incarnation holds only what creation makes, with no
 /// log holding anything past its first unit: what an unfinished creation or destroy left
@@ -379,9 +308,6 @@ impl NativeDirectory {
 
     fn selection(&self, path: &Path) -> Result<Option<Selector>, Refusal> {
         let mut names = self.names();
-        if let Some(version) = legacy_version(path, &mut names)? {
-            return Err(Refusal::UnsupportedFormat { version });
-        }
         names.read(&path.join("selector")).map_err(host_error)?;
         let bytes = match names::read_whole(&path.join("selector")) {
             Ok(bytes) => bytes,
@@ -395,9 +321,10 @@ impl NativeDirectory {
         Ok(Some(s))
     }
     pub fn active(&self, path: &Path) -> Result<PathBuf, Refusal> {
+        kind::before_native(path, &mut self.names())?;
         Ok(active_path(path, self.selected(path)?))
     }
-    fn lock_present(&self, path: &Path) -> Result<Option<Lease>, Refusal> {
+    fn claim_present(&self, path: &Path) -> Result<Option<Lease>, Refusal> {
         // The partition directory inode stays in place across every incarnation.
         names::tally(path, names::Op::Open);
         match File::open(path) {
@@ -405,6 +332,14 @@ impl NativeDirectory {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(host_error(error)),
         }
+    }
+
+    fn lock_present(&self, path: &Path) -> Result<Option<Lease>, Refusal> {
+        let lease = self.claim_present(path)?;
+        if lease.is_some() {
+            kind::before_native(path, &mut self.names())?;
+        }
+        Ok(lease)
     }
 
     fn lock(&self, path: &Path) -> Result<Lease, Refusal> {
@@ -419,8 +354,13 @@ impl NativeDirectory {
             }
             result => result?,
         };
-        self.lock_present(path)?
-            .ok_or_else(|| damage("required native partition file is missing"))
+        if let Some(lease) = self.lock_present(path)? {
+            return Ok(lease);
+        }
+        if let Ok(staged) = staging(path) {
+            kind::before_native(&staged, &mut self.names())?;
+        }
+        Err(damage("required native partition file is missing"))
     }
 
     /// Creation (LLP 1172.026.004.002.001 §5).
@@ -430,9 +370,6 @@ impl NativeDirectory {
         exact_store_web::native::validate_options::<Locked>(&self.options)?;
         let namespace = Lease::namespace(path, true)?;
         let (lease, fresh) = self.lock_or_make(path)?;
-        if let Some(version) = legacy_version(path, &mut self.names())? {
-            return Err(Refusal::UnsupportedFormat { version });
-        }
         self.create_locked(path, lease, namespace, fresh, epoch)
     }
 
@@ -450,9 +387,10 @@ impl NativeDirectory {
         }
         // Publish the partition name only after the inode carrying its lease is locked.
         let lease = self
-            .lock_present(&staged)?
+            .claim_present(&staged)?
             .ok_or_else(|| damage("the staged partition directory is missing"))?;
         if present {
+            kind::before_native(&staged, &mut names)?;
             self.resumable(&staged, &mut names)?;
         }
         exact_store_files::NativeNames::rename(&mut names, &staged, &path.to_owned())
@@ -472,6 +410,7 @@ impl NativeDirectory {
         self.resumable(path, &mut names)?;
         if !fresh && !self.seeded("ParentSyncOnly") {
             let staged = staging(path)?;
+            kind::before_native(&staged, &mut names)?;
             self.resumable(&staged, &mut names)?;
             exact_store_files::NativeNames::rename(&mut names, &path.to_owned(), &staged)
                 .map_err(host_error)?;
@@ -660,7 +599,7 @@ impl StoreDirectory for NativeDirectory {
     /// and a sync of the partition directory. It reads the selector only.
     fn destroy(&self, path: &Path) -> Result<(), Refusal> {
         let lease = self.lock(path)?;
-        let active = self.active(path)?;
+        let active = active_path(path, self.selected(path)?);
         let h = self.initialize(path, lease, 0)?;
         let mut names = self.names();
         if names.exists(&active).map_err(host_error)? {

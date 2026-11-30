@@ -49,7 +49,7 @@ impl Legacy {
                 } else {
                     None
                 };
-                crate::native::legacy_guard(dir, names)?;
+                crate::native::kind::before_numbered(dir, names)?;
                 let absolute = std::path::absolute(dir).map_err(host_error)?;
                 let mut parent_syncs = 0;
                 for parent in absolute.ancestors().skip(1) {
@@ -64,27 +64,20 @@ impl Legacy {
             Err(error) => return Err(host_error(error)),
         };
         // Both formats exclude creation on this inode before either creates its own files.
-        let _creation = match Lease::claim(fd) {
-            Ok(lease) => lease,
-            Err(Refusal::Busy) if !dir.join(".writer").exists() => {
-                crate::native::legacy_guard(dir, names)?;
-                return Err(Refusal::Busy);
-            }
-            Err(error) => return Err(error),
-        };
+        let creation = Lease::claim(fd);
+        // A directory this call made is checked again: another kind's creation can
+        // rename its staged directory over an empty one.
+        if matches!(&creation, Ok(_) | Err(Refusal::Busy)) {
+            crate::native::kind::before_numbered(dir, names)?;
+        }
+        let _creation = creation?;
         drop(parent);
         let path = dir.join(".writer");
         let mut options = OpenOptions::new();
         options.read(true).write(true);
-        // An existing format-1 writer excludes contenders before the format probe.
         let (lease, new_writer_name) = match options.open(&path) {
-            Ok(file) => {
-                let lease = Lease::claim(file)?;
-                crate::native::legacy_guard(dir, names)?;
-                (lease, false)
-            }
+            Ok(file) => (Lease::claim(file)?, false),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                crate::native::legacy_guard(dir, names)?;
                 // Keep the lease inode across destroy so every process locks the same object.
                 let file = options.create_new(true).open(path).map_err(host_error)?;
                 (Lease::claim(file)?, true)
