@@ -1241,7 +1241,7 @@ fn path_guidance_keeps_missing_table_literal_name_and_segment_errors_distinct() 
     assert_eq!(bad_type.id, "type-argument");
     assert_eq!(
         bad_type.message,
-        "`path()` expects a string or number, given `bool`"
+        "`path()` expects a string, number, or `Id<T>`, given `bool`"
     );
     assert!(contract::compile(
         "fn path(name: string): string = name\ncomponent App\n  view\n    text path(\"home\")\n"

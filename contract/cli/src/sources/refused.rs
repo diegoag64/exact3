@@ -139,7 +139,7 @@ fn caused(e: &CompileError, source: u32, h: &Hidden) -> bool {
         "type-argument" => {
             name == "path"
                 && declared(&["fn"])
-                && message.starts_with("`path()` expects a string or number, given `")
+                && message.starts_with("`path()` expects a string, number, or `Id<T>`, given `")
                 || callable
                     && message.starts_with("argument ")
                     && message.contains(&format!(" of `{name}` expects "))
