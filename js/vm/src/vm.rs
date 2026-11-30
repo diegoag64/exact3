@@ -234,6 +234,8 @@ impl Realm {
             let body = &p.functions[func as usize];
             #[cfg(debug_assertions)]
             let seeded = self.general_dispatch();
+            #[cfg(all(test, debug_assertions))]
+            let seeded = seeded || self.general_loop;
             #[cfg(debug_assertions)]
             let record_words = self.seeded(counts::Seed::RecordWord);
             // From fuel schedule 7 a bitwise operator on numbers completes in
@@ -251,20 +253,13 @@ impl Realm {
                     self.frames.last_mut().unwrap().pc = pc;
                     return Err(Failure::Limit(LimitKind::Fuel));
                 }
-                let start = pc as usize;
-                let first = body.code[start];
-                if let Some(index) = first.reduction_index() {
-                    if self.reduce_bytes(&body.reductions[index], base).is_some() {
-                        #[cfg(debug_assertions)]
-                        counts::bump(&self.state.counts.reductions, 1);
-                        continue;
-                    }
-                }
-                let span = first.span().min(self.remaining) as usize;
-                let mut cold = None;
-                let mut used = span;
-                let mut extra = 0;
-                let mut end = span;
+                // One run: every instruction completed here, through
+                // branches, until one needs the general path or the fuel is
+                // gone. `left` is the fuel not yet spent; the run debits what
+                // it used once, where it ends. A metered read reserves its
+                // surcharge before storing its answer.
+                let entry = self.remaining;
+                let mut left = entry;
                 // A string constant made earlier in the turn, while no
                 // collection has run since, is the answer the general path gives.
                 #[cfg(debug_assertions)]
@@ -278,42 +273,148 @@ impl Realm {
                 );
                 let turn_strings = state_strings_current(self)
                     .then_some((&self.constant_strings[..], self.string_generation));
+                // A realm seeded to check a key's kind before its bytes, or
+                // one whose every reservation collects, leaves computed reads
+                // to the general path that does so.
+                #[cfg(debug_assertions)]
+                let stressed = self.gc_stress;
+                #[cfg(not(debug_assertions))]
+                let stressed = false;
+                let general = self.seeded(counts::Seed::KeyBytes) || stressed;
+                #[cfg(test)]
+                let general = general || self.general_loop;
+                let keyed = (!general).then_some((&self.keyed, self.string_generation));
+                // The names made earlier in the turn answer `typeof` as the
+                // general path would.
+                let engine_names =
+                    turn_strings.is_some() && !self.seeded(counts::Seed::EngineNames);
+                #[cfg(not(test))]
+                let strings = true;
+                #[cfg(test)]
+                let strings = !self.string_steps_off && !self.general_loop;
+                // Whether the root the general path reserves for a computed
+                // key could not collect: nothing in a run allocates, so the
+                // answer, asked at the first computed read, holds to its end.
+                let mut room = None;
                 let state = &mut self.state;
                 let mut inline = ic::InlineReads::new(
                     &state.heap,
                     &state.attributes,
+                    &state.views,
                     state.object_proto,
                     &mut self.feedback,
                     body.site_row,
                     turn_strings,
+                    keyed,
                     #[cfg(debug_assertions)]
                     span_seeds,
                 );
-                let globals = &mut state.globals;
+                let names = engine_names.then_some(&self.names);
                 let regs = &mut self.regs[base..];
-                for (offset, &word) in body.code[start..start + span].iter().enumerate() {
-                    if offset == end {
-                        used = end;
-                        break;
+                let exit = loop {
+                    if left == 0 {
+                        break Exit::Spent;
                     }
+                    #[cfg(test)]
+                    if self.general_loop && left != entry {
+                        break Exit::Ran;
+                    }
+                    let word = body.code[pc as usize];
                     pc += 1;
+                    left -= 1;
+                    // A seeded realm completes one instruction a dispatch.
                     #[cfg(debug_assertions)]
-                    counts::bump(&state.counts.ops[word.opcode() as usize], 1);
+                    let word = if seeded || record_words {
+                        word.scalar()
+                    } else {
+                        word
+                    };
+                    #[cfg(test)]
+                    let word = if self.unfused { word.scalar() } else { word };
+                    #[cfg(debug_assertions)]
+                    if word.reduction_index().is_none() {
+                        counts::bump(&state.counts.ops[word.scalar().opcode() as usize], 1);
+                    }
                     #[cfg(debug_assertions)]
                     if (seeded && word.seeded_general()) || (record_words && word.reads_record()) {
-                        cold = Some(word);
-                        used = offset + 1;
-                        break;
+                        break Exit::General(word);
                     }
-                    if word.step(regs, globals, &state.heap, closure, &p.constants, &mut pc)
-                        || (word.rare() && word.step_rare(regs, helpers, bitwise, &mut pc))
-                    {
+                    #[cfg(debug_assertions)]
+                    let (first, before) = (pc as usize, left);
+                    #[cfg(test)]
+                    let (paid, at) = (left, pc);
+                    if word.step(
+                        regs,
+                        &mut state.globals,
+                        &state.heap,
+                        closure,
+                        &p.constants,
+                        &body.code,
+                        &mut pc,
+                        &mut left,
+                    ) {
+                        // The instructions a fused word completed after its
+                        // first are counted as their own words would be.
+                        #[cfg(debug_assertions)]
+                        for at in first..first + (before - left) as usize {
+                            let opcode = body.code[at].scalar().opcode();
+                            counts::bump(&state.counts.ops[opcode as usize], 1);
+                            counts::bump(&state.counts.fused, 1);
+                        }
+                        #[cfg(test)]
+                        if self.fused_unpaid {
+                            left = paid;
+                        }
+                        // Seeded: a fused copy stopped by the fuel makes its
+                        // second copy anyway.
+                        #[cfg(test)]
+                        if self.fused_late_copy && left == 0 && pc == at {
+                            word.seeded_second_copy(regs);
+                        }
                         continue;
+                    }
+                    let word = word.scalar();
+                    if word.rare() && word.step_rare(regs, helpers, bitwise, &mut pc) {
+                        continue;
+                    }
+                    #[cfg(test)]
+                    if self.general_loop {
+                        break Exit::General(word);
                     }
                     let read = if word.loads_constant() {
                         inline.constant(word, &p.constants)
+                    } else if strings && word.reads_strings() {
+                        let read = word.step_string(
+                            regs,
+                            &state.heap,
+                            names,
+                            left,
+                            #[cfg(debug_assertions)]
+                            work::Pending {
+                                reading: &self.work_reading,
+                                spent: state.fuel.saturating_add(entry - left),
+                            },
+                            #[cfg(test)]
+                            (self.string_seed == 4),
+                        );
+                        #[cfg(test)]
+                        let read = read.map(|(dest, value, fuel)| match self.string_seed {
+                            1 => (dest, value, 0),
+                            2 if value.as_bool().is_some() => {
+                                (dest, V::bool(value != V::bool(true)), fuel)
+                            }
+                            3 if value.as_bool().is_none() => (dest, V::UNDEFINED, fuel),
+                            _ => (dest, value, fuel),
+                        });
+                        read
                     } else {
-                        let read = inline.execute(word, regs);
+                        if room.is_none() && word.computed_read() {
+                            let wanted = charged!(self, state, base + regs.len()).checked_add(8);
+                            room = Some(wanted.is_some_and(|v| {
+                                v <= state.limits.heap_bytes && v as u64 <= state.threshold
+                            }));
+                        }
+                        let read = inline.execute(word, regs, room == Some(true));
                         #[cfg(debug_assertions)]
                         if read.is_some() {
                             counts::bump(&state.counts.inline_reads, 1);
@@ -321,30 +422,58 @@ impl Realm {
                         read
                     };
                     if let Some((dest, value, fuel)) = read {
-                        if fuel > self.remaining - (offset as u64 + 1) - extra {
-                            self.frames.last_mut().unwrap().pc = pc;
-                            self.spend(self.remaining)?;
-                            return Err(Failure::Limit(LimitKind::Fuel));
+                        if fuel > left {
+                            break Exit::Short;
                         }
-                        extra += fuel;
-                        end = (span as u64).min(self.remaining - extra) as usize;
+                        left -= fuel;
                         regs[dest] = value;
                         continue;
                     }
-                    cold = Some(word);
-                    used = offset + 1;
-                    break;
-                }
-                // The span reserves its instruction fuel before dispatch. The
-                // metered reads also reserve their surcharge before storing the answer.
+                    break Exit::General(word);
+                };
                 #[cfg(test)]
                 {
                     self.block_debits += 1;
                 }
-                self.spend(used as u64 + extra)?;
-                let Some(word) = cold else { continue };
+                let word = match exit {
+                    // Nothing is left for the next instruction: the turn ends
+                    // at it, with all its fuel spent.
+                    Exit::Spent => {
+                        self.spend(entry)?;
+                        continue;
+                    }
+                    // A surcharge the fuel cannot cover ends the turn after
+                    // its instruction, with all its fuel spent.
+                    Exit::Short => {
+                        self.frames.last_mut().unwrap().pc = pc;
+                        self.spend(self.remaining)?;
+                        return Err(Failure::Limit(LimitKind::Fuel));
+                    }
+                    #[cfg(test)]
+                    Exit::Ran => {
+                        self.spend(entry - left)?;
+                        continue;
+                    }
+                    Exit::General(word) => word,
+                };
+                if let Some(index) = word.reduction_index() {
+                    // A reduction is tried with the fuel its own word has not
+                    // yet taken, and answers before that word is counted.
+                    self.spend(entry - left - 1)?;
+                    if self.reduce_bytes(&body.reductions[index], base).is_some() {
+                        #[cfg(debug_assertions)]
+                        counts::bump(&self.state.counts.reductions, 1);
+                        pc -= 1;
+                        continue;
+                    }
+                    #[cfg(debug_assertions)]
+                    counts::bump(&self.state.counts.ops[word.opcode() as usize], 1);
+                    self.spend(1)?;
+                } else {
+                    self.spend(entry - left)?;
+                }
                 self.frames.last_mut().unwrap().pc = pc;
-                if self.store_hit(word, base, body.site_row)? {
+                if self.store_hit(word, base, body.site_row)? || self.add_hit(word, base)? {
                     continue;
                 }
                 let inst = body.unpack(word);
@@ -996,26 +1125,16 @@ impl Realm {
             }
             TypeOf => {
                 let v = reg(b);
-                let name = if v.native().is_some() || v.typed_id().is_some() {
-                    "function"
-                } else if v.as_bool().is_some() {
-                    "boolean"
-                } else if v.as_number().is_some() {
-                    "number"
-                } else if v == V::UNDEFINED {
-                    "undefined"
+                let name = match dispatch::type_name(v) {
+                    Some(name) => name,
+                    None if self.proxy_flags(v) & 1 != 0 => "function",
+                    None => "object",
+                };
+                #[cfg(all(test, debug_assertions))]
+                let name = if self.general_loop {
+                    loop_differential::reference::type_name(self, v)
                 } else {
-                    match v.reference() {
-                        Some((K::String, _)) => "string",
-                        Some((K::BigInt, _)) => "bigint",
-                        Some((K::Proxy, _)) if self.proxy_flags(v) & 1 != 0 => "function",
-                        Some((
-                            K::Closure | K::Class | K::NativeFn | K::BuiltinFn | K::BoundFn,
-                            _,
-                        )) => "function",
-                        Some((K::Symbol, _)) => "symbol",
-                        _ => "object",
-                    }
+                    name
                 };
                 self.name_string(name.as_bytes())?
             }
@@ -1031,6 +1150,19 @@ impl Realm {
         self.regs[base + a as usize] = value;
         Ok(Control::Next)
     }
+}
+
+/// How a run of the loop ends.
+enum Exit {
+    /// No fuel is left before the next instruction.
+    Spent,
+    /// A surcharge exceeds the fuel left after its instruction.
+    Short,
+    /// The instruction goes to the general path.
+    General(dispatch::Word),
+    /// The general path's reference ran one instruction.
+    #[cfg(test)]
+    Ran,
 }
 
 /// Whether the turn's string constants answer as `constant_string` would,

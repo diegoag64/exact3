@@ -1,5 +1,25 @@
 #![forbid(unsafe_code)]
 //! Session-owned register VM (LLP 1189).
+
+/// What a realm charges, with `$state` its state and `$regs` registers in
+/// use: `Realm::charged`, and the run loop's, which holds the registers
+/// and the state's fields while it asks.
+macro_rules! charged {
+    ($realm:ident, $state:expr, $regs:expr) => {
+        $state.charge().saturating_add(
+            8 * ($regs + $realm.roots.len() + $realm.kept.len() + $realm.posted.len())
+                + 48 * $realm.frames.len()
+                + 24 * $realm.constructors.len()
+                + 16 * $realm.resumptions.len()
+                + suspension::Delivery::BYTES * $realm.deliveries.len()
+                + classes::DerivedFields::BYTES * $realm.derived_fields.len()
+                + $realm.scratch
+                + 48 * $realm.thrown_values.len()
+                + 32 * $realm.jobs.len(),
+        )
+    };
+}
+
 mod atoms;
 mod bytecode;
 mod call;
@@ -264,6 +284,49 @@ pub struct Realm {
     limit_message: Option<String>,
     #[cfg(test)]
     block_debits: usize,
+    /// Dispatches every fused word as its first instruction alone, so a
+    /// test can hold the fused run to the instructions' own.
+    #[cfg(test)]
+    unfused: bool,
+    /// A seeded dispatcher's fused words take fuel for their first
+    /// instruction alone, so the check can be seen to refuse it.
+    #[cfg(test)]
+    fused_unpaid: bool,
+    /// A seeded dispatcher's fused copy stopped by the fuel makes its
+    /// second copy anyway, so the check can be seen to refuse it.
+    #[cfg(test)]
+    fused_late_copy: bool,
+    /// Leaves every string comparison and `typeof` to the general path, the
+    /// run loop's string steps' reference.
+    #[cfg(test)]
+    string_steps_off: bool,
+    /// Seeds a string step: 1 takes no fuel, 2 inverts an equality, 3
+    /// names no type, 4 compares before checking its surcharge.
+    #[cfg(test)]
+    string_seed: u8,
+    /// The general path of the run loop, the differential's reference:
+    /// every run completes one instruction, no fused word, string step or
+    /// remembered read completes in the loop.
+    #[cfg(test)]
+    general_loop: bool,
+    /// At a limit, each frame's function and index and the registers, as
+    /// they stood before `finish` cleared them.
+    #[cfg(test)]
+    cut: Option<(Vec<(u32, u32)>, Vec<u64>)>,
+    /// The charge each reservation asked for, and again after the
+    /// collection it made.
+    #[cfg(test)]
+    asked: Vec<usize>,
+    /// The collections run, and whether any filled its mark stack, which
+    /// the mark reserve the heap limit sets bounds.
+    #[cfg(test)]
+    collections: std::cell::Cell<(u32, bool)>,
+    /// Seeds the run loop's side of its differential: 1 calls a proxy's
+    /// `has` trap twice when a computed `in` misses past the receiver, 2
+    /// drops the key's root from a remembered add of a symbol, 3 marks with
+    /// the mark reserve of a heap limit 256 bytes lower.
+    #[cfg(test)]
+    loop_seed: u8,
     /// A seeded implementation's debits: 1 charges as written, 0 removes every
     /// debit, so a cost check can be seen to refuse uncharged work.
     #[cfg(test)]
@@ -394,6 +457,26 @@ impl Realm {
             #[cfg(test)]
             block_debits: 0,
             #[cfg(test)]
+            unfused: false,
+            #[cfg(test)]
+            fused_unpaid: false,
+            #[cfg(test)]
+            fused_late_copy: false,
+            #[cfg(test)]
+            string_steps_off: false,
+            #[cfg(test)]
+            string_seed: 0,
+            #[cfg(test)]
+            general_loop: false,
+            #[cfg(test)]
+            cut: None,
+            #[cfg(test)]
+            asked: Vec::new(),
+            #[cfg(test)]
+            collections: Default::default(),
+            #[cfg(test)]
+            loop_seed: 0,
+            #[cfg(test)]
             debit_scale: 1,
             #[cfg(test)]
             without_annex_b: false,
@@ -443,17 +526,14 @@ impl Realm {
         })
     }
     fn charged(&self) -> usize {
-        self.state.charge().saturating_add(
-            8 * (self.regs.len() + self.roots.len() + self.kept.len() + self.posted.len())
-                + 48 * self.frames.len()
-                + 24 * self.constructors.len()
-                + 16 * self.resumptions.len()
-                + suspension::Delivery::BYTES * self.deliveries.len()
-                + classes::DerivedFields::BYTES * self.derived_fields.len()
-                + self.scratch
-                + 48 * self.thrown_values.len()
-                + 32 * self.jobs.len(),
-        )
+        charged!(self, self.state, self.regs.len())
+    }
+    /// Whether a realm seeded to walk every computed key, the reference of
+    /// the keyed and run-loop differentials, tests and stores a key by the
+    /// general property path rather than by the keyed helpers.
+    #[inline(always)]
+    fn reference_path(&self) -> bool {
+        self.seeded(counts::Seed::KeyedWalk)
     }
     fn spend(&mut self, amount: u64) -> Run<()> {
         #[cfg(debug_assertions)]
@@ -477,10 +557,20 @@ impl Realm {
             self.stress_collect(extra, old)?;
         }
         let wanted = |r: &Self| r.charged().checked_add(additional(r));
+        #[cfg(test)]
+        {
+            let asked = wanted(self).unwrap_or(usize::MAX);
+            self.asked.push(asked);
+        }
         if wanted(self)
             .is_none_or(|v| v > self.state.limits.heap_bytes || v as u64 > self.state.threshold)
         {
             self.collect_roots(extra, old)?;
+            #[cfg(test)]
+            {
+                let asked = wanted(self).unwrap_or(usize::MAX);
+                self.asked.push(asked);
+            }
             if wanted(self).is_none_or(|v| v > self.state.limits.heap_bytes) {
                 return Err(oom());
             }
@@ -658,6 +748,11 @@ impl Realm {
         }
     }
     fn finish<T>(&mut self, result: Run<T>) -> Run<T> {
+        #[cfg(test)]
+        if let Err(Failure::Limit(_)) = &result {
+            let frames = self.frames.iter().map(|f| (f.func, f.pc)).collect();
+            self.cut = Some((frames, self.regs.iter().map(|v| v.bits()).collect()));
+        }
         if let Err(Failure::Limit(kind)) = &result {
             self.limit_message = Some(self.describe_limit(*kind));
             self.retired = true;
@@ -712,10 +807,14 @@ mod hardening_tests;
 mod holder_tests;
 #[cfg(test)]
 mod literal_tests;
+#[cfg(all(test, debug_assertions))]
+mod loop_differential;
 #[cfg(test)]
 mod relocation_tests;
 #[cfg(test)]
 mod scratch_tests;
+#[cfg(test)]
+mod string_step_tests;
 #[cfg(all(test, debug_assertions))]
 mod suspension_tests;
 #[cfg(test)]

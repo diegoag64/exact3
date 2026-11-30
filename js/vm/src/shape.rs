@@ -588,7 +588,7 @@ impl Realm {
                 return Ok(slot);
             }
         }
-        let before = self.state.fuel;
+        let before = self.remaining;
         #[cfg(debug_assertions)]
         if self.seeded(counts::Seed::NameUnpaid) {
             let mut meter = meter!(self);
@@ -600,7 +600,7 @@ impl Realm {
         let mut meter = meter!(self);
         let slot = self.state.shapes.name_slot(shape, name, atom, &mut meter)?;
         if let Some(key) = key {
-            self.walks.put(shape.0, key, slot, self.state.fuel - before);
+            self.walks.put(shape.0, key, slot, before - self.remaining);
         }
         Ok(slot)
     }

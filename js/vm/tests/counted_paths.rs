@@ -534,14 +534,15 @@ const LAWS: &[Law] = &[
         seeds: &[Seed::FieldDefine, Seed::FieldLookup],
     },
     // A method call on an instance reads its storage and prototype with a
-    // lookup each: an iteration takes at most 22.5 lookups (22 measured;
-    // checking the instance's kind first takes 23).
+    // lookup each: an iteration takes at most 20.5 lookups (20 measured, the
+    // built-in function's own slot read in the run loop; checking the
+    // instance's kind first takes 21).
     Law {
         name: "handle lookups of an instance's method call",
         sizes: [64, 512],
         read: |n, seed| {
             let lookups = counted(METHODS, n, seed, |c| c.handle_lookups.get());
-            (lookups, 45 * n as u64 / 2 + 16)
+            (lookups, 41 * n as u64 / 2 + 16)
         },
         seeds: &[Seed::InstanceRead],
     },

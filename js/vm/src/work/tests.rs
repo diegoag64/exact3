@@ -582,6 +582,42 @@ fn seeded_operations_pay_before_work() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// The run loop's string step pays before it compares, on the loop's own
+/// path: with one unit left, two distinct equal strings of 768 bytes stop
+/// the call before a byte is compared, and with ample fuel the step's work
+/// is paid as it is done, the instruction never leaving the loop. Seeded:
+/// the step that compares, then checks its surcharge, is refused.
+#[test]
+fn seeded_a_string_step_that_compares_before_paying_is_refused() {
+    for (seed, budget, refused) in [(0, 1, false), (0, 1000, false), (4, 1, true)] {
+        let (mut r, args, expected) = fixture(Entry::Opcode(Op::StrictEq), Case::StringEqual, 768);
+        r.string_seed = seed;
+        r.remaining = budget;
+        r.work_reading.set(Some(Reading {
+            start: r.state.fuel,
+            ..Reading::default()
+        }));
+        let result = r.run(0, V::UNDEFINED, &args, &mut Local);
+        let reading = r.work_reading.get().unwrap();
+        let want = if budget == 1 {
+            Err(Failure::Limit(LimitKind::Fuel))
+        } else {
+            Ok(expected)
+        };
+        assert_eq!(result, want, "seed {seed} at {budget}");
+        assert_eq!(
+            reading.unpaid != 0,
+            refused,
+            "seed {seed} at {budget}: {reading:?}"
+        );
+        if budget > 1 {
+            assert_eq!(reading.work, 768);
+        }
+        let general = r.state.counts.general[Op::StrictEq as usize].get();
+        assert_eq!(general, 0, "the comparison left the loop");
+    }
+}
+
 /// The instructions whose work grows with a size, and the sizes read: a
 /// function's captures, the fields of a literal's or a class's run, the
 /// properties a spread copies, and the rows one step of the engine visits.

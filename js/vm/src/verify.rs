@@ -454,7 +454,7 @@ fn verify(bytes: &[u8], linked: u32, checkpoint: bool) -> Checked<VerifiedByteco
             .map(|inst| Word::pack(inst, &mut wide))
             .collect();
         let reductions = Reduction::lower(&code, &mut words);
-        Word::set_spans(&mut words);
+        Word::fuse(&code, &mut words, fuel_version >= 7);
         functions.push(Body {
             sites,
             site_row,

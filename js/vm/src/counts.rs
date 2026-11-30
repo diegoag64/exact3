@@ -34,6 +34,9 @@ pub struct Counts {
     /// of `reductions`.
     pub ops: Vec<Cell<u64>>,
     pub reductions: Cell<u64>,
+    /// Instructions a fused word completed after its first: the dispatches
+    /// that fusing saved.
+    pub fused: Cell<u64>,
     /// Named reads answered by the dispatcher's inline path.
     pub inline_reads: Cell<u64>,
     /// Instructions the dispatcher sent down the general path, by opcode.
@@ -113,6 +116,7 @@ impl Default for Counts {
         Self {
             ops: vec![Cell::new(0); 256],
             reductions: Cell::new(0),
+            fused: Cell::new(0),
             inline_reads: Cell::new(0),
             general: vec![Cell::new(0); 256],
             calls: Default::default(),
@@ -441,7 +445,8 @@ pub enum Seed {
     /// A remembered `instanceof` check holds whatever became of the
     /// prototypes its lookup visited (wrong).
     InstanceChainUnchecked,
-    /// A computed key is looked up by walking at every read.
+    /// A computed key is looked up by walking at every read, and `in` and a
+    /// computed store on an ordinary object take the general property path.
     KeyedWalk,
     /// A remembered computed read through a prototype ignores the epoch
     /// (wrong).
@@ -452,6 +457,15 @@ pub enum Seed {
     /// A read site's remembered entry and the span's remembered reads miss,
     /// so every named read and store takes the general path's walk.
     SiteMiss,
+    /// A computed read or `in` the span could answer from a remembered walk
+    /// leaves it, and the general path answers from the realm's table.
+    KeyedWords,
+    /// A property read of an array, map, set or built-in function is
+    /// walked at every read.
+    KindReads,
+    /// A computed store that adds a field takes the general path at every
+    /// store.
+    KeyedAdds,
 }
 
 impl super::Realm {
@@ -488,7 +502,8 @@ impl super::Realm {
 
     /// Development only: every remembered answer of the property path
     /// misses (a read site's entry, the span's reads, a shape walk, a store,
-    /// a computed key and an `instanceof` check), and names are compared by
+    /// a computed key, read in the span or out of it or added, a read by a
+    /// receiver's kind and an `instanceof` check), and names are compared by
     /// their bytes, so the general path answers every access.
     #[cfg(debug_assertions)]
     pub fn refuse_remembered(&mut self) {
@@ -499,6 +514,9 @@ impl super::Realm {
             Seed::GeneralStores,
             Seed::InstanceLookups,
             Seed::KeyedWalk,
+            Seed::KeyedWords,
+            Seed::KindReads,
+            Seed::KeyedAdds,
         ] {
             self.seed(site)
         }
