@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
+#[path = "build/collection.rs"]
+mod collection;
 #[path = "build/digest.rs"]
 mod format_digest;
 
@@ -538,6 +540,7 @@ fn main() {
     let value: serde_json::Value = serde_json::from_str(&text).expect("format.json parses");
     let schema: Schema = serde_json::from_value(value.clone()).expect("format.json shape");
     validate(&schema);
+    collection::generate(&schema);
     // Only format declarations define compatibility: discard keys beginning
     // with `_` at every depth before hashing, so prose edits preserve it.
     let extension = &schema.tables.last().expect("format extension").name;
@@ -1492,7 +1495,6 @@ fn main() {
     let _ = writeln!(w, "        Ok(())");
     let _ = writeln!(w, "    }}");
     let _ = writeln!(w, "}}");
-
     let out = Path::new(&std::env::var("OUT_DIR").unwrap()).join("format.rs");
     std::fs::write(out, w).unwrap();
 }

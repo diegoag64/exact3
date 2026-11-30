@@ -1184,3 +1184,5 @@ impl Plan {
             .any(|row| self.str(row.word) == word && row.platforms & bit != 0)
     }
 }
+
+pub mod collection;
