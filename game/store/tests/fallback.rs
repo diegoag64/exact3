@@ -416,8 +416,11 @@ fn as_refused(with: bool) -> Vec<u32> {
 /// A query that writes every row of the source (a dense run) meets a query of
 /// the column read through it, in either order: the refusal says to end the
 /// first, and suggests no filter, which no filter could follow here. Ended
-/// first, the read and then the same write run, and write what the refused
-/// code, run with its holds unchecked, writes.
+/// first, the read and then the same write run. With its holds unchecked the
+/// refused code is refused still, by the same row and before the read reaches
+/// a row: a slice is the store's own reference for the whole of its call, and
+/// no fault lets a second hold meet it. What it meant is what it writes with
+/// the write made by rows, whose guards the unchecked run can keep apart.
 #[test]
 fn a_hold_on_every_row_is_told_to_end_the_first() {
     let dense = |s: &Store, filtered: bool| {
@@ -452,14 +455,26 @@ fn a_hold_on_every_row_is_told_to_end_the_first() {
     });
     assert_eq!(ended, [11, 21, 31]);
     #[cfg(debug_assertions)]
-    assert_eq!(
-        sources_after(|s, _| {
-            // SAFETY: the inner query reads no row the run's slice reaches.
+    {
+        for filtered in [false, true] {
+            let found = refusal(|s, _| {
+                // SAFETY: no guard is dereferenced under the fault.
+                unsafe { s.work().inject_unsound(Fault::NoQueryHoldCheck) };
+                dense(s, filtered)
+            });
+            names_both(&found, &phrases).unwrap();
+        }
+        let by_rows = sources_after(|s, _| {
+            // SAFETY: each row's guard is dereferenced after the inner query,
+            // whose items are dropped, has ended.
             unsafe { s.work().inject_unsound(Fault::NoQueryHoldCheck) };
-            dense(s, false)
-        }),
-        ended
-    );
+            s.query::<&mut Source>().for_each(|mut v| {
+                s.query::<&DerivedVal>().for_each(|_| {});
+                v.0 += 1;
+            })
+        });
+        assert_eq!(by_rows, ended);
+    }
     // Two row queries: the same advice, though a filter parts them.
     let two = refusal(|s, _| {
         s.query::<(&mut Source, &Tag)>().for_each(|_| {

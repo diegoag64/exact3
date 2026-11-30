@@ -181,28 +181,81 @@ pub type Program = Vec<Step>;
 pub const OUTER: u32 = 1;
 pub const INNER: u32 = 100;
 
+/// The access as an unchecked run makes it: a query is replayed by `iter`,
+/// whose items are read and dropped before the access inside it runs. A row
+/// that `for_each` or `for_each_entity` yields is its closure's argument, a
+/// reference no caller can end before the call returns, and a slice is the
+/// store's own reference for the whole of its call, which no fault lets a
+/// second access reach: neither has an unchecked run that keeps the faults'
+/// contract.
+fn by_rows(a: &Access) -> Access {
+    match a {
+        Access::Query { shape, filters, .. } => Access::Query {
+            shape: *shape,
+            filters: filters.clone(),
+            way: Way::Iter,
+        },
+        a => a.clone(),
+    }
+}
+
+/// The first row of each run a dense traversal makes of the world, alone and
+/// under every check: where a replay by rows runs what the traversal runs
+/// inside it.
+fn firsts(world: &World, shapes: &[Shape], dense: &Access) -> Vec<u32> {
+    let (s, es) = world.store();
+    let mut firsts = Vec::new();
+    access(&s, &es, shapes, dense, 0, None, &mut |at| firsts.extend(at));
+    firsts
+}
+
 /// Runs a program on the world's store and returns the state after it.
 pub fn run(world: &World, shapes: &[Shape], program: &Program, suppressed: bool) -> State {
     let (s, es) = world.store();
     if suppressed {
-        // SAFETY: the generator's programs read no value a refused write
-        // reaches while it is written: each item is read and dropped at once.
+        // SAFETY: the generator's programs dereference no guard while another
+        // reference to its row lives: every query is replayed by `iter`
+        // (`by_rows`), each item is read and dropped before the access inside
+        // it runs, and a tuple's terms are read before one is written.
         unsafe {
             s.work().inject_unsound(Fault::NoHoldCheck);
             s.work().inject_unsound(Fault::NoQueryHoldCheck);
         }
     }
     for step in program {
-        let mut visits = Vec::new();
-        let mut inside = |at: Option<u32>| match (&step.inner, step.deferred) {
-            (Some((inner, delta)), false) => {
-                access(&s, &es, shapes, inner, *delta, at, &mut |_| {})
-            }
-            (Some(_), true) => visits.push(at),
-            (None, _) => {}
+        let way = |a: &Access| match a {
+            Access::Query { way, .. } => Some(*way),
+            _ => None,
         };
-        access(&s, &es, shapes, &step.access, step.delta, None, &mut inside);
-        if let Some((inner, delta)) = &step.inner {
+        // A replay by `iter` names each row's entity: `for_each` names none,
+        // and a dense traversal the first of each run.
+        let unnamed = suppressed && way(&step.access) == Some(Way::Each);
+        let replayed = suppressed && way(&step.access) == Some(Way::Run);
+        let runs = (replayed && step.inner.is_some()).then(|| firsts(world, shapes, &step.access));
+        let (outer, inner) = match suppressed {
+            true => (
+                by_rows(&step.access),
+                step.inner.as_ref().map(|(a, delta)| (by_rows(a), *delta)),
+            ),
+            false => (step.access.clone(), step.inner.clone()),
+        };
+        let mut visits = Vec::new();
+        let mut inside = |at: Option<u32>| {
+            let at = at.filter(|_| !unnamed);
+            let begins = |runs: &Vec<u32>| at.is_some_and(|at| runs.contains(&at));
+            if !runs.as_ref().is_none_or(begins) {
+                return;
+            }
+            match (&inner, step.deferred) {
+                (Some((inner, delta)), false) => {
+                    access(&s, &es, shapes, inner, *delta, at, &mut |_| {})
+                }
+                (Some(_), true) => visits.push(at),
+                (None, _) => {}
+            }
+        };
+        access(&s, &es, shapes, &outer, step.delta, None, &mut inside);
+        if let Some((inner, delta)) = &inner {
             for at in visits {
                 access(&s, &es, shapes, inner, *delta, at, &mut |_| {});
             }

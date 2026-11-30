@@ -536,8 +536,11 @@ impl Holding {
     /// query whose refusal was caught is refused again and never iterates under
     /// part of its holds. A plan that writes a column it also reads through is
     /// refused before it takes one. With `whole`, a written column is held whole, as a
-    /// dense traversal lends rows the query's shape does not name. One body for
-    /// every query's type: it reads nothing of the terms' types.
+    /// dense traversal lends rows the query's shape does not name, and its plan
+    /// and its holds are checked whatever fault is injected: the slices it lends
+    /// are the store's own references, which no caller can keep apart from a
+    /// second one. One body for every query's type: it reads nothing of the
+    /// terms' types.
     #[inline(never)]
     fn take(&mut self, store: &Store, plan: &Plan, at: At, whole: bool) {
         if self.held > 0 && (self.whole || !whole) {
@@ -545,6 +548,7 @@ impl Holding {
         }
         self.release();
         store.shared.whole();
+        let lends = whole && plan.mutable != 0;
         let whole = whole && !store.work().fault(Fault::DenseShapeHold);
         self.whole = whole;
         let (work, shape) = (store.work(), plan.shape(store));
@@ -555,7 +559,7 @@ impl Holding {
             (0..plan.len)
                 .any(|i| plan.mutable >> i & 1 == 0 && std::ptr::eq(plan.column(i), column))
         };
-        let check = !work.fault(Fault::NoQueryHoldCheck);
+        let check = lends || !work.fault(Fault::NoQueryHoldCheck);
         if let Some((read, held, door)) = plan.own().filter(|_| check) {
             refusal::through(held, read, false, door, None, at, None);
         }

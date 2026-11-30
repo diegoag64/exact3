@@ -47,26 +47,48 @@ pub struct Shape {
     pub runs: Option<Runner>,
 }
 
-/// An item a row way yields: written by `delta`, or read.
-pub trait Touch {
-    fn touch(self, delta: u32);
+/// An item a row way yields: its rows are read, and what is left is its guards,
+/// to write. The read takes the item, so every row a term yielded has gone
+/// before a guard is written: a guard an unchecked run lets write such a row
+/// then writes it with no other reference to it alive.
+pub trait Touch: Sized {
+    type Guards: Write;
+    fn read(self) -> Self::Guards;
+}
+
+/// The guards of an item, written by `delta`.
+pub trait Write {
+    fn write(self, delta: u32);
+}
+
+impl Write for () {
+    fn write(self, _: u32) {}
+}
+
+impl<C: Val> Write for Mut<'_, C> {
+    fn write(mut self, delta: u32) {
+        self.add(delta);
+    }
 }
 
 impl<C: Val> Touch for &C {
-    fn touch(self, _: u32) {
+    type Guards = ();
+    fn read(self) {
         std::hint::black_box(self.get());
     }
 }
 
 impl<C: Val> Touch for Option<&C> {
-    fn touch(self, _: u32) {
+    type Guards = ();
+    fn read(self) {
         std::hint::black_box(self.map(Val::get));
     }
 }
 
-impl<C: Val> Touch for Mut<'_, C> {
-    fn touch(mut self, delta: u32) {
-        self.add(delta);
+impl<'w, C: Val> Touch for Mut<'w, C> {
+    type Guards = Mut<'w, C>;
+    fn read(self) -> Self {
+        self
     }
 }
 
@@ -97,10 +119,26 @@ macro_rules! tuples {
     };
 }
 
-tuples!(Touch; A 0);
-tuples!(Touch; A 0, B 1);
-tuples!(Touch; A 0, B 1, C 2);
-tuples!(Touch; A 0, B 1, C 2, D 3);
+macro_rules! rows {
+    ($($T:ident $i:tt),+) => {
+        impl<$($T: Touch),+> Touch for ($($T,)+) {
+            type Guards = ($($T::Guards,)+);
+            fn read(self) -> Self::Guards {
+                ($(self.$i.read(),)+)
+            }
+        }
+        impl<$($T: Write),+> Write for ($($T,)+) {
+            fn write(self, delta: u32) {
+                $(self.$i.write(delta);)+
+            }
+        }
+    };
+}
+
+rows!(A 0);
+rows!(A 0, B 1);
+rows!(A 0, B 1, C 2);
+rows!(A 0, B 1, C 2, D 3);
 tuples!(TouchRun; A 0);
 tuples!(TouchRun; A 0, B 1);
 tuples!(TouchRun; A 0, B 1, C 2);
@@ -130,16 +168,16 @@ where
     let mut q = filtered(s.query::<Q>(), filters);
     match way {
         Way::Each => q.for_each(|item| {
-            item.touch(delta);
+            item.read().write(delta);
             visit(None)
         }),
         Way::Entity => q.for_each_entity(|e, item| {
-            item.touch(delta);
+            item.read().write(delta);
             visit(Some(e.index))
         }),
         Way::Iter => {
             for (e, item) in q.iter() {
-                item.touch(delta);
+                item.read().write(delta);
                 visit(Some(e.index));
             }
         }

@@ -244,6 +244,28 @@ fn a_dense_write_of_transforms_meeting_a_world_pose_query_is_told_to_end_the_fir
     assert_ne!(ended, after(|_, _| {}), "the edit writes");
 }
 
+/// A hierarchy read is of the links, a column of their own: a loop that writes
+/// transforms, by runs or by rows, lends no page of it, so an entity's parent
+/// and a root's children are read inside either.
+#[test]
+fn a_hierarchy_read_in_a_loop_that_writes_transforms_runs() {
+    let (mut sim, [root, _, child]) = world();
+    let mut seen = Vec::new();
+    sim.edit(|w| {
+        w.query::<(&mut Transform, &Node)>()
+            .for_each_run(|_, (t, _)| {
+                seen.push((w.parent(child), w.children(root).count()));
+                t.iter_mut().for_each(|t| t.0.translation.x += 1.0);
+            });
+        w.query::<&mut Transform>().for_each(|mut t| {
+            seen.push((w.parent(child), w.children(root).count()));
+            t.0.translation.x += 1.0;
+        });
+    });
+    assert!(seen.len() > 1, "both loops ran");
+    assert!(seen.iter().all(|&found| found == (Some(root), 3)));
+}
+
 /// Each refusal's fix, written as a game would follow it, runs, and writes the
 /// transforms the refused code meant to write.
 #[test]

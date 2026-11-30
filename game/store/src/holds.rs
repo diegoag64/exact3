@@ -5,6 +5,14 @@
 //! access scans the live holds, and conflicts with a query's only when its entity
 //! matches that query's shape, so reading another entity's component inside a loop
 //! over a mutable query works when that entity is outside the query's rows.
+//!
+//! A guard reaches its row when its caller dereferences it. A slice a dense
+//! traversal lends is the store's own reference, formed before the call it is
+//! lent to and live until that call returns, so no caller can keep a second
+//! reference apart from it. The hold a slice is lent under, on the whole of a
+//! written column, is therefore checked whatever fault is injected: it is
+//! refused where it meets any hold, and every hold that meets it is refused,
+//! before a reference to a row is formed (LLP 1183.005 P1).
 
 use crate::column::Column;
 use std::cell::RefCell;
@@ -107,6 +115,13 @@ struct Hold {
     via: *const Column,
 }
 
+/// Whether a hold lends slices: one for writing on every row of a column, which
+/// only a dense traversal takes.
+#[cfg(debug_assertions)]
+fn lends(row: u32, mutable: bool, shape: &Shape) -> bool {
+    mutable && row == ROWS && shape.len == 0
+}
+
 /// The live hold that refused another.
 pub(crate) struct Conflict {
     pub at: At,
@@ -137,7 +152,9 @@ pub(crate) struct Holds {
 impl Holds {
     /// Takes a hold on `row`, or on the rows of `shape` when `row` is [`ROWS`],
     /// for a read of `via` when this column is its fallback. With `check` false
-    /// the scan is skipped (a seeded fault).
+    /// (a seeded fault) the hold is taken over any that clashes with it but one:
+    /// a hold that lends slices is refused where it meets any hold, and every
+    /// hold that meets one is refused.
     pub fn acquire(
         &self,
         row: u32,
@@ -158,7 +175,18 @@ impl Holds {
                     (true, true) => !shape.disjoint(&h.shape),
                 }
         };
-        if let Some(slot) = stack.iter().position(|h| clash(&h)).filter(|_| check) {
+        let found = stack.iter().position(|h| clash(&h)).filter(|_| check);
+        // A release build has no fault: `check` is true there.
+        #[cfg(debug_assertions)]
+        let found = match check {
+            true => found,
+            false => {
+                let lent = lends(row, mutable, shape);
+                let lends = |h: &Hold| lent || lends(h.row, h.mutable, &h.shape);
+                stack.iter().position(|h| clash(&h) && lends(h))
+            }
+        };
+        if let Some(slot) = found {
             let h = &stack[slot];
             return Err(Conflict {
                 at: h.at,

@@ -45,8 +45,13 @@
 //!    other on its rows.** A [`Ref`] or a [`Mut`] owns a hold or is yielded under
 //!    its query's, and a slice a dense traversal lends ([`Query::for_each_run`])
 //!    is under its query's, on the whole of each written column, for one call,
-//!    over a page made this store's before the call. A query takes all of its
-//!    holds or none. Hashing, saving and
+//!    over a page made this store's before the call. A guard reaches its row
+//!    when its caller dereferences it; a slice is the store's own reference for
+//!    the whole of its call, so the hold it is lent under is checked whatever
+//!    fault is injected, before a reference to a row is formed: it is refused
+//!    where it meets any hold, and every hold that meets it is refused
+//!    (`tests/lent.rs`). A query takes all of its holds or none. Hashing,
+//!    saving and
 //!    [`Store::pages`] hold their whole column for reading, and refuse while a row
 //!    of it is held for writing. [`Term`], [`Fetch`] and [`Reads`] are sealed, so
 //!    no term outside this crate yields a reference. The faults that turn a check
