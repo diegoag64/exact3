@@ -97,6 +97,7 @@ pub struct NativeCut {
     stuck: Vec<Entry>,
     owner: Option<Rc<[u8]>>,
     masked: std::cell::Cell<usize>,
+    sampled: std::cell::Cell<usize>,
 }
 
 impl NativeCut {
@@ -258,15 +259,19 @@ impl NativeCut {
             bases.push(base);
         }
         let mut states = BTreeSet::new();
+        let mut sampled = 0;
         for base in &bases {
             for ops in self.variants() {
                 let crash = Crash {
                     base: base.clone(),
                     ops,
                 };
-                states.extend(crash.states(0x1172, BOUND, SAMPLES).images.into_keys());
+                let found = crash.states(0x1172, BOUND, SAMPLES);
+                sampled += usize::from(!found.exhaustive);
+                states.extend(found.images.into_keys());
             }
         }
+        self.sampled.set(self.sampled.get() + sampled);
         let mut names = BTreeSet::from([self.names.clone()]);
         for e in &self.pending {
             let mut new = Vec::new();
@@ -327,6 +332,12 @@ impl NativeCut {
     /// Images of sector masks `images` has produced so far.
     pub fn masked(&self) -> usize {
         self.masked.get()
+    }
+    /// Searches `images` has sampled so far because the pending writes had more histories
+    /// than it enumerates. While this is zero, every image that whole and cut-short pending
+    /// writes allow has been produced; the sector masks are a fixed family either way.
+    pub fn sampled(&self) -> usize {
+        self.sampled.get()
     }
     fn project(
         &self,
