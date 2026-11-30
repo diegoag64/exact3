@@ -99,8 +99,58 @@ pub struct CoreSession {
     timers: Vec<CapabilityRecord>,
     limits: Limits,
     table: table_work::TableWork,
+    /// The text bindings defined on each node, by the node's bits (`1190/binding-lifetime`).
+    text_bindings: directory::Directory<Vec<demand::CellId>>,
     #[cfg(debug_assertions)]
     counters: CoreCounters,
+    #[cfg(test)]
+    pub(crate) seeds: Seeds,
+}
+/// Defects the crate's unit tests seed, each undoing one repair a turn law guards
+/// (LLP 1190 C5.1). Aligned as the session is, so a release size subtracts it exactly.
+#[cfg(test)]
+#[derive(Default)]
+#[repr(align(8))]
+pub(crate) struct Seeds {
+    /// A removal keeps the text bindings that write its node.
+    pub keep_bindings: bool,
+    /// Every committed turn advances the head.
+    pub advance_quiet: bool,
+    /// A turn that stages a splice advances the head, whether or not an order changed.
+    pub splices_change: bool,
+    /// A node's record leaves out its border paint.
+    pub paint_blind: bool,
+    /// A keyed region mounts on any live slot.
+    pub any_mount: bool,
+    /// The next reservation in the index of text bindings is refused.
+    pub refuse_binding_index: bool,
+    /// A binding is defined before the index's reservation that can refuse it.
+    pub define_first: bool,
+    /// A binding can be defined on a node that is gone.
+    pub bind_dead: bool,
+    /// A removal leaves its node's entry in the index of text bindings.
+    pub keep_index: bool,
+    /// A retain reads only whether the node is live, not whether its removal is staged.
+    pub retain_staged: bool,
+    /// A binding takes no holder past its first.
+    pub retain_once: bool,
+    /// A removal ends only the first binding that writes its node.
+    pub release_first: bool,
+    /// A node's record leaves out its scroll bounds.
+    pub clip_blind: bool,
+    /// What a take does wrong: one field, so the seeds keep the session's size.
+    pub take: TakeSeed,
+}
+/// A seeded take.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TakeSeed {
+    #[default]
+    Sound,
+    /// It returns no revision.
+    Dropped,
+    /// Its revision's bytes leave out each border.
+    Unwritten,
 }
 impl CoreSession {
     /// The host supplies a distinct issuing id for each new session, including after restart.
@@ -125,8 +175,11 @@ impl CoreSession {
             timers: Vec::new(),
             limits: Limits::default(),
             table: Default::default(),
+            text_bindings: Default::default(),
             #[cfg(debug_assertions)]
             counters: CoreCounters::default(),
+            #[cfg(test)]
+            seeds: Seeds::default(),
         }
     }
     /// The session's table-work counters (development builds count; release keeps none).
@@ -175,6 +228,11 @@ impl CoreSession {
     pub fn reader(&self) -> ReaderProjection {
         self.scene.reader.clone()
     }
+    /// The border paint and scroll bounds the reader's record of a node carries, where it
+    /// has either.
+    pub fn reader_extended(&self, id: SlotId) -> Option<layout_seam::Extended> {
+        self.scene.reader.extended(id)
+    }
     pub fn counters(&self) -> CoreCounters {
         #[cfg(debug_assertions)]
         {
@@ -186,10 +244,20 @@ impl CoreSession {
         }
     }
     pub fn take_revision(&mut self) -> Option<PublishedRevision> {
-        self.scene.take(
+        #[cfg(test)]
+        if self.seeds.take == TakeSeed::Dropped {
+            return None;
+        }
+        let revision = self.scene.take(
             #[cfg(debug_assertions)]
             &mut self.counters,
-        )
+        );
+        #[cfg(test)]
+        let revision = revision.map(|mut r| {
+            r.delta.unwritten_border = self.seeds.take == TakeSeed::Unwritten;
+            r
+        });
+        revision
     }
     pub fn acknowledge(&mut self, epoch: u64) -> Result<(), CoreFault> {
         #[cfg(debug_assertions)]
@@ -307,10 +375,11 @@ impl CoreSession {
         let result = turn.fault.map_or(result, Err);
         let mut reader = self.scene.reader.clone();
         let mut pending = self.scene.pending.clone();
+        let mut changed = false;
         let prepared = result.and_then(|value| {
             self.settle_demand()?;
             self.flush_layout()?;
-            self.prepare(mark, epoch, &mut reader, &mut pending)?;
+            changed = self.prepare(mark, epoch, &mut reader, &mut pending)?;
             self.finish(cap, None).map_err(|error| match error {
                 CoreVerdict::Door(_) => CoreFault::StaleScope,
                 _ => CoreFault::ResourceExhausted,
@@ -321,14 +390,20 @@ impl CoreSession {
             Ok(value) => {
                 self.layout.commit(&mut self.layout_links.driver);
                 self.commit_demand();
-                reader.epoch = epoch;
-                #[cfg(debug_assertions)]
-                let before = reader.reclaims();
-                self.scene.reader = reader;
-                self.scene.pending = pending;
-                #[cfg(debug_assertions)]
-                self.table
-                    .count(|c| c.commit_reclaims += self.scene.reader.reclaims() - before);
+                // A turn that leaves every node and child order as it was keeps its head and
+                // its delta, so a base a host holds stays valid (`1190/quiet-head`).
+                #[cfg(test)]
+                let changed = changed || self.seeds.advance_quiet;
+                if changed {
+                    reader.epoch = epoch;
+                    #[cfg(debug_assertions)]
+                    let before = reader.reclaims();
+                    self.scene.reader = reader;
+                    self.scene.pending = pending;
+                    #[cfg(debug_assertions)]
+                    self.table
+                        .count(|c| c.commit_reclaims += self.scene.reader.reclaims() - before);
+                }
                 self.effects
                     .extend_from_slice(&self.scratch.effects[mark.effects..]);
                 self.timers.append(&mut self.scratch.timers);
@@ -378,13 +453,15 @@ impl CoreSession {
         }
         Ok(())
     }
+    /// Stage the turn's writes and splices into the next reader and delta, and say whether
+    /// they change it.
     fn prepare(
         &mut self,
         mark: Watermark,
         epoch: u64,
         reader: &mut ReaderProjection,
         pending: &mut Pending,
-    ) -> Result<(), CoreFault> {
+    ) -> Result<bool, CoreFault> {
         for batch in &self.scratch.splices {
             if batch.base != self.scene.splice_base() {
                 return Err(CoreFault::StaleBase);
@@ -397,6 +474,7 @@ impl CoreSession {
                 &mut self.counters,
             )?;
         }
+        let mut changed = self.orders_changed(epoch)?;
         for write in &self.scratch.writes[mark.writes..] {
             let id = match write {
                 Write::Create(id, _)
@@ -449,15 +527,30 @@ impl CoreSession {
             {
                 self.counters.settlement_row_visits += 1;
             }
+            let layout = self.layout.output(id);
+            let extended = layout.and(self.layout.extended(id));
+            #[cfg(test)]
+            let extended = extended.and_then(|mut e| {
+                let seeds = &self.seeds;
+                if seeds.paint_blind {
+                    e.border = Default::default();
+                }
+                if seeds.clip_blind {
+                    e.scroll = None;
+                }
+                (e.bits() != 0).then_some(e)
+            });
             let new = self.nodes.get(id).map(|(text, properties)| TextNode {
                 properties: properties.clone(),
                 id,
                 text: text.clone(),
-                layout: self.layout.output(id),
+                layout,
             });
-            if new == self.scene.reader.get(id) {
+            let extended = new.as_ref().and(extended);
+            if new == self.scene.reader.get(id) && extended == self.scene.reader.extended(id) {
                 continue;
             }
+            changed = true;
             let directed = new.as_ref().and_then(|n| n.layout?.parent).is_some();
             reader.set_directed(
                 id,
@@ -471,10 +564,12 @@ impl CoreSession {
                 #[cfg(debug_assertions)]
                 &mut self.counters,
             )?;
+            reader.set_extended(id, extended);
             pending.compose(
                 &self.scene.reader,
                 id,
                 new,
+                extended,
                 directed,
                 #[cfg(debug_assertions)]
                 &mut self.counters,
@@ -491,7 +586,7 @@ impl CoreSession {
             return Err(CoreFault::AllocationRefused);
         }
         self.effects.try_reserve(additional)?;
-        Ok(())
+        Ok(changed)
     }
 }
 
@@ -737,6 +832,7 @@ impl CoreSession {
                 &mut self.layout_links.driver,
             )?,
             Write::Remove(id) => {
+                self.end_bindings(*id)?;
                 self.detach_order(*id)?;
                 self.layout.unmount(
                     *id,
@@ -755,3 +851,7 @@ impl CoreSession {
 #[cfg(all(test, not(debug_assertions), target_pointer_width = "64"))]
 #[path = "../tests/release_observation/check.rs"]
 mod release_observation;
+
+#[cfg(test)]
+#[path = "../tests/turn_laws/seeded.rs"]
+mod turn_laws;

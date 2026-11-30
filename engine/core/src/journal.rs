@@ -23,6 +23,8 @@ pub(crate) struct TouchStamp {
 pub(crate) enum Undo {
     Ticket(crate::door::TicketPreimage),
     Keyed(crate::keyed::Collections, TouchStamp),
+    /// A node's entry in the index of text bindings, which a removal took out.
+    Binding(u64, Vec<CellId>),
     Demand(CellId, TouchStamp),
     Layout(u32, TouchStamp),
     LayoutPage(u32),
@@ -99,6 +101,16 @@ impl TxnJournal {
             self.record(Undo::Keyed(old.clone(), self.keyed_mark));
             self.keyed_mark = self.stamp;
         }
+        Ok(())
+    }
+    /// The entry a removal takes out of the index of text bindings.
+    pub(crate) fn binding_removed(
+        &mut self,
+        key: u64,
+        entry: Vec<CellId>,
+    ) -> Result<(), CoreFault> {
+        self.reserve_one()?;
+        self.record(Undo::Binding(key, entry));
         Ok(())
     }
     fn first(
@@ -216,6 +228,7 @@ impl TxnJournal {
                     session.keyed = old;
                     self.keyed_mark = previous;
                 }
+                Undo::Binding(key, entry) => session.text_bindings.put(key, entry),
                 Undo::Heads(h, previous) => {
                     session.arena.heads = h;
                     self.head_mark = previous;

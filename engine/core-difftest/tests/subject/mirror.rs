@@ -41,10 +41,11 @@ impl Mirror {
         let mut r = Bytes(bytes);
         while !r.0.is_empty() {
             let raw = r.take(1)?[0];
-            let tag = raw & 0x1f;
+            let tag = raw & 0x0f;
             let precision = raw & 0x20 != 0;
             let presentation = raw & 0x40 != 0;
-            if (precision || presentation) && !matches!(tag, 4 | 5 | 7) {
+            let extended = raw & 0x10 != 0;
+            if (precision || presentation || extended) && !matches!(tag, 4 | 5 | 7) {
                 return Err(format!("presentation on non-layout tag {tag}"));
             }
             if tag == 9 {
@@ -124,6 +125,17 @@ impl Mirror {
                                     return Err("invalid host geometry".into());
                                 }
                             }
+                        }
+                        // Under typography the first line's baseline follows the frame.
+                        #[cfg(exact_typography)]
+                        r.take(4)?;
+                        // A painted border, then scroll bounds, as the byte after says.
+                        if extended {
+                            let which = r.take(1)?[0];
+                            if which == 0 || which & !3 != 0 {
+                                return Err("malformed layout extension".into());
+                            }
+                            r.take(usize::from(which & 1) * 49 + usize::from(which & 2) * 10)?;
                         }
                     }
                     Some(text)

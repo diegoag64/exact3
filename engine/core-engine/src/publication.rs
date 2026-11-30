@@ -354,8 +354,9 @@ impl<'p> Sites<'p> {
         #[cfg(exact_native)]
         crate::native::field(sides, node, kind, site, row)?;
         let [x, y, width, height] = core.host_frame(row);
-        if let Some(style) = core.computed_style(row.id) {
-            if let Some(paint) = crate::border::paint(node, style)? {
+        let extended = core.reader_extended(row.id);
+        if let Some(e) = extended {
+            if let Some(paint) = crate::border::paint(node, e.border)? {
                 side(sides, paint);
             }
         }
@@ -400,9 +401,8 @@ impl<'p> Sites<'p> {
             None => (flags, None),
         };
         if flags & exact_scene::flag::SCROLLS != 0 && site.clips && !host.children.is_empty() {
-            let p = core
-                .scroll_port(row.id)
-                .ok_or("missing scrollport layout")?;
+            let layout = row.layout.ok_or("missing scrollport layout")?;
+            let p = layout.scroll_port(extended);
             side(sides, ClipRect::new(node, p.left, p.top, p.width, p.height));
         }
         let item = Node::new(

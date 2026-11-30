@@ -820,6 +820,20 @@ fn encoded_relative_font_refuses_a_nonfinite_point_size() {
     );
 }
 
+/// A laid-out record under typography carries its first line's baseline after the frame and
+/// before what follows it; the reader takes it there, so a laid-out root with no border,
+/// scroll bounds or properties has its root index read as its root index.
+#[test]
+fn a_laid_out_root_with_nothing_beside_its_frame_is_read_whole() {
+    let plan = contract::compile("component App\n  view\n    text \"word\"\n").unwrap();
+    let mut session = exact_core_link::boot(&plan, 1, Default::default()).unwrap();
+    let bytes = session.take_revision().unwrap().delta.encode().unwrap();
+    let mut mirror = mirror::Mirror::default();
+    mirror.apply(&bytes).unwrap();
+    let order = mirror.preorder().unwrap();
+    assert_eq!(order.iter().map(|n| n.1).collect::<Vec<_>>(), ["word"]);
+}
+
 #[cfg(exact_native)]
 #[test]
 fn native_field_handlers_and_missing_handlers_match_lean_dispatch() {

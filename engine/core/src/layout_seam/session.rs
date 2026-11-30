@@ -70,6 +70,17 @@ impl CoreSession {
     pub fn set_layout_driver(&mut self, driver: Option<Box<dyn LayoutDriver>>) {
         self.layout_links.driver = driver;
     }
+    /// A keyed region's parent is a container: a live slot laid out as a text, or not laid
+    /// out at all, is the wrong type (`1190/mount-container`).
+    pub(crate) fn require_region_parent(&self, id: SlotId) -> Result<(), CoreFault> {
+        #[cfg(test)]
+        if self.seeds.any_mount {
+            return Ok(());
+        }
+        self.layout
+            .require_container(id)
+            .map_err(|_| CoreFault::TypeMismatch)
+    }
     pub fn set_layout_factory(&mut self, factory: Option<LayoutDriverFactory>) {
         self.layout_links.driver = factory.map(|make| make());
     }
@@ -80,22 +91,17 @@ impl CoreSession {
     }
     /// The layout driver reported scrollport bounds on flush. A scroll reads only the settled row.
     pub fn scroll_port(&self, id: SlotId) -> Option<ScrollPort> {
-        let r = self.layout.rows.get(id)?;
-        let s = r.scroll.unwrap_or(ScrollBounds {
-            left: 0,
-            top: 0,
-            width: r.rect.width,
-            height: r.rect.height,
-            overflow_bottom: r.rect.height,
-        });
-        let height = points(s.height);
-        Some(ScrollPort {
-            left: points(s.left),
-            top: points(s.top),
-            width: points(s.width),
-            height,
-            maximum: (f64::from(s.overflow_bottom) / 64. - f64::from(s.height) / 64.).max(0.),
-        })
+        let output = self.layout.output(id)?;
+        Some(output.scroll_port(self.layout.extended(id)))
+    }
+    /// A node's settled layout record, as the next revision would publish it.
+    pub fn layout_output(&self, id: SlotId) -> Option<LayoutOutput> {
+        self.layout.output(id)
+    }
+    /// The border paint and scroll bounds settled beside a node's layout record, where it
+    /// has either.
+    pub fn layout_extended(&self, id: SlotId) -> Option<crate::layout_seam::Extended> {
+        self.layout.extended(id)
     }
     pub fn layout_counters(&self) -> LayoutCounters {
         self.layout.counters()

@@ -683,6 +683,38 @@ fn resolve_tokens(
     Ok(tokens)
 }
 
+/// A border as a host paints it, a side at a time from the top.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BorderPaint {
+    /// Each side's painted width as bits, zero where it is not painted.
+    pub widths: [u32; 4],
+    /// Each painted side's light and dark colour.
+    pub colours: [(u32, u32); 4],
+    /// The painted sides whose colour is a role, which a scene row cannot carry.
+    pub roles: u8,
+}
+impl BorderPaint {
+    pub fn painted(&self) -> bool {
+        self.widths != [0; 4]
+    }
+    /// Each side's width in points and its light and dark colour, as a host paints them;
+    /// `None` where no side is painted. A painted side whose colour is a role is refused,
+    /// because a scene row cannot carry a role. A product host publishes a paint by this
+    /// rule alone.
+    pub fn sides(&self) -> Result<Option<[(f32, u32, u32); 4]>, &'static str> {
+        if !self.painted() {
+            return Ok(None);
+        }
+        if self.roles != 0 {
+            return Err("border needs a scene colour role");
+        }
+        Ok(Some(core::array::from_fn(|i| {
+            let (light, dark) = self.colours[i];
+            (f32::from_bits(self.widths[i]), light, dark)
+        })))
+    }
+}
+
 /// Inherited presence and values used by the scene’s font and paragraph rows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TextPresentation {
@@ -875,6 +907,27 @@ impl ComputedStyle {
                 0.
             }
         })
+    }
+    /// The border a host paints, resolved as a paint is built from it: each painted side's
+    /// width and its light and dark colour. A side in the current colour takes the box's
+    /// colour where its author wrote one and is a role otherwise; an inset side takes its
+    /// shade, which is the same whatever the box's colour.
+    pub fn border_paint(&self) -> BorderPaint {
+        let mut paint = BorderPaint::default();
+        for (i, w) in self.painted_border().into_iter().enumerate() {
+            if w == 0. {
+                continue;
+            }
+            paint.widths[i] = w.to_bits();
+            if self.border_style[i] == 3 {
+                paint.colours[i] = named::INSET_SHADES[i];
+            } else if self.text.colour {
+                paint.colours[i] = (self.color, self.color);
+            } else {
+                paint.roles |= 1 << i;
+            }
+        }
+        paint
     }
     fn set_font_points(&mut self, size: f32) -> Result<(), CoreFault> {
         self.font_size = crate::layout_seam::point_units(size)?;

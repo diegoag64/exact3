@@ -280,11 +280,57 @@ pub struct LayoutOutput {
     pub direction: Direction,
     pub display: Display,
 }
+/// What a host is given beside a node's layout where the node has it, held apart from the
+/// record so that a node with neither pays nothing (`1190/quiet-head`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Extended {
+    /// The border a host paints, resolved to the widths and colours a paint is built
+    /// from, which can differ where the layout units do not.
+    pub border: BorderPaint,
+    /// The scroll port and extent the solver settled, from which a host's clip is built;
+    /// `None` where the box is its own port.
+    pub scroll: Option<ScrollBounds>,
+}
+impl Extended {
+    /// Bit 0 a painted border, bit 1 scroll bounds: the byte that follows a record's layout
+    /// where either is present.
+    pub(crate) fn bits(&self) -> u8 {
+        u8::from(self.border.painted()) | u8::from(self.scroll.is_some()) << 1
+    }
+    /// The bytes that follow a record's layout for these bits.
+    pub(crate) fn wire_size(bits: u8) -> usize {
+        usize::from(bits != 0) + usize::from(bits & 1) * 49 + usize::from(bits >> 1 & 1) * 20
+    }
+}
 impl LayoutOutput {
     pub(crate) fn wire_size(self) -> usize {
         38 + usize::from(self.precise.is_some()) * 20
             + usize::from(self.has_presentation()) * 5
             + usize::from(self.text.start != Default::default()) * 7
+            + usize::from(cfg!(exact_typography)) * 4
+    }
+    /// The first line's baseline in points as bits, which a host's text style is given.
+    #[cfg(exact_typography)]
+    pub fn first_line(self) -> u32 {
+        self.content_baseline
+    }
+    /// The clip a host draws a scroll container's children in and its furthest vertical
+    /// offset, from this record and the scroll bounds beside it.
+    pub fn scroll_port(self, extended: Option<Extended>) -> ScrollPort {
+        let s = extended.and_then(|e| e.scroll).unwrap_or(ScrollBounds {
+            left: 0,
+            top: 0,
+            width: self.rect.width,
+            height: self.rect.height,
+            overflow_bottom: self.rect.height,
+        });
+        ScrollPort {
+            left: points(s.left),
+            top: points(s.top),
+            width: points(s.width),
+            height: points(s.height),
+            maximum: (f64::from(s.overflow_bottom) / 64. - f64::from(s.height) / 64.).max(0.),
+        }
     }
     pub(crate) fn has_presentation(self) -> bool {
         self.text != Default::default() || self.relative || self.appearance != 0
@@ -345,6 +391,13 @@ impl LayoutRow {
             direction: self.style.direction,
             display: self.style.display,
         }
+    }
+    fn extended(&self) -> Option<Extended> {
+        let e = Extended {
+            border: self.style.border_paint(),
+            scroll: self.scroll,
+        };
+        (e.bits() != 0).then_some(e)
     }
 }
 #[derive(Default)]
@@ -421,6 +474,9 @@ impl LayoutSeam {
     }
     pub fn output(&self, id: SlotId) -> Option<LayoutOutput> {
         self.rows.get(id).map(LayoutRow::output)
+    }
+    pub fn extended(&self, id: SlotId) -> Option<Extended> {
+        self.rows.get(id).and_then(LayoutRow::extended)
     }
     pub fn style(&self, id: SlotId) -> Option<&ComputedStyle> {
         self.rows.get(id).map(|r| &r.style)
@@ -809,10 +865,12 @@ pub(crate) mod tests {
     use super::*;
     use crate::{CoreFault, CoreSession, CoreVerdict, RefusalCause};
 
+    /// Every box is 100 points wide at its declared height; a scroll box's port is inset
+    /// by its layout border.
     #[derive(Default)]
     pub(crate) struct MockDriver {
-        staged: Vec<(SlotId, i32)>,
-        committed: Vec<(SlotId, i32)>,
+        staged: Vec<(SlotId, i32, Option<i32>)>,
+        committed: Vec<(SlotId, i32, Option<i32>)>,
     }
     impl LayoutDriver for MockDriver {
         fn begin(&mut self) {
@@ -829,17 +887,19 @@ pub(crate) mod tests {
             &mut self,
             id: SlotId,
             _: Option<SlotId>,
-            _: LayoutKind,
+            kind: LayoutKind,
             style: &ComputedStyle,
             _: &str,
             _: Option<Constraints>,
         ) -> Result<(), CoreFault> {
             let h = style.height.length(0)?.unwrap_or(1024);
-            self.staged.push((id, h));
+            let border = style.border.length(0)?.unwrap_or(0);
+            self.staged
+                .push((id, h, (kind == LayoutKind::Scroll).then_some(border)));
             Ok(())
         }
         fn unmount(&mut self, id: SlotId) -> Result<(), CoreFault> {
-            self.staged.retain(|(k, _)| *k != id);
+            self.staged.retain(|(k, ..)| *k != id);
             Ok(())
         }
         fn place_before(
@@ -852,8 +912,10 @@ pub(crate) mod tests {
         }
         fn set_style(&mut self, id: SlotId, style: &ComputedStyle) -> Result<(), CoreFault> {
             let h = style.height.length(0)?.unwrap_or(1024);
-            if let Some(entry) = self.staged.iter_mut().find(|(k, _)| *k == id) {
+            let border = style.border.length(0)?.unwrap_or(0);
+            if let Some(entry) = self.staged.iter_mut().find(|(k, ..)| *k == id) {
                 entry.1 = h;
+                entry.2 = entry.2.map(|_| border);
             }
             Ok(())
         }
@@ -871,7 +933,7 @@ pub(crate) mod tests {
             _: &TextSource,
             emit: &mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
         ) -> Result<DriverStats, CoreFault> {
-            for &(id, h) in &self.staged {
+            for &(id, h, border) in &self.staged {
                 emit(LayoutDelta {
                     id,
                     rect: Rect {
@@ -883,7 +945,13 @@ pub(crate) mod tests {
                     baseline: h,
                     first_line: 0,
                     participates: true,
-                    scroll: None,
+                    scroll: border.map(|b| ScrollBounds {
+                        left: b,
+                        top: b,
+                        width: 6400 - 2 * b,
+                        height: h - 2 * b,
+                        overflow_bottom: h - b,
+                    }),
                 })?;
             }
             Ok(DriverStats::default())

@@ -309,6 +309,7 @@ fn minus(a: TableCounters, b: TableCounters) -> TableCounters {
         positions_shifted: a.positions_shifted - b.positions_shifted,
         positions_visited: a.positions_visited - b.positions_visited,
         whole_projections: a.whole_projections - b.whole_projections,
+        orders_recomposed: a.orders_recomposed - b.orders_recomposed,
     }
 }
 
