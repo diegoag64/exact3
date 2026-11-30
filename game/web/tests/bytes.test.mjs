@@ -463,6 +463,8 @@ const ADMITTED = "the simulation's readers computing from the admitted world pos
 const CROP = "the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links";
 const SWEEP = "the rigid tiers' continuous sweep and a held kinematic root's sleepers (LLP 1188 D4)";
 const ALLOWANCES = {
+  'lantern-isle-stable': [43008, "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern include stable sorting and panic code."],
+  'lantern-isle-nightly': [10240, "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern exceed the whole-game tier."],
   'stable': [25600, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}`],
   'lantern-field': [15360, `${LF}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${ADMITTED}, and ${CROP}`],
   'lantern-field-stable': [56320, `${STABLE}, over Lantern Field's own excess on nightly, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${ADMITTED}, and ${CROP}`],

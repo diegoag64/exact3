@@ -4050,3 +4050,11 @@ seeded = "cargo test -p exact-js-conformance --test structured_clone --test clon
 interface = "js/vm/src/structured_clone.rs"
 ceiling = 300
 grow = []
+
+[[piece]]
+path = "game/fixtures/lantern-isle"
+check = "cargo test --manifest-path game/fixtures/lantern-isle/Cargo.toml"
+seeded = "cargo test --manifest-path game/fixtures/lantern-isle/Cargo.toml seeded_"
+interface = "game/fixtures/lantern-isle/src/lib.rs"
+ceiling = 441
+grow = []

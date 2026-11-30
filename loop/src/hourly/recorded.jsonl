@@ -1143,5 +1143,7 @@
 {"command":"cargo test -p exact-sync-device","seconds":4.948,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test --release -p exact-sync-search -- --ignored --test-threads=1","seconds":436.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-sync-search","seconds":11.283,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --offline --manifest-path game/Cargo.toml -p exact-game-lantern-isle","seconds":0.184,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"prepare: bun game/scripts/optimizer.mjs --install\ncheck: bun game/fixtures/lantern-isle/web/check.mjs","seconds":25.572,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-sync-writer -- --ignored --test-threads=1","seconds":30.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-sync-writer","seconds":2.019,"build_seconds":0.0,"evidence":"apportioned"}

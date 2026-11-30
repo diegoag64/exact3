@@ -802,6 +802,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-lantern-isle"
+version = "0.1.0"
+dependencies = [
+ "exact-game-asset",
+ "exact-game-asset-bake",
+ "exact-game-core",
+ "exact-game-mesh",
+ "exact-game-physics-3d",
+ "exact-game-physics-heightfields",
+ "exact-game-render-core",
+ "exact-game-scenario",
+ "exact-game-scene",
+ "exact-game-scene-text",
+ "exact-game-web",
+]
+
+[[package]]
 name = "exact-game-look-rows-fixture"
 version = "0.1.0"
 dependencies = [

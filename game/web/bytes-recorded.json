@@ -390,5 +390,39 @@
       {"bytes": 6794, "for": "the physics tier's two landings since these rows were read: a held kinematic root that keeps its sleepers asleep, and the continuous sweep with its repairs (LLP 1188 D4)"}
     ],
     "tierAllowance": {"bytes": 31744, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, the spatial physics' free tumble and its sweep, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the rigid tiers' continuous sweep and a held kinematic root's sleepers (LLP 1188 D4)"}
+  },
+  "lantern-isle-nightly": {
+    "total": 311099,
+    "grow": [
+      {
+        "bytes": 5590,
+        "for": "The island's spatial step includes continuous collision handling for swept bodies (LLP 1188 D4)."
+      },
+      {
+        "bytes": 56,
+        "for": "The fourth lantern carries a dynamic sphere, an explicit mass and saved velocity."
+      }
+    ],
+    "tierAllowance": {
+      "bytes": 10240,
+      "for": "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern exceed the whole-game tier."
+    }
+  },
+  "lantern-isle-stable": {
+    "total": 342763,
+    "grow": [
+      {
+        "bytes": 6294,
+        "for": "The island's spatial step includes continuous collision handling for swept bodies (LLP 1188 D4)."
+      },
+      {
+        "bytes": 551,
+        "for": "The fourth lantern carries a dynamic sphere, an explicit mass and saved velocity."
+      }
+    ],
+    "tierAllowance": {
+      "bytes": 43008,
+      "for": "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern include stable sorting and panic code."
+    }
   }
 }
