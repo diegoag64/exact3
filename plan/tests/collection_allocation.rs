@@ -1,4 +1,5 @@
 use exact_plan::{
+    asm::Asm,
     builder::PlanBuilder,
     bytes::{Reader, Writer},
     collection::{Admission, CollectionPlan, Declaration, Error, KEY_ASCENDING, ORIGIN},
@@ -42,8 +43,18 @@ fn damaged_tail_allocates_no_full_body_copy() {
     let string = b.primitive(TypeKind::String);
     let shape = b.record("Note", &[("id", string)]);
     b.list_with_maximum(shape, NonZeroU32::new(2));
-    let unit = b.constant(&Value::Unit);
     let enabled = b.constant(&Value::Bool(true));
+    let disabled = b.constant(&Value::Bool(false));
+    let none = b.constant(&Value::Option(None));
+    let bool_ty = b.primitive(TypeKind::Bool);
+    let failure_ty = b.record(
+        "Failure",
+        &[("code", string), ("message", string), ("reason", string)],
+    );
+    let failure_ty = b.option(failure_ty);
+    let pending = b.slot("notes.pending", bool_ty, enabled);
+    let current = b.slot("notes.current", bool_ty, disabled);
+    let failure = b.slot("notes.failure", failure_ty, none);
     let list = b.node(
         4,
         None,
@@ -58,7 +69,13 @@ fn damaged_tail_allocates_no_full_body_copy() {
         &[],
         None,
     );
-    let (region, _) = b.region(RegionKind::Each, Some(list), None, 0, unit, unit, 1);
+    let mut empty = Asm::new();
+    empty.list(0);
+    let empty = b.code(empty);
+    let mut key = Asm::new();
+    key.load_item(0).field(0);
+    let key = b.code(key);
+    let (region, _) = b.region(RegionKind::Each, Some(list), None, 0, empty, key, 1);
     let declaration = Declaration {
         name: "notes".into(),
         shape,
@@ -67,6 +84,9 @@ fn damaged_tail_allocates_no_full_body_copy() {
         order: vec![KEY_ASCENDING],
         region,
         pitch: 48.0,
+        pending,
+        current,
+        failure,
         sites: vec![],
     };
     let mut plan = b.finish().unwrap();

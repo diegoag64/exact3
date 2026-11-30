@@ -505,3 +505,207 @@ fn origin_result_is_in_scope_above_its_action_in_a_members_file() {
         assert_file_refusal(&app, &rows, "lower-collection-port", (4, 1, 11), "`notes`");
     }
 }
+
+#[test]
+fn selected_write_arguments_and_statuses_evaluate_in_the_ordinary_vm() {
+    use exact_plan::{Code, Value};
+    use exact_runner::vm::{self, Env};
+
+    let source = SOURCE
+        .replace("write notes.put(", "write saved = notes.put(")
+        .replace(
+            "  view\n",
+            concat!(
+                "  action saveWithLocal(n: Note)\n",
+                "    let copy = n\n",
+                "    save(copy)\n",
+                "  derive saving = pending(saved)\n",
+                "  derive saveFailed = failed(saved)\n",
+                "  derive saveFailure = failure(saved)\n",
+                "  view\n",
+            ),
+        );
+    let file = contract_syntax::parse(&source).unwrap();
+    let checked = contract_types::check(&file, contract_lower::tags::style).unwrap();
+    let analysis = contract_analyze::check(&checked).unwrap();
+    let contract_lower::LoweredPlan::Collection(plan, bytes) =
+        contract_lower::lower_with_collection_port(&checked, &analysis, None).unwrap()
+    else {
+        panic!("expected the selected envelope");
+    };
+    let opened = exact_plan::collection::CollectionPlan::decode(
+        &bytes,
+        exact_plan::collection::Admission::Open,
+    )
+    .unwrap();
+    assert_eq!(opened, plan);
+    let plan = opened.plan();
+    let decl = opened.declaration();
+    let strings = vm::intern(plan);
+    let target = Value::record(vec![Value::str("target"), Value::str("old title")]);
+    let params = [target];
+    let env = Env {
+        demand: None,
+        plan,
+        strings: &strings,
+        router: None,
+        lists: None,
+        format: None,
+        geometry: None,
+        slots: &[],
+        derives: &[],
+        resources: (&[]).into(),
+        params: &params,
+        frames: &[],
+        now_ms: 0.0,
+        pending_resources: (&[]).into(),
+        current_resources: (&[]).into(),
+        failed_resources: (&[]).into(),
+        failed_why: (&[]).into(),
+        pending_mutations: &[],
+        failed_mutations: &[],
+        store_dependent_derives: &[],
+        store_dependent_resources: (&[]).into(),
+    };
+    let mut slots: Vec<_> = plan
+        .slots
+        .iter()
+        .map(|slot| vm::eval(plan.code(slot.init), &env, &[]).unwrap().value)
+        .collect();
+    let draft = plan
+        .slots
+        .iter()
+        .position(|slot| plan.str(slot.name) == "draft")
+        .unwrap();
+    slots[draft] = Value::str("captured draft");
+    let eval = |code: Code, slots: &[Value]| {
+        vm::eval(plan.code(code), &Env { slots, ..env }, &[])
+            .unwrap()
+            .value
+    };
+    let site = |action: &str| {
+        decl.sites
+            .iter()
+            .find(|site| plan.str(plan.action(site.action).name) == action)
+            .unwrap()
+    };
+    let expected = Value::record(vec![Value::str("target"), Value::str("captured draft")]);
+    assert_eq!(eval(site("save").argument, &slots), expected);
+    assert_eq!(
+        eval(site("add").argument, &slots),
+        Value::record(vec![Value::str("captured draft")])
+    );
+    let remove_env = Env {
+        slots: &slots,
+        params: &[Value::str("target")],
+        ..env
+    };
+    assert_eq!(
+        vm::eval(plan.code(site("remove").argument), &remove_env, &[])
+            .unwrap()
+            .value,
+        Value::str("target")
+    );
+    let inline = site("saveWithLocal");
+    let action = plan.code(plan.action(inline.action).body);
+    // This prefix binds the actual expanded locals. Borrow the argument's
+    // instructions at the marker so the ordinary VM can evaluate both.
+    let prefix = &action[..inline.statement_offset as usize];
+    let mut capture = prefix.to_vec();
+    capture.extend_from_slice(plan.code(inline.argument));
+    assert_eq!(
+        vm::eval(
+            &capture,
+            &Env {
+                slots: &slots,
+                ..env
+            },
+            &[]
+        )
+        .unwrap()
+        .value,
+        expected
+    );
+    assert!(vm::eval(
+        action,
+        &Env {
+            slots: &slots,
+            ..env
+        },
+        &[]
+    )
+    .is_ok());
+
+    let result = inline.result.unwrap().0 as usize;
+    let pending = inline.pending.unwrap().0 as usize;
+    let status = |name: &str, slots: &[Value]| {
+        let derive = plan
+            .derives
+            .iter()
+            .find(|row| plan.str(row.name) == name)
+            .unwrap();
+        eval(derive.body, slots)
+    };
+    assert_eq!(status("saving", &slots), Value::Bool(false));
+    assert_eq!(status("saveFailed", &slots), Value::Bool(false));
+    assert_eq!(status("saveFailure", &slots), Value::Option(None));
+    slots[pending] = Value::Bool(true);
+    assert_eq!(status("saving", &slots), Value::Bool(true));
+    assert_eq!(status("saveFailed", &slots), Value::Bool(false));
+    let failure = Value::some(Value::record(vec![
+        Value::str("full"),
+        Value::str("Free space before saving again."),
+        Value::str(""),
+    ]));
+    slots[result] = failure.clone();
+    slots[pending] = Value::Bool(false);
+    assert_eq!(status("saveFailed", &slots), Value::Bool(true));
+    assert_eq!(status("saveFailure", &slots), failure);
+    slots[pending] = Value::Bool(true);
+    assert_eq!(status("saving", &slots), Value::Bool(true));
+    assert_eq!(status("saveFailed", &slots), Value::Bool(true));
+}
+
+#[test]
+fn canonical_notes_corpus_selects_its_collection_envelope() {
+    use exact_plan::collection::{Admission, CollectionPlan, Operation};
+
+    let file = contract_syntax::parse(SOURCE).unwrap();
+    let checked = contract_types::check(&file, contract_lower::tags::style).unwrap();
+    let analysis = contract_analyze::check(&checked).unwrap();
+    let lower =
+        || match contract_lower::lower_with_collection_port(&checked, &analysis, None).unwrap() {
+            contract_lower::LoweredPlan::Collection(plan, bytes) => (plan, bytes),
+            other => panic!("Notes must select its collection envelope: {other:?}"),
+        };
+    let (selected, bytes) = lower();
+    assert_eq!(bytes, lower().1);
+    assert_eq!(
+        CollectionPlan::decode(&bytes, Admission::Open).unwrap(),
+        selected
+    );
+    let plan = selected.plan();
+    let decl = selected.declaration();
+    assert_eq!(decl.name, "notes");
+    assert_eq!(decl.pitch, 48.0);
+    assert_eq!(plan.str(plan.type_(decl.shape).name), "Note");
+    assert_eq!(plan.str(plan.field(decl.key).name), "id");
+    assert_eq!(plan.region(decl.region).kind, exact_plan::RegionKind::Each);
+    assert_eq!(
+        decl.sites
+            .iter()
+            .map(|site| (plan.str(plan.action(site.action).name), site.operation))
+            .collect::<Vec<_>>(),
+        [
+            ("add", Operation::Add),
+            ("save", Operation::Put),
+            ("remove", Operation::Remove)
+        ]
+    );
+    let body = plan.encode().len();
+    println!(
+        "Notes declarations={} bytes, ordinary body={body} bytes, envelope={} bytes",
+        bytes.len() - body - 20,
+        bytes.len()
+    );
+}

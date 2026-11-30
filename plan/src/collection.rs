@@ -1,20 +1,56 @@
 //! The selected collection envelope (LLP 1172.026.006 §8).
 //!
-//! Reading checks envelope framing through the declaration first. No-port and
-//! in-place refusals then take precedence over the body. Open frames the body
-//! and its referenced table prefix, then checks shape, key, region and guard.
-//! It checks each site's action, statement and argument ranges, and result slot
-//! existence, ownership and uniqueness before ordinary v6 decoding. An ordinary
-//! body error takes precedence over the checks on the decoded plan. Those
-//! check the list's Virtualized binding, statement boundaries and uniqueness,
-//! argument code, and outcome type, in that order.
+//! A target with the collection port opens the declaration and normalized
+//! v6 plan together. A target without the port reads through the declaration
+//! and refuses by name, even when the body is absent. The envelope magic and
+//! the declared region's guard protect ordinary readers.
+//!
+//! # Executing a selected action
+//!
+//! The declaration gives one origin row type, its string key field, ascending
+//! order, and the window's region and estimated row height. Derive the stable
+//! collection ID from the app ID and collection name (LLP 1172.026.006 §3).
+//!
+//! Each write placement is an action ID and a byte offset within its body.
+//! The offset points to `Unit; Pop` for an unnamed write or `None; Pop` for a
+//! named write. Capture the point when execution reaches the first instruction.
+//! Calls are expanded at their sites. Branches that jump past a marker capture
+//! nothing. The compiler limits each path to eight writes.
+//!
+//! Run the argument expression with an empty operand stack, the enclosing
+//! action's parameters and a copy of the locals at the marker. Slot, derive
+//! and status loads see the pre-turn snapshot. Arguments return a keyless
+//! record for add, the full row for put, or a string key for remove. Fields
+//! follow the declaration's order. For add, the runner takes a recorded
+//! 16-byte draw in execution order and inserts its lowercase hexadecimal key
+//! before folding the edit. Check and stage the points in execution order.
+//! Admit them as one edit at the accepted turn's commit point.
+//!
+//! # Presenting status and rows
+//!
+//! All placements of one named write share its boolean pending slot and
+//! optional failure slot. Multiple reached placements of the same authored
+//! write participate in the edit with one result. Pending starts false and
+//! failure starts none. Pending projects whether any admitted edit from the
+//! site awaits outcome. Admission clears failure and adds to the pending
+//! set. Reply or reconciliation settles a pending edit. Only the latest
+//! attempt sets failure. A covering receipt leaves the pending set alone.
+//!
+//! The declaration names the collection's opening, usable-current-demand,
+//! and optional failure slots. They start true, false and none respectively.
+//! Publish their projections after acceptance. Status reads use `LoadSlot`,
+//! followed by `None; Ne` for `failed`. Status slots are root session slots.
+//!
+//! The repeat's subject returns an empty list. Supply the presented window to
+//! the repeat identified by the declaration, using its ordinary row and key
+//! code. Row handlers see the same projected values as the presented rows.
 
 use crate::bytes::{Reader, Writer, MAX_COUNT};
 use crate::{
     ActionsId, BindingKind, Code, FieldsId, Opcode, Operand, Plan, PlanError, RegionKind,
     RegionsId, SlotsId, TypeKind, TypesId, EXTENDED_FORMAT_DIGEST, FORMAT_DIGEST, FORMAT_VERSION,
 };
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 include!(concat!(env!("OUT_DIR"), "/collection.rs"));
 
@@ -23,14 +59,16 @@ include!(concat!(env!("OUT_DIR"), "/collection.rs"));
 pub struct WriteSite {
     /// Action containing the site.
     pub action: ActionsId,
-    /// Byte offset of a distinct instruction from the start of the action body.
+    /// Byte offset of the marker from the start of the action body.
     pub statement_offset: u32,
     /// Operation issued at the site.
     pub operation: Operation,
     /// Whole, independently assembled argument expression in the code pool.
     pub argument: Code,
-    /// Dedicated, arm-independent slot of type `option<Failure>`.
+    /// Arm-independent `option<Failure>` slot shared by placements of the authored write.
     pub result: Option<SlotsId>,
+    /// Dedicated pending boolean, paired with `result` on a named write.
+    pub pending: Option<SlotsId>,
 }
 
 /// An origin collection and its one list region.
@@ -50,7 +88,13 @@ pub struct Declaration {
     pub region: RegionsId,
     /// Estimated row height.
     pub pitch: f64,
-    /// Write sites in compiler order.
+    /// Opening status, initialized true.
+    pub pending: SlotsId,
+    /// Usable window for current demand, initialized false.
+    pub current: SlotsId,
+    /// Collection failure, initialized to `none`.
+    pub failure: SlotsId,
+    /// Write placements in compiler order.
     pub sites: Vec<WriteSite>,
 }
 
@@ -81,6 +125,7 @@ pub enum Refusal {
     Statement,
     Argument,
     ResultSlot,
+    StatusSlot,
     BodyGuard,
     TooLarge,
     NoPort,
@@ -126,9 +171,10 @@ impl std::fmt::Display for Error {
                 "reference a repeated region directly under a list with virtualized=true"
             }
             Refusal::Action => "reference an action in the plan",
-            Refusal::Statement => "supply a distinct instruction offset within the action body",
+            Refusal::Statement => "supply a distinct write marker within the action body",
             Refusal::Argument => "reference a whole argument expression in the code pool",
-            Refusal::ResultSlot => "use a dedicated root option<Failure> slot or omit the outcome",
+            Refusal::ResultSlot => "bind a named write to a dedicated root pending and option<Failure> pair",
+            Refusal::StatusSlot => "bind collection status to dedicated root opening, current and option<Failure> slots",
             Refusal::BodyGuard => "re-encode the collection operation with its declaration",
             Refusal::TooLarge => "reduce the declaration or inner plan to fit the envelope",
             Refusal::NoPort => "select a target with a collection port",
@@ -161,6 +207,12 @@ pub struct CollectionPlan {
 }
 
 impl CollectionPlan {
+    /// Validate and encode a plan, retaining the normalized plan and declaration.
+    pub fn from_plan(plan: Plan, declaration: Declaration) -> Result<(Self, Vec<u8>), Error> {
+        let bytes = Self::encode(&plan, std::slice::from_ref(&declaration))?;
+        Ok((Self { plan, declaration }, bytes))
+    }
+
     /// Encode one collection around a running GUI plan.
     pub fn encode(plan: &Plan, declarations: &[Declaration]) -> Result<Vec<u8>, Error> {
         let first = declarations.first().ok_or(PlanError::BadCount(0))?;
@@ -304,49 +356,88 @@ impl Declaration {
             return Err(region());
         }
 
+        let repeat = plan.region(self.region);
+        let key_index = self.key.0 - plan.type_(self.shape).fields.start;
+        let mut key = crate::asm::Asm::new();
+        key.load_item(0)
+            .field(u16::try_from(key_index).map_err(|_| region())?);
+        let mut subject = crate::asm::Asm::new();
+        subject.list(0);
+        if plan.code(repeat.subject) != subject.finish() || plan.code(repeat.key) != key.finish() {
+            return Err(region());
+        }
+
         let statement = || named(&self.name, Refusal::Statement);
-        let mut sites: Vec<_> = self
-            .sites
-            .iter()
-            .map(|s| (s.action.0, s.statement_offset as usize))
-            .collect();
-        sites.sort_unstable();
-        for action_sites in sites.chunk_by(|a, b| a.0 == b.0) {
-            let body = plan.action(ActionsId(action_sites[0].0)).body;
-            let mut code = Reader::new(plan.code(body));
-            for &(_, offset) in action_sites {
+        let mut previous = None;
+        for action_sites in self.sites.chunk_by(|a, b| a.action == b.action) {
+            let action = action_sites[0].action;
+            if previous.is_some_and(|id| action.0 <= id) {
+                return Err(statement());
+            }
+            previous = Some(action.0);
+            let mut code = Reader::new(plan.code(plan.action(action).body));
+            for site in action_sites {
+                let offset = site.statement_offset as usize;
                 while code.position() < offset {
                     instruction(&mut code).ok_or_else(statement)?;
                 }
                 if code.position() != offset {
                     return Err(statement());
                 }
-                instruction(&mut code).ok_or_else(statement)?;
+                let has_result = match instruction(&mut code) {
+                    Some(Opcode::Unit) => false,
+                    Some(Opcode::None) => true,
+                    _ => return Err(statement()),
+                };
+                if instruction(&mut code) != Some(Opcode::Pop) {
+                    return Err(statement());
+                }
+                if has_result != site.result.is_some() {
+                    return Err(named(&self.name, Refusal::ResultSlot));
+                }
             }
         }
 
         let argument = || named(&self.name, Refusal::Argument);
-        let mut args: Vec<_> = self.sites.iter().map(|s| s.argument).collect();
-        args.sort_unstable_by_key(|c| (c.offset, c.len));
-        args.dedup();
-        let mut pool = Reader::new(&plan.code);
-        for code in args {
-            while pool.position() < code.offset as usize {
-                read_unit(&mut pool).ok_or_else(argument)?;
-            }
-            // An empty action can be just Return. An argument leaves a value.
-            if code.len == 1
-                || pool.position() != code.offset as usize
-                || read_unit(&mut pool) != Some(code.len as usize)
+        let mut args = HashMap::new();
+        let mut last = 0;
+        for site in &self.sites {
+            let code = site.argument;
+            if args
+                .insert(code.offset, code)
+                .is_some_and(|old| old != code)
             {
                 return Err(argument());
             }
-            plan.check_code(code).map_err(|_| argument())?;
+            last = last.max(code.offset);
+        }
+        let mut pool = Reader::new(&plan.code);
+        while !args.is_empty() && pool.position() <= last as usize {
+            let expected = args.remove(&(pool.position() as u32));
+            let len = read_unit(&mut pool).ok_or_else(argument)?;
+            if let Some(code) = expected {
+                // An empty action can be just Return. An argument leaves a value.
+                if code.len == 1 || len != code.len as usize {
+                    return Err(argument());
+                }
+                plan.check_code(code).map_err(|_| argument())?;
+            }
+        }
+        if !args.is_empty() {
+            return Err(argument());
         }
 
-        for slot in self.sites.iter().filter_map(|site| site.result) {
-            if !is_outcome_type(plan, plan.slot(slot).ty) {
-                return Err(named(&self.name, Refusal::ResultSlot));
+        if !is_bool_slot(plan, self.pending, true)
+            || !is_bool_slot(plan, self.current, false)
+            || !is_outcome_slot(plan, self.failure)
+        {
+            return Err(named(&self.name, Refusal::StatusSlot));
+        }
+        for site in &self.sites {
+            if let (Some(result), Some(pending)) = (site.result, site.pending) {
+                if !is_outcome_slot(plan, result) || !is_bool_slot(plan, pending, false) {
+                    return Err(named(&self.name, Refusal::ResultSlot));
+                }
             }
         }
         Ok(())
@@ -374,8 +465,23 @@ fn read_unit(reader: &mut Reader<'_>) -> Option<usize> {
     Some(reader.position() - start)
 }
 
-fn is_outcome_type(plan: &Plan, ty: TypesId) -> bool {
-    let option = plan.type_(ty);
+fn is_bool_slot(plan: &Plan, id: SlotsId, initial: bool) -> bool {
+    let slot = plan.slot(id);
+    !slot.persist
+        && !slot.late
+        && plan.type_(slot.ty).kind == TypeKind::Bool
+        && plan.code(slot.init) == [Opcode::Bool as u8, u8::from(initial), Opcode::Return as u8]
+}
+
+fn is_outcome_slot(plan: &Plan, id: SlotsId) -> bool {
+    let slot = plan.slot(id);
+    if slot.persist
+        || slot.late
+        || plan.code(slot.init) != [Opcode::None as u8, Opcode::Return as u8]
+    {
+        return false;
+    }
+    let option = plan.type_(slot.ty);
     let Some(failure) = option.elem.map(|id| plan.type_(id)) else {
         return false;
     };
@@ -503,7 +609,16 @@ impl<'a> Body<'a> {
         if kind != expected_kind {
             return Err(bad(Refusal::BodyGuard));
         }
-        let mut results = HashSet::new();
+        let root_slot = |id: SlotsId| {
+            self.row(SLOTS, id.0)
+                .is_some_and(|row| word(row, SLOTS_OWNER) == u32::MAX)
+        };
+        let mut statuses = HashMap::new();
+        for id in [decl.pending, decl.current, decl.failure] {
+            if !root_slot(id) || statuses.insert(id, None).is_some() {
+                return Err(bad(Refusal::StatusSlot));
+            }
+        }
         for site in &decl.sites {
             let action = self
                 .row(ACTIONS, site.action.0)
@@ -517,13 +632,19 @@ impl<'a> Body<'a> {
             {
                 return Err(bad(Refusal::Argument));
             }
-            if let Some(id) = site.result {
-                let slot = self
-                    .row(SLOTS, id.0)
-                    .ok_or_else(|| bad(Refusal::ResultSlot))?;
-                if word(slot, SLOTS_OWNER) != u32::MAX || !results.insert(id) {
-                    return Err(bad(Refusal::ResultSlot));
+            match (site.result, site.pending) {
+                (None, None) => {}
+                (Some(result), Some(pending)) if result != pending => {
+                    let pair = Some((result, pending, site.operation));
+                    for id in [result, pending] {
+                        if !root_slot(id)
+                            || statuses.insert(id, pair).is_some_and(|old| old != pair)
+                        {
+                            return Err(bad(Refusal::ResultSlot));
+                        }
+                    }
                 }
+                _ => return Err(bad(Refusal::ResultSlot)),
             }
         }
         Ok(self.regions_at + decl.region.0 as usize * ROW_WIDTHS[REGIONS] + REGIONS_KIND)
