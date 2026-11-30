@@ -16,9 +16,6 @@ earlier_pins_over_free_rotation = "With every swept response published as the ea
 [deferred]
 step_interface = "A caller cannot compile against the step contract apart from a tier. Close when the step interface has its own crate with an interim implementation."
 
-[arithmetic]
-two_point_block_order = "A two-point manifold is solved as one coupled block whose right side is K*j - mass_scale*(v_n + bias) - impulse_scale*(K*j); D2 states only the scalar row's operation order, which single rows now follow. Close when D2 states the block row's binary32 order and a cancellation case like the scalar one is kept for it."
-
 [queries]
 planar_grid_traversal = "The planar query's cost law counts the leaves a request is given, at 8 and 64 colliders, and not the cells the grid probes or the entries it tests. Close when OverlapGrid::query in game/spatial reports both in development builds and the law counts them with a seed."
 inlined_query_code = "The check that a module without queries links none matches symbols by their paths. A query helper inlined into a step function has no symbol and shows only in bytes. Close when the step-only module is compared in bytes with a build whose query sources are absent."

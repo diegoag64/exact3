@@ -130,6 +130,9 @@ pub(crate) fn finalize(
     d.saved_pairs = None;
     profile_end!(verify, s.profile, "commit validation", work.constraint_rows);
     profile_start!(bodies);
+    for e in d.holds.drain(..) {
+        w.insert(e, KinematicTarget::default());
+    }
     d.movers.clear();
     for mut b in s.bodies.drain(..) {
         let e = b.id.to_entity();

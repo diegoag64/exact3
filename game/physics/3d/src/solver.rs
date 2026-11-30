@@ -972,10 +972,7 @@ impl SolverScratch {
             minimum[roots[i]] = minimum[roots[i]].min(body.saved.quiet_ticks);
         }
         for [a, z] in self.rows.iter().map(|r| r.ids) {
-            let moving = |b: &Body| {
-                b.target.is_some() && (b.prescribed_linear != V::ZERO || b.spin != V::ZERO)
-            };
-            if moving(&b[a]) || moving(&b[z]) {
+            if b[a].moving_prescription() || b[z].moving_prescription() {
                 minimum[roots[a]] = 0;
                 minimum[roots[z]] = 0;
             }

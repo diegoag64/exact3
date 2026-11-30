@@ -841,3 +841,73 @@ fn row_counting_keeps_to_its_room() {
     assert_eq!(s.order_rows(need), need);
     assert_eq!(s.sequence, sorted);
 }
+
+#[path = "../../../core/tests/shared/block_order.rs"]
+mod block_order;
+const SPATIAL: bool = false;
+
+fn block_vector(v: exact_game_math::Vec3) -> V {
+    V::new(v.x, v.y)
+}
+
+fn block_mover(p: Vec3, v: Vec3, spin: Vec3, mass: f32, inertia: [f32; 6]) -> Body {
+    mover(
+        block_vector(p),
+        block_vector(v),
+        spin.z,
+        (mass > 0.).then_some([mass, inertia[2]]),
+    )
+}
+
+fn seed_impulses(row: &mut Row, old: [f32; 2]) {
+    row.j = V::new(old[0], old[1]);
+}
+
+fn solve_block(
+    rows: &[Row; 4],
+    bodies: &[Body],
+    gaps: &[([f32; 2], [f32; 2]); 4],
+    h: f32,
+    relax: bool,
+) -> [[[u32; 2]; 4]; 3] {
+    let c = PhysicsConfig::default();
+    let stored = |rows: [Row; 4]| rows.map(|r| [r.j.x, r.j.y].map(f32::to_bits));
+    let mut scalar = *rows;
+    let mut endpoints = bodies.to_vec();
+    for (r, &(raw, support)) in scalar.iter_mut().zip(gaps) {
+        r.refresh(&endpoints, c.slop, true);
+        assert_eq!(array(r.geometric_gap), raw);
+        assert_eq!(array(r.gap), support);
+        r.solve_inner(&mut endpoints, c, h, relax);
+    }
+    let poses = bodies
+        .iter()
+        .map(|b| BodyPose { p: b.p, rot: b.rot })
+        .collect::<Vec<_>>();
+    let mut pack = Pack::default();
+    let mut aux = PackAux::default();
+    pack.fill(&mut aux, rows, &[0, 1, 2, 3], bodies, &poses, c.slop);
+    for (k, &(raw, support)) in gaps.iter().enumerate() {
+        assert_eq!(aux.geom_gap[k], raw);
+        assert_eq!([0, 1].map(|i| pack.gap[i].0[k]), support);
+    }
+    let packed = [false, true].map(|seed| {
+        let mut pack = pack;
+        let mut vels = bodies
+            .iter()
+            .map(|b| BodyVel {
+                v: b.v,
+                spin: b.spin,
+            })
+            .collect::<Vec<_>>();
+        if seed {
+            kernel::<true>(&mut pack, &mut vels, (c, h), relax);
+        } else {
+            solve(&mut pack, &mut vels, c, h, relax);
+        }
+        let mut out = *rows;
+        pack.writeback(&aux, &mut out);
+        stored(out)
+    });
+    [stored(scalar), packed[0], packed[1]]
+}

@@ -563,8 +563,13 @@ impl Derived {
             .accepted_shape_table
             .is_some_and(|before| before != self.shape_digest);
         if !rebuild && (self.shape_changed || refresh_shapes) {
-            w.query::<&ShapeRef>()
-                .for_each_entity(|e, _| old.push(e.index));
+            w.query::<&ShapeRef>().for_each_entity(|e, _| {
+                old.push(e.index);
+                // A table edit also changes the referenced part's rigid root.
+                if let Some(part) = self.get(e.index) {
+                    old.push(part.body.id.index);
+                }
+            });
         }
         if self.shape_changed || refresh_shapes {
             self.tables = None;

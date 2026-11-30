@@ -258,8 +258,7 @@ v_n   = dot(n, v_rel)
 K(d,e) = (((im_low + im_high) * dot(d,e))
           + dot(cross(r_low,d), A_low * cross(r_low,e)))
           + dot(cross(r_high,d), A_high * cross(r_high,e))
-k_n_3d = ((im_low + im_high) + dot(cross(r_low,n), A_low * cross(r_low,n)))
-         + dot(cross(r_high,n), A_high * cross(r_high,n))
+k_n_3d = K(n,n)
 k_n_2d = ((im_low + im_high) + ((cross(r_low,n) * A_low) * cross(r_low,n)))
          + ((cross(r_high,n) * A_high) * cross(r_high,n))
 ```
@@ -301,6 +300,24 @@ delta_j       = j_new - j
 ```
 
 Use `target = 0` in the biased and relaxation passes. Apply only `delta_j` and set `j = j_new`. A positive-gap speculative point instead uses `mass_scale = 1`, `impulse_scale = 0`, `bias = s / h`. Reclassify it from refreshed `s` each substep. A pair containing any swept participant has **no speculative inequality row**.
+
+**Two-point contact normal.** Pair points 0 and 1 in solver order. Read both normal speeds and both accumulated impulses before applying either increment. For each point and body let `r` be its arm, `a = cross(r,n)` and `w = A*a`. Start each diagonal with the sum of inverse masses (in space multiply that sum by `dot(n,n)`). Add the low body's `dot(a,w)`, then the high body's. For the shared off-diagonal start with the sum of inverse masses and add `dot(a0,w1)` for low, then high. These angular products are scalar multiplies in the plane. Planar speed is `(dot(v_high - v_low,n) + a_high*spin_high) - a_low*spin_low`. Spatial speed is `dot(n,v_rel)` as above. Dot products sum component products in coordinate order. Use the point's refreshed support gap for enablement and its open-gap coefficients. For a closed spatial point the bias uses its unadjusted separation. If a positive separation inside the slop has support gap zero, either value gives zero in the closed bias because the resting depth is nonnegative. The unadjusted separation remains available for capture.
+
+With diagonals `A0,A1`, shared off-diagonal `C`, old impulses `j0,j1`, and each point's speed, mass scale, bias and impulse scale `v,m,b,d`, form the following for each point `i` and the other point `k`. Every multiply, add, subtract and divide rounds separately to nearest binary32, ties to even.
+
+```text
+S_i = (A_i * j_i) + (C * j_k)
+R_i = (S_i - (m_i * (v_i + b_i))) - (d_i * S_i)
+D   = (A0 * A1) - (C * C)
+u   = ((A1 * R0) - (C * R1)) / D
+v   = ((A0 * R1) - (C * R0)) / D
+```
+
+Enable a point with support gap at most zero, or in the biased pass of an unswept contact. Space also requires its diagonal to be positive. With both enabled and `D > (1e-6 * A0) * A1`, use the pair `(u,v)` if both are nonnegative. Otherwise form `p = max(R0 / A0,0)` and `q = max(R1 / A1,0)`. Try `(p,0)` first if `C*p >= R1`. Space takes `(0,q)` next. The plane takes `(0,q)` if `C*q >= R0` and otherwise takes `(0,0)`. These tests have priority in the order given: subnormal speeds can make both one-point residuals pass, or make the first residual pass alongside a nonnegative interior pair.
+
+With only one point enabled use its single-row order above and retain the disabled impulse. With both enabled and the determinant test failed, set `u = max((R0 - C*j1) / A0,0)`, then `v = max((R1 - C*u) / A1,0)` using the newly clamped first impulse. A planar coordinate with zero divisor keeps its old impulse. That branch is unreachable for contacts: at least one endpoint has positive inverse mass and each angular term adds a squared arm times nonnegative inverse inertia. A spatial diagonal is positive in exact arithmetic, but its rounded tensor product can lose that property. For example, let `x` be the next binary32 value above 4,096. A box corner with arm `(x,3*x,0.5)`, normal along Z, inverse mass one and inverse inertia the outer product of `(1,3,0)` with itself has rounded angular response `(0,1/256,0)`. Against a static body its diagonal is `1 - x/256`, so the spatial guard disables that point. With both points disabled keep both. Store the selected pair and apply only its differences from the old pair.
+
+The four-lane pack evaluates these expressions per row. The plane multiplies the other seed by `C` in that operand order in both walks. It forms the planar translational dot starting with the X product in the pack and with zero plus the X product in the scalar walk (zero signs follow D3). If every lane takes the interior pair, store it directly. Otherwise masks select the same cases in the stated priority. A masked division uses one as the discarded lane's divisor. Before each division the spatial pack selects the block right side, the single-row push `-m*(v+b)`, or the sequential residual. For the second sequential numerator it uses the clamped first quotient. Only a single-row quotient receives the old-impulse addition and decay of the single-row rule.
 
 For overlapping swept spatial contacts between dynamic bodies within the resting depth, gather selects a hard normal at the soft bias rate when substep duration times retained normal impulse times the absolute difference of inverse masses is positive and reaches the remaining depth, and relative surface travel in a substep fits the depth. Equal inverse masses leave loaded spatial pairs unhandled, and planar gather has no load decision (see `loaded_support.decision` in `game/physics/awaited.toml`).
 
@@ -383,6 +400,8 @@ The baseline is single-threaded. An island writes private scratch and produces a
 | Added, removed or moved dynamic, kinematic or edited static proxy | Query motion-expanded bounds, including the first prescribed movement. Wake intersecting sleepers and bodies losing support. |
 | Awake projectile reaches a sleeping contact or joint network | Wake the struck root and traverse all incident mechanical contacts and joints in the same tick. Include both key orientations. Sensors update observations without joining mechanical islands. |
 | Speed exceeds either threshold, a support moves, or an open spatial pair clamps before its first impact | Set member quiet counters to zero. A quiet count cannot accumulate across interrupted quiet intervals. |
+
+A target-only write wakes its mechanical neighbours and resets their island's quiet time only for prescribed motion. Compare each component of the prescribed root translation rate and spin to zero in binary32, with either sign of zero equal. The rate is (target origin minus accepted origin) divided by the tick duration, in XY or XYZ. Use the canonical relative quaternion `q = canonical(target.rotation * inverse(accepted.rotation))`. Planar spin is `(2 * atan2(q.z,q.w)) / dt`. Spatial spin is `normalize_or_zero(q.xyz) * ((2 * atan2(length(q.xyz),q.w)) / dt)`. With zero origin rate and equal canonical rotations the spatial spin is zero directly because the rounded product of a rotation with its inverse can have a nonzero vector part. If a different spatial endpoint gives zero rates, place each collider at both poses. A difference in either corner of its unpadded bounds counts as prescribed motion for the whole root. Query the union of its old and endpoint bounds with the usual slop: a finite offset can turn an unresolved angle into a displacement larger than the configured slop. Pose and velocity commands use the same endpoint comparison after velocity has been converted to a target under D7. A spatial target alone at the accepted pose is consumed at commit without gathering a body. A child collider edit or a change to its referenced shape table visits the old and new neighbours of its compound root even when the root receives a hold.
 
 An edit is a change of a row the step reads. A marked row that holds what the index read at the last accepted step (a root's pose, motion, velocity, load and mass rows; a part's collider, material, rolling resistance, sealed reference and own pose; a joint's row) changes nothing: it wakes nothing, resets no quiet counter and is owed nothing, so a game that writes a pose, a velocity or a motion kind back each tick keeps a resting pile asleep. Rows compare by binary32 equality, as the commit compares before it writes: a zero of either sign is one value and a NaN is never equal, so a NaN write is read and refused. A root's pose is the one the last commit placed or the row the index read while that row still places the body there, so a root stored with either quaternion sign compares as stored. An entity with a pose and no other physics row between a root and its colliders is unchanged while every collider below it composes to the pose in its root's frame that the index read. The comparison is made at the boundary and in the step against the index of the last accepted step, whose proxies hold its rows; an index repaired from a load or a fork compares against the rows the repair read. A refusal drops the index, so marks made after it are read as changed until a step is accepted, but the marks a boundary or the refused step already compared are not read again: the owed set carries their outcome, with the revision through which it holds. An id the owed record carries is woken as before, even where its rows are restored before the step: a save between holds the owed id and the changed rows, not the rows the last step accepted, so a loaded world cannot tell a restore from a new write, and the live world wakes as the loaded one does. A joint the step reads as edited (its row differs from the last read, or its id is owed) starts that step without its warm impulse; a row changed and restored before the step keeps it, and the setter removes nothing. Typed calls that would write what a row holds write nothing, and settings equal to their receipts wake nothing.
 
@@ -625,7 +644,9 @@ call validates the root and the pose and writes the entity-attached
 `KinematicTarget { pose, active: 1 }` that a raw write of the same pose
 writes, a hold included, and the step validates that row whichever wrote it,
 with the same result. The row remains the saved input record so saves and
-raw solver fixtures use the same encoding.
+raw solver fixtures use the same encoding. Consuming a command leaves a default
+inactive row. Installing a root's first target therefore changes its saved
+component set even for a hold.
 
 The solver derives the motion from the accepted pose and the prescription,
 composes child placements in scratch, carries support through contact and

@@ -1057,3 +1057,130 @@ fn row_counting_keeps_to_its_room() {
     assert_eq!(s.order_rows(need), need);
     assert_eq!(s.sequence, sorted);
 }
+
+#[path = "../../../core/tests/shared/block_order.rs"]
+mod block_order;
+const SPATIAL: bool = true;
+
+fn block_vector(v: V) -> V {
+    v
+}
+
+fn block_mover(p: V, v: V, spin: V, mass: f32, inertia: [f32; 6]) -> Body {
+    let mut body = mover(p, v, spin, (mass > 0.).then_some([mass, inertia[2]]));
+    body.inertia = inertia;
+    body
+}
+
+fn seed_impulses(row: &mut Row, old: [f32; 2]) {
+    row.j[..2].copy_from_slice(&old);
+}
+
+fn solve_block(
+    rows: &[Row; 4],
+    bodies: &[Body],
+    gaps: &[([f32; 2], [f32; 2]); 4],
+    h: f32,
+    relax: bool,
+) -> [[[u32; 2]; 4]; 3] {
+    let c = PhysicsConfig::default();
+    let stored = |rows: [Row; 4]| rows.map(|r| [r.j[0], r.j[1]].map(f32::to_bits));
+    let mut scalar = *rows;
+    let mut points = [RowPoints::default(); 4];
+    for ((row, p), &(raw, support)) in scalar.iter_mut().zip(&mut points).zip(gaps) {
+        row.prepare(p);
+        row.refresh(p, bodies, c.slop);
+        assert_eq!([0, 1].map(|i| p.points[i].gap), raw);
+        assert_eq!([0, 1].map(|i| Row::support_gap(p, i)), support);
+    }
+    let mut pack = Pack::default();
+    let mut aux = PackAux::default();
+    pack.fill(&mut aux, &scalar, &[0, 1, 2, 3], &points, bodies);
+    let mut endpoints = bodies.to_vec();
+    for (row, p) in scalar.iter_mut().zip(&mut points) {
+        row.solve_inner(p, &mut endpoints, c, h, relax);
+    }
+    for (k, &(raw, support)) in gaps.iter().enumerate() {
+        assert_eq!([aux.raw_gap[k][0], aux.raw_gap[k][1]], raw);
+        assert_eq!([0, 1].map(|i| pack.gap[i].0[k]), support);
+    }
+    let packed = [false, true].map(|seed| {
+        let mut pack = pack;
+        let mut vels = bodies
+            .iter()
+            .map(|b| BodyVel {
+                v: b.v,
+                spin: b.spin,
+            })
+            .collect::<Vec<_>>();
+        if seed {
+            kernel::<true>(&mut pack, &mut vels, (c, h), relax);
+        } else {
+            solve(&mut pack, &mut vels, c, h, relax);
+        }
+        let mut out = *rows;
+        pack.writeback(&aux, &mut out);
+        stored(out)
+    });
+    [stored(scalar), packed[0], packed[1]]
+}
+
+#[test]
+fn a_gathered_box_corner_with_negative_rounded_diagonal_is_disabled() {
+    use crate::fallback_tests::common::{block, body, no_gravity};
+    use exact_game_collide::Collider;
+
+    let mut sim = scene();
+    sim.edit(|w| {
+        no_gravity(w);
+        let x = 4096f32.next_up();
+        let offset = V::new(x, 3. * x, 0.) + V::new(0.5, 0.5, 0.);
+        let low = body(w, 0., 0., MotionKind::DYNAMIC, block(0.5, 0.5));
+        w.insert(
+            low,
+            Collider {
+                offset,
+                ..Collider::new(block(0.5, 0.5))
+            },
+        );
+        set(
+            w,
+            low,
+            MassProps3D {
+                inv_mass: 1.,
+                inv_inertia: [1., 9., 0., 3., 0., 0.],
+                ..Default::default()
+            },
+        );
+        set(
+            w,
+            low,
+            Velocity3D {
+                linear: [0., 0., 1.],
+                ..Default::default()
+            },
+        );
+        let high = body(w, offset.x, offset.y, MotionKind::STATIC, block(0.5, 0.5));
+        w.insert(
+            high,
+            Transform(Pose {
+                translation: offset + V::Z,
+                ..Pose::IDENTITY
+            }),
+        );
+    });
+    sim.step(1);
+    sim.edit(|w| {
+        let s = &w.capability::<Physics3D>().state.2;
+        assert_eq!(s.rows.len(), 1);
+        assert!(s.rows[0].count >= 2);
+        let row = &s.rows[0];
+        let points = &s.scalar_points[0].points[..row.count];
+        let i = points.iter().position(|p| p.kn < 0.).unwrap();
+        let point = points[i];
+        let x = 4096f32.next_up();
+        assert_eq!(point.wn[0], V::Y * (1. / 256.));
+        assert_eq!(point.kn, 1. - x / 256.);
+        assert_eq!(row.j[i], 0.);
+    });
+}
