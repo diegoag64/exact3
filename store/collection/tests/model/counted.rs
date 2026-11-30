@@ -16,6 +16,7 @@ pub struct Counts {
     pub returned_bytes: usize,
     pub submitted_bytes: usize,
     pub commits: usize,
+    pub strict_commits: usize,
     pub barriers: usize,
     pub maintenance: usize,
     pub space: usize,
@@ -168,6 +169,7 @@ impl<S: Store> Store for Counted<S> {
     fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
         self.count(|c| {
             c.commits += 1;
+            c.strict_commits += usize::from(durability == Durability::Strict);
             if batch.entries().next().is_none() && durability == Durability::Strict {
                 c.barriers += 1;
             }

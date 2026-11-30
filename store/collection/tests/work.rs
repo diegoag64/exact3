@@ -134,6 +134,7 @@ fn check_sample(n: u32, scan_instead_of_get: bool) -> Result<(), &'static str> {
             returned_bytes: 28,
             submitted_bytes: 25,
             commits: 2,
+            strict_commits: 1,
             barriers: 1,
             maintenance: 1,
             space: 1,

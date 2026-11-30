@@ -93,15 +93,18 @@ pub enum RecordEdit<'a> {
 choice! { ApplyReply { 0 Accepted(Ack), 1 Repeated(u64), 2 Refused(Refusal) } }
 record! {
     /// An oversize refusal reports bytes or rows in the unit of the named limit.
+    #[derive(Copy, Eq)]
     Size { actual: u64, limit: u64 }
 }
 
 record! {
     /// Largest visible request within the row and byte caps, with its limiting size.
+    #[derive(Copy, Eq)]
     DemandSize { size: Size, before: u32, after: u32 }
 }
 
 choice! {
+    #[derive(Copy, Eq)]
     Refusal {
         0 Gap(u64), 1 WrongSource, 2 WrongCollection, 3 WrongShape, 4 WrongKey, 5 WrongNumber,
         6 WrongSpan, 7 WrongPage, 8 StaleTicket, 9 StatePrecondition, 10 OversizeBatch(Size),

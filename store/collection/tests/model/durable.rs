@@ -41,6 +41,7 @@ pub enum Fault {
 pub struct FaultStore<S> {
     inner: S,
     pub fault: Cell<Fault>,
+    pub read_refusal: Cell<Option<StoreError>>,
 }
 
 #[test]
@@ -200,6 +201,7 @@ impl<S> FaultStore<S> {
         Self {
             inner,
             fault: Cell::new(Fault::None),
+            read_refusal: Cell::new(None),
         }
     }
     fn fail_once(&self, matches: impl FnOnce(&Fault) -> bool) -> Result<(), StoreError> {
@@ -244,11 +246,13 @@ pub fn is_order(key: &[u8]) -> bool {
 
 impl<S: Store> Store for FaultStore<S> {
     fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
+        self.read_refusal.take().map_or(Ok(()), Err)?;
         self.fail_once(|fault| matches!(fault, Fault::ReadGet))?;
         self.inner.get(key)
     }
 
     fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>, StoreError> {
+        self.read_refusal.take().map_or(Ok(()), Err)?;
         self.fail_once(|fault| matches!(fault, Fault::ReadMany))?;
         let fault = self.fault.replace(Fault::None);
         let scan = matches!(fault, Fault::ScanPrimary);
@@ -281,6 +285,7 @@ impl<S: Store> Store for FaultStore<S> {
         range: Range<'_>,
         visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
     ) -> Result<(), StoreError> {
+        self.read_refusal.take().map_or(Ok(()), Err)?;
         self.fail_once(|fault| matches!(fault, Fault::ReadRange))?;
         let fault = self.fault.replace(Fault::None);
         if matches!(fault, Fault::WalkHole) && range.reverse {

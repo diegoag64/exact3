@@ -289,7 +289,7 @@ impl<'a, S: Store> Engine<'a, S> {
         allow_local: bool,
     ) -> Result<Self, DescriptorError> {
         let jobs = reclaim::load(schema, &store)
-            .map_err(|(id, error)| DescriptorError::OpenStore(id, error.remedy()))?;
+            .map_err(|(id, error)| DescriptorError::OpenStore(id, error))?;
         layout::open(schema, &mut store, allow_local)?;
         Ok(Self::from_store(schema, store, jobs, None))
     }
@@ -526,6 +526,12 @@ impl<'a, S: Store> Engine<'a, S> {
         Ok(self.maintenance_owed)
     }
 
+    /// Whether the next `maintain` would ask the store for a slice. A commit that
+    /// succeeds or is refused as busy leaves one owed.
+    pub fn maintenance_owed(&self) -> bool {
+        self.maintenance_owed
+    }
+
     fn drain_store(&mut self) -> Result<(), Refusal> {
         loop {
             let result = self.store.maintain().map_err(store_refusal);
@@ -716,6 +722,9 @@ impl<'a, S: Store> Engine<'a, S> {
             }
             Err(error) => {
                 self.durable = false;
+                if matches!(error, StoreRefusal::Busy) {
+                    self.maintenance_owed = true;
+                }
                 Err(error)
             }
         }
