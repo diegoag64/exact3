@@ -16,11 +16,11 @@
 //! work it answers, and records the answer's turn through the interim's turn record, so
 //! only a plan with a collection links its door.
 //!
-//! This engine owns the collection's two decisions at each public turn's boundary, once
-//! the turn's record is written ([`Answering::turn_recorded`]): an accepted turn releases
-//! one edit holding every point its commits kept, any other discards them; and after an
-//! accepted turn, what is owed is published as a public turn of its own, caused by the
-//! latest delivery whose projection it carries.
+//! This engine owns the collection's edit decision at each recorded turn's boundary, once
+//! its record is written ([`Answering::turn_recorded`]): an accepted turn releases one edit
+//! holding every point its commits kept, any other discards them. What is owed is published
+//! after the public entry that recorded an accepted turn has returned, as a public turn of
+//! its own caused by the latest delivery whose projection it carries.
 #![forbid(unsafe_code)]
 
 use exact_collection_api::{self as records, Cut, Row};
@@ -49,6 +49,8 @@ pub struct OriginSource {
     state: Option<Box<OriginState>>,
     /// The latest delivery, whose projection an owed publication carries.
     owed_by: Ticket,
+    /// An accepted turn left a publication due; the public entry runs it once it returns.
+    due: bool,
 }
 
 impl DataSource for OriginSource {
@@ -98,12 +100,11 @@ impl Answering for OriginSource {
     fn wrote(_: &mut Runner<Self>, _: Verdict, _: &mut Vec<exact_engine_api::Write>) {}
 
     fn turn_recorded(engine: &mut Interim<Self>, verdict: Verdict) {
-        let Some(runner) = engine.selected_runner() else {
-            return;
-        };
-        if runner.origin_turn_ended(verdict == Verdict::Accepted) {
-            let cause = runner.data().owed_by;
-            engine.selected_delivery(cause, Runner::origin_publish);
+        let accepted = verdict == Verdict::Accepted;
+        let wrote = accepted && engine.selected_wrote();
+        if let Some(runner) = engine.selected_runner() {
+            let due = runner.origin_turn_ended(accepted, wrote);
+            runner.data().due |= due;
         }
     }
 }
@@ -332,6 +333,7 @@ impl Collecting {
         read: u64,
     ) -> CollectionCapability {
         let ticket = self.door.next;
+        // Wrapping would take 2^64 issued operations.
         self.door.next += 1;
         let (info, stamp) = self.door.epoch.issue_for_owner(self.session, ticket, OWNER);
         let spent = false;
@@ -350,6 +352,23 @@ impl Collecting {
             stamp,
             kind,
         }
+    }
+
+    /// Publish what is owed, once, after a public entry whose accepted turn left it due
+    /// (`run`, `sync`, `resize`, `deliver` and `open` record turns; a collection answer's own
+    /// turn carries its projection). The publication's record is `Cause::Deliver` of the
+    /// latest delivery, with no recorded input: a session journal cannot replay it from the
+    /// record, and re-derives it from the turn before it. No session selects this engine.
+    fn publish_due(&mut self, verdict: Verdict) -> Verdict {
+        let Some(runner) = self.engine.selected_runner() else {
+            return verdict;
+        };
+        let source = runner.data();
+        if std::mem::take(&mut source.due) {
+            let cause = source.owed_by;
+            self.engine.selected_delivery(cause, Runner::origin_publish);
+        }
+        verdict
     }
 
     fn port_op(&self, work: OriginWork) -> CollectionOp {
@@ -545,13 +564,17 @@ impl Engine for Collecting {
         self.engine.post(event)
     }
     fn run(&mut self) -> Verdict {
-        self.engine.run()
+        let verdict = self.engine.run();
+        self.publish_due(verdict)
     }
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
-        self.engine.sync(question)
+        let answered = self.engine.sync(question);
+        self.publish_due(Verdict::Accepted);
+        answered
     }
     fn deliver(&mut self, capability: &Capability, reply: Reply) -> Verdict {
-        self.engine.deliver(capability, reply)
+        let verdict = self.engine.deliver(capability, reply);
+        self.publish_due(verdict)
     }
     fn take_work(&mut self) -> Vec<Work<Capability>> {
         self.engine.take_work()
@@ -561,6 +584,7 @@ impl Engine for Collecting {
     }
     fn resize(&mut self, viewport: Viewport) -> Verdict {
         let verdict = self.engine.resize(viewport);
+        self.publish_due(verdict);
         if verdict == Verdict::Accepted {
             self.viewport = viewport;
             if let Some(state) = self.state_mut() {
@@ -579,7 +603,9 @@ impl Engine for Collecting {
         self.engine.take_revision()
     }
     fn open(&mut self, url: &str) -> Result<String, Refusal> {
-        let opened = self.engine.open(url)?;
+        let opened = self.engine.open(url);
+        self.publish_due(Verdict::Accepted);
+        let opened = opened?;
         if let Some(pending) = self.pending.take() {
             let height = self.viewport.height as f64;
             let data = self
@@ -705,9 +731,11 @@ impl Collections for Collecting {
         let Ok(answer) = self.answer(reply, read) else {
             return Verdict::ReplyRefused;
         };
-        if self
-            .state()
-            .is_some_and(|state| state.fits(&answer).is_err())
+        let ahead = self.state().is_some_and(|state| state.ahead(&answer));
+        if !ahead
+            && self
+                .state()
+                .is_some_and(|state| state.fits(&answer).is_err())
         {
             return Verdict::ReplyRefused;
         }
@@ -716,6 +744,11 @@ impl Collections for Collecting {
             .get_mut(&capability.ticket)
             .expect("checked")
             .spent = true;
+        // A faithful window ahead of the settled head waits on the outstanding edit's answer.
+        if let (true, Some(state)) = (ahead, self.state_mut()) {
+            state.cancel_ahead();
+            return Verdict::Cancelled;
+        }
         if let Some(runner) = self.engine.selected_runner() {
             runner.data().owed_by = capability.ticket;
         }

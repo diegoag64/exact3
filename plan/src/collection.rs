@@ -389,12 +389,18 @@ impl Declaration {
             }
             previous = Some(action.0);
             let mut code = Reader::new(plan.code(plan.action(action).body));
+            // A marker inside an inline callback body would run with the callback in
+            // progress; one at the body's end runs after it.
+            let mut callback_end = 0;
             for site in action_sites {
                 let offset = site.statement_offset as usize;
                 while code.position() < offset {
-                    instruction(&mut code).ok_or_else(statement)?;
+                    let (op, target) = instruction(&mut code).ok_or_else(statement)?;
+                    if matches!(op, Opcode::Map | Opcode::Filter) {
+                        callback_end = callback_end.max(target.unwrap_or(0) as usize);
+                    }
                 }
-                if code.position() != offset {
+                if code.position() != offset || offset < callback_end {
                     return Err(statement());
                 }
                 let has_result = match instruction(&mut code).map(|(op, _)| op) {
@@ -427,13 +433,18 @@ impl Declaration {
         let mut pool = Reader::new(&plan.code);
         while !args.is_empty() && pool.position() <= last as usize {
             let expected = args.remove(&(pool.position() as u32));
-            let len = read_unit(&mut pool).ok_or_else(argument)?;
+            let (len, scalar) = read_unit(&mut pool).ok_or_else(argument)?;
             if let Some(code) = expected {
                 // An empty action can be just Return. An argument leaves a value.
                 if code.len == 1 || len != code.len as usize {
                     return Err(argument());
                 }
                 plan.check_code(code).map_err(|_| argument())?;
+                // A row argument whose value is decided as a scalar can never be a row.
+                let row = |s: &WriteSite| s.argument == code && s.operation != Operation::Remove;
+                if scalar && self.sites.iter().any(row) {
+                    return Err(argument());
+                }
             }
         }
         if !args.is_empty() {
@@ -486,9 +497,13 @@ fn instruction(reader: &mut Reader<'_>) -> Option<(Opcode, Option<u32>)> {
     Some((op, target))
 }
 
-fn read_unit(reader: &mut Reader<'_>) -> Option<usize> {
+/// A unit's length, and whether its value is a scalar constant decided from its last
+/// instructions: the one before its final `Return` pushes a constant, no `Return` comes
+/// earlier, and no branch lands on the final one.
+fn read_unit(reader: &mut Reader<'_>) -> Option<(usize, bool)> {
     let start = reader.position();
     let mut furthest_target = 0;
+    let (mut last, mut returned) = (None, false);
     loop {
         let pc = reader.position() - start;
         let (op, target) = instruction(reader)?;
@@ -497,8 +512,15 @@ fn read_unit(reader: &mut Reader<'_>) -> Option<usize> {
         }
         // A branch or inline body can carry the unit past an earlier Return.
         if op == Opcode::Return && pc >= furthest_target {
-            return Some(reader.position() - start);
+            let constant = matches!(
+                last,
+                Some(Opcode::Number | Opcode::Bool | Opcode::Str | Opcode::Unit)
+            );
+            let scalar = constant && !returned && furthest_target < pc;
+            return Some((reader.position() - start, scalar));
         }
+        returned |= op == Opcode::Return;
+        last = Some(op);
     }
 }
 

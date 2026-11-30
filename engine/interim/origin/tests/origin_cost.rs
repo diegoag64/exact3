@@ -29,8 +29,14 @@ struct Reading {
     quiet: (usize, usize, usize),
 }
 
+/// The counts for Notes whose measured add is named.
 fn reading(rows: usize, worker: Worker) -> (Reading, usize, std::time::Duration) {
-    reading_of(&notes(true), rows, worker)
+    let named = once(
+        &notes(true),
+        "    write notes.add(",
+        "    write added = notes.add(",
+    );
+    reading_of(&named, rows, worker)
 }
 
 /// The counts for `source`, whose add is named or not.
@@ -123,11 +129,11 @@ fn within_law(reading: &Reading, limit: usize) -> Result<(), String> {
 }
 
 #[test]
-fn origin_committed_edit_cost_is_bounded_at_two_sizes() {
+fn origin_named_edit_cost_is_bounded_at_two_sizes() {
     let mut readings = Vec::new();
     for rows in [1_000, 8_000] {
         let (reading, limit, elapsed) = reading(rows, Worker::Faithful);
-        println!("{rows} rows: {reading:?}, limit {limit}, {elapsed:?}");
+        println!("named, {rows} rows: {reading:?}, limit {limit}, {elapsed:?}");
         assert_eq!(limit, 136);
         within_law(&reading, limit).unwrap();
         readings.push(reading);

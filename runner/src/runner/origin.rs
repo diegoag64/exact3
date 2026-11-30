@@ -28,8 +28,10 @@
 //!
 //! An answer is a port fact: the head, the outstanding edit and the phase follow it once
 //! the door admits it. Its projection into the slots and the window is owed until a turn
-//! that carries it stands: the answer's own turn, or after any later accepted public turn,
-//! a public turn of its own ([`Runner::origin_publish`]). A quiet frame publishes nothing.
+//! that carries it stands: the answer's own turn, or a public turn of its own
+//! ([`Runner::origin_publish`]) once the next public entry that recorded an accepted turn
+//! has returned. A refused publication is not attempted again until something new is owed
+//! or an accepted turn writes a slot. A quiet frame publishes nothing.
 use super::*;
 use crate::vm::{Env, Outcome, Trap};
 use exact_plan::collection::{Declaration, Operation};
@@ -313,6 +315,12 @@ pub struct OriginState {
     reading: Option<(u64, usize)>,
     /// Reads demanded so far.
     reads: u64,
+    /// A publication of what is owed was refused, and no turn since owed anything new or
+    /// wrote a slot: the same refusal is certain, so none is attempted.
+    refused_publication: bool,
+    /// A window ahead of the settled head was cancelled: the outstanding edit's answer
+    /// reads again.
+    reread: bool,
 }
 
 /// The most rows one window holds (LLP 1172.026.006 §5).
@@ -365,6 +373,8 @@ impl OriginState {
             attempts: BTreeMap::new(),
             reading: None,
             reads: 0,
+            refused_publication: false,
+            reread: false,
         };
         state.set_viewport(viewport);
         state
@@ -509,6 +519,31 @@ impl OriginState {
         }
     }
 
+    /// Whether `answer` is the live read's window at a head past the settled one while an
+    /// edit is outstanding: the port committed that edit before it read. Not malformed: the
+    /// read is cancelled and read again once the edit's answer lands.
+    #[inline]
+    pub fn ahead(&self, answer: &OriginAnswer) -> bool {
+        let OriginAnswer::Window {
+            read,
+            rows: Ok((head, _)),
+        } = answer
+        else {
+            return false;
+        };
+        self.reading.map(|(live, _)| live) == Some(*read)
+            && self.outstanding.is_some()
+            && self.head.is_some_and(|settled| head.seq > settled.seq)
+    }
+
+    /// Cancel the live read whose window is [`OriginState::ahead`]; the outstanding edit's
+    /// answer demands the read again, once.
+    #[inline]
+    pub fn cancel_ahead(&mut self) {
+        self.reading = None;
+        self.reread = true;
+    }
+
     /// A presented row's key.
     #[inline]
     fn key_of<'v>(&self, row: &'v Value) -> Option<&'v str> {
@@ -521,6 +556,7 @@ impl OriginState {
     /// Demand a read of the window at the settled head; it supersedes any live read.
     #[inline]
     fn demand_read(&mut self) {
+        // Wrapping would take 2^64 demands.
         self.reads += 1;
         self.reading = Some((self.reads, self.limit));
         self.count(|c| c.reads += 1);
@@ -545,6 +581,7 @@ impl OriginState {
     /// Owe `writes`, each replacing what is owed for its slot.
     #[inline]
     fn owe(&mut self, writes: Vec<(SlotsId, Value)>) {
+        self.refused_publication &= writes.is_empty();
         for (slot, value) in writes {
             self.owed.retain(|(owed, _)| *owed != slot);
             self.owed.push((slot, value));
@@ -711,6 +748,20 @@ impl<D: DataSource> Runner<D> {
             .collect();
         let mut points = Vec::new();
         let mut named = Vec::new();
+        // A status load in an argument sees the pre-turn snapshot: a named write's slots that
+        // an earlier commit of this public turn wrote read as they were before the turn.
+        let snapshot = (!capture.kept.named.is_empty()).then(|| {
+            let mut slots = env.slots.to_vec();
+            for n in &capture.kept.named {
+                slots[n.pending.0 as usize] = n.before.0.clone();
+                slots[n.result.0 as usize] = n.before.1.clone();
+            }
+            slots
+        });
+        let arguments = match &snapshot {
+            Some(slots) => Env { slots, ..*env },
+            None => *env,
+        };
         let mut outcome = vm::marked::eval_marked(body, env, allowed, offsets, |at, locals| {
             let index = sites[at];
             let site = &decl.sites[index];
@@ -724,7 +775,8 @@ impl<D: DataSource> Runner<D> {
                 let fix = "at most eight collection points in one turn: split the action";
                 return Err(refused(pc, fix));
             }
-            let value = vm::marked::eval_argument(self.plan.code(site.argument), env, locals)?;
+            let code = self.plan.code(site.argument);
+            let value = vm::marked::eval_argument(code, &arguments, locals)?;
             let point = match (site.operation, made) {
                 (Operation::Remove, _) => (value.as_str())
                     .map(|key| Point::Remove(key.into()))
@@ -820,10 +872,11 @@ impl<D: DataSource> Runner<D> {
     /// written. An accepted turn releases one edit holding every point its commits kept, in
     /// execution order (or journals its refusal at admission); any other verdict discards
     /// them, and owes back the statuses a commit that stood wrote for them, unless a newer
-    /// value is already owed. `true` when the turn was accepted and something is owed: the
-    /// engine then publishes it as a public turn of its own ([`Runner::origin_publish`]).
+    /// value is already owed. `true` when the turn was accepted and something is owed that
+    /// no refused publication has met since anything was owed anew or a turn that `wrote` a
+    /// slot: the engine then publishes it after its public entry ([`Runner::origin_publish`]).
     #[doc(hidden)]
-    pub fn origin_turn_ended(&mut self, accepted: bool) -> bool {
+    pub fn origin_turn_ended(&mut self, accepted: bool, wrote: bool) -> bool {
         let Some(state) = self.origin_mut() else {
             return false;
         };
@@ -840,11 +893,13 @@ impl<D: DataSource> Runner<D> {
                 for (slot, value) in [(pending, before.0), (result, before.1)] {
                     if !state.owed.iter().any(|(owed, _)| *owed == slot) {
                         state.owed.push((slot, value));
+                        state.refused_publication = false;
                     }
                 }
             }
             return false;
         }
+        state.refused_publication &= !wrote;
         // This attempt is the newest of each named write, and its status replaces what an
         // earlier answer still owes those slots.
         let mut attempts = Vec::new();
@@ -886,11 +941,11 @@ impl<D: DataSource> Runner<D> {
         } else {
             line = kept.journal;
         }
-        let owed = !state.owed.is_empty();
+        let due = !state.owed.is_empty() && !state.refused_publication;
         if let Some(line) = line {
             self.log(line);
         }
-        owed
+        due
     }
 
     /// Publish what is owed, as a public turn of its own after an accepted one. Refused,
@@ -898,6 +953,7 @@ impl<D: DataSource> Runner<D> {
     #[doc(hidden)]
     pub fn origin_publish(&mut self) -> Result<CommitReceipt, RunnerError> {
         let result = self.publish_owed("collection projection published", None);
+        self.origin_mut().expect("present").refused_publication = result.is_err();
         self.arm_next(result.is_ok());
         result
     }
@@ -947,11 +1003,13 @@ impl<D: DataSource> Runner<D> {
                     writes.push((pending, Value::Bool(false)));
                 }
                 state.head = Some(head);
+                state.reread = false;
                 read = true;
                 "collection edit committed"
             }
             OriginAnswer::Refused { why, .. } => {
                 let named = state.outstanding.take().expect("fits").named;
+                read = std::mem::take(&mut state.reread);
                 if named.is_empty() {
                     journal = Some(format!(
                         "write to {} refused ({}): {}",

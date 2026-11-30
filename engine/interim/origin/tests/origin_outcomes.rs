@@ -346,9 +346,12 @@ fn an_add_whose_argument_traps_consumes_its_draw() {
     assert_eq!(world.window(), [(draw(2), "next".to_owned())]);
 }
 
-/// The Notes envelope with `add`'s body replaced by `markers` adds, or with `save`'s put
-/// argument replaced by a unit that returns a number.
-fn hand_built(markers: usize, scalar_put: bool) -> Vec<u8> {
+/// The Notes envelope with `add`'s body replaced by `markers` adds, and `save`'s put
+/// argument replaced by the unit `put` emits, if given; decoded as the engine opens it.
+fn hand_built(
+    markers: usize,
+    put: Option<fn(&mut Asm)>,
+) -> Result<Vec<u8>, exact_plan::collection::Error> {
     let opened = CollectionPlan::decode(
         &envelope(&notes(false)),
         exact_plan::collection::Admission::Open,
@@ -381,9 +384,11 @@ fn hand_built(markers: usize, scalar_put: bool) -> Vec<u8> {
     body.simple(Opcode::Unit);
     let body = builder.code(body);
     builder.set_action_body(add, body);
-    let mut scalar = Asm::new();
-    scalar.number(1.);
-    let scalar = builder.code(scalar);
+    let put = put.map(|emit| {
+        let mut unit = Asm::new();
+        emit(&mut unit);
+        builder.code(unit)
+    });
     let mut sites: Vec<WriteSite> = offsets
         .into_iter()
         .map(|statement_offset| WriteSite {
@@ -397,18 +402,17 @@ fn hand_built(markers: usize, scalar_put: bool) -> Vec<u8> {
         .collect();
     for site in declaration.sites.iter().filter(|s| s.action != add) {
         let mut site = site.clone();
-        if scalar_put && site.action == save {
-            site.argument = scalar;
+        if let (Some(put), true) = (put, site.action == save) {
+            site.argument = put;
         }
         sites.push(site);
     }
     sites.sort_by_key(|s| (s.action.0, s.statement_offset));
     declaration.sites = sites;
     let plan = builder.finish().unwrap();
-    let bytes = CollectionPlan::encode(&plan, &[declaration]).unwrap();
-    CollectionPlan::decode(&bytes, exact_plan::collection::Admission::Open)
-        .expect("the decoder admits the hand-built plan");
-    bytes
+    let bytes = CollectionPlan::encode(&plan, &[declaration])?;
+    CollectionPlan::decode(&bytes, exact_plan::collection::Admission::Open)?;
+    Ok(bytes)
 }
 
 fn hand_opened(bytes: &[u8]) -> World {
@@ -432,7 +436,7 @@ fn refusal(world: &World) -> String {
 
 #[test]
 fn an_action_reaching_nine_markers_is_refused_at_capture() {
-    let mut world = hand_opened(&hand_built(8, false));
+    let mut world = hand_opened(&hand_built(8, None).unwrap());
     world.type_draft("eight");
     assert_eq!(
         world.press("add"),
@@ -440,7 +444,7 @@ fn an_action_reaching_nine_markers_is_refused_at_capture() {
         "eight points are one edit"
     );
     assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
-    let mut world = hand_opened(&hand_built(9, false));
+    let mut world = hand_opened(&hand_built(9, None).unwrap());
     world.type_draft("nine");
     assert_eq!(world.press("add"), Verdict::CommitRefused);
     assert!(refusal(&world).contains("eight"), "{}", refusal(&world));
@@ -449,8 +453,28 @@ fn an_action_reaching_nine_markers_is_refused_at_capture() {
 }
 
 #[test]
+fn a_put_whose_argument_builds_a_scalar_is_refused_at_decode() {
+    let refused = hand_built(1, Some(|unit| _ = unit.number(1.)));
+    assert!(
+        matches!(
+            refused,
+            Err(exact_plan::collection::Error::Collection {
+                reason: exact_plan::collection::Refusal::Argument,
+                ..
+            })
+        ),
+        "{:?}",
+        refused.map(|_| ())
+    );
+    let refused = hand_built(1, Some(|unit| _ = unit.bool(true)));
+    assert!(refused.is_err(), "a boolean is no row either");
+}
+
+#[test]
 fn a_put_whose_argument_is_not_a_row_is_refused_at_capture() {
-    let mut world = hand_opened(&hand_built(1, true));
+    // The parameter's title is a string: undecidable from the unit's last instruction.
+    let title = |unit: &mut Asm| _ = unit.load_param(0).field(1);
+    let mut world = hand_opened(&hand_built(1, Some(title)).expect("admitted"));
     world.type_draft("one");
     assert_eq!(world.press("add"), Verdict::Accepted);
     assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);

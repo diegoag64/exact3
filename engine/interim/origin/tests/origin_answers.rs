@@ -212,6 +212,31 @@ fn a_superseded_read_changes_nothing_in_either_order() {
 /// The Notes envelope with `add`'s body an inline two-item `Map` whose callback ends where
 /// one add's `Unit; Pop` marker begins.
 fn marker_after_callback() -> Vec<u8> {
+    let bytes = callback_marker(false).expect("the encoder admits the hand-built plan");
+    CollectionPlan::decode(&bytes, exact_plan::collection::Admission::Open)
+        .expect("the decoder admits the hand-built plan");
+    bytes
+}
+
+#[test]
+fn a_marker_inside_a_callback_body_is_refused_at_decode() {
+    let refused = callback_marker(true);
+    assert!(
+        matches!(
+            refused,
+            Err(exact_plan::collection::Error::Collection {
+                reason: exact_plan::collection::Refusal::Statement,
+                ..
+            })
+        ),
+        "{:?}",
+        refused.map(|_| ())
+    );
+}
+
+/// The Notes envelope with `add`'s body an inline two-item `Map` and one add's `Unit; Pop`
+/// marker at the callback's end, or `inside` its body.
+fn callback_marker(inside: bool) -> Result<Vec<u8>, exact_plan::collection::Error> {
     let opened = CollectionPlan::decode(
         &envelope(&notes(false)),
         exact_plan::collection::Admission::Open,
@@ -236,10 +261,16 @@ fn marker_after_callback() -> Vec<u8> {
         .number(2.)
         .list(2)
         .each_item(Opcode::Map, end);
+    let mut marker = body.position();
+    if inside {
+        body.simple(Opcode::Unit).simple(Opcode::Pop);
+    }
     body.number(0.);
     body.place(end);
-    let marker = body.position();
-    body.simple(Opcode::Unit).simple(Opcode::Pop);
+    if !inside {
+        marker = body.position();
+        body.simple(Opcode::Unit).simple(Opcode::Pop);
+    }
     body.simple(Opcode::Pop).simple(Opcode::Unit);
     let body = builder.code(body);
     builder.set_action_body(add, body);
@@ -261,10 +292,7 @@ fn marker_after_callback() -> Vec<u8> {
     sites.sort_by_key(|s| (s.action.0, s.statement_offset));
     declaration.sites = sites;
     let plan = builder.finish().unwrap();
-    let bytes = CollectionPlan::encode(&plan, &[declaration]).unwrap();
-    CollectionPlan::decode(&bytes, exact_plan::collection::Admission::Open)
-        .expect("the decoder admits the hand-built plan");
-    bytes
+    CollectionPlan::encode(&plan, &[declaration])
 }
 
 #[test]

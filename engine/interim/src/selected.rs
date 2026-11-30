@@ -16,6 +16,13 @@ impl<S: Answering> Interim<S> {
         self.runner.as_ref()
     }
 
+    /// Whether the latest recorded turn wrote a slot, for the selected engine's retry rule.
+    #[doc(hidden)]
+    pub fn selected_wrote(&self) -> bool {
+        self.last_record()
+            .is_some_and(|turn| !turn.writes.is_empty())
+    }
+
     /// Run `act` as one recorded turn caused by delivering `ticket`, after the selected
     /// door admitted it. A refused commit is recorded with its cause.
     #[doc(hidden)]
