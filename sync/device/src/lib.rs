@@ -273,20 +273,9 @@ impl<P> DevicePort<P> {
             });
         }
         let mut change = |key: &[u8], value: Option<&[u8]>| {
-            let key = Value::Text(note_key(key)?.into());
             let edit = match value {
-                Some(bytes) => {
-                    let (title, body) = notes::row_parts(bytes)?;
-                    if notes::row(title, body).len() != bytes.len() {
-                        return None;
-                    }
-                    DeltaEdit::Put(table.row(vec![
-                        key,
-                        Value::Text(std::str::from_utf8(title).ok()?.into()),
-                        Value::Text(std::str::from_utf8(body).ok()?.into()),
-                    ]))
-                }
-                None => DeltaEdit::Remove(vec![key]),
+                Some(bytes) => DeltaEdit::Put(table.note_row(key, bytes)?),
+                None => DeltaEdit::Remove(vec![Value::Text(note_key(key)?.into())]),
             };
             deltas.push(Delta {
                 collection: table.collection,
@@ -316,6 +305,20 @@ impl<P> DevicePort<P> {
 }
 
 impl Table {
+    /// Decode a Notes row in this table's stored shape.
+    pub fn note_row(self, key: &[u8], bytes: &[u8]) -> Option<Row> {
+        let key = note_key(key)?;
+        let (title, body) = notes::row_parts(bytes)?;
+        if notes::row(title, body).len() != bytes.len() {
+            return None;
+        }
+        Some(self.row(vec![
+            Value::Text(key.into()),
+            Value::Text(std::str::from_utf8(title).ok()?.into()),
+            Value::Text(std::str::from_utf8(body).ok()?.into()),
+        ]))
+    }
+
     fn row(self, fields: Vec<Value>) -> Row {
         Row {
             shape: self.shape,

@@ -3609,6 +3609,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-sync-door"
+version = "0.1.0"
+dependencies = [
+ "exact-collection-api",
+ "exact-collection-door",
+ "exact-partition-writer",
+ "exact-store-api",
+ "exact-store-file-host",
+ "exact-store-sqlite",
+ "exact-sync-api",
+ "exact-sync-client",
+ "exact-sync-device",
+ "exact-sync-reference",
+ "exact-sync-writer",
+ "tempfile",
+]
+
+[[package]]
 name = "exact-sync-reference"
 version = "0.1.0"
 dependencies = [

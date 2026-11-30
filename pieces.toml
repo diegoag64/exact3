@@ -4044,6 +4044,17 @@ ceiling = 535
 grow = [[34, "A bound on the slices one step runs after a busy commit, the refusal of an idle slice shown to the host, retirement that is only ever set, and answer types that admit later fields"], [41, "One unit a step: a call refused as busy kept active across steps, its slices bounded, and a definite answer when a slice costs the writer its store"]]
 
 [[piece]]
+path = "sync/door"
+check = "cargo test -p exact-sync-door"
+# The changed versions are the sections of sync/door/tests/door_mutations.patch,
+# each named with the test that refuses it; no command applies them.
+seeded = "cargo test -p exact-sync-door"
+interface = "sync/door/src/lib.rs"
+# The synced partition's side of the collection door (LLP 1203.000 §6.1).
+ceiling = 602
+grow = []
+
+[[piece]]
 path = "js/builtins/structured-clone"
 check = "cargo test -p exact-js-conformance --test structured_clone --test clone_kinds --test clone_regexp_room --test clone_determinism"
 seeded = "cargo test -p exact-js-conformance --test structured_clone --test clone_kinds --test clone_regexp_room --test clone_determinism seeded_"

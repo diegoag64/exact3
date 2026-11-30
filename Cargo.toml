@@ -222,6 +222,7 @@ members = [
     "sync/client",
     "sync/conformance",
     "sync/device",
+    "sync/door",
     "sync/reference",
     "sync/search",
     "sync/writer",
