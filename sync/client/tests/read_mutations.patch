@@ -309,3 +309,152 @@ diff --git a/sync/client/src/core.rs b/sync/client/src/core.rs
 
      fn request(stored: &Stored, limits: Limits) -> Vec<u8> {
 # END UseTheWholeFoldForNotesRead
+
+# BEGIN FetchAtMostOneExtraRow several_removals_leave_room_for_the_rows_that_follow
+# First failing assertion: after removing a and b, the one-row read must return c.
+diff --git a/sync/client/src/read.rs b/sync/client/src/read.rs
+--- a/sync/client/src/read.rs
++++ b/sync/client/src/read.rs
+@@ -82,7 +82,7 @@
+
+     // At most one confirmed row per touched key can be hidden by the fold.
+     let touched = fold.touched.len();
+-    let base = confirmed.rows(start, limit.saturating_add(touched))?;
++    let base = confirmed.rows(start, limit.saturating_add(touched.min(1)))?;
+     let mut view = Vec::with_capacity(limit.min(base.len().saturating_add(touched)));
+     let mut base = base.into_iter().peekable();
+     let mut overlay = fold
+# END FetchAtMostOneExtraRow
+
+# BEGIN CapConfirmedRowsAt255 a_full_page_includes_the_256th_row
+# First failing assertion: at limit 256 the read must return 256 rows.
+diff --git a/sync/client/src/read.rs b/sync/client/src/read.rs
+--- a/sync/client/src/read.rs
++++ b/sync/client/src/read.rs
+@@ -82,7 +82,7 @@
+
+     // At most one confirmed row per touched key can be hidden by the fold.
+     let touched = fold.touched.len();
+-    let base = confirmed.rows(start, limit.saturating_add(touched))?;
++    let base = confirmed.rows(start, limit.saturating_add(touched).min(255))?;
+     let mut view = Vec::with_capacity(limit.min(base.len().saturating_add(touched)));
+     let mut base = base.into_iter().peekable();
+     let mut overlay = fold
+# END CapConfirmedRowsAt255
+
+# BEGIN CompareOnlyBorrowedOriginals readding_against_owned_bytes_marks_only_a_different_image
+# First failing assertion: the re-added a with the original title and an empty body must have pending false.
+diff --git a/sync/client/src/read.rs b/sync/client/src/read.rs
+--- a/sync/client/src/read.rs
++++ b/sync/client/src/read.rs
+@@ -139,7 +139,10 @@
+         let (row, pending) = match self.change {
+             Change::Unchanged => (self.original?.into_owned(), false),
+             Change::Put(row) => {
+-                let pending = self.original.as_deref() != Some(row.as_slice());
++                let pending = match self.original {
++                    Some(Cow::Borrowed(original)) => original != row.as_slice(),
++                    _ => true,
++                };
+                 (row, pending)
+             }
+             Change::Remove => return None,
+# END CompareOnlyBorrowedOriginals
+
+# BEGIN TruncateAfterAtZeroByte a_cut_uses_the_whole_key_including_its_zero_byte
+# First failing assertion: the one-row read after a followed by a zero byte must be empty.
+diff --git a/sync/client/src/read.rs b/sync/client/src/read.rs
+--- a/sync/client/src/read.rs
++++ b/sync/client/src/read.rs
+@@ -70,6 +70,10 @@
+     if limit == 0 {
+         return Ok(Vec::new());
+     }
++    let start = match start {
++        Start::After(key) => Start::After(key.split(|&byte| byte == 0).next().unwrap()),
++        start => start,
++    };
+     let mut fold = Overlay {
+         confirmed,
+         touched: BTreeMap::new(),
+# END TruncateAfterAtZeroByte
+
+# BEGIN StopAtAMalformedEntry a_malformed_pending_entry_leaves_the_following_add_visible
+# First failing assertion: the one-row read must show pending a after the malformed entry.
+diff --git a/sync/client/src/notes.rs b/sync/client/src/notes.rs
+--- a/sync/client/src/notes.rs
++++ b/sync/client/src/notes.rs
+@@ -62,6 +62,10 @@
+         _ => return None,
+     };
+     reader.done().then_some(operation)
++}
++
++pub(crate) fn is_operation(bytes: &[u8]) -> bool {
++    decode(bytes).is_some()
+ }
+
+ pub fn row_parts(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+diff --git a/sync/client/src/read.rs b/sync/client/src/read.rs
+--- a/sync/client/src/read.rs
++++ b/sync/client/src/read.rs
+@@ -77,6 +77,9 @@
+         change_in_count: 0,
+     };
+     for operation in pending.values() {
++        if !notes::is_operation(operation) {
++            break;
++        }
+         notes::lay(&mut fold, operation, limits.rows)?;
+     }
+
+# END StopAtAMalformedEntry
+
+# BEGIN ReturnEmptyAtAnEmptyKey an_empty_key_reads_from_the_beginning
+# First failing assertion: the read at the empty key must return pending a and confirmed b.
+diff --git a/sync/client/src/read.rs b/sync/client/src/read.rs
+--- a/sync/client/src/read.rs
++++ b/sync/client/src/read.rs
+@@ -67,7 +67,7 @@
+     limit: usize,
+     limits: Limits,
+ ) -> Result<Vec<ViewRow>, S::Error> {
+-    if limit == 0 {
++    if limit == 0 || matches!(start, Start::At(key) | Start::After(key) if key.is_empty()) {
+         return Ok(Vec::new());
+     }
+     let mut fold = Overlay {
+# END ReturnEmptyAtAnEmptyKey
+
+# BEGIN AskForRowsTwice confirmed_demands_are_bounded_independently_of_size
+# First failing assertion: the confirmed rows must be asked for rows at most once.
+diff --git a/sync/client/src/read.rs b/sync/client/src/read.rs
+--- a/sync/client/src/read.rs
++++ b/sync/client/src/read.rs
+@@ -83,6 +83,7 @@
+     // At most one confirmed row per touched key can be hidden by the fold.
+     let touched = fold.touched.len();
+     let base = confirmed.rows(start, limit.saturating_add(touched))?;
++    confirmed.rows(start, 0)?;
+     let mut view = Vec::with_capacity(limit.min(base.len().saturating_add(touched)));
+     let mut base = base.into_iter().peekable();
+     let mut overlay = fold
+# END AskForRowsTwice
+
+# BEGIN LookUpBeforeCheckingTitle confirmed_demands_are_bounded_independently_of_size
+# First failing assertion: an add with an overlong title must ask only for rows.
+diff --git a/sync/client/src/notes.rs b/sync/client/src/notes.rs
+--- a/sync/client/src/notes.rs
++++ b/sync/client/src/notes.rs
+@@ -118,8 +118,8 @@
+     // server's verdict, obtained by install, can move a write into kept refusals.
+     match decode(bytes) {
+         Some(Operation::Add(key, title)) => {
+-            if title.len() <= TITLE_BYTES
+-                && rows.get(key)?.is_none()
++            if rows.get(key)?.is_none()
++                && title.len() <= TITLE_BYTES
+                 && rows.count()? < usize::from(limit)
+             {
+                 rows.put(key, row(title, b""));
+# END LookUpBeforeCheckingTitle

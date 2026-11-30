@@ -118,16 +118,17 @@ pub(crate) fn lay<'a, R: FoldRows<'a>>(
     // server's verdict, obtained by install, can move a write into kept refusals.
     match decode(bytes) {
         Some(Operation::Add(key, title)) => {
-            let absent = rows.get(key)?.is_none();
-            let count = rows.count()?;
-            if title.len() <= TITLE_BYTES && absent && count < usize::from(limit) {
+            if title.len() <= TITLE_BYTES
+                && rows.get(key)?.is_none()
+                && rows.count()? < usize::from(limit)
+            {
                 rows.put(key, row(title, b""));
             }
         }
         Some(Operation::Replace(key, title)) => {
-            if let Some(encoded) = rows.get(key)?
+            if title.len() <= TITLE_BYTES
+                && let Some(encoded) = rows.get(key)?
                 && let Some((previous, body)) = row_parts(encoded)
-                && title.len() <= TITLE_BYTES
                 && title != previous
             {
                 let changed = row(title, body);
@@ -140,9 +141,9 @@ pub(crate) fn lay<'a, R: FoldRows<'a>>(
             }
         }
         Some(Operation::Append(key, text)) => {
-            if let Some(encoded) = rows.get(key)?
+            if !text.is_empty()
+                && let Some(encoded) = rows.get(key)?
                 && let Some((title, body)) = row_parts(encoded)
-                && !text.is_empty()
                 && body.len() + text.len() <= BODY_BYTES
             {
                 let changed = row(title, &[body, text].concat());

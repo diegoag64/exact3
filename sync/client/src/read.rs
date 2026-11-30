@@ -12,6 +12,8 @@ pub type ConfirmedRow<'a> = (Cow<'a, [u8]>, Cow<'a, [u8]>);
 
 /// The confirmed rows of one image, as a read of the view asks for them.
 /// A holding answers from memory or from a store, and the error is the holding's.
+/// The caller must supply a holding that answers every question in a [`read`]
+/// from the same image, the one its pending actions were saved against.
 pub trait Confirmed {
     type Error;
 
@@ -56,10 +58,17 @@ fn lower_bound(start: Start<'_>) -> Bound<&[u8]> {
 /// The view from `start`, at most `limit` rows: the confirmed rows folded with the
 /// pending actions in number order.
 ///
-/// A zero limit makes no calls. Otherwise, for `k` distinct keys in the decoded
-/// actions, the read makes at most one `get` per key, one `count` if there is a
-/// decoded add, and one `rows` call for `limit.saturating_add(k)` rows.
-/// In version 1, `k` is at most 64.
+/// The caller must supply the confirmed image the pending actions were saved
+/// against. Every `get`, `rows`, and `count` must see that same image so the result
+/// describes a single view.
+///
+/// A zero limit makes no calls. Otherwise, let `k` be the number of distinct keys
+/// in decoded operations, excluding adds and replaces with overlong titles and
+/// appends with empty text. The read makes at most one `get` per such key and at
+/// most one `count`, only if an add with a title within the bound finds its key
+/// absent in the fold. It makes at most one `rows` call asking for
+/// `limit.saturating_add(k)` rows. In version 1, `k` is at most 64, so a read asks
+/// at most 66 questions.
 pub fn read<S: Confirmed>(
     confirmed: &S,
     pending: &BTreeMap<u64, Vec<u8>>,

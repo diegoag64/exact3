@@ -61,3 +61,22 @@ diff --git a/sync/api/src/session.rs b/sync/api/src/session.rs
 
      fn view_owner(&self) -> Option<&Owner<C, P>> {
 # END SessionReadAnswersWhileHeld
+
+# BEGIN AnswerEmptyTailWithoutAuthority owner_read_uses_the_loaded_and_certified_views_while_it_has_authority
+# First failing assertion: after the unknown install the read after c must return LostAuthority.
+diff --git a/sync/api/src/owner.rs b/sync/api/src/owner.rs
+--- a/sync/api/src/owner.rs
++++ b/sync/api/src/owner.rs
+@@ -352,6 +352,11 @@
+         start: Start<'_>,
+         limit: usize,
+     ) -> Result<Vec<ViewRow>, CallError<P::Error>> {
++        if matches!(start, Start::After(_))
++            && C::read(&self.stored, start, 1, self.limits).is_empty()
++        {
++            return Ok(Vec::new());
++        }
+         self.check(false)?;
+         Ok(self
+             .calls
+# END AnswerEmptyTailWithoutAuthority

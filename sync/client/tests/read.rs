@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 
 use exact_sync_api::{Core, Limits, Rows, Start, Stored, ViewRow};
 use exact_sync_client::{Confirmed, ConfirmedRow, ReferenceClient, notes, read};
@@ -12,7 +13,11 @@ const LIMITS: Limits = Limits {
     gone: 8,
     pending: 64,
 };
-const KEYS: &[&[u8]] = &[b"A", b"a", b"aa", b"z", b"\xc3\xa9", b"\xc3\xaa"];
+const MAX_ROWS_LIMITS: Limits = Limits {
+    rows: 256,
+    ..LIMITS
+};
+const KEYS: &[&[u8]] = &[b"A", b"a", b"a\0", b"aa", b"z", b"\xc3\xa9", b"\xc3\xaa"];
 
 fn op(tag: u8, key: &[u8], content: Option<&[u8]>) -> Vec<u8> {
     notes::operation(tag, key, content).unwrap()
@@ -52,6 +57,58 @@ fn removal_inside_the_slice_leaves_room_for_a_following_row() {
         slice(&stored, Start::Low, 2),
         [shown(b"a", b"a", false), shown(b"c", b"c", false)]
     );
+}
+
+#[test]
+fn several_removals_leave_room_for_the_rows_that_follow() {
+    let two_removed = stored(
+        &[b"a", b"b", b"c"],
+        vec![op(2, b"a", None), op(2, b"b", None)],
+    );
+    assert_eq!(
+        slice(&two_removed, Start::Low, 1),
+        [shown(b"c", b"c", false)]
+    );
+
+    let three_removed = stored(
+        &[b"a", b"b", b"c", b"d", b"e"],
+        vec![op(2, b"a", None), op(2, b"b", None), op(2, b"c", None)],
+    );
+    assert_eq!(
+        read(
+            &three_removed.confirmed,
+            &three_removed.pending,
+            Start::Low,
+            2,
+            MAX_ROWS_LIMITS
+        )
+        .unwrap(),
+        [shown(b"d", b"d", false), shown(b"e", b"e", false)]
+    );
+}
+
+#[test]
+fn a_full_page_includes_the_256th_row() {
+    let stored = Stored {
+        confirmed: confirmed(256),
+        ..Stored::default()
+    };
+    for limit in [256, usize::MAX] {
+        let rows = read(
+            &stored.confirmed,
+            &stored.pending,
+            Start::Low,
+            limit,
+            MAX_ROWS_LIMITS,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 256, "limit {limit}");
+        assert_eq!(
+            rows.last(),
+            Some(&shown(b"255", b"t", false)),
+            "limit {limit}"
+        );
+    }
 }
 
 #[test]
@@ -98,6 +155,48 @@ fn removing_and_adding_a_key_marks_only_a_different_image() {
     );
 }
 
+struct Owning<'a>(&'a Rows);
+
+impl Confirmed for Owning<'_> {
+    type Error = Infallible;
+
+    fn get(&self, key: &[u8]) -> Result<Option<Cow<'_, [u8]>>, Self::Error> {
+        Ok(self.0.get(key).cloned().map(Cow::Owned))
+    }
+
+    fn rows(&self, start: Start<'_>, limit: usize) -> Result<Vec<ConfirmedRow<'_>>, Self::Error> {
+        Ok(self
+            .0
+            .rows(start, limit)?
+            .into_iter()
+            .map(|(key, row)| (Cow::Owned(key.into_owned()), Cow::Owned(row.into_owned())))
+            .collect())
+    }
+
+    fn count(&self) -> Result<usize, Self::Error> {
+        Ok(self.0.len())
+    }
+}
+
+#[test]
+fn readding_against_owned_bytes_marks_only_a_different_image() {
+    for (title, marked) in [(b"a".as_slice(), false), (b"new".as_slice(), true)] {
+        let stored = stored(&[b"a"], vec![op(2, b"a", None), op(0, b"a", Some(title))]);
+        assert_eq!(
+            read(
+                &Owning(&stored.confirmed),
+                &stored.pending,
+                Start::Low,
+                1,
+                LIMITS
+            )
+            .unwrap(),
+            [shown(b"a", title, marked)],
+            "title {title:?}"
+        );
+    }
+}
+
 #[test]
 fn add_at_capacity_needs_an_earlier_remove() {
     let add = op(0, b"b", Some(b"new"));
@@ -123,6 +222,32 @@ fn after_a_removed_key_keeps_the_following_prefix_extension() {
         slice(&stored, Start::After(b"a"), 1),
         [shown(b"aa", b"aa", false)]
     );
+}
+
+#[test]
+fn a_cut_uses_the_whole_key_including_its_zero_byte() {
+    let stored = stored(&[b"a\0"], vec![]);
+    assert!(slice(&stored, Start::After(b"a\0"), 1).is_empty());
+    assert_eq!(
+        slice(&stored, Start::At(b"a\0"), 1),
+        [shown(b"a\0", b"a\0", false)]
+    );
+}
+
+#[test]
+fn a_malformed_pending_entry_leaves_the_following_add_visible() {
+    let stored = stored(&[], vec![vec![0xff], op(0, b"a", Some(b"new"))]);
+    let expected = [shown(b"a", b"new", true)];
+    assert_eq!(ReferenceClient::window(&stored, LIMITS), expected);
+    assert_eq!(slice(&stored, Start::Low, 1), expected);
+}
+
+#[test]
+fn an_empty_key_reads_from_the_beginning() {
+    let stored = stored(&[b"b"], vec![op(0, b"a", Some(b"new"))]);
+    let expected = [shown(b"a", b"new", true), shown(b"b", b"b", false)];
+    assert_eq!(slice(&stored, Start::At(b""), 2), expected);
+    assert_eq!(slice(&stored, Start::After(b""), 2), expected);
 }
 
 #[test]
@@ -194,7 +319,20 @@ impl Generator {
                 3 => &full_body,
                 _ => b"new",
             };
-            let operation = op(tag, key, (tag != 2).then_some(content));
+            let operation = match self.pick(8) {
+                0 => op(0xff, key, None),
+                1 => {
+                    let mut operation = op(tag, key, (tag != 2).then_some(content));
+                    operation.push(0);
+                    operation
+                }
+                2 => {
+                    let mut operation = op(0, key, Some(b"x"));
+                    *operation.last_mut().unwrap() = 0xff;
+                    operation
+                }
+                _ => op(tag, key, (tag != 2).then_some(content)),
+            };
             stored.pending.insert(index as u64 + 1, operation);
         }
         stored
@@ -203,10 +341,12 @@ impl Generator {
 
 fn generated(trials: usize) {
     let mut generator = Generator(0x789a_bcd1_2345_6789);
-    let starts = std::iter::once(Start::Low).chain(
-        KEYS.iter()
-            .flat_map(|&key| [Start::At(key), Start::After(key)]),
-    );
+    let starts = [Start::Low, Start::At(b""), Start::After(b"")]
+        .into_iter()
+        .chain(
+            KEYS.iter()
+                .flat_map(|&key| [Start::At(key), Start::After(key)]),
+        );
     for trial in 0..trials {
         let stored = generator.state(trial);
         let window = ReferenceClient::window(&stored, LIMITS);
@@ -226,6 +366,18 @@ fn generated(trials: usize) {
                     slice(&stored, start, limit),
                     expected,
                     "trial {trial}, {start:?}, limit {limit}"
+                );
+                assert_eq!(
+                    read(
+                        &Owning(&stored.confirmed),
+                        &stored.pending,
+                        start,
+                        limit,
+                        LIMITS
+                    )
+                    .unwrap(),
+                    expected,
+                    "owned bytes in trial {trial}, {start:?}, limit {limit}"
                 );
             }
         }
@@ -317,17 +469,13 @@ fn actions(add: bool) -> BTreeMap<u64, Vec<u8>> {
 
 #[test]
 fn confirmed_demands_are_bounded_independently_of_size() {
-    let limits = Limits {
-        rows: 256,
-        ..LIMITS
-    };
     for add in [false, true] {
         let pending = actions(add);
         for limit in [0, 1, 8, usize::MAX] {
             let demands = [8, 256].map(|size| {
                 let confirmed = confirmed(size);
                 let counted = Counted::new(&confirmed, None);
-                read(&counted, &pending, Start::Low, limit, limits).unwrap();
+                read(&counted, &pending, Start::Low, limit, MAX_ROWS_LIMITS).unwrap();
                 counted.calls.into_inner()
             });
             assert_eq!(demands[0], demands[1], "confirmed size changed the calls");
@@ -353,18 +501,47 @@ fn confirmed_demands_are_bounded_independently_of_size() {
                     );
                 }
             }
-            let asked = calls
-                .iter()
-                .filter_map(|call| match call {
-                    Call::Rows(limit) => Some(*limit),
-                    _ => None,
-                })
-                .fold(0usize, usize::saturating_add);
+            let mut rows = calls.iter().filter_map(|call| match call {
+                Call::Rows(limit) => Some(*limit),
+                _ => None,
+            });
+            let asked = rows.next().unwrap_or(0);
+            assert!(rows.next().is_none(), "more than one rows call: {calls:?}");
             assert!(
                 asked <= limit.saturating_add(if add { 3 } else { 2 }),
                 "requested {asked} with limit {limit}: {calls:?}"
             );
         }
+    }
+
+    let confirmed = confirmed(8);
+    let long_title = [b't'; 65];
+    for (description, operation, expected) in [
+        (
+            "add with an overlong title",
+            op(0, b"missing", Some(&long_title)),
+            vec![Call::Rows(1)],
+        ),
+        (
+            "replace with an overlong title",
+            op(1, b"003", Some(&long_title)),
+            vec![Call::Rows(1)],
+        ),
+        (
+            "append with empty text",
+            op(3, b"003", Some(b"")),
+            vec![Call::Rows(1)],
+        ),
+        (
+            "add of a held key",
+            op(0, b"003", Some(b"new")),
+            vec![Call::Get(b"003".to_vec()), Call::Rows(2)],
+        ),
+    ] {
+        let counted = Counted::new(&confirmed, None);
+        let pending = BTreeMap::from([(1, operation)]);
+        read(&counted, &pending, Start::Low, 1, MAX_ROWS_LIMITS).unwrap();
+        assert_eq!(counted.calls.into_inner(), expected, "{description}");
     }
 }
 

@@ -377,12 +377,17 @@ fn owner_read_uses_the_loaded_and_certified_views_while_it_has_authority() {
         Some(owner.read(start, limit).unwrap())
     });
     assert_eq!(owner.certify(), Ok(0));
+    assert_eq!(owner.read(Start::After(b"c"), 1), Ok(vec![]));
     assert!(matches!(
         owner.install(b"again"),
         Err(CallError::Unknown { .. })
     ));
     assert_eq!(owner.window(), Err(CallError::LostAuthority));
     assert_eq!(owner.read(Start::Low, 1), owner.window());
+    assert_eq!(
+        owner.read(Start::After(b"c"), 1),
+        Err(CallError::LostAuthority)
+    );
     assert_eq!(owner.read(Start::At(b"b"), 0), owner.first_view());
 }
 
