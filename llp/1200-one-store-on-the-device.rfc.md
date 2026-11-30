@@ -1,9 +1,9 @@
 # LLP 1200: One store on the device: an external backend's device keeps its data in the host's byte store
 
 **Type:** RFC
-**Status:** Draft, 2026-11-29
+**Status:** Draft, 2026-11-29. LLP 1203 D1, decided the same day, changes what this document is for: a backend whose client is a driver over the collection port gets the joined action from that port, and the grants here remain for a backend that keeps a device of its own (§10).
 **Systems:** `store/api`, `store/memory`, `store/sqlite`, `store/file-host`, `store/web`, `store/collection`, `grants/`, `contract/cli/`, `explore/fault-api/`, `session/verify/api/`, `js/value`, `js/bridge`
-**Related:** LLP 1172.026 (data at full speed); LLP 1172.026.004 and its children (the byte store, its native format, the phone readings); LLP 1189 (E2, E3, E5, E9, D5: the JavaScript engine's value seam, heap images and turns); LLP 1192 (stateful data actors; the strict outbox commit); LLP 1196 (properties by construction); LLP 1197 (D3, D4: apps verified over the memory double); LLP 1198 (D1 to D5: external data backends); LLP 1177.010 (W1 to W10); P9, P12, P14, P15
+**Related:** LLP 1172.026 (data at full speed); LLP 1172.026.004 and its children (the byte store, its native format, the phone readings); LLP 1189 (E2, E3, E5, E9, D5: the JavaScript engine's value seam, heap images and turns); LLP 1192 (stateful data actors; the strict outbox commit); LLP 1196 (properties by construction); LLP 1197 (D3, D4: apps verified over the memory double); LLP 1203 (D1 to D5: external data backends); LLP 1177.010 (W1 to W10); P9, P12, P14, P15
 
 ## Properties
 
@@ -23,7 +23,7 @@ Nothing here is built. One reading was taken before this revision and is summari
 
 ## Summary
 
-LLP 1198 lets an app take its synced data from an external backend: a package brings a device (the client half of a sync system: a replica of the viewer's rows, an outbox, and the logic that predicts and reconciles), and the host grants it a private directory for its own SQL database. That works today, and it leaves two stores on the device with a seam between them. A user action that touches both commits twice, and a cut between the commits leaves one without the other. On the web the device keeps its whole replica in memory and loads it at open. `exact verify` drives the backend as a separate process and cannot cut power between the device's writes.
+LLP 1203 D2 lets an app take its synced data from an external backend: a package brings a device (the client half of a sync system: a replica of the viewer's rows, an outbox, and the logic that predicts and reconciles), and the host grants it a private directory for its own SQL database. That works today, and it leaves two stores on the device with a seam between them. A user action that touches both commits twice, and a cut between the commits leaves one without the other. On the web the device keeps its whole replica in memory and loads it at open. `exact verify` drives the backend as a separate process and cannot cut power between the device's writes.
 
 This RFC proposes how the seam closes, in steps that each pay alone, and the readings that decide each.
 
@@ -44,11 +44,11 @@ What a first draft of this RFC got wrong, and two blind reviews and a reading co
 | A cut between them | After a kill between the two commits the outbox holds a message whose draft is still in the composer, or the reverse. Each store is consistent and the app is not. |
 | A replica in memory on the web | The backend's web device holds every row in its heap and is handed every kept change at open. |
 | Two storage engines linked | A native app carries the device's bundled SQL library beside the host's. |
-| Verification through a pipe | LLP 1198 D5 drives the backend's simulator as a process. It can order and drop messages. It cannot cut power after the device's third write of a transaction. |
+| Verification through a pipe | LLP 1203 D5 drives the backend's simulator as a process. It can order and drop messages. It cannot cut power after the device's third write of a transaction. |
 
 ### 1.1 A reading of one backend's device
 
-A device of the kind LLP 1198 admits was run over its own SQL schema on a chat-shaped replica of 100,000 rows, counting statements, entries visited and bytes written a call, and the reads and writes an ordered-key layout would make for the same call.
+A device of the kind LLP 1203 D2 admits was run over its own SQL schema on a chat-shaped replica of 100,000 rows, counting statements, entries visited and bytes written a call, and the reads and writes an ordered-key layout would make for the same call.
 
 | Device call | Keys read, ordered layout / SQL seeks and entries | Largest write set (bytes) |
 |---|---:|---:|
@@ -87,13 +87,13 @@ The host's part for these is to provide the commit and to keep the app's own tur
 
 Where the app's store is `store/sqlite`, the grant is the host's open database connection, with a table-name prefix reserved for the device. The device keeps its schema and statements. A joined action is one SQL transaction. The process holds one copy of the SQL library, the host's; a package built for this grant links none of its own.
 
-This is the smallest change that gives `1200/one-commit-a-joined-action`. It gives nothing on the web, nothing to the native store, and no verification over the memory double. It replaces LLP 1198 D2's reserved database path for a package that asks for it; the reserved path stays for one that does not.
+This is the smallest change that gives `1200/one-commit-a-joined-action`. It gives nothing on the web, nothing to the native store, and no verification over the memory double. It replaces LLP 1203 D2's reserved database path for a package that asks for it; the reserved path stays for one that does not.
 
 ### 2.4 The byte-store grant
 
 - **What is granted.** A key prefix of the app's store. The device cannot name a key outside it.
 - **The interface.** `get`, `get_many`, `range` (forward and reverse), `stage`, `commit(class)`, `limits`, `space`. Inside a joined action `commit` is a savepoint release; outside one it is a commit of the store. Maintenance is the host's.
-- **Its form.** A versioned table of C functions over one opaque handle, so a package may be a prebuilt dynamic library (LLP 1198 D2) or be built from source and linked statically; a launch reading decides which a release build prefers on Apple platforms. A device built for a newer table is refused by name at load.
+- **Its form.** A versioned table of C functions over one opaque handle, so a package may be a prebuilt dynamic library (LLP 1203 D2) or be built from source and linked statically; a launch reading decides which a release build prefers on Apple platforms. A device built for a newer table is refused by name at load.
 - **Limits are the contract.** `store/api` bounds a key at 1,024 bytes and a batch at 4 MiB. A device's ordered index key can be longer than that before the prefix is added, and a device's upload can be larger than a batch. Before the grant is built, one of two things is decided by a reading of real key lengths: the key bound rises for granted prefixes, or the device stores a long key as an order-preserving head with its tail in the value. Large bytes never ride one batch: they are written as chunks under their own keys and referenced.
 - **What `store/api` gains.** A reverse range, and a pinned read view that a transaction's reads use while it is open. Both on every backend, with `store/conformance` rows.
 
@@ -118,7 +118,7 @@ A device behind either grant promises:
 3. **A fork is not a reopen.** A device holds session state a reopen discards. The explorer forks the device's session state together with the store's visible and durable histories; reopening is the crash test, and the two are different checks.
 4. **A bounded open**, behind the byte-store grant: keys are bounded when written, so open validates nothing by a walk, and counts it needs are kept as counters.
 
-*Verification.* With the byte-store grant, `exact verify` loads the device and hands it a prefix of `store/memory` (LLP 1197 D3). `store/memory` first gains the power-loss model of `1200/double-loses-relaxed`. Every store operation of the device is then an event the explorer can cut at. The backend's server stays behind LLP 1198 D5's `SimBackend`.
+*Verification.* With the byte-store grant, `exact verify` loads the device and hands it a prefix of `store/memory` (LLP 1197 D3). `store/memory` first gains the power-loss model of `1200/double-loses-relaxed`. Every store operation of the device is then an event the explorer can cut at. The backend's server stays behind LLP 1203 D5's `SimBackend`.
 
 ## 5. D4: a list carries its footprint
 
@@ -136,7 +136,7 @@ A narrower rule (an edit inside a range applied without a re-run) may be admitte
 
 ## 6. D5: rows read by shape without text
 
-LLP 1198 D4 makes the plan the one authority for a backend's shapes at the door. A backend's row at rest may be sparse, may carry fields older or newer than the declared shape and fields of the device's own, so it is not the plan's value form, where every declared key is required. The backend keeps its own versioned at-rest form and supplies a reader: given a declared shape and a row's bytes, it yields the fields in the shape's order, checked, without parsing text. The door uses that reader in place of a text codec. What a data module then sees is §7's subject.
+LLP 1203 D4 makes the plan the one authority for a backend's shapes at the door. A backend's row at rest may be sparse, may carry fields older or newer than the declared shape and fields of the device's own, so it is not the plan's value form, where every declared key is required. The backend keeps its own versioned at-rest form and supplies a reader: given a declared shape and a row's bytes, it yields the fields in the shape's order, checked, without parsing text. The door uses that reader in place of a text codec. What a data module then sees is §7's subject.
 
 ## 7. D6: where the JavaScript engine meets this
 
@@ -157,7 +157,7 @@ The fixture is §1.1's replica with a text-search index, keys near the device's 
 
 | Arrangement | What it is |
 |---|---|
-| A | The device over its own database, as LLP 1198 D2 grants today; the app's state in the host's store |
+| A | The device over its own database, as LLP 1203 D2 grants today; the app's state in the host's store |
 | A′ | A, with the device's re-fetchable writes committed relaxed |
 | A″ | A′ under the shared-database grant: one database, a joined action in one transaction |
 | B | The device over the byte-store grant, backed by `store/sqlite` |
@@ -193,14 +193,14 @@ Slices 1 to 3 need no byte store and no change to a backend's storage.
 
 ## 10. What changes in other documents
 
-- **LLP 1198.** D1 stands: Exact builds no sync engine, and `store/collection` stays at one order a collection. D2 gains two grants beside the reserved path. D5 stands for the server side.
+- **LLP 1203.** Its D1 gives a backend's client a port that commits rows, the client's own records and the app's local rows in one batch (LLP 1172.026.005 §3 and §4). For a client written against that port, the joined action of D1 here needs no grant. D2 here applies to a backend that keeps a device of its own (LLP 1203 D2, the side door of its §2), which gains the two grants beside the reserved path. LLP 1203 D5 stands for the server side.
 - **LLP 1197.** D3's rule extends to a granted device; its double gains the power-loss model.
 - **LLP 1172.026.004 and children.** Under a byte-store grant the store holds a replica, and its speed on large data counts; the native store's scoreboard gains §8's cells.
 - **LLP 1192.** Its strict outbox commit is the joined action's.
 
 ## 11. Not proposed
 
-- A sync engine, conflict resolution or a rule language in Exact (LLP 1198 D1).
+- A sync protocol in the runner, or conflict resolution or a rule language in Exact (LLP 1203 D1).
 - The host committing on a device's behalf outside a joined action.
 - Removing the reserved database path.
 - A second process writing the store.
