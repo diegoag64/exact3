@@ -11,6 +11,7 @@ import sys
 WORK, EXACT, RESULTS = (Path(arg).resolve() for arg in sys.argv[1:4])
 CPU = os.environ.get("BENCH_CPU", str(max(os.sched_getaffinity(0))))
 FIRST, HERMES = WORK / "g1-first", WORK / "g1-hermes"
+BASELINES = json.loads((WORK / "baselines.json").read_text())
 
 
 def configurations(job):
@@ -18,9 +19,10 @@ def configurations(job):
     for heap in (64, 256):
         yield "exact", "in process", heap, [EXACT, job, "10", "1", "source"]
         yield "exact", "before, separately", heap, [EXACT, job, "10", "1", "bytecode"]
-    yield "first", "in process", None, [FIRST, job, "10", "source", ".first.mjs"]
-    yield "first", "before, separately", None, [FIRST, job, "10", "bytecode", ".qbc"]
-    yield "hermes", "in process", None, [HERMES, job, "10", "source", ".hermes.js"]
+    if "first" in BASELINES:
+        yield "first", "in process", None, [FIRST, job, "10", "source", ".first.mjs"]
+        yield "first", "before, separately", None, [FIRST, job, "10", "bytecode", ".qbc"]
+    # The lean VM js/hermes-sys links has no compiler, so Hermes runs bytecode only.
     yield "hermes", "before, separately", None, [HERMES, job, "10", "bytecode", ".hbc"]
 
 
@@ -40,7 +42,9 @@ SAMPLES = int(os.environ.get("MEMORY_SAMPLES", "11" if previous else "3"))
 if SAMPLES < (11 if previous else 1):
     raise SystemExit("a paired memory reading requires at least eleven samples per cell" if previous
                      else "a memory reading requires a positive sample count")
-readers = {"exact": (EXACT, WORK), "first": (FIRST, WORK), "hermes": (HERMES, WORK)}
+readers = {"exact": (EXACT, WORK), "hermes": (HERMES, WORK)}
+if "first" in BASELINES:
+    readers["first"] = (FIRST, WORK)
 if previous:
     readers["before"] = (Path(previous["runner"]), Path(previous["work"]))
 baseline = {}

@@ -22,8 +22,8 @@ export function cargoOnPath(env = process.env, home = homedir()) {
   return true;
 }
 
-/** Every Cargo process Exact starts refuses implicit Hermes acquisition. */
-export function cargoEnvironment(env = process.env) { return withHostDeployment({ ...env, HERMES_LEAN_SYS_OFFLINE: '1' }); }
+/** Every Cargo process Exact starts builds for the host's deployment target. */
+export function cargoEnvironment(env = process.env) { return withHostDeployment({ ...env }); }
 
 /** The web artifacts' toolchain (LLP 1047 §6, §10): a pinned nightly builds
  * std for size, and a panic aborts without its message or location. The web

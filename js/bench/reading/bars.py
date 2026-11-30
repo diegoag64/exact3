@@ -1,9 +1,13 @@
-"""Check one LLP 1189 Linux bar against a completed reading; exit nonzero when it misses.
+"""Check one LLP 1189 Linux bar against a completed reading.
+
+Every floor the reading can judge is judged; one whose engine was not in the reading is
+printed as unmeasured. Exit 1 when a floor misses, 2 when none misses but one is unmeasured.
 
 Usage: bars.py <bar> [results directory, default target/js-reading/results]
 Bars: throughput, seam, launch, snapshot-size, memory.
 """
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -11,7 +15,7 @@ bar = sys.argv[1]
 results = Path(sys.argv[2] if len(sys.argv) > 2 else "target/js-reading/results")
 summary = json.loads((results / "summary.json").read_text())
 cells, ratios = summary["cells"], summary["ratios"]
-misses = []
+misses, unmeasured = [], []
 
 
 def cell(engine, label, kind):
@@ -22,22 +26,36 @@ def cell(engine, label, kind):
 
 
 def floor(name, value, limit):
-    print(f"{name}: {value:.4f} against {limit}")
+    if value is None:
+        print(f"{name}: unmeasured against {limit}")
+        unmeasured.append(name)
+        return
+    print(f"{name}: {math.floor(value * 10000) / 10000:.4f} against {limit}")
     if value < limit:
         misses.append(name)
 
 
 if bar == "throughput":
-    first, hermes = ratios["first"], ratios["hermes"]
-    floor("G1 J1 / first", first["j1"], 1.0)
-    floor("G1 J1 / Hermes", hermes["j1"], 0.5)
+    # A baseline absent from the reading (the first, without EXACT_JS_FIRST_ARCHIVE) leaves its floors unmeasured.
+    first, hermes = (ratios.get(b) for b in ("first", "hermes"))
+    if first is None:
+        print("throughput: the reading has no first baseline (EXACT_JS_FIRST_ARCHIVE); its floors are unmeasured")
+
+    def ratio(baseline, job):
+        if baseline is None:
+            return None
+        if job not in baseline:
+            raise SystemExit(f"{bar}: the reading lacks the {job} ratio")
+        return baseline[job]
+    floor("G1 J1 / first", ratio(first, "j1"), 1.0)
+    floor("G1 J1 / Hermes", ratio(hermes, "j1"), 0.5)
     for job in ("j3-4", "j7"):
-        floor(f"G1 {job} / first", first[job], 0.8)
-        floor(f"G1 {job} / Hermes", hermes[job], 0.5)
-    floor("G2 mean / first", first["G2"], 1.3)
+        floor(f"G1 {job} / first", ratio(first, job), 0.8)
+        floor(f"G1 {job} / Hermes", ratio(hermes, job), 0.5)
+    floor("G2 mean / first", ratio(first, "G2"), 1.3)
     for job in ("j1-1", "j1-2", "j1-4", "j3-4", "j4", "j5", "j6", "j7"):
-        floor(f"G2 {job} / first", first[job], 0.9)
-        floor(f"G2 {job} / Hermes", hermes[job], 0.6)
+        floor(f"G2 {job} / first", ratio(first, job), 0.9)
+        floor(f"G2 {job} / Hermes", ratio(hermes, job), 0.6)
 elif bar == "seam":
     for n in (512, 4096):
         seam = f"j2-{n}-seam-warm"
@@ -82,5 +100,7 @@ elif bar == "memory":
             misses.append(job)
 else:
     raise SystemExit(f"unknown bar {bar}; name throughput, seam, launch, snapshot-size or memory")
-print(f"{bar}: {'misses ' + ', '.join(misses) if misses else 'holds'}")
-sys.exit(1 if misses else 0)
+verdict = [f"misses {', '.join(misses)}"] if misses else []
+verdict += [f"unmeasured {', '.join(unmeasured)}"] if unmeasured else []
+print(f"{bar}: {'; '.join(verdict) or 'holds'}")
+sys.exit(1 if misses else 2 if unmeasured else 0)

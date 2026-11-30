@@ -1,7 +1,7 @@
-prepare = "cargo build --locked --release -p exact-js-bench --bins && cargo build --locked --release -p exact-js-bench --bin exact-js-bench --target-dir target/js-counts --config profile.release.debug-assertions=true && HERMES_LEAN_SYS_OFFLINE=1 cargo test --offline --locked --manifest-path vendor/ibex/crates/hermes-lean-sys/Cargo.toml --target-dir target/g1-hermes-bundle --no-fail-fast && (cd js/conformance && bun install --frozen-lockfile --ignore-scripts --cache-dir ../../target/js-sdk-cache)"
+prepare = "cargo build --locked --offline --release -p exact-js-bench --bins && cargo build --locked --offline --release -p exact-js-bench --bin exact-js-bench --target-dir target/js-counts --config profile.release.debug-assertions=true && (cd js/conformance && bun install --frozen-lockfile --ignore-scripts --offline --cache-dir ../../target/js-sdk-cache)"
 check = "bash js/bench/reading/run.sh"
 
-builds = "The reading builds and runs the release and counted benchmark executables from fixed checkout directories."
+builds = "The reading builds Hermes from its pinned source and the release and counted benchmark executables, in fixed checkout directories."
 exclusive = ["build-directory"]
 
 gate = false
@@ -9,6 +9,6 @@ platform = "linux"
 
 package = "exact-js-bench"
 paths = ["js"]
-requires = ["test \"$(uname -m)\" = x86_64", "test -f \"$EXACT_JS_FIRST_ARCHIVE\"", "command -v brotli", "command -v cmake", "command -v ninja"]
+requires = ["test \"$(uname -m)\" = x86_64", "test -d \"$EXACT_HERMES_SOURCE\"", "command -v brotli", "command -v cmake", "command -v ninja", "command -v patch", "bun install --help | grep -q -- --offline"]
 
-reason = "Time Exact and both JavaScript baselines on one workload body each, on one x86-64 Linux CPU, with each answer checked; read peak memory by compile location and heap limit, and the VM's counts of one warm call."
+reason = "Time Exact, Hermes as js/hermes-sys links it and, when its archive is named, the first baseline, on one workload body each, on one x86-64 Linux CPU, with each answer checked; read peak memory by compile location and heap limit, and the VM's counts of one warm call."

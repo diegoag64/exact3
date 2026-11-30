@@ -74,7 +74,7 @@ function executable(fromSet = true) {
     if (digest && existsSync(inherited) && createHash('sha256').update(readFileSync(inherited)).digest('hex') === digest) return binary = inherited;
   }
   // The host's deployment target always, whether a build script's (an app's macOS minimum) or not: its own target directory.
-  const own = { ...process.env, HERMES_LEAN_SYS_OFFLINE: '1' };
+  const own = { ...process.env };
   delete own.MACOSX_DEPLOYMENT_TARGET;
   const env = withHostDeployment(own);
   for (const name of ['CARGO_BUILD_TARGET', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS', 'RUSTDOCFLAGS']) delete env[name];

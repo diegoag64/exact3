@@ -1,15 +1,15 @@
 # Reproduce the LLP 1189 Linux reading
 
-The harness runs Exact and two JavaScript interpreters, each in a release runner of its
-own, every process pinned to the same logical CPU, with the engines' starting order
-rotated within each workload and sample.
+The harness runs Exact, Hermes and, when its archive is named, a first baseline interpreter,
+each in a release runner of its own, every process pinned to the same logical CPU, with the
+engines' starting order rotated within each workload and sample.
 
 **One workload, the same for every engine.** Each workload is one body: the generated
 fixtures are written by `exact-js-bench generate`, and the package workloads are bundled
 once by `js/conformance/benchmarks.mjs` into an ES module body with no exports. Each
 engine's form is that body between fixed wrappers: Exact's form appends an export list,
 the first baseline's appends the global bindings it reads, and Hermes's wraps the body
-and those bindings in a strict function before `hermesc -O` compiles it.
+and those bindings in a strict function before `hermesc` compiles it.
 `bodies.json` records the digest of every body and form. The package bodies install the
 same host bindings on every engine: a frozen `console` whose every method fails and a
 `URL` constructor that fails, and a call's answer counts only if neither was reached.
@@ -41,12 +41,12 @@ exits nonzero when the bar misses.
 | J5 | An Effect generator running 10,000 increment steps. |
 | J6 | Marked rendering about 200 KB of Markdown, with the entire HTML answer checked. |
 | J7 | A new 16 MiB Uint8Array filled with 3, with one byte changed. The checksum must be 50,331,652. |
-| J8 | 512 and 1,400 strings, with the sum of their lengths checked, from evaluation and from a launch snapshot; the baselines from source and from bytecode. Exact also checks that a caught host call or session read discards the launch snapshot. |
+| J8 | 512 and 1,400 strings, with the sum of their lengths checked, from evaluation and from a launch snapshot; the first baseline from source and from bytecode, Hermes from bytecode. Exact also checks that a caught host call or session read discards the launch snapshot. |
 | Package operation | The pinned matrix's Zod record parse with an exact one-field answer. |
 
 **Memory** (`memory.py`): for J4 and J5, each engine's peak resident memory after one warm
-call, compiled in the measured process and from bytecode compiled by another process,
-and Exact at 64 and 256 MiB, with each run's completion and the process baselines.
+call, compiled in the measured process and from bytecode compiled by another process
+(Hermes from bytecode only), and Exact at 64 and 256 MiB, with each run's completion and the process baselines.
 
 **Counts** (`counts.py`): a release build with debug assertions
 (`target/js-counts`) counts, for one warm call, the VM's instructions by opcode, calls by
@@ -75,26 +75,58 @@ python3 js/bench/reading/micro.py target/js-reading target/release/exact-js-benc
     target/js-counts/release/exact-js-bench target/js-reading/micro
 ```
 
-**The first baseline** is built from its pinned archive (`EXACT_JS_FIRST_ARCHIVE`, version
-0.10.1, SHA-256 `4e917eea3bb6051a0551fdd3aac45199ff705fa08920c15b824a08c5fbb032e4`),
+**Hermes** is the one `js/hermes-sys` links, in its speed profile (`o3-nointl`): the lean VM,
+which runs bytecode and has no compiler, with `Intl` off, out-of-memory exceptions on and the
+crate's external-memory patch, compiled `-O3 -DNDEBUG`. `EXACT_HERMES_SOURCE` names the files
+of Hermes commit `6badada76`: a clone of the Hermes repository checked out at that commit, or
+`git archive` of it unpacked. The pin is the SHA-256 over every file's path and the SHA-256 of
+its contents, in path order, leaving out repository metadata (any `.git`), so every clean
+checkout and export of the commit agrees; `prepare.py` refuses a tree whose digest differs. It
+copies exactly the digested files into `target/g1-hermes-src`, digests the copy again, applies
+`js/hermes-sys/patches/external-memory-cap.patch`, builds the archives with CMake into
+`target/g1-hermes-build`, lays them out as `js/hermes-sys` reads them in `target/g1-hermes-thin`,
+builds that crate against them, and links the adapter with the archives and `hermesc` the crate
+resolves. The compiler flags are the harness's: CMake is given empty `CMAKE_C_FLAGS` and
+`CMAKE_CXX_FLAGS` and `-O3 -DNDEBUG` for `Release`, `CC`, `CXX`, `CFLAGS`, `CXXFLAGS`,
+`CPPFLAGS` and `LDFLAGS` are not passed to any build, and a kept build configured with other
+settings, compiler or CMake is deleted and configured afresh. Preparation never downloads:
+CMake runs disconnected, Cargo `--offline`, and the unit installs the workloads' packages with
+`bun install --offline`, so a missing crate or package fails naming it. Preparation removes
+`target/g1-first-src`, `target/g1-first`, `target/g1-hermes-src`, `target/g1-hermes-build`,
+`target/g1-hermes-thin` and the reading's `results`; an input inside one of them, or holding
+one, is refused before anything is removed. On Linux the VM's Unicode layer calls the system ICU, linked dynamically. It records
+the source and patch digests, the build type, the library's flags, CMake's C++ flags and the `Intl` and
+out-of-memory settings in `hermes-build.json`, and refuses a build that differs from the pinned
+one. Bytecode is compiled with the product's flags (`-O -emit-binary -Xes6-block-scoping
+-emit-async-break-check`). Because the lean VM has no compiler, Hermes has no source legs: J8
+and memory read it from bytecode only. No workload body reaches `Intl`, `toLocaleString` or
+`localeCompare`, so every body runs unchanged without `Intl`.
+
+**The first baseline** runs when `EXACT_JS_FIRST_ARCHIVE` names its pinned archive (version
+0.10.1, SHA-256 `4e917eea3bb6051a0551fdd3aac45199ff705fa08920c15b824a08c5fbb032e4`). It is
 unpacked into a fresh tree and configured in a fresh CMake `Release` build. `prepare.py`
 records the version, build type, the library's optimisation and assertion flags from the
 compile commands, and the allocator from its symbols in `first-build.json`, and refuses a
-build that differs from the pinned one. Hermes is the vendor crate's verified offline
-release bundle (compiler 1.0.0, HBC 99).
+build that differs from the pinned one. Without the archive, the reading runs Exact and
+Hermes, `baselines.json` says so, and no script starts the first baseline: the throughput bar
+judges every Hermes floor and prints each first-baseline floor as unmeasured. `bars.py` exits
+1 when a floor misses, 2 when none misses but one is unmeasured, and 0 when the bar holds.
 
-Linux x86-64 with Rust, CMake, Ninja, a C++20 compiler, Python 3, Brotli and Bun:
+**The load.** Pick a logical CPU whose SMT sibling is also idle and name it in `BENCH_CPU`;
+every row carries the one-minute load average, and `summary.json` gives each cell's range.
+
+Linux x86-64 with Rust, CMake, Ninja, `patch`, a C++20 compiler, the system ICU, Python 3,
+Brotli and Bun:
 
 ```sh
 export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=16 CARGO_NET_OFFLINE=true
-export HERMES_LEAN_SYS_OFFLINE=1 EXACT_JS_FIRST_ARCHIVE=<path to quickjs-v0.10.1.tar.gz>
-export BENCH_CPU=91
-cargo build --locked --release -p exact-js-bench --bins
-cargo build --locked --release -p exact-js-bench --bin exact-js-bench \
+export EXACT_HERMES_SOURCE=<the files of Hermes commit 6badada76, outside target/>
+export EXACT_JS_FIRST_ARCHIVE=<the first-baseline archive with the SHA-256 above>   # optional
+export BENCH_CPU=16
+cargo build --locked --offline --release -p exact-js-bench --bins
+cargo build --locked --offline --release -p exact-js-bench --bin exact-js-bench \
     --target-dir target/js-counts --config profile.release.debug-assertions=true
-cargo test --offline --locked --manifest-path vendor/ibex/crates/hermes-lean-sys/Cargo.toml \
-    --target-dir target/g1-hermes-bundle --no-fail-fast
-(cd js/conformance && bun install --frozen-lockfile --ignore-scripts --cache-dir ../../target/js-sdk-cache)
+(cd js/conformance && bun install --frozen-lockfile --ignore-scripts --offline --cache-dir ../../target/js-sdk-cache)
 bash js/bench/reading/run.sh
 python3 js/bench/reading/bars.py throughput
 ```
@@ -103,8 +135,8 @@ python3 js/bench/reading/bars.py throughput
 another directory). For an interleaved comparison, pass
 `--before BINARY INPUT_DIR` to `measure.py`, using bytecode and checkpoints prepared by
 each build. Point `memory.py` at the same result directory to measure both builds in
-alternating order, with at least eleven samples per configuration. Bun resolves the packages from the lockfile; a disconnected machine
-needs the populated cache. Set `BENCH_SAMPLES=5` for a five-sample reading. A complete
+alternating order, with at least eleven samples per configuration. Bun installs the packages from the lockfile and the
+populated cache only; fill the cache once with the same command without `--offline`. Set `BENCH_SAMPLES=5` for a five-sample reading. A complete
 warm reading gives J1 one vote using the geometric mean of its three shapes. G1 uses J1,
 the 4 MiB J3 and J7. G2 uses J1 and J3 through J7. The companion mean substitutes the
 1 MiB J3. Every throughput ratio is baseline median divided by Exact median.

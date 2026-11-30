@@ -2,7 +2,7 @@
 
 **Type:** RFC
 **Status:** Draft, 2026-11-29
-**Systems:** a new engine under `js/` (`js/vm-api`, `js/syntax`, `js/compile`, `js/vm`, `js/builtins/`, `js/bridge`, `js/conformance`, `js/bench`); the value seam (`js/value`); the native engine and its host services today (`vendor/ibex/`); data modules (`data/`); the carrier (`engine/carrier`); the toolchain's bundler and bake (`toolchain/`)
+**Systems:** a new engine under `js/` (`js/vm-api`, `js/syntax`, `js/compile`, `js/vm`, `js/builtins/`, `js/bridge`, `js/conformance`, `js/bench`); the value seam (`js/value`); the native engine today (`js/hermes-sys`, `js/hermes`; LLP 1198); data modules (`data/`); the carrier (`engine/carrier`); the toolchain's bundler and bake (`toolchain/`)
 **Governs:** `js/vm-api/`, `js/vm/`, `js/builtins/core/`, `js/builtins/typed-arrays/`, `js/builtins/regexp/`, `js/builtins/bigint/`, `js/syntax/`, `js/compile/`, `js/bridge/`, `js/conformance/`, `js/bench/`, `js/test262/`, `js/vm-fixtures/`, `js/builtins/intl/`
 **Related:** LLP 1172.005 (E7, E11, E12, E14, E17, E19, E20, step 9, §5.1); LLP 1172.006 (E8, E12, step 13); LLP 1172.009 E12; LLP 1172.014 E7; LLP 1172.000 E19; LLP 1172.004; LLP 1172.024; LLP 1172.025 (A1, A2, A3); LLP 1177.010 (W1 to W10); LLP 1177.023 (D1, D5, §5.1, §5.2, §5.8); LLP 1185.002 (D4, Q3); LLP 1027.000; LLP 1027.002 D2; LLP 1027.008; LLP 1029; LLP 1115; P9, P11, P12, P13, P14, P15, P18, P19
 
@@ -33,11 +33,11 @@
 | `1189/verified-bytecode` | Bytecode that fails the loader's verification of operands, jumps, exception tables, registers, constant indices and WTF-8 strings is refused before any of it runs (D2). | `cargo test -p exact-js-vm seeded_verifier_rejects` | holds |
 | `1189/no-parser-in-release` | A release binary links no JavaScript parser or compiler (D2). | `cargo test -p exact-js-conformance --test link_by_use seeded_no_parser_in_release` | holds |
 | `1189/no-c` | The engine and its built-ins compile from Rust alone, with no C or C++ compiler on any target (E8). | `cargo test -p exact-js-conformance --test link_by_use seeded_no_c` | unmeasured |
-| `1189/linux-throughput` | The warm Linux G2 throughput mean is 0.6341 of the first baseline against 1.3. J1, J4, J5 and J6 miss individual floors (§9). | `bash js/bench/reading/run.sh && python3 js/bench/reading/bars.py throughput` | fails |
-| `1189/linux-seam` | At 4,096 rows the warm seam takes 1.337 ms in, 1.457 ms out and 19.940 ms for the transform against 4.563 ms through host objects (§9). | `bash js/bench/reading/run.sh && python3 js/bench/reading/bars.py seam` | fails |
-| `1189/linux-launch` | The 1,400-string snapshot reaches the checked answer in 2.100 ms against 1.702 from Hermes bytecode (§9). | `bash js/bench/reading/run.sh && python3 js/bench/reading/bars.py launch` | fails |
-| `1189/linux-snapshot-size` | Both J8 snapshots compress to at most the module bytecode plus 256 KiB. The Brotli sizes are 9,649 and 16,923 bytes (§9). | `bash js/bench/reading/run.sh && python3 js/bench/reading/bars.py snapshot-size` | holds |
-| `1189/linux-sdk-memory` | From separately compiled bytecode at 64 MiB, J4 and J5 peak 25,376 and 31,664 KiB above the VM process baseline against 9,212 and 8,136 KiB for Hermes (§9). | `bash js/bench/reading/run.sh && python3 js/bench/reading/bars.py memory` | fails |
+| `1189/linux-throughput` | The 2026-11-30 reading judged every Hermes floor: J1 at 0.4670 misses 0.5, and the J1 shapes, J4 (0.1253), J5 (0.0791) and J6 (0.0483) miss 0.6. Its first-baseline floors are unmeasured; they were last judged in the call and allocation reading, a G2 mean of 0.6341 against 1.3, and are judged again by the next reading that names the first baseline's archive (§9). | `bash js/bench/reading/run.sh && python3 js/bench/reading/bars.py throughput` | fails |
+| `1189/linux-seam` | At 4,096 rows the warm seam takes 1.386 ms in, 1.596 ms out and 15.749 ms for the transform against 4.568 ms through host objects (§9). | `bash js/bench/reading/run.sh && python3 js/bench/reading/bars.py seam` | fails |
+| `1189/linux-launch` | The 1,400-string snapshot reaches the checked answer in 1.696 ms against 1.406 from Hermes bytecode (§9). | `bash js/bench/reading/run.sh && python3 js/bench/reading/bars.py launch` | fails |
+| `1189/linux-snapshot-size` | Both J8 snapshots compress to at most the module bytecode plus 256 KiB. The Brotli sizes are 7,570 and 14,671 bytes (§9). | `bash js/bench/reading/run.sh && python3 js/bench/reading/bars.py snapshot-size` | holds |
+| `1189/linux-sdk-memory` | From separately compiled bytecode at 64 MiB, J4 and J5 peak 25,128 and 29,340 KiB above the VM process baseline against 8,636 and 7,660 KiB for Hermes (§9). | `bash js/bench/reading/run.sh && python3 js/bench/reading/bars.py memory` | fails |
 
 ## Verification scope
 
@@ -49,7 +49,7 @@ The typed-array, regular-expression and BigInt link tests exercise refusal witho
 
 ## Summary
 
-Native hosts run app data modules in Hermes, vendored through `vendor/ibex/`. It works, and it costs: a lean VM archive of about 5.9 MB before linking, whose linked share is unmeasured, 1.1 MB of heap on one ported app's first screen (LLP 1172.006), a C++ build with its own toolchain receipts, ICU tiers and per-platform bundles, a Linux build without `Intl.Collator` (LLP 1172.005 E14), limits stated in wall time (E17), and a heap that a checkpoint cannot hold (LLP 1172.009 E12). LLP 1172.006 step 13 asks whether a small C interpreter should replace it; LLP 1185.002 Q3 asks the same for real backend SDKs. This RFC proposes a third option and the experiment that decides it:
+Native hosts run app data modules in Hermes. It works, and it costs: a lean VM archive of about 5.9 MB before linking, whose linked share is unmeasured, 1.1 MB of heap on one ported app's first screen (LLP 1172.006), a C++ build with its own toolchain receipts, ICU tiers and per-platform bundles, a Linux build without `Intl.Collator` (LLP 1172.005 E14), limits stated in wall time (E17), and a heap that a checkpoint cannot hold (LLP 1172.009 E12). LLP 1172.006 step 13 asks whether a small C interpreter should replace it; LLP 1185.002 Q3 asks the same for real backend SDKs. This RFC proposes a third option and the experiment that decides it:
 
 - **Direction (D1).** Build one engine, in Rust, for Exact's data modules: a register-bytecode VM with shapes and inline caches, compiled at build, with a deterministic heap that snapshots, restores and forks at turn boundaries, a hard memory cap over committed pages and large records, and deterministic fuel. It replaces Hermes on a host only when that host's gates pass (§9). The web keeps the browser's engine (LLP 1172.005 E14).
 - **The typed-TypeScript compiler is not a second engine (D4).** Types lower onto the same bytecode and value representation, as an optimisation the VM can always do without. Shapes the plan declares are used from the first slice; TypeScript's own annotations are used only once a bounded prototype with full value guards shows they pay.
@@ -71,7 +71,7 @@ Of the four, the engine-only capabilities are the snapshot (2), deterministic li
 
 ## 2. What exists today
 
-- **The engine.** `vendor/ibex/crates/hermes-lean-sys` links Hermes per target from receipt-verified bundles (base, English and full ICU tiers; an Android bundle at API 29). The engine is linked only with `app.ts`.
+- **The engine.** `js/hermes-sys` links a patched lean Hermes archive without `Intl` (LLP 1198 D5). The engine is linked only with `app.ts`.
 - **Host services are already engine-neutral.** `ibex2` is a Rust standard library reached through one host-call surface, `hostCall(op, args)` (`boundary_abi.rs`, `host_opcodes.rs`): primitives, strings and byte spans in, Rust-owned values out, nothing serialised. Console, text encoding, URL, crypto, timers, HTTP and WebSocket transport, key-value, SQLite and secrets sit behind it. The JSI adapter is the only Hermes-specific layer, so an engine in Rust calls the same operations as Rust functions.
 - **The bundler.** The toolchain bundles TypeScript with Rolldown (`package.json`), which strips types, lowers TypeScript-only constructs and converts CommonJS packages to ES modules.
 - **The value seam.** `exact-js-value` converts plan values by their declared shape (`js/value/src/lib.rs`). Its native adapters hold `serde_json` values.
@@ -608,6 +608,21 @@ Each of J4's 10,000 records takes 1,535 instructions, 25 calls and 55 allocation
 Across the full time series, the cells whose entire repaired range is slower are the 512-row cold input seam, the 4,096-row cold input seam and the 4,096-row warm transform. Other increases overlap their paired ranges.
 
 Each per-kind body performs a million operations and checks their results. Each literal whose identity is measured escapes the iteration and is read. The reader subtracts each engine's loop median from the per-operation time and retains every min–max spread. Higher repaired medians are recorded as regressions, including overlapping ranges: loop (+7.5 ns), alloc-object0 (+10.9 ns), alloc-object4 (+11.5 ns), alloc-object16 (+40.5 ns), alloc-array0 (+5.9 ns), alloc-array4 (+10.2 ns), alloc-concat (+15.3 ns), alloc-promise (+19 ns). [All per-kind medians, spreads and VM counts](../js/bench/reading/allocation-kinds.csv).
+
+### Linux reading against the tree's Hermes (2026-11-30)
+
+Hermes is now the one `js/hermes-sys` links, built from its pinned source in the speed profile: the lean VM without `Intl`, with the crate's external-memory patch and out-of-memory exceptions, at `-O3`, running bytecode compiled with the product's flags. No workload body reaches `Intl`, so every body and answer is unchanged. The lean VM has no compiler, so Hermes is read from bytecode only. The first baseline's archive was absent, so the reading has no first-baseline column: its floors are unmeasured, and the throughput bar is judged on the Hermes floors. Eleven samples a cell alternate the two engines on one logical CPU whose SMT sibling was idle; the one-minute load was 23 to 29 on 96 logical CPUs. [Reproduction](../js/bench/README.md)
+
+| Workload, warm | Exact ms [min–max] | Hermes ms [min–max] | Hermes / Exact |
+|---|---:|---:|---:|
+| J4 | 201.257 [197.840–209.470] | 25.222 [24.764–27.262] | 0.1253 |
+| J5 | 330.272 [321.189–337.850] | 26.150 [25.784–28.026] | 0.0791 |
+
+Against Hermes, J1's mean of 0.4670 misses 0.5 and its one-, two- and four-shape ratios of 0.3843, 0.5145 and 0.5152 miss 0.6; J4 at 0.1253, J5 at 0.0791 and J6 at 0.0483 miss 0.6; J3 at 4 MiB (2.1090) and J7 (1.4514) meet both floors. The throughput bar fails on those misses. The first-baseline floors were last judged in the call and allocation reading above, where the G2 mean was 0.6341 against 1.3, and are judged again by the next reading that names the first baseline's archive.
+
+The baseline moved: the earlier reading's Hermes took 23.581 and 25.380 ms. In eleven rotations of four builds on the same CPU, the earlier bundle took 23.40 and 24.62 ms, the stock `Release` build of the tree's commit 24.60 and 25.64 ms, and the tree's build 24.88 and 26.04 ms (24.90 and 25.83 ms with the earlier bytecode flags), so the tree's Hermes is 6% slower on both. The newer commit accounts for 4 to 5%; the lean VM, `Intl` off, the patch and out-of-memory exceptions together for 1 to 2%; the bytecode flags for no measurable change.
+
+At 4,096 rows the warm seam takes 1.386 ms in and 1.596 ms out, and the transform 15.749 ms against 4.568 ms through host objects: the seam bar fails. The 1,400-string snapshot reaches its answer in 1.696 ms against 1.406 ms from Hermes bytecode: the launch bar fails. The J8 snapshots compress to 7,570 and 14,671 bytes: the snapshot-size bar holds. From separately compiled bytecode at 64 MiB, J4 and J5 peak 25,128 and 29,340 KiB above the process baseline against 8,636 and 7,660 KiB for Hermes: the memory bar fails.
 
 ## 10. Not proposed
 

@@ -43,8 +43,11 @@ for job in JOBS:
     print("  ", *(l for l in out.splitlines() if l.startswith("peak,")))
     print("  live at peak (kind, records, bytes):",
           ", ".join(f"{k} {v[0]} {v[1]}" for k, v in sorted(table["live"].items(), key=lambda kv: -int(kv[1][1]))[:8]))
+    baselines = json.loads((WORK / "baselines.json").read_text())
     for engine, command in (("first", [WORK / "g1-first", job, "10", "source", ".first.mjs", "1", "stats"]),
                             ("hermes", [WORK / "g1-hermes", job, "10", "bytecode", ".hbc", "1", "stats"])):
+        if engine not in baselines:
+            continue
         stats = subprocess.run(command, cwd=WORK, text=True, capture_output=True, check=True).stdout
         (RESULTS / f"stats-{engine}-{job}.csv").write_text(stats)
         print(f"  {engine}:", ", ".join(f"{r[1]} {r[2]}" for r in csv.reader(stats.splitlines())

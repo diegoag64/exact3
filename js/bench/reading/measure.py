@@ -25,10 +25,11 @@ if SAMPLES <= 0:
     raise ValueError("BENCH_SAMPLES must be positive")
 JOBS = ("empty", "j1-1", "j1-2", "j1-4", "j2-512", "j2-4096", "j3-1", "j3-4",
         "j4", "j5", "j6", "j7", "j8-512", "j8-1400", "package")
-ENGINES = ("exact", "first", "hermes")
+BASELINES = tuple(json.loads((WORK / "baselines.json").read_text()))
+ENGINES = ("exact", *BASELINES)
 if args.before:
     BEFORE, BEFORE_WORK = (p.resolve() for p in args.before)
-    ENGINES = ("exact", "before", "first", "hermes")
+    ENGINES = ("exact", "before", *BASELINES)
     (RESULTS / "comparison.json").write_text(json.dumps({
         "runner": str(BEFORE), "work": str(BEFORE_WORK)
     }) + "\n")
@@ -49,10 +50,11 @@ def commands(engine, job, mode):
         if engine == "exact":
             return [(job, [exe, job, "0", leg], [kind])
                     for leg, kind in (("eval", "eval"), ("snapshot", "snapshot"))]
-        source = ".first.mjs" if engine == "first" else ".hermes.js"
-        bytecode = ".qbc" if engine == "first" else ".hbc"
-        return [(job, [exe, job, "0", "source", source], ["eval"]),
-                (job, [exe, job, "0", "bytecode", bytecode], ["bytecode"])]
+        if engine == "hermes":
+            # The lean VM js/hermes-sys links runs bytecode and has no compiler.
+            return [(job, [exe, job, "0", "bytecode", ".hbc"], ["bytecode"])]
+        return [(job, [exe, job, "0", "source", ".first.mjs"], ["eval"]),
+                (job, [exe, job, "0", "bytecode", ".qbc"], ["bytecode"])]
     calls = "0" if mode == "cold" else "10"
     seam = job + "-seam-" + mode
     if engine == "exact":
@@ -123,11 +125,12 @@ print("engine,workload,leg,n,median_ms,low_ms,high_ms,max_rss_kib,max_charge_b,l
 for key, values in sorted(rows.items()):
     timings, loads, rss, charge = zip(*values)
     summary["cells"]["/".join(key)] = {"median": median(timings), "low": min(timings),
-                                       "high": max(timings), "rss": max(rss), "charge": max(charge)}
+                                       "high": max(timings), "rss": max(rss), "charge": max(charge),
+                                       "load": [min(loads), max(loads)]}
     print(",".join(map(str, (*key, len(timings), median(timings), min(timings), max(timings),
                               max(rss), max(charge), min(loads), max(loads)))))
 cells = summary["cells"]
-for baseline in ("first", "hermes"):
+for baseline in BASELINES:
     ratios = {}
     for job in JOBS:
         for mode in ("cold", "warm"):

@@ -8,9 +8,10 @@ ulimit -c 0
 scratch=${EXACT_JS_READING_DIR:-target/js-reading}
 mkdir -p "$scratch"
 scratch=$(cd "$scratch" && pwd)
-rm -rf "$scratch/results"
 printf '%s\n' "$scratch"
+# Preparation refuses an input inside the results directory before this removes it.
 python3 js/bench/reading/prepare.py "$scratch"
+rm -rf "$scratch/results"
 status=0
 python3 js/bench/reading/measure.py "$scratch" target/release/exact-js-bench "$scratch/results" || status=$?
 python3 js/bench/reading/memory.py "$scratch" target/release/exact-js-bench "$scratch/results" || status=$?

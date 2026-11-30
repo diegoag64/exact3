@@ -40,10 +40,15 @@ if not NAMES or LISTED != NAMES or len(set(NAMES)) != len(NAMES):
 missing = [name for name in NAMES if not (WORK / "input" / f"m-{name}.answer").is_file()]
 if missing:
     sys.exit(f"refused: workloads without inputs {missing}")
-ENGINES = ("exact", "first", "hermes")
+# The baselines prepare.py built (baselines.json); an engine it did not prepare is never started.
+BASELINES = tuple(json.loads((WORK / "baselines.json").read_text()))
+ENGINES = ("exact", *BASELINES)
 if args.before:
     BEFORE = Path(args.before[0]).resolve()
-    ENGINES = ("exact", "before", "first", "hermes")
+    ENGINES = ("exact", "before", *BASELINES)
+unbuilt = [e for e in BASELINES if not (WORK / f"g1-{e}").is_file()]
+if unbuilt:
+    sys.exit(f"refused: prepared engines without executables {unbuilt} (engines {', '.join(ENGINES)})")
 N = 1_000_000
 PATH = ("instructions", "calls", "frames", "allocations", "allocated bytes", "handle lookups",
         "page lookups", "shape walks", "dictionary scans", "attribute probes", "feedback probes",
@@ -110,7 +115,9 @@ loop = {e: median(times[e, "loop"]) for e in ENGINES if times[e, "loop"]}
 summary = {"samples": SAMPLES, "revision": revision, "ns": {}, "range_ns": {}, "path": {}}
 if args.before:
     summary["before_revision"] = args.before[1]
-head = "| Kind | " + " | ".join(e + " ns" for e in ENGINES) + " | Exact / first | " + " | ".join(PATH) + " |"
+FIRST = "first" in ENGINES
+head = ("| Kind | " + " | ".join(e + " ns" for e in ENGINES) + (" | Exact / first" if FIRST else "")
+        + " | " + " | ".join(PATH) + " |")
 print("\n" + head)
 print("|" + "---|" * (head.count("|") - 1))
 for name in NAMES:
@@ -130,7 +137,7 @@ for name in NAMES:
     summary["path"][name] = per
     ratio = ns["exact"] / ns["first"] if ns.get("first", 0) > 0 and "exact" in ns else float("nan")
     print(f"| {name} | " + " | ".join(f"{ns.get(e, float('nan')):.1f}" for e in ENGINES)
-          + f" | {ratio:.1f} | " + " | ".join(f"{per[k]:.2f}" for k in PATH) + " |")
+          + (f" | {ratio:.1f}" if FIRST else "") + " | " + " | ".join(f"{per[k]:.2f}" for k in PATH) + " |")
 (RESULTS / "micro.json").write_text(json.dumps(summary, indent=1) + "\n")
 for failure in failures:
     print("refused", failure)
