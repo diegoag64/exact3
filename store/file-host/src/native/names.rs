@@ -280,11 +280,11 @@ impl Names {
         path.try_exists()
     }
     /// Takes the exclusive lease on `path`, opened as `lease`.
-    pub fn claim(&mut self, lease: &File, _path: &Path) -> Result<(), Refusal> {
+    pub fn claim(&mut self, lease: File, _path: &Path) -> Result<Lease, Refusal> {
         #[cfg(test)]
         self.note(NativeOp::Claim(_path.to_owned()))
             .map_err(host_error)?;
-        claim(lease)
+        Lease::claim(lease)
     }
     pub fn check(&self) -> io::Result<()> {
         match &self.stopped {

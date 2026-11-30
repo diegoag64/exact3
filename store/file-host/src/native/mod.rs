@@ -1,6 +1,6 @@
 //! Explicit creation and lookup of a format 2 partition.
 use super::*;
-use crate::disk::{claim, file_error};
+use crate::disk::{file_error, Lease};
 use exact_store_files::{FileLayer, Refusal as FileError};
 use exact_store_web::native::runs::Layout;
 use exact_store_web::native::{
@@ -355,12 +355,11 @@ impl NativeDirectory {
     pub fn active(&self, path: &Path) -> Result<PathBuf, Refusal> {
         Ok(active_path(path, self.selected(path)?))
     }
-    fn lock(&self, path: &Path) -> Result<File, Refusal> {
+    fn lock(&self, path: &Path) -> Result<Lease, Refusal> {
         // The partition directory inode stays in place across every incarnation.
         names::tally(path, names::Op::Open);
         let fd = File::open(path).map_err(missing)?;
-        self.names().claim(&fd, path)?;
-        Ok(fd)
+        self.names().claim(fd, path)
     }
     /// Creation (LLP 1172.026.004.002.001 §5). Step 1: the partition directory's name is
     /// made afresh in its parent, by two renames where the directory is present without a
@@ -454,7 +453,7 @@ impl NativeDirectory {
     }
     /// Creation's steps 2 to 6 for a fresh identity: the incarnation built under a staging
     /// name, renamed, then the selector, then a root recording it.
-    fn initialize(&self, path: &Path, lease: File, epoch: Epoch) -> Result<Handle, Refusal> {
+    fn initialize(&self, path: &Path, lease: Lease, epoch: Epoch) -> Result<Handle, Refusal> {
         let mut names = self.names();
         let s = Selector {
             partition: self.partition,

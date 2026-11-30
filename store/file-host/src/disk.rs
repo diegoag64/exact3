@@ -5,6 +5,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io,
+    os::fd::{AsFd, BorrowedFd},
     os::unix::fs::FileExt,
     path::{Path, PathBuf},
     rc::Rc,
@@ -17,7 +18,6 @@ struct Numbered {
 
 struct Volume {
     dir: PathBuf,
-    lease: File,
     numbers: BTreeMap<FileNumber, Numbered>,
     held: u64,
     /// Format 1's stop record: a refused file request or slice after a commit took effect.
@@ -26,6 +26,8 @@ struct Volume {
     io: crate::Io,
     #[cfg(test)]
     fault: Option<crate::fault::Fault>,
+    // Drop the numbered files before releasing the lease.
+    lease: Lease,
 }
 
 #[derive(Clone)]
@@ -38,8 +40,7 @@ impl Legacy {
         crate::native::legacy_guard(dir, names)?;
         fs::create_dir_all(dir).map_err(host_error)?;
         // Both formats exclude creation on this inode before either creates its own files.
-        let creation = File::open(dir).map_err(host_error)?;
-        claim(&creation)?;
+        let _creation = Lease::claim(File::open(dir).map_err(host_error)?)?;
         crate::native::legacy_guard(dir, names)?;
         // Keep the lease inode across destroy so all processes lock the same object.
         let lease = OpenOptions::new()
@@ -49,7 +50,7 @@ impl Legacy {
             .truncate(false)
             .open(dir.join(".writer"))
             .map_err(host_error)?;
-        claim(&lease)?;
+        let lease = Lease::claim(lease)?;
         let mut numbers = BTreeMap::new();
         let mut held = 0;
         for entry in fs::read_dir(dir).map_err(host_error)? {
@@ -288,8 +289,53 @@ impl FileLayer for Legacy {
     }
 }
 
+pub(super) struct Lease(File);
+
+#[cfg(test)]
+thread_local! {
+    static LEASE_COPIES: RefCell<Option<Vec<File>>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_lease_copy<T>(open: impl FnOnce() -> T) -> (T, File) {
+    LEASE_COPIES.with_borrow_mut(|copies| assert!(copies.replace(Vec::new()).is_none()));
+    let result = open();
+    // The numbered store claims its creation lock before its writer lease.
+    let copy = LEASE_COPIES.with_borrow_mut(|copies| copies.take().unwrap().pop().unwrap());
+    (result, copy)
+}
+
+impl Lease {
+    pub(super) fn claim(file: File) -> Result<Self, Refusal> {
+        claim(&file)?;
+        #[cfg(test)]
+        LEASE_COPIES.with_borrow_mut(|copies| {
+            if let Some(copies) = copies {
+                copies.push(file.try_clone().unwrap());
+            }
+        });
+        Ok(Self(file))
+    }
+}
+
+impl AsFd for Lease {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // A child can still hold a copy of the description before exec.
+        #[cfg(target_os = "android")]
+        let _ = rustix::fs::flock(&self.0, rustix::fs::FlockOperation::Unlock);
+        #[cfg(not(target_os = "android"))]
+        let _ = self.0.unlock();
+    }
+}
+
 #[cfg(target_os = "android")]
-pub(super) fn claim(lease: &File) -> Result<(), Refusal> {
+fn claim(lease: &File) -> Result<(), Refusal> {
     use rustix::{
         fs::{flock, FlockOperation},
         io::Errno,
@@ -304,7 +350,7 @@ pub(super) fn claim(lease: &File) -> Result<(), Refusal> {
 }
 
 #[cfg(not(target_os = "android"))]
-pub(super) fn claim(lease: &File) -> Result<(), Refusal> {
+fn claim(lease: &File) -> Result<(), Refusal> {
     match lease.try_lock() {
         Ok(()) => Ok(()),
         Err(fs::TryLockError::WouldBlock) => Err(Refusal::Busy),

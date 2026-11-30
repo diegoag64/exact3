@@ -14,6 +14,7 @@ use std::{
 mod errors_tests;
 mod format_tests;
 mod images_tests;
+mod lease_tests;
 mod masks_tests;
 mod medium_tests;
 mod readers_tests;

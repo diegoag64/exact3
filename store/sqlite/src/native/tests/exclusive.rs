@@ -1,5 +1,4 @@
 use super::*;
-use std::time::{Duration, Instant};
 
 type Open = fn(&Path, Epoch) -> Result<Sqlite, Refusal>;
 type Maintain = fn(&mut Sqlite) -> Result<bool, Refusal>;
@@ -34,28 +33,17 @@ fn check_incompatible(
     }
     assert_eq!(SqliteDirectory.destroy(dir), Err(Refusal::Busy));
     assert_eq!(read_epoch(&writer.db).unwrap().0, 1);
+    // A duplicate keeps the same open file description alive, as a spawned child can.
+    #[cfg(unix)]
+    let _inherited = writer.lease.file.try_clone().unwrap();
     release(writer);
-    // A concurrently spawned test process can briefly inherit the descriptor.
-    // A genuinely retained lease stays busy through the deadline.
-    let deadline = Instant::now() + Duration::from_millis(250);
-    let mut retries = 0;
-    let result = loop {
-        match second(dir, 1) {
-            Ok(store) => {
-                break SqliteDirectory
-                    .close(store)
-                    .map_err(|error| error.to_string())
-            }
-            Err(Refusal::Busy) if Instant::now() < deadline => {
-                retries += 1;
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            Err(Refusal::Busy) => break Err("lease remained busy after release".into()),
-            Err(error) => break Err(error.to_string()),
-        }
-    };
-    println!("lease reopen retries: {retries}");
-    result
+    match second(dir, 1) {
+        Ok(store) => SqliteDirectory
+            .close(store)
+            .map_err(|error| error.to_string()),
+        Err(Refusal::Busy) => Err("lease remained busy after release".into()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 #[test]
@@ -71,8 +59,46 @@ fn exclusive_opens_are_busy_in_either_order_until_close_or_drop() {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn seeded_held_lease_is_refused_after_reopen_retries() {
+#[ignore = "3,000 on-disk reopens and a concurrent process spawn loop"]
+fn drop_releases_the_lease_during_spawn() {
+    const REOPENS: usize = 3_000;
+    let temp = tempfile::tempdir().unwrap();
+    let open = SqliteDirectory::open_exclusive;
+    let mut path = temp.path().join("first");
+    let mut store = open(&path, 1).unwrap();
+    let busy = std::thread::scope(|scope| {
+        let (done, spawning) = std::sync::mpsc::channel::<()>();
+        scope.spawn(move || {
+            let mut child = std::process::Command::new("/usr/bin/true");
+            while spawning.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty) {
+                assert!(child.status().unwrap().success());
+            }
+        });
+        let mut busy = 0;
+        for trial in 0..REOPENS {
+            drop(store);
+            store = match open(&path, 1) {
+                Ok(store) => store,
+                Err(Refusal::Busy) => {
+                    busy += 1;
+                    path = temp.path().join(trial.to_string());
+                    open(&path, 1).unwrap()
+                }
+                Err(error) => panic!("unexpected reopen refusal: {error:?}"),
+            };
+        }
+        drop(done);
+        busy
+    });
+    let result = format!("SQLite: Busy on {busy}/{REOPENS} immediate reopens during spawn");
+    assert_eq!(busy, 0, "{result}");
+    println!("{result}");
+}
+
+#[test]
+fn seeded_held_lease_refuses_reopen() {
     let mut held = None;
     let open = SqliteDirectory::open_exclusive;
     let refusal = check_incompatible(open, open, |store| held = Some(store)).unwrap_err();
@@ -113,7 +139,7 @@ fn exclusive_store_passes_named_conformance() {
 }
 
 fn check_lease_released(dir: &Path) -> Result<(), &'static str> {
-    match claim_lease(&open_lease(dir).unwrap(), LeaseMode::Exclusive) {
+    match Lease::open(dir).unwrap().claim(LeaseMode::Exclusive) {
         Ok(()) => Ok(()),
         Err(Refusal::Busy) => Err("exclusive lease remained busy after open failed"),
         Err(error) => panic!("could not probe the lease: {error}"),
@@ -179,8 +205,8 @@ fn seeded_leaked_exclusive_lease_prevents_reopen() {
     let mut retained_lease = None;
     let reason = check_stale_open(dir, || {
         let result = SqliteDirectory::open_exclusive(dir, 1);
-        let lease = open_lease(dir).unwrap();
-        claim_lease(&lease, LeaseMode::Exclusive).unwrap();
+        let mut lease = Lease::open(dir).unwrap();
+        lease.claim(LeaseMode::Exclusive).unwrap();
         retained_lease = Some(lease);
         result
     })

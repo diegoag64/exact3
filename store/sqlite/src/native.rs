@@ -61,7 +61,7 @@ pub struct Sqlite {
     edit_limit: u64,
     local_payload: usize,
     dir: PathBuf,
-    lease: File,
+    lease: Lease,
 }
 
 pub struct SqliteDirectory;
@@ -82,17 +82,18 @@ impl StoreDirectory for SqliteDirectory {
     }
 
     fn close(&self, store: Sqlite) -> Result<(), Refusal> {
-        close(store.db).and_then(|()| release_lease(&store.lease))
+        let Sqlite { db, mut lease, .. } = store;
+        close(db).and(lease.release())
     }
 
     /// The caller closes all handles before destroying the directory.
     fn destroy(&self, dir: &Path) -> Result<(), Refusal> {
-        let lease = match open_lease(dir) {
+        let mut lease = match Lease::open(dir) {
             Ok(lease) => lease,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(io_refusal(error)),
         };
-        claim_lease(&lease, LeaseMode::Exclusive)?;
+        lease.claim(LeaseMode::Exclusive)?;
         let outcome = (|| {
             let path = dir.join(FILE);
             validate_staging(dir)?;
@@ -108,7 +109,7 @@ impl StoreDirectory for SqliteDirectory {
             remove_files(dir, SIDECARS.into_iter().chain([FILE]))?;
             sync_directory(dir)
         })();
-        outcome.and(release_lease(&lease))
+        outcome.and(lease.release())
     }
 }
 
@@ -140,7 +141,7 @@ fn open_with_reserve(
 ) -> Result<Sqlite, Refusal> {
     fs::create_dir_all(dir).map_err(io_refusal)?;
     let path = dir.join(FILE);
-    let lease = open_lease(dir).map_err(io_refusal)?;
+    let mut lease = Lease::open(dir).map_err(io_refusal)?;
     let prepare = || {
         let version = store_version(&path)?;
         if let Some(version) = version {
@@ -189,15 +190,15 @@ fn open_with_reserve(
         sync_directory(dir)
     };
     if exclusive {
-        claim_lease(&lease, LeaseMode::Exclusive)?;
+        lease.claim(LeaseMode::Exclusive)?;
         prepare()?;
     } else {
-        match claim_lease(&lease, LeaseMode::Exclusive) {
-            Ok(()) => prepare().and(release_lease(&lease))?,
+        match lease.claim(LeaseMode::Exclusive) {
+            Ok(()) => prepare().and(lease.release())?,
             Err(Refusal::Busy) => {}
             Err(error) => return Err(error),
         }
-        claim_lease(&lease, LeaseMode::Shared)?;
+        lease.claim(LeaseMode::Shared)?;
     }
     if !path.try_exists().map_err(io_refusal)? {
         return Err(Refusal::Busy);
@@ -308,14 +309,43 @@ fn advancing(requested: Epoch, recorded: Epoch) -> Result<bool, Refusal> {
         .ok_or(stale)
 }
 
-fn open_lease(dir: &Path) -> io::Result<File> {
-    // Keep the lease's inode across destroy and reopen. Android uses flock and other
-    // targets use the standard library's file locks. The lease lasts from open to
-    // close, so keep the store outside containers shared with extensions on iOS
-    // (LLP 1172.026.004.002 P3).
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    options.open(dir.join(LOCK))
+struct Lease {
+    file: File,
+    held: bool,
+}
+
+impl Lease {
+    fn open(dir: &Path) -> io::Result<Self> {
+        // Keep the lease inode across destroy. Keep the store outside containers
+        // shared with extensions on iOS (LLP 1172.026.004.002 P3).
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(LOCK))?;
+        Ok(Self { file, held: false })
+    }
+
+    fn claim(&mut self, mode: LeaseMode) -> Result<(), Refusal> {
+        claim_lease(&self.file, mode)?;
+        self.held = true;
+        Ok(())
+    }
+
+    fn release(&mut self) -> Result<(), Refusal> {
+        self.held = false;
+        release_lease(&self.file)
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // A child can still hold a copy of the description before exec.
+        if self.held {
+            let _ = self.release();
+        }
+    }
 }
 
 enum LeaseMode {

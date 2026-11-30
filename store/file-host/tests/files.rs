@@ -26,6 +26,74 @@ fn lock_lifetime_and_reopen() {
     ));
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const SPAWN_REOPENS: usize = 3_000;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn busy_reopens_during_spawn<D: StoreDirectory>(
+    directory: &D,
+    path: &std::path::Path,
+    create: impl Fn(&std::path::Path) -> D::Handle,
+) -> usize {
+    let mut path = path.to_owned();
+    let mut store = create(&path);
+    std::thread::scope(|scope| {
+        let (done, spawning) = std::sync::mpsc::channel::<()>();
+        scope.spawn(move || {
+            let mut child = std::process::Command::new("/usr/bin/true");
+            while spawning.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty) {
+                assert!(child.status().unwrap().success());
+            }
+        });
+        let mut busy = 0;
+        for _ in 0..SPAWN_REOPENS {
+            drop(store);
+            store = match directory.open(&path, 1) {
+                Ok(store) => store,
+                Err(Refusal::Busy) => {
+                    busy += 1;
+                    path = path.with_file_name(busy.to_string());
+                    create(&path)
+                }
+                Err(error) => panic!("unexpected reopen refusal: {error:?}"),
+            };
+        }
+        drop(done);
+        busy
+    })
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+#[ignore = "3,000 on-disk reopens and a concurrent process spawn loop"]
+fn drop_releases_the_lease_during_spawn() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("first");
+    let directory = Directory::default();
+    let busy =
+        busy_reopens_during_spawn(&directory, &path, |path| directory.open(path, 1).unwrap());
+    let result =
+        format!("File store: Busy on {busy}/{SPAWN_REOPENS} immediate reopens during spawn");
+    assert_eq!(busy, 0, "{result}");
+    println!("{result}");
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+#[ignore = "3,000 on-disk reopens and a concurrent process spawn loop"]
+fn native_drop_releases_the_lease_during_spawn() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("first");
+    let directory = exact_store_file_host::NativeDirectory::new(7, Default::default());
+    let busy = busy_reopens_during_spawn(&directory, &path, |path| {
+        directory.create(path, 1, 1).unwrap()
+    });
+    let result =
+        format!("Native file store: Busy on {busy}/{SPAWN_REOPENS} immediate reopens during spawn");
+    assert_eq!(busy, 0, "{result}");
+    println!("{result}");
+}
+
 #[allow(dead_code)]
 #[path = "../../web/tests/checks/upgrade_fixture.rs"]
 mod fixture;

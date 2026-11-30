@@ -177,6 +177,9 @@ pub trait Store {
 
 /// A directory can belong to the filesystem or to a caller-owned registry.
 pub trait StoreDirectory {
+    /// Drop and `close` release this handle's directory lease before returning,
+    /// even during a concurrent process spawn. An exclusive open can then take
+    /// the lease immediately if no other handle holds it.
     type Handle: Store;
 
     fn open(&self, dir: &Path, epoch: Epoch) -> Result<Self::Handle, Refusal>;

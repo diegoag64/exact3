@@ -40,7 +40,6 @@ impl Entry {
 
 pub(crate) struct Volume {
     pub(super) dir: PathBuf,
-    pub(super) lease: File,
     pub(super) slots: File,
     pub(super) selector: Selector,
     /// The epoch the open was granted, which every root it writes carries.
@@ -97,6 +96,8 @@ pub(crate) struct Volume {
     pub(super) witness: super::witness::Witness,
     /// The run files whose descriptors are open, at most a cap of them.
     pub(super) handles: super::handles::Handles,
+    // Drop the store files before releasing the lease.
+    lease: Lease,
 }
 /// The host's names inside an incarnation besides `0`, matched exactly: `l` or `r`
 /// followed by a decimal number without leading zeros. No other name is the host's: the
@@ -111,7 +112,7 @@ impl Volume {
     pub(super) fn creating(
         dir: PathBuf,
         selector: Selector,
-        lease: File,
+        lease: Lease,
         mut names: Names,
         epoch: u64,
     ) -> Result<Self, Refusal> {
@@ -126,7 +127,7 @@ impl Volume {
     fn blank(
         dir: PathBuf,
         selector: Selector,
-        lease: File,
+        lease: Lease,
         mut names: Names,
         epoch: u64,
         slots: File,
@@ -174,7 +175,7 @@ impl Volume {
     pub(super) fn load(
         dir: PathBuf,
         selector: Selector,
-        lease: File,
+        lease: Lease,
         names: Names,
         epoch: u64,
     ) -> Result<Self, Refusal> {
