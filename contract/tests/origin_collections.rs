@@ -459,7 +459,8 @@ impl Sources {
         let dir =
             std::env::temp_dir().join(format!("origin-collections-{case}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        // The compiler reports canonical paths, and macOS's temporary directory is a symlink.
+        Self(dir.canonicalize().unwrap())
     }
 
     fn write(&self, file: &str, source: &str) -> std::path::PathBuf {
