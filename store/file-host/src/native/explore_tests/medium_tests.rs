@@ -116,6 +116,8 @@ pub struct Medium {
     pub free: Option<u64>,
     /// Whether a file's growth was refused for space.
     pub refused: bool,
+    /// The injected operation was the fill's own speculative zero write.
+    pub optional_zero_failure: bool,
     /// Bytes charged to each file, by inode, in whole units.
     held: BTreeMap<u64, u64>,
     /// Inodes a reader in another process holds: unlinked, they stay charged.
@@ -129,6 +131,7 @@ impl Default for Medium {
             syncs: 0,
             free: None,
             refused: false,
+            optional_zero_failure: false,
             held: BTreeMap::new(),
             pinned: Vec::new(),
         }

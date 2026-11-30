@@ -125,6 +125,10 @@ pub(crate) const JUMPS: u32 = 8;
 const PACE_CALLS: u128 = 6;
 const NEAR_PACE_CALLS: u128 = PACE_CALLS + 2;
 
+/// A held bulk request waits for the log's owed fill only while it has waited fewer calls
+/// than this, so the fill keeps the reply wait law's six calls (LLP 1172.026.004.002.003 §4).
+pub(crate) const FILL_WAITS: u32 = 6;
+
 /// The worker's service on format 2 (LLP 1172.026.004.002.002 §3.3): the slices owed
 /// before the next bulk commit, the requests served ahead of them, and a refused
 /// request's need for log room. Nothing here refuses a commit.
@@ -144,6 +148,8 @@ pub(crate) struct Service {
     /// A bulk request was told to wait since the last slice: it is queued, so a slice that
     /// finds nothing owed is not idle, and the request's reply comes next.
     pub waits: std::cell::Cell<bool>,
+    /// The calls made while a bulk request was held, until it is admitted or withdrawn.
+    pub held: std::cell::Cell<u32>,
     #[cfg(any(test, feature = "observe"))]
     pub seed: ServiceSeed,
 }
@@ -224,6 +230,7 @@ impl Service {
         if !light {
             self.jumped.set(0);
             self.waits.set(false);
+            self.held.set(0);
         }
         if owes {
             #[cfg(any(test, feature = "observe"))]

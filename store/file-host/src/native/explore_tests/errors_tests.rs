@@ -237,6 +237,39 @@ fn definite(e: &Refusal) -> bool {
     matches!(e, Refusal::Full | Refusal::Busy | Refusal::BatchOutOfBounds)
 }
 
+#[test]
+fn fill_checks_refuse_a_swallowed_required_write() {
+    let history = &histories()[0];
+    for zero_write in [true, false] {
+        let fault = Fault {
+            at: 0,
+            kind: Kind::Io,
+        };
+        let mut run = Run::new(history, Some(fault), &Cache::default());
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(UNIT as u64).unwrap();
+        let mut names = run.host.names();
+        if zero_write {
+            assert!(names
+                .optionally(|n| n.try_fill(&file, 0, UNIT as u64))
+                .is_err());
+        } else {
+            assert!(names.put(&file, 0, b"required").is_err());
+            names.inject(|op| matches!(op, NativeOp::Sync(_)).then_some(io::ErrorKind::Other));
+            assert!(names.optionally(|n| n.try_barrier(&file)).is_err());
+        }
+        assert_eq!(run.fired.get(), Some(0));
+        run.answered(0, Maintain, &Ok(()), true);
+        let laws: Vec<_> = run.violations.iter().map(|(law, _)| *law).collect();
+        let expected: &[_] = if zero_write {
+            &[]
+        } else {
+            &["failure-answered-success"]
+        };
+        assert_eq!(laws, expected, "zero write: {zero_write}");
+    }
+}
+
 /// One operation to fail: its index among all the history's operations, and how.
 #[derive(Clone, Copy)]
 struct Fault {
@@ -401,7 +434,8 @@ impl<'a> Run<'a> {
     }
     fn answered(&mut self, i: usize, step: Step, answer: &Result<(), Refusal>, mutating: bool) {
         let during = self.during(i);
-        if during && answer.is_ok() {
+        let optional = std::mem::take(&mut self.host.medium.borrow_mut().optional_zero_failure);
+        if during && answer.is_ok() && !optional {
             self.violation(
                 "failure-answered-success",
                 format!("step {i} {} answered Ok", call(step)),

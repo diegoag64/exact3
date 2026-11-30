@@ -459,8 +459,9 @@ fn flush_publication_pays_for_its_new_and_retired_names() {
         h.commit(&batch, Durability::Strict).unwrap();
         events(&h);
         let t = std::time::Instant::now();
-        let (mut counted, mut spares) = ([0; 4], 0);
+        let (mut counted, mut spares, mut fills) = ([0; 4], 0, 0);
         loop {
+            let filled = h.witnesses().fills;
             let more = h.maintain().unwrap();
             let mut call = [0; 4];
             let mut spare = false;
@@ -476,7 +477,11 @@ fn flush_publication_pays_for_its_new_and_retired_names() {
             }
             // A call that stages run files does nothing else: one directory sync names
             // them, and nothing is synced or published (LLP 1172.026.004.002.003 §10).
-            if spare {
+            // A fill's call writes zeros past the log's end and makes its one barrier.
+            if h.witnesses().fills > filled {
+                assert_eq!(call, [1, 0, 0, 0], "a fill's call");
+                fills += 1;
+            } else if spare {
                 assert_eq!(call, [0, 0, 1, 0], "a staging's call");
                 spares += 1;
             } else {
@@ -494,7 +499,7 @@ fn flush_publication_pays_for_its_new_and_retired_names() {
             "freeze and flush barriers"
         );
         let [syncs, renamed, directories, retired] = counted;
-        println!("freeze and flush {size} entries: {syncs} file syncs, {renamed} renames, {directories} directory syncs, {retired} unlinks, and {spares} stagings in {:?}",t.elapsed());
+        println!("freeze and flush {size} entries: {syncs} file syncs, {renamed} renames, {directories} directory syncs, {retired} unlinks, {spares} stagings and {fills} fills in {:?}",t.elapsed());
     }
 }
 

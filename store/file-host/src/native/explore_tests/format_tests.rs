@@ -693,6 +693,8 @@ fn idle_replacement_keeps_live_records_through_each_cut() {
     let host = replacement_host();
     let dir = tempfile::tempdir().unwrap();
     let mut h = host.create(dir.path(), 11, 1).unwrap();
+    // The idle replacement's own refusal and cuts, as recorded, without the log's fill.
+    h.seed_fill(crate::FillSeed::Off);
     let replay = Options::default().replay_bytes;
     let row = large_row(1, ((2 * super::super::log::STEP + replay) / 2) as usize);
     h.commit(&row, Durability::Strict).unwrap();
@@ -781,7 +783,9 @@ fn small_store_at_rest(defect: Defect) -> Result<(u64, usize), String> {
         let w = h.witnesses();
         replacements += usize::from(old != w.live);
         most = most.max(w.extent);
-        if w.extent > 3 * STEP {
+        // The live frames and their floor with the written room, rounded up by a step, and
+        // 2 MiB of dead prefix (LLP 1172.026.004.002.003 §4).
+        if w.extent > 3 * STEP + crate::native::fill::AHEAD {
             return Err(format!(
                 "rest-size law: session {session} holds {} B of log",
                 w.extent

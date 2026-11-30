@@ -47,6 +47,10 @@ pub struct Witnesses {
     /// What retirement did, and the names unlinked and not yet carried, with their lengths.
     pub retired: Retired,
     pub unlinked: Vec<(String, u64)>,
+    /// The end of the live log's written room, and the fills written and their bytes.
+    pub filled: u64,
+    pub fills: u64,
+    pub fill_bytes: u64,
 }
 
 /// Retirement's work (LLP 1172.026.004.002.003 §10): the retired files unlinked; of them,
@@ -75,6 +79,8 @@ pub struct Io {
     pub write_bytes: u64,
     /// Bytes written when idle copies a live segment and publishes its replacement.
     pub idle_log_bytes: u64,
+    /// Zeros the log's fill wrote ahead of its end (LLP 1172.026.004.002.003 §4).
+    pub fill_log_bytes: u64,
     pub run_allocations: u64,
     pub run_allocated_bytes: u64,
     pub sync_calls: u64,
@@ -269,14 +275,19 @@ impl Handle {
     }
 
     /// Whether a native bulk request waits: for the slices owed before the next bulk
-    /// commit, or for log room. Zero bytes hold the request for debt alone. Light
-    /// writes check their actual durability and room when offered.
+    /// commit, or for log room. Zero bytes hold the request for debt alone, which counts
+    /// an owed fill of the log. Light writes check their actual durability and room when
+    /// offered.
     pub fn commit_held(&self, request_bytes: usize, entries: usize) -> bool {
         let Disk::Two(v) = &self.disk else {
             return false;
         };
         if request_bytes == 0 {
-            let held = self.service.owed > 0;
+            // The fill a call would run: none while the service serves a request's need.
+            let fill = !self.service.serving()
+                && self.owes_fill()
+                && self.service.held.get() < debt::FILL_WAITS;
+            let held = self.service.owed > 0 || fill;
             if held {
                 self.service.waits.set(true);
             }
@@ -313,7 +324,10 @@ impl Handle {
     /// work, and counts it if so. Eight go in a row; then an owed slice, or the waiting
     /// bulk request where no slice is owed, comes first.
     pub fn jump(&self, bulk_waits: bool) -> bool {
-        !matches!(self.disk, Disk::Two(_)) || self.service.jump(bulk_waits)
+        match &self.disk {
+            Disk::Two(_) => self.service.jump(bulk_waits || self.owes_fill()),
+            Disk::One(_) => true,
+        }
     }
 
     /// Withdraws a refused request: the worker no longer owes its need for log room.
@@ -327,6 +341,7 @@ impl Handle {
         self.service.space = false;
         if !request.light() {
             self.service.waits.set(false);
+            self.service.held.set(0);
         }
     }
 
@@ -372,6 +387,14 @@ impl Handle {
     pub fn seed_service(&mut self, seed: ServiceSeed) {
         self.service.seed = seed;
         self.disk.witnesses(Some(seed));
+    }
+
+    /// Seeds a defect of the log's fill for its checks.
+    #[cfg(any(test, feature = "observe"))]
+    pub fn seed_fill(&mut self, seed: FillSeed) {
+        if let Disk::Two(v) = &self.disk {
+            v.borrow_mut().fill_seed(seed);
+        }
     }
 
     /// The logs and the witnesses written (LLP 1172.026.004.002.003 §8).
@@ -505,6 +528,23 @@ impl Handle {
 
     fn maintain_slice(&mut self) -> Result<bool, Refusal> {
         self.disk.begin(false)?;
+        let held = self.service.held.get() + u32::from(self.service.waits.get());
+        self.service.held.set(held);
+        // An owed fill is a call of its own, after the slices owed and any request's need:
+        // for a bulk request held for it, or once the store's own work has come to rest.
+        let fill = !self.service.serving() && self.owes_fill();
+        let mut fill_skipped = false;
+        if let (true, Disk::Two(v)) = (fill, &self.disk) {
+            if self.service.waits.get() || v.borrow().fill_due() {
+                self.service.jumped.set(0);
+                if v.borrow_mut().fill() {
+                    #[cfg(any(test, feature = "observe"))]
+                    self.slices.update(|n| n + 1);
+                    return self.disk.settle(false, Ok(true));
+                }
+                fill_skipped = true;
+            }
+        }
         // A refused request's need for log room freezes the live log below its watermark.
         let flush_log = self.service.needs_room();
         self.store.serving(self.service.serving());
@@ -521,9 +561,13 @@ impl Handle {
                 self.store.serving(false);
                 result = Ok(self.store.written().owes);
             }
-            // Idle, with no request waiting: shrink the log before settling its witness.
-            if result == Ok(false) && !waits {
-                result = self.rest().map(|()| false);
+            // Idle, with no request waiting: the log's room, then shrink the log before
+            // settling its witness. A replacement there owes the fresh log's room.
+            if result == Ok(false) && !waits && (fill_skipped || !self.fill_due()) {
+                result = self.rest().map(|()| !fill_skipped && self.fill_due());
+            } else if !fill_skipped && result == Ok(false) && (!waits || !self.service.serving()) {
+                // The owed fill comes next, for the waiting request or before rest.
+                result = Ok(self.fill_due());
             }
         }
         self.disk.settle(false, result)
@@ -573,6 +617,22 @@ impl Handle {
         result
     }
 
+    /// Whether the worker owes the live log a fill: not while a record waits for the
+    /// log's replacement, which leaves the room behind.
+    fn owes_fill(&self) -> bool {
+        self.service.extent_wait().is_none()
+            && matches!(&self.disk, Disk::Two(v) if v.borrow().owes_fill())
+    }
+
+    /// The store's own work has come to rest with a fill owed: the next call fills.
+    fn fill_due(&self) -> bool {
+        let due = self.owes_fill();
+        if let (true, Disk::Two(v)) = (due, &self.disk) {
+            v.borrow_mut().set_fill_due();
+        }
+        due
+    }
+
     fn rest(&mut self) -> Result<(), Refusal> {
         if let Disk::Two(v) = &self.disk {
             if v.borrow().owes_idle_replacement() {
@@ -619,6 +679,9 @@ impl Store for Handle {
         let result = self.commit_call(batch, durability);
         let native_charge = result.and_then(|charge| self.disk.served().map(|()| charge));
         if let Some((request, owes)) = self.disk.settle(false, native_charge)? {
+            if let (Durability::Strict, Disk::Two(v)) = (durability, &self.disk) {
+                v.borrow_mut().fill_admitted();
+            }
             let near = self.near_bound();
             let flush_records = self.store.flush_records();
             let (_, rewrite_calls, list_full) = if owes {
@@ -686,6 +749,10 @@ impl Handle {
             {
                 return Err(Refusal::Busy);
             }
+            #[cfg(any(test, feature = "observe"))]
+            if v.borrow().fill_seeded() == native::FillSeed::InCommit && v.borrow().room_short() {
+                v.borrow_mut().fill();
+            }
             let room = v.borrow_mut().admit(request.record());
             self.service
                 .wait_for_extent(&request, room == Err(Refusal::Busy));
@@ -738,4 +805,6 @@ impl Handle {
 mod native;
 #[cfg(any(test, feature = "observe"))]
 pub use native::DescriptorSeed;
+#[cfg(any(test, feature = "observe"))]
+pub use native::FillSeed;
 pub use native::NativeDirectory;

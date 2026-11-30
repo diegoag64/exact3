@@ -15,6 +15,8 @@ pub(super) struct NativePace<S> {
     pub snapshot: fn(&S) -> (u64, u64, Vec<u32>),
     pub bound: fn(&S, usize, usize, Durability) -> bool,
     pub seed: fn(&mut S, ServiceSeed),
+    /// Turns the log's fill on for the measured commits.
+    pub fill: fn(&mut S),
     pub unannounced: Serve<S>,
 }
 
@@ -25,12 +27,14 @@ pub(super) enum Policy {
     Previous,
     Uncharged,
     Unannounced,
+    /// The check without the log's fill, against the figures before it.
+    NoFill,
 }
 
 impl Policy {
     fn seed(self) -> ServiceSeed {
         match self {
-            Self::Probe | Self::Check | Self::Unannounced => ServiceSeed::None,
+            Self::Probe | Self::Check | Self::Unannounced | Self::NoFill => ServiceSeed::None,
             Self::Previous => ServiceSeed::PreviousCharge,
             Self::Uncharged => ServiceSeed::NoCharge,
         }
@@ -84,6 +88,11 @@ pub(super) fn measure<S: Store>(
     let started = Instant::now();
     if let Some((native, _)) = native {
         (native.seed)(store.inner_mut(), policy.seed());
+        // The history is aged as recorded, without the fill, so its last batch keeps its
+        // place among the freezes; the measured commits run with it.
+        if policy == Policy::Check {
+            (native.fill)(store.inner_mut());
+        }
         if policy == Policy::Unannounced {
             store.serve = native.unannounced;
         }
@@ -164,7 +173,7 @@ pub(super) fn measure<S: Store>(
                 println!("{} {policy:?}: waits {waits:?}, {bound_replies} met the bound, {unbound_long} replies at eight or more calls with room (max {unbound_wait}), debt/idle {owed}/{calls_to_idle}, work {traffic:?}, {} B of idle copies, {:?}", reading.shape, io.idle_log_bytes, started.elapsed());
                 let share = bound_replies * 20 < batches.0.len();
                 match policy {
-                    Policy::Check => {
+                    Policy::Check | Policy::NoFill => {
                         assert!(share, "{bound_replies} replies met the logs' bound");
                         assert!(waits[1] <= 6 && unbound_long == 0, "reply wait law failed");
                         no_idle_copy(io.idle_log_bytes).unwrap();
@@ -176,11 +185,13 @@ pub(super) fn measure<S: Store>(
                             peak_records <= 4 << 20,
                             "{peak_records} record bytes exceed 4 MiB"
                         );
+                        // Large strict groups use the same work bound with fills enabled.
                         let main = if reading.shape == "mixed-3000" {
                             [1196, 515_664_214, 1362, 185]
                         } else {
                             [1188, 516_508_828, 1329, 175]
                         };
+                        assert_eq!(io.fill_log_bytes, 0, "the mixed history filled its log");
                         assert!(traffic.into_iter().zip(main).all(|(seen, old)| seen * 100 <= old * 103),
                             "closed-loop work grew by more than three percent: {main:?} to {traffic:?}");
                     }

@@ -166,6 +166,14 @@ fn histories() -> Vec<History> {
             host: plain_host,
         },
         held(),
+        #[cfg(all(target_os = "linux", feature = "observe"))]
+        History {
+            name: "written room",
+            calls: vec![Strict, Maintain],
+            key: |n| n as u8,
+            value: small,
+            host: plain_host,
+        },
     ]
 }
 

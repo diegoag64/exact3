@@ -65,10 +65,33 @@ fn every(seed: Seed) -> Bounds {
 
 /// Every history to its end: each image of each first cut, and second cuts by cell; each
 /// cell the history meets is listed, and judged at least its floor's times.
-fn whole(name: &str) {
+fn whole(name: &str) -> Counts {
     let counts = holds(name, every(Seed::None));
     let short = cells_tests::short(name, &counts.cells, &cells_tests::list(CELLS));
     assert!(short.is_empty(), "{}", short.join("\n"));
+    counts
+}
+
+#[cfg(all(target_os = "linux", feature = "observe"))]
+#[test]
+#[ignore = "hourly: store-native-fill-hourly"]
+fn fill_cells_keep_the_acknowledged_prefix() {
+    let counts = whole("written room");
+    let judged = |prefix: &str| {
+        counts
+            .cells
+            .0
+            .iter()
+            .filter(|(name, _)| name.starts_with(prefix))
+            .map(|(_, cell)| cell.judged)
+            .sum::<usize>()
+    };
+    let (first, second) = (judged("first | fill | "), judged("second | fill | "));
+    assert!(
+        first >= 4 && second > 0,
+        "{first} first and {second} second fill images"
+    );
+    println!("{first} first-cut and {second} second-cut images in fill cells");
 }
 
 #[test]

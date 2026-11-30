@@ -40,6 +40,7 @@ pub(crate) struct Written {
     pub(crate) batches: u64,
     pub(crate) input: u64,
     pub(crate) written: u64,
+    fill_bytes: u64,
     pub(crate) barriers: u64,
     pub(crate) directory_syncs: u64,
     /// Offers that met the replay bound once the slices owed were paid: all of them, and
@@ -143,6 +144,7 @@ pub(crate) fn history(
     let after = h.layout_counts();
     (w.written, w.barriers, w.directory_syncs) =
         (io.write_bytes, io.sync_calls, io.directory_syncs);
+    w.fill_bytes = io.fill_log_bytes;
     w.relocated = (
         after.values[0] - before.values[0],
         after.values[1] - before.values[1],
@@ -332,7 +334,7 @@ fn values_of_one_and_two_kib_write_at_most_their_bounds() {
 }
 
 /// Histories whose values are under 1,024 bytes or 4,096 and more write what they wrote
-/// with the threshold at 4,096, byte for byte: their values do not change form.
+/// with the threshold at 4,096, byte for byte. Optional log zeros are counted apart.
 #[test]
 #[ignore = "1,000 strict batches of the mixed 24,000 and 64,000 rows of 600 bytes, hourly"]
 fn histories_of_values_that_keep_their_form_write_the_same_bytes() {
@@ -342,8 +344,14 @@ fn histories_of_values_that_keep_their_form_write_the_same_bytes() {
     ] {
         let (_dir, _h, w) = history(rows, values, 1_000, Seed::None);
         let (_dir, _h, before) = history(rows, values, 1_000, Seed::ApartAt4096);
-        println!("{values:?} at {rows} rows: {} B, as at 4,096", w.written);
-        assert_eq!((w.written, before.written), (main, main), "{values:?}");
+        let required = w.written - w.fill_bytes;
+        let before_required = before.written - before.fill_bytes;
+        println!(
+            "{values:?} at {rows} rows: {required} B and {} B of fills",
+            w.fill_bytes
+        );
+        assert_eq!((required, before_required), (main, main), "{values:?}");
+        assert_eq!(w.fill_bytes, before.fill_bytes, "{values:?} fill bytes");
     }
 }
 

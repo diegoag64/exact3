@@ -24,6 +24,9 @@ pub(super) struct Log {
     pub durable: u64,
     /// The file's length: its allocated extent.
     pub allocated: u64,
+    /// The end of the written room in this inode, and whether space refused more.
+    pub fill_end: u64,
+    pub fill_refused: bool,
     /// The chain as an open read it, until the open settles the log: where it ended,
     /// whether all after it reads zero, whether a session may begin there, and the end of
     /// its first floor's copy.
@@ -103,6 +106,8 @@ impl Log {
             synced: 0,
             durable: 0,
             allocated: 0,
+            fill_end: 0,
+            fill_refused: false,
             repair: None,
             cut: false,
         }

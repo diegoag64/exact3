@@ -213,3 +213,11 @@ mod open_work;
 #[cfg(feature = "observe")]
 #[path = "native/spares.rs"]
 mod spares;
+
+#[cfg(feature = "observe")]
+#[path = "native/fill.rs"]
+mod fill;
+
+#[cfg(feature = "observe")]
+#[path = "native/fill_checks.rs"]
+mod fill_checks;

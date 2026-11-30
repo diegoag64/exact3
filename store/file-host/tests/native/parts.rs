@@ -107,7 +107,7 @@ fn agrees_from(
     start: u64,
     probe_groups: &[u8; 400],
 ) -> Result<String, String> {
-    agrees_paced(seed, start, probe_groups, false)
+    agrees_paced(seed, start, probe_groups, false, true)
 }
 
 /// The history from `start`, with `follow` its probes drawn from the batches' generator, so
@@ -117,6 +117,7 @@ fn agrees_paced(
     start: u64,
     probe_groups: &[u8; 400],
     follow: bool,
+    fills: bool,
 ) -> Result<String, String> {
     use exact_store_api::Bound;
     let root = tempfile::tempdir().unwrap();
@@ -140,6 +141,9 @@ fn agrees_paced(
         8 << 10,
     );
     let mut h = host.create(root.path(), 11, 1).unwrap();
+    if !fills {
+        h.seed_fill(exact_store_file_host::FillSeed::Off);
+    }
     let mut map = BTreeMap::<Vec<u8>, Vec<u8>>::new();
     let (mut batches, mut checks, mut midway) = (Random(start), 0, 0);
     let mut midway_cleaning = false;
@@ -341,8 +345,10 @@ fn every_get_and_range_agrees_with_a_map_through_every_job() {
 fn seeded_cleaning_that_leaves_a_table_naming_its_retired_file_is_refused() {
     use exact_store_web::native::runs::Seed;
     let history = 0x1172_026f;
-    agrees_paced(Seed::None, history, &MULTI_PAGE, true).unwrap();
-    let refusal = agrees_paced(Seed::PartsOnly, history, &MULTI_PAGE, true).unwrap_err();
+    // The history's worker turns are paced, and the defect shows late in it as recorded,
+    // without the log's fill taking some of those turns.
+    agrees_paced(Seed::None, history, &MULTI_PAGE, true, false).unwrap();
+    let refusal = agrees_paced(Seed::PartsOnly, history, &MULTI_PAGE, true, false).unwrap_err();
     assert!(refusal.contains("the reader refused"), "{refusal}");
     println!("{refusal}");
 }
@@ -467,7 +473,7 @@ fn fill(
                 while h.maintain().unwrap() {}
                 LARGEST.with(|l| l.set(l.get().max(h.layout_counts().largest)));
                 REFERENCED.with(|r| r.set(h.layout_counts().files[1]));
-                h.take_io().write_bytes
+                crate::pace::written(h.take_io())
             },
             root.path(),
         );

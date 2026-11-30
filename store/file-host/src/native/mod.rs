@@ -16,6 +16,9 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
 };
+mod fill;
+#[cfg(any(test, feature = "observe"))]
+pub use fill::Seed as FillSeed;
 mod handles;
 #[cfg(any(test, feature = "observe"))]
 pub use handles::Seed as DescriptorSeed;
@@ -574,6 +577,8 @@ mod cuts_tests;
 mod explore_tests;
 #[cfg(test)]
 mod fence_tests;
+#[cfg(test)]
+mod fill_tests;
 #[cfg(test)]
 mod handles_tests;
 #[cfg(test)]

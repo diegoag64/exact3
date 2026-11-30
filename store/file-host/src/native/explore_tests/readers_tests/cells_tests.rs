@@ -9,19 +9,21 @@ use super::super::*;
 use std::fmt::Write as _;
 
 /// What the store says of its maintenance: the work the last call selected, then what
-/// retirement and the witnesses have done so far.
+/// retirement, the witnesses and the log's fills have done so far.
 #[cfg(feature = "observe")]
 pub type Service = (
     exact_store_web::native::runs::Maintenance,
     crate::Retired,
     [u64; 4],
+    u64,
 );
 #[cfg(not(feature = "observe"))]
 pub type Service = ();
 
 #[cfg(feature = "observe")]
 pub fn service(h: &Handle) -> Service {
-    h.service_work()
+    let (step, retired, witnesses) = h.service_work();
+    (step, retired, witnesses, h.witnesses().fills)
 }
 #[cfg(not(feature = "observe"))]
 pub fn service(_: &Handle) -> Service {}
@@ -41,6 +43,10 @@ pub fn kind(before: &Service, after: &Service) -> String {
         JobStep::Sync => "sync",
         JobStep::Root => "root",
     };
+    // A fill selects no work of the store's: it is known by the fills it adds.
+    if after.3 > before.3 {
+        return "fill".into();
+    }
     match after.0 {
         M::Job(j, s) => format!("{} {}", job(j), step(s)),
         M::Prepare(j) => format!("{} preparation", job(j)),

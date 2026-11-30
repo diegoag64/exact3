@@ -239,6 +239,15 @@ impl Names {
         }
         result
     }
+    /// Reader-invisible work may fail without changing the call's failure or stop record.
+    pub(super) fn optionally<T>(
+        &mut self,
+        op: impl FnOnce(&mut Self) -> io::Result<T>,
+    ) -> io::Result<T> {
+        self.check()?;
+        op(self)
+    }
+
     /// A failure stops the writer once the call has made its first visible write.
     pub fn fail(&mut self, e: &io::Error) {
         let first = e.to_string();
@@ -330,13 +339,16 @@ impl Names {
         })
     }
     pub fn resize(&mut self, file: &File, len: u64) -> io::Result<()> {
-        self.latch(|_n| {
-            #[cfg(test)]
-            _n.medium.borrow_mut().grow(file, len)?;
-            #[cfg(any(test, feature = "powercut-native"))]
-            _n.record(|| Ok(NativeOp::Truncate(file.metadata()?.ino(), len as usize)))?;
-            file.set_len(len)
-        })
+        self.latch(|names| names.try_resize(file, len))
+    }
+
+    /// Used without the call's latch only for optional, reader-invisible growth.
+    pub(super) fn try_resize(&mut self, file: &File, len: u64) -> io::Result<()> {
+        #[cfg(test)]
+        self.medium.borrow_mut().grow(file, len)?;
+        #[cfg(any(test, feature = "powercut-native"))]
+        self.record(|| Ok(NativeOp::Truncate(file.metadata()?.ino(), len as usize)))?;
+        file.set_len(len)
     }
     pub fn reserve_run(&mut self, file: &File, from: u64, end: u64) -> io::Result<()> {
         self.latch(|_n| {
@@ -379,35 +391,56 @@ impl Names {
         })
     }
     pub fn barrier(&mut self, file: &File) -> io::Result<()> {
-        self.latch(|_n| {
-            #[cfg(any(test, feature = "observe"))]
-            {
-                _n.io.sync_calls += 1;
-            }
-            #[cfg(any(test, feature = "powercut-native"))]
-            _n.record(|| Ok(NativeOp::Sync(file.metadata()?.ino())))?;
-            _n.synced(|| sync(file))
-        })
+        self.latch(|names| names.try_barrier(file))
     }
+
+    pub(super) fn try_barrier(&mut self, file: &File) -> io::Result<()> {
+        #[cfg(any(test, feature = "observe"))]
+        {
+            self.io.sync_calls += 1;
+        }
+        #[cfg(any(test, feature = "powercut-native"))]
+        self.record(|| Ok(NativeOp::Sync(file.metadata()?.ino())))?;
+        self.synced(|| sync(file))
+    }
+
     pub fn put(&mut self, file: &File, at: u64, b: &[u8]) -> io::Result<()> {
-        self.latch(|_n| {
-            #[cfg(any(test, feature = "observe"))]
-            {
-                _n.io.write_calls += 1;
-                _n.io.write_bytes += b.len() as u64;
-            }
-            #[cfg(test)]
-            _n.medium.borrow_mut().grow(file, at + b.len() as u64)?;
-            #[cfg(any(test, feature = "powercut-native"))]
-            _n.record(|| {
+        self.latch(|names| names.write(file, at, b, false))
+    }
+
+    /// A speculative write of zeros beyond every appended byte.
+    pub(super) fn try_fill(&mut self, file: &File, at: u64, bytes: u64) -> io::Result<()> {
+        #[cfg(any(test, feature = "observe"))]
+        {
+            self.io.fill_log_bytes += bytes;
+        }
+        self.write(file, at, &vec![0; bytes as usize], true)
+    }
+
+    fn write(&mut self, file: &File, at: u64, b: &[u8], _fill: bool) -> io::Result<()> {
+        #[cfg(any(test, feature = "observe"))]
+        {
+            self.io.write_calls += 1;
+            self.io.write_bytes += b.len() as u64;
+        }
+        #[cfg(test)]
+        self.medium.borrow_mut().grow(file, at + b.len() as u64)?;
+        #[cfg(any(test, feature = "powercut-native"))]
+        {
+            let noted = self.record(|| {
                 Ok(NativeOp::Write(
                     file.metadata()?.ino(),
                     at as usize,
                     b.to_vec(),
                 ))
-            })?;
-            file.write_all_at(b, at)
-        })
+            });
+            #[cfg(test)]
+            if _fill && noted.is_err() {
+                self.medium.borrow_mut().optional_zero_failure = true;
+            }
+            noted?;
+        }
+        file.write_all_at(b, at)
     }
     /// Syncs the descriptor that wrote the staged file, renames it and syncs its directory.
     pub fn publish(&mut self, file: &File, from: &Path, to: &Path) -> io::Result<()> {

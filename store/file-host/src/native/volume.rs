@@ -96,6 +96,8 @@ pub(crate) struct Volume {
     pub(super) witness: super::witness::Witness,
     /// The run files whose descriptors are open, at most a cap of them.
     pub(super) handles: super::handles::Handles,
+    /// The live log's written room ahead of its end.
+    pub(super) fill: super::fill::Fill,
     // Drop the store files before releasing the lease.
     lease: Lease,
 }
@@ -168,6 +170,7 @@ impl Volume {
             creating: false,
             witness: Default::default(),
             handles: super::handles::Handles::new(),
+            fill: Default::default(),
         })
     }
     /// Reads the store the selector names, refusing an epoch below the root's before

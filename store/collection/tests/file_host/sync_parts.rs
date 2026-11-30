@@ -166,13 +166,16 @@ fn first_sync(rows: usize, scattered: bool, seed: Seed) -> Result<String, String
     let (run, counts, opened) = parts_in(case, seed, dir.path(), COUNTED);
     let writes = run.io.total.write_bytes;
     let idle = run.io.total.idle_log_bytes;
+    // The log's fill writes zeros ahead of its end, counted apart (LLP
+    // 1172.026.004.002.003 §4): at most each log byte once more.
+    let fill = run.io.total.fill_log_bytes;
     let ratio = writes as f64 / run.input_bytes as f64;
-    let active = (writes - idle) as f64 / run.input_bytes as f64;
+    let active = (writes - idle - fill) as f64 / run.input_bytes as f64;
     let short = below_floor(&opened.tables);
     let parts: usize = opened.tables.iter().map(Vec::len).sum();
     let live = run.live_bytes as f64;
     let reading = format!(
-        "{rows} rows{} and {} edits: {ratio:.2} bytes a body byte, {active:.2} for the fill and its jobs, {idle} B for idle log replacement, peak {:.2} and rest {:.2} of live, {} run files, {} jobs, {} runs, {parts} parts, open read {} table pages, {} short parts written and {} at rest, charge over encoded at most {} bytes, {} publications of jobs, the largest {} B (by kind {:?}), a job held at most {} rows and {} B, written by kind {:?}, by stream {:?}; cleaning wrote {} B in {} publications and emptied {} files; {} run files made ahead of need, {} appends past a seal; {:?}",
+        "{rows} rows{} and {} edits: {ratio:.2} bytes a body byte, {active:.2} for the fill and its jobs, {idle} B for idle log replacement, {fill} B of the log's fill, peak {:.2} and rest {:.2} of live, {} run files, {} jobs, {} runs, {parts} parts, open read {} table pages, {} short parts written and {} at rest, charge over encoded at most {} bytes, {} publications of jobs, the largest {} B (by kind {:?}), a job held at most {} rows and {} B, written by kind {:?}, by stream {:?}; cleaning wrote {} B in {} publications and emptied {} files; {} run files made ahead of need, {} appends past a seal; {:?}",
         if scattered { " scattered" } else { "" },
         run.edits,
         opened.peak as f64 / live,
@@ -763,7 +766,10 @@ fn replaces(rows: usize, seed: Seed, format1: bool, first_sync: FirstSync) -> Re
             .unwrap();
             BODIES.with(|b| *b.borrow_mut() = rows);
         }
-        h.take_io().write_bytes
+        // The log's fill writes zeros ahead of its end, counted apart (LLP
+        // 1172.026.004.002.003 §4).
+        let io = h.take_io();
+        io.write_bytes - io.fill_log_bytes
     }
     thread_local!(static SHORT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
     thread_local!(static COUNTS: std::cell::Cell<Counts> = std::cell::Cell::new(Counts::default()));

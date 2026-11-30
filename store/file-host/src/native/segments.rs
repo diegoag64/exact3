@@ -172,6 +172,10 @@ impl Volume {
             };
             let (mut l, r) = Log::load(&bytes, ids, from, until)?;
             l.allocated = length;
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            if n == root.files[1] && r.zero {
+                l.recover_fill_end(log);
+            }
             let mut segments = r.segments;
             // A live segment whose frame no barrier covered, at the chain's end, is the
             // root's, empty (LLP 1172.026.004.002.003 §4).
@@ -331,7 +335,6 @@ impl Volume {
     ) -> io::Result<()> {
         self.make(number, &format!("l{number}"))?;
         let entry = &self.files[&number];
-        let file = opened(&entry.file, &entry.path)?.try_clone()?;
         let mut log = Log::new(Ids {
             store: self.selector.store,
             file: entry.id,
@@ -345,12 +348,31 @@ impl Volume {
                 "replacement log exceeds 12 MiB",
             ));
         }
-        self.names.resize(&file, log.allocated)?;
-        self.names.put(&file, 0, &bytes)?;
+        let contents = bytes.len() as u64;
+        let zeros = self.staged_fill(&log, contents);
+        let entry = &self.files[&number];
+        let file = opened(&entry.file, &entry.path)?;
+        self.names.resize(file, log.allocated)?;
+        self.names.put(file, 0, &bytes)?;
         if !self.creating {
-            self.names.barrier(&file)?;
+            let mut filled = false;
+            if zeros != 0 {
+                let fill = self
+                    .names
+                    .optionally(|names| names.try_fill(file, contents, zeros));
+                filled = fill.is_ok();
+                log.fill_refused = fill.is_err_and(|e| e.kind() == io::ErrorKind::StorageFull);
+            }
+            self.names.barrier(file)?;
             self.sync_directory(self.dir.clone())?;
             log.settled();
+            if filled {
+                log.fill_end = contents + zeros;
+                #[cfg(any(test, feature = "observe"))]
+                {
+                    self.fill.bytes += zeros;
+                }
+            }
         }
         let entry = self.files.get_mut(&number).ok_or(io::ErrorKind::NotFound)?;
         (entry.named, entry.synced) = (!self.creating, !self.creating);
@@ -363,7 +385,7 @@ impl Volume {
     /// The fresh file holds everything the new slot root needs before the old file retires.
     pub(crate) fn compact_log(&mut self, file: u32, _idle: bool) -> io::Result<()> {
         #[cfg(any(test, feature = "observe"))]
-        let before = self.names.io.write_bytes;
+        let before = (self.names.io.write_bytes, self.names.io.fill_log_bytes);
         let number = self.live_number();
         let live = self.live_seg().ok_or(io::ErrorKind::NotFound)?;
         let old = live.file;
@@ -388,7 +410,10 @@ impl Volume {
         self.files.remove(&old);
         #[cfg(any(test, feature = "observe"))]
         if _idle {
-            self.names.io.idle_log_bytes += self.names.io.write_bytes - before;
+            // The copy, apart from the staged log's fill, which the fill's bytes count.
+            let written = self.names.io.write_bytes - before.0;
+            let filled = self.names.io.fill_log_bytes - before.1;
+            self.names.io.idle_log_bytes += written - filled;
         }
         Ok(())
     }

@@ -202,6 +202,9 @@ impl Volume {
             counts: self.witness.counts,
             retired,
             unlinked,
+            filled: self.filled(),
+            fills: self.fill.calls,
+            fill_bytes: self.fill.bytes,
         }
     }
 }

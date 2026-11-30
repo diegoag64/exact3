@@ -328,6 +328,7 @@ pub(super) fn count_io(total: &mut FileIo, io: FileIo) {
     total.write_calls += io.write_calls;
     total.write_bytes += io.write_bytes;
     total.idle_log_bytes += io.idle_log_bytes;
+    total.fill_log_bytes += io.fill_log_bytes;
     total.sync_calls += io.sync_calls;
     total.directory_syncs += io.directory_syncs;
     total.renames += io.renames;
@@ -1091,6 +1092,17 @@ fn dispatch_work(
                     if policy == isolated::Policy::Previous {
                         store.seed_service(exact_store_file_host::ServiceSeed::PreviousCharge);
                     }
+                    // The figures before the log's fill, the unannounced queue's idle copies,
+                    // which a fill would otherwise take the rest's turn from, and the check's
+                    // aging, as recorded.
+                    if matches!(
+                        policy,
+                        isolated::Policy::NoFill
+                            | isolated::Policy::Unannounced
+                            | isolated::Policy::Check
+                    ) {
+                        store.seed_fill(exact_store_file_host::FillSeed::Off);
+                    }
                     store
                 },
                 |store| directory.close(store),
@@ -1113,6 +1125,7 @@ fn dispatch_work(
                     },
                     bound: Handle::log_room_held,
                     seed: Handle::seed_service,
+                    fill: |h| h.seed_fill(exact_store_file_host::FillSeed::None),
                     unannounced: |store, _, maintain| {
                         while store.owed_slices() > 0 {
                             maintain(store)?;
@@ -1191,6 +1204,7 @@ fn modes(args: &[String]) {
                     isolated::Policy::Previous,
                     isolated::Policy::Uncharged,
                     isolated::Policy::Unannounced,
+                    isolated::Policy::NoFill,
                     isolated::Policy::Check,
                 ] {
                     let path = tempfile::tempdir_in(root.path()).unwrap();

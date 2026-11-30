@@ -1989,3 +1989,101 @@ sliced merges | second | strict reply | write log | slice | create run | 4
 sliced merges | second | strict reply | write log | slice | dirsync incarnation | 4
 sliced merges | second | strict reply | write log | slice | write log | 4
 sliced merges | second | strict reply | write log | the end | after the leg | 4
+written room | first | fill | sync log | 4
+written room | first | fill | the end | 1
+written room | first | fill | truncate log | 1
+written room | first | fill | write log | 3
+written room | first | staging | create run | 4
+written room | first | staging | dirsync incarnation | 4
+written room | first | strict reply | sync log | 4
+written room | first | strict reply | the end | 4
+written room | first | strict reply | write head | 1
+written room | first | strict reply | write log | 4
+written room | second | fill | sync log | open | create log | 4
+written room | second | fill | sync log | open | dirsync incarnation | 4
+written room | second | fill | sync log | open | sync log | 4
+written room | second | fill | sync log | open | sync slots | 4
+written room | second | fill | sync log | open | truncate log | 4
+written room | second | fill | sync log | open | unlink log | 4
+written room | second | fill | sync log | open | unlink run | 4
+written room | second | fill | sync log | open | write head | 4
+written room | second | fill | sync log | open | write log | 4
+written room | second | fill | sync log | open | write root | 4
+written room | second | fill | sync log | slice | create run | 4
+written room | second | fill | sync log | slice | dirsync incarnation | 4
+written room | second | fill | sync log | the end | after the leg | 4
+written room | second | fill | write log | open | create log | 1
+written room | second | fill | write log | open | dirsync incarnation | 4
+written room | second | fill | write log | open | sync log | 4
+written room | second | fill | write log | open | sync slots | 4
+written room | second | fill | write log | open | truncate log | 2
+written room | second | fill | write log | open | unlink log | 1
+written room | second | fill | write log | open | unlink run | 4
+written room | second | fill | write log | open | write head | 1
+written room | second | fill | write log | open | write log | 4
+written room | second | fill | write log | open | write root | 1
+written room | second | fill | write log | slice | create run | 4
+written room | second | fill | write log | slice | dirsync incarnation | 4
+written room | second | fill | write log | the end | after the leg | 1
+written room | second | staging | create run | open | create log | 4
+written room | second | staging | create run | open | dirsync incarnation | 4
+written room | second | staging | create run | open | sync log | 4
+written room | second | staging | create run | open | sync slots | 4
+written room | second | staging | create run | open | truncate log | 4
+written room | second | staging | create run | open | unlink log | 4
+written room | second | staging | create run | open | unlink run | 4
+written room | second | staging | create run | open | write head | 4
+written room | second | staging | create run | open | write log | 4
+written room | second | staging | create run | open | write root | 4
+written room | second | staging | create run | slice | create run | 4
+written room | second | staging | create run | slice | dirsync incarnation | 4
+written room | second | staging | create run | the end | after the leg | 4
+written room | second | staging | dirsync incarnation | open | create log | 4
+written room | second | staging | dirsync incarnation | open | dirsync incarnation | 4
+written room | second | staging | dirsync incarnation | open | sync log | 4
+written room | second | staging | dirsync incarnation | open | sync slots | 4
+written room | second | staging | dirsync incarnation | open | truncate log | 4
+written room | second | staging | dirsync incarnation | open | unlink log | 4
+written room | second | staging | dirsync incarnation | open | unlink run | 4
+written room | second | staging | dirsync incarnation | open | write head | 4
+written room | second | staging | dirsync incarnation | open | write log | 4
+written room | second | staging | dirsync incarnation | open | write root | 4
+written room | second | staging | dirsync incarnation | slice | create run | 4
+written room | second | staging | dirsync incarnation | slice | dirsync incarnation | 4
+written room | second | staging | dirsync incarnation | the end | after the leg | 4
+written room | second | strict reply | sync log | open | create log | 4
+written room | second | strict reply | sync log | open | dirsync incarnation | 4
+written room | second | strict reply | sync log | open | sync log | 4
+written room | second | strict reply | sync log | open | sync slots | 4
+written room | second | strict reply | sync log | open | truncate log | 4
+written room | second | strict reply | sync log | open | unlink log | 4
+written room | second | strict reply | sync log | open | write head | 4
+written room | second | strict reply | sync log | open | write log | 4
+written room | second | strict reply | sync log | open | write root | 4
+written room | second | strict reply | sync log | slice | create run | 4
+written room | second | strict reply | sync log | slice | dirsync incarnation | 4
+written room | second | strict reply | sync log | the end | after the leg | 4
+written room | second | strict reply | the end | open | create log | 4
+written room | second | strict reply | the end | open | dirsync incarnation | 4
+written room | second | strict reply | the end | open | sync log | 4
+written room | second | strict reply | the end | open | sync slots | 4
+written room | second | strict reply | the end | open | truncate log | 4
+written room | second | strict reply | the end | open | unlink log | 4
+written room | second | strict reply | the end | open | write head | 4
+written room | second | strict reply | the end | open | write log | 4
+written room | second | strict reply | the end | open | write root | 4
+written room | second | strict reply | the end | slice | create run | 4
+written room | second | strict reply | the end | slice | dirsync incarnation | 4
+written room | second | strict reply | the end | the end | after the leg | 4
+written room | second | strict reply | write log | open | create log | 4
+written room | second | strict reply | write log | open | dirsync incarnation | 4
+written room | second | strict reply | write log | open | sync log | 4
+written room | second | strict reply | write log | open | sync slots | 4
+written room | second | strict reply | write log | open | truncate log | 4
+written room | second | strict reply | write log | open | unlink log | 4
+written room | second | strict reply | write log | open | write head | 4
+written room | second | strict reply | write log | open | write log | 4
+written room | second | strict reply | write log | open | write root | 4
+written room | second | strict reply | write log | slice | create run | 4
+written room | second | strict reply | write log | slice | dirsync incarnation | 4
+written room | second | strict reply | write log | the end | after the leg | 4

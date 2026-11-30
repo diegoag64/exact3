@@ -99,6 +99,9 @@ fn replay_room(small: usize, seed: ServiceSeed) -> Result<(), &'static str> {
     let directory = NativeDirectory::new(1, options);
     let mut store = directory.create(dir.path(), 1, 1).unwrap();
     store.seed_service(seed);
+    // The log's fill is owed work of its own; this check counts the slices the replay
+    // room owes.
+    store.seed_fill(exact_store_file_host::FillSeed::Off);
     while store.maintain().unwrap() {}
     store.commit(&row(1, small), Durability::Relaxed).unwrap();
 
@@ -366,6 +369,11 @@ fn shaped(history: History, rows: u32, control: bool, edits: EditKind) -> Vec<(B
     commits
 }
 
+/// The bytes a call wrote apart from the log's fill, which its own checks bound.
+pub(crate) fn written(io: exact_store_file_host::Io) -> u64 {
+    io.write_bytes - io.fill_log_bytes
+}
+
 /// What a history served at a supply of worker opportunities wrote and held.
 #[derive(Debug, Default)]
 pub(crate) struct Served {
@@ -529,8 +537,10 @@ pub(crate) fn serve_on(
             s.early_replacements +=
                 u64::from(before.segment != after.segment && before.live != after.live);
         }
-        let wrote = h.take_io().write_bytes;
-        s.written += io.write_bytes + wrote;
+        // The log's fill writes zeros ahead of its end, counted apart (LLP
+        // 1172.026.004.002.003 §4); the figures here are the store's own writes.
+        let wrote = written(h.take_io());
+        s.written += written(io) + wrote;
         s.slice = s.slice.max(wrote);
         sample(h, s);
         more
@@ -571,7 +581,7 @@ pub(crate) fn serve_on(
                     idle = 0;
                 },
             }
-            s.written += h.take_io().write_bytes;
+            s.written += written(h.take_io());
             s.offers += 1;
             let owed = h.owed_slices();
             let binds = h.space_binds();
@@ -584,7 +594,7 @@ pub(crate) fn serve_on(
                 s.space.0 += 1;
                 waited_on_space.get_or_insert(s.slices);
             }
-            s.written += io.write_bytes;
+            s.written += written(io);
             assert_eq!(io.maintenance_slices, 0, "a commit call ran maintenance");
             s.call = (s.call.0.max(io.write_bytes), s.call.1.max(io.sync_calls), 0);
             sample(&mut h, &mut s);
