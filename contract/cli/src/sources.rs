@@ -192,6 +192,27 @@ pub(crate) fn read_all(path: &Path, src: &str, app_root: &Path) -> Sources {
 }
 
 impl Loader<'_> {
+    fn check_collection_count<'b>(
+        &self,
+        units: impl Iterator<Item = &'b Unit>,
+    ) -> Result<(), Vec<CompileError>> {
+        let declarations = units.flat_map(|unit| unit.file.collections());
+        if let Some((error, first)) = contract_types::collection_count_error(declarations) {
+            let mut error = CompileError::from(error);
+            let file = self.shown(first.source_id as usize);
+            error
+                .message
+                .push_str(&format!(" (first declared in `{file}`)"));
+            error.related = Box::new([crate::RelatedLocation {
+                span: first,
+                file: None,
+                note: "first collection declared here".into(),
+            }]);
+            return Err(vec![self.sources.resolve(error)]);
+        }
+        Ok(())
+    }
+
     /// The program rooted at `path` (canonically `root_key`), loaded and scoped.
     fn load_all(
         &mut self,
@@ -211,6 +232,7 @@ impl Loader<'_> {
         {
             return Err(resolve(&self.sources, all));
         }
+        self.check_collection_count(self.units.iter())?;
         // Each component's `param.` names, as their tokens (LLP 1121 D15),
         // before anything reads a row.
         let mut params_refused: Vec<CompileError> = Vec::new();

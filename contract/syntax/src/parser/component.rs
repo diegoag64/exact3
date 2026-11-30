@@ -106,7 +106,6 @@ impl Parser<'_> {
                         sections.push((w.clone(), section_span));
                     }
                     match w.as_str() {
-                        "write" if self.at_view_write() => return self.write_outside_action(),
                         "props" | "inject" => {
                             self.next();
                             self.newline()?;
@@ -301,9 +300,6 @@ impl Parser<'_> {
                 };
                 self.expect_punct("=")?;
                 self.on_its_line(w)?;
-                if self.at_view_write() {
-                    return self.write_outside_action();
-                }
                 let expr = self.expr()?;
                 let none = matches!(expr, Expr::None(_));
                 self.type_annotation(w, &name, if none { "as none" } else { "as" })?;

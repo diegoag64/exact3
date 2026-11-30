@@ -34,6 +34,16 @@ fn contextual_write_views_keep_their_old_compilation() {
         "{:?}",
         contract::compile(WRITE_ELEMENT).err()
     );
+    for src in [
+        include_str!("fixtures/write-method-attribute.contract"),
+        include_str!("fixtures/write-method-positional.contract"),
+    ] {
+        assert!(
+            contract::compile(src).is_ok(),
+            "{:?}",
+            contract::compile(src).err()
+        );
+    }
     let component = contract_syntax::parse(WRITE_COMPONENT).unwrap();
     assert!(contract_types::check(&component, contract_lower::tags::style).is_ok());
     let error = contract::compile(WRITE_COMPONENT).unwrap_err();
@@ -416,4 +426,82 @@ fn origin_write_status_is_local_to_the_file_of_its_action() {
         (2, 25, 30),
         "read the write status in the file of the action that writes",
     );
+}
+
+#[test]
+fn origin_second_collection_is_refused_through_use_or_members() {
+    for (case, access, body) in [
+        (
+            "use",
+            "use Rows from \"./rows.contract\"\n",
+            "component Rows\n  view\n    text \"ok\"\n",
+        ),
+        ("members", "", "members App\n  state label = \"ok\"\n"),
+    ] {
+        let files = Sources::new(case);
+        let rows = files.write(
+            "rows.contract",
+            &format!("shape Other\n  id: string\ncollection archive: Other key id origin\n  order (id)\n{body}"),
+        );
+        let (member, view) = if case == "use" {
+            ("", "Rows()")
+        } else {
+            ("  members \"./rows.contract\"\n", "text label")
+        };
+        let decl = SOURCE.split_once("component Notes").unwrap().0;
+        let app = files.write(
+            "app.contract",
+            &format!("{access}{decl}component App\n{member}  view\n    {view}\n"),
+        );
+        assert_file_refusal(&app, &rows, "type-collection-count", (3, 1, 11), "`notes`");
+    }
+}
+
+#[test]
+fn origin_formatter_checks_the_collection_reached_by_a_proposed_import() {
+    let files = Sources::new("collection-formatter-import");
+    let rows = files.write("rows.contract", SOURCE);
+    let source = "component App\n  view\n    Notes()\n";
+    for (arguments, status) in [(&["fmt"][..], 0), (&["fmt", "--uses"], 1)] {
+        let app = files.write("app.contract", source);
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_contract"))
+            .args(arguments)
+            .arg(&app)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            (
+                output.status.code(),
+                std::fs::read_to_string(&app).unwrap().as_str()
+            ),
+            (Some(status), source),
+            "{arguments:?}: {stderr}"
+        );
+        assert_eq!(std::fs::read_to_string(&rows).unwrap(), SOURCE);
+        if status == 1 {
+            assert!(output.stdout.is_empty());
+            assert!(
+                stderr.contains("rows.contract:4:1 [lower-collection-port]"),
+                "{stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn origin_result_is_in_scope_above_its_action_in_a_members_file() {
+    let files = Sources::new("collection-members-order");
+    let app = files.write(
+        "app.contract",
+        "component App\n  members \"./rows.contract\"\n  view\n    text \"ok\"\n",
+    );
+    let decl = SOURCE.split_once("component Notes").unwrap().0;
+    for body in [
+        "  derive busy = pending(saved)\n  action edit\n    write saved = notes.remove(\"a\")\n",
+        "  action edit\n    write saved = notes.remove(\"a\")\n  derive busy = pending(saved)\n",
+    ] {
+        let rows = files.write("rows.contract", &format!("{decl}members App\n{body}"));
+        assert_file_refusal(&app, &rows, "lower-collection-port", (4, 1, 11), "`notes`");
+    }
 }

@@ -164,9 +164,9 @@ fn origin_refusals_are_located() {
             "`title`",
         ),
         (
-            format!("{DECL}component Notes\n  write notes.remove(\"a\")\n{VIEW}"),
+            format!("{DECL}component Notes\n  view\n    write notes.remove(\"a\")\n{VIEW}"),
             "syntax-write-outside-action",
-            7,
+            8,
             "write",
             "inside an action",
         ),
@@ -364,5 +364,251 @@ fn origin_write_names_the_declaration_that_shadows_its_target() {
         let error = refusal(&app(&format!("{component}{action}{VIEW}")));
         assert_eq!((error.id, error.span), ("type-write-target", contract_syntax::Span::at(write_line, col, col + 5, 0)));
         assert!(error.message.contains(&format!("{kind} `notes` at {declaration} hides the collection `notes`")), "{error}");
+    }
+}
+
+#[test]
+fn view_write_requires_a_local_collection_and_a_point_operation() {
+    for line in [
+        "write notes.remove(\"a\")",
+        "write saved=notes.remove(\"a\")",
+    ] {
+        let view = format!("component Notes\n  view\n    {line}\n");
+        for (source, line) in [(format!("{DECL}{view}"), 8), (format!("{view}{DECL}"), 3)] {
+            let (id, at) = match parse(&source) {
+                Ok(file) => {
+                    let error = refusal(&file);
+                    (error.id, error.span)
+                }
+                Err(error) => (error.id, error.span),
+            };
+            assert_eq!(
+                (id, at),
+                (
+                    "syntax-write-outside-action",
+                    contract_syntax::Span::at(line, 5, 10, 0)
+                )
+            );
+        }
+        assert_eq!(parse(&view).unwrap_err().id, "syntax-method-call");
+    }
+    for line in [
+        "write title=label.trim()",
+        "write label.trim()",
+        "write title=label.remove(\"a\")",
+        "write notes.trim()",
+        "write \"text\" notes.remove(\"a\")",
+        "write title=\"text\" next=notes.remove(\"a\")",
+    ] {
+        let source =
+            format!("{DECL}component Notes\n  state label = \" example \"\n  view\n    {line}\n");
+        match parse(&source) {
+            Err(error) => assert_ne!(error.id, "syntax-write-outside-action", "{line}: {error}"),
+            Ok(file) => {
+                if let Err(error) = contract_types::check(&file, |_| false) {
+                    assert_ne!(error.id, "syntax-write-outside-action", "{line}: {error}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn origin_collection_refuses_a_second_declaration() {
+    let file = parse(&format!(
+        "{DECL}collection archive: Note key id origin\n  order (id)\ncomponent App\n{VIEW}"
+    ))
+    .unwrap();
+    let error = refusal(&file);
+    assert_eq!((error.id, error.span.line), ("type-collection-count", 6));
+    assert!(error.message.contains("`notes` at 4:1"), "{error}");
+    assert!(error.message.contains("`archive`"), "{error}");
+}
+
+#[test]
+fn origin_window_counts_exclusive_slot_arms_once() {
+    for arms in [
+        "    if true\n      children\n    else\n      children\n",
+        "    match some(true)\n      case some(value)\n        children\n      case none\n        children\n",
+    ] {
+        let file = app(&format!(
+            "  view\n    Frame()\n      Rows()\ncomponent Frame\n  slot\n  view\n{arms}component Rows\n  view\n{WINDOW}"
+        ));
+        assert!(contract_types::check(&file, |_| false).is_ok(), "{arms}");
+    }
+}
+
+#[test]
+fn origin_window_names_the_slot_that_renders_one_child_twice() {
+    let file = app(&format!(
+        "  view\n    Frame()\n      Rows()\ncomponent Frame\n  slot\n  view\n    children\n    children\ncomponent Rows\n  view\n{WINDOW}"
+    ));
+    let error = refusal(&file);
+    assert_eq!(
+        (error.id, error.span.line, error.span.col),
+        ("type-collection-window", 9, 7)
+    );
+    assert!(
+        error.message.contains("`Frame`") && error.message.contains("slot"),
+        "{error}"
+    );
+}
+
+#[test]
+fn origin_result_refuses_shadowing_binders() {
+    let action = |body: &str| format!("  action edit\n{body}{VIEW}");
+    let layout = |before: bool, binder: &str| {
+        if before {
+            format!("{binder}{SAVE}")
+        } else {
+            format!("{SAVE}{binder}")
+        }
+    };
+    let let_binding = "    let saved = \"x\"\n";
+    let nested = "    if true\n      let saved = \"x\"\n";
+    let case = "    match some(\"x\")\n      case some(saved)\n        copyText(saved)\n      case none\n        copyText(\"none\")\n";
+    let action_parameter = format!("  action edit(saved: string)\n{SAVE}{VIEW}");
+    let view_for = "    for saved, index in [1] key=index\n      text saved\n";
+    let view_index = "    for item, saved in [1] key=saved\n      text item\n";
+    let view_case = "    match some(\"x\")\n      case some(saved)\n        text saved\n      case none\n        text \"none\"\n";
+    let resource = "  resource preview = findNote(saved) for saved in [\"a\"] as shape Note\n";
+    let mut cases = vec![("action parameter", action_parameter)];
+    for before in [true, false] {
+        cases.push(("let", action(&layout(before, let_binding))));
+        let nested_write = SAVE.replacen("    ", "      ", 1);
+        cases.push((
+            "nested let",
+            action(&if before {
+                format!("{nested}{nested_write}")
+            } else {
+                format!("    if true\n{nested_write}      let saved = \"x\"\n")
+            }),
+        ));
+        cases.push((
+            "action option case",
+            action(&if before {
+                case.replace(
+                    "        copyText(saved)\n",
+                    &SAVE.replacen("    ", "        ", 1),
+                )
+            } else {
+                format!("{SAVE}{case}")
+            }),
+        ));
+        for (kind, binder) in [
+            ("expression option case", "    let value = match some(\"x\") { case some(saved) => saved, case none => \"\" }\n"),
+            ("expression enum case", "    let value = match Choice.One(\"x\") { case One(saved) => saved, case Empty => \"\" }\n"),
+            ("callback item", "    let value = [1].map((saved) => saved)\n"),
+            ("callback index", "    let value = [1].map((item, saved) => saved)\n"),
+        ] {
+            cases.push((kind, action(&layout(before, binder))));
+        }
+        let edit = format!("  action edit\n{SAVE}{VIEW}");
+        cases.push((
+            "resource for item",
+            if before {
+                format!("{resource}{edit}")
+            } else {
+                format!("{edit}{resource}")
+            },
+        ));
+        for (kind, binder) in [
+            ("view for item", view_for),
+            ("view for index", view_index),
+            ("view option case", view_case),
+        ] {
+            let view = format!("  view\n{binder}");
+            let edit = format!("  action edit\n{SAVE}");
+            cases.push((
+                kind,
+                if before {
+                    format!("{view}{edit}")
+                } else {
+                    format!("{edit}{view}")
+                },
+            ));
+        }
+    }
+    let mut failures = Vec::new();
+    for (kind, body) in cases {
+        let file = parse(&format!(
+            "{DECL}enum Choice\n  One(value: string)\n  Empty\ncomponent Notes\n{body}"
+        ))
+        .unwrap_or_else(|error| panic!("{kind}: {error}\n{body}"));
+        let distinct = format!(
+            "{DECL}enum Choice\n  One(value: string)\n  Empty\ncomponent Notes\n{}",
+            body.replace("write saved =", "write stored =")
+        );
+        let distinct = parse(&distinct).unwrap();
+        assert!(
+            contract_types::check(&distinct, |_| false).is_ok(),
+            "{kind}: {body}"
+        );
+        match contract_types::check(&file, |_| false) {
+            Err(error) if error.id == "type-write-result-name" => {
+                let source = format!(
+                    "{DECL}enum Choice\n  One(value: string)\n  Empty\ncomponent Notes\n{body}"
+                );
+                let line = source.lines().nth(error.span.line as usize - 1).unwrap();
+                assert!(line.contains("saved"), "{kind}: {error}");
+                assert!(error.message.contains("`saved`"), "{kind}: {error}");
+                if !matches!(
+                    kind,
+                    "expression enum case" | "callback item" | "callback index"
+                ) {
+                    assert_eq!(
+                        &line[error.span.col as usize - 1..error.span.end_col as usize - 1],
+                        "saved",
+                        "{kind}: {error}"
+                    );
+                }
+            }
+            result => failures.push(format!("{kind}: {:?}\n{body}", result.err())),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn function_parameters_and_another_components_locals_keep_their_own_scopes() {
+    for function_first in [true, false] {
+        let function = "fn label(saved: string): string = saved
+";
+        let component = format!(
+            r#"component Notes
+  action edit
+{SAVE}  view
+    text label("ok")
+component Spare
+  action edit
+    let saved = "spare"
+  view
+    text "ok"
+"#
+        );
+        let source = if function_first {
+            format!("{DECL}{function}{component}")
+        } else {
+            format!("{DECL}{component}{function}")
+        };
+        let file = parse(&source).unwrap();
+        assert!(contract_types::check(&file, |_| false).is_ok());
+    }
+}
+
+#[test]
+fn origin_result_is_in_scope_above_its_action_in_a_component_body() {
+    let action = format!("  action edit\n{SAVE}");
+    let derive = "  derive busy = pending(saved)\n";
+    for body in [
+        format!("{derive}{action}{VIEW}"),
+        format!("{action}{derive}{VIEW}"),
+    ] {
+        let file = app(&body);
+        let checked = contract_types::check(&file, |_| false).unwrap();
+        assert_eq!(
+            checked.types.components[0].derives,
+            [contract_types::Ty::Bool]
+        );
     }
 }

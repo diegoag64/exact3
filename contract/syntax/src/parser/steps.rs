@@ -627,9 +627,6 @@ impl Parser<'_> {
     }
 
     pub(super) fn step(&mut self) -> R<Step> {
-        if self.at_view_write() {
-            return self.write_outside_action();
-        }
         let (word, span) = match self.peek_kind().clone() {
             TokenKind::Ident(w) => (w, self.peek().span),
             other => {

@@ -79,7 +79,7 @@ impl Parser<'_> {
                 declared.extend(p.literal_line(&within)?);
             } else {
                 let mut positional = Vec::new();
-                p.attr_line(&mut positional, &mut declared, true)?;
+                p.attr_line(&mut positional, &mut declared, true, None)?;
                 p.newline()?;
             }
             Ok(())

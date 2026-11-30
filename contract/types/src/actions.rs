@@ -99,17 +99,6 @@ impl Cx<'_, '_> {
                 continue;
             }
             if let Stmt::Let { name, expr, span } = stmt {
-                if !self.lifted {
-                    if let Some(error) = self
-                        .shapes
-                        .collections
-                        .as_ref()
-                        .and_then(|collections| collections.later_binding(name, *span))
-                    {
-                        self.sink.push(error);
-                        continue;
-                    }
-                }
                 let declared = self.declare(name, *span, &here, &scope);
                 self.sink.keep_unit(declared);
                 let ty = self.sink.keep(infer(expr, &scope, self.shapes));

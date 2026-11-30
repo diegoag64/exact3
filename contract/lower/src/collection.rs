@@ -5,6 +5,26 @@ use super::{err, values::numeric_literal, LowerError, Lowerer};
 use contract_syntax::{Attr, Expr, Node, Span};
 use contract_types::{Scope, Ty};
 
+/// Refuse publication at the first declaration until a target carries the port.
+pub fn check_collection_port(file: &contract_syntax::File) -> Result<(), LowerError> {
+    let Some(decl) = file.collections().first() else {
+        return Ok(());
+    };
+    if let Some((error, _)) = contract_types::collection_count_error(file.collections().iter()) {
+        return Err(LowerError {
+            id: error.id,
+            message: error.message,
+            span: error.span,
+        });
+    }
+    let name = &decl.name;
+    Err(LowerError {
+        id: "lower-collection-port",
+        message: format!("no target carries the collection port yet for `{name}`"),
+        span: decl.span,
+    })
+}
+
 fn literal<'a>(attrs: &'a [Attr], name: &str) -> Option<&'a Attr> {
     attrs.iter().find(|a| a.name == name)
 }

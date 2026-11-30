@@ -53,6 +53,8 @@ fn origin_write_parses_three_point_operations() {
 #[test]
 fn write_retains_view_elements() {
     for line in [
+        "write title=label.trim()",
+        "write label.trim()",
         "write width=1",
         "write \"value\"",
         "write",
@@ -69,16 +71,6 @@ fn write_retains_view_elements() {
                 contract_syntax::Node::Element { tag, .. } if tag == "write"));
             assert_eq!(contract_syntax::fmt::format(&view).unwrap(), view);
         }
-    }
-    for write in [
-        "write notes.remove(\"a\")",
-        "write saved = notes.remove(\"a\")",
-    ] {
-        let source = format!("component App\n  view\n    {write}\n");
-        assert_eq!(
-            contract_syntax::parse(&source).unwrap_err().id,
-            "syntax-write-outside-action"
-        );
     }
 }
 

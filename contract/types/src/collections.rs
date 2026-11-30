@@ -6,6 +6,8 @@ use contract_syntax::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod bindings;
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct Collections {
     declarations: Vec<CollectionDecl>,
@@ -48,25 +50,34 @@ impl Collections {
             .and_then(|results| results.get(name))
             .is_some_and(|site| site.source_id != span.source_id)
     }
+}
 
-    pub(super) fn later_binding(&self, name: &str, at: Span) -> Option<TypeError> {
-        let site = self.result(name, at)?;
-        (site.source_id == at.source_id && (site.line, site.col) < (at.line, at.col)).then(|| {
-            TypeError {
-                id: "type-write-result-name",
-                message: format!(
-                    "`{name}` already names a write at {site}; choose a distinct local name"
-                ),
-                span: at,
-            }
-        })
-    }
+/// Refuse the second collection and return the first declaration's location.
+pub fn collection_count_error<'a>(
+    mut declarations: impl Iterator<Item = &'a CollectionDecl>,
+) -> Option<(TypeError, Span)> {
+    let first = declarations.next()?;
+    let second = declarations.next()?;
+    Some((
+        TypeError {
+            id: "type-collection-count",
+            message: format!(
+                "the first collection is `{}` at {}; keep it and remove `{}`",
+                first.name, first.span, second.name
+            ),
+            span: second.span,
+        },
+        first.span,
+    ))
 }
 
 pub(super) fn declare(file: &File, shapes: &Shapes) -> Result<Option<Box<Collections>>, TypeError> {
     let mut writes = file.names.collection_writes().peekable();
     if file.collections().is_empty() && writes.peek().is_none() {
         return Ok(None);
+    }
+    if let Some((error, _)) = collection_count_error(file.collections().iter()) {
+        return Err(error);
     }
     let mut checked = Collections {
         declarations: file.collections().to_vec(),
@@ -104,10 +115,17 @@ pub(super) fn declare(file: &File, shapes: &Shapes) -> Result<Option<Box<Collect
         let at = component.span;
         checked.owners.insert((at.source_id, at.line), at);
         checked.component_spans.insert(component.name.clone(), at);
-        for action in &component.actions {
-            let site = action.span;
+        let members = contract_syntax::members::declared(component)
+            .map(|(_, _, span)| span)
+            .chain(component.tasks.iter().map(|task| task.span))
+            .chain(component.sequences.iter().map(|sequence| sequence.span));
+        // A members file has one block. Its first member starts this
+        // component's scope there, even when it precedes the first action.
+        for site in members.filter(|site| site.source_id != at.source_id) {
             checked.owners.insert((site.source_id, site.line), at);
-            actions.insert(site, at);
+        }
+        for action in &component.actions {
+            actions.insert(action.span, at);
         }
     }
     for (&site, write) in writes {
@@ -129,28 +147,8 @@ pub(super) fn declare(file: &File, shapes: &Shapes) -> Result<Option<Box<Collect
         checked.writes.insert(site, write.clone());
     }
     if !checked.results.is_empty() {
-        for node in file
-            .components
-            .iter()
-            .flat_map(|component| Node::walk(&component.view))
-        {
-            if let Node::Each {
-                var, index, span, ..
-            } = node
-            {
-                let at = file.names.name(*span);
-                let item = if index.is_some() {
-                    file.names.name(at)
-                } else {
-                    at
-                };
-                if let Some(error) = checked
-                    .later_binding(var, item)
-                    .or_else(|| checked.later_binding(index.as_deref()?, at))
-                {
-                    return Err(error);
-                }
-            }
+        for component in &file.components {
+            checked.check_bindings(component)?;
         }
     }
     Ok(Some(Box::new(checked)))
@@ -210,73 +208,110 @@ impl Collections {
 pub(super) fn check_placements(
     collections: &Collections,
     expanded: &Expanded,
+    file: &File,
 ) -> Result<(), TypeError> {
     if collections.reads.is_empty() {
         return Ok(());
     }
 
-    fn branch(
-        nodes: &[Node],
+    #[derive(Clone, Copy)]
+    struct Placement<'a> {
+        name: &'a str,
+        read: Span,
+        instance: u32,
+    }
+
+    impl Placement<'_> {
+        fn span(self, id: u32, expanded: &Expanded) -> Span {
+            if id == 0 {
+                self.read
+            } else {
+                expanded.instances[id as usize].span
+            }
+        }
+    }
+
+    fn branch<'a>(
+        nodes: &'a [Node],
         repeated: bool,
         collections: &Collections,
         expanded: &Expanded,
-        seen: &mut BTreeMap<Span, u32>,
-    ) -> Result<(), TypeError> {
+        file: &File,
+    ) -> Result<Option<Placement<'a>>, TypeError> {
+        let mut seen: Option<Placement<'_>> = None;
         for node in nodes {
             let each = matches!(node, Node::Each { .. });
-            if let Node::Each {
-                tag,
-                list: Expr::Ident(name, at),
-                ..
-            } = node
-            {
-                if let Some(decl) = collections
-                    .collection(name, *at)
-                    .filter(|_| collections.reads.contains(at))
-                {
-                    let instance = expanded.region_instances[tag];
-                    let placement = |id| {
-                        if id == 0 {
-                            *at
-                        } else {
-                            expanded.instances[id as usize].span
-                        }
-                    };
-                    if repeated {
-                        return err(
-                            "type-collection-window",
-                            format!("move the window for `{name}` outside the enclosing repeat so it has one live instance"),
-                            placement(instance),
-                        );
-                    }
-                    if let Some(first) = seen.insert(decl.span, instance) {
-                        let (first, second) =
-                            distinct_placements(&expanded.instances, first, instance);
-                        return err(
-                            "type-collection-window",
-                            format!(
-                                "`{name}` has its one window at {}; remove this second placement",
-                                placement(first)
-                            ),
-                            placement(second),
-                        );
-                    }
+            let here = match node {
+                Node::Each {
+                    tag,
+                    list: Expr::Ident(name, at),
+                    ..
+                } if collections.reads.contains(at) => Some(Placement {
+                    name,
+                    read: *at,
+                    instance: expanded.region_instances[tag],
+                }),
+                _ => None,
+            };
+            if let Some(here) = here {
+                if repeated {
+                    return err(
+                        "type-collection-window",
+                        format!("move the window for `{}` outside the enclosing repeat so it has one live instance", here.name),
+                        here.span(here.instance, expanded),
+                    );
                 }
             }
-            for children in node.child_lists() {
-                branch(children, repeated || each, collections, expanded, seen)?;
+            let [first, second] = node.child_lists();
+            // A branch contributes at most one live window. Sibling nodes
+            // can be live together, but the two arms of this region cannot.
+            let left = branch(first, repeated || each, collections, expanded, file)?;
+            let right = branch(second, repeated, collections, expanded, file)?;
+            for here in [here, left.or(right)].into_iter().flatten() {
+                if let Some(first) = seen {
+                    let (first_id, second_id) =
+                        distinct_placements(&expanded.instances, first.instance, here.instance);
+                    let first = first.span(first_id, expanded);
+                    let second = here.span(second_id, expanded);
+                    let name = here.name;
+                    let message = match (first == second).then(|| filling_slot(file, second)).flatten() {
+                        Some(slot) => format!("the `{slot}` slot renders this window for `{name}` twice; render its children once"),
+                        None => format!("`{name}` has its one window at {first}; remove this second placement"),
+                    };
+                    return err("type-collection-window", message, second);
+                }
+                seen = Some(here);
             }
         }
-        Ok(())
+        Ok(seen)
     }
 
-    branch(
-        &expanded.root.view,
-        false,
-        collections,
-        expanded,
-        &mut BTreeMap::new(),
-    )
+    branch(&expanded.root.view, false, collections, expanded, file).map(|_| ())
+}
+
+fn filling_slot(file: &File, child: Span) -> Option<&str> {
+    fn find<'a>(nodes: &'a [Node], child: Span, slot: Option<&'a str>) -> Option<&'a str> {
+        for node in nodes {
+            if node.span() == child
+                || matches!(node, Node::Each { list, .. } if list.span() == child)
+            {
+                return slot;
+            }
+            let slot = match node {
+                Node::Use { name, .. } => Some(name.as_str()),
+                _ => slot,
+            };
+            for children in node.child_lists() {
+                if let Some(found) = find(children, child, slot) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+    file.components
+        .iter()
+        .find_map(|component| find(&component.view, child, None))
 }
 
 // If a wrapper was placed twice, the inner use has the same authored range.

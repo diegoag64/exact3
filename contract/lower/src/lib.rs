@@ -29,6 +29,7 @@ mod buttons;
 mod cells;
 mod class;
 mod collection;
+pub use collection::check_collection_port;
 mod color_profile;
 mod contain;
 mod control_roles;
@@ -364,19 +365,6 @@ pub fn lower(
     lower_all(checked, _analysis, asset_root, false, Profile::Web, None)
         .map(|(plan, _)| plan)
         .map_err(|mut all| all.swap_remove(0))
-}
-
-/// Refuse publication at the first declaration until a target carries the port.
-pub fn check_collection_port(file: &contract_syntax::File) -> Result<(), LowerError> {
-    let Some(decl) = file.collections().first() else {
-        return Ok(());
-    };
-    let name = &decl.name;
-    Err(LowerError {
-        id: "lower-collection-port",
-        message: format!("no target carries the collection port yet for `{name}`"),
-        span: decl.span,
-    })
 }
 
 /// Lower, reporting every independent refusal: each element and each of its

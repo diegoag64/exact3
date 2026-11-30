@@ -461,10 +461,7 @@ pub(crate) fn use_fixes(
         if let Err(all) = loaded {
             return Err(resolve(&loader.sources, all));
         }
-        for unit in &loader.units {
-            contract_lower::check_collection_port(&unit.file)
-                .map_err(|e| vec![loader.sources.resolve(e.into())])?;
-        }
+        loader.check_collection_ports(loader.units.iter())?;
         let reached = loader.units.len();
         let beside = loader.load_beside(&root_key, &left_out);
         match loader.scope() {
@@ -484,6 +481,12 @@ pub(crate) fn use_fixes(
                     return Err(resolve(&loader.sources, all));
                 }
                 let reach = loader.reached_with_fixes(reached);
+                let units = loader
+                    .units
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, unit)| reach.contains(&i).then_some(unit));
+                loader.check_collection_ports(units)?;
                 let sources = &loader.sources;
                 return Ok(std::mem::take(&mut loader.fixes)
                     .into_iter()
@@ -505,6 +508,18 @@ pub(crate) fn use_fixes(
 }
 
 impl Loader<'_> {
+    fn check_collection_ports<'a>(
+        &self,
+        units: impl Iterator<Item = &'a super::Unit> + Clone,
+    ) -> Result<(), Vec<CompileError>> {
+        self.check_collection_count(units.clone())?;
+        for unit in units {
+            contract_lower::check_collection_port(&unit.file)
+                .map_err(|e| vec![self.sources.resolve(e.into())])?;
+        }
+        Ok(())
+    }
+
     /// Load each neighbour of the root that nothing reached and `left_out`
     /// does not name, as a unit no `use` names; for each, the source ids its
     /// load added. One that does not load is put back as it was.
@@ -558,7 +573,12 @@ impl Loader<'_> {
         let mut todo: Vec<usize> = seen.iter().copied().collect();
         while let Some(at) = todo.pop() {
             let written = self.units[at].loads();
-            let fixes = self.fixes.iter().filter(|f| f.unit == at);
+            let fixes = self.fixes.iter().filter(|f| {
+                f.unit == at
+                    && !f.lines.is_empty()
+                    && self.sources.origins[at] == Origin::App
+                    && f.path.starts_with(self.app_root)
+            });
             let added = fixes.flat_map(|f| f.brings.iter().copied());
             for next in written.chain(added).collect::<Vec<_>>() {
                 if seen.insert(next) {

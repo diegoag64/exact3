@@ -564,9 +564,6 @@ impl Parser<'_> {
                 }
                 TokenKind::Ident(w) if w == "shape" => file.shapes.push(self.shape()?),
                 TokenKind::Ident(w) if w == "collection" => self.collection()?,
-                TokenKind::Ident(w) if w == "write" && self.at_view_write() => {
-                    return self.write_outside_action()
-                }
                 TokenKind::Ident(w) if w == "enum" => file.enums.push(self.enum_decl()?),
                 TokenKind::Ident(w) if w == "style" => file.styles.push(self.style()?),
                 TokenKind::Ident(w) if w == "decoration" => {
@@ -1186,7 +1183,6 @@ impl Parser<'_> {
             );
         }
         match word.as_str() {
-            "write" if self.at_view_write() => self.write_outside_action(),
             // @ref LLP 1035.005.000 D9 — `provide` is a component section;
             // the nested view form, whose scope was its subtree, is gone.
             "provide" => {
@@ -1263,6 +1259,7 @@ impl Parser<'_> {
         positional: &mut Vec<Expr>,
         attrs: &mut Vec<Attr>,
         continuation: bool,
+        element: Option<(&str, Span)>,
     ) -> R<()> {
         while !matches!(self.peek_kind(), TokenKind::Newline | TokenKind::Eof) {
             let platform = self.platform_attr_ahead();
@@ -1280,7 +1277,10 @@ impl Parser<'_> {
                     (name, aspan)
                 };
                 self.unquoted_percent(&name)?;
-                let value = self.attr_value()?;
+                let start = self.pos;
+                let value = self.attr_value().map_err(|error| {
+                    self.view_write_error(error, element, start, attrs.is_empty())
+                })?;
                 self.unquoted_unit(&name, &value)?;
                 self.record_extent(aspan);
                 if attrs.iter().any(|a: &Attr| a.name == name) {
@@ -1319,7 +1319,11 @@ impl Parser<'_> {
                     ),
                 );
             } else {
-                positional.push(self.expr()?);
+                let start = self.pos;
+                let value = self.expr().map_err(|error| {
+                    self.view_write_error(error, element, start, positional.is_empty())
+                })?;
+                positional.push(value);
             }
         }
         Ok(())

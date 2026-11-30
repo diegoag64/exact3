@@ -13,32 +13,7 @@ impl Parser<'_> {
         let Expr::Ident(name, at) = list else {
             return None;
         };
-        let declared = self
-            .names
-            .collections
-            .as_ref()
-            .and_then(|syntax| syntax.declarations.iter().find(|decl| &decl.name == name));
-        let key = if let Some(decl) = declared {
-            decl.key.clone()
-        } else {
-            // An omitted key can also name a declaration later in this file.
-            // Ordinary keyed repeats take the usual parser path.
-            self.tokens[self.pos..].windows(6).find_map(|header| {
-                let [word, ident, colon, shape, key, field] = header else {
-                    return None;
-                };
-                let TokenKind::Ident(field) = &field.kind else {
-                    return None;
-                };
-                (word.span.col == 1
-                    && matches!(&word.kind, TokenKind::Ident(w) if w == "collection")
-                    && matches!(&ident.kind, TokenKind::Ident(n) if n == name)
-                    && colon.kind == TokenKind::Punct(":")
-                    && matches!(shape.kind, TokenKind::Ident(_))
-                    && matches!(&key.kind, TokenKind::Ident(k) if k == "key"))
-                .then(|| field.clone())
-            })?
-        };
+        let key = self.collection_key(name, false)?.to_owned();
         self.names
             .collections
             .get_or_insert_with(Box::default)
@@ -60,31 +35,62 @@ impl Parser<'_> {
             )
     }
 
-    pub(super) fn at_view_write(&self) -> bool {
-        if !self.at_write() {
-            return false;
-        }
-        let start = self.pos
-            + if self.tokens[self.pos + 2].kind == TokenKind::Punct("=") {
-                3
-            } else {
-                1
-            };
-        matches!(
-            self.tokens.get(start..start + 4),
-            Some([target, dot, operation, open])
-                if matches!(target.kind, TokenKind::Ident(_))
-                    && dot.kind == TokenKind::Punct(".")
-                    && matches!(operation.kind, TokenKind::Ident(_))
-                    && open.kind == TokenKind::Punct("(")
-        )
+    fn collection_key(&self, name: &str, require_origin: bool) -> Option<&str> {
+        self.names
+            .collections
+            .as_ref()
+            .and_then(|syntax| syntax.declarations.iter().find(|decl| decl.name == name))
+            .map(|decl| decl.key.as_str())
+            .or_else(|| {
+                // The declaration can follow the view that reads it.
+                self.tokens[self.pos..].windows(7).find_map(|header| {
+                    let [word, ident, colon, shape, key, field, origin] = header else {
+                        return None;
+                    };
+                    let TokenKind::Ident(field) = &field.kind else {
+                        return None;
+                    };
+                    (word.span.col == 1
+                        && matches!(&word.kind, TokenKind::Ident(w) if w == "collection")
+                        && matches!(&ident.kind, TokenKind::Ident(n) if n == name)
+                        && colon.kind == TokenKind::Punct(":")
+                        && matches!(shape.kind, TokenKind::Ident(_))
+                        && matches!(&key.kind, TokenKind::Ident(k) if k == "key")
+                        && (!require_origin
+                            || matches!(&origin.kind, TokenKind::Ident(o) if o == "origin")))
+                    .then_some(field.as_str())
+                })
+            })
     }
 
-    pub(super) fn write_outside_action<T>(&self) -> R<T> {
-        self.err(
-            "syntax-write-outside-action",
-            "put the collection write inside an action",
-        )
+    // Refine an ordinary expression refusal when its receiver names a local collection.
+    pub(super) fn view_write_error(
+        &self,
+        error: SyntaxError,
+        element: Option<(&str, Span)>,
+        start: usize,
+        first: bool,
+    ) -> SyntaxError {
+        let Some(("write", span)) = element else {
+            return error;
+        };
+        if !first || error.id != "syntax-method-call" {
+            return error;
+        }
+        let [target, dot, operation] = &self.tokens[start..self.pos] else {
+            return error;
+        };
+        if dot.kind == TokenKind::Punct(".")
+            && matches!(&operation.kind, TokenKind::Ident(name) if point_operation(name).is_some())
+            && matches!(&target.kind, TokenKind::Ident(name) if self.collection_key(name, true).is_some())
+        {
+            return SyntaxError {
+                id: "syntax-write-outside-action",
+                message: "put the collection write inside an action".into(),
+                span,
+            };
+        }
+        error
     }
 
     pub(super) fn collection_write(&mut self, action: Span) -> R<Stmt> {
@@ -96,16 +102,14 @@ impl Parser<'_> {
             (None, first)
         };
         self.expect_punct(".")?;
-        let op = match self.peek_kind() {
-            TokenKind::Ident(word) if word == "add" => CollectionOp::Add,
-            TokenKind::Ident(word) if word == "put" => CollectionOp::Put,
-            TokenKind::Ident(word) if word == "remove" => CollectionOp::Remove,
-            _ => {
-                return self.err(
-                    "syntax-collection-operation",
-                    "use `add`, `put` or `remove`",
-                )
-            }
+        let Some(op) = (match self.peek_kind() {
+            TokenKind::Ident(word) => point_operation(word),
+            _ => None,
+        }) else {
+            return self.err(
+                "syntax-collection-operation",
+                "use `add`, `put` or `remove`",
+            );
         };
         let (operation, _) = self.ident()?;
         self.expect_punct("(")?;
@@ -204,4 +208,13 @@ impl Parser<'_> {
         });
         Ok(())
     }
+}
+
+fn point_operation(name: &str) -> Option<CollectionOp> {
+    Some(match name {
+        "add" => CollectionOp::Add,
+        "put" => CollectionOp::Put,
+        "remove" => CollectionOp::Remove,
+        _ => return None,
+    })
 }

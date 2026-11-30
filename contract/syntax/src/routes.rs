@@ -27,7 +27,7 @@ impl Parser<'_> {
         };
         // @ref LLP 1048.003 D5 — `name=value` policy fields, as attributes.
         let mut fields = Vec::new();
-        self.attr_line(&mut Vec::new(), &mut fields, true)?;
+        self.attr_line(&mut Vec::new(), &mut fields, true, None)?;
         self.newline()?;
         let index = rows.len();
         rows.push(RouteDecl {

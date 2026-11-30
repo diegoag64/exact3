@@ -243,7 +243,7 @@ impl Parser<'_> {
         self.next();
         let mut positional = Vec::new();
         let mut attrs = Vec::new();
-        self.attr_line(&mut positional, &mut attrs, false)?;
+        self.attr_line(&mut positional, &mut attrs, false, Some((&word, span)))?;
         self.newline()?;
         let mut children = Vec::new();
         if matches!(self.peek_kind(), TokenKind::Indent) {
@@ -261,7 +261,7 @@ impl Parser<'_> {
                     self.state_part(&format!("`{word}`"), false, &mut attrs)?;
                     continue;
                 }
-                self.attr_line(&mut positional, &mut attrs, true)?;
+                self.attr_line(&mut positional, &mut attrs, true, Some((&word, span)))?;
                 self.newline()?;
             }
             children = self.view_rest()?;

@@ -24,6 +24,7 @@ mod bounds;
 mod calls;
 mod checks;
 mod collections;
+pub use collections::collection_count_error;
 mod component;
 mod decorations;
 mod each;
@@ -1267,7 +1268,7 @@ fn check_with_sites(
         });
     }
     if let Some(collections) = &types.shapes.collections {
-        collections::check_placements(collections, &expanded).map_err(|e| vec![e])?;
+        collections::check_placements(collections, &expanded, file).map_err(|e| vec![e])?;
     }
     sink.surfaces = capture_sites.then(BTreeMap::new);
     let independent = check_root(file, &mut types, &expanded, &mut sink);
