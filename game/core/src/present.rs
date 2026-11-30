@@ -127,6 +127,10 @@ pub(crate) struct Scopes {
     group_steps: std::cell::Cell<u64>,
     #[cfg(all(test, debug_assertions))]
     sequence_seed: u8,
+    #[cfg(all(test, debug_assertions))]
+    repeat_reads: bool,
+    #[cfg(all(test, debug_assertions))]
+    ordering_reads: std::cell::Cell<u64>,
     sequence_published: bool,
     epoch: u64,
     staging: exact_game_store::Staging<Run>,
@@ -449,21 +453,46 @@ impl Present<'_> {
         #[cfg(all(test, debug_assertions))]
         let reuse = reuse && !self.looks.rejudge_retained;
         let retain = self.scopes.fault(PresentFault::RetainDeclarations);
-        let judging = self.scopes.staging.ordered(
+        let (judging, kept) = self.scopes.staging.ordered(
             &self.scopes.active,
             |run| run.used,
-            |run, r| &run.rows[r].0,
+            |run, r| {
+                #[cfg(all(test, debug_assertions))]
+                self.scopes
+                    .ordering_reads
+                    .set(self.scopes.ordering_reads.get() + 1);
+                &run.rows[r].0
+            },
+            |run, r| reuse && run.retains_keys() && run.rows[r].2.same.is_some(),
             retain,
         );
+        let sorted = &judging[kept..];
+        let matched = self.looks.dense_arrival(sorted.len())
+            && self.prejudges()
+            && !self.scopes.fault(PresentFault::AllowDuplicate)
+            && !self.scopes.fault(PresentFault::StaleLookSlot)
+            && self
+                .looks
+                .match_arrivals(sorted.iter().filter_map(|&(i, r)| {
+                    let (key, _, resolved) = &self.scopes.staging[i].rows[r];
+                    resolved.same.is_none().then_some(key)
+                }));
+        let mut cursor = 0;
         let mut previous: Option<(usize, usize)> = None;
-        for &(i, r) in &judging {
+        for (at, &(i, r)) in judging.iter().enumerate() {
             self.scopes.count(|c| c.judgments += 1);
             let run = &self.scopes.staging[i];
             let retained = reuse && run.retains_keys();
             let (key, value, resolved) = &run.rows[r];
-            let slot = match resolved.same {
-                Some(_) => Some(resolved.slot),
-                None => self.looks.resolve(
+            let arrival = (matched && resolved.same.is_none()).then(|| {
+                let found = self.looks.arrival(cursor);
+                cursor += 1;
+                found
+            });
+            let slot = match (resolved.same, arrival) {
+                (Some(_), _) => Some(resolved.slot),
+                (_, Some(found)) => found.exists.then_some(found.slot),
+                _ => self.looks.resolve(
                     key,
                     resolved,
                     self.scopes.fault(PresentFault::StaleLookSlot),
@@ -482,11 +511,17 @@ impl Present<'_> {
             };
             let instance = matches!(key.0, Owner::Instance { .. });
             let owner = if instance && owner.is_none() {
-                self.looks.instance_scope(&key.0)
+                arrival.map_or_else(|| self.looks.instance_scope(&key.0), |found| found.owner)
             } else {
                 owner
             };
             if !retained && !self.scopes.fault(PresentFault::AllowDuplicate) {
+                if let Some(other) = slot
+                    .and_then(|slot| self.looks.claimed(slot))
+                    .filter(|other| *other != run.scope)
+                {
+                    self.conflict(other, run.scope, key);
+                }
                 if let Some(other) = owner.filter(|other| *other != run.scope) {
                     let old = &self.scopes.groups[other.0 as usize];
                     let retains = old.scope(other.1).is_some_and(|s| {
@@ -509,7 +544,7 @@ impl Present<'_> {
                         self.conflict(other, run.scope, key);
                     }
                 }
-                if let Some((pi, pr)) = previous {
+                if let Some((pi, pr)) = previous.filter(|_| at > kept) {
                     let prior = &self.scopes.staging[pi];
                     let previous_key = &prior.rows[pr].0;
                     self.scopes.count(|c| c.judgments += 1);
@@ -532,7 +567,7 @@ impl Present<'_> {
             run.rows[r].2 = self.looks.prepare_row(
                 &run.rows[r].0,
                 &*run.rows[r].1,
-                (slot, changed),
+                (slot, changed, arrival.map(|found| found.slot)),
                 Some(run.scope),
                 late,
             );
@@ -562,7 +597,12 @@ impl Present<'_> {
             self.report.changed += delta.changed;
             self.report.kept += delta.kept;
             let g = &mut self.scopes.groups[run.scope.0 as usize];
-            let old = g.scope(run.scope.1).unwrap();
+            let old = if run.scope.1 == u32::MAX {
+                g.world.as_ref()
+            } else {
+                g.scopes.get(run.scope.1)
+            }
+            .unwrap();
             let same = run.same && run.used == run.declared || assume_same;
             if !same
                 && !old
@@ -578,15 +618,37 @@ impl Present<'_> {
             }
             run.reads_changed = old.reads != run.reads || !run.live;
             if run.reads_changed {
-                let old_reads = &old.reads;
-                let old_other = &old_reads.other;
-                // Each index edit is made on the spare tree before publication.
-                for dep in old_other.clone() {
-                    g.users.remove(self.scopes.epoch, &(dep, run.scope.1));
+                let mut before = old.reads.other.as_slice();
+                let mut after = if run.live {
+                    run.reads.other.as_slice()
+                } else {
+                    &[]
+                };
+                let delta = true;
+                #[cfg(all(test, debug_assertions))]
+                let delta = delta && !self.scopes.repeat_reads;
+                if delta {
+                    let prefix = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+                    before = &before[prefix..];
+                    after = &after[prefix..];
+                    let suffix = before
+                        .iter()
+                        .rev()
+                        .zip(after.iter().rev())
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    before = &before[..before.len() - suffix];
+                    after = &after[..after.len() - suffix];
                 }
-                if run.live {
-                    for dep in &run.reads.other {
-                        g.users.insert(self.scopes.epoch, (*dep, run.scope.1), ());
+                for dep in before {
+                    if !delta || !after.contains(dep) {
+                        g.users.remove(self.scopes.epoch, &(*dep, run.scope.1));
+                    }
+                }
+                for dep in after {
+                    if !delta || !before.contains(dep) {
+                        g.users
+                            .stage_insert(self.scopes.epoch, (*dep, run.scope.1), ());
                     }
                 }
             }
@@ -614,9 +676,12 @@ impl Present<'_> {
             (keep.stage)(self.scopes, self.looks, &judging, registration);
         }
         let retain = self.scopes.fault(PresentFault::RetainStorage);
+        let mut arrival_sort = Default::default();
         for g in &mut self.scopes.groups {
             g.scopes
                 .reserve_removals(departures.min(g.scopes.pages.len()));
+            g.users
+                .finish_inserts(self.scopes.epoch, Some(&mut arrival_sort));
             g.users.contract(self.scopes.epoch, retain);
         }
         self.scopes.staging.reserve_releases(departures);

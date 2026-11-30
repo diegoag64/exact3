@@ -50,10 +50,10 @@ impl<K: Ord + Clone, V> Indexed<K, V> {
             free: Vec::new(),
         }
     }
-    pub fn locate(&self, key: &K) -> Option<usize> {
+    fn counted<T>(&self, search: impl FnOnce() -> T) -> T {
         #[cfg(debug_assertions)]
         let before = self.index.comparisons();
-        let found = self.index.get(key).copied();
+        let found = search();
         #[cfg(debug_assertions)]
         self.searches.set(
             self.searches
@@ -61,6 +61,9 @@ impl<K: Ord + Clone, V> Indexed<K, V> {
                 .saturating_add(self.index.comparisons() - before),
         );
         found
+    }
+    pub fn locate(&self, key: &K) -> Option<usize> {
+        self.counted(|| self.index.get(key).copied())
     }
     pub fn searches(&self) -> u64 {
         #[cfg(debug_assertions)]
@@ -89,15 +92,75 @@ impl<K: Ord + Clone, V> Indexed<K, V> {
         self.removed = 0;
     }
     pub fn prepare_insert(&mut self, key: K) -> usize {
-        let slot = if self.added < self.free.len() {
-            self.free[self.free.len() - self.added - 1]
+        let slot = self.reserve_slot();
+        self.index.insert(self.epoch, key, slot);
+        slot
+    }
+    /// Whether a sorted arrival is large enough to walk the published index.
+    pub fn dense_arrival(&self, count: usize) -> bool {
+        self.index.dense_arrival(count)
+    }
+
+    /// Locates a strictly increasing run as the first edit after `prepare`.
+    /// Refuses a batch with individual edits already staged. The callback sees
+    /// the reserved slot, whether the old row is present,
+    /// and the adjacent published rows that can own another look of its key.
+    pub fn locate_arrivals<'a>(
+        &mut self,
+        count: usize,
+        keys: impl Iterator<Item = &'a K>,
+        mut found: impl FnMut(&K, usize, bool, Option<(&K, &V)>, Option<(&K, &V)>),
+    ) where
+        K: 'a,
+    {
+        assert!(
+            self.added == 0 && self.removed == 0,
+            "locate arrivals before individual edits"
+        );
+        let values = &self.values;
+        let free = &self.free;
+        let mut added = 0;
+        let work =
+            self.index
+                .locate_arrivals(self.epoch, count, keys, |key, before, next, equal| {
+                    let slot = if equal {
+                        next.unwrap().1
+                    } else {
+                        let slot = Self::insertion_slot(values.len(), free, added);
+                        added += 1;
+                        slot
+                    };
+                    let row = |slot: usize| values[slot].as_ref().expect("a published row is live");
+                    found(
+                        key,
+                        slot,
+                        equal,
+                        before.map(|(k, s)| (k, row(s))),
+                        next.map(|(k, s)| (k, row(s))),
+                    );
+                    slot
+                });
+        #[cfg(debug_assertions)]
+        self.searches.set(self.searches.get().saturating_add(work));
+        #[cfg(not(debug_assertions))]
+        let _ = work;
+        self.added = added;
+        // Keep room for the first sparse publications after a dense arrival.
+        self.values
+            .reserve(added.saturating_sub(free.len()).saturating_add(32));
+    }
+    fn insertion_slot(held: usize, free: &[usize], added: usize) -> usize {
+        if added < free.len() {
+            free[free.len() - added - 1]
         } else {
-            self.values.len() + self.added - self.free.len()
-        };
+            held + added - free.len()
+        }
+    }
+    fn reserve_slot(&mut self) -> usize {
+        let slot = Self::insertion_slot(self.values.len(), &self.free, self.added);
         self.added += 1;
         self.values
             .reserve(self.added.saturating_sub(self.free.len()));
-        self.index.insert(self.epoch, key, slot);
         slot
     }
     pub fn prepare_remove(&mut self, key: &K) -> Option<usize> {
@@ -133,6 +196,11 @@ impl<K: Ord + Clone, V> Indexed<K, V> {
     }
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.index.iter().map(|(key, slot)| (key, self.at(*slot)))
+    }
+    /// Returns the first published row whose key is at least `key`.
+    pub fn lower_bound(&self, key: &K) -> Option<(&K, &V)> {
+        let (found, slot) = self.counted(|| self.index.lower_bound(key))?;
+        Some((found, self.at(*slot)))
     }
     pub fn keys(&self) -> impl Iterator<Item = &K> {
         self.index.keys()
@@ -196,5 +264,68 @@ mod tests {
         *rows.at_mut(slot) = 41;
         assert_eq!(rows.get(&4), Some(&41));
         assert_eq!(rows.keys().next(), Some(&4));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn sparse_arrivals_after_a_merge_leave_the_row_storage_in_place() {
+        for n in [128, 1024] {
+            for packed in [false, true] {
+                let mut rows = Indexed::new();
+                let keys: Vec<_> = (0..n).collect();
+                rows.prepare();
+                rows.locate_arrivals(n, keys.iter(), |_, _, _, _, _| {});
+                for key in 0..n {
+                    rows.publish_insert(key, key);
+                }
+                rows.publish();
+                rows.settle();
+                if packed {
+                    rows.values.shrink_to_fit();
+                }
+                let capacity = rows.values.capacity();
+                for key in n..n + 8 {
+                    rows.insert(key, key);
+                    rows.settle();
+                }
+                assert_eq!(rows.values.capacity() != capacity, packed, "{n} held");
+                assert_eq!(rows.get(&(n + 7)), Some(&(n + 7)));
+            }
+        }
+    }
+
+    #[test]
+    fn arrivals_reuse_free_slots_without_overwriting_a_pending_retirement() {
+        let mut rows = Indexed::new();
+        for i in 0..64 {
+            rows.insert(i, i);
+        }
+        let reusable = rows.locate(&0).unwrap();
+        let retiring = rows.locate(&1).unwrap();
+        rows.remove(&0);
+        rows.prepare();
+        let keys: Vec<_> = (64..128).collect();
+        let mut arrivals = Vec::new();
+        rows.locate_arrivals(keys.len(), keys.iter(), |key, slot, exists, _, _| {
+            assert!(!exists);
+            arrivals.push((*key, slot));
+        });
+        assert_eq!(rows.prepare_remove(&1), Some(retiring));
+        assert_eq!(arrivals[0].1, reusable);
+        assert!(arrivals.iter().all(|(_, slot)| *slot != retiring));
+        assert_eq!(rows.get(&1), Some(&1));
+        assert_eq!(rows.get(&64), None);
+        for (key, slot) in arrivals {
+            rows.publish_insert(slot, key);
+        }
+        assert_eq!(rows.publish_remove(retiring), 1);
+        rows.publish();
+        rows.settle();
+        assert_eq!(rows.get(&1), None);
+        assert_eq!(rows.get(&64), Some(&64));
+        assert!(rows
+            .iter()
+            .map(|(k, v)| (*k, *v))
+            .eq((2..128).map(|k| (k, k))));
     }
 }

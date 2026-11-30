@@ -191,14 +191,23 @@ describe('a page claims no lower tier than its links', () => {
 // The bridge page built with its mount and without it, at one path, read 164,534 and 161,730 bytes
 // on nightly and 185,354 and 182,550 on stable: the mount is 2,804 on both.
 const MOUNT = 2804;
-const mountHeld = (allowance, rows, records) => allowance === (Math.floor(MOUNT / 1024) + 1) * 1024
-  && rows.every(key => !records[key].tierAllowance || key.endsWith('-stable'))
-  && records['host-count-nightly'].total + records['host-count-nightly'].grow.reduce((n, g) => n + g.bytes, 0) <= CEILING + allowance;
+// The bridge's page is the page without a mount and the mount: over its own tier it is allowed what that page is
+// allowed over its tier (`nightly`, the same game with no mount), and no more, so the mount's bytes stay inside its kibibyte.
+const over = (records, key) => records[key].tierAllowance?.bytes ?? 0;
+const mountHeld = (allowance, records) => allowance === (Math.floor(MOUNT / 1024) + 1) * 1024
+  && over(records, 'host-count-nightly') <= over(records, 'nightly')
+  && records['host-count-nightly'].total + records['host-count-nightly'].grow.reduce((n, g) => n + g.bytes, 0) <= CEILING + allowance + over(records, 'nightly');
 test("an app mount adds the next kibibyte above the mount's cost, and the bridge's nightly page is held to it", async () => {
-  const records = JSON.parse(await readFile('game/web/bytes-recorded.json', 'utf8')), rows = ['host-count-nightly', 'host-count-stable'];
-  assert(mountHeld(EMBED, rows, records));
-  assert(!mountHeld(6 * 1024, rows, records), 'the seeded blanket allowance is refused');
-  assert(!mountHeld(694, rows, records), "the seeded allowance of the page's excess is refused");
+  const records = JSON.parse(await readFile('game/web/bytes-recorded.json', 'utf8'));
+  assert(mountHeld(EMBED, records));
+  assert(!mountHeld(6 * 1024, records), 'the seeded blanket allowance is refused');
+  assert(!mountHeld(694, records), "the seeded allowance of the page's excess is refused");
+  const wider = structuredClone(records);
+  wider['host-count-nightly'].tierAllowance = { bytes: over(records, 'nightly') + 1024, for: 'a seeded allowance of its own' };
+  assert(!mountHeld(EMBED, wider), 'the seeded allowance beyond the page without a mount is refused');
+  const heavier = structuredClone(records);
+  heavier['host-count-nightly'].grow.push({ bytes: CEILING + EMBED + over(records, 'nightly') - (records['host-count-nightly'].total + records['host-count-nightly'].grow.reduce((n, g) => n + g.bytes, 0)) + 1, for: 'a seeded byte past the mount' });
+  assert(!mountHeld(EMBED, heavier), 'the seeded byte past the mount is refused');
 });
 
 test('a page\'s refusal table is the engine\'s rows and its own game\'s, and no other game\'s', () => {

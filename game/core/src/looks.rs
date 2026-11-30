@@ -5,7 +5,7 @@ use crate::math::{Lerp, Pose, Quat, Vec2, Vec3};
 use crate::registry::Look;
 use crate::sampling;
 use crate::{Data, Tick};
-use exact_game_store::{Entity, Indexed, PreparedMap};
+use exact_game_store::{Entity, Indexed};
 use std::any::Any;
 use std::rc::Rc;
 
@@ -265,6 +265,13 @@ impl Clone for Projected {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Arrival {
+    pub slot: usize,
+    pub exists: bool,
+    pub owner: Option<(u32, u32)>,
+}
+
 /// Looks by owner, retaining each changed row's previous value for interpolation.
 /// Consumers keep the serial they read and use [`Looks::changes`] to visit only
 /// changed rows.
@@ -278,13 +285,13 @@ pub struct Looks {
     pub(crate) clone_changed: bool,
     pub(crate) projection: Option<Projected>,
     rows: Indexed<RowKey, Row>,
-    instances: PreparedMap<Owner, ((u32, u32), usize)>,
+    matches: Vec<Arrival>,
     epoch: u64,
     preparing: u64,
     pending: Vec<Logged>,
     removals: Vec<usize>,
     retired: Vec<Row>,
-    touched: Vec<u64>,
+    touched: Vec<(u64, Option<(u32, u32)>)>,
     serial: u64,
     /// The serial at which the store was last emptied.
     emptied: u64,
@@ -312,7 +319,7 @@ impl Looks {
     pub(crate) fn clear(&mut self) {
         self.projection = None;
         self.rows.clear();
-        self.instances = PreparedMap::default();
+        self.matches = Vec::new();
         self.log.clear();
         self.serial += 1;
         self.emptied = self.serial;
@@ -408,7 +415,7 @@ impl Looks {
             self.prepare(self.serial);
             let slot = self.locate(&key);
             let changed = slot.is_none_or(|slot| self.judge(slot, Some(&*value)).1);
-            let mut resolved = self.prepare_row(&key, &*value, (slot, changed), None, false);
+            let mut resolved = self.prepare_row(&key, &*value, (slot, changed, None), None, false);
             self.record_declaration(&key, &resolved, delta, log_kept);
             self.reserve_publish();
             self.publish(&mut value, &mut resolved, None);
@@ -512,8 +519,46 @@ impl Looks {
         let row = row.filter(|row| any || hint.born == row.born)?;
         Some(&*row.value)
     }
+    /// Resolves the sorted declarations without a retained slot in the same
+    /// walk that assigns the new row slots. Ownership comes from the two
+    /// neighbours in the published look index.
+    pub(crate) fn match_arrivals<'a>(
+        &mut self,
+        keys: impl Iterator<Item = &'a RowKey> + Clone,
+    ) -> bool {
+        let count = keys.clone().count();
+        if !self.rows.dense_arrival(count) {
+            return false;
+        }
+        self.matches.reserve(count);
+        let matches = &mut self.matches;
+        self.rows
+            .locate_arrivals(count, keys, |key, slot, exists, before, next| {
+                let adjacent = next
+                    .filter(|(k, _)| k.0 == key.0)
+                    .or_else(|| before.filter(|(k, _)| k.0 == key.0));
+                matches.push(Arrival {
+                    slot,
+                    exists,
+                    owner: adjacent.and_then(|(_, row)| row.scope),
+                });
+            });
+        true
+    }
+    pub(crate) fn dense_arrival(&self, count: usize) -> bool {
+        self.rows.dense_arrival(count)
+    }
+    pub(crate) fn arrival(&self, i: usize) -> Arrival {
+        self.matches[i]
+    }
+
+    pub(crate) fn claimed(&self, slot: usize) -> Option<(u32, u32)> {
+        let (epoch, scope) = *self.touched.get(slot)?;
+        (epoch == self.epoch).then_some(scope).flatten()
+    }
     pub(crate) fn instance_scope(&self, owner: &Owner) -> Option<(u32, u32)> {
-        self.instances.get(owner).map(|(scope, _)| *scope)
+        let ((found, _), row) = self.rows.lower_bound(&(owner.clone(), 0))?;
+        (found == owner).then_some(row.scope).flatten()
     }
     pub(crate) fn prepare(&mut self, serial: u64) {
         self.epoch += 1;
@@ -524,21 +569,19 @@ impl Looks {
         }
         self.removals.clear();
         self.retired.clear();
+        self.matches.clear();
         self.rows.prepare();
     }
     pub(crate) fn prepare_row(
         &mut self,
         key: &RowKey,
         value: &dyn LookValue,
-        (slot, changed): (Option<usize>, bool),
+        (slot, changed, reserved): (Option<usize>, bool, Option<usize>),
         scope: Option<(u32, u32)>,
         late_clone: bool,
     ) -> Resolved {
         let old = slot.map(|i| self.rows.at(i));
         let born = old.map_or(self.epoch, |row| row.born);
-        let retained = old.is_some_and(|row| row.scope == scope);
-        #[cfg(all(test, debug_assertions))]
-        let retained = retained && !self.repeat_instance_edits;
         let spare = if late_clone {
             None
         } else {
@@ -557,20 +600,13 @@ impl Looks {
                 _ => None,
             }
         };
-        let insert = slot.unwrap_or_else(|| self.rows.prepare_insert(key.clone()));
+        let insert = slot
+            .or(reserved)
+            .unwrap_or_else(|| self.rows.prepare_insert(key.clone()));
         if self.touched.len() <= insert {
-            self.touched.resize(insert + 1, 0);
+            self.touched.resize(insert + 1, (0, None));
         }
-        self.touched[insert] = self.epoch;
-        if let (Owner::Instance { .. }, Some(scope)) = (&key.0, scope.filter(|_| !retained)) {
-            let count = self
-                .instances
-                .planned(self.epoch, &key.0)
-                .map_or(0, |(_, n)| *n)
-                + usize::from(slot.is_none());
-            self.instances
-                .insert(self.epoch, key.0.clone(), (scope, count));
-        }
+        self.touched[insert] = (self.epoch, scope);
         Resolved {
             slot: insert,
             born,
@@ -640,21 +676,33 @@ impl Looks {
             self.retired.push(self.rows.publish_remove(slot));
         }
         self.rows.publish();
-        self.instances.commit(self.epoch);
         if let Some(mut projected) = self.projection.take() {
             projected.state.publish(self, self.preparing);
             self.projection = Some(projected);
         }
         self.log.append(&mut self.pending);
     }
-    /// Brings both indexes' spares level with what was published, and returns the
-    /// entries replayed into them since the last call.
+    /// Brings the spare row index level with publication and returns its replay count.
     pub(crate) fn settle(&mut self, settle: bool) -> u64 {
+        self.matches.clear();
+        exact_game_store::contract(&mut self.matches, self.rows.len());
         if settle {
             self.rows.settle();
-            self.instances.settle();
         }
-        self.rows.take_replayed() + self.instances.take_replayed()
+        let replayed = self.rows.take_replayed();
+        #[cfg(all(test, debug_assertions))]
+        if settle && self.repeat_instance_edits {
+            let mut duplicate = exact_game_store::PreparedMap::default();
+            for ((owner, _), row) in self.rows.iter() {
+                if matches!(owner, Owner::Instance { .. }) {
+                    duplicate.insert(self.epoch, owner.clone(), row.scope);
+                }
+            }
+            duplicate.commit(self.epoch);
+            duplicate.settle();
+            return replayed + duplicate.take_replayed();
+        }
+        replayed
     }
     pub(crate) fn retire(&mut self) {
         for row in &mut self.retired {
@@ -695,20 +743,16 @@ impl Looks {
             return;
         };
         let row = self.rows.at(slot);
-        if row.scope != scope || self.touched.get(slot) == Some(&self.epoch) {
+        if row.scope != scope
+            || self
+                .touched
+                .get(slot)
+                .is_some_and(|stamp| stamp.0 == self.epoch)
+        {
             return;
         }
         self.rows.prepare_remove(key);
         self.removals.push(slot);
-        if let Some((owner, count)) = self.instances.planned(self.epoch, &key.0).copied() {
-            if count == 1 {
-                self.instances.remove(self.epoch, &key.0);
-                self.instances.contract(self.epoch, false);
-            } else {
-                self.instances
-                    .insert(self.epoch, key.0.clone(), (owner, count - 1));
-            }
-        }
         delta.removed += 1;
         self.record(key, Change::Removed, RowAt::NONE);
     }

@@ -76,7 +76,7 @@ fn grown(read: &Read, since: u64, until: u64, away: u64) -> f32 {
     let (mut lo, mut hi) = (0u64, 32);
     while lo < hi {
         let step = (lo + hi).div_ceil(2);
-        let offset = span / 32 * step + (span % 32 * step).div_ceil(32);
+        let offset = step_offset(span, step);
         if read.before(Tick((since + offset).saturating_sub(away))) {
             hi = step - 1;
         } else {
@@ -84,6 +84,27 @@ fn grown(read: &Read, since: u64, until: u64, away: u64) -> f32 {
         }
     }
     lo as f32 / STEPS
+}
+
+/// First elapsed tick whose drawn fraction reaches this step.
+fn step_offset(span: u64, step: u64) -> u64 {
+    // Below this span even the nearest distinct ratio lies outside the float
+    // rounding interval of a step. Longer saved spans can round up early.
+    if span < 1 << 20 {
+        return (span * step).div_ceil(32);
+    }
+    let level = step as f32 / STEPS;
+    let mut low = 0;
+    let mut high = span;
+    while low < high {
+        let elapsed = low + (high - low) / 2;
+        if (elapsed as f32 / span as f32) < level {
+            low = elapsed + 1;
+        } else {
+            high = elapsed;
+        }
+    }
+    low
 }
 
 /// Where a fruit is drawn: on its plant's art, turned with it, or where the
@@ -110,6 +131,15 @@ pub fn present(read: &Read, present: &mut Present) {
 pub fn seed_stale_growth(read: &Read, present: &mut Present) {
     present_growth(read, present, |read, since, until, away| {
         (grown(read, since, until, away) - 1.0 / STEPS).max(0.0)
+    });
+}
+
+/// Offsets the growth clock used to declare thresholds in a wake acceptance check.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn seed_shifted_growth(read: &Read, present: &mut Present, shift: i64) {
+    present_growth(read, present, |read, since, until, away| {
+        grown(read, since, until, away.saturating_add_signed(shift))
     });
 }
 
@@ -527,4 +557,34 @@ pub fn view(read: &Read, view: &mut ViewTick) {
         gain: tone.gain,
     });
     view.post(ToneMap { curve: tone.curve });
+}
+
+#[cfg(all(test, debug_assertions))]
+mod growth_offsets {
+    use super::step_offset;
+
+    fn first_mismatch(offset: impl Fn(u64, u64) -> u64) -> Option<(u64, u64, u64)> {
+        let spans = (1..=512).chain(
+            [1 << 20, 1 << 24, 1 << 27]
+                .into_iter()
+                .flat_map(|cut| cut - 8..=cut + 8),
+        );
+        for span in spans {
+            let drawn = |tick: u64| (tick as f32 / span as f32 * 32.0).floor() as u64;
+            for step in 1..=32 {
+                let at = offset(span, step);
+                if drawn(at - 1) >= step || drawn(at) < step {
+                    return Some((span, step, at));
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn each_offset_is_the_first_tick_of_the_float_step() {
+        assert_eq!(first_mismatch(step_offset), None);
+        let integer = first_mismatch(|span, step| (span * step).div_ceil(32));
+        assert!(integer.is_some(), "integer rounding passed every long span");
+    }
 }

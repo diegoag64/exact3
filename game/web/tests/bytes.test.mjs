@@ -436,20 +436,24 @@ describe('the recorded reading', () => {
 const STABLE = "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds";
 const LF = "every capability crate the tier admits, linked with Lantern Field's own rules and content, reads over the tier's budget for those crates";
 const JOINED = "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links";
+const ARRIVAL = "the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links";
 const ALLOWANCES = {
-  'stable': [21504, `${STABLE}, and ${JOINED}`],
-  'lantern-field': [11264, `${LF}, and ${JOINED}`],
-  'lantern-field-stable': [51200, `${STABLE}, over Lantern Field's own excess on nightly, and ${JOINED}`],
-  'sounding-stable': [26624, `${STABLE}, and ${JOINED}`],
-  'belfry-stable': [19456, `${STABLE}, and ${JOINED}`],
-  'drift-kept-stable': [23552, `${STABLE}, and ${JOINED}`],
-  'sounding-kept-stable': [28672, `${STABLE}, and ${JOINED}`],
-  'host-count-stable': [20480, `${STABLE}, and ${JOINED}`],
-  'plant-life-nightly': [2048, JOINED],
-  'plant-life-stable': [55296, `${STABLE}, and the bloom and the garden's glow this game registers, and ${JOINED}`],
-  'look-rows-stable': [2048, JOINED],
-  'look-rows-plain-stable': [1024, JOINED],
-  'cairn-stable': [26624, `${STABLE}, the spatial physics' free tumble and its sweep, and ${JOINED}`],
+  'stable': [23552, `${STABLE}, and ${JOINED}, and ${ARRIVAL}`],
+  'lantern-field': [12288, `${LF}, and ${JOINED}, and ${ARRIVAL}`],
+  'lantern-field-stable': [53248, `${STABLE}, over Lantern Field's own excess on nightly, and ${JOINED}, and ${ARRIVAL}`],
+  'sounding-stable': [29696, `${STABLE}, and ${JOINED}, and ${ARRIVAL}`],
+  'belfry-stable': [22528, `${STABLE}, and ${JOINED}, and ${ARRIVAL}`],
+  'drift-kept-stable': [25600, `${STABLE}, and ${JOINED}, and ${ARRIVAL}`],
+  'sounding-kept-stable': [30720, `${STABLE}, and ${JOINED}, and ${ARRIVAL}`],
+  'host-count-stable': [22528, `${STABLE}, and ${JOINED}, and ${ARRIVAL}`],
+  'plant-life-nightly': [4096, `${JOINED}, and ${ARRIVAL}`],
+  'plant-life-stable': [57344, `${STABLE}, and the bloom and the garden's glow this game registers, and ${JOINED}, and ${ARRIVAL}`],
+  'look-rows-stable': [4096, `${JOINED}, and ${ARRIVAL}`],
+  'look-rows-plain-stable': [3072, `${JOINED}, and ${ARRIVAL}`],
+  'cairn-stable': [28672, `${STABLE}, the spatial physics' free tumble and its sweep, and ${JOINED}, and ${ARRIVAL}`],
+  'nightly': [1024, ARRIVAL],
+  'drift-kept-nightly': [2048, ARRIVAL],
+  'host-count-nightly': [1024, ARRIVAL],
 };
 const recordOf = row => row.total + row.grow.reduce((n, g) => n + g.bytes, 0);
 async function recordedPages() {
