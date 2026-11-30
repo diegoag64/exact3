@@ -1105,3 +1105,6 @@
 {"command":"cargo test -p exact-collection-door","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-engine-origin","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-core --tests -- --skip repeated_pending_content_is_resolved_once_per_digest --skip seeded_repeated_decodes_exceed_the_content_bound --skip accepted_content_above_the_old_load_budget_loads --skip content_at_the_ceiling_refuses_an_edit_without_changing_the_save --skip seeded_unbounded_content_door_is_refused --skip several_resources_count_the_same_source_bytes_once --skip twenty_thousand_small_scopes_allocate_nothing","seconds":6.565,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-sync-reference","seconds":0.37,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-sync-conformance","seconds":9.563,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --release -p exact-sync-conformance --test conformance -- --ignored --exact control_at_the_default_budget first_count_long the_end_of_the_numbers","seconds":69.0,"build_seconds":0.0,"evidence":"apportioned"}

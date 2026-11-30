@@ -3907,3 +3907,30 @@ seeded = "cargo test --manifest-path game/physics/heightfields/Cargo.toml seeded
 interface = "game/physics/heightfields/src/lib.rs"
 ceiling = 240
 grow = []
+
+[[piece]]
+path = "sync"
+check = "cargo test -p exact-sync-conformance"
+seeded = "cargo test -p exact-sync-conformance seeded_"
+interface = "sync/reference/src/lib.rs"
+# The container holds no source. Each crate has its own ceiling.
+ceiling = 0
+grow = []
+
+[[piece]]
+path = "sync/reference"
+check = "cargo test -p exact-sync-reference"
+seeded = "cargo test -p exact-sync-conformance seeded_"
+interface = "sync/reference/src/lib.rs"
+# The reference server of LLP 1203.000 §5: a state and its doors.
+ceiling = 562
+grow = []
+
+[[piece]]
+path = "sync/conformance"
+check = "cargo test -p exact-sync-conformance"
+seeded = "cargo test -p exact-sync-conformance seeded_"
+interface = "sync/conformance/src/lib.rs"
+# The check of LLP 1203.000 §8: any server held to the reference through six doors.
+ceiling = 3264
+grow = []

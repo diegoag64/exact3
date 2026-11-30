@@ -3518,6 +3518,22 @@ name = "exact-svg-filter"
 version = "0.1.0"
 
 [[package]]
+name = "exact-sync-conformance"
+version = "0.1.0"
+dependencies = [
+ "exact-sync-reference",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "exact-sync-reference"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "exact-text"
 version = "0.1.0"
 dependencies = [

@@ -536,3 +536,7 @@ prose = true
 [[owner]]
 path = "modules"
 owner = "modules"
+
+[[owner]]
+path = "sync"
+owner = "data"

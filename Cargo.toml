@@ -215,6 +215,8 @@ members = [
     "store/sqlite",
     "store/web",
     "store/web-host",
+    "sync/conformance",
+    "sync/reference",
     "studio",
     "studio/api",
     "studio/server",
