@@ -3934,3 +3934,13 @@ interface = "sync/conformance/src/lib.rs"
 # The check of LLP 1203.000 §8: any server held to the reference through six doors.
 ceiling = 3264
 grow = []
+
+[[piece]]
+path = "engine/stdlib"
+# The roster's function bodies that need no plan value, moved from the runner and the kernel:
+# both engines and the kernel's case link call the one body.
+check = "cargo test -p exact-stdlib"
+seeded = "cargo test -p exact-core-engine --test comparison calls::a_function_exchanged_for_another_is_refused"
+interface = "engine/stdlib/src/lib.rs"
+ceiling = 260
+grow = []

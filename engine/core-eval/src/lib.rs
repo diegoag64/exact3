@@ -6,6 +6,10 @@ pub mod calls;
 mod expressions;
 mod record;
 pub use record::untyped;
+/// The `en-US` formatters, one source with the current engine's linked `format` module.
+#[allow(dead_code)]
+#[path = "../../../runner/src/format/mod.rs"]
+mod format;
 #[path = "../../../runner/src/lists.rs"]
 mod lists;
 pub use exact_core_route as routes;

@@ -208,6 +208,8 @@ struct Run {
     other: Option<String>,
     /// Both hosts refused the document at boot, for the same reason.
     refused: bool,
+    /// The core's detail of a boot it refused.
+    boot: Option<String>,
     differences: usize,
 }
 
@@ -522,6 +524,7 @@ fn open(
     let detail = a.as_ref().err().map(|e| e.detail.clone());
     let (a, b) = (a.map_err(|e| e.reason), b.map_err(|e| e.reason));
     run.refused = a.is_err() && a == b;
+    run.boot.clone_from(&detail);
     run.compare("open", "canonical URL or refusal reason", &a, &b);
     if let (Some(detail), Ok(_)) = (detail, &b) {
         run.other = run
@@ -945,6 +948,8 @@ mod seeds;
 
 #[path = "comparison/browser.rs"]
 mod browser;
+#[path = "comparison/calls.rs"]
+mod calls;
 #[path = "comparison/generated.rs"]
 mod generated;
 #[path = "comparison/styles.rs"]

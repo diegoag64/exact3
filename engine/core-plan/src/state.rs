@@ -87,8 +87,8 @@ struct State {
     mutation_start: usize,
     region: Option<MountedRegion>,
     routes: Option<exact_core_eval::routes::Routes>,
-    /// The route link's check of a written router value, present with `routes`.
-    router: Option<fn(&exact_core_eval::routes::Routes, &Value) -> bool>,
+    /// The route link, for its checks of a written router value; present with `routes`.
+    router: Option<crate::RouteLinks>,
     /// The evaluator the product linked; boot refuses a stateful plan without one.
     run: Option<crate::RunLink>,
     theme: Option<crate::ThemeLink>,
@@ -690,7 +690,11 @@ pub fn boot_product<'p, const DATA: bool>(
     let (routes, router) = if p.router.is_some() {
         let link = links.routes.ok_or("link the declared router")?;
         let (routes, initial) = (link.launch)(p, location)?;
-        (Some((routes, link.router)), Some(initial))
+        // The launch router is installed by the check every later router passes.
+        if !link.admits(p, &routes, &initial) {
+            return Err("the route link refuses the launch router".into());
+        }
+        (Some((routes, link)), Some(initial))
     } else {
         (None, None)
     };

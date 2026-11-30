@@ -221,6 +221,10 @@ where
         links: Links,
     ) -> Result<Self, String> {
         let column = exact_kernel::style::relative::column_index(host.column);
+        let links = Links {
+            routes: links.routes.map(routing::checked),
+            ..links
+        };
         let admission = links.admit_selected::<DATA>(plan)?;
         admission.require_supported()?;
         // Each construction has its own document generation, so no receipt, observation or
@@ -550,7 +554,7 @@ where
                 fix: "repair the plan or launch URL, or regenerate its evaluator links",
             }
         })?;
-        let (canonical, entries) = routing::projection(&session);
+        let (canonical, entries) = routing::projection(self.plan, &session);
         let writes = journal::initial_writes(self.plan, &session);
         self.entries = entries;
         self.session = Some(session);

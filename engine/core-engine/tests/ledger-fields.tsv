@@ -1,6 +1,6 @@
 script	equal	unit	differs	joint_refusal	key_refusal
 hello	0	1	0	0	0
-oracle	21	253	18	2	511
+oracle	21	288	39	2	468
 plans	4	14	4	0	68
 hello	hello	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 plan	hello/app	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
@@ -79,6 +79,11 @@ corpus/edge	corpus/edge/tap-child-of-button.contract: tap the button	unit	open	n
 corpus/edge	corpus/edge/tap-child-of-button.contract: tap a child text	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
 corpus/edge	corpus/edge/tostring-shortest-tie.contract: tie goes to even digit	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
 corpus/fns	corpus/fns/records-options.contract: fn records	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
+corpus/format	corpus/format/date-key.contract: picked days keep their calendar date across offsets	differs	open	node 1 height: core 362.03125, interim 362.0, a unit a measured text
+corpus/format	corpus/format/format-decimal.contract: values	differs	open	node 1 height: core 183.21875, interim 183.1999969482422, a unit a measured text
+corpus/format	corpus/format/format-decimal.contract: changed	differs	open	node 1 height: core 183.21875, interim 183.1999969482422, a unit a measured text
+corpus/format	corpus/format/number-compact.contract: compact	differs	open	node 1 height: core 217.21875, interim 217.1999969482422, a unit a measured text
+corpus/format	corpus/format/number-styled.contract: styled	unit	open	node 1 height: core 274.8125, interim 274.79998779296875
 corpus/format	corpus/format/to-fixed.contract: values	differs	open	node 7 y: core 115.21875, interim 115.19999694824219, a unit a measured text
 corpus/format	corpus/format/to-fixed.contract: changed	differs	open	node 7 y: core 115.21875, interim 115.19999694824219, a unit a measured text
 corpus/lists	corpus/lists/construct.contract: construct	unit	open	node 1 height: core 140.40625, interim 140.39999389648438
@@ -119,6 +124,8 @@ corpus/numbers	corpus/numbers/refuse-derive.contract: two would make root NaN	un
 corpus/numbers	corpus/numbers/refuse-nonfinite.contract: infinity refused	unit	open	node 1 height: core 189.203125, interim 189.1999969482422
 corpus/numbers	corpus/numbers/refuse-nonfinite.contract: nan refused, then ok commits	unit	open	node 1 height: core 189.203125, interim 189.1999969482422
 corpus/numbers	corpus/numbers/refuse-nonfinite.contract: parameterised divide	unit	open	node 1 height: core 189.203125, interim 189.1999969482422
+corpus/numbers	corpus/numbers/sin-cos-sum.contract: zeros, nonfinite arguments, and ordered sums	unit	open	node 1 height: core 212.8125, interim 212.8000030517578
+corpus/numbers	corpus/numbers/sin-cos-sum.contract: argument reduction and updates	unit	open	node 1 height: core 212.8125, interim 212.8000030517578
 corpus/options	corpus/options/compare.contract: none none	unit	open	node 1 height: core 155.203125, interim 155.1999969482422
 corpus/options	corpus/options/compare.contract: some vs none	unit	open	node 1 height: core 155.203125, interim 155.1999969482422
 corpus/options	corpus/options/match-expr.contract: none	unit	open	node 1 height: core 212.8125, interim 212.8000030517578
@@ -159,10 +166,30 @@ corpus/resources	corpus/resources/nonfinite-args.contract: non-finite arguments 
 corpus/resources	corpus/resources/primitive.contract: requery on change	unit	open	node 1 height: core 96.015625, interim 96.0
 corpus/resources	corpus/resources/record-args.contract: args	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
 corpus/resources	corpus/resources/resource-in-rows.contract: renders	differs	deliver posts	node 15 x: core 201.625, interim 201.60000610351563, a unit a measured text
+corpus/routes	corpus/routes/fragment.contract: a fragment-only change keeps the visit	unit	open	node 1 height: core 359.203125, interim 359.20001220703125
+corpus/routes	corpus/routes/fragment.contract: go pops to the visit and writes its fragment	unit	open	node 1 height: core 359.203125, interim 359.20001220703125
+corpus/routes	corpus/routes/fragment.contract: go without a fragment returns to the visit as it was	unit	open	node 1 height: core 359.203125, interim 359.20001220703125
+corpus/routes	corpus/routes/fragment.contract: go selects another tab's top and writes its fragment	unit	open	node 1 height: core 359.203125, interim 359.20001220703125
 corpus/routes	corpus/routes/location-values.contract: mixed case capture and text query names	unit	open	node 1 height: core 212.8125, interim 212.8000030517578
 corpus/routes	corpus/routes/location-values.contract: decoded path and query controls are text	unit	open	node 1 height: core 212.8125, interim 212.8000030517578
 corpus/routes	corpus/routes/location-values.contract: unmatched location keeps its path and query	unit	open	node 1 height: core 212.8125, interim 212.8000030517578
 corpus/routes	corpus/routes/location-values.contract: text values exceed the trial byte limit	unit	open	node 1 height: core 212.8125, interim 212.8000030517578
+corpus/routes	corpus/routes/params.contract: path encodes and matching decodes	differs	open	node 1 height: core 780.421875, interim 780.4000244140625, a unit a measured text
+corpus/routes	corpus/routes/params.contract: empty and dot-only parameters are refused	differs	open	node 1 height: core 780.421875, interim 780.4000244140625, a unit a measured text
+corpus/routes	corpus/routes/params.contract: a leading BOM is path parameter data	differs	open	node 1 height: core 780.421875, interim 780.4000244140625, a unit a measured text
+corpus/routes	corpus/routes/params.contract: leading BOMs are query key and value data	differs	open	node 1 height: core 780.421875, interim 780.4000244140625, a unit a measured text
+corpus/routes	corpus/routes/params.contract: queries and canonical locations	differs	open	node 1 height: core 780.421875, interim 780.4000244140625, a unit a measured text
+corpus/routes	corpus/routes/tabs.contract: select keeps stacks; reselect pops to root	differs	open	node 1 height: core 644.421875, interim 644.4000244140625, a unit a measured text
+corpus/routes	corpus/routes/tabs.contract: unknown tabs are refused	differs	open	node 1 height: core 644.421875, interim 644.4000244140625, a unit a measured text
+corpus/routes	corpus/routes/tabs.contract: push stays on the selected tab	differs	open	node 1 height: core 644.421875, interim 644.4000244140625, a unit a measured text
+corpus/routes	corpus/routes/tabs.contract: open goes to the declared tab	differs	open	node 1 height: core 644.421875, interim 644.4000244140625, a unit a measured text
+corpus/routes	corpus/routes/tabs.contract: notfound absorbs unknown locations on the first tab	differs	open	node 1 height: core 644.421875, interim 644.4000244140625, a unit a measured text
+corpus/routes	corpus/routes/tabs.contract: go selects another tab's top	differs	open	node 1 height: core 644.421875, interim 644.4000244140625, a unit a measured text
+corpus/routes	corpus/routes/verbs.contract: push, same-top push, back	differs	tap "push-post"	node 1 height: core 489.21875, interim 489.20001220703125, a unit a measured text
+corpus/routes	corpus/routes/verbs.contract: replace keeps the id; at the root only the root route	differs	tap "push-post"	node 1 height: core 489.21875, interim 489.20001220703125, a unit a measured text
+corpus/routes	corpus/routes/verbs.contract: open builds the chain and keeps ids at the same URL	differs	tap "open-comments"	node 1 height: core 508.421875, interim 508.3999938964844, a unit a measured text
+corpus/routes	corpus/routes/verbs.contract: unknown locations are refused	differs	tap "push-post"	node 1 height: core 489.21875, interim 489.20001220703125, a unit a measured text
+corpus/routes	corpus/routes/verbs.contract: go stays, pops to an occurrence, or pushes	differs	tap "go-post"	node 1 height: core 489.21875, interim 489.20001220703125, a unit a measured text
 corpus/rows	corpus/rows/nested-each.contract: nested taps	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 corpus/rows	corpus/rows/row-slot-write-nonfinite.contract: an owned slot keeps its type	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
 corpus/rows	corpus/rows/string-keys-dup.contract: duplicate keys across pages	equal	applied scenes agree
@@ -170,6 +197,7 @@ corpus/shell	corpus/shell/assigned-send.contract: an assignment supersedes the s
 corpus/shell	corpus/shell/boot-answer.contract: a synchronous source supplies the boot observation	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 corpus/shell	corpus/shell/queue.contract: queued sends wait for their own commit	equal	applied scenes agree
 corpus/shell	corpus/shell/refused-answer.contract: an answer that creates an invalid row key is refused and the app goes on	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
+corpus/text	corpus/text/calendar-diff.contract: values	differs	open	node 1 height: core 149.21875, interim 149.1999969482422, a unit a measured text
 corpus/text	corpus/text/combining.contract: combining	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 corpus/text	corpus/text/concat.contract: initial	differs	open	node 1 height: core 168.421875, interim 168.39999389648438, a unit a measured text
 corpus/text	corpus/text/concat.contract: after edits	differs	open	node 1 height: core 168.421875, interim 168.39999389648438, a unit a measured text
@@ -206,6 +234,20 @@ corpus/timers	corpus/timers/derive-now.contract: now in a derive	unit	open	node 
 corpus/timers	corpus/timers/now.contract: marks	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
 corpus/timers	corpus/timers/view-now.contract: view now	unit	open	node 1 height: core 72.40625, interim 72.4000015258789
 corpus/trace	corpus/trace/queue.contract: queued sends and their continuations	equal	applied scenes agree
+corpus/typescript	corpus/typescript/lowercase.contract: 'ABC'.toLowerCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/lowercase.contract: 'İ'.toLowerCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/lowercase.contract: 'ẞ'.toLowerCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/lowercase.contract: 'ΑΣ'.toLowerCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/lowercase.contract: 'Ǆ'.toLowerCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/uppercase.contract: 'abc'.toUpperCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/uppercase.contract: 'Straße'.toUpperCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/uppercase.contract: 'ﬃ'.toUpperCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/uppercase.contract: 'ΐ'.toUpperCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/uppercase.contract: 'ǆ'.toUpperCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/uppercase.contract: 'ŉ'.toUpperCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/uppercase.contract: 'ᾳ'.toUpperCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/uppercase.contract: 'ὀδυσσεύς'.toUpperCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/uppercase.contract: 'i̇'.toUpperCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 corpus/views	corpus/views/button-without-press.contract: a button without a press handler refuses and the next press runs	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
 corpus/views	corpus/views/each-empty.contract: empty each	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
 corpus/views	corpus/views/press-on-child.contract: direct dispatch to a label has no press handler	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
@@ -275,6 +317,8 @@ roster	encodeURIComponent	unit	open	node 1 height: core 19.203125, interim 19.20
 roster	endsWith	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 roster	flat	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 roster	sum	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	toLowerCase	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	toUpperCase	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 roster	top	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 roster	push	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 roster	go	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
@@ -285,6 +329,18 @@ roster	back	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 roster	searchParam	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 roster	replace	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 roster	performanceNow	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	depth	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	params	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	fragment	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	map	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	filter	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	formatDate	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	formatNumber	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	calendarDiff	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	formatDecimal	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	formatDay	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	sin	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+roster	cos	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 generated/state	state-0	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 generated/state	state-1	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 generated/state	state-2	unit	open	node 1 height: core 19.203125, interim 19.200000762939453

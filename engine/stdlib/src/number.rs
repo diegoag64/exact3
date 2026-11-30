@@ -1,9 +1,58 @@
-//! The Contract VM accepts a finite decimal with a nonzero result for a nonzero mantissa.
-use alloc::{
-    string::{String, ToString},
-    vec::Vec,
-};
-pub fn finite_decimal(t: &str, parse: impl Fn(&str) -> Option<f64>) -> Option<f64> {
+//! `Math.round`, `Math.max`, `Math.min` and the strict numeral `parseNumber` reads.
+
+/// `Math.round` (ECMA-262): the integer nearest `x`, a tie toward +∞, and -0
+/// for a negative `x` that rounds to zero; NaN and the infinities are their
+/// own. `x - floor(x)` is exact for a finite double (below 2^52 the two share
+/// the grid; above it `x` is already an integer), so the tie test is too.
+/// Not `f64::round`, which breaks a tie away from zero. @ref LLP 1102 §3.2
+#[inline]
+pub fn js_round(x: f64) -> f64 {
+    if !x.is_finite() {
+        return x;
+    }
+    let f = x.floor();
+    let r = if x - f >= 0.5 { f + 1.0 } else { f };
+    if r == 0.0 && x.is_sign_negative() {
+        -0.0
+    } else {
+        r
+    }
+}
+
+/// `Math.max` of two numbers (ECMA-262 §21.3.2.24): NaN when either is NaN,
+/// and +0 above -0. Not `f64::max`, which returns the other operand of a NaN.
+#[inline]
+pub fn js_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a > b || a == b && a.is_sign_positive() {
+        // Equal and nonzero, they are the same double; of two zeros, +0.
+        a
+    } else {
+        b
+    }
+}
+
+/// `Math.min` of two numbers (ECMA-262 §21.3.2.25): NaN when either is NaN,
+/// and -0 below +0. Not `f64::min`, which returns the other operand of a NaN.
+#[inline]
+pub fn js_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a < b || a == b && a.is_sign_negative() {
+        a
+    } else {
+        b
+    }
+}
+
+/// `parseNumber(text)` (LLP 1102 §3.1): `trim`'s whitespace around an
+/// optional sign, digits with an optional fraction or a fraction alone, and
+/// an optional decimal exponent; the correctly rounded double (`exact_num`,
+/// as `Number()` reads it), or `None` for any other text, for a result past
+/// the largest finite, and for a nonzero numeral that rounds to zero.
+pub fn parse_number(text: &str) -> Option<f64> {
+    let t = crate::text::trim(text);
     let b = t.as_bytes();
     let mut i = usize::from(matches!(b.first(), Some(b'+' | b'-')));
     let digits = |i: &mut usize| {
@@ -39,9 +88,9 @@ pub fn finite_decimal(t: &str, parse: impl Fn(&str) -> Option<f64>) -> Option<f6
     // of more digits than that can outrun (`0.`, 65,535 zeros, `1e655360`
     // is past the largest finite), so a long one is read short first.
     let n = if whole + fraction <= SHORT_DIGITS {
-        parse(t)?
+        exact_num::parse_f64(t).ok()?
     } else {
-        parse(&short_numeral(b, mantissa_end))?
+        exact_num::parse_f64(&short_numeral(b, mantissa_end)).ok()?
     };
     let nonzero = b[..mantissa_end].iter().any(|c| (b'1'..=b'9').contains(c));
     (n.is_finite() && (n != 0.0 || !nonzero)).then_some(n)
@@ -102,6 +151,29 @@ fn short_numeral(b: &[u8], mantissa_end: usize) -> String {
         written += 1;
     }
     out.push('e');
-    out.push_str(&(place - written).to_string());
+    exact_num::push_js((place - written) as f64, &mut out);
     out
+}
+
+/// `Array.prototype.at`'s index into `len` items (LLP 1006 §3): the index as
+/// ToIntegerOrInfinity makes it (NaN is 0, fractions truncate toward zero), a negative
+/// one counted from the end, and `None` where JavaScript answers undefined.
+#[inline]
+pub fn at_index(len: usize, index: f64) -> Option<usize> {
+    let i = if index.is_nan() { 0.0 } else { index.trunc() };
+    let len = len as f64;
+    let at = if i < 0.0 { len + i } else { i };
+    (0.0..len).contains(&at).then_some(at as usize)
+}
+
+/// `range(n)`'s count (LLP 1017.003): `n` a whole number at least 0, or `Err` saying
+/// whether `n` is not finite.
+#[inline]
+pub fn range_count(n: f64) -> Result<usize, bool> {
+    if n.is_finite() && n.fract() == 0.0 && n >= 0.0 {
+        // A count past `usize` saturates.
+        Ok(n as usize)
+    } else {
+        Err(!n.is_finite())
+    }
 }

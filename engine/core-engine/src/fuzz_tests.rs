@@ -17,6 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "fuzz_tests/actions.rs"]
 mod actions;
+#[path = "fuzz_tests/calls.rs"]
+mod calls;
 mod image;
 use image::{differ, image};
 #[path = "fuzz_tests/checks.rs"]
@@ -116,8 +118,10 @@ pub(crate) enum Variant {
     /// The rows in a column its insets size, beside an item of declared height: a list
     /// that overflows the column is refused at layout, after the turn's writes.
     Shrink,
+    /// Each row's text and label computed through standard calls over its item and count.
+    Calls,
 }
-pub(crate) const VARIANTS: [Variant; 8] = [
+pub(crate) const VARIANTS: [Variant; 9] = [
     Variant::Rows,
     Variant::Keyed,
     Variant::Parent,
@@ -126,6 +130,7 @@ pub(crate) const VARIANTS: [Variant; 8] = [
     Variant::Wide,
     Variant::Nested,
     Variant::Shrink,
+    Variant::Calls,
 ];
 
 fn replaced(src: &str, edits: &[(&str, &str)]) -> String {
@@ -142,6 +147,7 @@ pub(crate) fn source(v: Variant) -> String {
     let row_loop = "      for item in list key=item.id\n";
     match v {
         Variant::Rows => rows.into(),
+        Variant::Calls => replaced(rows, &calls::EDITS),
         Variant::Keyed => replaced(
             rows,
             &[
@@ -397,7 +403,8 @@ impl Default for Config {
 }
 
 /// The defects seeded inside this crate's revision builder, by name.
-pub(crate) const DEFECTS: [&str; 13] = [
+pub(crate) const DEFECTS: [&str; 14] = [
+    calls::IMPURE,
     "unshifted",
     "rebuild-siblings",
     "unordered",
@@ -415,6 +422,7 @@ pub(crate) const DEFECTS: [&str; 13] = [
 
 fn seed(engine: &mut CoreEngine<'_>, defect: &str) {
     match defect {
+        calls::IMPURE => {}
         "unshifted" => engine.sites.defects.unshifted = true,
         "stale-index" => engine.sites.defects.stale_index = true,
         "one-splice" => engine.sites.defects.one_splice = true,
@@ -487,7 +495,7 @@ struct Live<'p> {
 
 impl<'p> Live<'p> {
     fn new(plan: &'p Plan, variant: Variant, config: &Config) -> Self {
-        let mut host = Host::new(plan);
+        let mut host = calls::host(plan, config.defect);
         host.engine.open("/").expect("the plan opens");
         if config.oracles.contains("revision") {
             host.engine.check = Some((0, vec![]));
@@ -965,7 +973,7 @@ fn cold<'p>(
     model: &Model,
     defect: Option<&'static str>,
 ) -> Result<Host<'p>, String> {
-    let mut h = Host::new(plan);
+    let mut h = calls::host(plan, defect);
     h.engine.open("/").map_err(|e| format!("{e:?}"))?;
     if let Some(defect) = defect {
         seed(&mut h.engine, defect);

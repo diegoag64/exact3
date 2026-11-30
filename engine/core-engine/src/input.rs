@@ -304,7 +304,7 @@ where
         for slot in changed {
             writes.push(journal::write(self.plan, slot, session.slot(slot).unwrap()));
             if Some(slot) == self.plan.router {
-                (self.url, self.entries) = routing::projection(session);
+                (self.url, self.entries) = routing::projection(self.plan, session);
                 self.publication.changed(true);
             }
         }

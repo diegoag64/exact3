@@ -138,7 +138,7 @@ impl<const EDITS: bool> CoreEngine<'_, true, EDITS> {
                     Ok(slots) => {
                         let routed = self.plan.router.is_some_and(|s| slots.contains(&s));
                         if routed {
-                            (self.url, self.entries) = routing::projection(session);
+                            (self.url, self.entries) = routing::projection(self.plan, session);
                         }
                         self.publication.changed(routed);
                         let writes = slots
@@ -323,7 +323,7 @@ impl<const EDITS: bool> CoreEngine<'_, true, EDITS> {
             .router
             .is_some_and(|slot| receipt.writes.contains(&slot));
         if routed {
-            (self.url, self.entries) = routing::projection(session);
+            (self.url, self.entries) = routing::projection(self.plan, session);
         }
         self.publication.changed(routed);
         let verdict = receipt

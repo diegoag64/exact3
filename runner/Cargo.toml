@@ -28,6 +28,7 @@ exact-canvas = { path = "../canvas" }
 exact-kernel = { path = "../kernel" }
 exact-motion = { path = "../motion" }
 exact-num = { path = "../num" }
+exact-stdlib = { path = "../engine/stdlib" }
 exact-plan = { path = "../plan" }
 exact-route = { path = "../route" }
 sha2 = "0.10"

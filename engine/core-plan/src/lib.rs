@@ -111,12 +111,29 @@ pub type LaunchRoute =
 #[derive(Clone, Copy)]
 pub struct RouteLinks {
     pub launch: LaunchRoute,
-    pub router: fn(&exact_core_eval::routes::Routes, &exact_plan::Value) -> bool,
+    /// Whether a turn may commit this router value.
+    pub router: RouterCheck,
+    /// An engine's check of the same value by its location table. It stands beside the
+    /// product's and replaces nothing: a turn commits a router both admit.
+    pub location: Option<RouterCheck>,
 }
+pub type RouterCheck = fn(&Plan, &exact_core_eval::routes::Routes, &exact_plan::Value) -> bool;
 pub const ROUTES: RouteLinks = RouteLinks {
     launch: exact_core_eval::routes::Routes::from_launch,
-    router: |routes, value| routes.router(value).is_some(),
+    router: |_, routes, value| routes.router(value).is_some(),
+    location: None,
 };
+impl RouteLinks {
+    fn admits(
+        &self,
+        plan: &Plan,
+        routes: &exact_core_eval::routes::Routes,
+        value: &exact_plan::Value,
+    ) -> bool {
+        (self.router)(plan, routes, value)
+            && self.location.is_none_or(|check| check(plan, routes, value))
+    }
+}
 /// The scroll view's clip lowering: the kernel's overflow names and its rule for two
 /// axes. A product whose plan has neither a scroll view nor an overflow names none.
 #[derive(Clone, Copy)]

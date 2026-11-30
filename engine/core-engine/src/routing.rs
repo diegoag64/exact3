@@ -7,15 +7,21 @@ pub(super) struct Entries {
     #[cfg(exact_native)]
     pub pushed: std::collections::BTreeSet<u64>,
 }
-/// A committed router has a top visit and a representable order for each entry.
-pub(super) fn projection<const DATA: bool>(session: &Session<'_, DATA>) -> (String, Entries) {
+/// A committed router has a top visit and a representable order for each entry. The URL
+/// is the location table's canonical one for the top visit, which an action may have
+/// written in another spelling; a visit the table does not hold keeps its own.
+pub(super) fn projection<const DATA: bool>(
+    plan: &Plan,
+    session: &Session<'_, DATA>,
+) -> (String, Entries) {
     let Some((routes, value)) = session.route() else {
         return ("/".into(), Entries::default());
     };
     let router = routes.router(value).expect("validated router");
-    let url = exact_route::top(&router)
+    let written = exact_route::top(&router)
         .expect("validated visit")
         .location();
+    let url = exact_engine_host::canonical_url(plan, Some(&written)).unwrap_or(written);
     let mut entries = Entries::default();
     let declared = &routes.table.routes;
     #[cfg(exact_native)]
@@ -43,6 +49,25 @@ pub(super) fn projection<const DATA: bool>(session: &Session<'_, DATA>) -> (Stri
         entries.rows.insert(visit.id, (row, visit.url.clone()));
     }
     (url, entries)
+}
+
+/// The router link an engine's session runs: the product's, and beside its check the
+/// location table's check of the visit a written router selects. A turn that writes a URL
+/// the table refuses (a repeated query parameter, a path parameter that encodes a
+/// separator, a fragment) is a refused turn, as it is on the current engine, whose router
+/// makes the same check in each commit (`engine/interim/src/checked.rs`).
+pub(super) fn checked(routes: exact_core_plan::RouteLinks) -> exact_core_plan::RouteLinks {
+    exact_core_plan::RouteLinks {
+        location: Some(|plan, routes, value| {
+            let Some(router) = routes.router(value) else {
+                return false;
+            };
+            exact_route::top(&router).is_some_and(|top| {
+                exact_engine_host::canonical_url(plan, Some(&top.location())).is_ok()
+            })
+        }),
+        ..routes
+    }
 }
 
 impl<const DATA: bool, const EDITS: bool> CoreEngine<'_, DATA, EDITS>
@@ -91,7 +116,7 @@ where
             }
             let slot = self.plan.router.unwrap();
             writes.push(journal::write(self.plan, slot, session.slot(slot).unwrap()));
-            (self.url, self.entries) = projection(session);
+            (self.url, self.entries) = projection(self.plan, session);
             self.publication.changed(true);
         }
         Verdict::Accepted

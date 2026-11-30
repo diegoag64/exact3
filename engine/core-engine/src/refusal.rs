@@ -34,6 +34,7 @@ impl ActionRefusal {
             ActionError::ArgumentType { param, .. } => {
                 format!("argument `{param}` has the wrong type")
             }
+            ActionError::RouterRefused => "the router it writes is refused".into(),
             error => format!("{error:?}"),
         };
         match self.action.and_then(|id| plan.actions.get(id.0 as usize)) {

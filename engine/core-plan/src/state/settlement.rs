@@ -83,20 +83,19 @@ impl<const DATA: bool> Session<'_, DATA> {
             let mut final_writes = BTreeMap::new();
             let mut locals = LocalWrites::new();
             for (id, value) in writes {
-                if Some(id) == self.plan.router
-                    && !state
-                        .routes
-                        .as_ref()
-                        .zip(state.router)
-                        .is_some_and(|(routes, valid)| valid(routes, &value))
-                {
-                    return Err(CoreFault::InvalidPlan);
-                }
                 let row = self.plan.slot(id);
                 let name = self.plan.str(row.name);
                 check_value(self.plan, row.ty, &value, false)
                     .map_err(|e| refuse(ActionError::write(e, name), CoreFault::TypeMismatch))?;
                 final_writes.insert(id, value);
+            }
+            // The route link checks the router the turn commits: its last assignment.
+            let router = self.plan.router.and_then(|id| final_writes.get(&id));
+            if let Some(value) = router {
+                let link = state.routes.as_ref().zip(state.router);
+                if !link.is_some_and(|(routes, link)| link.admits(self.plan, routes, value)) {
+                    return Err(refuse(ActionError::RouterRefused, CoreFault::InvalidPlan));
+                }
             }
             let clock = state.graph.clock_source();
             let clock_changed = state.now_ms != state.settled_ms;

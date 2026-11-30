@@ -36,7 +36,7 @@ plan	web-fixture/draft	app	0	0
 plan	web-fixture/dynamic-controls	app	2	4	prop.accessibilityControls=3 regions.arm-bindings=1
 plan	web-fixture/events	app	8	8	handlers.event.blur=1 handlers.event.focus=1 handlers.event.focusin=1 handlers.event.focusout=1 handlers.event.key=1 handlers.event.keycapture=1 handlers.event.keyup=1 handlers.event.scroll=1
 plan	web-fixture/events	paging.contract	13	13	handlers.event.blur=1 handlers.event.focus=1 handlers.event.focusin=1 handlers.event.focusout=1 handlers.event.key=1 handlers.event.keycapture=1 handlers.event.keyup=1 handlers.event.reachend=1 handlers.event.scroll=1 node.List=1 prop.listRows=1 prop.virtualized=1 regions.container=1
-plan	web-fixture/expr	app	11	15	opcode.FailureResource=1 opcode.Ge=1 opcode.Le=1 opcode.LoadBound=2 opcode.Lt=3 opcode.Rem=1 opcode.Sub=2 regions.arm-shape=1 regions.kind.match=1 stdlib.toLowerCase=1 stdlib.toUpperCase=1
+plan	web-fixture/expr	app	9	13	opcode.FailureResource=1 opcode.Ge=1 opcode.Le=1 opcode.LoadBound=2 opcode.Lt=3 opcode.Rem=1 opcode.Sub=2 regions.arm-shape=1 regions.kind.match=1
 plan	web-fixture/feed	app	4	7	opcode.FailureResource=2 opcode.LoadBound=2 regions.arm-shape=1 regions.kind.match=2
 plan	web-fixture/finite-values	app	2	2	regions.style-binding.computed=1 style-binding.computed=1
 plan	web-fixture/form	app	3	7	handlers.event.submit=1 prop.accessibilityDescribedBy=3 prop.accessibilityInvalid=3
@@ -754,8 +754,6 @@ missing	resource.exactActivities	1	1
 missing	resource.exactDelivery	1	1
 missing	send.updateActivity	1	1
 missing	slots.late	1	1
-missing	stdlib.toLowerCase	1	1
-missing	stdlib.toUpperCase	1	1
 missing	style-binding.control-inheritance	1	1
 missing	style.accent_color	1	1
 missing	style.cx	1	1

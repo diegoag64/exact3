@@ -232,6 +232,16 @@ fn departures() -> Vec<Case> {
     out
 }
 
+/// The admission key a roster probe must use: its call, or the opcode `map` and `filter`
+/// compile to.
+fn roster_key(name: &str) -> String {
+    match name {
+        "map" => "opcode.Map".into(),
+        "filter" => "opcode.Filter".into(),
+        name => format!("stdlib.{name}"),
+    }
+}
+
 fn roster() -> Vec<(String, Case)> {
     let mut programs = Vec::new();
     for row in include_str!("fixtures/calls.tsv").lines() {
@@ -248,6 +258,10 @@ fn roster() -> Vec<(String, Case)> {
                 | "searchParam"
                 | "replace"
                 | "encodeRouteSegment"
+                | "depth"
+                | "params"
+                | "fragment"
+                | "sharedFiles"
         ) {
             "routes nav\n  tab home \"/\"\n    post \"/p/:id\"\n\n"
         } else {
@@ -411,9 +425,7 @@ fn prepare(family: String, scripted: Scripted, index: usize) -> Result<Pending, 
     let admission = exact_core_link::admit(&plan).unwrap();
     if family == "roster" {
         assert!(
-            admission
-                .used
-                .contains_key(&format!("stdlib.{}", case.name)),
+            admission.used.contains_key(&roster_key(&case.name)),
             "{} did not emit its call",
             case.name
         );
@@ -744,7 +756,7 @@ fn roster_probes_compile_the_named_calls() {
                 if !exact_core_link::admit(&p)
                     .unwrap()
                     .used
-                    .contains_key(&format!("stdlib.{}", case.name)) =>
+                    .contains_key(&roster_key(&case.name)) =>
             {
                 errors.push(format!("{}: call absent", case.name))
             }

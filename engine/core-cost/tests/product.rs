@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[cfg(target_os = "macos")]
+#[path = "../../core-link/tests/fixtures/products/call_steps.rs"]
+mod call_steps;
+
+#[cfg(target_os = "macos")]
 const WARMUPS: usize = 2;
 #[cfg(target_os = "macos")]
 const READINGS: usize = 5;
@@ -198,6 +202,114 @@ const SELECTED: [(&str, &[&str]); 2] = [
 ];
 
 #[cfg(target_os = "macos")]
+/// The calls product's stripped bytes over the state product's, as measured on arm64
+/// macOS: the steps of the nine functions its plan calls and the bodies they reach.
+const CALLS_OVER_STATE: u64 = 33_712;
+
+#[cfg(target_os = "macos")]
+/// The plan a core product was linked for.
+fn plan_of(example: &str) -> exact_plan::Plan {
+    let fixtures = workspace().join("engine/core-link/tests/fixtures");
+    let source = |path: &str| std::fs::read_to_string(fixtures.join(path)).unwrap();
+    let bytes = match example {
+        "hello_core" => include_bytes!(concat!(env!("OUT_DIR"), "/hello.plan")).to_vec(),
+        "notes_core" => include_bytes!(concat!(env!("OUT_DIR"), "/notes.plan")).to_vec(),
+        "product_state" => contract::compile(&source("state.contract"))
+            .unwrap()
+            .encode(),
+        _ => {
+            let name = example.strip_prefix("product_").unwrap();
+            let source = source(&format!("products/{name}.contract"));
+            contract::compile(&source).unwrap().encode()
+        }
+    };
+    exact_plan::Plan::decode(&bytes).unwrap()
+}
+
+#[cfg(target_os = "macos")]
+/// A release example's stripped bytes over the state product's.
+fn over_state(example: &str) -> u64 {
+    let examples = workspace().join("target/release/examples");
+    let bytes = |name: &str| examples.join(name).metadata().unwrap().len();
+    bytes(example) - bytes("product_state")
+}
+
+#[cfg(target_os = "macos")]
+/// Every selected family a product holds that its plan does not use, every used one it
+/// lacks, and the same for each step of the evaluator against the steps the plan's bodies
+/// use.
+fn selected_refusals(example: &str, plan: &exact_plan::Plan, map: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (family, users) in SELECTED {
+        let used = users.contains(&example);
+        if map.contains(family) != used {
+            out.push(format!("{example}: {family} held {}, used {used}", !used));
+        }
+    }
+    let held = |step: &call_steps::Step| {
+        let symbol = |module: &&str| {
+            let (at, name) = (module.len(), step.name);
+            format!("15exact_core_eval{at}{module}{}{name}", name.len())
+        };
+        (step.modules().iter()).any(|module| map.contains(&symbol(module)))
+    };
+    out.extend(call_steps::refusals(example, plan, held));
+    out
+}
+
+#[cfg(target_os = "macos")]
+/// The calls product with the step of a function no plan calls: the check refuses it by
+/// that function, and its bytes are over the calls product's bound.
+#[test]
+#[ignore = "builds release products on arm64 macOS"]
+fn a_product_holding_the_step_of_a_function_no_plan_calls_is_refused() {
+    let dir = workspace().join("target/core-cost");
+    std::fs::create_dir_all(&dir).unwrap();
+    linked("exact-core-link", "product_state", &dir);
+    let map = std::fs::read(linked("exact-core-link", "seed_calls_ceil", &dir)).unwrap();
+    let map = String::from_utf8_lossy(&map);
+    let refused = selected_refusals("product_calls", &plan_of("product_calls"), &map);
+    assert_eq!(
+        refused,
+        ["product_calls holds the step of `ceil`, which its plan does not call"]
+    );
+    let over = over_state("seed_calls_ceil");
+    assert!(over > CALLS_OVER_STATE, "{over} B");
+}
+
+#[cfg(target_os = "macos")]
+/// A step held by both products is not hidden by the bytes between them. With the
+/// `filter` step, which neither plan uses, held by the calls product and by the state
+/// product alike, the calls product's bytes over the state product's are within their
+/// ratchet, and each product is refused by that step against its own plan.
+#[test]
+#[ignore = "builds release products on arm64 macOS"]
+fn a_step_held_by_both_products_is_refused_in_each() {
+    let dir = workspace().join("target/core-cost");
+    std::fs::create_dir_all(&dir).unwrap();
+    let examples = workspace().join("target/release/examples");
+    let mut bytes = Vec::new();
+    for (seeded, product) in [
+        ("seed_state_filter", "product_state"),
+        ("seed_calls_filter", "product_calls"),
+    ] {
+        let map = std::fs::read(linked("exact-core-link", seeded, &dir)).unwrap();
+        let map = String::from_utf8_lossy(&map);
+        let refused = selected_refusals(product, &plan_of(product), &map);
+        assert_eq!(
+            refused,
+            [format!(
+                "{product} holds the step of opcode `Filter`, which its plan does not use"
+            )]
+        );
+        bytes.push(examples.join(seeded).metadata().unwrap().len());
+    }
+    let over = bytes[1] - bytes[0];
+    println!("PRODUCT seeded calls over seeded state: {over} B");
+    assert!(over <= CALLS_OVER_STATE, "{over} B");
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "builds and runs release products on arm64 macOS"]
 fn hello_and_text_free_products_on_both_engines() {
@@ -226,6 +338,8 @@ fn hello_and_text_free_products_on_both_engines() {
         ("exact-core-cost", "hello_interim", Some("launch_interim")),
         ("exact-core-link", "product_flex", None),
         ("exact-core-link", "product_scroll", None),
+        ("exact-core-link", "product_state", None),
+        ("exact-core-link", "product_calls", None),
         ("exact-core-cost", "notes_core", None),
         ("exact-core-cost", "notes_interim", None),
     ] {
@@ -243,10 +357,13 @@ fn hello_and_text_free_products_on_both_engines() {
         // container and a pressable without a destination, the flex product the first,
         // Hello and the scroll product neither.
         if example.ends_with("core") || example.starts_with("product_") {
-            for (family, users) in SELECTED {
-                let used = users.contains(&example);
-                assert_eq!(map.contains(family), used, "{example}: {family}");
-            }
+            let refused = selected_refusals(example, &plan_of(example), &map);
+            assert!(refused.is_empty(), "{refused:#?}");
+        }
+        // The leaf crate of the roster's bodies is held only by a product that calls one.
+        let leaf = by.iter().any(|f| f.0 == "exact_stdlib");
+        if example != "notes_interim" && example != "hello_interim" {
+            assert_eq!(leaf, example == "product_calls", "{example}: exact_stdlib");
         }
         if example == "hello_core" {
             assert!(
@@ -255,6 +372,13 @@ fn hello_and_text_free_products_on_both_engines() {
             );
         }
     }
+    // What the calls product pays for its nine functions is a ratchet.
+    let over = over_state("product_calls");
+    println!("PRODUCT calls over state: {over} B");
+    assert!(
+        over <= CALLS_OVER_STATE,
+        "the calls product is {over} B over the state product, above {CALLS_OVER_STATE} B"
+    );
 }
 
 #[test]
