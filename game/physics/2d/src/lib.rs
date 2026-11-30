@@ -93,6 +93,9 @@ pub struct StepReport {
     pub active_bodies: u64,
     pub manifolds: u64,
     pub points: u64,
+    /// Pairs the advance budget ended before the sweep certified, accepted
+    /// with their paths unchanged (LLP 1188 D4).
+    pub uncertified_prescribed: u64,
 }
 /// What a step did that only a tool reads. None of it is saved or a function
 /// of the saved state: a world loaded, forked or rolled back reports

@@ -145,6 +145,13 @@ impl Body {
     pub fn centre_offset(&self) -> V {
         self.rot.rotate(vec3(self.mass.local_centre))
     }
+    pub(crate) fn angular_component(&self) -> f32 {
+        self.spin
+            .x
+            .abs()
+            .max(self.spin.y.abs())
+            .max(self.spin.z.abs())
+    }
     pub fn origin(&self) -> V {
         self.pose.translation
     }

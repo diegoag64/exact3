@@ -9,6 +9,7 @@ pub(crate) fn finalize(
     let l = *w.resource::<Limits>();
     let mut report = StepReport {
         scalar_visits: s.visits,
+        uncertified_prescribed: s.ccd.uncertified_prescribed,
         ..StepReport::default()
     };
     let mut work = Work::default();

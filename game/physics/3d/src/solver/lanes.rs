@@ -1169,7 +1169,7 @@ pub(crate) mod check {
         }
 
         /// The held supports' relaxation on the reference's rows and bodies.
-        pub(crate) fn held(&mut self, ccd: &crate::ccd::Drift, vels: &[BodyVel]) {
+        pub(crate) fn held(&mut self, ccd: &mut crate::ccd::Drift, vels: &[BodyVel]) {
             let (rows, points) = (&self.rows, &self.points);
             let load = |r: usize| rows[r].bears_load(&points[r]);
             ccd.relax_held_supports(&mut self.bodies, rows, |k| k, load);

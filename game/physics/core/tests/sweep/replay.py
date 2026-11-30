@@ -7,6 +7,7 @@ from controls import check as check_controls
 import hashlib
 import csv
 import json
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -17,6 +18,14 @@ HERE = Path(__file__).resolve().parent
 GAME = HERE.parents[3]
 TOLERANCE = 4.66e-10
 SHORT = {
+    **{(d, "incident_product"): [0, 1, 2, 3, 5, 8, 13, 21, 742] for d in (2, 3)},
+    **{(d, "touching_product"): [0, 1, 5, 8, 14, 19, 209, 368, 2543, 4514, 8030] for d in (2, 3)},
+    **{(d, "prescribed_rotating_arms"): [0, 44] for d in (2, 3)},
+    **{(d, "parallel_corridors"): [5, 8, 13] for d in (2, 3)},
+    **{(d, "successive_carriers"): list(range(8)) for d in (2, 3)},
+    **{(d, "coordinate_endpoints"): [0, 1, 2, 3, 42] for d in (2, 3)},
+    **{(d, "contact_product"): [*range(24), 2552] for d in (2, 3)},
+    **{(d, "coarse_world_coordinates"): [0, 6, 9] for d in (2, 3)},
     (2, "prescribed_corridors"): [0, *range(24, 36)],
     (3, "prescribed_corridors"): [0, *range(24, 36)],
     (2, "thin_prescribed_solids"): [0, 1, 6, 7],
@@ -42,6 +51,29 @@ CLEAR_HOLDS = {
         (1, 0.054999999701976776 if seed < 9 else 0.10999999940395355, "0/1/1")
     for tier in (2, 3) for seed in range(6, 12)
 }
+# At each of these stops the next binary32 clock has material beyond the
+# resting band. The reader independently requires both adjacent placements.
+for seeds, gap, site in [
+    ([2552, 2606, 8996, 15602], 0.007089048624038696, "0/5/2"),
+    ([4136, 10742, 17132, 17186], 0.0071845948696136475, "0/5/2"),
+    ([11003, 17393], 0.01827645268364303, "0/1/1"),
+]:
+    for seed in seeds:
+        CLEAR_HOLDS[3, "contact_product", seed, 1] = 1, gap, site + "@grid"
+for tier in (2, 3):
+    CLEAR_HOLDS[tier, "coordinate_endpoints", 42, 1] = 1, 0.03058116499178623, "0/2/2@grid"
+
+# A stopped root keeps this witness only while the blocking material is live.
+for tier, gap, site, seeds in [
+    (3, 0.02344697541635865, "0/1/1", [8327, 14771, 14825]),
+    (3, 0.023447003859963123, "0/1/1", [1829]),
+    (3, 0.023845456695006595, "0/1/1", [3431, 3485, 9929, 16427]),
+    (3, 0.03125, "0/1/1", [209, 6707, 13151, 13205]),
+    (3, 0.03125, "0/2/1", [5069, 11567, 18011, 18065]),
+]:
+    for seed in seeds:
+        CLEAR_HOLDS[tier, "touching_product", seed, 1] = 1, gap, site + "@grid"
+
 
 
 def fixtures():
@@ -103,10 +135,18 @@ def run_batch(args):
             name = "sweep_families::" + family
         else:
             name = "sweep_families::generated::" + family
-        proc = subprocess.run([binaries[tier], name, "--exact", "--ignored", "--test-threads=1"],
+        proc = subprocess.run([binaries[tier], name, "--exact", "--ignored", "--nocapture", "--test-threads=1"],
                               env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        bad_law = set(map(int, re.findall(r"product-law (\d+)", proc.stdout)))
         if proc.returncode != 0:
-            raise RuntimeError(f"{tier}D {family} {seeds}: {proc.stdout}")
+            if bank != "product":
+                raise RuntimeError(f"{tier}D {family} {seeds}: {proc.stdout}")
+            if len(seeds) > 1:
+                mid = len(seeds) // 2
+                return [row for part in (seeds[:mid], seeds[mid:])
+                        for row in run_batch((tier, bank, family, div, part, root, judge, binaries))]
+            print(f"{tier}D {family} {seeds}: {proc.stdout}", flush=True)
+            return [(tier, bank, family, seeds[0], div, 0, 0., -1, -1, -1, 0, 0., "fixture-failed")]
         stems = [str(Path(folder) / f"{seed}-{div}") for seed in seeds]
         replay = subprocess.check_output([judge, *stems], text=True)
         rows = []
@@ -114,7 +154,11 @@ def run_batch(args):
         if len(lines) != len(stems):
             raise RuntimeError(f"expected {len(stems)} replay rows, got {len(lines)}")
         for seed, stem, line in zip(seeds, stems, lines):
-            path, ticks, excess, tick, sub, sample, holds, gap, location = line.split()
+            path, ticks, excess, tick, sub, sample, holds, gap, location, *status = line.split()
+            if seed in bad_law:
+                status.append("law")
+            if status:
+                location += "/" + "/".join(status)
             if path != stem:
                 raise RuntimeError("replay returned a different scene")
             rows.append((tier, bank, family, seed, div, int(ticks), float(excess), int(tick),
@@ -144,12 +188,17 @@ def main():
         subprocess.run([built["sanity"]], check=True)
         check_controls(judge,root)
         work = []
+        products = set()
         for row in csv.DictReader((HERE / "families.csv").read_text().splitlines()):
             tier, family, bank, count = int(row["tier"]), row["family"], row["set"], int(row["cases"])
             if opts.family and family != opts.family or opts.tier and opts.tier != tier:
                 continue
+            if bank == "product":
+                products.add((tier, family))
             if opts.seeds:
                 ids = list(map(int, opts.seeds.split(",")))
+            elif bank == "product" and (opts.small or opts.long):
+                ids = list(range(count if opts.long else min(count, 256)))
             elif opts.small or opts.long:
                 ids = list(range(count // 4 if opts.small and bank == "seeded" else count))
             else:
@@ -191,7 +240,8 @@ def main():
             expected = {key for key in CLEAR_HOLDS
                         if (not opts.tier or key[0] == opts.tier)
                         and (not opts.family or key[1] == opts.family)
-                        and (not opts.seeds or key[2] in map(int, opts.seeds.split(",")))}
+                        and (not opts.seeds or key[2] in map(int, opts.seeds.split(",")))
+                        and (not opts.small or opts.seeds or key[:2] not in products or key[2] < 256)}
             for key in sorted(expected - seen_pins):
                 print("missing clear-hold witness", *key)
                 failed += 1

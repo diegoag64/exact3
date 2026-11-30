@@ -208,7 +208,8 @@ pub(super) fn bounce_point_2d(
 impl Row {
     /// A solved support can transmit the normal impulse of a simultaneous hold.
     pub(crate) fn bears_load(&self) -> bool {
-        self.touching
+        self.swept
+            && self.joint.is_none()
             && (0..self.count)
                 .any(|i| array(self.j)[i] > 0. && array(self.geometric_gap)[i] <= self.depth)
     }

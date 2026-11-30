@@ -615,7 +615,18 @@ fn attempt(
                 .map_or(V::ZERO, |(m, _)| {
                     ccd::Drift::approach(a, i, b, j, vec2(m.normal))
                 });
-            let test = || patch(&a.placed.part(i), &b.placed.part(j), approach);
+            // Where the coordinates' spacing exceeds the slop, a swept pair's
+            // witnesses are placed about the first root (D4: coarse
+            // coordinates), so neither arm nor gap loses a body's extent.
+            let o = a.body.origin();
+            let coarse = o.x.abs().max(o.y.abs()) * f32::EPSILON > c.slop;
+            let about = (swept && coarse)
+                .then(|| [(a, i), (b, j)].map(|(p, k)| p.parts.placed_about(&p.body, k, o)));
+            let test = || match &about {
+                Some([(ga, ia), (gb, ib)]) => patch(&ga.part(*ia), &gb.part(*ib), approach),
+                None => patch(&a.placed.part(i), &b.placed.part(j), approach),
+            };
+            let shift = if about.is_some() { o } else { V::ZERO };
             #[cfg(test)]
             {
                 if repeat_patch {
@@ -728,8 +739,21 @@ fn attempt(
                 }
             });
             for (i, pt) in p.points[..p.count].iter().enumerate() {
-                r.anchors[0][i] = unrotate(a.body.rot, (pt.a - a.body.p) - p.n * r.disc_radius[0]);
-                r.anchors[1][i] = unrotate(b.body.rot, (pt.b - b.body.p) + p.n * r.disc_radius[1]);
+                // Where the placement's spacing exceeds a thousandth of a
+                // swept disc's radius, its anchor is its core, `R * (a - c)`
+                // of D2, not the rounded point.
+                let core = |end: usize, point: V, body: &Body, out: V| {
+                    let radius = r.disc_radius[end];
+                    let far = body.p.x.abs().max(body.p.y.abs()) * f32::EPSILON;
+                    let p = body.p - shift;
+                    if swept && radius != 0. && far > 1e-3 * radius {
+                        pt.core[end] - p
+                    } else {
+                        (point - p) + out * r.disc_radius[end]
+                    }
+                };
+                r.anchors[0][i] = unrotate(a.body.rot, core(0, pt.a, &a.body, -p.n));
+                r.anchors[1][i] = unrotate(b.body.rot, core(1, pt.b, &b.body, p.n));
                 if let Some(((m, _), (v, _))) = seed {
                     let features = &m.features[..usize::from(m.count).min(2)];
                     let found = if features.get(i) == Some(&pt.feature) {

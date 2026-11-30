@@ -85,6 +85,12 @@ fn install_hull(w: &mut World, e: Entity, h: Vec3) {
     );
 }
 
+fn spin_value(v: &Velocity) -> f32 {
+    v.angular[2]
+}
+fn vertical_segment(_: &mut World, _: Entity) {
+    unreachable!()
+}
 fn chain(_: &mut World, _: Entity, _: f32) {
     unreachable!()
 }

@@ -103,7 +103,7 @@ fn roll(rolls: &mut [Roll], rows: &[Row], i: usize, b: &mut [Body]) -> u64 {
 /// and a packed row's impulses and gaps in its pack.
 type Live<'a> = (bool, &'a [Group], &'a [lanes::Pack], &'a [lanes::PackAux]);
 fn relax_held(
-    ccd: &ccd::Drift,
+    ccd: &mut ccd::Drift,
     (wide, groups, packs, aux): Live,
     rows: &[Row],
     points: &[RowPoints],
@@ -427,6 +427,9 @@ impl SolverScratch {
             self.ccd.responses.clear();
             self.ccd.audit.clamps.clear();
             self.ccd.audit.redirections.clear();
+            if let Some(samples) = &mut self.ccd.audit.law {
+                samples.clear();
+            }
         }
         if let Some(pushes) = &mut self.pushes {
             pushes.clear();
@@ -443,6 +446,7 @@ impl SolverScratch {
         self.ccd.progress.reset();
         self.ccd.discovered.clear();
         self.ccd.clamped = 0;
+        self.ccd.uncertified_prescribed = 0;
     }
     /// Solve the step's rows. `room` is the scratch the step's admission leaves:
     /// the batched walk runs when its storage fits there, the row walk otherwise.
@@ -922,11 +926,11 @@ impl SolverScratch {
             }
             if self.ccd.holds_supports() {
                 let live = (wide, &groups[..], &packs[..], &pack_aux[..]);
-                relax_held(&self.ccd, live, rows, scalar_points, b, vels);
+                relax_held(&mut self.ccd, live, rows, scalar_points, b, vels);
             }
             #[cfg(physics_lanes_check)]
             if wide {
-                shadow.held(&self.ccd, vels);
+                shadow.held(&mut self.ccd, vels);
             }
             // A watched step reports each substep's positive normal impulses.
             if let Some(pushes) = &mut self.pushes {
@@ -944,6 +948,11 @@ impl SolverScratch {
             }
             #[cfg(physics_lanes_check)]
             shadow.finish(rows);
+        }
+        if d.swept_colliders != 0 {
+            for body in b.iter() {
+                body.check_sweep_domain(h, f32::INFINITY)?;
+            }
         }
         if let Some((pushes, swept)) = self.pushes.as_mut().zip(self.ccd.pushed.as_mut()) {
             pushes.append(swept);

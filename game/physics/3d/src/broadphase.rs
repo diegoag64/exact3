@@ -76,6 +76,9 @@ impl Proxy {
             (parts.turn(centre), parts.reach(centre))
         };
         body.radius = check_finite(radius)?;
+        if body.rigid.ccd_mode & !NO_SLEEP == CcdMode::SWEPT {
+            body.check_sweep_domain(c.dt / c.substeps as f32, parts.solid_radius())?;
+        }
         let placed = parts.placed(&body);
         let mut proxy = Self {
             id: EntityKey::from_entity(e),
@@ -920,7 +923,7 @@ impl Derived {
         self.visit(1);
         let q = self.get(j)?;
         (p.body.id != q.body.id && bound.intersects(&q.bound) && p.allows(q))
-            .then(|| Pair::new(p.id, q.id).unwrap())
+            .then(|| Pair::new(p.id, q.id).unwrap_or_else(|_| unreachable!()))
     }
     pub fn neighbors(&self, id: u32, include: impl Fn(u32) -> bool, out: &mut Vec<Pair>) {
         #[cfg(test)]

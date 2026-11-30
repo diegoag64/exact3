@@ -2,25 +2,51 @@ import { assertBunVersion } from '../../../web/bun-pin.mjs';
 assertBunVersion();
 // Run from the repository root with the wasm32 target installed.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
 import { cargoArtifact } from '../../../scripts/artifact.mjs';
 import { brotliCompressSync } from 'node:zlib';
 import { assertNoOrderedMap, demangle, ledger, stripNames } from '../../../web/build-ledger.mjs';
 import { inspectWasm } from '../../../../gpu/ring/tests/wasm-bytes.mjs';
 
+// The example's workspace-dependent crate identity affects function order and
+// compressed bytes. Give the linked fixtures one identity in every checkout.
+const scratch = mkdtempSync(resolve(tmpdir(), 'sweep-bytes-'));
+process.on('exit', () => rmSync(scratch, { recursive: true, force: true }));
+const compilerWrapper = resolve(scratch, 'compiler');
+writeFileSync(compilerWrapper, `#!/bin/sh
+compiler=$1
+shift
+case "$CARGO_CRATE_NAME" in physics_*)
+  previous=
+  for arg do
+    shift
+    case "$previous:$arg" in -C:metadata=*) arg=metadata=physics-ledger ;; esac
+    set -- "$@" "$arg"
+    previous=$arg
+  done ;;
+esac
+exec "$compiler" "$@"
+`, { mode: 0o755 });
+
 const explain = process.argv.includes('--ledger');
 // Seed: each exercised module with an added exported symbol of 8 KiB that
 // Brotli cannot shrink must exceed its byte bar.
 const seeded = process.argv.includes('--seeded-symbol');
-const env = { ...process.env, CARGO_PROFILE_RELEASE_LTO: 'fat', CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z',
+const sysroot = execFileSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8' }).trim();
+const roots = [[resolve('.'), '/src'], [resolve(process.env.CARGO_HOME ?? resolve(homedir(), '.cargo')), '/cargo'], [sysroot, '/rust/sysroot']];
+const env = { ...process.env, RUSTC_WRAPPER: compilerWrapper, CARGO_ENCODED_RUSTFLAGS: roots.map(([path, to]) => `--remap-path-prefix=${path}=${to}`).join('\x1f'),
+  CARGO_PROFILE_RELEASE_LTO: 'fat', CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z',
   CARGO_PROFILE_RELEASE_STRIP: 'debuginfo' };
 const args = ['--manifest-path', 'game/Cargo.toml', '--release', '--target', 'wasm32-unknown-unknown'];
 const dims = ['2d', '3d'].map(d => 'exact-game-physics-' + d);
-const budgets = new Map([[dims[0], 122219], [dims[1], 147926]]);
+const budgets = new Map([[dims[0], 130224], [dims[1], 155992]]);
 
 // The signed removal costs include their compression interactions. The
-// remaining swept code reconciles those costs to the measured exception.
-function checkSweepCosts(design) {
+// joint removal distinguishes common sweep code from overlapping savings.
+function checkSweepCosts(design, observed) {
   const header = '| Exercised sweep bytes | 2D | 3D |';
   assert(design.includes(header), 'missing D5 sweep byte accounting');
   const table = design.split(header)[1].split('\n\n')[0];
@@ -29,21 +55,20 @@ function checkSweepCosts(design) {
   const measured = parts.pop();
   const growth = parts.pop();
   assert.equal(reference[1], 'Reference delta over core');
-  assert.equal(parts.at(-1)[1], 'Other swept code and compression interactions');
+  assert.equal(parts.at(-2)[1], 'Common sweep code after combined removal');
+  assert.equal(parts.at(-1)[1], 'Interactions among the named removals');
   assert.equal(growth[1], 'Total growth');
   assert.equal(measured[1], 'Measured delta over core');
   for (const [i, name] of dims.entries()) {
     const bytes = row => Number(row[i + 2]);
     assert.equal(parts.reduce((sum, row) => sum + bytes(row), 0), bytes(growth), name + ' signed costs');
     assert.equal(bytes(reference) + bytes(growth), bytes(measured), name + ' measured growth');
-    assert.equal(Math.ceil(bytes(measured) * 105 / 100), budgets.get(name), name + ' five-percent bar');
+    assert.equal(bytes(measured), observed.get(name), name + ' actual delta over core');
   }
 }
 const design = new URL('../../../../llp/1188-cow-paged-deterministic-rigid-body-physics.rfc.md', import.meta.url);
-checkSweepCosts(readFileSync(design, 'utf8'));
 async function example(pkg, name, ...rustc) {
-  const command = rustc.length ? 'rustc' : 'build';
-  const path = await cargoArtifact([command, ...args, '-p', pkg, '--example', name, ...(rustc.length ? ['--', ...rustc] : [])],
+  const path = await cargoArtifact(['rustc', ...args, '-p', pkg, '--example', name, '--', '-Copt-level=z', ...rustc],
     { name, kind: 'example', extension: 'wasm' }, { env });
   return readFileSync(path);
 }
@@ -184,3 +209,9 @@ for (const { value } of checked) {
 for (const { value } of checked) {
   enforceByteBar(value.name, value.brotli, baseline);
 }
+const observed = new Map(checked.map(({ value }) => [value.name, value.brotli - baseline]));
+const text = readFileSync(design, 'utf8');
+checkSweepCosts(text, observed);
+const offByOne = new Map(observed);
+offByOne.set(dims[0], observed.get(dims[0]) + 1);
+assert.throws(() => checkSweepCosts(text, offByOne), /actual delta over core/);

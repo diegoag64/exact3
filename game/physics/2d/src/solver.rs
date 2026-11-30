@@ -287,7 +287,7 @@ fn run_solve_pass(
 /// row's impulses and gaps in its pack.
 #[allow(clippy::too_many_arguments)]
 fn relax_held(
-    ccd: &crate::ccd::Drift,
+    ccd: &mut crate::ccd::Drift,
     wide: bool,
     groups: &[Group],
     (packs, aux): (&[lanes::Pack], &[lanes::PackAux]),
@@ -494,6 +494,9 @@ impl SolverScratch {
             self.ccd.responses.clear();
             self.ccd.audit.clamps.clear();
             self.ccd.audit.redirections.clear();
+            if let Some(samples) = &mut self.ccd.audit.law {
+                samples.clear();
+            }
         }
         if let Some(pushes) = &mut self.pushes {
             pushes.clear();
@@ -510,6 +513,7 @@ impl SolverScratch {
         self.ccd.progress.reset();
         self.ccd.discovered.clear();
         self.ccd.clamped = 0;
+        self.ccd.uncertified_prescribed = 0;
     }
     pub fn solve(&mut self, w: &World, d: &Derived, room: u64) -> Result<(), StepError> {
         profile_start!(islands);
@@ -923,11 +927,11 @@ impl SolverScratch {
             }
             if self.ccd.holds_supports() {
                 let live = (&packs[..], &pack_aux[..]);
-                relax_held(&self.ccd, wide, groups, live, rows, sequence, b, vels);
+                relax_held(&mut self.ccd, wide, groups, live, rows, sequence, b, vels);
             }
             #[cfg(physics_lanes_check)]
             if wide {
-                shadow.held(&self.ccd, sequence, vels, poses);
+                shadow.held(&mut self.ccd, sequence, vels, poses);
             }
             // A watched step reports each substep's positive normal impulses.
             if let Some(pushes) = &mut self.pushes {
@@ -944,6 +948,11 @@ impl SolverScratch {
             }
             #[cfg(physics_lanes_check)]
             shadow.finish(rows);
+        }
+        if d.swept_colliders != 0 {
+            for body in b.iter() {
+                body.check_sweep_domain(h, f32::INFINITY)?;
+            }
         }
         if let Some((pushes, swept)) = self.pushes.as_mut().zip(self.ccd.pushed.as_mut()) {
             pushes.append(swept);

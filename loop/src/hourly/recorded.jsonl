@@ -1119,6 +1119,8 @@
 {"command":"cargo test --release -p exact-layout-block --test bounded_runs -- --include-ignored --test-threads=1 --nocapture","seconds":95.54,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-layout-unit --test unit_throughout -- --include-ignored --nocapture","seconds":4.751,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-layout-unit --test unit_throughout","seconds":0.096,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"DRAWN_SEEDS=0..200000 DRAWN_OUTSIDE=0..20000 DRAWN_THREADS=8 cargo test --release --manifest-path game/Cargo.toml -p exact-game-physics-2d -p exact-game-physics-3d --test drawn -- --ignored --exact drawn::wide --nocapture","seconds":208.213,"build_seconds":8.446,"evidence":"measured"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-physics-2d -p exact-game-physics-3d --test drawn","seconds":0.411,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-partition-writer","seconds":2.892,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test --locked --release -p exact-layout-corpus --bin exact-layout-corpus -p exact-layout-parity --test parity pinned_grid_fractional_ -- --ignored --nocapture --test-threads=1","seconds":16.966892,"build_seconds":73.092251,"evidence":"measured"}
 {"command":"cargo test --release -p exact-store-conformance -p exact-store-file-host next_races -- --ignored --nocapture","seconds":195.0,"build_seconds":0.0,"evidence":"apportioned"}

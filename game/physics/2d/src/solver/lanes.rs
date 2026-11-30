@@ -408,7 +408,7 @@ impl Pack {
 
     /// Whether lane `k`'s row bears load, as `Row::bears_load` reads it.
     pub(crate) fn bears_load(&self, aux: &PackAux, k: usize) -> bool {
-        aux.touching[k]
+        self.swept[k] != 0
             && (0..aux.counts[k] as usize)
                 .any(|p| self.j[p].0[k] > 0. && aux.geom_gap[k][p] <= self.depth.0[k])
     }
@@ -934,7 +934,7 @@ pub(crate) mod check {
         /// The held supports' relaxation on the reference's rows and bodies.
         pub(crate) fn held(
             &mut self,
-            ccd: &crate::ccd::Drift,
+            ccd: &mut crate::ccd::Drift,
             sequence: &[usize],
             vels: &[BodyVel],
             poses: &[BodyPose],
