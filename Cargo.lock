@@ -2355,6 +2355,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-partition-writer"
+version = "0.1.0"
+dependencies = [
+ "contract-analyze",
+ "contract-lower",
+ "contract-syntax",
+ "contract-types",
+ "exact-collection",
+ "exact-collection-api",
+ "exact-collection-door",
+ "exact-engine-api",
+ "exact-engine-interim",
+ "exact-engine-origin",
+ "exact-plan",
+ "exact-runner",
+ "exact-store-api",
+ "exact-store-file-host",
+ "exact-store-memory",
+ "exact-store-sqlite",
+ "tempfile",
+]
+
+[[package]]
 name = "exact-pkg-age-range"
 version = "0.1.0"
 dependencies = [

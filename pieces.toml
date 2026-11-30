@@ -1099,6 +1099,17 @@ grow = [
 ]
 
 [[piece]]
+path = "engine/partition-writer"
+check = "cargo test -p exact-partition-writer"
+seeded = "cargo test -p exact-partition-writer seeded_"
+interface = "engine/partition-writer/src/lib.rs"
+# The one writer of a partition's directory (LLP 1172.026.006 §9 patch 4): the epoch a
+# launch takes, one posted edit at a time, idle maintenance and a reopen at the same epoch.
+# Under the 420 lines §9 plans for the native carrier.
+ceiling = 209
+grow = []
+
+[[piece]]
 path = "loop"
 check = "cargo test -p exact-loop"
 seeded = "cargo test -p exact-loop seeded_failure_fails_every_cargo_unit -- --ignored"
