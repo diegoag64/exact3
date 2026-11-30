@@ -44,6 +44,7 @@ pub(super) struct Probe<S> {
     store: S,
     pub(super) seed: Seed,
     stop: Cell<Option<(usize, Stop)>>,
+    commit_failure: Option<Refusal>,
     pub(super) calls: RefCell<Vec<Call>>,
 }
 
@@ -53,6 +54,7 @@ impl<S: Store> Probe<S> {
             store,
             seed,
             stop: Default::default(),
+            commit_failure: None,
             calls: Default::default(),
         }
     }
@@ -186,14 +188,25 @@ impl<S: Store> Store for Probe<S> {
 
     fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
         let index = self.log(Call::Commit(durability, batch.entries().count()));
-        self.cut(index, Stop::Before)?;
-        self.commit_seed(batch, durability)?;
-        self.cut(index, Stop::After)
+        if let Some(error) = &self.commit_failure {
+            return Err(error.clone());
+        }
+        let result = self
+            .cut(index, Stop::Before)
+            .and_then(|()| self.commit_seed(batch, durability))
+            .and_then(|()| self.cut(index, Stop::After));
+        if let Err(error @ Refusal::HostFailure(_)) = &result {
+            self.commit_failure = Some(error.clone());
+        }
+        result
     }
 
     fn maintain(&mut self) -> Result<bool, Refusal> {
-        self.log(Call::Maintain);
-        self.store.maintain()
+        let index = self.log(Call::Maintain);
+        self.cut(index, Stop::Before)?;
+        let owed = self.store.maintain()?;
+        self.cut(index, Stop::After)?;
+        Ok(owed)
     }
 
     fn space(&self) -> Result<Space, Refusal> {

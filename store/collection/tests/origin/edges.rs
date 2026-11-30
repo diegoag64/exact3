@@ -73,8 +73,10 @@ fn only_a_strict_return_answers_committed() {
         } else {
             zero
         };
-        assert_eq!(OriginPort::open(&mut engine, APP, NAME), Ok(expected));
-        assert_eq!(engine.head(), Ok(expected));
+        assert_eq!(
+            OriginPort::open(&mut engine, APP, NAME),
+            Err(OriginRefusal::RecoveryRequired)
+        );
         drop(engine);
         let mut engine = Engine::new_origin(&SCHEMA, store(&dirs), APP, NAME).unwrap();
         assert_eq!(OriginPort::open(&mut engine, APP, NAME), Ok(expected));
@@ -222,7 +224,7 @@ fn identical_put_and_absent_remove_have_recoverable_successors() {
             assert_eq!(real.edit(edit), EditDelivery::Reconcile { op });
             assert_eq!(
                 OriginPort::open(&mut real, APP, "other"),
-                Err(OriginRefusal::Descriptor)
+                Err(OriginRefusal::RecoveryRequired)
             );
             assert_eq!(real.head(), Err(OriginRefusal::RecoveryRequired));
             drop(real);

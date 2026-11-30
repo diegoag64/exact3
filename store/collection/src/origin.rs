@@ -157,6 +157,9 @@ impl<S: Store> OriginPort for Engine<'_, S> {
     fn open(&mut self, app_id: &str, name: &str) -> Result<OriginHead, OriginRefusal> {
         use OriginRefusal::*;
         let origin = self.selected_origin()?;
+        if self.uncertain.get() {
+            return Err(RecoveryRequired);
+        }
         if origin.names != (app_id, name) {
             return Err(Descriptor);
         }
@@ -175,7 +178,6 @@ impl<S: Store> OriginPort for Engine<'_, S> {
                 .map_err(store_reason)?;
         }
         self.selected_origin()?.blocked.set(None);
-        self.uncertain.set(false);
         Ok(head)
     }
 
