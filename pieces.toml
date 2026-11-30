@@ -4053,7 +4053,7 @@ seeded = "cargo test -p exact-sync-door"
 interface = "sync/door/src/lib.rs"
 # The synced partition's side of the collection door (LLP 1203.000 §6.1).
 ceiling = 602
-grow = []
+grow = [[21, "A kept refusal dismissed through the door, with its answers at retirement (28), less the order check the writer now makes (7)"]]
 
 [[piece]]
 path = "js/builtins/structured-clone"
