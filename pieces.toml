@@ -4009,7 +4009,7 @@ seeded = "cargo test -p exact-sync-api seeded_"
 interface = "sync/api/src/lib.rs"
 # The owner's calls and the session of LLP 1203.000 §10: version 1's records, a port and a logic.
 ceiling = 1145
-grow = [[67, "A commit refused as busy is its own answer of the port, the owner and each session call, and recovery goes on with the owner that kept its authority"]]
+grow = [[67, "A commit refused as busy is its own answer of the port, the owner and each session call, and recovery goes on with the owner that kept its authority"], [32, "A read of the view from a place in key order, through the logic, the owner and the session"]]
 
 [[piece]]
 path = "sync/client"
@@ -4018,7 +4018,7 @@ seeded = "cargo test -p exact-sync-search seeded_"
 interface = "sync/api/src/owner.rs"
 # The client logic of LLP 1203.000 §3.3. Its seeds are the search's changed clients.
 ceiling = 548
-grow = []
+grow = [[188, "A read's slice of the view over an interface to the confirmed rows, with the rule written once for both folds"]]
 
 [[piece]]
 path = "sync/search"

@@ -22,8 +22,8 @@ use exact_collection_door::{
 };
 use exact_store_api::{Epoch, Refusal, StoreDirectory};
 use exact_sync_api::{
-    Availability, CallError, Dismissed, Failure, Handle, Installed, Intent, Poll, Stopped, ViewRow,
-    Write, Written,
+    Availability, CallError, Dismissed, Failure, Handle, Installed, Intent, Poll, Start, Stopped,
+    ViewRow, Write, Written,
 };
 use exact_sync_device::{Error, Table};
 use exact_sync_writer::{Answer, Held, Partition, Posted, Refused, Reply, Work, Writer};
@@ -540,9 +540,8 @@ impl<'a, D: StoreDirectory, C> Door<'a, D, C> {
         if limit == 0 || matches!(from, Cut::High) {
             return Ok(window);
         }
-        let view = self.writer.window().ok_or(OriginRefusal::Damaged)?;
         let start = match from {
-            Cut::Low => 0,
+            Cut::Low => Start::Low,
             Cut::Before(position) | Cut::After(position) => {
                 let ([Value::Text(order)], [Value::Text(key)]) =
                     (position.order.as_slice(), position.key.as_slice())
@@ -550,17 +549,19 @@ impl<'a, D: StoreDirectory, C> Door<'a, D, C> {
                     unreachable!("the validated cut has one text in each component");
                 };
                 let after = order < key || (order == key && matches!(from, Cut::After(_)));
-                // The view is sorted by key bytes. The text encoding preserves that order.
-                view.partition_point(|row| {
-                    row.key.as_slice() < order.as_bytes() || (after && row.key == order.as_bytes())
-                })
+                if after {
+                    Start::After(order.as_bytes())
+                } else {
+                    Start::At(order.as_bytes())
+                }
             }
             Cut::High => unreachable!("high has no forward rows"),
         };
-        window.rows = view
+        window.rows = self
+            .writer
+            .read(start, limit)
+            .ok_or(OriginRefusal::Damaged)?
             .into_iter()
-            .skip(start)
-            .take(limit)
             .map(|row| self.present(row))
             .collect::<Result<_, _>>()?;
         Ok(window)

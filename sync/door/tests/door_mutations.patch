@@ -187,14 +187,15 @@ diff --git a/sync/door/src/lib.rs b/sync/door/src/lib.rs
 diff --git a/sync/door/src/lib.rs b/sync/door/src/lib.rs
 --- a/sync/door/src/lib.rs
 +++ b/sync/door/src/lib.rs
-@@ -421,7 +421,6 @@
-         window.rows = view
+@@ -559,7 +559,7 @@
+         };
+         window.rows = self
+             .writer
+-            .read(start, limit)
++            .read(start, usize::MAX)
+             .ok_or(OriginRefusal::Damaged)?
              .into_iter()
-             .skip(start)
--            .take(limit)
              .map(|row| self.present(row))
-             .collect::<Result<_, _>>()?;
-         Ok(window)
 # END M09_ignore_read_limit
 
 # BEGIN M10_run_install_out_of_order install_runs_between_the_reads_posted_around_it
@@ -525,15 +526,15 @@ diff --git a/sync/door/src/lib.rs b/sync/door/src/lib.rs
 diff --git a/sync/door/src/lib.rs b/sync/door/src/lib.rs
 --- a/sync/door/src/lib.rs
 +++ b/sync/door/src/lib.rs
-@@ -524,7 +524,7 @@
+@@ -548,7 +548,7 @@
                  else {
                      unreachable!("the validated cut has one text in each component");
                  };
 -                let after = order < key || (order == key && matches!(from, Cut::After(_)));
-+                let after = order == key && matches!(from, Cut::After(_));
-                 // The view is sorted by key bytes. The text encoding preserves that order.
-                 view.partition_point(|row| {
-                     row.key.as_slice() < order.as_bytes() || (after && row.key == order.as_bytes())
++                let after = (order == key && matches!(from, Cut::After(_)));
+                 if after {
+                     Start::After(order.as_bytes())
+                 } else {
 # END R4_ignore_cut_order_below_key
 
 # BEGIN R5_fold_cut_order_to_lowercase parity::replies_match_the_partition_writer_for_the_same_notes_script
@@ -541,15 +542,23 @@ diff --git a/sync/door/src/lib.rs b/sync/door/src/lib.rs
 diff --git a/sync/door/src/lib.rs b/sync/door/src/lib.rs
 --- a/sync/door/src/lib.rs
 +++ b/sync/door/src/lib.rs
-@@ -524,6 +524,8 @@
+@@ -540,6 +540,7 @@
+         if limit == 0 || matches!(from, Cut::High) {
+             return Ok(window);
+         }
++        let folded;
+         let start = match from {
+             Cut::Low => Start::Low,
+             Cut::Before(position) | Cut::After(position) => {
+@@ -548,6 +549,8 @@
                  else {
                      unreachable!("the validated cut has one text in each component");
                  };
-+                let folded = order.to_lowercase();
++                folded = order.to_lowercase();
 +                let order = &folded;
                  let after = order < key || (order == key && matches!(from, Cut::After(_)));
-                 // The view is sorted by key bytes. The text encoding preserves that order.
-                 view.partition_point(|row| {
+                 if after {
+                     Start::After(order.as_bytes())
 # END R5_fold_cut_order_to_lowercase
 
 # BEGIN R6_trim_the_title committed_is_strict_and_survives_relaunch
@@ -748,3 +757,19 @@ diff --git a/sync/door/src/lib.rs b/sync/door/src/lib.rs
                  Work::Dismiss {
                      handle,
 # END D8_dismiss_while_the_door_is_still_closed
+
+# BEGIN R10_read_after_as_at forward_reads_apply_pending_edits_and_respect_cuts_and_limits
+# First failing assertion: After(position("b")) at limit 3 must return only c.
+diff --git a/sync/door/src/lib.rs b/sync/door/src/lib.rs
+--- a/sync/door/src/lib.rs
++++ b/sync/door/src/lib.rs
+@@ -550,7 +550,7 @@
+                 };
+                 let after = order < key || (order == key && matches!(from, Cut::After(_)));
+                 if after {
+-                    Start::After(order.as_bytes())
++                    Start::At(order.as_bytes())
+                 } else {
+                     Start::At(order.as_bytes())
+                 }
+# END R10_read_after_as_at
