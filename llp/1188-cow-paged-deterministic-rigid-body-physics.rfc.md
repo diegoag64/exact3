@@ -3,7 +3,7 @@
 **Type:** RFC
 **Status:** Draft, 2026-11-26
 **Systems:** Game store, simulation, collision, spatial queries, replay, save migration, web byte ledger
-**Governs:** `game/physics/core/`, `game/physics/2d/`, `game/physics/3d/`
+**Governs:** `game/physics/core/`, `game/physics/2d/`, `game/physics/3d/`, `game/physics/heightfields/`, `game/physics/hulls/`
 **Related:** LLP 1172, LLP 1177.010, LLP 1183, LLP 1183.000, LLP 1183.001, LLP 1183.003, LLP 1183.005, LLP 1183.008.006, LLP 1183.008.010, LLP 1183.008.012, LLP 1183.008.020, LLP 1185.004
 
 ## Properties
@@ -38,7 +38,9 @@
 | `1188/clamp-motion` | The minimum-change linear response satisfies the active normal rates, and retained normal spin preserves axial angular momentum within the binary32 rounding bound (D4). | `cargo test --manifest-path game/physics/2d/Cargo.toml --lib clamp_law && cargo test --manifest-path game/physics/3d/Cargo.toml --lib clamp_law` | holds |
 | `1188/swept-ccd` | Bilateral swept motion passes the translating and rotating thin-body fixtures and publishes replay-stable ordered impacts (D4, D7). | `cargo test --manifest-path game/physics/3d/Cargo.toml --test sweep` | holds |
 | `1188/contact-owner` | The spatial fixtures check ordered pair publication, sensor reconciliation after a cold rebuild, child collider ownership and ordered swept impacts (D2, D7). | `cargo test --manifest-path game/physics/3d/Cargo.toml --test topology --test sweep` | unmeasured |
-| `1188/web-bytes` | The unused stripped wasm32 modules agree byte for byte. All modules instantiate, execute and pass the ordered-map symbol census. The exercised modules meet their byte bars, and each with an added symbol is refused (D5). | `bun game/physics/3d/tests/wasm-bytes.mjs --ledger --seeded-symbol` | holds |
+| `1188/sampled-terrain` | Each sampled grid seals to the specified mesh. An earlier save resumes the same 40 ticks, and a redirected sweep reaches clusters beyond its initial window (D4). | `cargo test --manifest-path game/physics/3d/Cargo.toml --test heightfield` | holds |
+| `1188/terrain-window` | The three-mover step at 256 and 2,048 cells visits at most 96 parts while active, asleep, rebuilding or reloaded (D4). | `cargo test --manifest-path game/physics/3d/Cargo.toml --lib heightfield_step_visits_parts_in_the_motion_window -- --include-ignored` | holds |
+| `1188/web-bytes` | The stripped core module is identical with unused physics libraries supplied or withheld, as is the ordinary spatial module with unused recipe libraries supplied or withheld. All modules instantiate, execute and pass the ordered-map symbol census. The exercised modules meet their byte bars, and each with an added symbol is refused (D5). | `bun game/physics/3d/tests/wasm-bytes.mjs --ledger --seeded-symbol` | holds |
 | `1188/cost-law` | At 8 and 64 units, piles, one waker and churn satisfy the phase ceilings in both tiers. The ordinary release ticks retain zero net heap bytes after warm-up (D6). | `cargo test --release --manifest-path game/physics/3d/Cargo.toml --lib work_laws -- --ignored` | holds |
 | `1188/runtime` | The release benchmark bounds spatial support density and scalar visits on every measured pile tick and requires a twice-stepped p50 at least 1.5 times the ordinary p50 (D8). | `cargo test --release --manifest-path game/physics/3d/Cargo.toml --test benchmark benchmark -- --include-ignored --nocapture --test-threads=1` | holds |
 | `1188/runtime-planar` | The release benchmark bounds planar contact density and constraint rows on every measured pile tick and requires a twice-stepped p50 at least 1.5 times the ordinary p50 (D8). | `cargo test --release --manifest-path game/physics/2d/Cargo.toml --test benchmark benchmark -- --include-ignored --nocapture --test-threads=1` | holds |
@@ -49,7 +51,7 @@ Store the continuation of a rigid-body simulation in the game store. Gather awak
 
 Adoption as the rigid tier (LLP 1183.000 C6, LLP 1183.003) waits for the web-byte and runtime targets. The crates are available for explicit registration in test fixtures.
 
-The first constraint is a bilateral distance joint. Both dimensions include primitive and sealed convex shapes, sensors, sleeping, speculative contacts and bilateral swept CCD. Both dimensions compose child colliders on a rigid root. Planar terrain includes one-sided chains. Spatial terrain is static triangle meshes. A height field is not offered. A field large enough to need one needs a part walk bounded by the body's window inside the step; it waits for a step that selects that walk by registration, so that a world without a field links none of it, byte for byte, and for the field to meet the sliding instrument, the mesh sweep corpus and the earlier-save fixture as meshes do. Dynamic concave meshes, deformables, articulations, cross-dimensional collisions and a parallel executor are outside the implementation scope.
+The first constraint is a bilateral distance joint. Both dimensions include primitive and sealed convex shapes, sensors, sleeping, speculative contacts and bilateral swept CCD. Both dimensions compose child colliders on a rigid root. Planar terrain includes one-sided chains. Spatial terrain includes static triangle meshes and sampled height fields. The field registration selects a step that walks clusters in each mover's window. Dynamic concave meshes, deformables, articulations, cross-dimensional collisions and a parallel executor are outside the implementation scope.
 
 The core crate defines the shared saved schemas, limits and registration.
 Its acceptance command is `cargo test --manifest-path game/physics/core/Cargo.toml`.
@@ -466,19 +468,22 @@ For an origin-containing simplex with fewer than four vertices, try supports in 
 
 **Static mesh.** Compute each oriented double-area component from the six exact binary64 products of the stored binary32 coordinates, retaining rounding residuals through cancellation. Reject zero area. Normalize in binary64 and round each component to binary32 once. This admits noncollinear slivers whose binary32 cross product vanished and refuses exactly collinear triangles even when their rounded binary32 cross product is nonzero. All 248 previously accepted repository tables seal. Of their 2,671,501 face normals, 6,509 differ numerically from the binary32 cross-product normal. The largest component movement is one ulp (at most 2⁻²⁴). Seal a triangle BVH, winding, edge neighbours, per-edge Voronoi regions, per-vertex active-region cones and front-side rules. Seal connected coplanar clusters in ascending triangle ordinal. A cluster uses its minimum triangle as representative. Admit a neighbour only if its normal has dot at least `1 - 1e-6` with the representative normal and every vertex is within `eps_len` of that representative plane, using the sealed mesh scale. This prevents transitive drift across a curved surface. The mesh subshape in `ManifoldKey` is the cluster ordinal. Triangle and local feature identity belong in sealed feature ordinals. Filter back-face hits and normals outside edge or vertex regions before reducing all hits for `(low, high, cluster_subshape)` together. A flat tessellated floor yields one patch across triangles. A floor and wall in the same mesh yield separate normals and manifolds. Read sidedness at a point inside the other shape: its centre, or the mean of a hull's vertices. Preserve that point up to one slop behind the cluster plane when the saved manifold for that pair and cluster has a front-facing normal; a sweep of the pair carries the same approach side, and a changed shape table drops it. A fresh query arriving through the back face supplies no support. A vertex or edge whose triangles all belong to one cluster, and a vertex with no open edge around it, is interior. A body meets an interior feature as it meets the faces around it: a round core at the point under it, held by the triangle whose face holds that point (a point outside every triangle of the cluster is met by an exposed feature at its true separation); a clipped box or hull by the corners of its face clipped by the cluster's triangles together, so a point the split between two triangles makes is no witness. A face and an interior feature are both named by the cluster's face, the representative's ordinal times seven plus six, so a body crossing a cluster keeps its features as on one surface; a saved manifold of a cluster whose feature names a face or an interior feature of one of its triangles is matched as that cluster's face, so a save from a build that named them by triangle keeps its warm start. An edge between two clusters keeps its Voronoi region, convex or concave, and an exposed rim its geometric separation.
 
+**Sampled terrain.** `TriMesh3D::heightfield(cells, origin, spacing, heights)` seals a static XZ grid. Samples are local Y coordinates, X first. Require positive cell counts with at most 65,536 cells in all and exactly one sample per grid vertex. Require finite positive spacing, strictly increasing stored positions on each axis, and all local coordinates within ±2²⁰. Form each axis coordinate in binary64, round once to binary32 and canonicalize signed zero. Split each cell from its least XZ corner to its greatest and wind both triangles upward. Only the upward side supplies support. Contacts and strikes resolve to the binary32 spacing of the placed coordinates. At a world height of 2²⁰ the spacing above the surface is ⅛ unit. The mesh seal supplies the normals, adjacency, cluster ordinals and saved representation.
+
+The optional `exact-game-physics-heightfields` crate selects the mesh walk at registration. The ordinary spatial step and kinematic push reporting use that registration. On the first use of a shape table, recover its grid axes and triangle-to-cluster map from the sealed geometry. This also admits earlier meshes with the same ordering. Project each partner's swept bounds into the placed grid, include rounding and slop, and visit clusters in ordinal order. Cold rebuilding seeks forward from its saved subshape ordinal. When a constraint or impact redirects a mover, include the cells its revised path reaches before committing. Indexes and windows contribute no saved bytes.
+
+Every spatial world calls the registered step kernel indirectly and uses the part walk in `step::part_walk`, the subshape seek in `cold_keys_in` and the path callback in `solve`. The ordinary walk visits all parts, resumes at the supplied ordinal and discards path reports. The ordinary spatial shipment has zero symbols from the heightfield recipe and mesh-window modules and stays within the 154,741-byte compressed delta over core.
+
 **Added hulls.** The crate `exact-game-physics-hulls` seals two hulls from a
 recipe through `AddedHulls`, implemented for `ConvexHull3D`. Each result is an
 ordinary sealed hull: saved, stepped, swept, queried and given mass as any
-authored hull is, with no marker, record or rule of its own. A world that
-seals neither does not depend on the crate and compiles none of its code;
-its step, authoring and query modules are byte for byte those of a build
-without it.
+authored hull is, with no marker, record or rule of its own. The shipment checks the ordinary spatial module with both recipe libraries supplied and withheld. Its stripped bytes agree, and the symbol census finds no hull recipe in the ordinary, authoring or query modules.
 
 `AddedHulls::prism(radius, half_height)` seals a right prism over a regular
-24-gon about local +Y, standing in for a cylinder. Its corners are on the
+24-gon about local +Y, standing in for a cylinder. The admitted convex paths use finite faces and edges or a point or segment with a spherical radius. None supplies the exact circular rim and flat caps together. Its corners are on the
 circle of `radius`, so the solid is short of that cylinder by at most
-`r * (1 - cos(pi/24))`, about `0.00855514 * r`, at the middle of each side;
-the caps are at the requested heights. Its mass comes from the hull path:
+`r * (1 - cos(pi/24))`, about `0.00855514 * r`, at the middle of each side, plus binary32 rounding.
+The caps are at the requested heights. Both dimensions must be positive and finite. Rescale a prism whose adjacent faces collapse or overflow in the hull seal. Its mass comes from the hull path:
 the centroid and products of inertia are zero to within rounding, and the
 moments agree with the prism's closed form to `2e-5`. Its sides are flat.
 Laid on one it rests there; laid unseated it rocks onto a side and stops at
@@ -496,7 +501,7 @@ order of a cloud seals the same bytes. Every sealed face lies within `2^-30`
 of the cloud's extent of its own plane, and every point of the cloud and of
 the hull is behind every face to within the same. More than 64 faces, a
 degenerate cloud and a cloud that cannot pass hull sealing are refused
-before publication.
+before publication. Reduce an over-budget cloud, replace any nonfinite coordinate and supply four distinct points spanning a resolved volume.
 
 For `P` supplied points, the support-plane work is at most
 `P * choose(P, 3)` point classifications. Deduplication compares at most

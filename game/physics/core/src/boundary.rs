@@ -283,8 +283,21 @@ pub fn sort_unique_pairs(items: &mut Vec<Pair>, tmp: &mut Vec<Pair>, counts: &mu
 pub fn cold_keys(
     state: RebuildState,
     quota: u32,
+    find_low: impl FnMut(EntityKey) -> Option<EntityKey>,
+    candidate: impl FnMut(Pair) -> Option<(Pair, [usize; 2], Option<u32>)>,
+    out: &mut Vec<ManifoldKey>,
+) -> Option<ManifoldKey> {
+    cold_keys_in(state, quota, find_low, candidate, |_, at| Some(at), out)
+}
+
+/// As `cold_keys`, with a seek to the first admissible subshape at or after
+/// the saved ordinal. A skipped empty range costs one unit of the quota.
+pub fn cold_keys_in(
+    state: RebuildState,
+    quota: u32,
     mut find_low: impl FnMut(EntityKey) -> Option<EntityKey>,
     mut candidate: impl FnMut(Pair) -> Option<(Pair, [usize; 2], Option<u32>)>,
+    mut seek: impl FnMut(Pair, (usize, usize)) -> Option<(usize, usize)>,
     out: &mut Vec<ManifoldKey>,
 ) -> Option<ManifoldKey> {
     out.clear();
@@ -332,6 +345,10 @@ pub fn cold_keys(
             cursor = next?;
             continue;
         }
+        let Some((i, j)) = seek(pair, (i, j)) else {
+            cursor = next?;
+            continue;
+        };
         let k = key(pair, i as u32, j as u32);
         out.push(k);
         cursor = if j + 1 < columns {

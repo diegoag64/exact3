@@ -142,9 +142,18 @@ impl Buffers {
 const SWEEP_STRIDE: u64 = 64;
 pub fn step(w: &mut World) -> Result<StepReport, StepError> {
     check_subnormals()?;
-    if !w.capability::<Physics3D>().initialised && !Physics3D::initialised(w) {
+    let tier = w.capability::<Physics3D>();
+    if !tier.initialised && !Physics3D::initialised(w) {
         return Err(StepError::Invalid("physics resources not set"));
     }
+    (tier.kernel)(w)
+}
+
+pub(super) fn ordinary(w: &mut World) -> Result<StepReport, StepError> {
+    with_walk(w, &mut ())
+}
+
+pub(super) fn with_walk(w: &mut World, walk: &mut impl Walk) -> Result<StepReport, StepError> {
     w.capability_mut::<Physics3D>().settle_unopened();
     let mut state = std::mem::take(&mut w.capability_mut::<Physics3D>().state);
     state.0.rolling = w.capability::<Physics3D>().rolling;
@@ -175,7 +184,7 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
     let result = loop {
         #[cfg(test)]
         state.2.probe.clear_tick();
-        if let Some(result) = attempt(w, &mut state).transpose() {
+        if let Some(result) = attempt(w, &mut state, walk).transpose() {
             break result;
         }
     };
@@ -319,6 +328,7 @@ impl Tier for Physics3D {
 fn attempt(
     w: &mut World,
     (d, b, scratch): &mut Workspace,
+    walk: &mut impl Walk,
 ) -> Result<Option<ToolReport>, StepError> {
     let engine_key = w.capability::<Physics3D>().key;
     admit(w)?;
@@ -352,6 +362,7 @@ fn attempt(
     }
     let fresh = d.since.is_none();
     d.refresh(w, &engine_key, &mut b.frontier, false)?;
+    walk.prepare(w, d);
     // A joint whose row differs from the one the last accepted step read, or
     // whose edit is owed, starts without its warm impulse (LLP 1188 D3): a
     // row changed and restored before the step keeps it.
@@ -544,7 +555,7 @@ fn attempt(
     if cold.pending != 0 && b.cold_walk_seed {
         b.cold_visits += d.ids().count();
     }
-    let next = cold_keys(
+    let next = boundary::cold_keys_in(
         cold,
         l.rebuild_keys_per_tick,
         |low| {
@@ -560,6 +571,7 @@ fn attempt(
                 (&mut b.cold_visits, &mut b.cold_listed),
             )
         },
+        |p, at| walk.cold(d, p, at, c.slop),
         &mut b.cold_keys,
     );
     b.cold_only.clear();
@@ -622,19 +634,17 @@ fn attempt(
         let mechanical = solid && (a.body.dynamic() || b.body.dynamic());
         let blocking =
             mechanical || solid && (a.body.moving_prescription() || b.body.moving_prescription());
-        let cold_parts = || {
+        let cold_slice = if cold_only {
             let first = cold_keys.partition_point(|&k| boundary::pair(k) < pair);
-            cold_keys[first..]
-                .iter()
-                .take_while(|&&k| boundary::pair(k) == pair)
+            &cold_keys[first..]
+        } else {
+            &[]
         };
-        let full = (0..if cold_only { 0 } else { a.placed.len() })
-            .flat_map(|i| (0..b.placed.len()).map(move |j| (i, j)));
-        let parts = cold_only
-            .then(cold_parts)
-            .into_iter()
-            .flatten()
+        let parts = cold_slice
+            .iter()
+            .take_while(|&&k| boundary::pair(k) == pair)
             .map(|k| (k.low_subshape as usize, k.high_subshape as usize));
+        let full = walk.active(pair, a, b, c.slop, !cold_only);
         for (i, j) in full.chain(parts) {
             #[cfg(test)]
             {
@@ -947,18 +957,30 @@ fn attempt(
     let sweeps = scratch.ccd.sweeps.len() as u64;
     let bytes = l.scratch_bytes(admitted, sweeps, SWEEP_STRIDE)?;
     let bytes = l.scratch_bytes(bytes, rows, 192)?;
-    scratch.solve(w, d, u64::from(l.max_scratch_bytes) - bytes)?;
+    scratch.solve(w, d, u64::from(l.max_scratch_bytes) - bytes, |paths| {
+        walk.record(paths)
+    })?;
+    let mut expanded = false;
     let n = b.extra.len();
     b.culled = culled;
     // A changed trajectory can reach a subshape its first bounds culled.
     for p in scratch.ccd.discovered.drain(..) {
-        let unseen = b.tested.binary_search(&p).is_err() || b.culled.binary_search(&p).is_ok();
+        let local = walk.rediscovered(p, d, c.slop, &scratch.ccd.sweeps);
+        expanded |= local == Some(true);
+        let unseen = match local {
+            Some(grew) => grew,
+            None => b.tested.binary_search(&p).is_err() || b.culled.binary_search(&p).is_ok(),
+        };
         if unseen && !b.extra.contains(&p) {
             b.extra.push(p);
         }
     }
-    if b.extra.len() > n {
+    if expanded || b.extra.len() > n {
         return Ok(None);
     }
     commit::finalize(w, d, scratch, next).map(Some)
 }
+
+#[path = "part_walk.rs"]
+mod part_walk;
+pub(super) use part_walk::{all_parts, Walk};

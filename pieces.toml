@@ -2660,9 +2660,11 @@ grow = [
   [36, "Validate quaternion normalization and signed-zero impact bytes at decode"],
   [16, "Validate saved pair endpoint slots and store the accepted settings receipt"],
   [30, "Diff saved pair map roots so live and reloaded steps validate the same changed keys"],
+  [14, "Seek cold subshape ordinals inside registered terrain windows"],
 ]
 
 # Planar rigid bodies, deterministic constraint solving and swept contacts.
+
 [[piece]]
 path = "game/physics/2d"
 # Planar step and report. Callers link this tier to compile against its step contract.
@@ -2688,7 +2690,12 @@ interface = "game/physics/3d/src/lib.rs"
 ceiling = 4900
 grow = [
   [55, "Validate live slot needs, meter actual gathers and recover pending settings edits"],
+  [366, "Select mesh windows at registration and revisit redirected motion in canonical cluster order"],
+  [8, "Merge redirected bounds by collider and skip path collection without indexed meshes"],
+  [-1, "Walk the selected cold keys directly from their ordered slice"],
 ]
+# Static terrain recipes and the index recovered from a sealed grid.
+
 [[piece]]
 path = "gpu/manifest"
 check = "cargo test --manifest-path gpu/manifest/Cargo.toml"
@@ -3891,4 +3898,12 @@ seeded = "cargo test -p exact-store-collection seeded_"
 interface = "store/collection-slice/src/lib.rs"
 # Collection vertical slice over store/api::Store with outbox overlay, rekey, overflow, and indexes (LLP 1192).
 ceiling = 1650
+grow = []
+
+[[piece]]
+path = "game/physics/heightfields"
+check = "cargo test --manifest-path game/physics/heightfields/Cargo.toml"
+seeded = "cargo test --manifest-path game/physics/heightfields/Cargo.toml seeded_missing_cells"
+interface = "game/physics/heightfields/src/lib.rs"
+ceiling = 240
 grow = []

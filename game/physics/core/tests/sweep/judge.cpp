@@ -37,6 +37,11 @@ struct Scene {
                     in >> v;
                 g.l = frame(q);
                 bodies.back().parts.push_back(g);
+            } else if (tag == "R") {
+                auto &ring = bodies.back().parts.back().ring;
+                float x, z;
+                in >> x >> z;
+                ring.push_back({x, 0, z});
             } else if (tag == "T") {
                 Tri t;
                 for (auto &v : t) {
@@ -48,6 +53,10 @@ struct Scene {
             } else
                 throw runtime_error("invalid geometry");
         }
+        for (const auto &body : bodies)
+            for (const auto &part : body.parts)
+                if (part.kind == 4 && part.ring.size() != 24)
+                    throw runtime_error("a cylinder needs 24 ring vertices");
         ground = regions(tri);
     }
 };
@@ -115,7 +124,7 @@ struct Report {
             Frame f = frame(poses[b]);
             solids.emplace_back();
             for (auto &p : scene.bodies[b].parts)
-                solids.back().push_back({p.kind, p.h, f.compose(p.l)});
+                solids.back().push_back({p.kind, p.h, f.compose(p.l), &p.ring});
         }
         int key = 0;
         vector<double> gaps(held.size(), inf);

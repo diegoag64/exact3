@@ -24,6 +24,7 @@ pub struct Physics3D {
     initialised: bool,
     /// Whether the registration holds the rolling resistance column.
     rolling: bool,
+    kernel: fn(&mut World) -> Result<StepReport, StepError>,
 }
 impl Physics3D {
     #[cfg(physics_profile)]
@@ -63,6 +64,7 @@ impl Physics3D {
             reopened: false,
             initialised: false,
             rolling,
+            kernel: step::ordinary,
         }
     }
 }
@@ -256,3 +258,7 @@ mod tunnel_tests;
 #[cfg(test)]
 #[path = "../../core/tests/shared/capture.rs"]
 mod capture;
+
+/// A sealed mesh index selected by an optional terrain registration.
+#[doc(hidden)]
+pub mod mesh_windows;

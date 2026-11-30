@@ -23,6 +23,8 @@ SHORT = {
     (3, "thin_prescribed_solids"): [0, 1],
     (2, "spinning_carries"): [0, 3, 4],
     (3, "spinning_carries"): [0, 3, 4],
+    **{(dim, "coarse_world_coordinates"): [0, *range(6, 12)] for dim in (2, 3)},
+    **{(3, name): [0, 1, 2, 3, 4] for name in ("heightfields", "cylinders", "built_hulls")},
     (2, "chain"): [145, 428, 750, 880, 1024],
     (3, "mesh"): [236, 456, 736, 882, 1097],
     (3, "crease"): [152, 575, 800],
@@ -95,6 +97,8 @@ def run_batch(args):
                    SWEEP_DIVISIONS=str(div), SWEEP_CASES=",".join(map(str, seeds)))
         if bank == "seeded":
             name = "tunnel_tests::generated_sweeps"
+        elif family in ("heightfields", "cylinders", "built_hulls"):
+            name = "sweep_families::solid_flights::" + family
         elif family in ("chain_regions", "mesh_regions", "oblique_slivers"):
             name = "sweep_families::" + family
         else:
@@ -122,6 +126,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prepare", action="store_true", help="compile the independent replay instruments")
     sizes = parser.add_mutually_exclusive_group()
+    sizes.add_argument("--gate", action="store_true", help="short replay with the divided cylinder pile deferred to hourly")
     sizes.add_argument("--small", action="store_true", help="full grids and the original seed ranges")
     sizes.add_argument("--long", action="store_true", help="full grids and four times the original seed ranges")
     parser.add_argument("--family", help="select a single family")
@@ -152,8 +157,11 @@ def main():
             if min(ids) < 0 or max(ids) >= count:
                 raise ValueError(f"case outside {family} generator")
             for div in ([1, 64] if bank == "grid" else [1]):
-                for i in range(0, len(ids), 8):
-                    work.append((tier, bank, family, div, ids[i:i+8], root, judge, bins))
+                batch_ids = ids
+                if opts.gate and family == "cylinders" and div == 64:
+                    batch_ids = [seed for seed in ids if seed != 4]
+                for i in range(0, len(batch_ids), 8):
+                    work.append((tier, bank, family, div, batch_ids[i:i+8], root, judge, bins))
         if not work:
             raise ValueError("no matching family")
         failed = 0

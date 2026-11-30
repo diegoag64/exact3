@@ -920,6 +920,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-physics-heightfields"
+version = "0.1.0"
+dependencies = [
+ "exact-game-math",
+ "exact-game-physics-3d",
+]
+
+[[package]]
 name = "exact-game-physics-hulls"
 version = "0.1.0"
 dependencies = [

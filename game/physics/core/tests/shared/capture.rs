@@ -46,6 +46,13 @@ impl Capture {
                     write!(meta, " {x:e}").unwrap();
                 }
                 writeln!(meta).unwrap();
+                if *k == 4 {
+                    for i in 0..24 {
+                        let angle = i as f32 * (std::f32::consts::TAU / 24.);
+                        let (s, c) = exact_game_math::sin_cos(angle);
+                        writeln!(meta, "R {:e} {:e}", h[0] as f32 * c, h[0] as f32 * s).unwrap();
+                    }
+                }
             }
         }
         for t in tris {

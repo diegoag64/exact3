@@ -675,3 +675,5 @@ pub(crate) fn sweep_regions(
 #[cfg(physics_sweep_progress)]
 #[path = "../../tests/unit/progress_shapes.rs"]
 mod progress_shapes;
+
+pub(crate) mod mesh_window;

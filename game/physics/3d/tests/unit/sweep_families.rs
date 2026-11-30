@@ -1,5 +1,7 @@
 #[path = "../common/mod.rs"]
 mod common;
+#[path = "../common/field.rs"]
+mod field;
 use common::*;
 type Metas = ManifoldMetas3D;
 type Velocity = Velocity3D;
@@ -427,3 +429,6 @@ fn clamp_law_three_supports_in_one_substep() {
         "{count} {planes} {energy} {change}"
     );
 }
+
+#[path = "solid_flights.rs"]
+mod solid_flights;

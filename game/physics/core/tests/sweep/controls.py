@@ -65,3 +65,16 @@ def check(judge, directory):
     left = flight([[(0, flush), (256, outside)]]) + publish([outside])
     rear = flight([[(0, outside), (128, pose(3, -.2)), (256, back)]]) + publish([back])
     assert read(geo, entered + left + rear) == (0, 0), "finite footprint released on exit"
+
+    # Each authored solid travels through the same upward cell. A missing
+    # cap, cloud face or field must be visible even between clear endpoints.
+    import math
+    for kind, dimensions in [(0, ".25 0 0"), (3, ".375 .25 .375"), (4, ".375 .25 .375")]:
+        above, below = pose(0, .5), pose(0, -.5)
+        shape = f"S 0 {' '.join(map(str, above))}\nG {kind} {dimensions} 0 0 0 1 0 0 0\n"
+        if kind == 4:
+            for i in range(24):
+                a = math.tau * i / 24
+                shape += f"R {.375 * math.cos(a)} {.375 * math.sin(a)}\n"
+        fall = flight([[(0, above), (128, below), (256, above)]]) + publish([above])
+        assert read(shape + terrain, fall)[0] > .24, f"missing support for solid {kind}"

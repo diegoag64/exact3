@@ -56,6 +56,19 @@ const libraries = paths.flatMap((path, i) => ['--extern', libs[i].name + '=' + p
 artifacts.push(['unused', await example('exact-game-core', 'physics_baseline', ...libraries)]);
 const examples = ['physics_planar', 'physics_spatial'];
 for (const [i, name] of examples.entries()) artifacts.push([dims[i], await example(dims[i], name)]);
+// Keep the ordinary spatial game and its inputs fixed. Without these externs
+// Cargo builds it from the spatial tier alone, without either recipe crate.
+const recipes = ['exact-game-physics-heightfields', 'exact-game-physics-hulls']
+  .map(pkg => ({ pkg, name: pkg.replaceAll('-', '_'), kind: 'lib', extension: 'rlib' }));
+const recipePaths = await cargoArtifact(['build', ...args, ...recipes.flatMap(({ pkg }) => ['-p', pkg]), '--lib'],
+  recipes, { env });
+const recipeLibraries = recipePaths.flatMap((path, i) => ['--extern', recipes[i].name + '=' + path]);
+const spatialOnly = artifacts.find(([name]) => name === dims[1])[1];
+assert.deepEqual(stripNames(spatialOnly), stripNames(await example(dims[1], 'physics_spatial', ...recipeLibraries)),
+  'making unselected solid recipes available changed the spatial module');
+console.log('ordinary spatial module identical with both recipe libraries withheld and supplied');
+artifacts.push([dims[1] + '+heightfield',
+  await example(dims[1], 'physics_spatial', '--cfg', 'physics_heightfield_fixture', ...recipeLibraries)]);
 artifacts.push(['collision', await example('exact-game-physics-core', 'physics_collision_baseline')]);
 for (const [i, name] of examples.entries()) {
   artifacts.push([dims[i] + '+collision', await example(dims[i], name, '--cfg', 'physics_collision_fixture')]);
@@ -122,6 +135,18 @@ const checked = await Promise.allSettled(artifacts.map(async ([name, named]) => 
   } else {
     assert.equal(querySymbols, 0, name + ' links query code without selecting it');
   }
+  // Count the optional recipe and window modules. Every spatial step includes
+  // the kernel dispatch, part walk, cold subshape seek and solver path callback.
+  const terrainPath = /exact_game_physics_heightfields::|exact_game_physics_3d::(?:mesh_windows|geometry::mesh_window)::/;
+  const terrainSymbols = functions.filter(f => terrainPath.test(f.name)).length;
+  assert.equal(terrainSymbols > 0, name.endsWith('+heightfield'), name + ' terrain code selection');
+  const hullRecipes = functions.filter(f => /::added_hulls::|exact_game_physics_hulls::/.test(f.name)).length;
+  if (/\+(prism|point-hull)$/.test(name)) {
+    // A small recipe may inline completely into the fixture.
+    assert.notDeepEqual(stripNames(named), stripNames(spatialOnly), name + ' must exercise its recipe');
+  } else {
+    assert.equal(hullRecipes, 0, name + ' links a hull recipe without selecting it');
+  }
   const stripped = stripNames(named);
   const hash = name === 'collision' ? undefined : await run(stripped);
   const collisionHash = name.includes('collision') ? await run(stripped, 'collision_query') : undefined;
@@ -136,7 +161,7 @@ const checked = await Promise.allSettled(artifacts.map(async ([name, named]) => 
       sections: { code, data, other: stripped.length - code - data },
       definitionBytes, largest,
     } : {}),
-    orderedMapSymbols: 0, querySymbols, hash, collisionHash, surfaceHash };
+    orderedMapSymbols: 0, querySymbols, terrainSymbols, hullRecipes, hash, collisionHash, surfaceHash };
 }));
 const failures = checked.flatMap((result, i) => result.status === 'rejected'
   ? [new Error(artifacts[i][0], { cause: result.reason })] : []);

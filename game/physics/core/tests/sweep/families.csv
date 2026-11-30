@@ -60,3 +60,6 @@ grid,2,thin_prescribed_solids,12
 grid,3,thin_prescribed_solids,6
 grid,2,spinning_carries,6
 grid,3,spinning_carries,6
+grid,3,heightfields,10
+grid,3,cylinders,10
+grid,3,built_hulls,10

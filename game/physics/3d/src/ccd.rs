@@ -765,7 +765,7 @@ pub(crate) struct Drift {
     /// positive normal impulse, published or not.
     pub(crate) pushed: Option<Vec<ManifoldKey>>,
     flight: Vec<Flight>,
-    changed_paths: Vec<(u32, Aabb)>,
+    pub(super) changed_paths: Vec<(u32, Aabb)>,
 }
 impl Drift {
     #[cfg(test)]
