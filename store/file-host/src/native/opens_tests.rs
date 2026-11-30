@@ -638,3 +638,6 @@ fn an_open_over_a_root_with_no_head_is_not_clean() {
     let refused = over_a_dropped_root(Defect::AnyRootsHead).expect_err("the seed is refused");
     println!("{judged} images; AnyRootsHead: {refused}");
 }
+
+#[path = "next_tests.rs"]
+mod next_tests;

@@ -92,3 +92,15 @@ fn a_counter_at_its_maximum_is_refused_at_open() {
         );
     }
 }
+
+#[test]
+fn next_writer_refuses_a_root_already_at_the_maximum() {
+    let (root, active) = store();
+    at_maximum(&active, "epoch");
+    let host = NativeDirectory::new(7, Default::default());
+    let before = exact_store_conformance::next::files(root.path());
+    let refusal = Some(damage("the epoch cannot advance"));
+    assert_eq!(host.open_next(root.path()).err(), refusal);
+    assert_eq!(host.open(root.path(), Epoch::MAX).err(), refusal);
+    assert_eq!(exact_store_conformance::next::files(root.path()), before);
+}

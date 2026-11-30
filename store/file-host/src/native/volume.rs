@@ -184,7 +184,7 @@ impl Volume {
         selector: Selector,
         lease: Lease,
         names: Names,
-        epoch: u64,
+        requested: impl Into<Option<Epoch>>,
     ) -> Result<Self, Refusal> {
         let slots = OpenOptions::new()
             .read(true)
@@ -194,7 +194,7 @@ impl Volume {
         names::tally(&dir.join("0"), names::Op::Open);
         names::tally(&dir.join("0"), names::Op::Length);
         let length = slots.metadata().map_err(host_error)?.len();
-        let mut v = Self::blank(dir, selector, lease, names, epoch, slots)?;
+        let mut v = Self::blank(dir, selector, lease, names, 0, slots)?;
         v.opening = true;
         // The units a slots file of any version holds are read first: one of another
         // version is refused as such before its length is judged.
@@ -208,12 +208,20 @@ impl Volume {
         exact_store_web::native::slots_length(length)?;
         let slots = read_slots(&bytes, selector.store)?;
         let root = slots.root;
-        if epoch < root.epoch {
-            return Err(Refusal::Superseded {
-                requested: epoch,
-                recorded: root.epoch,
-            });
-        }
+        v.epoch = match requested.into() {
+            Some(epoch) if epoch < root.epoch => {
+                return Err(Refusal::Superseded {
+                    requested: epoch,
+                    recorded: root.epoch,
+                });
+            }
+            Some(epoch) => epoch,
+            None => {
+                let epoch = root.epoch.saturating_add(1);
+                validate_epoch(epoch)?;
+                epoch
+            }
+        };
         (v.root, v.layout, v.roots, v.heads) = (root, slots.layout, slots.roots, slots.heads);
         v.layout = list_past_slot(&mut v.names, &v.dir, v.layout)?;
         v.anchor = Some(slots.anchor);

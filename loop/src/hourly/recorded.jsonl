@@ -1120,3 +1120,4 @@
 {"command":"cargo test -p exact-layout-unit --test unit_throughout -- --include-ignored --nocapture","seconds":4.751,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-layout-unit --test unit_throughout","seconds":0.096,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test --locked --release -p exact-layout-corpus --bin exact-layout-corpus -p exact-layout-parity --test parity pinned_grid_fractional_ -- --ignored --nocapture --test-threads=1","seconds":16.966892,"build_seconds":73.092251,"evidence":"measured"}
+{"command":"cargo test --release -p exact-store-conformance -p exact-store-file-host next_races -- --ignored --nocapture","seconds":195.0,"build_seconds":0.0,"evidence":"apportioned"}

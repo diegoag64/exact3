@@ -190,6 +190,16 @@ pub trait StoreDirectory {
     type Handle: Store;
 
     fn open(&self, dir: &Path, epoch: Epoch) -> Result<Self::Handle, Refusal>;
+    /// Opens as the directory's next writer. Under one exclusive lease: reads the recorded
+    /// epoch, claims its successor and returns the handle with the epoch claimed. A
+    /// directory with no store is created at epoch 1.
+    ///
+    /// The epoch returned is above every epoch an earlier `open_next` returned and every
+    /// epoch any `open` recorded since the directory's store was created or last
+    /// destroyed. That is the whole guarantee: an `open` at the epoch returned is, to the
+    /// store, the same writer opening again, whoever calls it. A destroy starts the
+    /// epochs again, so its caller has ended every writer of the directory first.
+    fn open_next(&self, dir: &Path) -> Result<(Self::Handle, Epoch), Refusal>;
     fn close(&self, store: Self::Handle) -> Result<(), Refusal>;
     fn destroy(&self, dir: &Path) -> Result<(), Refusal>;
 }

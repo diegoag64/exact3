@@ -218,6 +218,7 @@ grow = [
   [1, "the layout tests gain the instruction-count readings with their awaited entries and the float-site table"],
   [1, "The link-map check of the platform's line breaker builds its four products in the shared build directory."],
   [1, "the gpu scripts gain the pinned Vulkan environment installer and its check"],
+  [1, "The two-taker runs of open_next build the store's conformance and native file host tests in the shared build directory."],
 ]
 
 [measured_seconds]
