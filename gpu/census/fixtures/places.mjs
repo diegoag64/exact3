@@ -27,6 +27,7 @@ export const places = {
   'fixtures/wharf cdylib': { wharf: 'bridge' },
   'fixtures/cairn cdylib': { cairn: 'bridge' },
   'guide lib': { guide: 'guide', 'native-guide': 'guide' },
+  'native example:default-entry': { 'native-default-entry': 'bridge' },
   'native example:drift': { 'native-drift': 'drift' },
   'native example:drift-metal': { 'native-drift-metal': 'drift' },
   'native example:lantern-field': { 'native-lantern-field': 'native-lantern-field' },
