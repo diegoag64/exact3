@@ -223,6 +223,7 @@ members = [
     "sync/device",
     "sync/reference",
     "sync/search",
+    "sync/writer",
     "studio",
     "studio/api",
     "studio/server",

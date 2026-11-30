@@ -4018,3 +4018,14 @@ interface = "sync/device/src/lib.rs"
 # The owner's port over the collection engine.
 ceiling = 415
 grow = []
+
+[[piece]]
+path = "sync/writer"
+check = "cargo test -p exact-sync-writer"
+# The changed versions are the sections of sync/writer/tests/writer_mutations.patch,
+# each named with the test that refuses it; no command applies them.
+seeded = "cargo test -p exact-sync-writer"
+interface = "sync/writer/src/lib.rs"
+# A synced partition's one writer (LLP 1203.000 §6.1).
+ceiling = 535
+grow = []

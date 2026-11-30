@@ -3611,6 +3611,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-sync-writer"
+version = "0.1.0"
+dependencies = [
+ "exact-collection",
+ "exact-collection-api",
+ "exact-store-api",
+ "exact-store-file-host",
+ "exact-store-sqlite",
+ "exact-sync-api",
+ "exact-sync-client",
+ "exact-sync-device",
+ "exact-sync-reference",
+ "tempfile",
+]
+
+[[package]]
 name = "exact-text"
 version = "0.1.0"
 dependencies = [

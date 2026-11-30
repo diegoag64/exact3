@@ -1,0 +1,836 @@
+# Each section is an independent patch. Apply and reverse one section at a time.
+# Run cargo test --locked -p exact-sync-writer <filter> -- --test-threads=1.
+# M06 also fails hourly_native_road_restarts_at_every_step with --ignored.
+# Run M07 with -p exact-sync-conformance and M12 with --ignored.
+# Also select busy_commit_requests_service_and_reapplies_the_batch_once for M42.
+# Run M39 through M41 with --doc and the indicated filter.
+
+# BEGIN M01_drop_write_edits two_device_road
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -216,7 +216,7 @@
+         let reply = match work {
+             Work::Certify => Reply::Certified(self.session.certify()),
+             Work::Write { intent, edits } => {
+-                let written = self.session.write(&intent, &edits);
++                let written = self.session.write(&intent, &[]);
+                 let unknown = self.grant.take_unknown_write();
+                 if let Written::Unsettled { number } = written {
+                     let handle = unknown.expect("an unsettled write issued a handle");
+# END M01_drop_write_edits
+
+# BEGIN M02_reuse_recorded_epoch one_writer_keeps_the_parent_image
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -172,7 +172,19 @@
+     /// Read [Self::availability] for the session load's outcome.
+     pub fn launch(directory: D, path: &Path, partition: Partition<'a>) -> Result<Self, Refused> {
+         partition.validate()?;
+-        let (handle, epoch) = directory.open_next(path).map_err(Refused::Store)?;
++        let (handle, epoch) = if path.exists() {
++            let recorded = match directory.open(path, 0) {
++                Err(Refusal::Superseded { recorded, .. }) => recorded,
++                Err(error) => return Err(Refused::Store(error)),
++                Ok(probe) => {
++                    directory.close(probe).map_err(Refused::Store)?;
++                    0
++                }
++            };
++            (directory.open(path, recorded).map_err(Refused::Store)?, recorded)
++        } else {
++            directory.open_next(path).map_err(Refused::Store)?
++        };
+         let engine =
+             Engine::new_with_local_collections(partition.catalog, handle::Handle::new(handle))
+                 .map_err(Refused::Catalog)?;
+# END M02_reuse_recorded_epoch
+
+# BEGIN M03_resume_later_epoch native_superseded_writer_never_reenters
+diff --git a/sync/writer/src/grant.rs b/sync/writer/src/grant.rs
+--- a/sync/writer/src/grant.rs
++++ b/sync/writer/src/grant.rs
+@@ -118,7 +118,7 @@
+         let id = self.id.checked_add(1).ok_or(Refusal::Exhausted)?;
+         let handle = self
+             .directory
+-            .open(&self.path, self.epoch)
++            .open(&self.path, self.epoch + 1)
+             .map_err(|error| {
+                 self.retired = matches!(error, StoreRefusal::Superseded { .. });
+                 store_refusal(error)
+# END M03_resume_later_epoch
+
+# BEGIN M04_retry_unknown_write native_lost_calls_answer_once_from_the_store
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -162,6 +162,7 @@
+     grant: Grant<'a, D>,
+     posted: VecDeque<Posted<C>>,
+     held: Option<(C, Held)>,
++    lost_write: Option<(Intent, Vec<Edit>)>,
+ }
+
+ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
+@@ -190,6 +191,7 @@
+             grant,
+             posted: VecDeque::new(),
+             held: None,
++            lost_write: None,
+         })
+     }
+
+@@ -223,6 +225,7 @@
+                     debug_assert_eq!(number, handle.number);
+                     let (_, key) = notes::encode_saved(&intent, handle.installation, number)
+                         .expect("an unsettled write passed the codec");
++                    self.lost_write = Some((intent, edits));
+                     self.held = Some((capability, Held::Write { handle, key }));
+                     return None;
+                 }
+@@ -253,6 +256,9 @@
+             return None;
+         }
+         let (capability, held) = self.held.take()?;
++        if let Some((intent, edits)) = self.lost_write.take() {
++            self.session.write(&intent, &edits);
++        }
+         let reply = match (held, self.session.settled()) {
+             (Held::Write { .. }, Some(Settlement::Write(answer))) => Reply::Written(answer.clone()),
+             (Held::Dismiss, Some(Settlement::Dismiss(answer))) => Reply::Dismissed(answer.clone()),
+# END M04_retry_unknown_write
+
+# BEGIN M05_pop_newest steps_run_oldest_once_and_return_the_matching_capability
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -207,7 +207,7 @@
+         if self.held.is_some() {
+             return None;
+         }
+-        let Some(Posted { capability, work }) = self.posted.pop_front() else {
++        let Some(Posted { capability, work }) = self.posted.pop_back() else {
+             if self.grant.maintain() {
+                 self.session.recover();
+             }
+# END M05_pop_newest
+
+# BEGIN M06_hide_loaded_window native_road_restarts_at_sampled_steps
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -275,6 +275,9 @@
+
+     /// The loaded or certified session's folded view.
+     pub fn window(&self) -> Option<Vec<ViewRow>> {
++        if self.availability() == Availability::Opened {
++            return Some(Vec::new());
++        }
+         self.session.window()
+     }
+
+# END M06_hide_loaded_window
+
+# BEGIN M07_incoming_workspace_dependency sync_packages_have_no_incoming_workspace_dependencies
+diff --git a/Cargo.lock b/Cargo.lock
+index 2f21f5365..68335ceee 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1042,6 +1042,7 @@ name = "exact-color"
+ version = "0.1.0"
+ dependencies = [
+  "exact-num",
++ "exact-sync-writer",
+  "libm",
+ ]
+
+diff --git a/color/Cargo.toml b/color/Cargo.toml
+index b8a380767..023170895 100644
+--- a/color/Cargo.toml
++++ b/color/Cargo.toml
+@@ -13,3 +13,6 @@ crate-type = ["rlib"]
+ [dependencies]
+ exact-num = { path = "../num" }
+ libm = "=0.2.16"
++
++[dev-dependencies]
++exact-sync-writer = { path = "../sync/writer" }
+# END M07_incoming_workspace_dependency
+
+# BEGIN M08_recover_on_every_write native_write_store_cost_matches_a_direct_session
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -216,6 +216,7 @@
+         let reply = match work {
+             Work::Certify => Reply::Certified(self.session.certify()),
+             Work::Write { intent, edits } => {
++                self.session.recover();
+                 let written = self.session.write(&intent, &edits);
+                 let unknown = self.grant.take_unknown_write();
+                 if let Written::Unsettled { number } = written {
+# END M08_recover_on_every_write
+
+# BEGIN M09_certify_on_launch native_launch_only_commits_layout_and_reads_call_no_store_method
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -178,12 +178,13 @@
+                 .map_err(Refused::Catalog)?;
+         let grant = Grant::new(directory, path, epoch, partition, engine);
+         let port = grant.port(partition);
+-        let session = Session::open(
++        let mut session = Session::open(
+             port,
+             partition.incarnation,
+             partition.installation,
+             partition.limits,
+         );
++        session.certify();
+         Ok(Self {
+             epoch,
+             session,
+# END M09_certify_on_launch
+
+# BEGIN M10_hide_stop_reason native_wrong_peer_stops_requests_but_keeps_local_calls_available
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -317,7 +317,7 @@
+
+     /// The session's reason for stopping exchanges.
+     pub fn stopped(&self) -> Stopped {
+-        self.session.stopped()
++        Stopped::No
+     }
+
+     /// The session's revision for this launch.
+# END M10_hide_stop_reason
+
+# BEGIN M11_claim_before_binding native_binding_refusal_precedes_claiming_the_directory
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -171,8 +171,8 @@
+     /// engine may initialize the layout. The session load commits nothing.
+     /// Read [Self::availability] for the session load's outcome.
+     pub fn launch(directory: D, path: &Path, partition: Partition<'a>) -> Result<Self, Refused> {
++        let (handle, epoch) = directory.open_next(path).map_err(Refused::Store)?;
+         partition.validate()?;
+-        let (handle, epoch) = directory.open_next(path).map_err(Refused::Store)?;
+         let engine =
+             Engine::new_with_local_collections(partition.catalog, handle::Handle::new(handle))
+                 .map_err(Refused::Catalog)?;
+# END M11_claim_before_binding
+
+# BEGIN M12_skip_empty_step_maintenance maintenance_bounds_partition_size
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -208,9 +208,6 @@
+             return None;
+         }
+         let Some(Posted { capability, work }) = self.posted.pop_front() else {
+-            if self.grant.maintain() {
+-                self.session.recover();
+-            }
+             return None;
+         };
+         let reply = match work {
+# END M12_skip_empty_step_maintenance
+
+# BEGIN M13_maintain_even_without_debt empty_step_pays_initial_debt_then_calls_no_store_method
+diff --git a/sync/writer/src/handle.rs b/sync/writer/src/handle.rs
+--- a/sync/writer/src/handle.rs
++++ b/sync/writer/src/handle.rs
+@@ -29,9 +29,6 @@
+ impl<S: Store> Handle<S> {
+     /// A busy commit can request service after the previous debt has cleared.
+     pub(crate) fn maintain_if_owed(&self) -> Result<bool, Refusal> {
+-        if !self.owed() {
+-            return Ok(false);
+-        }
+         self.maintain_slice()
+     }
+
+# END M13_maintain_even_without_debt
+
+# BEGIN M14_maintain_after_every_posted_call posted_write_leaves_the_slice_for_an_empty_step
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -234,6 +234,7 @@
+             Work::Edit(edits) => Reply::Edited(self.session.edit(&edits)),
+             Work::Install(bytes) => Reply::Installed(self.session.install(&bytes)),
+         };
++        self.grant.maintain();
+         let held = match reply {
+             Reply::Dismissed(Dismissed::Unsettled) => Held::Dismiss,
+             Reply::Edited(Edited::Unsettled) => Held::Edit,
+# END M14_maintain_after_every_posted_call
+
+# BEGIN M15_reload_during_an_empty_step a_slice_leaves_all_reads_equal
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -208,9 +208,8 @@
+             return None;
+         }
+         let Some(Posted { capability, work }) = self.posted.pop_front() else {
+-            if self.grant.maintain() {
+-                self.session.recover();
+-            }
++            self.grant.maintain();
++            self.session.recover();
+             return None;
+         };
+         let reply = match work {
+# END M15_reload_during_an_empty_step
+
+# BEGIN M16_keep_engine_after_failed_slice a_failed_slice_fences_the_engine_and_recovers_once
+diff --git a/sync/writer/src/grant.rs b/sync/writer/src/grant.rs
+--- a/sync/writer/src/grant.rs
++++ b/sync/writer/src/grant.rs
+@@ -86,7 +86,12 @@
+             return false;
+         }
+         lease
+-            .with_engine(|engine, _, _| engine.store().maintain_if_owed().map_err(store_refusal))
++            .engine
++            .as_ref()
++            .expect("the lease holds an engine")
++            .store()
++            .maintain_if_owed()
++            .map_err(store_refusal)
+             .as_ref()
+             .is_err_and(fences)
+     }
+# END M16_keep_engine_after_failed_slice
+
+# BEGIN M17_reopen_taken_directory_for_slice taken_over_writer_cannot_run_maintenance_or_write
+diff --git a/sync/writer/src/grant.rs b/sync/writer/src/grant.rs
+--- a/sync/writer/src/grant.rs
++++ b/sync/writer/src/grant.rs
+@@ -83,7 +83,13 @@
+     pub(crate) fn maintain(&self) -> bool {
+         let mut lease = self.lease();
+         if lease.engine.is_none() {
+-            return false;
++            let Ok((handle, _)) = lease.directory.open_next(&lease.path) else {
++                return false;
++            };
++            let Ok(engine) = Engine::new_with_local_collections(lease.catalog, Handle::new(handle)) else {
++                return false;
++            };
++            lease.engine = Some(engine);
+         }
+         lease
+             .with_engine(|engine, _, _| engine.store().maintain_if_owed().map_err(store_refusal))
+# END M17_reopen_taken_directory_for_slice
+
+# BEGIN M18_hide_session_failure native_lost_write_exposes_terminal_failure_and_later_outcome
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -306,7 +306,7 @@
+     /// The session's cause of failure or paused recovery, even when availability
+     /// reports an unsettled call.
+     pub fn failure(&self) -> Option<Failure<Error>> {
+-        self.session.failure().cloned()
++        None
+     }
+
+     /// Whether the grant has permanently lost this launch's epoch. Once true,
+# END M18_hide_session_failure
+
+# BEGIN M19_hide_retirement native_lost_write_exposes_terminal_failure_and_later_outcome
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -312,7 +312,7 @@
+     /// Whether the grant has permanently lost this launch's epoch. Once true,
+     /// it stays true. Stop scheduling recovery for this writer.
+     pub fn retired(&self) -> bool {
+-        self.grant.retired()
++        false
+     }
+
+     /// The session's reason for stopping exchanges.
+# END M19_hide_retirement
+
+# BEGIN M20_busy_means_terminal_loss native_superseded_writer_never_reenters
+diff --git a/sync/writer/src/grant.rs b/sync/writer/src/grant.rs
+--- a/sync/writer/src/grant.rs
++++ b/sync/writer/src/grant.rs
+@@ -120,8 +120,12 @@
+             .directory
+             .open(&self.path, self.epoch)
+             .map_err(|error| {
+-                self.retired = matches!(error, StoreRefusal::Superseded { .. });
+-                store_refusal(error)
++                self.retired = matches!(error, StoreRefusal::Busy | StoreRefusal::Superseded { .. });
++                if self.retired {
++                    Refusal::LostAuthority
++                } else {
++                    store_refusal(error)
++                }
+             })?;
+         let engine = Engine::new_with_local_collections(self.catalog, Handle::new(handle))
+             .map_err(|error| {
+# END M20_busy_means_terminal_loss
+
+# BEGIN M21_discard_busy_cause native_same_epoch_busy_reopen_settles_after_release
+diff --git a/sync/writer/src/grant.rs b/sync/writer/src/grant.rs
+--- a/sync/writer/src/grant.rs
++++ b/sync/writer/src/grant.rs
+@@ -121,7 +121,11 @@
+             .open(&self.path, self.epoch)
+             .map_err(|error| {
+                 self.retired = matches!(error, StoreRefusal::Superseded { .. });
+-                store_refusal(error)
++                if error == StoreRefusal::Busy {
++                    Refusal::HostFailure
++                } else {
++                    store_refusal(error)
++                }
+             })?;
+         let engine = Engine::new_with_local_collections(self.catalog, Handle::new(handle))
+             .map_err(|error| {
+# END M21_discard_busy_cause
+
+# BEGIN M22_latch_busy_as_retirement native_refused_launch_leaves_the_held_epoch_recoverable
+diff --git a/sync/writer/src/grant.rs b/sync/writer/src/grant.rs
+--- a/sync/writer/src/grant.rs
++++ b/sync/writer/src/grant.rs
+@@ -120,7 +120,7 @@
+             .directory
+             .open(&self.path, self.epoch)
+             .map_err(|error| {
+-                self.retired = matches!(error, StoreRefusal::Superseded { .. });
++                self.retired = matches!(error, StoreRefusal::Busy | StoreRefusal::Superseded { .. });
+                 store_refusal(error)
+             })?;
+         let engine = Engine::new_with_local_collections(self.catalog, Handle::new(handle))
+# END M22_latch_busy_as_retirement
+
+# BEGIN M23_publish_unknown_write_immediately native_lost_calls_answer_once_from_the_store
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -223,8 +223,8 @@
+                     debug_assert_eq!(number, handle.number);
+                     let (_, key) = notes::encode_saved(&intent, handle.installation, number)
+                         .expect("an unsettled write passed the codec");
+-                    self.held = Some((capability, Held::Write { handle, key }));
+-                    return None;
++                    let _ = (handle, key);
++                    return Some(Answer { capability, reply: Reply::Written(written) });
+                 }
+                 Reply::Written(written)
+             }
+# END M23_publish_unknown_write_immediately
+
+# BEGIN M24_answer_the_held_capability_twice native_lost_calls_answer_once_from_the_store
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -248,11 +248,11 @@
+     /// its original capability. Read [Self::availability] and [Self::failure]
+     /// for the round's state. A busy reopen can be retried. A superseded writer
+     /// stays retired and keeps any unsettled call until it is dropped.
+-    pub fn recover(&mut self) -> Option<Answer<C>> {
++    pub fn recover(&mut self) -> Option<Answer<C>> where C: Clone {
+         if self.retired() || self.session.recover() != Availability::Ready {
+             return None;
+         }
+-        let (capability, held) = self.held.take()?;
++        let (capability, held) = self.held.clone()?;
+         let reply = match (held, self.session.settled()) {
+             (Held::Write { .. }, Some(Settlement::Write(answer))) => Reply::Written(answer.clone()),
+             (Held::Dismiss, Some(Settlement::Dismiss(answer))) => Reply::Dismissed(answer.clone()),
+# END M24_answer_the_held_capability_twice
+
+# BEGIN M25_run_the_tail_while_held three_posts_wait_behind_the_held_capability
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -204,7 +204,7 @@
+     /// With an empty queue, run at most one owed maintenance slice and return
+     /// `None`. A slice that fences the engine runs one recovery round in that step.
+     pub fn step(&mut self) -> Option<Answer<C>> {
+-        if self.held.is_some() {
++        if self.held.is_some() && self.posted.is_empty() {
+             return None;
+         }
+         let Some(Posted { capability, work }) = self.posted.pop_front() else {
+# END M25_run_the_tail_while_held
+
+# BEGIN M26_deliver_to_the_oldest_queued_capability three_posts_wait_behind_the_held_capability
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -252,7 +252,10 @@
+         if self.retired() || self.session.recover() != Availability::Ready {
+             return None;
+         }
+-        let (capability, held) = self.held.take()?;
++        let (mut capability, held) = self.held.take()?;
++        if let Some(waiting) = self.posted.pop_front() {
++            capability = waiting.capability;
++        }
+         let reply = match (held, self.session.settled()) {
+             (Held::Write { .. }, Some(Settlement::Write(answer))) => Reply::Written(answer.clone()),
+             (Held::Dismiss, Some(Settlement::Dismiss(answer))) => Reply::Dismissed(answer.clone()),
+# END M26_deliver_to_the_oldest_queued_capability
+
+# BEGIN M27_dismiss_unknown_as_done native_lost_calls_answer_once_from_the_store
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -235,7 +235,9 @@
+             Work::Install(bytes) => Reply::Installed(self.session.install(&bytes)),
+         };
+         let held = match reply {
+-            Reply::Dismissed(Dismissed::Unsettled) => Held::Dismiss,
++            Reply::Dismissed(Dismissed::Unsettled) => {
++                return Some(Answer { capability, reply: Reply::Dismissed(Dismissed::Dismissed) });
++            }
+             Reply::Edited(Edited::Unsettled) => Held::Edit,
+             Reply::Installed(Installed::Unsettled) => Held::Install,
+             _ => return Some(Answer { capability, reply }),
+# END M27_dismiss_unknown_as_done
+
+# BEGIN M28_absent_write_as_saved native_lost_calls_answer_once_from_the_store
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -254,6 +254,9 @@
+         }
+         let (capability, held) = self.held.take()?;
+         let reply = match (held, self.session.settled()) {
++            (Held::Write { handle, key }, Some(Settlement::Write(Written::NotApplied))) => {
++                Reply::Written(Written::Saved { handle, key })
++            }
+             (Held::Write { .. }, Some(Settlement::Write(answer))) => Reply::Written(answer.clone()),
+             (Held::Dismiss, Some(Settlement::Dismiss(answer))) => Reply::Dismissed(answer.clone()),
+             (Held::Edit, Some(Settlement::Edit(answer))) => Reply::Edited(answer.clone()),
+# END M28_absent_write_as_saved
+
+# BEGIN M29_service_maintenance_while_held three_posts_wait_behind_the_held_capability
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -205,6 +205,7 @@
+     /// `None`. A slice that fences the engine runs one recovery round in that step.
+     pub fn step(&mut self) -> Option<Answer<C>> {
+         if self.held.is_some() {
++            self.grant.maintain();
+             return None;
+         }
+         let Some(Posted { capability, work }) = self.posted.pop_front() else {
+# END M29_service_maintenance_while_held
+
+# BEGIN M30_forget_the_held_call_on_retirement native_lost_write_exposes_terminal_failure_and_later_outcome
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -250,6 +250,9 @@
+     /// stays retired and keeps any unsettled call until it is dropped.
+     pub fn recover(&mut self) -> Option<Answer<C>> {
+         if self.retired() || self.session.recover() != Availability::Ready {
++            if self.retired() {
++                self.held = None;
++            }
+             return None;
+         }
+         let (capability, held) = self.held.take()?;
+# END M30_forget_the_held_call_on_retirement
+
+# BEGIN M31_leave_the_recovery_window_open recovery_releases_its_window_and_answers_no_unheld_call
+diff --git a/sync/writer/src/grant.rs b/sync/writer/src/grant.rs
+--- a/sync/writer/src/grant.rs
++++ b/sync/writer/src/grant.rs
+@@ -174,7 +174,8 @@
+     }
+
+     fn close_window(&mut self, lease: u64) -> Result<(), Refusal> {
+-        self.lease().with_engine(|engine, _, _| engine.close(lease))
++        let _ = lease;
++        Ok(())
+     }
+
+     fn apply_with_local(
+# END M31_leave_the_recovery_window_open
+
+# BEGIN M32_leak_the_held_capability_on_drop dropping_the_writer_drops_held_and_posted_capabilities
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -331,6 +331,14 @@
+     }
+ }
+
++impl<D: StoreDirectory, C> Drop for Writer<'_, D, C> {
++    fn drop(&mut self) {
++        if let Some((capability, _)) = self.held.take() {
++            std::mem::forget(capability);
++        }
++    }
++}
++
+ impl Partition<'_> {
+     fn validate(self) -> Result<(), Refused> {
+         let Binding {
+# END M32_leak_the_held_capability_on_drop
+
+# BEGIN M33_discard_the_third_post steps_run_oldest_once_and_return_the_matching_capability
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -195,7 +195,9 @@
+
+     /// Queue one call behind all waiting calls, with its original capability.
+     pub fn post(&mut self, work: Posted<C>) {
+-        self.posted.push_back(work);
++        if self.posted.len() < 2 {
++            self.posted.push_back(work);
++        }
+     }
+
+     /// Run the oldest post once and return its definite answer. An unsettled
+# END M33_discard_the_third_post
+
+# BEGIN M34_apply_only_the_first_point two_device_only_points_on_one_key_use_the_last
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -231,7 +231,7 @@
+             Work::Dismiss { handle, edits } => {
+                 Reply::Dismissed(self.session.dismiss(handle, &edits))
+             }
+-            Work::Edit(edits) => Reply::Edited(self.session.edit(&edits)),
++            Work::Edit(edits) => Reply::Edited(self.session.edit(&edits[..edits.len().min(1)])),
+             Work::Install(bytes) => Reply::Installed(self.session.install(&bytes)),
+         };
+         let held = match reply {
+# END M34_apply_only_the_first_point
+
+# BEGIN M35_reverse_the_points two_device_only_points_on_one_key_use_the_last
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -231,7 +231,10 @@
+             Work::Dismiss { handle, edits } => {
+                 Reply::Dismissed(self.session.dismiss(handle, &edits))
+             }
+-            Work::Edit(edits) => Reply::Edited(self.session.edit(&edits)),
++            Work::Edit(mut edits) => {
++                edits.reverse();
++                Reply::Edited(self.session.edit(&edits))
++            }
+             Work::Install(bytes) => Reply::Installed(self.session.install(&bytes)),
+         };
+         let held = match reply {
+# END M35_reverse_the_points
+
+# BEGIN M36_swallow_a_definite_store_failure definite_write_refusals_answer_once_with_their_capability
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -226,6 +226,9 @@
+                     self.held = Some((capability, Held::Write { handle, key }));
+                     return None;
+                 }
++                if matches!(written, Written::StoreFailed(_)) {
++                    return None;
++                }
+                 Reply::Written(written)
+             }
+             Work::Dismiss { handle, edits } => {
+# END M36_swallow_a_definite_store_failure
+
+# BEGIN M37_send_certify_to_recovery native_certify_store_cost_matches_a_direct_session
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -214,7 +214,7 @@
+             return None;
+         };
+         let reply = match work {
+-            Work::Certify => Reply::Certified(self.session.certify()),
++            Work::Certify => Reply::Certified(self.session.recover()),
+             Work::Write { intent, edits } => {
+                 let written = self.session.write(&intent, &edits);
+                 let unknown = self.grant.take_unknown_write();
+# END M37_send_certify_to_recovery
+
+# BEGIN M38_reuse_the_grant_identifier grant_reopen_replaces_its_identifier
+diff --git a/sync/writer/src/grant.rs b/sync/writer/src/grant.rs
+--- a/sync/writer/src/grant.rs
++++ b/sync/writer/src/grant.rs
+@@ -115,7 +115,7 @@
+     }
+
+     fn reopen(&mut self) -> Result<(), Refusal> {
+-        let id = self.id.checked_add(1).ok_or(Refusal::Exhausted)?;
++        let id = self.id;
+         let handle = self
+             .directory
+             .open(&self.path, self.epoch)
+# END M38_reuse_the_grant_identifier
+
+# BEGIN M39_make_work_exhaustive Work
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -90,7 +90,6 @@
+ ///     }
+ /// }
+ /// ```
+-#[non_exhaustive]
+ #[derive(Debug)]
+ pub enum Work {
+     /// Certify the image loaded at launch before serving writes or exchanging replies.
+# END M39_make_work_exhaustive
+
+# BEGIN M40_make_reply_exhaustive Reply
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -123,7 +123,6 @@
+ ///     }
+ /// }
+ /// ```
+-#[non_exhaustive]
+ #[derive(Debug)]
+ pub enum Reply {
+     Certified(Availability<Error>),
+# END M40_make_reply_exhaustive
+
+# BEGIN M41_make_refused_exhaustive Refused
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -56,7 +56,6 @@
+ ///     }
+ /// }
+ /// ```
+-#[non_exhaustive]
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub enum Refused {
+     /// The directory refused the exclusive open.
+# END M41_make_refused_exhaustive
+
+# BEGIN M42_return_the_first_busy_commit busy_commit_requests_service_and_reapplies_the_batch_once hourly_sqlite_default_untended_saves_200_writes
+diff --git a/sync/writer/src/grant.rs b/sync/writer/src/grant.rs
+--- a/sync/writer/src/grant.rs
++++ b/sync/writer/src/grant.rs
+@@ -194,22 +194,7 @@
+                 reply => Ok(reply),
+             }
+         };
+-        let mut applied = lease.with_engine(apply);
+-        let refused_commit = matches!(applied, Err(Refusal::Busy))
+-            && lease
+-                .engine
+-                .as_ref()
+-                .is_some_and(|engine| engine.store().take_commit_busy());
+-        if refused_commit {
+-            let serviced = lease.with_engine(|engine, _, _| {
+-                while engine.store().maintain_if_owed().map_err(store_refusal)? {}
+-                Ok(())
+-            });
+-            // The original refusal remains definite if service fenced the handle.
+-            if serviced.is_ok() {
+-                applied = lease.with_engine(apply);
+-            }
+-        }
++        let applied = lease.with_engine(apply);
+         applied.unwrap_or_else(ApplyReply::Refused)
+     }
+ }
+# END M42_return_the_first_busy_commit
+
+# BEGIN M43_apply_after_the_second_busy_commit busy_reapply_is_final_and_a_busy_read_runs_no_service
+diff --git a/sync/writer/src/grant.rs b/sync/writer/src/grant.rs
+--- a/sync/writer/src/grant.rs
++++ b/sync/writer/src/grant.rs
+@@ -208,6 +208,9 @@
+             // The original refusal remains definite if service fenced the handle.
+             if serviced.is_ok() {
+                 applied = lease.with_engine(apply);
++                if matches!(applied, Err(Refusal::Busy)) {
++                    applied = lease.with_engine(apply);
++                }
+             }
+         }
+         applied.unwrap_or_else(ApplyReply::Refused)
+# END M43_apply_after_the_second_busy_commit
+
+# BEGIN M44_retry_a_busy_read busy_reapply_is_final_and_a_busy_read_runs_no_service
+diff --git a/sync/writer/src/grant.rs b/sync/writer/src/grant.rs
+--- a/sync/writer/src/grant.rs
++++ b/sync/writer/src/grant.rs
+@@ -195,11 +195,7 @@
+             }
+         };
+         let mut applied = lease.with_engine(apply);
+-        let refused_commit = matches!(applied, Err(Refusal::Busy))
+-            && lease
+-                .engine
+-                .as_ref()
+-                .is_some_and(|engine| engine.store().take_commit_busy());
++        let refused_commit = matches!(applied, Err(Refusal::Busy));
+         if refused_commit {
+             let serviced = lease.with_engine(|engine, _, _| {
+                 while engine.store().maintain_if_owed().map_err(store_refusal)? {}
+# END M44_retry_a_busy_read
+
+# BEGIN M45_hide_the_later_write_at_a_reused_number native_later_poll_reports_the_write_that_reused_the_number
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -290,7 +290,9 @@
+
+     /// The session's status for a write handle, if the session has an owner.
+     pub fn poll(&self, handle: Handle) -> Option<Result<Poll, CallError<Error>>> {
+-        self.session.poll(handle)
++        self.session.poll(handle).map(|answer| {
++            answer.map(|poll| if poll == Poll::Pending { Poll::NotSaved } else { poll })
++        })
+     }
+
+     /// The session's next request bytes, if certified and still exchanging.
+# END M45_hide_the_later_write_at_a_reused_number
+
+# BEGIN M46_hide_owed_service empty_step_pays_initial_debt_then_calls_no_store_method
+diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
+--- a/sync/writer/src/lib.rs
++++ b/sync/writer/src/lib.rs
+@@ -270,7 +270,7 @@
+
+     /// Whether a step with an empty queue would run a maintenance slice.
+     pub fn owed(&self) -> bool {
+-        self.held.is_none() && self.grant.owed()
++        false
+     }
+
+     /// The loaded or certified session's folded view.
+# END M46_hide_owed_service
+
+# BEGIN M47_reapply_after_failed_service a_service_failure_leaves_a_busy_commit_definitely_absent
+diff --git a/sync/writer/src/grant.rs b/sync/writer/src/grant.rs
+--- a/sync/writer/src/grant.rs
++++ b/sync/writer/src/grant.rs
+@@ -206,7 +206,7 @@
+                 Ok(())
+             });
+             // The original refusal remains definite if service fenced the handle.
+-            if serviced.is_ok() {
++            if serviced.is_ok() || lease.engine.is_none() {
+                 applied = lease.with_engine(apply);
+             }
+         }
+# END M47_reapply_after_failed_service
