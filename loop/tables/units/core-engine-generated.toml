@@ -272,6 +272,7 @@ paths = [
     "sync/door/Cargo.toml",
     "sync/reference/Cargo.toml",
     "sync/search/Cargo.toml",
+    "sync/transport/Cargo.toml",
     "sync/writer/Cargo.toml",
     "text/balance/Cargo.toml",
     "text/coretext/Cargo.toml",

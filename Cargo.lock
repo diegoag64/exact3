@@ -3645,6 +3645,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-sync-transport"
+version = "0.1.0"
+
+[[package]]
 name = "exact-sync-writer"
 version = "0.1.0"
 dependencies = [

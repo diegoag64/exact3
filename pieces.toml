@@ -4061,6 +4061,17 @@ ceiling = 602
 grow = [[21, "A kept refusal dismissed through the door, with its answers at retirement (28), less the order check the writer now makes (7)"]]
 
 [[piece]]
+path = "sync/transport"
+check = "cargo test -p exact-sync-transport"
+# The changed versions are the sections of sync/transport/tests/transport_mutations.patch,
+# each named with the test that refuses it; no command applies them.
+seeded = "cargo test -p exact-sync-transport"
+interface = "sync/transport/src/lib.rs"
+# One exchange of a request's bytes for a reply's, and the development carriage
+# (LLP 1203.000 §5.10).
+ceiling = 159
+
+[[piece]]
 path = "js/builtins/structured-clone"
 check = "cargo test -p exact-js-conformance --test structured_clone --test clone_kinds --test clone_regexp_room --test clone_determinism"
 seeded = "cargo test -p exact-js-conformance --test structured_clone --test clone_kinds --test clone_regexp_room --test clone_determinism seeded_"
