@@ -449,6 +449,7 @@ const ALLOWANCES = {
   'plant-life-stable': [55296, `${STABLE}, and the bloom and the garden's glow this game registers, and ${JOINED}`],
   'look-rows-stable': [2048, JOINED],
   'look-rows-plain-stable': [1024, JOINED],
+  'cairn-stable': [4096, `${STABLE}, the spatial physics' free tumble, and ${JOINED}`],
 };
 const recordOf = row => row.total + row.grow.reduce((n, g) => n + g.bytes, 0);
 async function recordedPages() {

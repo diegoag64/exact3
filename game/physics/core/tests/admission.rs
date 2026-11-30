@@ -137,7 +137,7 @@ fn seeded_invalid_config_fields_refuse_the_same_field() {
             ..base
         }
         .validate(&limits),
-        Err(StepError::Invalid("dt / substeps must be positive"))
+        Err(StepError::Invalid("dt / substeps"))
     );
     assert!(base
         .validate(&Limits {

@@ -202,7 +202,7 @@ impl PhysicsConfig {
         capacity("max_substeps", self.substeps.into(), limits.max_substeps)?;
         let h = self.dt / self.substeps as f32;
         if h == 0.0 {
-            return Err(StepError::Invalid("dt / substeps must be positive"));
+            return Err(StepError::Invalid("dt / substeps"));
         }
         let max_hz = (0.25 / h).min(f32::MAX);
         if !self.contact_hertz.is_finite()
