@@ -11,9 +11,9 @@ use crate::{
 };
 use exact_collection_api::ordered::{Map, Set};
 use exact_collection_api::{
-    Collection, CollectionId, Coverage, Cut, Position, Refusal, Span, Value,
+    Collection, CollectionId, Coverage, Cut, Position, Refusal, Span, Value, ORDER_KEY_OVERHEAD,
 };
-use exact_store_api::{validate_key, Bound, Range, Store};
+use exact_store_api::{Bound, Range, Store, MAX_KEY_BYTES};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Cover {
@@ -89,10 +89,6 @@ impl SpanKeys {
         if lo >= hi {
             return Err(Refusal::WrongSpan);
         }
-        let family = cut_prefix(collection.id, &prefix);
-        // Both bounds have the same family and version width.
-        let bound = if lo.len() > hi.len() { &lo } else { &hi };
-        check_key(&versioned(&[family.as_slice(), bound].concat(), u64::MAX))?;
         Ok(Self { prefix, lo, hi })
     }
     pub(crate) fn covers(&self, prefix: &[u8], cut: &[u8], before: bool) -> bool {
@@ -312,10 +308,12 @@ impl<S: Store> Query<'_, S> {
         cut: &[u8],
         before: bool,
     ) -> Result<Cover, Refusal> {
+        if prefix.len().saturating_add(cut.len()) > MAX_KEY_BYTES - ORDER_KEY_OVERHEAD {
+            return Err(Refusal::WrongSpan);
+        }
         let start = cut_prefix(id, prefix);
         let at = [start.as_slice(), cut].concat();
         let end = versioned(&at, u64::MAX);
-        check_key(&end)?;
         let limit = if before {
             Bound::Excluded(at.as_slice())
         } else {
@@ -473,8 +471,4 @@ pub(crate) fn at_row(
                 error
             }
         })
-}
-
-fn check_key(key: &[u8]) -> Result<(), Refusal> {
-    validate_key(key).map_err(|_| Refusal::WrongSpan)
 }

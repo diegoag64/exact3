@@ -31,7 +31,7 @@ port!(1 Batch, |batch, schema| {
 port!(2 Delta, |delta, schema| {
     let collection = schema.collection(delta.collection)?;
     match &delta.edit {
-        DeltaEdit::Put(row) => collection.position(row).map(drop),
+        DeltaEdit::Put(row) => collection.position_key(&collection.position(row)?).map(drop),
         DeltaEdit::Remove(key) => collection.key(key).map(drop),
         DeltaEdit::Mark(mark) => collection.span(&mark.span),
         DeltaEdit::Replace(page) => validate_page(schema, collection, page),

@@ -22,6 +22,7 @@ struct Counting;
 struct AllocationCounts {
     calls: usize,
     largest: usize,
+    bytes: usize,
 }
 
 thread_local! {
@@ -57,6 +58,7 @@ fn count(size: usize) {
         if let Some(mut counts) = count.get() {
             counts.calls += 1;
             counts.largest = counts.largest.max(size);
+            counts.bytes += size;
             count.set(Some(counts));
         }
     });
@@ -89,6 +91,49 @@ fn road_port_rejects_oversize_remove_keys_before_allocating_for_encoding() {
     let at_limit = "\0".repeat(507) + "a";
     let delta = delta(DeltaEdit::Remove(key(&at_limit)));
     assert_eq!(engine.apply_local(&[delta]), Ok(()));
+}
+
+#[test]
+fn road_port_bounds_oversize_put_prefix_allocations() {
+    let local_schema = Descriptor {
+        sources: &[],
+        collections: &[Collection {
+            holding: Holding::Resident,
+            ..SCHEMA.collections[0]
+        }],
+    };
+    let mut local = Engine::new_with_local_collections(&local_schema, memory()).unwrap();
+    let mut sourced = Engine::new(&SCHEMA, memory()).unwrap();
+    let mut bytes = [[0; 2]; 2];
+    for (length, bytes) in [1, 128 * 1024].into_iter().zip(&mut bytes) {
+        let mut row = message("a", 0.0);
+        row.fields[1] = Value::Text("\0".repeat(length));
+        // This remove supplies a refusal after the short-prefix put stages.
+        let input = batch(
+            1,
+            [
+                delta(DeltaEdit::Put(row)),
+                delta(DeltaEdit::Remove(key(&"\0".repeat(508)))),
+            ],
+        );
+        ALLOCATIONS.set(Some(AllocationCounts::default()));
+        let local_reply = local.apply_local(&input.deltas);
+        bytes[0] = ALLOCATIONS.take().unwrap().bytes;
+        ALLOCATIONS.set(Some(AllocationCounts::default()));
+        let source_reply = sourced.source_grant_for(CHAT, 1).apply(&input);
+        bytes[1] = ALLOCATIONS.take().unwrap().bytes;
+        assert_eq!(local_reply, Err(Refusal::WrongKey));
+        assert_eq!(source_reply, ApplyReply::Refused(Refusal::WrongKey));
+        assert_eq!(local.lookup(MESSAGES, &key("a")), Ok(None));
+        assert_eq!(sourced.lookup(MESSAGES, &key("a")), Ok(None));
+        assert_eq!(sourced.resume(CHAT).unwrap().head, 0);
+    }
+    let [short, long] = bytes;
+    println!("allocated bytes [local, sourced], short {short:?}, long {long:?}");
+    assert!(
+        (0..2).all(|port| long[port].saturating_sub(short[port]) < 4096),
+        "oversize prefix added at least 4096 bytes"
+    );
 }
 
 fn measure(work: impl FnOnce()) -> usize {

@@ -245,7 +245,10 @@ impl<'schema, 'row> Point<'schema, 'row> {
         collection: &'schema Collection<'schema>,
         row: &'row Row,
     ) -> Result<Self, Refusal> {
-        let position = collection.position(row).map_err(row_error)?;
+        let position = collection.position(row).map_err(|error| match error {
+            Invalid::Length => Refusal::WrongKey,
+            _ => row_error(error),
+        })?;
         Ok(Self {
             collection,
             key: primary_key(collection, &position.key)?,

@@ -271,7 +271,7 @@ fn refused_open_loads_jobs_before_writing_layouts() {
 }
 
 #[test]
-fn present_empty_layout_is_absent_in_both_open_paths() {
+fn sourced_collections_accept_present_empty_field_layouts_in_both_open_paths() {
     apart::empty_layouts();
 }
 

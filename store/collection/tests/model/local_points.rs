@@ -263,6 +263,76 @@ fn road_port_fresh_local_collection_can_store_a_field_apart() {
     assert_eq!(engine.lookup(MESSAGES, &fixture::key(ROW)), Ok(Some(row)));
 }
 
+#[test]
+fn road_port_present_empty_layout_prevents_local_adoption() {
+    use exact_collection::layout::layout_key;
+    use exact_store_api::{Batch, Durability, Operation};
+
+    let dirs = Directories::default();
+    let open = || dirs.open(Path::new("empty-sourced-layout"), 1).unwrap();
+    let layout = layout_key(MESSAGES);
+    open()
+        .commit(
+            &Batch::new([Operation::Put(layout.clone(), vec![])]).unwrap(),
+            Durability::Strict,
+        )
+        .unwrap();
+    let before = crate::apart::raw_scan(&open()).unwrap();
+    assert_eq!(before, vec![(layout, vec![])]);
+    for collection in [
+        &fixture::APART_SCHEMA.collections[0],
+        &SCHEMA.collections[0],
+    ] {
+        let schema = Descriptor {
+            sources: &[],
+            collections: &[Collection {
+                holding: Holding::Resident,
+                ..*collection
+            }],
+        };
+
+        let refusal = Engine::new_with_local_collections(&schema, open()).err();
+        let after = crate::apart::raw_scan(&open()).unwrap();
+        assert_eq!(
+            (refusal, &after),
+            (Some(DescriptorError::OwnershipChanged(MESSAGES)), &before)
+        );
+    }
+}
+
+#[test]
+fn road_port_binary_remove_and_apply_refuse_the_same_key_width() {
+    use exact_collection_api::{decode, encode, Invalid, Wire};
+
+    let dirs = Directories::default();
+    let store = dirs.open(Path::new("binary-remove-width"), 1).unwrap();
+    let mut engine = Engine::new(&SCHEMA, store).unwrap();
+    let remove =
+        |text: &str| fixture::batch(1, [fixture::delta(DeltaEdit::Remove(fixture::key(text)))]);
+    let at_limit = remove(&("\0".repeat(507) + "a"));
+    assert_eq!(
+        decode::<Batch>(&SCHEMA, &encode(&SCHEMA, &at_limit).unwrap()),
+        Ok(at_limit.clone())
+    );
+
+    let too_wide = remove(&"\0".repeat(508));
+    let mut packet = vec![1, 1];
+    too_wide.write(&mut packet).unwrap();
+    assert_eq!(
+        engine.source_grant_for(CHAT, 1).apply(&too_wide),
+        ApplyReply::Refused(Refusal::WrongKey)
+    );
+    assert_eq!(
+        decode::<Batch>(&SCHEMA, &packet).map(drop),
+        Err(Invalid::Length)
+    );
+    assert_eq!(encode(&SCHEMA, &too_wide), Err(Invalid::Length));
+    assert!(matches!(
+        engine.source_grant_for(CHAT, 1).apply(&at_limit),
+        ApplyReply::Accepted(_)
+    ));
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn road_port_local_first_open_survives_a_stop_before_the_first_batch() {

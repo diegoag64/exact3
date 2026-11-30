@@ -5,7 +5,7 @@ use exact_collection_api::{
     Apart, Collection, CollectionId, Cut, Identity, Invalid, Position, Refusal, Row, Scalar,
     SourceId, Value, Wire,
 };
-use exact_store_api::{validate_key, Bound, Range, Store, MAX_KEY_BYTES};
+use exact_store_api::{Bound, Range, Store, MAX_KEY_BYTES};
 
 /// Every field inline. Still written for a record that holds no summary.
 const PRIMARY_VERSION: u8 = 1;
@@ -96,11 +96,7 @@ pub(crate) fn visit_records(
 }
 
 pub fn primary_key(collection: &Collection<'_>, key: &[Value]) -> Result<Vec<u8>, Refusal> {
-    // The collection prefix takes six bytes, the family one, and a field number four.
-    let limit = MAX_KEY_BYTES - 7 - 4 * usize::from(marker(collection).is_some());
-    let key = collection
-        .key_with_limit(key, limit)
-        .map_err(|_| Refusal::WrongKey)?;
+    let key = collection.key(key).map_err(|_| Refusal::WrongKey)?;
     let mut bytes = family_key(collection.id, 1, false);
     bytes.extend(key);
     Ok(bytes)
@@ -134,13 +130,11 @@ pub fn order_key(
     let prefix = collection
         .prefix_key(prefix)
         .map_err(|_| Refusal::WrongKey)?;
+    let position = collection
+        .position_key(position)
+        .map_err(|_| Refusal::WrongKey)?;
     let mut bytes = order_prefix(collection.id, &prefix, generation);
-    bytes.extend(
-        collection
-            .position_key(position)
-            .map_err(|_| Refusal::WrongKey)?,
-    );
-    validate_key(&bytes).map_err(|_| Refusal::WrongKey)?;
+    bytes.extend(position);
     Ok(bytes)
 }
 

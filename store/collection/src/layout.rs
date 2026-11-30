@@ -28,12 +28,7 @@ pub(crate) fn open<S: Store>(
             let id = collection.id;
             let key = layout_key(id);
             let stored = store.get(&key).map_err(|e| opened(id, e))?;
-            let layout = Layout::read(
-                schema,
-                collection,
-                stored.as_deref().unwrap_or_default(),
-                allow_local,
-            )?;
+            let layout = Layout::read(schema, collection, stored.as_deref(), allow_local)?;
             if let Some(operation) = layout.edit(id, key, None, store)? {
                 first.get_or_insert(id);
                 writes.push(operation);

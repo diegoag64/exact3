@@ -167,17 +167,19 @@ impl<'a> Layout<'a> {
     pub fn read(
         schema: &Descriptor<'_>,
         collection: &Collection<'_>,
-        stored: &'a [u8],
+        stored: Option<&'a [u8]>,
         allow_local: bool,
     ) -> Result<Self, DescriptorError> {
         let id = collection.id;
-        let (fields, suffix) = stored.split_at(stored.len() / 4 * 4);
+        let bytes = stored.unwrap_or_default();
+        let (fields, suffix) = bytes.split_at(bytes.len() / 4 * 4);
         let local = allow_local
             && !schema
                 .sources
                 .iter()
                 .any(|source| source.collections.contains(&id));
         let adopt = match suffix {
+            [] if local && stored.is_some() => return Err(DescriptorError::OwnershipChanged(id)),
             [] => local,
             [0] if local => false,
             [0] => return Err(DescriptorError::OwnershipChanged(id)),
@@ -210,9 +212,7 @@ impl<'a> Layout<'a> {
             let mut end: [u8; 6] = prefix.try_into().unwrap();
             let last = end.iter().rposition(|&byte| byte != u8::MAX).unwrap();
             end[last] += 1;
-            if changed && !self.fields.is_empty()
-                || has_entry(store, prefix, &end[..=last], Some(&key)).map_err(opened)?
-            {
+            if has_entry(store, prefix, &end[..=last]).map_err(opened)? {
                 return Err(DescriptorError::OwnershipChanged(id));
             }
         } else if changed {
@@ -220,7 +220,7 @@ impl<'a> Layout<'a> {
             let holds = |family| {
                 let (mut lo, mut hi) = (key.clone(), key.clone());
                 (lo[6], hi[6]) = (family, family + 1);
-                has_entry(store, &lo, &hi, None).map_err(opened)
+                has_entry(store, &lo, &hi).map_err(opened)
             };
             if wanted.is_none() || holds(1)? || holds(6)? {
                 return Err(DescriptorError::OpenStore(
@@ -243,22 +243,17 @@ impl<'a> Layout<'a> {
     }
 }
 
-fn has_entry(
-    store: &dyn Access,
-    lo: &[u8],
-    hi: &[u8],
-    skip: Option<&[u8]>,
-) -> Result<bool, StoreRefusal> {
+fn has_entry(store: &dyn Access, lo: &[u8], hi: &[u8]) -> Result<bool, StoreRefusal> {
     let mut found = false;
     let range = Range {
         lo: Bound::Included(lo),
         hi: Bound::Excluded(hi),
-        limit: 1 + usize::from(skip.is_some()),
+        limit: 1,
         reverse: false,
     };
-    store.visit(range, &mut |key, _| {
-        found = Some(key) != skip;
-        !found
+    store.visit(range, &mut |_, _| {
+        found = true;
+        false
     })?;
     Ok(found)
 }
@@ -291,12 +286,7 @@ fn open(
         let wanted: Vec<u8> = apart(collection)
             .flat_map(|(_, field)| field.number.to_be_bytes())
             .collect();
-        let layout = Layout::read(
-            schema,
-            collection,
-            stored.as_deref().unwrap_or_default(),
-            allow_local,
-        )?;
+        let layout = Layout::read(schema, collection, stored.as_deref(), allow_local)?;
         if let Some(operation) = layout.edit(id, key, Some(wanted), store)? {
             first_change.get_or_insert(id);
             writes.push(operation);

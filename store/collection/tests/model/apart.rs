@@ -544,7 +544,7 @@ fn check<S: Store>(pair: &Pair<'_, S>) -> Result<(), String> {
 
 /// Every entry of the store with each record decoded and its fields apart filled in from
 /// their keys, which are then left out: equal for the two layouts of the same rows.
-fn raw_scan(store: &impl Store) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
+pub(super) fn raw_scan(store: &impl Store) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
     let mut entries = Vec::new();
     store
         .range(
