@@ -19,6 +19,7 @@ use exact_layout::{
 
 const ALIGNMENTS: &str = "static-position-alignments";
 const ENDS: &str = "positioned-box-ending-a-run";
+const WRAPPERS: &str = "positioned-contents-wrapper";
 
 fn other(direction: Direction) -> Direction {
     match direction {
@@ -558,6 +559,228 @@ fn wrapped() -> Vec<(String, Node)> {
     cases
 }
 
+/// A `display: contents` element that is itself positioned generates no
+/// box, so its `position` places nothing (CSS Display 3 §2.5): what it
+/// holds is still its parent's content. A positioned box, centred or not,
+/// before such an element one or three deep that holds inline content,
+/// a block, only another positioned box or that box and then inline
+/// content; and the box inside the element, with or without inline content
+/// after it.
+pub(super) fn positioned_wrappers() -> Vec<(String, Node)> {
+    let mut cases = Vec::new();
+    let block = || Node::default().with(P::Height(Size::Px(7)));
+    let placed = |centred: bool| {
+        let mut positioned = Node::default()
+            .with(P::Position(Position::Absolute))
+            .with(P::Width(Size::Px(20)))
+            .with(P::Height(Size::Px(10)));
+        if centred {
+            positioned.set(P::JustifySelf(JustifySelf::Justify(Justify::Position {
+                place: Place::Center,
+                safe: false,
+            })));
+        }
+        positioned
+    };
+    let wrap = |position: Position, depth: usize, mut children: Vec<Node>| {
+        for _ in 0..depth {
+            children = vec![Node {
+                children,
+                ..Node::default()
+            }
+            .with(P::Display(Display::Contents))
+            .with(P::Position(position))];
+        }
+        children.remove(0)
+    };
+    let root = |direction: Direction, before: &str, mut children: Vec<Node>| {
+        if before == "a block" {
+            children.insert(0, block());
+        }
+        Node {
+            children,
+            ..Node::default()
+        }
+        .with(P::Width(Size::Px(200)))
+        .with(P::Position(Position::Relative))
+        .with(P::Direction(direction))
+    };
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for before in ["a block", "nothing"] {
+            for position in [
+                Position::Static,
+                Position::Relative,
+                Position::Absolute,
+                Position::Fixed,
+                Position::Sticky,
+            ] {
+                for depth in [1, 3] {
+                    for (name, centred) in [("centred div", true), ("div", false)] {
+                        for what in [
+                            "a span",
+                            "a block",
+                            "a positioned box",
+                            "a positioned box and a span",
+                        ] {
+                            let small = || {
+                                span("")
+                                    .with(P::Position(Position::Absolute))
+                                    .with(P::Width(Size::Px(6)))
+                                    .with(P::Height(Size::Px(6)))
+                            };
+                            let held = match what {
+                                "a span" => vec![span("ZZ")],
+                                "a block" => vec![block()],
+                                "a positioned box" => vec![small()],
+                                _ => vec![small(), span("ZZ")],
+                            };
+                            cases.push((
+                                format!(
+                                    "{direction:?}, {before}, then a positioned {name}, then {position:?} contents {depth} deep holding {what}"
+                                ),
+                                root(
+                                    direction,
+                                    before,
+                                    vec![placed(centred), wrap(position, depth, held)],
+                                ),
+                            ));
+                        }
+                        for after in ["a span", "nothing"] {
+                            let mut children = vec![wrap(position, depth, vec![placed(centred)])];
+                            if after == "a span" {
+                                children.push(span("WW"));
+                            }
+                            cases.push((
+                                format!(
+                                    "{direction:?}, {before}, then a positioned {name} in {position:?} contents {depth} deep, then {after}"
+                                ),
+                                root(direction, before, children),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    cases.extend(sequences());
+    cases
+}
+
+/// Several positioned boxes before inline content. Once a block-level box
+/// in flow stands before them in their container, only the last of them is
+/// in the content's run; with none before, every one is. The boxes are
+/// centred block-level ones (`D`) and inline-level ones (`s`), siblings or
+/// inside `display: contents` elements, with an element that makes no box
+/// between them; the content is a span or such an element's own text. A
+/// float before them is no block-level box in flow.
+fn sequences() -> Vec<(String, Node)> {
+    let mut cases = Vec::new();
+    let block = || Node::default().with(P::Height(Size::Px(7)));
+    let div = || {
+        Node::default()
+            .with(P::Position(Position::Absolute))
+            .with(P::Width(Size::Px(20)))
+            .with(P::Height(Size::Px(10)))
+            .with(P::JustifySelf(JustifySelf::Justify(Justify::Position {
+                place: Place::Center,
+                safe: false,
+            })))
+    };
+    let small = || {
+        span("")
+            .with(P::Position(Position::Absolute))
+            .with(P::Width(Size::Px(6)))
+            .with(P::Height(Size::Px(6)))
+    };
+    let contents = |text: &str, children: Vec<Node>| {
+        Node {
+            text: text.into(),
+            children,
+            ..Node::default()
+        }
+        .with(P::Display(Display::Contents))
+    };
+    let none = || Node::default().with(P::Display(Display::None));
+    let float = || {
+        Node::default()
+            .with(P::Float(exact_layout::FloatSide::Left))
+            .with(P::Width(Size::Px(8)))
+            .with(P::Height(Size::Px(5)))
+    };
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for before in [
+            "nothing",
+            "a block",
+            "a block in contents",
+            "a float",
+            "a span and a block",
+            "a positioned box and a block",
+            "an empty block",
+            "a hidden block",
+        ] {
+            for boxes in [
+                "D",
+                "D D",
+                "D s",
+                "s D",
+                "D D D",
+                "D none D",
+                "D c{} D",
+                "D c{D}",
+                "c{D D}",
+                "c{D} c{D}",
+            ] {
+                for content in ["a span", "text in contents", "a block"] {
+                    for after in ["nothing", "a block"] {
+                        let mut children = match before {
+                            "a block" => vec![block()],
+                            "a block in contents" => vec![contents("", vec![block()])],
+                            "a float" => vec![float()],
+                            "a span and a block" => vec![span("YY"), block()],
+                            "a positioned box and a block" => vec![div(), block()],
+                            "an empty block" => vec![Node::default()],
+                            "a hidden block" => vec![none()],
+                            _ => vec![],
+                        };
+                        children.extend(match boxes {
+                            "D" => vec![div()],
+                            "D D" => vec![div(), div()],
+                            "D s" => vec![div(), small()],
+                            "s D" => vec![small(), div()],
+                            "D D D" => vec![div(), div(), div()],
+                            "D none D" => vec![div(), none(), div()],
+                            "D c{} D" => vec![div(), contents("", vec![]), div()],
+                            "D c{D}" => vec![div(), contents("", vec![div()])],
+                            "c{D D}" => vec![contents("", vec![div(), div()])],
+                            _ => vec![contents("", vec![div()]), contents("", vec![div()])],
+                        });
+                        children.push(match content {
+                            "a span" => span("ZZ"),
+                            "text in contents" => contents("ZZ", vec![]),
+                            _ => block(),
+                        });
+                        if after == "a block" {
+                            children.push(block());
+                        }
+                        let root = Node {
+                            children,
+                            ..Node::default()
+                        }
+                        .with(P::Width(Size::Px(200)))
+                        .with(P::Position(Position::Relative))
+                        .with(P::Direction(direction));
+                        cases.push((
+                            format!("{direction:?}, {before}, then {boxes}, then {content}, then {after}"),
+                            root,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    cases
+}
+
 pub(super) fn ends() -> Vec<(String, Node)> {
     let mut cases = run_ends();
     cases.extend(before_contents());
@@ -638,6 +861,12 @@ fn browser_positioned_box_ending_a_run_matches_its_capture() {
     browser_matches_capture(ENDS, &ends());
 }
 
+#[test]
+#[ignore = "requires the pinned browser and font"]
+fn browser_positioned_contents_wrapper_matches_its_capture() {
+    browser_matches_capture(WRAPPERS, &positioned_wrappers());
+}
+
 fn matches(family: &str, cases: &[(String, Node)]) {
     let differing = compare(family, cases, |_| {});
     assert!(differing.is_empty(), "{differing:?}");
@@ -651,6 +880,11 @@ fn static_position_alignments_match_the_browser() {
 #[test]
 fn positioned_box_ending_a_run_matches_the_browser() {
     matches(ENDS, &ends());
+}
+
+#[test]
+fn positioned_contents_wrapper_matches_the_browser() {
+    matches(WRAPPERS, &positioned_wrappers());
 }
 
 /// Each rule of a positioned box's place in or beside an inline run, and of
@@ -673,6 +907,13 @@ fn seeded_block_rules_of_a_place_turn_their_controls() {
     ] {
         super::seeds::turns_exactly(ENDS, &ends, rule, file);
     }
+    let wrappers = positioned_wrappers();
+    for (rule, file) in [
+        (R::ContentsMakesNoPlace, "contents-makes-no-place"),
+        (R::LastPlaceOpensItsRun, "last-place-opens-its-run"),
+    ] {
+        super::seeds::turns_exactly(WRAPPERS, &wrappers, rule, file);
+    }
     let alignments = alignments();
     for (rule, file) in [
         (R::SafeStartHeld, "safe-start-held"),
@@ -683,4 +924,47 @@ fn seeded_block_rules_of_a_place_turn_their_controls() {
     ] {
         super::seeds::turns_exactly(ALIGNMENTS, &alignments, rule, file);
     }
+}
+
+/// A seed that also loses a fragment is refused wherever the fragment
+/// stands. With `InlineInsideContents` left out this control first differs
+/// at its positioned box, and the seed here also drops the pieces of the
+/// text span after that box: the list kept for the rule still holds the
+/// control's row, and the seed is refused for the span.
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_block_rule_that_also_loses_a_later_fragment_is_refused() {
+    use exact_layout_block::BlockRule as R;
+    let control =
+        "Ltr, a block then a positioned centred div, then contents holding a block, then a span";
+    let kept = std::fs::read_to_string(crate::captures::data_path(
+        "block-seeds/inline-inside-contents.tsv",
+    ))
+    .unwrap();
+    assert!(kept.contains(&format!("{ENDS}\t{control}\t2 x ")));
+    let lost = std::cell::Cell::new(0);
+    let refusal =
+        super::seeds::turned_rows(ENDS, &ends(), R::InlineInsideContents, |name, frames| {
+            if name != control {
+                return;
+            }
+            let span = frames[3..]
+                .iter_mut()
+                .flatten()
+                .rfind(|frame| {
+                    frame
+                        .pieces
+                        .as_ref()
+                        .is_some_and(|pieces| !pieces.is_empty())
+                })
+                .unwrap();
+            span.pieces = Some(Vec::new());
+            lost.set(lost.get() + 1);
+        })
+        .unwrap_err();
+    assert_eq!(lost.get(), 1);
+    assert_eq!(
+        refusal,
+        format!("{control} is left unpublished with InlineInsideContents left out")
+    );
 }

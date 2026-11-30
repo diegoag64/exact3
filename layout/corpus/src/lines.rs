@@ -63,8 +63,11 @@ pub fn paragraphs(tree: &dyn LayoutTree, keys: &[NodeKey]) -> Vec<Vec<Paragraph>
     ) {
         for &child in tree.children(key) {
             let style = tree.style(child);
-            let out_of_flow = style.float != FloatSide::None
-                || matches!(style.position, Position::Absolute | Position::Fixed);
+            // A `display: contents` element makes no box: its own float
+            // and position take nothing out of flow.
+            let out_of_flow = style.display != Display::Contents
+                && (style.float != FloatSide::None
+                    || matches!(style.position, Position::Absolute | Position::Fixed));
             match style.display {
                 Display::None => (),
                 _ if out_of_flow => (),

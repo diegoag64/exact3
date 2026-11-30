@@ -22,6 +22,7 @@ mod flow;
 mod geometry;
 mod inline;
 mod line_output;
+mod lookahead;
 #[cfg(all(test, debug_assertions))]
 mod overflow_seed;
 #[cfg(all(test, debug_assertions))]
@@ -90,6 +91,13 @@ pub enum BlockRule {
     /// A `display: contents` sibling is inline content only where it holds
     /// some.
     InlineInsideContents,
+    /// A `display: contents` element makes no box, so its own `position`
+    /// places nothing: what it holds is read as its parent's content.
+    ContentsMakesNoPlace,
+    /// Once a block-level box in flow stands before it in its container,
+    /// only the last positioned box before inline content opens that
+    /// content's run.
+    LastPlaceOpensItsRun,
     /// A block-level positioned box in an inline run is aligned about its
     /// static position.
     PlaceAlignedAboutItsPoint,
@@ -120,6 +128,18 @@ pub fn register_block(registry: &mut SolverRegistry) {
     registry.block = block_factory;
 }
 
+/// Block flow with inline formatting and without the look-ahead that places
+/// a positioned box beside inline content: a product whose plan lays out
+/// text and positions no box registers this and links none of that
+/// look-ahead. A positioned box whose place the look-ahead would decide is
+/// refused as `UnlinkedSolver("place")`.
+pub fn block_factory_without_places(
+    _: NodeKey,
+    kind: &QuestionKind,
+) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
+    Ok(Box::new(BlockFrame::without_places(kind)))
+}
+
 /// Block flow without inline formatting: a product whose plan lays out no
 /// text registers this and links none of the text crates. A box with text
 /// or inline content is refused as `UnlinkedSolver("inline")`.
@@ -141,13 +161,14 @@ pub(crate) trait InlinePhase {
     ) -> InlineStep;
 }
 
-/// Starts the inline phase of a run: its block-start point, the box whose
-/// own text it is, and whether the question is intrinsic.
-type InlineEntry = fn(&StepContext<'_>, LayoutPoint, Option<NodeKey>, bool) -> Box<dyn InlinePhase>;
+/// Starts the inline phase of a run at the frame's cursor and leaves the
+/// frame in it: the box whose own text the run is, if any.
+type InlineEntry = fn(&mut BlockFrame, &StepContext<'_>, Option<NodeKey>);
 
 /// Whether inline content follows the positioned child at the walk's
-/// position (`BlockFrame::inline_follows`).
-type LookAhead = fn(&mut BlockFrame, &StepContext<'_>) -> bool;
+/// position, once its scan has ended (`BlockFrame::inline_follows`): the
+/// look-ahead, linked only by a frame registered with it.
+type Follows = fn(&mut BlockFrame, &StepContext<'_>) -> Option<bool>;
 
 enum Phase {
     Init,
@@ -183,11 +204,14 @@ pub type BandResolver = fn(
 ) -> Vec<(LayoutUnit, LayoutUnit)>;
 pub struct BlockFrame {
     shape_bands: Option<BandResolver>,
-    /// The text crates' balance policy, held opaquely: the frame's type
-    /// names nothing of the text crates.
-    balance: Option<Box<dyn std::any::Any>>,
+    /// What the inline phase keeps for the frame between its runs, held
+    /// opaquely: the frame's type names nothing of the text crates.
+    held: Option<Box<dyn std::any::Any>>,
     /// The inline phase; none in a frame built without inline formatting.
-    inline: Option<(InlineEntry, LookAhead)>,
+    inline: Option<InlineEntry>,
+    /// The look-ahead that places a positioned box beside inline content;
+    /// none in a frame whose plan positions no box.
+    follows: Option<Follows>,
     font_services: Option<Box<dyn Shaper>>,
     kind: QuestionKind,
     space: ConstraintSpace,
@@ -196,10 +220,8 @@ pub struct BlockFrame {
     index: usize,
     /// display: contents children being walked, with the next index in each.
     walk: Vec<(NodeKey, usize)>,
-    /// The end of the run of positioned and hidden children a positioned
-    /// child in an inline run scanned, under its parent, and whether in-flow
-    /// inline content follows them.
-    line_lookahead: Option<(NodeKey, usize, bool)>,
+    /// A block-level box in flow stands before the walk's position.
+    after_block: bool,
     child: Option<Child>,
     paragraph: Option<Box<dyn InlinePhase>>,
     /// Inline alignment of block-level and positioned children, when built in.
@@ -261,13 +283,20 @@ pub struct BlockFrame {
 }
 impl BlockFrame {
     pub fn new(kind: &QuestionKind) -> Self {
+        let mut frame = Self::without_places(kind);
+        frame.follows = Some(Self::inline_follows);
+        frame
+    }
+    /// A frame with inline formatting whose plan positions no box: it links
+    /// none of the look-ahead that places one beside inline content.
+    pub fn without_places(kind: &QuestionKind) -> Self {
         let mut frame = Self::without_inline(kind);
-        frame.inline = Some((inline::paragraph, Self::inline_follows));
+        frame.inline = Some(inline::paragraph);
         frame
     }
     /// The recording's integer line limit for a block containing only its own paragraph.
     pub fn with_paragraph_clamping(mut self) -> Self {
-        self.inline = Some((inline::clamped_paragraph, Self::inline_follows));
+        self.inline = Some(inline::clamped_paragraph);
         self
     }
 
@@ -288,8 +317,9 @@ impl BlockFrame {
         Self {
             justify: None,
             shape_bands: None,
-            balance: None,
+            held: None,
             inline: None,
+            follows: None,
             font_services: None,
             kind: kind.clone(),
             space,
@@ -297,7 +327,7 @@ impl BlockFrame {
             phase: Phase::Init,
             index: 0,
             walk: vec![],
-            line_lookahead: None,
+            after_block: false,
             child: None,
             paragraph: None,
             arena: None,
@@ -455,7 +485,12 @@ impl BlockFrame {
         balance: Option<exact_text::lines::BalancePolicy>,
     ) -> Self {
         self.shape_bands = bands;
-        self.balance = balance.map(|policy| Box::new(policy) as Box<dyn std::any::Any>);
+        self.held = balance.map(|policy| {
+            Box::new(inline::Held {
+                balance: Some(policy),
+                lookahead: None,
+            }) as Box<dyn std::any::Any>
+        });
         self
     }
     fn intrinsic(&self) -> bool {
@@ -789,90 +824,23 @@ impl BlockFrame {
     /// Whether a positioned child met outside an inline run opens one: an
     /// inline-level one does, and a block-level one that inline content
     /// follows, which is then in that content's run. The look-ahead is
-    /// linked with the inline phase: a frame without it refuses the content
-    /// that follows where it meets it.
-    fn opens_line(&mut self, ctx: &StepContext<'_>, n: NodeKey) -> bool {
+    /// selected at registration: without it a frame with an inline phase
+    /// opens a run whose phase refuses the box by name, and a frame without
+    /// one refuses the content that follows where it meets it. Nothing
+    /// while the look-ahead has siblings to read.
+    fn opens_line(&mut self, ctx: &StepContext<'_>, n: NodeKey) -> Option<bool> {
         let s = ctx.tree.style(n);
-        !self.intrinsic()
-            && (self.inline_place(s)
-                || (positioned(s)
-                    && self.applies(BlockRule::PlaceOpensItsRun)
-                    && self.inline.is_some_and(|(_, follows)| follows(self, ctx))))
-    }
-    /// Whether inline content follows the positioned child at the walk's
-    /// position before a block-level box, a float or the end. Inline
-    /// content is an in-flow inline-level box or a `display: contents`
-    /// element's text, and no positioned box of either level; such an
-    /// element's children are read as its parent's (CSS Display 3 §2.5),
-    /// those of one that follows and, past its last child, what follows
-    /// the one the walk is in. Each sibling is read once a run of
-    /// positioned children.
-    pub(crate) fn inline_follows(&mut self, ctx: &StepContext<'_>) -> bool {
-        let (parent, i) = *self.walk.last().unwrap_or(&(ctx.node, self.index));
-        #[cfg(all(test, debug_assertions))]
-        let cached = self.place_excess != Some(place_seed::Excess::Rescan);
-        #[cfg(not(all(test, debug_assertions)))]
-        let cached = true;
-        if let Some((scanned, end, follows)) = self.line_lookahead.filter(|_| cached) {
-            if scanned == parent && i < end {
-                return follows;
-            }
+        if self.intrinsic() || !positioned(s) {
+            return Some(false);
         }
-        let contents = self.applies(BlockRule::InlineFollowsContents);
-        let inside = self.applies(BlockRule::InlineInsideContents);
-        let mut level = self.walk.len();
-        let mut children = ctx.tree.children(parent);
-        let mut at = i + 1;
-        // Where the scan left the children of `parent`, or the child of
-        // `parent` it is inside.
-        let (mut end, mut within) = (None, None);
-        // The `display: contents` elements the scan is inside, each with
-        // the siblings it returns to.
-        let mut entered: Vec<(&[NodeKey], usize)> = Vec::new();
-        let follows = loop {
-            let Some(&c) = children.get(at) else {
-                if let Some((outer, next)) = entered.pop() {
-                    (children, at) = (outer, next);
-                    if entered.is_empty() {
-                        within = None;
-                    }
-                    continue;
-                }
-                end.get_or_insert(at);
-                if level == 0 || !contents {
-                    break false;
-                }
-                // The enclosing level's index is already past the element.
-                level -= 1;
-                let (outer, next) = match level {
-                    0 => (ctx.node, self.index),
-                    _ => self.walk[level - 1],
-                };
-                children = ctx.tree.children(outer);
-                at = next;
-                continue;
-            };
-            #[cfg(debug_assertions)]
-            {
-                self.place_reads += 1;
-            }
-            let s = ctx.tree.style(c);
-            if s.display == Display::None || positioned(s) {
-                at += 1;
-                continue;
-            }
-            if s.display == Display::Contents && inside && !rendered_text(ctx.tree, c) {
-                if entered.is_empty() {
-                    within = Some(at);
-                }
-                entered.push((children, at + 1));
-                (children, at) = (ctx.tree.children(c), 0);
-                continue;
-            }
-            break is_inline(s) || s.display == Display::Contents;
-        };
-        self.line_lookahead = Some((parent, end.or(within).unwrap_or(at), follows));
-        follows
+        if self.inline_place(s) {
+            return Some(true);
+        }
+        match self.follows {
+            Some(follows) if self.applies(BlockRule::PlaceOpensItsRun) => follows(self, ctx),
+            Some(_) => Some(false),
+            None => Some(self.inline.is_some()),
+        }
     }
     fn bump(&mut self) {
         match self.walk.last_mut() {
@@ -890,25 +858,19 @@ impl BlockFrame {
             FlowChild::Text(n) => Some(n),
             _ => None,
         };
-        if text.is_some()
-            || matches!(child, FlowChild::Box(n) if is_inline(ctx.tree.style(n)) || self.opens_line(ctx, n))
-        {
-            let y = if self.adjoins {
-                self.cursor()
-            } else {
-                self.cursor() + sum(self.pending)
-            };
-            let Some((inline, _)) = self.inline else {
+        let opens = match child {
+            FlowChild::Box(n) if !is_inline(ctx.tree.style(n)) => match self.opens_line(ctx, n) {
+                Some(opens) => opens,
+                None => return FrameStep::Continue,
+            },
+            FlowChild::Box(_) => true,
+            _ => text.is_some(),
+        };
+        if opens {
+            let Some(inline) = self.inline else {
                 return FrameStep::Refuse(LayoutRefusal::UnlinkedSolver("inline"));
             };
-            self.paragraph = Some(inline(
-                ctx,
-                point(self.metrics.start.x, y),
-                text,
-                self.intrinsic(),
-            ));
-            self.own_text = false;
-            self.phase = Phase::Inline;
+            inline(self, ctx, text);
             return FrameStep::Continue;
         }
         let n = match child {
@@ -967,6 +929,7 @@ impl BlockFrame {
             self.phase = Phase::Intrinsic(n);
             return self.ask_intrinsic(ctx, n);
         } else {
+            self.after_block |= s.float == FloatSide::None;
             match Child::new(self, ctx, n) {
                 Ok(child) => self.child = Some(child),
                 Err(error) => return error.into(),

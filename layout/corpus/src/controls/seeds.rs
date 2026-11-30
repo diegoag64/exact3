@@ -50,6 +50,26 @@ pub(super) fn omitting(
     cases: &[(String, Node)],
     rule: exact_layout_block::BlockRule,
 ) -> Vec<(String, Comparison)> {
+    let turned = omitting_and(family, cases, rule, |_, _| {});
+    turned
+        .into_iter()
+        .map(|(name, result, _)| (name, result))
+        .collect()
+}
+
+/// `omitting`, with a change made to each control's seeded frames before
+/// they are compared (the seeds this comparison is itself checked by), and
+/// with each control the inline boxes the rule's absence loses: those
+/// anywhere in its frame list, before or after its first difference, that
+/// the engine publishes with every rule applied and not with the rule left
+/// out.
+#[cfg(debug_assertions)]
+fn omitting_and(
+    family: &str,
+    cases: &[(String, Node)],
+    rule: exact_layout_block::BlockRule,
+    also: impl Fn(&str, &mut Frames),
+) -> Vec<(String, Comparison, usize)> {
     let capture = std::fs::read_to_string(data_path(&format!("controls-{family}.tsv"))).unwrap();
     assert_eq!(capture.lines().count(), cases.len());
     let mut turned = Vec::new();
@@ -62,12 +82,25 @@ pub(super) fn omitting(
             omitted: Some(rule),
             ..Default::default()
         };
-        let result = match crate::engine::read_seeded_for(harness(), node, seeds) {
-            Ok(Reading::Frames(actual)) => crate::geometry::compare_all(&expected, &actual),
+        let (result, lost) = match crate::engine::read_seeded_for(harness(), node, seeds) {
+            Ok(Reading::Frames(mut actual)) => {
+                also(name, &mut actual);
+                let mut lost = crate::geometry::unpublished_in(&expected, &actual);
+                if !lost.is_empty() {
+                    if let Ok(Reading::Frames(applied)) = read_for(harness(), node) {
+                        let already = crate::geometry::unpublished_in(&expected, &applied);
+                        lost.retain(|node| !already.contains(node));
+                    } else {
+                        lost.clear();
+                    }
+                }
+                let result = crate::geometry::compare_all(&expected, &actual);
+                (result, lost.len())
+            }
             other => panic!("{name} is not read as frames with {rule:?} left out: {other:?}"),
         };
-        if result.unpublished > 0 || result.difference.is_some() {
-            turned.push((name.clone(), result));
+        if result.unpublished > 0 || result.difference.is_some() || lost > 0 {
+            turned.push((name.clone(), result, lost));
         }
     }
     turned
@@ -88,8 +121,10 @@ pub(super) fn turns(turned: &[(String, Comparison)], name: &str, node: usize, ed
 /// each by the differing edge kept with its name: a row a control that
 /// matches its capture with every rule applied and differs with the rule
 /// left out, holding the first differing box, its field, the browser's
-/// value and the seeded one. A control the rule's absence leaves
-/// unpublished, or unread, fails the seed; so does a seed that turns none.
+/// value and the seeded one. A control that loses an inline box to the
+/// rule's absence fails the seed, whether or not it matches its capture
+/// with every rule applied and wherever in its frame list the box stands;
+/// so does a control left unpublished or unread, and a seed that turns none.
 #[cfg(debug_assertions)]
 pub(super) fn turns_exactly(
     family: &str,
@@ -97,27 +132,44 @@ pub(super) fn turns_exactly(
     rule: exact_layout_block::BlockRule,
     file: &str,
 ) {
+    let rows = turned_rows(family, cases, rule, |_, _| {}).unwrap_or_else(|e| panic!("{e}"));
+    println!(
+        "{rule:?} turns {} controls of {family}",
+        rows.lines().count()
+    );
+    super::inline::matches_kept(&format!("block-seeds/{file}.tsv"), &rows);
+}
+
+/// The rows of a seed's kept list, or the control its frames leave
+/// unpublished.
+#[cfg(debug_assertions)]
+pub(super) fn turned_rows(
+    family: &str,
+    cases: &[(String, Node)],
+    rule: exact_layout_block::BlockRule,
+    also: impl Fn(&str, &mut Frames),
+) -> Result<String, String> {
     let differing: std::collections::HashSet<String> =
         super::inline::compare(family, cases, |_| {})
             .into_iter()
             .map(|(name, _)| name)
             .collect();
     let mut rows = String::new();
-    for (name, result) in omitting(family, cases, rule) {
+    for (name, result, lost) in omitting_and(family, cases, rule, also) {
+        // Publication is read over the whole frame list, before a control
+        // that differs with every rule applied is set aside.
+        if lost > 0 {
+            return Err(format!("{name} is left unpublished with {rule:?} left out"));
+        }
         if differing.contains(&name) {
             continue;
         }
-        assert_eq!(
-            result.unpublished, 0,
-            "{name} is left unpublished with {rule:?} left out"
-        );
+        assert_eq!(result.unpublished, 0, "{name}");
         let difference = result.difference.unwrap();
         rows.push_str(&format!("{family}\t{name}\t{difference}\n"));
     }
-    assert!(!rows.is_empty(), "{rule:?} turns no control of {family}");
-    println!(
-        "{rule:?} turns {} controls of {family}",
-        rows.lines().count()
-    );
-    super::inline::matches_kept(&format!("block-seeds/{file}.tsv"), &rows);
+    if rows.is_empty() {
+        return Err(format!("{rule:?} turns no control of {family}"));
+    }
+    Ok(rows)
 }
