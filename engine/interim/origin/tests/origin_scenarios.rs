@@ -10,17 +10,8 @@ use exact_runner::runner::{DrawRefusal, Draws, RecordedDraw};
 use std::collections::BTreeMap;
 use support::*;
 
-fn text(s: &str) -> exact_collection_api::Value {
-    exact_collection_api::Value::Text(s.into())
-}
-
 fn row(world: &World, id: &str, title: &str) -> exact_collection_api::Row {
-    let (shape, version) = world.engine.shape();
-    exact_collection_api::Row {
-        shape,
-        version,
-        fields: vec![text(id), text(title)],
-    }
+    text_row(world.shape, &[id, title])
 }
 
 fn drawn(n: u8) -> String {
@@ -150,14 +141,21 @@ fn a_turn_refused_after_three_reached_markers_admits_nothing() {
 fn the_window_follows_an_ordered_map_through_adds_a_put_and_a_remove() {
     let mut world = opened(&notes(false), counting(1));
     let mut model: BTreeMap<String, String> = BTreeMap::new();
-    let presented =
-        |world: &World| -> BTreeMap<String, String> { world.window().into_iter().collect() };
+    // The window as presented, in order, against the model's ascending keys.
+    let presented = |world: &World| world.window();
+    let model_rows = |model: &BTreeMap<String, String>| -> Vec<(String, String)> {
+        model.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    };
     assert_eq!(world.engine.window_limit(), Some(136));
-    assert_eq!(presented(&world), model);
+    assert_eq!(presented(&world), model_rows(&model));
     for (n, title) in [(1, "first"), (2, "second"), (3, "third")] {
         world.type_draft(title);
         assert_eq!(world.press("add"), Verdict::Accepted);
-        assert_eq!(presented(&world), model, "no row before the answer");
+        assert_eq!(
+            presented(&world),
+            model_rows(&model),
+            "no row before the answer"
+        );
         let (work, edit) = edit(&mut world);
         assert_eq!(edit.writes, [Write::Add(row(&world, &drawn(n), title))]);
         let reply = world.perform(&work.op);
@@ -166,20 +164,24 @@ fn the_window_follows_an_ordered_map_through_adds_a_put_and_a_remove() {
             Verdict::Accepted
         );
         world.present();
-        assert_eq!(presented(&world), model, "no row before the window");
+        assert_eq!(
+            presented(&world),
+            model_rows(&model),
+            "no row before the window"
+        );
         assert_eq!(world.serve(), [Verdict::Accepted]);
         model.insert(drawn(n), title.into());
-        assert_eq!(presented(&world), model);
+        assert_eq!(presented(&world), model_rows(&model));
     }
     world.type_draft("edited");
     assert_eq!(world.press("save-second"), Verdict::Accepted);
     assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
     model.insert(drawn(2), "edited".into());
-    assert_eq!(presented(&world), model);
+    assert_eq!(presented(&world), model_rows(&model));
     assert_eq!(world.press("remove-edited"), Verdict::Accepted);
     assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
     model.remove(&drawn(2));
-    assert_eq!(presented(&world), model);
+    assert_eq!(presented(&world), model_rows(&model));
 }
 
 #[test]
@@ -319,5 +321,40 @@ fn replayed_draws_give_the_same_edit_and_each_fault_refuses_by_name() {
     assert_eq!(verdict, Verdict::Accepted);
     assert!(same.draws() == records, "the same draws are consumed");
     let (_, replayed) = edit(&mut same);
-    assert_eq!(replayed.writes, original.writes);
+    // From the source, the draw function and the typed title: two adds of "t" under the
+    // draws 1 and 2.
+    let expected = [
+        Write::Add(row(&same, &drawn(1), "t")),
+        Write::Add(row(&same, &drawn(2), "t")),
+    ];
+    assert_eq!(original.writes, expected);
+    assert_eq!(replayed.writes, expected);
+}
+
+#[test]
+fn a_window_kept_in_place_equals_a_cold_open_of_the_same_rows() {
+    let source = notes(false);
+    let mut live = opened(&source, counting(1));
+    for title in ["first", "second", "third"] {
+        add(&mut live, title);
+    }
+    live.type_draft("edited");
+    assert_eq!(live.press("save-second"), Verdict::Accepted);
+    assert_eq!(live.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    assert_eq!(live.press("remove-first"), Verdict::Accepted);
+    assert_eq!(live.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    let expected = vec![
+        (drawn(2), "edited".to_owned()),
+        (drawn(3), "third".to_owned()),
+    ];
+    assert_eq!(live.window(), expected);
+    let shown = live.shown_titles();
+    assert_eq!(shown, ["edited", "third"]);
+    // A fresh session over the same origin presents the same rows and nodes.
+    let mut cold = World::new(&source, counting(9));
+    cold.port = live.port;
+    cold.open();
+    assert_eq!(cold.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    assert_eq!(cold.window(), expected);
+    assert_eq!(cold.shown_titles(), shown);
 }

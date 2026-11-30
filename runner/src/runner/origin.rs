@@ -7,28 +7,29 @@
 //! crate gives shared drop glue another caller, which changes an ordinary inlining decision
 //! before link-time optimisation drops the function.
 //!
-//! The ordinary runner reaches this module at two points only, each an `#[inline(always)]`
-//! call that matches `D::origin_hooks()` and so folds away for an ordinary source:
-//! `Runner::run_action_inner` evaluates an action body through [`Runner::eval_action`],
-//! and `Runner::conclude` ends with [`Runner::end_conclusion`]. The fed region and the
-//! status slots need no hook: the selected engine gives its plan one root slot that holds
-//! the presented window and points the declared repeat at it, and status projections are
-//! ordinary slot writes. When changing those two call sites, keep `commit.rs`'s line count
-//! and each expression's evaluation order: a release links its panic locations, and an
-//! eagerly evaluated comparison changes the ordinary `conclude`.
+//! The ordinary runner reaches this module at one point only, an `#[inline(always)]` call
+//! that matches `D::origin_hooks()` and so folds away for an ordinary source:
+//! `Runner::run_action_inner` evaluates an action body through [`Runner::eval_action`].
+//! The fed region and the status slots need no hook: the selected engine gives its plan
+//! one root slot that holds the presented window and points the declared repeat at it, and
+//! status projections are ordinary slot writes. When changing that call site, keep
+//! `commit.rs`'s line count: a release links its panic locations.
 //!
-//! One write admits one edit at a time. An action's reached markers are captured in
-//! execution order against the pre-turn snapshot; their arguments run with the action's
-//! parameters and a copy of its locals. Admission is prepared in the action (status
-//! writes join its outcome) and committed when the turn is accepted
-//! ([`Runner::end_conclusion`]): an accepted turn mints the operation and releases the
-//! edit; a refused or aborted one releases nothing.
+//! The runner stages; the selected engine decides, at the public turn's boundary. An
+//! action's reached markers are captured in execution order against the pre-turn
+//! snapshot; their arguments run with the action's parameters and a copy of its locals.
+//! Admission is prepared in the action (status writes join its outcome). Each runner
+//! commit's conclusion keeps its points for the public turn or drops them with the commit
+//! ([`OriginState::concluded`], reached through the source's `keep_sent`). When the public
+//! turn's record is written, the engine calls [`Runner::origin_turn_ended`]: an accepted
+//! turn releases one edit holding every point its commits kept, in execution order (at
+//! most [`MAX_POINTS`] over the public turn); any other verdict discards them, their draws
+//! still recorded.
 //!
 //! An answer is a port fact: the head, the outstanding edit and the phase follow it once
 //! the door admits it. Its projection into the slots and the window is owed until a turn
-//! that carries it stands: the answer's own turn, or after it the next accepted turn of
-//! any cause, which publishes the owed writes as a commit of their own. A quiet frame
-//! publishes nothing.
+//! that carries it stands: the answer's own turn, or after any later accepted public turn,
+//! a public turn of its own ([`Runner::origin_publish`]). A quiet frame publishes nothing.
 use super::*;
 use crate::vm::{Env, Outcome, Trap};
 use exact_plan::collection::{Declaration, Operation};
@@ -44,8 +45,6 @@ type ActionEntry<D> = fn(&Runner<D>, ActionsId, &[u8], &Env<'_>, &[u32]) -> Resu
 pub struct OriginHooks<D: DataSource> {
     /// Evaluate an action body, capturing its write points against the pre-turn snapshot.
     pub(crate) action: ActionEntry<D>,
-    /// The end of every turn, `true` when the turn was accepted.
-    pub(crate) concluded: fn(&mut Runner<D>, bool),
     state: fn(&D) -> Option<&OriginState>,
     state_mut: fn(&mut D) -> Option<&mut OriginState>,
 }
@@ -59,7 +58,6 @@ impl<D: DataSource> OriginHooks<D> {
     ) -> Self {
         Self {
             action: Runner::<D>::capture,
-            concluded: Runner::<D>::admit_at_decision,
             state,
             state_mut,
         }
@@ -114,8 +112,10 @@ pub enum OriginWork {
         expected: Head,
         points: Vec<Point>,
     },
-    /// Read from the start, forward, up to `limit` rows at the settled head.
+    /// Read from the start, forward, up to `limit` rows at the settled head. `read` names
+    /// this demand; a newer one supersedes it.
     Read {
+        read: u64,
         limit: usize,
     },
 }
@@ -145,8 +145,11 @@ pub enum OriginAnswer {
     Reconcile {
         op: Op,
     },
-    /// Rows in ascending key order at `head`.
-    Window(Result<(Head, Vec<Value>), PortRefusal>),
+    /// The answer to read `read`: rows in ascending key order at `head`.
+    Window {
+        read: u64,
+        rows: Result<(Head, Vec<Value>), PortRefusal>,
+    },
 }
 
 /// Where the 16-byte draws for made keys come from (LLP 1172.026.006 §3).
@@ -206,26 +209,63 @@ pub struct OriginCounts {
     pub changed: usize,
     pub leaving: usize,
     pub captures: usize,
-    /// Rows the projection visited: each presented and each incoming row, once.
+    /// Rows the projection visited, counted at each visit (each presented and each
+    /// incoming row once).
     pub projected: usize,
     /// Commits that published owed projections, accepted or refused.
     pub publications: usize,
 }
 
+/// Where the collection stands with its port.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
+    /// The open is outstanding.
     Opening,
+    /// The first window's read is outstanding.
     Reading,
+    /// Writes are admitted, one edit at a time.
     Open,
+    /// The open or a window was refused; writes are refused at admission.
     Failed,
+    /// The port could not say whether the outstanding edit applied. Final in this slice:
+    /// the collection has failed by name (`collection-recovery`), the edit stays pending
+    /// (only reconciliation settles it, LLP 1172.026.006 §6, a later slice), and every
+    /// later answer, for that operation or any other, is refused before it is spent and
+    /// changes nothing.
     Reconciling,
 }
 
+/// A named write reached in a turn: its pending and result slots, and their values when
+/// the turn began, which a discarded edit restores.
+struct Named {
+    pending: SlotsId,
+    result: SlotsId,
+    before: (Value, Value),
+}
+
+/// Points staged by one commit, or kept by a public turn's commits that stood.
+#[derive(Default)]
 struct Staged {
     points: Vec<Point>,
-    named: Vec<(SlotsId, SlotsId)>,
+    named: Vec<Named>,
     admit: bool,
     journal: Option<String>,
+}
+
+impl Staged {
+    #[inline]
+    fn join(&mut self, later: Staged) {
+        if self.points.is_empty() && self.named.is_empty() {
+            self.admit = later.admit;
+        }
+        self.points.extend(later.points);
+        for named in later.named {
+            if !self.named.iter().any(|n| n.result == named.result) {
+                self.named.push(named);
+            }
+        }
+        self.journal = self.journal.take().or(later.journal);
+    }
 }
 
 /// The outstanding edit, with each named write's pending and result slots and the attempt
@@ -238,7 +278,10 @@ struct Outstanding {
 /// Per-turn state the capture writes through a shared borrow of the runner.
 struct Capture {
     evaluations: u64,
-    staged: Option<Staged>,
+    /// What the commit in progress staged.
+    staged: Staged,
+    /// What the public turn's commits that stood kept.
+    kept: Staged,
     draws: Draws,
     record: Vec<RecordedDraw>,
     refusal: Option<DrawRefusal>,
@@ -266,6 +309,10 @@ pub struct OriginState {
     owed_opens: bool,
     /// The latest attempt of each named write, by its result slot.
     attempts: BTreeMap<u32, u64>,
+    /// The live read and its limit; at most one read is live.
+    reading: Option<(u64, usize)>,
+    /// Reads demanded so far.
+    reads: u64,
 }
 
 /// The most rows one window holds (LLP 1172.026.006 §5).
@@ -305,7 +352,8 @@ impl OriginState {
             work: vec![OriginWork::Open],
             capture: RefCell::new(Capture {
                 evaluations: 0,
-                staged: None,
+                staged: Staged::default(),
+                kept: Staged::default(),
                 draws,
                 record: Vec::new(),
                 refusal: None,
@@ -315,6 +363,8 @@ impl OriginState {
             owed: Vec::new(),
             owed_opens: false,
             attempts: BTreeMap::new(),
+            reading: None,
+            reads: 0,
         };
         state.set_viewport(viewport);
         state
@@ -373,12 +423,6 @@ impl OriginState {
         self.head
     }
 
-    /// The edit awaiting its outcome.
-    #[inline]
-    pub fn outstanding(&self) -> Option<Op> {
-        self.outstanding.as_ref().map(|o| o.op)
-    }
-
     /// The declaration this state serves.
     #[inline]
     pub fn declaration(&self) -> &Declaration {
@@ -398,16 +442,36 @@ impl OriginState {
         self.counts.set(counts);
     }
 
+    /// Whether read `read` was demanded and a newer demand superseded it. Its answer
+    /// changes nothing and fails nothing.
+    #[inline]
+    pub fn superseded(&self, read: u64) -> bool {
+        read <= self.reads && self.reading.map(|(live, _)| live) != Some(read)
+    }
+
     /// Whether `answer` answers the work outstanding, checked before the door spends its
-    /// capability: an edit's answer names the outstanding operation and a commit's head
-    /// follows the settled head; a window is at the settled head after an open.
+    /// capability: an open's head names an operation exactly when its sequence is past
+    /// zero; an edit's answer names the outstanding operation and a commit's head follows
+    /// the settled head; a window answers the live read, at the settled head, with at most
+    /// the rows it asked for in strictly ascending key order. After a reconciliation every
+    /// answer is refused.
     #[inline]
     pub fn fits(&self, answer: &OriginAnswer) -> Result<(), &'static str> {
+        if self.phase == Phase::Reconciling {
+            return Err("the collection needs reconciliation: reopen it");
+        }
         let outstanding = self.outstanding.as_ref().map(|o| o.op);
-        let read = matches!(self.phase, Phase::Reading | Phase::Open);
+        let ascending = |rows: &[Value]| {
+            let keys: Option<Vec<&str>> = rows.iter().map(|row| self.key_of(row)).collect();
+            keys.is_some_and(|keys| keys.windows(2).all(|pair| pair[0] < pair[1]))
+        };
+        let limit = self.reading.map_or(0, |(_, limit)| limit);
         match answer {
             OriginAnswer::Opened(_) if self.phase != Phase::Opening => {
                 Err("the collection is already open")
+            }
+            OriginAnswer::Opened(Ok(head)) if (head.seq == 0) != head.last_op.is_none() => {
+                Err("an open head names an operation exactly when its sequence is past zero")
             }
             OriginAnswer::Committed { op, .. }
             | OriginAnswer::Refused { op, .. }
@@ -422,11 +486,59 @@ impl OriginState {
             {
                 Err("the committed head does not follow the settled head")
             }
-            OriginAnswer::Window(_) if !read => Err("no window was read"),
-            OriginAnswer::Window(Ok((head, _))) if self.head != Some(*head) => {
-                Err("the window is not at the settled head")
+            OriginAnswer::Window { read, .. }
+                if self.reading.map(|(live, _)| live) != Some(*read) =>
+            {
+                Err("the window answers no live read")
+            }
+            OriginAnswer::Window {
+                rows: Ok((head, rows)),
+                ..
+            } => {
+                if self.head != Some(*head) {
+                    Err("the window is not at the settled head")
+                } else if rows.len() > limit {
+                    Err("the window holds more rows than its read asked for")
+                } else if !ascending(rows) {
+                    Err("the window's keys are not strictly ascending")
+                } else {
+                    Ok(())
+                }
             }
             _ => Ok(()),
+        }
+    }
+
+    /// A presented row's key.
+    #[inline]
+    fn key_of<'v>(&self, row: &'v Value) -> Option<&'v str> {
+        match row {
+            Value::Record(fields) => fields.get(self.key_index).and_then(Value::as_str),
+            _ => None,
+        }
+    }
+
+    /// Demand a read of the window at the settled head; it supersedes any live read.
+    #[inline]
+    fn demand_read(&mut self) {
+        self.reads += 1;
+        self.reading = Some((self.reads, self.limit));
+        self.count(|c| c.reads += 1);
+        self.work.push(OriginWork::Read {
+            read: self.reads,
+            limit: self.limit,
+        });
+    }
+
+    /// The end of one runner commit: a commit that stood keeps its staged points for the
+    /// public turn; a refused one drops them with its other effects (its draws stay
+    /// recorded).
+    #[inline]
+    pub fn concluded(&mut self, refused: bool) {
+        let capture = self.capture.get_mut();
+        let staged = std::mem::take(&mut capture.staged);
+        if !refused {
+            capture.kept.join(staged);
         }
     }
 
@@ -507,31 +619,42 @@ fn refused(pc: usize, capability: &'static str) -> Trap {
     Trap::MissingCapability { pc, capability }
 }
 
+const NOT_A_ROW: &str = "a write argument that returns a row of the declared fields";
+
 /// A row argument as the port takes it: a record of the declared fields' kinds, with the
-/// made key inserted at its field for an add. `None` when it is not one.
+/// made key inserted at its field for an add, every number finite. Otherwise the fix.
 #[inline]
-fn row(kinds: &[TypeKind], value: &Value, key: Option<(usize, String)>) -> Option<Vec<Field>> {
+fn row(
+    kinds: &[TypeKind],
+    value: &Value,
+    key: Option<(usize, String)>,
+) -> Result<Vec<Field>, &'static str> {
     let Value::Record(given) = value else {
-        return None;
+        return Err(NOT_A_ROW);
     };
     let mut values: Vec<Value> = given.iter().cloned().collect();
     if let Some((at, key)) = key {
         if at > values.len() {
-            return None;
+            return Err(NOT_A_ROW);
         }
         values.insert(at, Value::str(&key));
     }
     if values.len() != kinds.len() {
-        return None;
+        return Err(NOT_A_ROW);
     }
     values
         .iter()
         .zip(kinds)
         .map(|(value, kind)| match (value, kind) {
-            (Value::Number(n), TypeKind::Number) => Some(Field::Number(*n)),
-            (Value::Bool(b), TypeKind::Bool) => Some(Field::Bool(*b)),
-            (value, TypeKind::String) => value.as_str().map(|s| Field::Text(s.to_owned())),
-            _ => None,
+            (Value::Number(n), TypeKind::Number) if n.is_finite() => Ok(Field::Number(*n)),
+            (Value::Number(_), TypeKind::Number) => {
+                Err("a finite number in each number field of a written row")
+            }
+            (Value::Bool(b), TypeKind::Bool) => Ok(Field::Bool(*b)),
+            (value, TypeKind::String) => (value.as_str())
+                .map(|s| Field::Text(s.to_owned()))
+                .ok_or(NOT_A_ROW),
+            _ => Err(NOT_A_ROW),
         })
         .collect()
 }
@@ -553,16 +676,6 @@ impl<D: DataSource> Runner<D> {
         match D::origin_hooks() {
             Some(hooks) => (hooks.action)(self, action, self.plan.code(body), env, allowed),
             None => eval(self.plan.code(body), env, allowed),
-        }
-    }
-
-    /// The last step of every conclusion; a selected collection admits or discards the
-    /// turn's edit, and publishes what is owed after an accepted turn.
-    #[inline(always)]
-    pub(super) fn end_conclusion(&mut self, refused: bool) {
-        self.sample();
-        if let Some(hooks) = D::origin_hooks() {
-            (hooks.concluded)(self, !refused);
         }
     }
 
@@ -589,7 +702,8 @@ impl<D: DataSource> Runner<D> {
         };
         let mut capture = state.capture.borrow_mut();
         capture.evaluations += 1;
-        capture.staged = None;
+        // The bound is over the public turn: what its earlier commits kept and staged.
+        let before = capture.staged.points.len() + capture.kept.points.len();
         let decl = &state.declaration;
         let shape = self.plan.type_(decl.shape);
         let kinds: Vec<TypeKind> = (shape.fields.iter())
@@ -606,24 +720,27 @@ impl<D: DataSource> Runner<D> {
                 Operation::Add => Some(hex(state.draw(&mut capture, index, pc)?)),
                 _ => None,
             };
-            if points.len() == MAX_POINTS {
+            if before + points.len() == MAX_POINTS {
                 let fix = "at most eight collection points in one turn: split the action";
                 return Err(refused(pc, fix));
             }
             let value = vm::marked::eval_argument(self.plan.code(site.argument), env, locals)?;
             let point = match (site.operation, made) {
-                (Operation::Remove, _) => value.as_str().map(|key| Point::Remove(key.into())),
+                (Operation::Remove, _) => (value.as_str())
+                    .map(|key| Point::Remove(key.into()))
+                    .ok_or("a remove argument that returns the key string"),
                 (Operation::Put, _) => row(&kinds, &value, None).map(Point::Put),
                 (_, key) => row(&kinds, &value, key.map(|k| (state.key_index, k))).map(Point::Add),
             };
-            let fix = match site.operation {
-                Operation::Remove => "a remove argument that returns the key string",
-                _ => "a write argument that returns a row of the declared fields",
-            };
-            let point = point.ok_or_else(|| refused(pc, fix))?;
+            let point = point.map_err(|fix| refused(pc, fix))?;
             if let (Some(pending), Some(result)) = (site.pending, site.result) {
-                if !named.contains(&(pending, result)) {
-                    named.push((pending, result));
+                if !named.iter().any(|n: &Named| n.result == result) {
+                    let slot = |s: SlotsId| self.slots[s.0 as usize].clone();
+                    named.push(Named {
+                        pending,
+                        result,
+                        before: (slot(pending), slot(result)),
+                    });
                 }
             }
             points.push(point);
@@ -667,7 +784,10 @@ impl<D: DataSource> Runner<D> {
                 "reopen and reconcile the pending operation",
             )),
         };
-        for &(pending, result) in &named {
+        for &Named {
+            pending, result, ..
+        } in &named
+        {
             match busy {
                 None => {
                     outcome.writes.push((pending.0, Value::Bool(true)));
@@ -687,7 +807,7 @@ impl<D: DataSource> Runner<D> {
                 decl.name
             )
         });
-        capture.staged = Some(Staged {
+        capture.staged.join(Staged {
             points,
             named,
             admit: busy.is_none(),
@@ -696,58 +816,90 @@ impl<D: DataSource> Runner<D> {
         Ok(outcome)
     }
 
-    /// The end of a turn: an accepted turn admits its staged edit (or journals its refusal
-    /// at admission), and then publishes what is owed.
-    fn admit_at_decision(&mut self, accepted: bool) {
+    /// The end of a public turn, called by the selected engine once the turn's record is
+    /// written. An accepted turn releases one edit holding every point its commits kept, in
+    /// execution order (or journals its refusal at admission); any other verdict discards
+    /// them, and owes back the statuses a commit that stood wrote for them, unless a newer
+    /// value is already owed. `true` when the turn was accepted and something is owed: the
+    /// engine then publishes it as a public turn of its own ([`Runner::origin_publish`]).
+    #[doc(hidden)]
+    pub fn origin_turn_ended(&mut self, accepted: bool) -> bool {
         let Some(state) = self.origin_mut() else {
-            return;
+            return false;
         };
-        let staged = state.capture.get_mut().staged.take();
-        let mut line = None;
-        if let Some(staged) = staged.filter(|_| accepted) {
-            // This attempt is the newest of each named write, and its status replaces
-            // what an earlier answer still owes those slots.
-            let mut attempts = Vec::new();
-            for &(pending, result) in &staged.named {
-                let attempt = state.attempts.entry(result.0).or_default();
-                *attempt += 1;
-                attempts.push((pending, result, *attempt));
-                let admit = staged.admit;
-                state
-                    .owed
-                    .retain(|(slot, _)| *slot != result && !(admit && *slot == pending));
+        let capture = state.capture.get_mut();
+        capture.staged = Staged::default();
+        let kept = std::mem::take(&mut capture.kept);
+        if !accepted {
+            for Named {
+                pending,
+                result,
+                before,
+            } in kept.named
+            {
+                for (slot, value) in [(pending, before.0), (result, before.1)] {
+                    if !state.owed.iter().any(|(owed, _)| *owed == slot) {
+                        state.owed.push((slot, value));
+                    }
+                }
             }
-            if staged.admit {
-                let head = state.head.expect("an open collection has a settled head");
-                state.counter += 1;
-                let op = Op {
-                    epoch: state.epoch,
-                    counter: state.counter,
-                };
-                state.count(|c| {
-                    c.edits += 1;
-                    c.head_uses += 1;
-                });
-                state.work.push(OriginWork::Edit {
-                    op,
-                    expected: head,
-                    points: staged.points,
-                });
-                state.outstanding = Some(Outstanding {
-                    op,
-                    named: attempts,
-                });
-            } else {
-                line = staged.journal;
-            }
+            return false;
         }
-        let owed = accepted && !state.owed.is_empty();
+        // This attempt is the newest of each named write, and its status replaces what an
+        // earlier answer still owes those slots.
+        let mut attempts = Vec::new();
+        for &Named {
+            pending, result, ..
+        } in &kept.named
+        {
+            let attempt = state.attempts.entry(result.0).or_default();
+            *attempt += 1;
+            attempts.push((pending, result, *attempt));
+            let admit = kept.admit;
+            state
+                .owed
+                .retain(|(slot, _)| *slot != result && !(admit && *slot == pending));
+        }
+        let mut line = None;
+        if kept.points.is_empty() {
+            // Nothing was reached.
+        } else if kept.admit {
+            let head = state.head.expect("an open collection has a settled head");
+            state.counter += 1;
+            let op = Op {
+                epoch: state.epoch,
+                counter: state.counter,
+            };
+            state.count(|c| {
+                c.edits += 1;
+                c.head_uses += 1;
+            });
+            state.work.push(OriginWork::Edit {
+                op,
+                expected: head,
+                points: kept.points,
+            });
+            state.outstanding = Some(Outstanding {
+                op,
+                named: attempts,
+            });
+        } else {
+            line = kept.journal;
+        }
+        let owed = !state.owed.is_empty();
         if let Some(line) = line {
             self.log(line);
         }
-        if owed {
-            let _ = self.publish_owed("collection projection published", None);
-        }
+        owed
+    }
+
+    /// Publish what is owed, as a public turn of its own after an accepted one. Refused,
+    /// all of it stays owed.
+    #[doc(hidden)]
+    pub fn origin_publish(&mut self) -> Result<CommitReceipt, RunnerError> {
+        let result = self.publish_owed("collection projection published", None);
+        self.arm_next(result.is_ok());
+        result
     }
 
     /// Apply a port answer (LLP 1172.026.006 §4–6): the port's facts at once, its
@@ -766,10 +918,13 @@ impl<D: DataSource> Runner<D> {
         let decl = &state.declaration;
         let (pending, current, failure) = (decl.pending, decl.current, decl.failure);
         let mut writes: Vec<(SlotsId, Value)> = Vec::new();
-        let mut then: Option<OriginWork> = None;
+        let mut read = false;
         let mut journal = None;
         let presented = match &answer {
-            OriginAnswer::Window(Ok((_, rows))) => Some(self.present(state, rows)),
+            OriginAnswer::Window {
+                rows: Ok((_, rows)),
+                ..
+            } => Some(self.present(state, rows)),
             _ => None,
         };
         let state = self.origin_mut().expect("present");
@@ -777,7 +932,7 @@ impl<D: DataSource> Runner<D> {
             OriginAnswer::Opened(Ok(head)) => {
                 state.head = Some(head);
                 state.phase = Phase::Reading;
-                then = Some(OriginWork::Read { limit: state.limit });
+                read = true;
                 "collection opened"
             }
             OriginAnswer::Opened(Err(why)) => {
@@ -792,7 +947,7 @@ impl<D: DataSource> Runner<D> {
                     writes.push((pending, Value::Bool(false)));
                 }
                 state.head = Some(head);
-                then = Some(OriginWork::Read { limit: state.limit });
+                read = true;
                 "collection edit committed"
             }
             OriginAnswer::Refused { why, .. } => {
@@ -813,6 +968,7 @@ impl<D: DataSource> Runner<D> {
                 "collection edit refused"
             }
             OriginAnswer::Reconcile { .. } => {
+                // Final in this slice: every later answer is refused (`Phase::Reconciling`).
                 writes.push((
                     failure,
                     failure_value(
@@ -824,14 +980,16 @@ impl<D: DataSource> Runner<D> {
                 state.phase = Phase::Reconciling;
                 "collection edit needs reconciliation"
             }
-            OriginAnswer::Window(Err(why)) => {
+            OriginAnswer::Window { rows: Err(why), .. } => {
+                state.reading = None;
                 writes.push((pending, Value::Bool(false)));
                 writes.push((current, Value::Bool(false)));
                 writes.push((failure, refusal_value(&why)));
                 state.phase = Phase::Failed;
                 "collection window refused"
             }
-            OriginAnswer::Window(Ok(_)) => {
+            OriginAnswer::Window { rows: Ok(_), .. } => {
+                state.reading = None;
                 writes.push((state.window, presented.expect("a window")));
                 if state.first_window {
                     writes.push((pending, Value::Bool(false)));
@@ -842,9 +1000,8 @@ impl<D: DataSource> Runner<D> {
             }
         };
         state.owe(writes);
-        if let Some(work) = then {
-            state.count(|c| c.reads += 1);
-            state.work.push(work);
+        if read {
+            state.demand_read();
         }
         let result = self.publish_owed(what, journal);
         self.arm_next(result.is_ok());
@@ -886,13 +1043,12 @@ impl<D: DataSource> Runner<D> {
 
     /// The presented window: rows whose key and contents are unchanged keep their value,
     /// so the keyed region rebinds only entering and changed rows.
-    fn present(&self, state: &OriginState, rows: &[Value]) -> Value {
-        let key_of = |row: &Value| match row {
-            Value::Record(fields) => fields
-                .get(state.key_index)
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            _ => None,
+    fn present(&self, state: &OriginState, incoming: &[Value]) -> Value {
+        // Each row the projection traverses is counted where it is visited.
+        let visited = std::cell::Cell::new(0);
+        let key_of = |row: &Value| {
+            visited.set(visited.get() + 1);
+            state.key_of(row).map(str::to_owned)
         };
         let mut old: BTreeMap<String, Value> = match &self.slots[state.window.0 as usize] {
             Value::List(items) => items
@@ -902,8 +1058,7 @@ impl<D: DataSource> Runner<D> {
             _ => BTreeMap::new(),
         };
         let (mut entering, mut changed) = (0, 0);
-        let (read_rows, presented) = (rows.len(), old.len());
-        let rows: Vec<Value> = rows
+        let rows: Vec<Value> = incoming
             .iter()
             .map(|row| match key_of(row).and_then(|key| old.remove(&key)) {
                 Some(kept) if crate::compare::equivalent(&kept, row) => kept,
@@ -919,8 +1074,8 @@ impl<D: DataSource> Runner<D> {
             .collect();
         let leaving = old.len();
         state.count(|c| {
-            c.projected += presented + read_rows;
-            c.read_rows += read_rows;
+            c.projected += visited.get();
+            c.read_rows += incoming.len();
             c.entering += entering;
             c.changed += changed;
             c.leaving += leaving;

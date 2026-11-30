@@ -83,7 +83,9 @@ pub trait Collections: Engine {
     fn take_collection_work(&mut self) -> Vec<CollectionWork<Self::CollectionCapability>>;
     /// The collection's door. `Accepted` commits the answer's turn; `WrongSession`,
     /// `StaleGeneration`, `UnknownCapability`, `Consumed` and `ReplyRefused` (an answer of
-    /// another kind) commit nothing and leave the capability as it was.
+    /// another kind, a malformed one, or one that does not fit the outstanding work)
+    /// commit nothing and leave the capability as it was. `Cancelled` answers a read a
+    /// newer demand superseded: it commits and fails nothing, and retires the capability.
     fn deliver_collection(
         &mut self,
         capability: &Self::CollectionCapability,

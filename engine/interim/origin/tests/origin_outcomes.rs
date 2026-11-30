@@ -2,7 +2,9 @@
 //! answers, and a captured point against what the port can take (LLP 1172.026.006 §4–6).
 mod support;
 use exact_collection_api::origin::Uncertain;
+use exact_collection_door::Write;
 use exact_collection_door::*;
+use exact_engine_api::ScrollMotion;
 use exact_engine_api::*;
 use exact_plan::collection::{CollectionPlan, Declaration, Operation, WriteSite};
 use exact_plan::{asm::Asm, builder::PlanBuilder, ActionsId, Opcode, Value};
@@ -490,4 +492,238 @@ fn a_store_refusal_reaches_the_app_with_the_stores_remedy() {
             "Store".to_owned()
         )
     );
+}
+
+/// Notes over a short list whose start edge adds a row (named `added` when `named`) and
+/// whose end edge traps.
+fn edges(named: bool) -> String {
+    let mut source = once(
+        &notes(false),
+        "  state draft = \"\"\n",
+        "  state draft = \"\"\n  state zero = 0\n  state count = 0\n",
+    );
+    source = once(
+        &source,
+        "  action remove(k: string)\n",
+        concat!(
+            "  action edgeAdd\n",
+            "    write ADDED notes.add(Note(title=\"edge\"))\n",
+            "  action edgeTrap\n",
+            "    count = range(1 / zero).length\n",
+            "  action remove(k: string)\n",
+        ),
+    );
+    source = source.replace("ADDED ", if named { "added = " } else { "" });
+    once(
+        &source,
+        "estimated-item-height=48\n",
+        "estimated-item-height=48 reach-margin=\"0px\" reachstart=edgeAdd reachend=edgeTrap testId=\"list\"\n",
+    )
+}
+
+/// The slots a recorded turn wrote.
+fn written(turn: &Turn) -> Vec<String> {
+    turn.writes.iter().map(|w| w.slot.clone()).collect()
+}
+
+/// Open `source` over two rows and scroll once, reaching both edges.
+fn scrolled(source: &str) -> (World, u64, Verdict) {
+    let mut world = World::with_rows(source, counting(1), 2);
+    world.open();
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    let list = world.node("list").expect("the list");
+    let scroll = Event::Scroll {
+        node: list,
+        motion: ScrollMotion::By(0.0),
+        position: None,
+    };
+    let from = world.engine.next_turn_index();
+    let posted = world.engine.post(scroll);
+    let verdict = if posted == Verdict::Queued {
+        world.engine.run()
+    } else {
+        posted
+    };
+    world.present();
+    (world, from, verdict)
+}
+
+#[test]
+fn a_public_turn_reported_refused_releases_no_edit() {
+    let (mut world, from, verdict) = scrolled(&edges(false));
+    assert_eq!(verdict, Verdict::CommitRefused, "the end edge traps");
+    let turns = world.engine.turns(from);
+    assert_eq!(turns.len(), 1, "one public turn: {turns:?}");
+    assert_eq!(turns[0].verdict, Verdict::CommitRefused);
+    assert_eq!(world.draws().len(), 1, "the start edge's add drew its key");
+    assert_eq!(
+        world.take(),
+        0,
+        "a public turn reported refused releases nothing"
+    );
+    assert_eq!(world.engine.counts().edits, 0);
+}
+
+/// Open, name an add, and leave its committed answer and window owed: both of their turns
+/// are refused by the armed view.
+fn owing() -> World {
+    let mut world = opened(&source(&["sent", "not pending(added)"]), counting(1));
+    world.type_draft("one");
+    assert_eq!(world.press("named"), Verdict::Accepted);
+    let edit = held(&mut world);
+    let reply = world.perform(&edit.op);
+    assert_eq!(deliver(&mut world, &edit, reply), Verdict::CommitRefused);
+    let read = held(&mut world);
+    let reply = world.perform(&read.op);
+    assert_eq!(deliver(&mut world, &read, reply), Verdict::CommitRefused);
+    assert!(flag(&world, "#collection:pending:added"));
+    world
+}
+
+#[test]
+fn an_owed_publication_is_its_own_public_turn() {
+    let mut world = owing();
+    // An accepted turn while the view still refuses: the publication is its own turn,
+    // refused, and what is owed stays owed.
+    let from = world.engine.next_turn_index();
+    let node = world.node("draft").expect("draft field");
+    let text = Event::Text {
+        node,
+        text: "two".into(),
+    };
+    assert_eq!(world.engine.post(text), Verdict::Queued);
+    assert_eq!(world.engine.run(), Verdict::Accepted);
+    world.present();
+    let turns = world.engine.turns(from);
+    assert_eq!(
+        turns.len(),
+        2,
+        "the input's turn and the publication's: {turns:?}"
+    );
+    assert!(matches!(turns[0].cause, Cause::Event(Event::Text { .. })));
+    assert_eq!(turns[0].verdict, Verdict::Accepted);
+    assert_eq!(written(&turns[0]), ["draft"], "only the input's writes");
+    assert!(matches!(turns[1].cause, Cause::Deliver(_)));
+    assert_eq!(
+        turns[1].verdict,
+        Verdict::CommitRefused,
+        "the view refuses it again"
+    );
+    assert!(flag(&world, "#collection:pending:added"), "still owed");
+    // The next accepted turn publishes it, again as its own turn.
+    let from = world.engine.next_turn_index();
+    assert_eq!(world.press("disarm"), Verdict::Accepted);
+    let turns = world.engine.turns(from);
+    assert_eq!(turns.len(), 2, "{turns:?}");
+    assert_eq!(written(&turns[0]), ["armed"], "only disarm's writes");
+    assert!(matches!(turns[1].cause, Cause::Deliver(_)));
+    assert_eq!(turns[1].verdict, Verdict::Accepted);
+    assert!(written(&turns[1]).contains(&"#collection:pending:added".to_owned()));
+    assert!(!flag(&world, "#collection:pending:added"));
+    assert_eq!(world.window(), [(draw(1), "one".to_owned())]);
+    quiet(&mut world);
+}
+
+#[test]
+fn an_accepted_clock_turn_with_nothing_due_publishes_what_is_owed() {
+    let mut world = owing();
+    let from = world.engine.next_turn_index();
+    let posted = world.engine.post(Event::Clock { by_ms: Some(5.0) });
+    let verdict = if posted == Verdict::Queued {
+        world.engine.run()
+    } else {
+        posted
+    };
+    world.present();
+    assert_eq!(verdict, Verdict::Accepted, "no callback is due");
+    let turns = world.engine.turns(from);
+    assert!(
+        turns.iter().any(|t| matches!(t.cause, Cause::Deliver(_))),
+        "an accepted clock turn is followed by the publication's own turn: {turns:?}"
+    );
+    assert!(
+        turns.iter().any(|t| t.verdict == Verdict::CommitRefused),
+        "the armed view refuses the publication, which leaves its trace"
+    );
+}
+
+#[test]
+fn a_discarded_edit_owes_back_the_statuses_its_standing_commit_wrote() {
+    let (mut world, _, verdict) = scrolled(&edges(true));
+    assert_eq!(verdict, Verdict::CommitRefused);
+    assert_eq!(world.take(), 0, "nothing is released");
+    // The start edge's commit stood, so its admission status is in the slots, though no
+    // edit is outstanding.
+    assert!(flag(&world, "#collection:pending:added"));
+    // The next accepted turn publishes the statuses as they were before the scroll.
+    let from = world.engine.next_turn_index();
+    world.type_draft("next");
+    let turns = world.engine.turns(from);
+    assert_eq!(
+        turns.len(),
+        2,
+        "the input's turn and the publication's: {turns:?}"
+    );
+    assert!(!flag(&world, "#collection:pending:added"));
+    assert_eq!(failure(&world, "#collection:failure:added"), None);
+    // A write is admitted again.
+    assert_eq!(world.press("add"), Verdict::Accepted);
+    assert_eq!(world.take(), 1);
+}
+
+/// Notes over a short list whose start edge adds `start` rows titled `s0…` and whose end
+/// edge adds `end` rows titled `e0…`.
+fn adding_edges(start: usize, end: usize) -> String {
+    let adds = |prefix: &str, n: usize| -> String {
+        (0..n)
+            .map(|i| format!("    write notes.add(Note(title=\"{prefix}{i}\"))\n"))
+            .collect()
+    };
+    let actions = format!(
+        "  action edgeStart\n{}  action edgeEnd\n{}  action remove(k: string)\n",
+        adds("s", start),
+        adds("e", end)
+    );
+    let source = once(&notes(false), "  action remove(k: string)\n", &actions);
+    once(
+        &source,
+        "estimated-item-height=48\n",
+        "estimated-item-height=48 reach-margin=\"0px\" reachstart=edgeStart reachend=edgeEnd testId=\"list\"\n",
+    )
+}
+
+/// The titles an edit adds, in its order.
+fn added_titles(edit: &CollectionOp) -> Vec<String> {
+    let CollectionOp::Edit(edit) = edit else {
+        panic!("an edit")
+    };
+    (edit.writes.iter())
+        .map(|write| match write {
+            Write::Add(row) => match &row.fields[1] {
+                exact_collection_api::Value::Text(title) => title.clone(),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn an_accepted_public_turn_releases_one_edit_of_every_point_its_actions_reached() {
+    let (mut world, from, verdict) = scrolled(&adding_edges(3, 5));
+    assert_eq!(verdict, Verdict::Accepted);
+    assert_eq!(world.engine.turns(from).len(), 1, "one public turn");
+    assert_eq!(world.take(), 1, "one edit");
+    let edit = world.held.pop_front().unwrap();
+    assert_eq!(
+        added_titles(&edit.op),
+        ["s0", "s1", "s2", "e0", "e1", "e2", "e3", "e4"],
+        "every point, in execution order"
+    );
+    // The bound of eight is over the public turn: a ninth point in its second action
+    // refuses that action, and the turn releases nothing.
+    let (mut world, _, verdict) = scrolled(&adding_edges(4, 5));
+    assert_eq!(verdict, Verdict::CommitRefused);
+    assert!(refusal(&world).contains("eight"), "{}", refusal(&world));
+    assert_eq!(world.take(), 0);
 }

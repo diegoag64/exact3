@@ -274,7 +274,7 @@ impl<D: DataSource> Runner<D> {
         self.keep_sent(refused);
         self.hear_aborted();
         self.pin_canvas_captures();
-        self.end_conclusion(refused);
+        self.sample();
     }
 
     /// After any restore, or a request let go outside a commit: the source

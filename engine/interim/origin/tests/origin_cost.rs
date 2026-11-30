@@ -23,17 +23,24 @@ struct Reading {
     projected: usize,
     publications: usize,
     rows_keyed: usize,
+    answered: usize,
     nodes_visited: usize,
     bindings: usize,
     quiet: (usize, usize, usize),
 }
 
 fn reading(rows: usize, worker: Worker) -> (Reading, usize, std::time::Duration) {
+    reading_of(&notes(true), rows, worker)
+}
+
+/// The counts for `source`, whose add is named or not.
+fn reading_of(source: &str, rows: usize, worker: Worker) -> (Reading, usize, std::time::Duration) {
     // Every draw is zero, so the added row sorts first and enters the mounted rows.
-    let mut world = World::with_rows(&notes(true), Draws::Live(Box::new(|| [0; 16])), rows);
-    world.worker = worker;
+    let mut world = World::with_rows(source, Draws::Live(Box::new(|| [0; 16])), rows);
     world.open();
     world.serve();
+    // The worker misbehaves from the edit on; the door refuses an over-long first window.
+    world.worker = worker;
     let limit = world.engine.window_limit().unwrap();
     world.type_draft("first");
     let (before, reads, rows_read, edits) = (
@@ -44,7 +51,7 @@ fn reading(rows: usize, worker: Worker) -> (Reading, usize, std::time::Duration)
     );
     let start = std::time::Instant::now();
     assert_eq!(world.press("add"), Verdict::Accepted);
-    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    let served = world.serve();
     let elapsed = start.elapsed();
     let work = world.engine.runner().unwrap().last_instance_work();
     let after = world.engine.counts();
@@ -65,6 +72,7 @@ fn reading(rows: usize, worker: Worker) -> (Reading, usize, std::time::Duration)
         projected: after.projected - before.projected,
         publications: after.publications - before.publications,
         rows_keyed: work.rows_keyed,
+        answered: served.iter().filter(|v| **v == Verdict::Accepted).count(),
         nodes_visited: work.nodes_visited,
         bindings: work.bindings_evaluated,
         quiet: (
@@ -94,6 +102,10 @@ fn within_law(reading: &Reading, limit: usize) -> Result<(), String> {
         ),
         (reading.publications == 2, "one publication per answer"),
         (reading.rows_keyed <= limit, "keys at most the window"),
+        (
+            reading.answered == 2,
+            "the edit's and the window's answers accepted",
+        ),
         (reading.nodes_visited <= 8, "one row's nodes visited"),
         (reading.bindings <= 6, "one row's bindings evaluated"),
         (reading.quiet == (0, 0, 0), "nothing on a quiet frame"),
@@ -116,6 +128,22 @@ fn origin_committed_edit_cost_is_bounded_at_two_sizes() {
     for rows in [1_000, 8_000] {
         let (reading, limit, elapsed) = reading(rows, Worker::Faithful);
         println!("{rows} rows: {reading:?}, limit {limit}, {elapsed:?}");
+        assert_eq!(limit, 136);
+        within_law(&reading, limit).unwrap();
+        readings.push(reading);
+    }
+    assert_eq!(
+        readings[0], readings[1],
+        "the counts depend on the origin's size"
+    );
+}
+
+#[test]
+fn origin_unnamed_edit_cost_is_bounded_at_two_sizes() {
+    let mut readings = Vec::new();
+    for rows in [1_000, 8_000] {
+        let (reading, limit, elapsed) = reading_of(&notes(false), rows, Worker::Faithful);
+        println!("unnamed, {rows} rows: {reading:?}, limit {limit}, {elapsed:?}");
         assert_eq!(limit, 136);
         within_law(&reading, limit).unwrap();
         readings.push(reading);

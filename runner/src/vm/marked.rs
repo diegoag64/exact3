@@ -5,8 +5,9 @@
 use super::*;
 
 /// Run `code` as [`eval`] does, calling `at` with the marker's index in `markers`
-/// (ascending byte offsets) and the locals in force each time execution reaches one,
-/// before that marker's first instruction runs.
+/// (ascending byte offsets) and the locals in force each time the VM executes a marker's
+/// first instruction in the action's own frame: once per execution, never at a callback
+/// body's end that shares its offset, never inside a callback.
 pub(crate) fn eval_marked<F>(
     code: &[u8],
     env: &Env<'_>,
@@ -83,8 +84,10 @@ fn run_marked<R: ReadLog, F: FnMut(usize, &[Value]) -> Result<(), Trap>>(
     let mut run = start(code, env, allowed, scratch, reads);
     let machine = &mut scratch.machine;
     let value = loop {
-        if let Ok(index) = markers.binary_search(&(machine.pos as u32)) {
-            at(index, &machine.locals)?;
+        if machine.callbacks.is_empty() {
+            if let Ok(index) = markers.binary_search(&(machine.pos as u32)) {
+                at(index, &machine.locals)?;
+            }
         }
         if let Some(value) = machine::step(&mut run, machine)? {
             break value;

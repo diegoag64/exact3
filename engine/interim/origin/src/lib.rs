@@ -12,8 +12,15 @@
 //! The answers do not enter as a variant of the ordinary `Reply`: every product that
 //! clones, drops or journals a `Reply` would compile its arm. The selected receiver
 //! checks the same identity before consuming anything (session, construction, ticket,
-//! owner, the answer's kind and an edit's operation) and records the answer's turn
-//! through the interim's turn record, so only a plan with a collection links its door.
+//! owner, the answer's kind and an edit's operation), then the answer's shape against the
+//! work it answers, and records the answer's turn through the interim's turn record, so
+//! only a plan with a collection links its door.
+//!
+//! This engine owns the collection's two decisions at each public turn's boundary, once
+//! the turn's record is written ([`Answering::turn_recorded`]): an accepted turn releases
+//! one edit holding every point its commits kept, any other discards them; and after an
+//! accepted turn, what is owed is published as a public turn of its own, caused by the
+//! latest delivery whose projection it carries.
 #![forbid(unsafe_code)]
 
 use exact_collection_api::{self as records, Cut, Row};
@@ -24,7 +31,7 @@ use exact_collection_door::{
 use exact_engine_api::reply_authority::{ReplyEpoch, ReplyStamp};
 use exact_engine_api::*;
 use exact_engine_interim::{
-    http, Answering, Calling, Capability, Clockless, Linked, TicketHistory,
+    http, Answering, Calling, Capability, Clockless, Interim, Linked, TicketHistory,
 };
 use exact_plan::collection::{Admission, CollectionPlan, Declaration};
 use exact_plan::{Code, Opcode, Plan, SlotsId, SlotsRow, TypeKind, TypesId, TypesRow, Value};
@@ -32,7 +39,7 @@ use exact_runner::runner::{
     DrawRefusal, Draws, Field, Head, Op, OriginAnswer, OriginCounts, OriginHooks, OriginState,
     OriginWork, Point, PortRefusal, RecordedDraw,
 };
-use exact_runner::{DataError, DataSource, Outcome, RequestOut, Runner};
+use exact_runner::{DataError, DataSource, InFlight, Outcome, RequestOut, Runner, Store};
 use std::collections::BTreeMap;
 
 /// The data source of a runner whose plan has an origin collection. It answers no source
@@ -40,11 +47,22 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub struct OriginSource {
     state: Option<Box<OriginState>>,
+    /// The latest delivery, whose projection an owed publication carries.
+    owed_by: Ticket,
 }
 
 impl DataSource for OriginSource {
     fn query(&mut self, name: &str, _: &[Value]) -> Result<Value, DataError> {
         Err(DataError::UnknownSource(name.into()))
+    }
+
+    /// Every runner commit ends here: one that stood keeps its staged points for the
+    /// public turn, a refused one drops them.
+    fn keep_sent(&mut self, _: &Store, let_go: &[InFlight<'_>], refused: bool) -> Vec<Option<u64>> {
+        if let Some(state) = self.state.as_deref_mut() {
+            state.concluded(refused);
+        }
+        vec![None; let_go.len()]
     }
 
     fn origin_hooks() -> Option<OriginHooks<Self>> {
@@ -78,6 +96,16 @@ impl Answering for OriginSource {
         http(reply)
     }
     fn wrote(_: &mut Runner<Self>, _: Verdict, _: &mut Vec<exact_engine_api::Write>) {}
+
+    fn turn_recorded(engine: &mut Interim<Self>, verdict: Verdict) {
+        let Some(runner) = engine.selected_runner() else {
+            return;
+        };
+        if runner.origin_turn_ended(verdict == Verdict::Accepted) {
+            let cause = runner.data().owed_by;
+            engine.selected_delivery(cause, Runner::origin_publish);
+        }
+    }
 }
 
 /// What the session needs to reach its origin: the app's ID, the writer epoch and the
@@ -111,10 +139,20 @@ impl CollectionCapability {
 const FIRST_TICKET: Ticket = 1 << 48;
 const OWNER: u64 = 1;
 
+/// One issued capability: its kind, an edit's operation, a read's demand, and whether an
+/// answer spent it.
+#[derive(Clone, Copy)]
+struct Issued {
+    kind: CollectionKind,
+    op: Option<OperationId>,
+    read: u64,
+    spent: bool,
+}
+
 struct Door {
     epoch: ReplyEpoch,
     next: Ticket,
-    issued: BTreeMap<Ticket, (CollectionKind, Option<OperationId>, bool)>,
+    issued: BTreeMap<Ticket, Issued>,
 }
 
 struct Pending {
@@ -139,7 +177,7 @@ pub struct Collecting {
 }
 
 /// The shape version rows carry in this slice's descriptor.
-pub const SHAPE_VERSION: u32 = 1;
+const SHAPE_VERSION: u32 = 1;
 
 impl Collecting {
     /// Open a collection envelope (`CollectionPlan::decode` with the port admitted).
@@ -227,22 +265,21 @@ impl Collecting {
         self.engine.selected_runner_ref()
     }
 
-    /// The descriptor fields this engine's rows use, by field number, for a port.
-    pub fn descriptor_fields(&self) -> Vec<records::Field> {
-        self.fields
-            .iter()
-            .enumerate()
-            .map(|(number, kind)| records::Field {
-                number: number as u32,
-                scalar: match kind {
-                    TypeKind::Number => records::Scalar::Number,
-                    TypeKind::Bool => records::Scalar::Boolean,
-                    _ => records::Scalar::Text,
-                },
-                nullable: false,
-                apart: None,
-            })
-            .collect()
+    /// Whether `reply` to `capability`'s work fits what is outstanding, as the door checks
+    /// it before spending the capability.
+    pub fn fits(
+        &self,
+        capability: &CollectionCapability,
+        reply: CollectionReply,
+    ) -> Result<(), &'static str> {
+        let read = self
+            .door
+            .issued
+            .get(&capability.ticket)
+            .map_or(0, |i| i.read);
+        let answer = self.answer(reply, read)?;
+        self.state()
+            .map_or(Err("the session is not open"), |s| s.fits(&answer))
     }
 
     /// The shape and version this engine's rows carry.
@@ -267,14 +304,8 @@ impl Collecting {
         }
     }
 
-    fn value(&self, row: &Row) -> Result<Value, PortRefusal> {
-        let bad = || {
-            refusal(
-                "collection-window",
-                "re-read the window",
-                "a row of another shape",
-            )
-        };
+    fn value(&self, row: &Row) -> Result<Value, &'static str> {
+        let bad = || "a row of another shape";
         if (row.shape, row.version) != (self.shape, SHAPE_VERSION)
             || row.fields.len() != self.fields.len()
         {
@@ -294,11 +325,23 @@ impl Collecting {
         Ok(Value::record(fields))
     }
 
-    fn mint(&mut self, kind: CollectionKind, op: Option<OperationId>) -> CollectionCapability {
+    fn mint(
+        &mut self,
+        kind: CollectionKind,
+        op: Option<OperationId>,
+        read: u64,
+    ) -> CollectionCapability {
         let ticket = self.door.next;
         self.door.next += 1;
         let (info, stamp) = self.door.epoch.issue_for_owner(self.session, ticket, OWNER);
-        self.door.issued.insert(ticket, (kind, op, false));
+        let spent = false;
+        let issued = Issued {
+            kind,
+            op,
+            read,
+            spent,
+        };
+        self.door.issued.insert(ticket, issued);
         CollectionCapability {
             ticket,
             session: info.session,
@@ -320,7 +363,7 @@ impl Collecting {
                 app_id: self.app_id.clone(),
                 name: name(),
             },
-            OriginWork::Read { limit } => CollectionOp::Read {
+            OriginWork::Read { limit, .. } => CollectionOp::Read {
                 from: Cut::Low,
                 limit,
             },
@@ -346,8 +389,11 @@ impl Collecting {
         }
     }
 
-    fn answer(&self, reply: CollectionReply) -> OriginAnswer {
-        match reply {
+    /// The runner's form of `reply` to read `read` (if it answers a read), or why it is
+    /// malformed: a row of another shape or kind is refused here, never taken as the
+    /// port's failure.
+    fn answer(&self, reply: CollectionReply, read: u64) -> Result<OriginAnswer, &'static str> {
+        Ok(match reply {
             CollectionReply::Opened(result) => OriginAnswer::Opened(
                 result
                     .map(runner_head)
@@ -368,18 +414,20 @@ impl Collecting {
             CollectionReply::Edited(EditDelivery::Reconcile { op }) => {
                 OriginAnswer::Reconcile { op: runner_op(op) }
             }
-            CollectionReply::Read(Err(why)) => {
-                OriginAnswer::Window(Err(port_refusal("collection-window", why)))
-            }
-            CollectionReply::Read(Ok(window)) => OriginAnswer::Window(
-                window
-                    .rows
-                    .iter()
-                    .map(|presented| self.value(&presented.row))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map(|rows| (runner_head(window.head), rows)),
-            ),
-        }
+            CollectionReply::Read(Err(why)) => OriginAnswer::Window {
+                read,
+                rows: Err(port_refusal("collection-window", why)),
+            },
+            CollectionReply::Read(Ok(window)) => OriginAnswer::Window {
+                read,
+                rows: Ok((
+                    runner_head(window.head),
+                    (window.rows.iter())
+                        .map(|presented| self.value(&presented.row))
+                        .collect::<Result<Vec<_>, _>>()?,
+                )),
+            },
+        })
     }
 }
 
@@ -584,12 +632,16 @@ impl Collections for Collecting {
             .unwrap_or_default();
         let mut out = Vec::with_capacity(work.len());
         for item in work {
+            let read = match item {
+                OriginWork::Read { read, .. } => read,
+                _ => 0,
+            };
             let op = self.port_op(item);
             let id = match &op {
                 CollectionOp::Edit(edit) => Some(edit.op),
                 _ => None,
             };
-            let capability = self.mint(op.kind(), id);
+            let capability = self.mint(op.kind(), id, read);
             out.push(CollectionWork { capability, op });
         }
         out
@@ -615,7 +667,13 @@ impl Collections for Collecting {
         {
             return verdict;
         }
-        let Some(&(kind, op, spent)) = self.door.issued.get(&capability.ticket) else {
+        let Some(&Issued {
+            kind,
+            op,
+            read,
+            spent,
+        }) = self.door.issued.get(&capability.ticket)
+        else {
             return Verdict::UnknownCapability;
         };
         if capability.owner != OWNER {
@@ -633,8 +691,20 @@ impl Collections for Collecting {
         if kind != capability.kind || reply.kind() != kind || answered_op != op {
             return Verdict::ReplyRefused;
         }
-        // An answer that does not fit the outstanding work spends nothing.
-        let answer = self.answer(reply);
+        // A newer demand superseded this read: its ticket is retired, and its answer
+        // changes nothing and fails nothing.
+        if kind == CollectionKind::Read && self.state().is_some_and(|s| s.superseded(read)) {
+            self.door
+                .issued
+                .get_mut(&capability.ticket)
+                .expect("checked")
+                .spent = true;
+            return Verdict::Cancelled;
+        }
+        // A malformed answer, or one that does not fit the outstanding work, spends nothing.
+        let Ok(answer) = self.answer(reply, read) else {
+            return Verdict::ReplyRefused;
+        };
         if self
             .state()
             .is_some_and(|state| state.fits(&answer).is_err())
@@ -645,7 +715,10 @@ impl Collections for Collecting {
             .issued
             .get_mut(&capability.ticket)
             .expect("checked")
-            .2 = true;
+            .spent = true;
+        if let Some(runner) = self.engine.selected_runner() {
+            runner.data().owed_by = capability.ticket;
+        }
         self.engine
             .selected_delivery(capability.ticket, |runner| runner.origin_answer(answer))
     }

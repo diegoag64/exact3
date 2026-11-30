@@ -125,14 +125,7 @@ fn origin_write_captures_pre_turn_arguments() {
     // The reference, read from the source: three points in statement order, each argument
     // reading the draft as it was before the turn; the add's key is the second draw.
     let made = key(&[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-    let row = |id: &str| exact_collection_api::Row {
-        shape: world.engine.shape().0,
-        version: world.engine.shape().1,
-        fields: vec![
-            exact_collection_api::Value::Text(id.into()),
-            exact_collection_api::Value::Text("before".into()),
-        ],
-    };
+    let row = |id: &str| text_row(world.shape, &[id, "before"]);
     let expected = vec![
         Write::Add(row(&made)),
         Write::Put(row(&seed)),
@@ -413,13 +406,17 @@ fn session_rows(world: &mut World) -> Vec<(String, String)> {
     world.window()
 }
 
-fn expected_rows(draws: &[RecordedDraw]) -> Vec<(String, String)> {
-    let mut rows = vec![
-        (key(&draws[0].bytes), "first".to_owned()),
-        (key(&draws[1].bytes), "second".to_owned()),
-    ];
-    rows.sort();
-    rows
+/// The rows `two` makes under `counting(5)`: the draws 5 and 6, from the draw function.
+fn expected_rows() -> Vec<(String, String)> {
+    let drawn = |n: u8| {
+        let mut bytes = [0u8; 16];
+        bytes[0] = n;
+        key(&bytes)
+    };
+    vec![
+        (drawn(5), "first".to_owned()),
+        (drawn(6), "second".to_owned()),
+    ]
 }
 
 #[test]
@@ -428,7 +425,7 @@ fn origin_draws_replay() {
     let rows = session_rows(&mut recorded);
     let draws = recorded.draws();
     assert_eq!(draws.len(), 2);
-    assert_eq!(rows, expected_rows(&draws));
+    assert_eq!(rows, expected_rows());
     let replay = |draws: Vec<RecordedDraw>| {
         let mut world = opened(&wider(), Draws::Replay(draws.into()));
         world.type_draft("first");
@@ -438,7 +435,7 @@ fn origin_draws_replay() {
     let (mut same, verdict) = replay(draws.clone());
     assert_eq!(verdict, Verdict::Accepted);
     same.serve();
-    assert_eq!(same.window(), expected_rows(&draws));
+    assert_eq!(same.window(), expected_rows());
     assert_eq!(same.engine.finish_replay(), Ok(()));
     let turn = draws[0].turn;
     let refused = |draws: Vec<RecordedDraw>| {
@@ -662,16 +659,8 @@ fn origin_refused_window_turn_leaves_the_collection_as_it_was() {
     );
     // A first window the view cannot present leaves the collection opening.
     let mut first = World::new(&source, counting(1));
-    let (shape, version) = first.engine.shape();
     let head = first.port.open(APP, "notes").unwrap();
-    let row = exact_collection_api::Row {
-        shape,
-        version,
-        fields: vec![
-            exact_collection_api::Value::Text("b".into()),
-            exact_collection_api::Value::Text("boom".into()),
-        ],
-    };
+    let row = text_row(first.shape, &["b", "boom"]);
     let seeded = first.port.edit(Edit {
         collection: collection_id(APP, "notes").unwrap(),
         op: OperationId {

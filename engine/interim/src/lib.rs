@@ -130,9 +130,10 @@ pub trait Answering: DataSource + Sized + TicketHistory {
     fn released(&mut self) -> Vec<Call<Capability>>;
     /// What the runner parses for `reply` to `ticket`, or why the reply does not fit its work.
     fn land(&mut self, plan: &Plan, ticket: Ticket, reply: Reply) -> Result<Outcome, String>;
-    /// Append resource writes to an empty vector. They follow the plan's slot writes in the record.
-    /// A turn that was not accepted records none.
+    #[doc = "Append resource writes to an empty vector. They follow the plan's slot writes in the record.\nA turn that was not accepted records none."]
     fn wrote(runner: &mut Runner<Self>, verdict: Verdict, writes: &mut Vec<Write>);
+    #[doc = "The end of every committing public turn, after its record is written: a selected\nengine's turn decisions (`engine/interim/origin`). Every other source does nothing."]
+    fn turn_recorded(_: &mut Interim<Self>, _: Verdict) {}
     /// Bit-exact projection of data-source state (LLP 1196 D1a); fail-closed by default.
     #[doc(hidden)]
     fn canonical_source(
@@ -658,8 +659,7 @@ impl<S: Answering> Interim<S> {
         self.finish_turn(cause, verdict, target, handler)
     }
 
-    /// Collect the runner's committed effects. The route and its presentation are
-    /// published from the same accepted change.
+    #[doc = "Collect the runner's committed effects. The route and its presentation are\npublished from the same accepted change."]
     fn effects(&mut self, delivered: Option<Ticket>) -> (Vec<Ticket>, Vec<Ticket>) {
         if let Some(links) = self.reply_links {
             return (links.collect)(self, delivered);

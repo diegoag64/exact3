@@ -10,8 +10,9 @@ use exact_collection_door::Write;
 use exact_collection_door::*;
 use exact_engine_api::*;
 use exact_engine_interim::Links;
-use exact_engine_origin::{Collecting, CollectionCapability, Origin, SHAPE_VERSION};
-use exact_plan::Value;
+use exact_engine_origin::{Collecting, CollectionCapability, Origin};
+use exact_plan::collection::{Admission, CollectionPlan};
+use exact_plan::{TypeKind, Value};
 use exact_runner::runner::{Draws, RecordedDraw};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -101,6 +102,42 @@ pub fn notes(named: bool) -> String {
     source
 }
 
+/// The descriptor version this slice's rows carry, as the slice states it.
+pub const VERSION: u32 = 1;
+
+/// The row shape a collection envelope declares and its fields as the descriptor states
+/// them, read from the lowered source, not from the engine.
+pub fn declared(bytes: &[u8]) -> (u32, Vec<exact_collection_api::Field>) {
+    let opened = CollectionPlan::decode(bytes, Admission::Open).unwrap();
+    let (plan, declaration) = (opened.plan(), opened.declaration());
+    let fields = (plan.type_(declaration.shape).fields.iter())
+        .enumerate()
+        .map(|(number, id)| exact_collection_api::Field {
+            number: number as u32,
+            scalar: match plan.type_(plan.field(id).ty).kind {
+                TypeKind::Number => exact_collection_api::Scalar::Number,
+                TypeKind::Bool => exact_collection_api::Scalar::Boolean,
+                _ => exact_collection_api::Scalar::Text,
+            },
+            nullable: false,
+            apart: None,
+        })
+        .collect();
+    (declaration.shape.0, fields)
+}
+
+/// A row of `shape` whose fields are all text.
+pub fn text_row(shape: u32, fields: &[&str]) -> Row {
+    Row {
+        shape,
+        version: VERSION,
+        fields: fields
+            .iter()
+            .map(|f| exact_collection_api::Value::Text((*f).into()))
+            .collect(),
+    }
+}
+
 /// Lower `source` for a target with the collection port.
 pub fn envelope(source: &str) -> Vec<u8> {
     let file = contract_syntax::parse(source).unwrap();
@@ -136,6 +173,8 @@ pub enum Worker {
 
 pub struct World {
     pub engine: Collecting,
+    /// The row shape the source declares.
+    pub shape: u32,
     pub port: OriginInterim<'static>,
     pub held: VecDeque<CollectionWork<CollectionCapability>>,
     pub worker: Worker,
@@ -163,9 +202,14 @@ impl World {
         };
         let engine =
             Collecting::new(bytes, 7, Box::new(Fixed), VIEWPORT, Links::ALL, origin).unwrap();
-        let (shape, version) = engine.shape();
-        assert_eq!(version, SHAPE_VERSION);
-        let fields: &'static [_] = Box::leak(engine.descriptor_fields().into_boxed_slice());
+        let (shape, declared_fields) = declared(bytes);
+        let version = VERSION;
+        assert_eq!(
+            engine.shape(),
+            (shape, version),
+            "the engine's rows carry the source's shape at this slice's version"
+        );
+        let fields: &'static [_] = Box::leak(declared_fields.into_boxed_slice());
         let order: &'static [_] = Box::leak(Box::new([Projection {
             field: 0,
             descending: false,
@@ -219,6 +263,7 @@ impl World {
         }
         Self {
             engine,
+            shape,
             port,
             held: VecDeque::new(),
             worker: Worker::Faithful,
