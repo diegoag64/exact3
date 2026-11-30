@@ -29,6 +29,7 @@ pub fn events(seed: u64, len: usize) -> impl Iterator<Item = Event> {
         Event::Certify,
         Event::Act(
             Intent::Add {
+                key: b"first".to_vec(),
                 title: b"first".to_vec(),
             },
             vec![edit(b'd', Some(b'1'))],
@@ -45,7 +46,7 @@ pub fn events(seed: u64, len: usize) -> impl Iterator<Item = Event> {
         Event::Dismiss(2, vec![edit(b'd', None), edit(b'd', Some(b'2'))]),
     ];
     let mut state = seed;
-    prelude.into_iter().chain((0..len).map(move |_| {
+    prelude.into_iter().chain((0..len).map(move |index| {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
         let byte = (state >> 32) as u8;
         let edits = vec![edit(b'd' + byte % 3, Some(byte)), edit(b'e', None)];
@@ -53,6 +54,7 @@ pub fn events(seed: u64, len: usize) -> impl Iterator<Item = Event> {
             0 => Event::Certify,
             1 => Event::Act(
                 Intent::Add {
+                    key: format!("add-{index}").into_bytes(),
                     title: vec![b'a' + byte % 26],
                 },
                 edits,

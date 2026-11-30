@@ -185,8 +185,9 @@ fn judge_unknown_add_with_key(
     let event = Event::Act { intent: 0, fate };
     world.step(menu, event, &mut None).unwrap().unwrap();
     let (intent, edits) = &menu.intents[0];
+    let intent = world.drawn_intent(menu, intent);
     let call = world.invoke(fate, crate::judge::ACT_CALL, |owner| {
-        let CallError::Unknown { number, key } = owner.act(intent, edits).unwrap_err() else {
+        let CallError::Unknown { number, key } = owner.act(&intent, edits).unwrap_err() else {
             panic!("the port lost the save result");
         };
         assert!(key.is_some());
@@ -196,7 +197,7 @@ fn judge_unknown_add_with_key(
             key: replacement,
         })
     })?;
-    world.judge_act(menu, intent, edits, call)
+    world.judge_act(menu, &intent, edits, call)
 }
 
 #[test]

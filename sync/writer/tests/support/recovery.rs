@@ -86,8 +86,7 @@ fn prepare<D: StoreDirectory>(
     };
     let work = match kind {
         Kind::Write => {
-            let (operation, key) =
-                notes::encode_saved(&add(b"new"), handle.installation, 1).unwrap();
+            let (operation, key) = notes::encode_saved(&add(b"new")).unwrap();
             expected.held = Held::Write {
                 handle,
                 key: key.clone(),
@@ -120,8 +119,7 @@ fn prepare<D: StoreDirectory>(
             expected.reply = Reply::Dismissed(if applied {
                 Dismissed::Dismissed
             } else {
-                let (operation, _) =
-                    notes::encode_saved(&add(&too_long), handle.installation, 1).unwrap();
+                let (operation, _) = notes::encode_saved(&add(&too_long)).unwrap();
                 expected.writes.push(Write {
                     handle,
                     refused: Some(1),
@@ -626,23 +624,17 @@ fn successive_lost_calls_each_keep_and_return_their_own_capability() {
         answer.reply
     };
     let epoch = writer.epoch();
-    for number in [2, 3] {
+    for (number, title) in [(2, b"lost write 2"), (3, b"lost write 3")] {
         let handle = Handle {
             installation: [1; 16],
             number,
         };
-        let (_, key) =
-            notes::encode_saved(&add(b"lost write"), handle.installation, number).unwrap();
+        let key = Some(title.to_vec());
         let held = Held::Write {
             handle,
             key: key.clone(),
         };
-        let reply = hold_and_recover(
-            &mut writer,
-            number as usize + 1,
-            write(b"lost write", vec![]),
-            held,
-        );
+        let reply = hold_and_recover(&mut writer, number as usize + 1, write(title, vec![]), held);
         let Reply::Written(answer) = reply else {
             panic!("expected a write reply")
         };

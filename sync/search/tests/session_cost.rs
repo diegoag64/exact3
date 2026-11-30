@@ -82,6 +82,7 @@ fn opened(rows: usize) -> (DeviceOwner, Host) {
 fn work() -> (Intent, [Edit; 1]) {
     (
         Intent::Add {
+            key: b"new-note".to_vec(),
             title: vec![b'x'; 64],
         },
         [Edit {

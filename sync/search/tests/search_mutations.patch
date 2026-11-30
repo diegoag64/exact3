@@ -38,3 +38,48 @@ index c540039db..2c155812e 100644
          Ok((stored, durable))
      }
 # END G-V12
+
+# BEGIN DeriveAddKey add_saves_and_returns_the_key_given
+diff --git a/sync/client/src/core.rs b/sync/client/src/core.rs
+--- a/sync/client/src/core.rs
++++ b/sync/client/src/core.rs
+@@ -59,6 +59,20 @@
+     ) -> Result<(Batch, Saved), NotSaved> {
+         let mut head = stored.head.clone().expect("certified store has a head");
+         let number = head.last_saved.checked_add(1).ok_or(NotSaved::Full)?;
++        let derived;
++        let intent = if let Intent::Add { title, .. } = intent {
++            let digest = wire::hash(&[b"numbered/1/note", &head.installation, &number.to_be_bytes()]);
++            let hex = b"0123456789abcdef";
++            let mut key = b"note-".to_vec();
++            for byte in digest.into_iter().take(16) {
++                key.push(hex[usize::from(byte >> 4)]);
++                key.push(hex[usize::from(byte & 0xf)]);
++            }
++            derived = Intent::Add { key, title: title.clone() };
++            &derived
++        } else {
++            intent
++        };
+         let (operation, key) = notes::encode_saved(intent).ok_or(NotSaved::NotAnOperation)?;
+         if stored.pending.len() + stored.kept.len() >= usize::from(limits.pending) {
+             return Err(NotSaved::Full);
+# END DeriveAddKey
+
+# BEGIN RefuseDuplicateAtSave add_collisions::duplicate_add_is_saved_and_kept_as_exists
+diff --git a/sync/client/src/core.rs b/sync/client/src/core.rs
+--- a/sync/client/src/core.rs
++++ b/sync/client/src/core.rs
+@@ -60,6 +60,11 @@
+         let mut head = stored.head.clone().expect("certified store has a head");
+         let number = head.last_saved.checked_add(1).ok_or(NotSaved::Full)?;
+         let (operation, key) = notes::encode_saved(intent).ok_or(NotSaved::NotAnOperation)?;
++        if let Intent::Add { key, .. } = intent {
++            if Self::window(stored, limits).iter().any(|row| &row.key == key) {
++                return Err(NotSaved::NotAnOperation);
++            }
++        }
+         if stored.pending.len() + stored.kept.len() >= usize::from(limits.pending) {
+             return Err(NotSaved::Full);
+         }
+# END RefuseDuplicateAtSave

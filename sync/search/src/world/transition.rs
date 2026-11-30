@@ -1,7 +1,9 @@
+use std::borrow::Cow;
+
 use super::*;
 use crate::judge::ledger::{AppliedBatch, Effect};
 use exact_sync_api::{
-    CoreCalls, Edit, Inadmissible, NotInstalled, NotKept, NotSaved, Port, WrongPeer,
+    CoreCalls, Edit, Inadmissible, Intent, NotInstalled, NotKept, NotSaved, Port, WrongPeer,
 };
 
 #[path = "copied.rs"]
@@ -517,6 +519,10 @@ impl<C: Core> World<C> {
         judge_recertify(&call.before, call.attempt, &call.answer)
     }
 
+    pub(crate) fn drawn_intent<'a>(&self, menu: &Menu, intent: &'a Intent) -> Cow<'a, Intent> {
+        menu.drawn_intent(intent, self.ledger.current().last.saturating_add(1))
+    }
+
     fn act(
         &mut self,
         menu: &Menu,
@@ -525,7 +531,8 @@ impl<C: Core> World<C> {
         log: &mut Option<String>,
     ) -> Option<Judged> {
         let (intent, edits) = menu.intents.get(usize::from(intent))?;
-        let call = match self.invoke(fate, judge::NOT_SAVED, |owner| owner.act(intent, edits)) {
+        let intent = self.drawn_intent(menu, intent);
+        let call = match self.invoke(fate, judge::NOT_SAVED, |owner| owner.act(&intent, edits)) {
             Ok(call) => call,
             Err(error) => return Some(Err(error)),
         };
@@ -539,13 +546,13 @@ impl<C: Core> World<C> {
                 call.answer
             )
         });
-        Some(self.judge_act(menu, intent, edits, call))
+        Some(self.judge_act(menu, &intent, edits, call))
     }
 
     pub(crate) fn judge_act(
         &mut self,
         menu: &Menu,
-        intent: &exact_sync_api::Intent,
+        intent: &Intent,
         edits: &[Edit],
         call: Invocation<exact_sync_api::Saved, NotSaved>,
     ) -> Judged {

@@ -499,3 +499,37 @@ index e9c013fe8..2b4e1108a 100644
      }
 
 # END G-m8
+
+# BEGIN FoldUnknownRefusals reason_zero_survives_relaunch_and_can_be_dismissed
+diff --git a/sync/client/src/core.rs b/sync/client/src/core.rs
+--- a/sync/client/src/core.rs
++++ b/sync/client/src/core.rs
+@@ -140,6 +140,11 @@
+         for operation in stored.pending.values() {
+             notes::lay(&mut rows, operation, limits.rows);
+         }
++        for refusal in stored.kept.values() {
++            if !notes::is_known_reason(refusal.reason) {
++                notes::lay(&mut rows, &refusal.operation, limits.rows);
++            }
++        }
+         rows.into_iter()
+             .map(|(key, row)| ViewRow {
+                 pending: stored.confirmed.get(&key) != Some(&row),
+# END FoldUnknownRefusals
+
+# BEGIN RefuseReasonZeroDismissal reason_zero_survives_relaunch_and_can_be_dismissed
+diff --git a/sync/client/src/core.rs b/sync/client/src/core.rs
+--- a/sync/client/src/core.rs
++++ b/sync/client/src/core.rs
+@@ -124,6 +124,9 @@
+     fn dismiss(stored: &Stored, handle: Handle, edits: &[Edit]) -> Option<Batch> {
+         let head = stored.head.as_ref().expect("certified store has a head");
+         if handle.installation != head.installation || !stored.kept.contains_key(&handle.number) {
++            return None;
++        }
++        if stored.kept.get(&handle.number).is_some_and(|kept| kept.reason == 0) {
+             return None;
+         }
+         Some(Batch {
+# END RefuseReasonZeroDismissal

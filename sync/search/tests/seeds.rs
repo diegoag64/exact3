@@ -92,12 +92,12 @@ changed_core!(
 );
 
 #[test]
-fn wrong_add_key_is_refused_under_p1() {
+fn wrong_add_key_in_the_saved_reply_is_refused() {
     let outcome = search::<WrongKey>(&Menu::small(), 3, None);
     let found = outcome
         .found
         .expect("the search must judge the returned key");
-    assert_eq!(found.refusal.promise, "P1");
+    assert_eq!(found.refusal.promise, "NEW_KEY");
     assert!(found.refusal.detail.contains("act returned key"));
     assert_eq!(found.depth, 3);
     println!("{}", found.replay);

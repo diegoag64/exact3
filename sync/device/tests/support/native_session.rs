@@ -20,8 +20,8 @@ use exact_sync_search::{
 use crate::{
     native::{self, Files, PARTITION},
     session_road::road_driver::{
-        add, assert_reads, caller_operation, draft, finish_second_device, handle, observe_road_end,
-        refused_add, road_server, INCARNATION, INSTALLATION, LIMITS,
+        add, add_at, assert_reads, caller_operation, draft, finish_second_device, handle,
+        observe_road_end, refused_add, road_server, server, INCARNATION, INSTALLATION, LIMITS,
     },
     support::{memory_device, BINDING},
 };
@@ -149,13 +149,13 @@ fn write_input(number: u64) -> (Intent, Vec<Edit>) {
             vec![],
         ),
         3 => (Intent::Remove { key }, vec![]),
-        4 => (refused_add(), vec![]),
+        4 => (refused_add(4), vec![]),
         _ => unreachable!(),
     }
 }
 
 fn dismissal_edit() -> Edit {
-    edit(DISMISSED_TEXT, &caller_operation(&refused_add(), 4).1)
+    edit(DISMISSED_TEXT, &caller_operation(&refused_add(4)).1)
 }
 
 fn expected_certificate() -> Contents {
@@ -294,7 +294,7 @@ impl Step {
         match self {
             Self::Write(number) => {
                 let (intent, edits) = write_input(number);
-                let (key, operation) = caller_operation(&intent, number);
+                let (key, operation) = caller_operation(&intent);
                 let head = expected.stored.head.as_mut().unwrap();
                 assert_eq!(head.last_saved + 1, number);
                 head.last_saved = number;
@@ -785,6 +785,49 @@ fn native_session_stops_and_power_cuts() {
 }
 
 #[test]
+fn native_session_reopens_with_the_key_given_to_add() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("store");
+    let native = Rc::new(NativeDirectory::new(PARTITION, Default::default()));
+    drop(native.create(&path, PARTITION, 1).unwrap());
+    let calls = Rc::new(NativeCalls::default());
+    let (mut host, blank) = open(&native, &path, &calls);
+    certify(&mut host, &blank, &calls);
+
+    let key = b"a1".to_vec();
+    let intent = Intent::Add {
+        key: key.clone(),
+        title: b"first".to_vec(),
+    };
+    assert_eq!(
+        host.write(&intent, &[]),
+        Written::Saved {
+            handle: handle(1),
+            key: Some(key.clone()),
+        }
+    );
+    let pending = host.window().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].key, key);
+    assert!(pending[0].pending);
+    let reply = server().request(&host.request().unwrap());
+    assert_eq!(host.install(&reply), Installed::Installed);
+    drop(host);
+
+    let (mut reopened, loaded) = open(&native, &path, &calls);
+    assert_eq!(
+        loaded.stored.confirmed,
+        [(key.clone(), pending[0].row.clone())].into()
+    );
+    let confirmed = vec![ViewRow {
+        pending: false,
+        ..pending[0].clone()
+    }];
+    certify(&mut reopened, &loaded, &calls);
+    assert_eq!(reopened.window(), Some(confirmed));
+}
+
+#[test]
 fn native_session_reopens_with_unknown_refusal() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("store");
@@ -794,11 +837,13 @@ fn native_session_reopens_with_unknown_refusal() {
     let (mut host, blank) = open(&native, &path, &calls);
     certify(&mut host, &blank, &calls);
 
-    let (_, first_op) = caller_operation(&refused_add(), 1);
-    let (second_key, _) = caller_operation(&add(), 2);
+    let first = refused_add(1);
+    let second = add_at(INSTALLATION, 2);
+    let (_, first_op) = caller_operation(&first);
+    let (second_key, _) = caller_operation(&second);
     let second_key = second_key.unwrap();
-    for (number, intent) in [(1, refused_add()), (2, add())] {
-        let (key, _) = caller_operation(&intent, number);
+    for (number, intent) in [(1, first), (2, second)] {
+        let (key, _) = caller_operation(&intent);
         Call::Write {
             number,
             key,

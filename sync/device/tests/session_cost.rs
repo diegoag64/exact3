@@ -64,6 +64,7 @@ impl Fixture {
             image,
             reply,
             intent: Intent::Add {
+                key: b"new-note".to_vec(),
                 title: vec![b'x'; 64],
             },
             edits: [Edit {

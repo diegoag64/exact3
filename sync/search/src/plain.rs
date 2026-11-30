@@ -10,7 +10,11 @@ use std::collections::BTreeMap;
 /// The seeded wrong versions: number, the promise it is meant to break, what it changes.
 pub const SEEDED: &[(u32, &str, &str)] = &[
     (1, "§3.3", "act saves in a relaxed batch, not a strict one"),
-    (2, "P1", "an add's key is derived from number L, not L + 1"),
+    (
+        2,
+        "NEW_KEY",
+        "an add saves another key from the previous number",
+    ),
     (
         3,
         "P3",
@@ -199,6 +203,11 @@ pub const SEEDED: &[(u32, &str, &str)] = &[
         "install checks for a copied store before incarnation",
     ),
     (62, "P9", "install reads an unknown reason as unreadable"),
+    (
+        63,
+        "NEW_KEY",
+        "an add saves under a derived key and returns the caller's key",
+    ),
 ];
 
 pub struct Plain<const BUG: u32>;
@@ -275,11 +284,14 @@ impl<const BUG: u32> Core for Plain<BUG> {
         let number = head.last_saved.checked_add(1).ok_or(NotSaved::Full)?;
         let mut key = None;
         let operation = match intent {
-            Intent::Add { title } => {
-                let key_number = if BUG == 2 { head.last_saved } else { number };
-                let derived = wire::note_key(&head.installation, key_number);
-                let operation = wire::encode_op(0, &derived, Some(title));
-                key = Some(derived);
+            Intent::Add { key: given, title } => {
+                let chosen = match BUG {
+                    2 => wire::note_key(&head.installation, head.last_saved),
+                    63 => wire::note_key(&head.installation, number),
+                    _ => given.clone(),
+                };
+                let operation = wire::encode_op(0, &chosen, Some(title));
+                key = Some(if BUG == 63 { given.clone() } else { chosen });
                 operation
             }
             Intent::Replace { key, title } => wire::encode_op(1, key, Some(title)),

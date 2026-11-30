@@ -66,6 +66,7 @@ fn draft(byte: u8) -> Edit {
 
 fn add(title: &[u8]) -> Intent {
     Intent::Add {
+        key: title.to_vec(),
         title: title.to_vec(),
     }
 }
@@ -116,7 +117,7 @@ fn session_device_handoff_write() {
     );
 
     let mut second = start(memory_device(&dirs, 2));
-    let key = wire::note_key(&INSTALLATION, 1);
+    let key = b"second".to_vec();
     assert_eq!(
         second.write(&add(b"second"), &[draft(2)]),
         Written::Saved {
@@ -201,7 +202,7 @@ fn session_device_recovers_a_lost_save_at_its_own_epoch() {
                 installation: INSTALLATION,
                 number: 1
             },
-            key: Some(wire::note_key(&INSTALLATION, 1)),
+            key: Some(b"first".to_vec()),
         }
     );
     assert_eq!(host.availability(), Availability::Ready);

@@ -11,7 +11,7 @@ use exact_store_api::{Durability, Epoch, Refusal as StoreRefusal, StoreDirectory
 use exact_store_file_host::NativeDirectory;
 use exact_store_sqlite::SqliteDirectory;
 use exact_sync_api::{
-    Availability, CallError, Dismissed, Edited, Failure, Handle, Installed, Intent, Poll, Written,
+    Availability, CallError, Dismissed, Edited, Failure, Handle, Installed, Poll, Written,
 };
 use exact_sync_client::notes;
 use exact_sync_device::Error;
@@ -43,9 +43,7 @@ fn image(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
 
 fn write(title: &[u8]) -> Work {
     Work::Write {
-        intent: Intent::Add {
-            title: title.to_vec(),
-        },
+        intent: super::road::add(title),
         edits: vec![],
     }
 }
@@ -322,14 +320,7 @@ fn lost_write_after_contention(refused_launch: bool) {
         installation: [1; 16],
         number: 1,
     };
-    let (_, key) = notes::encode_saved(
-        &Intent::Add {
-            title: title.to_vec(),
-        },
-        handle.installation,
-        1,
-    )
-    .unwrap();
+    let key = Some(title.to_vec());
     assert!(
         matches!(answer.reply, Reply::Written(Written::Saved { handle: saved, key: issued }) if saved == handle && issued == key)
     );
@@ -401,8 +392,7 @@ fn native_lost_write_exposes_terminal_failure_and_later_outcome() {
         installation: [1; 16],
         number: 1,
     };
-    let (operation, key) =
-        notes::encode_saved(&super::road::add(title), handle.installation, handle.number).unwrap();
+    let (operation, key) = notes::encode_saved(&super::road::add(title)).unwrap();
     let held = Held::Write {
         handle,
         key: key.clone(),

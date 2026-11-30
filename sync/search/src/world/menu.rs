@@ -1,6 +1,8 @@
+use std::borrow::Cow;
+
 use crate::judge::Setup;
 use crate::wire::{self, Request};
-use exact_sync_api::{Edit, Intent, Limits};
+use exact_sync_api::{Edit, Installation, Intent, Limits};
 use exact_sync_reference as reference;
 
 /// The world's constants: the judge's setup and the menus of the app and other writers.
@@ -8,6 +10,7 @@ use exact_sync_reference as reference;
 pub struct Menu {
     pub setup: Setup,
     pub intents: Vec<(Intent, Vec<Edit>)>,
+    draw: fn(&Installation, u64) -> Vec<u8>,
     pub dismiss_edit: Vec<Edit>,
     pub(crate) oversized_edit: Option<Edit>,
     pub(super) device_edit_bytes: usize,
@@ -59,7 +62,7 @@ impl Menu {
             observer: [0x22; 16],
             limits: LIMITS,
         };
-        // The two keys: the key the app's first add makes, and one only other writers add.
+        // The first draw is also a target for other writers.
         let ka = wire::note_key(&installation, 1);
         let kb = b"k".to_vec();
         let edit = vec![
@@ -75,12 +78,14 @@ impl Menu {
         let intents = vec![
             (
                 Intent::Add {
+                    key: ka.clone(),
                     title: b"t".to_vec(),
                 },
                 vec![],
             ),
             (
                 Intent::Add {
+                    key: ka.clone(),
                     title: b"t".to_vec(),
                 },
                 edit,
@@ -127,6 +132,7 @@ impl Menu {
         Menu {
             setup,
             intents,
+            draw: wire::note_key,
             dismiss_edit: vec![
                 Edit {
                     key: b"d".to_vec(),
@@ -152,6 +158,7 @@ impl Menu {
             copy: false,
             copy_intent: (
                 Intent::Add {
+                    key: ka,
                     title: b"u".to_vec(),
                 },
                 vec![],
@@ -194,6 +201,7 @@ impl Menu {
         m.intents = vec![
             (
                 Intent::Add {
+                    key: ka.clone(),
                     title: b"t".to_vec(),
                 },
                 vec![],
@@ -275,6 +283,36 @@ impl Menu {
         m
     }
 
+    /// Two adds with distinct titles and a draw that always gives the same key.
+    pub fn repeated_add_key() -> Menu {
+        let mut m = Menu::lean();
+        m.draw = |_, _| b"a1".to_vec();
+        m.intents = [b"t", b"u"]
+            .map(|title| {
+                (
+                    Intent::Add {
+                        key: b"a1".to_vec(),
+                        title: title.to_vec(),
+                    },
+                    vec![],
+                )
+            })
+            .into();
+        m.others.clear();
+        m.held = 1;
+        m
+    }
+
+    pub(super) fn drawn_intent<'a>(&self, intent: &'a Intent, number: u64) -> Cow<'a, Intent> {
+        match intent {
+            Intent::Add { title, .. } => Cow::Owned(Intent::Add {
+                key: (self.draw)(&self.setup.installation, number),
+                title: title.clone(),
+            }),
+            _ => Cow::Borrowed(intent),
+        }
+    }
+
     /// Every menu, by name, for the runs of both clients.
     pub fn named(name: &str) -> Menu {
         match name {
@@ -282,6 +320,7 @@ impl Menu {
             "lean" => Menu::lean(),
             "altered" => Menu::altered(),
             "unknown_reason" => Menu::unknown_reason(),
+            "repeated_add_key" => Menu::repeated_add_key(),
             "unregistered" => Menu::unregistered(),
             "copied" => Menu::copied(),
             "tight" => Menu::tight(),

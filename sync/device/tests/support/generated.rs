@@ -1,20 +1,16 @@
 use exact_sync_api::{Batch, Edit, Intent, Kept, RowChanges, Stored};
 use exact_sync_client::notes::{encode_saved, row};
 
-use super::{head, INSTALLATION, LIMITS};
+use super::{head, LIMITS};
 
 const CASES: usize = 24;
 pub const STEPS: usize = 4 * CASES;
 
 pub fn operation(key: &[u8], title: &[u8]) -> Vec<u8> {
-    encode_saved(
-        &Intent::Replace {
-            key: key.to_vec(),
-            title: title.to_vec(),
-        },
-        INSTALLATION,
-        1,
-    )
+    encode_saved(&Intent::Replace {
+        key: key.to_vec(),
+        title: title.to_vec(),
+    })
     .unwrap()
     .0
 }

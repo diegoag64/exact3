@@ -37,11 +37,10 @@ pub struct Edit {
     pub value: Option<Vec<u8>>,
 }
 
-/// What an app asks for. Where the operation makes a new row the client derives its key
-/// (LLP 1203.000 §5.7), so the saved operation's bytes are the client's.
+/// What an app asks for. The caller supplies the key of a new row.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Intent {
-    Add { title: Vec<u8> },
+    Add { key: Vec<u8>, title: Vec<u8> },
     Replace { key: Vec<u8>, title: Vec<u8> },
     Remove { key: Vec<u8> },
     Append { key: Vec<u8>, text: Vec<u8> },

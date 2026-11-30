@@ -37,6 +37,8 @@ support::fixed_menus! {
     hourly_plain_third_wide_9: "third_wide", 9;
     #[ignore = "exhaustive release check at depth 11"]
     hourly_plain_small_11: "small", 11;
+    #[ignore = "exhaustive release check at depth 10"]
+    hourly_plain_repeated_add_key: "repeated_add_key", 10;
 }
 
 fn assert_seed<const BUG: u32>(menu: &str, depth: usize, states: usize, steps: usize) {
@@ -150,6 +152,7 @@ seeds! {
     seeded_installation_precedes_incarnation: 60, "altered", 6, 2_359, 11_724;
     seeded_incarnation_precedes_copied_store: 61, "altered", 6, 2_361, 11_758;
     seeded_unknown_reason_is_unreadable: 62, "unknown_reason", 3, 5, 23;
+    seeded_add_derives_its_own_key: 63, "repeated_add_key", 3, 5, 23;
 }
 
 /// The altered fields are unreadable under LLP 1203.000 §5.2, except the gap with no

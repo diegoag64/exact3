@@ -73,8 +73,7 @@ pub fn chain_next(prev: &[u8; 32], operation: &[u8]) -> [u8; 32] {
     h.finalize().into()
 }
 
-/// §5.7: `note-` and 32 lowercase hex digits of the first 16 bytes of SHA-256 over ASCII
-/// `numbered/1/note`, the installation and the number.
+/// The search's deterministic default draw, preserving the original histories.
 pub fn note_key(installation: &[u8; 16], number: u64) -> Vec<u8> {
     let mut h = Sha256::new();
     h.update(b"numbered/1/note");

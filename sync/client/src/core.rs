@@ -59,8 +59,7 @@ impl Core for ReferenceClient {
     ) -> Result<(Batch, Saved), NotSaved> {
         let mut head = stored.head.clone().expect("certified store has a head");
         let number = head.last_saved.checked_add(1).ok_or(NotSaved::Full)?;
-        let (operation, key) = notes::encode_saved(intent, head.installation, number)
-            .ok_or(NotSaved::NotAnOperation)?;
+        let (operation, key) = notes::encode_saved(intent).ok_or(NotSaved::NotAnOperation)?;
         if stored.pending.len() + stored.kept.len() >= usize::from(limits.pending) {
             return Err(NotSaved::Full);
         }

@@ -33,7 +33,7 @@ pub const NUMBER: &str = "§3.1 Number: An installation numbers the actions it s
 pub const CERTIFIED: &str = "§3.1 Certified: `open` gives an uncertified owner ... `certify()` certifies the owner, with no commit when the image is durable and with one strict commit otherwise. A new store holds no image: its first `certify()` commits its installation id.";
 pub const CERTIFY_CALL: &str = "§3.3 `certify()`: Makes durable what the owner found at open. On a certified owner it commits nothing. Returns *L*; or *unknown*.";
 pub const ACT_CALL: &str = "§3.3 `act(operation, edits)`: Saves an action in one strict batch: the operation at number *L* + 1, and the edits.";
-pub const NEW_KEY: &str = "§3.3: Where an operation makes a new row, the client derives its key from the installation and the number (§5.7), so the saved operation's bytes are the client's.";
+pub const NEW_KEY: &str = "NEW_KEY (§3.3): An add is saved under the key given, byte for byte, and the saved reply carries it.";
 pub const NOT_SAVED: &str = "§3.3: *Not saved* has these reasons, the first that holds: the operation is not one the collection's codec can write; the pending actions and kept refusals together number 64. An operation the rule would refuse on the rows shown is saved all the same.";
 pub const DISMISS_CALL: &str = "P2: A dismissal succeeds with one strict batch. A handle the store does not keep returns *not kept* and commits nothing (§3.3).";
 pub const INSTALL_CALL: &str =
@@ -194,22 +194,15 @@ pub const ROW8: &str = "LLP 1203.000 §5.7: Row 8 of §5.5 never refuses this cl
 pub const RECERTIFY: &str =
     "§3.3 `certify()`: On a certified owner it commits nothing. Returns *L*.";
 
-/// The exact bytes of the operation an intent saves at `number` (§5.3's codec; §5.7's key for
-/// an add). `None` when the codec cannot write it.
-// an intent's bytes are §5.3's fields in order, texts as §5.2's text.
-pub fn intent_bytes(intent: &Intent, installation: &Installation, number: u64) -> Option<Vec<u8>> {
-    encode_intent(intent, installation, number).map(|(bytes, _)| bytes)
+/// The exact bytes of the operation an intent saves (§5.3). `None` if unwritable.
+pub fn intent_bytes(intent: &Intent) -> Option<Vec<u8>> {
+    encode_intent(intent).map(|(bytes, _)| bytes)
 }
 
-fn encode_intent(
-    intent: &Intent,
-    installation: &Installation,
-    number: u64,
-) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+fn encode_intent(intent: &Intent) -> Option<(Vec<u8>, Option<&[u8]>)> {
     let bytes = match intent {
-        Intent::Add { title } => {
-            let key = wire::note_key(installation, number);
-            let bytes = wire::encode_op(0, &key, Some(title))?;
+        Intent::Add { key, title } => {
+            let bytes = wire::encode_op(0, key, Some(title))?;
             return Some((bytes, Some(key)));
         }
         Intent::Replace { key, title } => wire::encode_op(1, key, Some(title)),
@@ -275,7 +268,7 @@ pub fn judge_act<E>(
     answer: &Result<Saved, CallError<E, NotSaved>>,
 ) -> Result<Option<Vec<u8>>, Refusal> {
     let number = before.last + 1;
-    let encoded = encode_intent(intent, &setup.installation, number);
+    let encoded = encode_intent(intent);
     let waiting = (before.last - before.frontier.min(before.last)) as usize + sum.kept.len();
     let want = match &encoded {
         None => Some(NotSaved::NotAnOperation),
@@ -294,7 +287,7 @@ pub fn judge_act<E>(
     if let Some(strict) = attempted {
         require!(strict, ACT_CALL, "the batch of act was relaxed");
     }
-    let want_key = encoded.as_ref().and_then(|(_, key)| key.as_deref());
+    let want_key = encoded.as_ref().and_then(|(_, key)| *key);
     if let Ok((handle, key)) = answer {
         require!(
             handle.installation == setup.installation && handle.number == number,
@@ -303,7 +296,7 @@ pub fn judge_act<E>(
         );
         require!(
             key.as_deref() == want_key,
-            P1,
+            if want_key.is_some() { NEW_KEY } else { P1 },
             "act returned key {key:?}; expected {want_key:?} for action {number}"
         );
     }
@@ -322,6 +315,14 @@ pub fn judge_act<E>(
             "the batch of act holds L = {}, not {number}",
             after.last
         );
+        if let (Some(key), Some(operation)) = (want_key, image.stored.pending.get(&number)) {
+            let saved = wire::decode_op(operation);
+            require!(
+                matches!(&saved, Some((0, saved_key, _)) if saved_key == key),
+                NEW_KEY,
+                "act saved {saved:?}; expected an add of key {key:?} for action {number}"
+            );
+        }
         require!(
             after.device_only == apply_edits(&before.device_only, edits),
             P3,

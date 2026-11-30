@@ -234,6 +234,7 @@ fn review_same_store_handoff_write() {
     let key = wire::note_key(&INSTALLATION, 1);
     handoff(&port, |second, _| {
         let intent = Intent::Add {
+            key: key.clone(),
             title: b"another".to_vec(),
         };
         assert_eq!(
@@ -343,7 +344,7 @@ fn review_numbered_write_matrix() {
         }
         assert_eq!(host.recover(), Availability::Ready);
         let saved = fate == Fate::AppliedLost;
-        let (key, bytes) = caller_operation(&intent, 1);
+        let (key, bytes) = caller_operation(&intent);
         let expected = if saved {
             Written::Saved {
                 handle: handle(1),
@@ -361,7 +362,7 @@ fn review_numbered_write_matrix() {
         let next = 1 + u64::from(saved);
         let next_key = wire::note_key(&INSTALLATION, next);
         assert_eq!(
-            host.write(&intent, &[]),
+            host.write(&add_at(INSTALLATION, next), &[]),
             Written::Saved {
                 handle: handle(next),
                 key: Some(next_key)
@@ -407,7 +408,7 @@ fn review_replacement_title() {
     let port = DrivenPort::default();
     let mut host = open(&port);
     let intent = WriteKind::Replace.intent(0);
-    let (_, expected) = caller_operation(&intent, 1);
+    let (_, expected) = caller_operation(&intent);
     assert_eq!(
         host.write(&intent, &[]),
         Written::Saved {

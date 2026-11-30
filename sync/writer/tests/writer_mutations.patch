@@ -77,8 +77,8 @@ diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
          })
      }
 @@ -253,4 +255,5 @@
-                     let (_, key) = notes::encode_saved(&intent, handle.installation, number)
-                         .expect("an unsettled write passed the codec");
+                     let (_, key) =
+                         notes::encode_saved(&intent).expect("an unsettled write passed the codec");
 +                    self.lost_write = Some((intent, edits));
                      self.held = Some((capability, Held::Write { handle, key }));
                      return None;
@@ -399,8 +399,8 @@ diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
 +++ b/sync/writer/src/lib.rs
 @@ -223,8 +223,8 @@
                      debug_assert_eq!(number, handle.number);
-                     let (_, key) = notes::encode_saved(&intent, handle.installation, number)
-                         .expect("an unsettled write passed the codec");
+                     let (_, key) =
+                         notes::encode_saved(&intent).expect("an unsettled write passed the codec");
 -                    self.held = Some((capability, Held::Write { handle, key }));
 -                    return None;
 +                    let _ = (handle, key);
@@ -812,11 +812,11 @@ diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
                  if let Written::Unsettled { number } = written {
                      let handle = unknown.expect("an unsettled write issued a handle");
                      debug_assert_eq!(number, handle.number);
--                    let (_, key) = notes::encode_saved(&intent, handle.installation, number)
--                        .expect("an unsettled write passed the codec");
+-                    let (_, key) =
+-                        notes::encode_saved(&intent).expect("an unsettled write passed the codec");
 -                    self.held = Some((capability, Held::Write { handle, key }));
 +                    let (operation, key) =
-+                        notes::encode_saved(&intent, handle.installation, number)
++                        notes::encode_saved(&intent)
 +                            .expect("an unsettled write passed the codec");
 +                    self.held = Some((
 +                        capability,
@@ -959,7 +959,7 @@ diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
 +                    }
                      let handle = unknown.expect("an unsettled write issued a handle");
                      debug_assert_eq!(number, handle.number);
-                     let (_, key) = notes::encode_saved(&intent, handle.installation, number)
+                     let (_, key) =
 # END M54_answer_the_next_lost_write_without_keeping_it
 
 # BEGIN M55_run_recovery_after_retirement retired_recovery_preserves_every_read_and_calls_nothing

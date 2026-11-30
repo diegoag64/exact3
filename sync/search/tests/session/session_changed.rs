@@ -7,7 +7,7 @@ use exact_sync_client::ReferenceClient;
 use exact_sync_search::{store::Fate, wire};
 
 use super::road_driver::{
-    add, assert_reads, caller_operation, draft, handle, refused_add, server, RoadStore,
+    add, add_at, assert_reads, caller_operation, draft, handle, refused_add, server, RoadStore,
     INCARNATION, INSTALLATION, LIMITS,
 };
 
@@ -79,10 +79,10 @@ pub(super) fn write_and_dismiss_apply_edits_in_caller_order<S: ChangedStore>() {
     let mut host = open(store.port());
     let write_edits = [draft(1), draft(2)];
     assert_eq!(
-        host.write(&refused_add(), &write_edits),
+        host.write(&refused_add(1), &write_edits),
         Written::Saved {
             handle: handle(1),
-            key: caller_operation(&refused_add(), 1).0,
+            key: caller_operation(&refused_add(1)).0,
         }
     );
     let write_last = &write_edits[1];
@@ -115,7 +115,7 @@ pub(super) fn waiting_counts_five_and_sixty_four_undecided_actions<S: ChangedSto
     let mut waiting = Vec::new();
     for number in 1..=64 {
         assert_eq!(
-            host.write(&add(), &[]),
+            host.write(&add_at(INSTALLATION, number), &[]),
             Written::Saved {
                 handle: handle(number),
                 key: Some(wire::note_key(&INSTALLATION, number)),
@@ -170,21 +170,25 @@ pub(super) fn wrong_peer_keeps_stored_writes_visible<S: ChangedStore>() {
     let store = S::default();
     let mut host = open(store.port());
     assert!(matches!(
-        host.write(&refused_add(), &[]),
+        host.write(&refused_add(1), &[]),
         Written::Saved { .. }
     ));
     let reply = server().request(&host.request().unwrap());
     assert_eq!(host.install(&reply), Installed::Installed);
-    assert!(matches!(host.write(&add(), &[]), Written::Saved { .. }));
+    assert!(matches!(
+        host.write(&add_at(INSTALLATION, 2), &[]),
+        Written::Saved { .. }
+    ));
     assert_eq!(host.install(&wrong_peer_reply()), Installed::WrongPeer);
     let before = store.contents();
     assert_eq!(before.stored.kept.len(), 1);
     assert_eq!(before.stored.pending.len(), 1);
     assert_reads(&host, &before.stored);
 
-    let (key, operation) = caller_operation(&add(), 3);
+    let intent = add_at(INSTALLATION, 3);
+    let (key, operation) = caller_operation(&intent);
     assert_eq!(
-        host.write(&add(), &[]),
+        host.write(&intent, &[]),
         Written::Saved {
             handle: handle(3),
             key,

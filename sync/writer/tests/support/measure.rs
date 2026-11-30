@@ -73,6 +73,7 @@ fn retained_reply(request: &[u8], retained: usize) -> Vec<u8> {
 fn input() -> (Intent, Vec<Edit>) {
     (
         Intent::Add {
+            key: b"new-note".to_vec(),
             title: b"new note".to_vec(),
         },
         vec![Edit {
@@ -320,6 +321,7 @@ fn a_second_handle_at_the_same_epoch_can_invalidate_a_held_answer() {
     let mut second = open_direct(store, partition(1));
     assert_eq!(second.certify(), Availability::Ready);
     let other = Intent::Add {
+        key: b"new-note".to_vec(),
         title: b"another note".to_vec(),
     };
     assert_eq!(

@@ -2,32 +2,16 @@
 
 use std::collections::BTreeMap;
 
-use exact_sync_api::{Installation, Intent};
+use exact_sync_api::Intent;
 
-use crate::wire::{BODY_BYTES, KEY_BYTES, Reader, TITLE_BYTES, hash, put_bytes};
+use crate::wire::{BODY_BYTES, KEY_BYTES, Reader, TITLE_BYTES, put_bytes};
 
 const CONTENT_BYTES: usize = 4096;
 
-fn note_key(installation: Installation, number: u64) -> Vec<u8> {
-    let digest = hash(&[b"numbered/1/note", &installation, &number.to_be_bytes()]);
-    let hex = b"0123456789abcdef";
-    let mut key = b"note-".to_vec();
-    for byte in digest.into_iter().take(16) {
-        key.push(hex[usize::from(byte >> 4)]);
-        key.push(hex[usize::from(byte & 0xf)]);
-    }
-    key
-}
-
-pub fn encode_saved(
-    intent: &Intent,
-    installation: Installation,
-    number: u64,
-) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+pub fn encode_saved(intent: &Intent) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
     let bytes = match intent {
-        Intent::Add { title } => {
-            let key = note_key(installation, number);
-            return Some((operation(0, &key, Some(title))?, Some(key)));
+        Intent::Add { key, title } => {
+            return Some((operation(0, key, Some(title))?, Some(key.clone())));
         }
         Intent::Replace { key, title } => operation(1, key, Some(title)),
         Intent::Remove { key } => operation(2, key, None),

@@ -16,7 +16,7 @@ use exact_sync_search::{
 };
 
 use road_driver::{
-    add, assert_reads, caller_operation, draft, handle, refused_add, server, INCARNATION,
+    add, add_at, assert_reads, caller_operation, draft, handle, refused_add, server, INCARNATION,
     INSTALLATION, LIMITS, OTHER_INSTALLATION,
 };
 
@@ -475,6 +475,64 @@ struct ReplyStep {
     response: Response,
 }
 
+#[test]
+fn reason_zero_survives_relaunch_and_can_be_dismissed() {
+    let open =
+        |port| Owner::<ReferenceClient, _>::open(port, INCARNATION, INSTALLATION, LIMITS).unwrap();
+    let mut owner = open(ModelPort::new(LIMITS, usize::MAX));
+    assert_eq!(owner.certify(), Ok(0));
+    let intent = add();
+    let (key, operation) = caller_operation(&intent);
+    let handle = owner.act(&intent, &[]).unwrap().0;
+    let pending = [exact_sync_api::ViewRow {
+        key: key.unwrap(),
+        row: wire::encode_row(b"first", b""),
+        pending: true,
+    }];
+    assert_eq!(owner.window().unwrap(), pending);
+    let request = owner.request().unwrap();
+    assert_eq!(
+        owner.install(&request),
+        Err(CallError::Refused(exact_sync_api::NotInstalled::NotAReply))
+    );
+
+    let mut server = server().with_refused_operation(operation.clone(), 0);
+    let reply = server.request(&request);
+    server.restart();
+    assert_eq!(server.request(&request), reply);
+
+    let mut owner = open(owner.into_port());
+    assert_eq!(owner.first_view().unwrap(), pending);
+    assert_eq!(owner.certify(), Ok(1));
+    assert_eq!(owner.install(&reply), Ok(()));
+    assert_eq!(
+        owner.install(&reply),
+        Err(CallError::Refused(exact_sync_api::NotInstalled::NothingNew))
+    );
+    assert!(owner.window().unwrap().is_empty());
+    assert!(owner
+        .fork()
+        .into_port()
+        .contents()
+        .stored
+        .confirmed
+        .is_empty());
+    assert_eq!(owner.poll(handle), Ok(Poll::Refused(0)));
+    let kept = [exact_sync_api::Write {
+        handle,
+        refused: Some(0),
+        operation,
+    }];
+    assert_eq!(owner.writes().unwrap(), kept);
+
+    let mut owner = open(owner.into_port());
+    assert_eq!(owner.certify(), Ok(1));
+    assert_eq!(owner.writes().unwrap(), kept);
+    assert_eq!(owner.dismiss(handle, &[]), Ok(()));
+    assert_eq!(owner.poll(handle), Ok(Poll::Settled));
+    assert!(owner.writes().unwrap().is_empty());
+}
+
 fn matrix_fixture() -> (ModelPort, [ReplyStep; 3]) {
     let mut owner = Owner::<ReferenceClient, _>::open(
         ModelPort::new(LIMITS, usize::MAX),
@@ -496,20 +554,19 @@ fn matrix_fixture() -> (ModelPort, [ReplyStep; 3]) {
         },
     ];
     owner.edit(&fixture_edits).unwrap();
-    let refusal = refused_add();
     let mut server = server();
     let anchor = wire::encode_op(0, MATRIX_KEY, Some(b"original")).unwrap();
     assert_eq!(server.other(&anchor), [1]);
     for n in 1..=3 {
         assert_eq!(
-            owner.act(&refusal, &[]),
+            owner.act(&refused_add(n), &[]),
             Ok((handle(n), Some(wire::note_key(&INSTALLATION, n))))
         );
     }
     let packet = server.request(&owner.request().unwrap());
     owner.install(&packet).unwrap();
     assert_eq!(
-        owner.act(&refusal, &[]),
+        owner.act(&refused_add(4), &[]),
         Ok((handle(4), Some(wire::note_key(&INSTALLATION, 4))))
     );
     let request = owner.request().unwrap();
@@ -537,7 +594,7 @@ fn matrix_fixture() -> (ModelPort, [ReplyStep; 3]) {
     );
     assert_eq!(
         initial.stored.pending,
-        [(4, caller_operation(&refusal, 4).1)].into()
+        [(4, caller_operation(&refused_add(4)).1)].into()
     );
     assert_eq!(
         initial.stored.kept,
@@ -546,7 +603,7 @@ fn matrix_fixture() -> (ModelPort, [ReplyStep; 3]) {
                 n,
                 exact_sync_api::Kept {
                     reason: 1,
-                    operation: caller_operation(&refusal, n).1,
+                    operation: caller_operation(&refused_add(n)).1,
                 }
             ))
             .collect()
@@ -567,6 +624,7 @@ impl WriteKind {
     fn intent(self, step: usize) -> Intent {
         match self {
             Self::Add => Intent::Add {
+                key: format!("new-row-{step}").into_bytes(),
                 title: format!("add-{step}").into_bytes(),
             },
             Self::Replace => Intent::Replace {
@@ -775,7 +833,7 @@ impl CollectionChoice {
                     let n = expected.last_saved() + 1;
                     assert_eq!(h, handle(n));
                     assert!(saved.insert(n), "action number {n} was saved twice");
-                    let (issued, bytes) = caller_operation(intent.as_ref().unwrap(), n);
+                    let (issued, bytes) = caller_operation(intent.as_ref().unwrap());
                     assert_eq!(key, issued);
                     expected.pending.insert(n, bytes);
                     expected.head.as_mut().unwrap().last_saved = n;
@@ -811,7 +869,7 @@ impl CollectionChoice {
                     expected.position = response.position;
                     expected.confirmed = rows_after(&expected.confirmed, response);
                     if expected.frontier() < response.frontier {
-                        let operation = caller_operation(&refused_add(), 4).1;
+                        let operation = caller_operation(&refused_add(4)).1;
                         assert_eq!(expected.pending.remove(&4), Some(operation.clone()));
                         expected.kept.insert(
                             4,
@@ -1026,6 +1084,7 @@ fn the_next_write_cannot_take_the_number_before_the_first_settles() {
     assert!(port.0.borrow_mut().model.power_cut(0));
     let counts = port.counts();
     let next = Intent::Add {
+        key: b"second-note".to_vec(),
         title: b"second".to_vec(),
     };
     assert_eq!(
@@ -1068,7 +1127,7 @@ fn wrong_peer_stops_requests_and_preserves_collection_access() {
     let intent = add();
     assert!(matches!(host.write(&intent, &[]), Written::Saved { .. }));
     let stored = port.contents().stored;
-    assert_eq!(stored.pending, [(1, caller_operation(&intent, 1).1)].into());
+    assert_eq!(stored.pending, [(1, caller_operation(&intent).1)].into());
     assert_reads(&host, &stored);
     assert_eq!(host.recover(), Availability::Ready);
     assert_eq!(host.stopped(), Stopped::WrongPeer);

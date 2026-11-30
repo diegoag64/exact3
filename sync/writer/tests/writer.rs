@@ -21,6 +21,7 @@ fn steps_run_oldest_once_and_return_the_matching_capability() {
         capability: Capability("first write"),
         work: Work::Write {
             intent: Intent::Add {
+                key: b"first".to_vec(),
                 title: b"same intent".to_vec(),
             },
             edits: vec![],
@@ -30,6 +31,7 @@ fn steps_run_oldest_once_and_return_the_matching_capability() {
         capability: Capability("second write"),
         work: Work::Write {
             intent: Intent::Add {
+                key: b"second".to_vec(),
                 title: b"same intent".to_vec(),
             },
             edits: vec![],

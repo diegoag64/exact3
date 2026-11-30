@@ -80,7 +80,7 @@ impl Carrier {
                 let Written::Saved {
                     handle,
                     key: Some(key),
-                } = host.write(&add(), &[])
+                } = host.write(&add_at(id, 1), &[])
                 else {
                     panic!("add should produce its key");
                 };
@@ -120,7 +120,7 @@ impl Carrier {
             RoadStep::Remove => Intent::Remove {
                 key: self.key.clone(),
             },
-            RoadStep::SaveRefusal => refused_add(),
+            RoadStep::SaveRefusal => refused_add(expected_number),
             _ => unreachable!("steps without a new action return above"),
         };
         let handle = Handle {
@@ -259,7 +259,7 @@ fn assert_road_endpoint(mask: u16, ports: &[impl RoadStore; 2], server: &Server)
             assert_eq!(stored.kept[&4].reason, 1);
             assert_eq!(
                 stored.kept[&4].operation,
-                caller_operation(&refused_add(), 4).1
+                caller_operation(&refused_add(4)).1
             );
         }
     }
@@ -318,7 +318,12 @@ pub(super) fn road_masks() -> impl Iterator<Item = u16> {
 }
 
 pub(crate) fn add() -> Intent {
+    add_at(INSTALLATION, 1)
+}
+
+pub(crate) fn add_at(installation: [u8; 16], number: u64) -> Intent {
     Intent::Add {
+        key: wire::note_key(&installation, number),
         title: b"first".to_vec(),
     }
 }
@@ -368,7 +373,7 @@ pub(crate) fn assert_reads<P: Port>(host: &Session<ReferenceClient, P>, stored: 
     assert_eq!(host.waiting(), Some(stored.pending.len() as u64));
 }
 
-pub(super) fn server() -> Server {
+pub(crate) fn server() -> Server {
     let mut server = Server::start(
         INCARNATION,
         ServerLimits {
@@ -383,18 +388,18 @@ pub(super) fn server() -> Server {
     server
 }
 
-pub(crate) fn refused_add() -> Intent {
+pub(crate) fn refused_add(number: u64) -> Intent {
     Intent::Add {
+        key: wire::note_key(&INSTALLATION, number),
         title: vec![b'x'; 65],
     }
 }
 
-pub(crate) fn caller_operation(intent: &Intent, number: u64) -> (Option<Vec<u8>>, Vec<u8>) {
+pub(crate) fn caller_operation(intent: &Intent) -> (Option<Vec<u8>>, Vec<u8>) {
     match intent {
-        Intent::Add { title } => {
-            let key = wire::note_key(&INSTALLATION, number);
-            let bytes = wire::encode_op(0, &key, Some(title)).unwrap();
-            (Some(key), bytes)
+        Intent::Add { key, title } => {
+            let bytes = wire::encode_op(0, key, Some(title)).unwrap();
+            (Some(key.clone()), bytes)
         }
         Intent::Replace { key, title } => (None, wire::encode_op(1, key, Some(title)).unwrap()),
         Intent::Remove { key } => (None, wire::encode_op(2, key, None).unwrap()),

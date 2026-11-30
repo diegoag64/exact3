@@ -210,7 +210,12 @@ pub fn edit(key: &[u8], value: Option<&[u8]>) -> Edit {
 }
 
 pub fn add(title: &[u8]) -> Intent {
+    add_with_key(b"note", title)
+}
+
+pub fn add_with_key(key: &[u8], title: &[u8]) -> Intent {
     Intent::Add {
+        key: key.to_vec(),
         title: title.to_vec(),
     }
 }

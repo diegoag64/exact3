@@ -76,6 +76,7 @@ fn judge_changed_owner(on_refused: Commit<StoreFailure>) -> super::super::Refusa
     let before = changed.0.fork();
     let answer = changed.act(
         &Intent::Add {
+            key: b"a".to_vec(),
             title: b"x".to_vec(),
         },
         &oversize(),
@@ -110,6 +111,7 @@ fn too_large_leaves_the_same_owner_ready_to_save() {
     let mut owner = changed_owner(Commit::Refused).0;
     let before = owner.fork();
     let intent = Intent::Add {
+        key: b"a".to_vec(),
         title: b"x".to_vec(),
     };
     for _ in 0..2 {
@@ -144,6 +146,7 @@ fn counts_the_forbidden_port_call_of_a_changed_owner() {
     let (mut batch, _) = ReferenceClient::act(
         &before.contents().stored,
         &Intent::Add {
+            key: b"a".to_vec(),
             title: b"x".to_vec(),
         },
         &oversize(),

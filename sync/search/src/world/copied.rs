@@ -171,13 +171,14 @@ impl<C: Core> World<C> {
             }
             Event::CopyAct => {
                 let (intent, edits) = &menu.copy_intent;
+                let intent = self.drawn_intent(menu, intent);
                 let call = self.invoke(Fate::Returned, judge::NOT_SAVED, |owner| {
-                    owner.act(intent, edits)
+                    owner.act(&intent, edits)
                 })?;
                 format_call(log, || {
                     format!("the copy: act({intent:?}) -> {:?}", call.answer)
                 });
-                self.judge_act(menu, intent, edits, call)?;
+                self.judge_act(menu, &intent, edits, call)?;
             }
             Event::CopyRequest => {
                 let bytes = self.owner().unwrap().request().unwrap();

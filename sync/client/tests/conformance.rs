@@ -1,10 +1,12 @@
+#[path = "support/add_collisions.rs"]
+mod add_collisions;
 mod support;
 
 use exact_sync_api::{CallError, Limits, NotInstalled, NotKept, NotSaved, Poll, Write};
 
 use support::{
     ClientOwner, INCARNATION, INSTALLATION, LIMITS, Memory, OTHER_INSTALLATION, Response, Store,
-    add, append, chain, edit, handle, operation, remove, replace, request, row, view,
+    add, add_with_key, append, chain, edit, handle, operation, remove, replace, request, row, view,
 };
 
 #[test]
@@ -85,7 +87,7 @@ fn open_and_certify_resolve_an_unknown_action_from_the_image() {
             owner.act(&add(b"first"), &[edit(b"draft", Some(b"one"))]),
             Err(CallError::Unknown {
                 number: Some(1),
-                key: Some(b"note-9bb208cc89aa1cd674591e7c5f275519".to_vec()),
+                key: Some(b"note".to_vec()),
             })
         );
         assert_eq!(owner.window(), Err(CallError::LostAuthority));
@@ -144,15 +146,50 @@ fn uncertified_calls_leave_the_port_as_opened() {
 }
 
 #[test]
-fn add_returns_the_key_derived_from_its_handle() {
+fn add_saves_and_returns_the_key_given() {
+    for key in [b"a1".as_slice(), b"0123456789abcdef0123456789abcdef"] {
+        let mut store = Store::new(LIMITS);
+        let op = operation(0, key, Some(b"title"));
+        assert_eq!(
+            store.owner.act(&add_with_key(key, b"title"), &[]),
+            Ok((handle(1), Some(key.to_vec())))
+        );
+        assert_eq!(
+            store.owner.request().unwrap(),
+            request(0, 0, 1, chain(&[&op]), &[&op])
+        );
+        store.install(
+            &Response {
+                images: &[(key, Some((b"title", b"")))],
+                outcomes: &[(1, None)],
+                ..Response::at(1, &[&op])
+            }
+            .packet(),
+            false,
+        );
+        assert_eq!(
+            store.image().confirmed(),
+            &[(key.to_vec(), row(b"title", b""))].into()
+        );
+    }
+}
+
+#[test]
+fn add_and_replace_refuse_the_same_unwritable_keys() {
     let mut store = Store::new(LIMITS);
-    assert_eq!(
-        store.owner.act(&add(b"title"), &[]),
-        Ok((
-            handle(1),
-            Some(b"note-9bb208cc89aa1cd674591e7c5f275519".to_vec())
-        ))
-    );
+    let before = store.image();
+    for key in [b"".as_slice(), &[b'k'; 129], &[0xff]] {
+        for intent in [add_with_key(key, b"title"), replace(key, b"title")] {
+            assert_eq!(
+                store.owner.act(&intent, &[edit(b"draft", Some(b"text"))]),
+                Err(CallError::Refused(NotSaved::NotAnOperation))
+            );
+        }
+    }
+    let after = store.image();
+    assert_eq!(after.commits, before.commits);
+    assert_eq!(after.stored, before.stored);
+    assert_eq!(after.device_only(), before.device_only());
 }
 
 #[test]
@@ -572,31 +609,30 @@ fn fold_uses_pending_number_order_and_marks_only_byte_differences() {
         operation(2, b"z", None)
     );
 
-    store.save(add(b"fresh"));
-    let key = store.owner.window().unwrap()[1].key.clone();
-    assert!(key.starts_with(b"note-"));
+    let key = b"fresh";
+    store.save(add_with_key(key, b"fresh"));
     assert_eq!(
         store.owner.window().unwrap()[1],
-        view(&key, b"fresh", b"", true)
+        view(key, b"fresh", b"", true)
     );
-    store.save(append(&key, b"text"));
-    store.save(replace(&key, "é".repeat(32).as_bytes()));
+    store.save(append(key, b"text"));
+    store.save(replace(key, "é".repeat(32).as_bytes()));
     let title = "é".repeat(32);
     assert_eq!(
         store.owner.window().unwrap()[1],
-        view(&key, title.as_bytes(), b"text", true)
+        view(key, title.as_bytes(), b"text", true)
     );
-    store.save(append(&key, &[b'x'; 252]));
+    store.save(append(key, &[b'x'; 252]));
     let mut body = b"text".to_vec();
     body.extend([b'x'; 252]);
     assert_eq!(
         store.owner.window().unwrap()[1],
-        view(&key, title.as_bytes(), &body, true)
+        view(key, title.as_bytes(), &body, true)
     );
-    store.save(append(&key, b"x"));
+    store.save(append(key, b"x"));
     assert_eq!(
         store.owner.window().unwrap()[1],
-        view(&key, title.as_bytes(), &body, true)
+        view(key, title.as_bytes(), &body, true)
     );
     assert_eq!(
         store.image().confirmed()[b"a".as_slice()],
@@ -1081,7 +1117,7 @@ fn request_bytes_cover_empty_one_and_more_than_run_then_replay() {
     let second = operation(3, key, Some(b"body"));
     let third = operation(1, key, Some(b"last"));
 
-    store.save(add(b"first"));
+    store.save(add_with_key(key, b"first"));
     assert_eq!(store.writes()[0].operation, first);
     assert_eq!(
         store.owner.request().unwrap(),

@@ -250,8 +250,8 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
                 if let Written::Unsettled { number } = written {
                     let handle = unknown.expect("an unsettled write issued a handle");
                     debug_assert_eq!(number, handle.number);
-                    let (_, key) = notes::encode_saved(&intent, handle.installation, number)
-                        .expect("an unsettled write passed the codec");
+                    let (_, key) =
+                        notes::encode_saved(&intent).expect("an unsettled write passed the codec");
                     self.held = Some((capability, Held::Write { handle, key }));
                     return None;
                 }

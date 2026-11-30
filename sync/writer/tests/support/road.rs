@@ -128,7 +128,7 @@ impl<D: StoreDirectory, F: Fn() -> D> Road<D, F> {
             installation,
             number,
         };
-        let (operation, key) = notes::encode_saved(&intent, installation, number).unwrap();
+        let (operation, key) = notes::encode_saved(&intent).unwrap();
         let answer = self.call(
             device,
             Work::Write {
@@ -198,6 +198,7 @@ fn draft(key: &[u8], value: &[u8]) -> Edit {
 
 pub fn add(title: &[u8]) -> Intent {
     Intent::Add {
+        key: String::from_utf8_lossy(title).as_bytes().to_vec(),
         title: title.to_vec(),
     }
 }

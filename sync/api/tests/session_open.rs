@@ -183,7 +183,13 @@ fn write_refusals_and_invalid_batches_preserve_authority() {
     assert_eq!(session.certify(), Availability::Ready);
     let revision = session.revision();
     assert_eq!(
-        session.write(&Intent::Add { title: vec![] }, &[]),
+        session.write(
+            &Intent::Add {
+                key: b"a".to_vec(),
+                title: vec![]
+            },
+            &[]
+        ),
         Written::NotSaved(NotSaved::NotAnOperation)
     );
     assert_eq!(

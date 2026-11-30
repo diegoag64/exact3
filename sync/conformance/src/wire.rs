@@ -66,7 +66,7 @@ pub fn chain_next(prev: &[u8; 32], operation: &[u8]) -> [u8; 32] {
     h.finalize().into()
 }
 
-/// LLP 1203.000 §5.7: `note-` and 32 lowercase hex digits of SHA-256(`numbered/1/note`, installation, number).
+/// A key the suite makes for its generated operations.
 pub fn note_key(installation: &[u8; 16], number: u64) -> Vec<u8> {
     let mut h = Sha256::new();
     h.update(b"numbered/1/note");
