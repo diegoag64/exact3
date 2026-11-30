@@ -208,16 +208,6 @@ impl Volume {
         exact_store_web::native::slots_length(length)?;
         let slots = read_slots(&bytes, selector.store)?;
         let root = slots.root;
-        // A counter that cannot advance is damage, since no store reaches its maximum
-        // otherwise (§6, Counters); the root generation's is read with the slots.
-        let stuck = [
-            (root.epoch == u64::MAX, "epoch"),
-            (root.commit == u64::MAX, "last commit"),
-            (root.next == u32::MAX, "next file number"),
-        ];
-        if let Some((_, counter)) = stuck.iter().find(|s| s.0 && !v.seeded("CountersUnchecked")) {
-            return Err(damage(&format!("the {counter} cannot advance")));
-        }
         if epoch < root.epoch {
             return Err(Refusal::Superseded {
                 requested: epoch,
@@ -592,6 +582,7 @@ impl Volume {
     /// A seeded certification: root and head written, neither synced.
     #[cfg(any(test, feature = "observe"))]
     pub(super) fn write_root_unsynced(&mut self, root: Slot, layout: &Layout) -> io::Result<()> {
+        self.require_resolved_heads()?;
         let slot = (0..3)
             .filter(|&i| Some(i) != self.anchor)
             .min_by_key(|&i| self.roots[i].map(|r| r.generation))
@@ -616,6 +607,7 @@ impl Volume {
         layout: &Layout,
         sync_head: bool,
     ) -> io::Result<()> {
+        self.require_resolved_heads()?;
         self.cover_named(&root)?;
         let slot = (0..3)
             .filter(|&i| Some(i) != self.anchor)
@@ -695,6 +687,7 @@ impl Volume {
     /// replacement its first write made, is all it writes (LLP 1172.026.004.002.003 §4). An
     /// open's, at a higher epoch, writes a root naming the segments the open read.
     fn publish(&mut self, manifest: &[u8]) -> io::Result<()> {
+        self.require_resolved_heads()?;
         let (_, runs, logs, _, next) = manifest_files(manifest).map_err(data_error)?;
         if !runs.is_empty() {
             return Err(io::ErrorKind::InvalidData.into());
@@ -830,6 +823,7 @@ impl Volume {
     /// A head under the root naming each log's synced end, written where it changed: to
     /// the slot not holding the anchor's first head.
     pub fn head(&mut self) -> io::Result<()> {
+        self.require_resolved_heads()?;
         let slot = match self.first_head {
             Some(f) if self.seeded("HeadOverFirst") => f,
             _ => self.head_slot(),

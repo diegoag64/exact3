@@ -5,8 +5,8 @@ use exact_store_files::{FileLayer, Refusal as FileError};
 use exact_store_web::native::runs::Layout;
 use exact_store_web::native::{
     change_header, header_version, layout_slot_bytes, manifest_files, manifest_logs,
-    manifest_shown, read_selector, read_slots, run_header, selector_bytes, Group, Ids, Selector,
-    Slot, HEADS, SELECTED, SLOTS, UNIT, VERSION,
+    manifest_shown, read_selector, read_slots, run_header, selector_bytes, validate_epoch, Group,
+    Ids, Selector, Slot, HEADS, SELECTED, SLOTS, UNIT, VERSION,
 };
 use std::{
     collections::BTreeMap,
@@ -392,6 +392,7 @@ impl NativeDirectory {
     /// made afresh in its parent, by two renames where the directory is present without a
     /// completed store, and the parent synced; what an unfinished creation left is removed.
     pub fn create(&self, path: &Path, _incarnation: u128, epoch: Epoch) -> Result<Handle, Refusal> {
+        validate_epoch(epoch)?;
         exact_store_web::native::validate_options::<Locked>(&self.options)?;
         let mut names = self.names();
         if let Some(version) = legacy_version(path, &mut names)? {
@@ -522,6 +523,7 @@ impl NativeDirectory {
 impl StoreDirectory for NativeDirectory {
     type Handle = Handle;
     fn open(&self, path: &Path, epoch: Epoch) -> Result<Handle, Refusal> {
+        validate_epoch(epoch)?;
         let lease = self.lock(path)?;
         let s = self.selected(path)?;
         let v = Volume::load(active_path(path, s), s, lease, self.names(), epoch)?;

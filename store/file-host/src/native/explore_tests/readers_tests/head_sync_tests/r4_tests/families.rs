@@ -2,7 +2,7 @@ use super::frontiers::{Frontiers::*, History, Stop::*, Visits, CLOSE_STOPS, OPEN
 use super::*;
 
 fn strict(history: &mut History, visits: &mut Visits, through: u8) {
-    let mut h = history.continue_open(2, visits, End);
+    let mut h = history.continue_open(visits, End);
     for key in 3..=through {
         history.offer(&mut h, key, Durability::Strict, visits, All);
     }
@@ -14,7 +14,7 @@ fn close_stops(visits: &mut Visits) {
             let mut h = History::start();
             h.begin_close(2, stop, visits, End);
             for _ in 0..opens - 1 {
-                drop(h.continue_open(2, visits, End));
+                drop(h.continue_open(visits, End));
             }
             strict(&mut h, visits, 5);
         }
@@ -27,10 +27,10 @@ fn dropped_writes(visits: &mut Visits) {
             let mut h = History::start();
             h.begin_close(2, stop, visits, End);
             if stop == BeforeSync {
-                assert!(h.open(Dropped, 2, visits, End).is_none());
+                assert!(h.open(Dropped, visits, End).is_none());
             }
             for _ in 0..opens - 1 {
-                drop(h.continue_open(2, visits, End));
+                drop(h.continue_open(visits, End));
             }
             strict(&mut h, visits, 5);
         }
@@ -42,7 +42,7 @@ fn two_cuts(visits: &mut Visits) {
     h.begin_close(2, Returned, visits, End);
     for image in h.reboot_images(visits, "returned close, first cut") {
         let mut next = h.reboot(&image);
-        let mut writer = next.continue_open(2, visits, Heads);
+        let mut writer = next.continue_open(visits, Heads);
         next.offer(&mut writer, 3, Durability::Strict, visits, Heads);
     }
 }
@@ -52,24 +52,24 @@ fn three_stops(visits: &mut Visits) {
         for second in CLOSE_STOPS.into_iter().filter(|&stop| stop != first) {
             let mut history = History::start();
             history.begin_close(2, first, visits, Heads);
-            drop(history.open(BeforeWitness, 2, visits, Heads));
-            let mut h = history.continue_open(2, visits, End);
+            drop(history.open(BeforeWitness, visits, Heads));
+            let mut h = history.continue_open(visits, End);
             for key in 3..=5 {
                 history.offer(&mut h, key, Durability::Strict, visits, End);
             }
-            history.close(h, second, 5, visits, Heads);
+            history.close(h, second, visits, Heads);
         }
     }
     let mut h = History::start();
     h.begin_close(2, BeforeHead, visits, Heads);
-    let mut writer = h.continue_open(2, visits, Heads);
+    let mut writer = h.continue_open(visits, Heads);
     // Actual recovery establishes a clean head for the same rows. A second
     // close has no pending work until a subsequent offer.
     h.offer(&mut writer, 3, Durability::Relaxed, visits, End);
-    h.close(writer, BeforeSync, 3, visits, Heads);
-    let mut writer = h.continue_open(3, visits, Heads);
+    h.close(writer, BeforeSync, visits, Heads);
+    let mut writer = h.continue_open(visits, Heads);
     h.offer(&mut writer, 4, Durability::Strict, visits, Heads);
-    h.close(writer, BeforeWitness, 4, visits, Heads);
+    h.close(writer, BeforeWitness, visits, Heads);
 }
 
 fn open_stops(visits: &mut Visits) {
@@ -77,8 +77,8 @@ fn open_stops(visits: &mut Visits) {
         for stop in [BeforeSync, BeforeWitness, Returned] {
             let mut h = History::start();
             h.begin_close(2, close, visits, Heads);
-            assert_eq!(h.open(stop, 2, visits, Heads).is_some(), stop == Returned);
-            drop(h.continue_open(2, visits, Heads));
+            assert_eq!(h.open(stop, visits, Heads).is_some(), stop == Returned);
+            drop(h.continue_open(visits, Heads));
         }
     }
 }
@@ -94,7 +94,7 @@ fn two_unwitnessed(visits: &mut Visits) {
             let image = h.without_witness(visits, "returned close 2, witness lost");
             h = h.reboot(&image);
         }
-        let mut writer = h.continue_open(3, visits, Heads);
+        let mut writer = h.continue_open(visits, Heads);
         assert_eq!(all_rows(&writer).unwrap(), rows(3));
         h.offer(&mut writer, 4, Durability::Strict, visits, Heads);
     }
@@ -141,11 +141,11 @@ fn interrupted_opens(visits: &mut Visits, full: bool) {
                 h
             };
             for &stop in stops {
-                drop(h.open(stop, 2, visits, End));
+                drop(h.open(stop, visits, End));
             }
-            let mut writer = h.continue_open(2, visits, Heads);
+            let mut writer = h.continue_open(visits, Heads);
             h.offer(&mut writer, 3, Durability::Strict, visits, Heads);
-            h.close(writer, Returned, 3, visits, Heads);
+            h.close(writer, Returned, visits, Heads);
         });
     }
 }
@@ -156,13 +156,13 @@ fn repeated_cuts(visits: &mut Visits) {
     let cut = h.without_witness(visits, "close 1, first cut");
     for stop in OPEN_STOPS {
         let mut h = h.reboot(&cut);
-        drop(h.open(stop, 2, visits, Heads));
+        drop(h.open(stop, visits, Heads));
         for image in h.reboot_images(visits, "stopped open, second cut") {
             let mut next = h.reboot(&image);
             next.begin_close(3, Returned, visits, End);
             let last = next.without_witness(visits, "close 2, third cut");
             let mut h = next.reboot(&last);
-            drop(h.continue_open(3, visits, Heads));
+            drop(h.continue_open(visits, Heads));
         }
     }
 }
@@ -179,13 +179,13 @@ fn every_sync_drop(visits: &mut Visits) {
             let mut h = History::start();
             h.begin_close(2, close, visits, Heads);
             if open == Dropped {
-                assert!(h.open(Dropped, 2, visits, Heads).is_none());
+                assert!(h.open(Dropped, visits, Heads).is_none());
             }
             if repeat {
-                assert!(h.open(Dropped, 2, visits, Heads).is_none());
+                assert!(h.open(Dropped, visits, Heads).is_none());
             }
             for _ in 0..opens - 1 {
-                drop(h.continue_open(2, visits, End));
+                drop(h.continue_open(visits, End));
             }
             strict(&mut h, visits, 5);
         }
@@ -198,9 +198,9 @@ fn durable_evidence(visits: &mut Visits) {
             let mut h = History::start();
             h.begin_close(2, stop, visits, Heads);
             h.evidence(visits, "after close attempt");
-            drop(h.open(open, 2, visits, Heads));
+            drop(h.open(open, visits, Heads));
             h.evidence(visits, "after open attempt");
-            drop(h.continue_open(2, visits, Heads));
+            drop(h.continue_open(visits, Heads));
             h.evidence(visits, "after open returns");
         }
     }
@@ -209,7 +209,7 @@ fn durable_evidence(visits: &mut Visits) {
     for image in h.reboot_images(visits, "returned close, cut") {
         let mut h = h.reboot(&image);
         h.evidence(visits, "durability evidence after a cut");
-        drop(h.continue_open(2, visits, Heads));
+        drop(h.continue_open(visits, Heads));
         h.evidence(visits, "durability evidence after the next open");
     }
 }

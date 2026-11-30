@@ -581,6 +581,18 @@ pub fn slots_version(b: &[u8]) -> Result<(), Refusal> {
     }
 }
 
+fn counter_advances(stuck: bool, counter: &str) -> Result<(), Refusal> {
+    if stuck {
+        return Err(damage(&format!("the {counter} cannot advance")));
+    }
+    Ok(())
+}
+
+/// An epoch recorded in a native root must have a successor (LLP 1172.026.004.002.001 §6).
+pub fn validate_epoch(epoch: u64) -> Result<(), Refusal> {
+    counter_advances(epoch == u64::MAX, "epoch")
+}
+
 pub fn read_slots(b: &[u8], store: u128) -> Result<Slots, Refusal> {
     read_slots_by(b, store, Heads::Sound)
 }
@@ -624,9 +636,11 @@ pub fn read_slots_by(b: &[u8], store: u128, rule: Heads) -> Result<Slots, Refusa
         ));
     }
     // A counter that cannot advance is damage (§6, Counters).
-    if newest.0.generation == u64::MAX {
-        return Err(damage("the root generation cannot advance"));
-    }
+    let root = newest.0;
+    counter_advances(root.generation == u64::MAX, "root generation")?;
+    validate_epoch(root.epoch)?;
+    counter_advances(root.commit == u64::MAX, "last commit")?;
+    counter_advances(root.next == u32::MAX, "next file number")?;
     let anchor = (0..3)
         .filter(|&i| {
             roots[i].is_some_and(|r| heads.iter().flatten().any(|h| h.root == r.generation))

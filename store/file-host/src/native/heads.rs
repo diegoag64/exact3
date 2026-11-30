@@ -21,7 +21,18 @@ impl Volume {
         self.spare_head(durable, None)
     }
 
+    pub(super) fn require_resolved_heads(&self) -> io::Result<()> {
+        let resolved = self.head_resolution.is_none();
+        let remedy = "resolve the native head class before writing a head";
+        debug_assert!(resolved, "{remedy}");
+        if !resolved {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, remedy));
+        }
+        Ok(())
+    }
+
     fn head_for_root(&self) -> io::Result<Slot> {
+        self.require_resolved_heads()?;
         Ok(Slot {
             root: self.root.generation,
             ends: self.ends()?,
@@ -37,6 +48,23 @@ impl Volume {
         self.sync_and_witness(slot, self.head_for_root()?, None)
     }
 
+    fn generation_after(&self, count: u64) -> io::Result<u64> {
+        self.head_generation
+            .checked_add(count)
+            .filter(|&n| n != u64::MAX)
+            .ok_or_else(|| io::ErrorKind::StorageFull.into())
+    }
+
+    pub(super) fn require_head_pair(&self) -> io::Result<()> {
+        self.generation_after(2).map(|_| ())
+    }
+
+    pub(super) fn durable_covers(&self, ends: [u64; 2]) -> bool {
+        self.durable_head
+            .and_then(|i| self.heads[i])
+            .is_some_and(|h| h.root == self.root.generation && h.ends == ends)
+    }
+
     pub(super) fn resolve_heads(&mut self) -> io::Result<()> {
         let Some(class) = self.head_resolution.take() else {
             return Ok(());
@@ -50,7 +78,11 @@ impl Volume {
             class.newest
         };
         let newest = self.heads[class.newest].expect("the decoder found a class");
-        self.sync_and_witness(scratch, newest, Some(&class.layout))
+        let result = self.sync_and_witness(scratch, newest, Some(&class.layout));
+        if result.is_err() {
+            self.head_resolution = Some(class);
+        }
+        result
     }
 
     fn sync_and_witness(
@@ -59,9 +91,7 @@ impl Volume {
         head: Slot,
         layout: Option<&Layout>,
     ) -> io::Result<()> {
-        if self.head_generation >= u64::MAX - 2 {
-            return Err(io::ErrorKind::StorageFull.into());
-        }
+        self.require_head_pair()?;
         self.put_head(slot, head, true, layout)?;
         self.names.barrier(&self.slots)?;
         let former = self.durable_head.replace(slot);
@@ -79,11 +109,7 @@ impl Volume {
         flagged: bool,
         layout: Option<&Layout>,
     ) -> io::Result<()> {
-        let generation = self
-            .head_generation
-            .checked_add(1)
-            .filter(|&n| n != u64::MAX)
-            .ok_or(io::ErrorKind::StorageFull)?;
+        let generation = self.generation_after(1)?;
         head.generation = generation;
         head.synced = flagged;
         head.durable = self

@@ -137,10 +137,20 @@ impl Volume {
         if !std::mem::take(&mut self.opening) {
             return Ok(Opened::Read);
         }
-        self.resolve_heads()?;
         let under = self.newer().is_some_and(|h| h.root == self.root.generation)
             || (self.seeded("AnyRootsHead") && self.newer().is_some());
         let unrecorded = self.root.flags & SELECTED == 0;
+        if let Err(full) = self.require_head_pair() {
+            if self.head_resolution.is_some()
+                || !under
+                || unrecorded
+                || self.root.epoch < self.epoch
+                || !self.clean()
+            {
+                return Err(full);
+            }
+        }
+        self.resolve_heads()?;
         if unrecorded {
             // The selector's rename may rest on a directory sync that failed: publish it
             // again before any root records it (§5).
@@ -356,16 +366,22 @@ impl Volume {
     /// then a durable head and its witness unless the durable view already names those ends.
     pub fn close(&mut self) -> io::Result<()> {
         self.names.check()?;
-        self.rest_unlinked()?;
+        self.require_resolved_heads()?;
         let (live, logical) = (self.live_file(), self.live_logical());
+        if let Err(full) = self.require_head_pair() {
+            if !self.durable_covers(self.ends()?)
+                || self.log(live).is_some_and(|log| log.needs_close(logical))
+            {
+                return Err(full);
+            }
+        }
+        self.rest_unlinked()?;
         if let Some(e) = self.files.get_mut(&live) {
             if let Contents::Log(l) = &mut e.contents {
                 l.close(opened(&e.file, &e.path)?, &mut self.names, logical)?;
             }
         }
-        let ends = self.ends()?;
-        let durable = self.durable_head.and_then(|i| self.heads[i]);
-        if durable.is_some_and(|h| h.root == self.root.generation && h.ends == ends) {
+        if self.durable_covers(self.ends()?) {
             return Ok(());
         }
         let slot = match self.first_head {

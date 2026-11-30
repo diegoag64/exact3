@@ -28,6 +28,44 @@ fn image(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 #[test]
+fn a_refused_epoch_leaves_a_closed_store_readable() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    let host = NativeDirectory::new(7, Default::default());
+    let keys = ["first", "second", "third"];
+    let mut writer = host.create(path, 11, 6).unwrap();
+    for key in keys {
+        writer.commit(&row(key, 5), Durability::Strict).unwrap();
+    }
+    host.close(writer).unwrap();
+    let before = image(path);
+
+    let refusal = match host.open(path, u64::MAX) {
+        Err(refusal) => Some(refusal),
+        Ok(writer) => {
+            for key in keys {
+                assert_eq!(writer.get(key.as_bytes()).unwrap(), Some(vec![0x61; 5]));
+            }
+            host.close(writer).unwrap();
+            None
+        }
+    };
+    let after = host.open(path, 6).map(|writer| {
+        for key in keys {
+            assert_eq!(writer.get(key.as_bytes()).unwrap(), Some(vec![0x61; 5]));
+        }
+    });
+    assert_eq!(
+        (refusal, after),
+        (
+            Some(Refusal::CannotRecover("the epoch cannot advance".into())),
+            Ok(())
+        )
+    );
+    assert!(image(path) == before);
+}
+
+#[test]
 fn final_strict_group_is_required() {
     for copy in [false, true] {
         let root = tempfile::tempdir().unwrap();

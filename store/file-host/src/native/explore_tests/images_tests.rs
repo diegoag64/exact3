@@ -1277,23 +1277,28 @@ fn both_decoders_check_a_heads_shared_end_and_durable_generation() {
         partition: PARTITION,
         store,
     });
+    let root = Slot {
+        store,
+        generation: 1,
+        next: 4,
+        logs: [2, 3],
+        files: [2, 2],
+        ids: [9, 9],
+        frames: [UNIT as u64, 3 * UNIT as u64],
+        firsts: [1, 2],
+        ..Slot::default()
+    };
     let head = slot_bytes(
         Slot {
-            store,
             generation: 2,
-            root: 1,
-            next: 4,
-            logs: [2, 3],
-            files: [2, 2],
-            ids: [9, 9],
-            frames: [UNIT as u64, 3 * UNIT as u64],
-            firsts: [1, 2],
+            root: root.generation,
             ends: [5 * UNIT as u64; 2],
-            ..Slot::default()
+            ..root
         },
         true,
     );
     let mut slots = vec![0; SLOTS * UNIT];
+    slots[..UNIT].copy_from_slice(&slot_bytes(root, false));
     slots[HEADS * UNIT..(HEADS + 1) * UNIT].copy_from_slice(&head);
     assert!(read_head(&head, store).is_some());
     assert!(exact_store_reader::native_head(&selector, &slots).is_some());

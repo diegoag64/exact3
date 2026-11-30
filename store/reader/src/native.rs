@@ -252,7 +252,9 @@ pub fn native_head(selector: &[u8], slots: &[u8]) -> Option<NativeHead> {
     if slots.len() != SLOTS * UNIT {
         return None;
     }
-    newer_head(&store, slots).ok()?
+    let head = newer_head(&store, slots).ok()??;
+    checked_roots(&store, slots, Some(&head)).ok()?;
+    Some(head)
 }
 
 /// The image contains names relative to the selected incarnation directory.
@@ -415,11 +417,33 @@ fn decode(
     if slots.len() != SLOTS * UNIT {
         return refuse(Rule::Manifest);
     }
+    let head = newer_head(&owner, slots)?;
+    let roots = checked_roots(&owner, slots, head.as_ref())?;
+    let newest = *roots.last().expect("checked roots include the newest root");
+    let root = match under {
+        Some(generation) if generation != newest.0 => {
+            let selected = roots
+                .into_iter()
+                .find(|r| r.0 == generation)
+                .ok_or(Outcome::CannotRecover(Rule::NoManifest))?;
+            check_root_counters(selected)?;
+            selected.1
+        }
+        _ => newest.1,
+    };
+    parted(root, selector, files)
+}
+
+fn checked_roots<'a>(
+    owner: &[u8; 16],
+    slots: &'a [u8],
+    head: Option<&NativeHead>,
+) -> Result<Vec<(u64, &'a [u8])>, Outcome> {
     // Every valid root is this store's; the newest is selected, and no two share a generation.
     let mut roots = Vec::new();
     for b in slots[..3 * UNIT].chunks_exact(UNIT) {
         if let Some(generation) = root_generation(b) {
-            if b[16..32] != owner {
+            if b[16..32] != owner[..] {
                 return refuse(Rule::Manifest);
             }
             roots.push((generation, b));
@@ -429,25 +453,26 @@ fn decode(
     if roots.windows(2).any(|w| w[0].0 == w[1].0) {
         return refuse(Rule::Manifest);
     }
+    let newest = roots
+        .last()
+        .copied()
+        .ok_or(Outcome::CannotRecover(Rule::NoManifest))?;
     // A head follows its root's sync. A head above every valid root says that root
     // was damaged after its sync.
-    let head = newer_head(&owner, slots)?;
-    if head.is_some_and(|h| roots.last().is_some_and(|(g, _)| h.root > *g)) {
+    if head.is_some_and(|h| h.root > newest.0) {
         return refuse(Rule::Manifest);
     }
-    if let Some(g) = under {
-        roots.retain(|r| r.0 == g);
-    }
-    let (generation, root) = roots
-        .pop()
-        .ok_or(Outcome::CannotRecover(Rule::NoManifest))?;
-    // A counter that cannot advance is damage (§6, Counters): the last commit, the root
-    // generation, the epoch and the next file number.
+    check_root_counters(newest)?;
+    Ok(roots)
+}
+
+// A counter that cannot advance is damage (LLP 1172.026.004.002.001 §6).
+fn check_root_counters((generation, root): (u64, &[u8])) -> Result<(), Outcome> {
     let stuck = [u64_at(root, 144), Some(generation), u64_at(root, 40)];
     if stuck.contains(&Some(u64::MAX)) || u32_at(root, 48) == Some(u32::MAX) {
         return refuse(Rule::Sequence);
     }
-    parted(root, selector, files)
+    Ok(())
 }
 
 /// The engine's logs a root names, each segment unpacked to format 1's log into

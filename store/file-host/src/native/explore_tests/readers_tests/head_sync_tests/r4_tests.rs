@@ -2,6 +2,8 @@ use super::*;
 use exact_store_web::native::{layout_slot_bytes, SLOTS};
 use std::time::Instant;
 
+mod admission_tests;
+
 fn changes(host: &NativeDirectory) -> Vec<NativeOp> {
     host.events
         .take()

@@ -53,11 +53,11 @@ fn r4_a_flagged_head_with_its_predecessor_gone_opens_without_head_work() {
 fn r4_reader_uses_the_durable_root_if_a_newer_heads_file_is_missing() {
     let mut h = History::start();
     let mut visits = Visits::default();
-    let mut writer = h.continue_open(1, &mut visits, End);
+    let mut writer = h.continue_open(&mut visits, End);
     h.offer(&mut writer, 2, Durability::Strict, &mut visits, End);
     drop(writer);
     assert!(h
-        .open(frontiers::Stop::BeforeWitness, 2, &mut visits, End)
+        .open(frontiers::Stop::BeforeWitness, &mut visits, End)
         .is_none());
     let (selector, mut files) = selected(&Tree::take(h.root.path()).image()).unwrap();
     let store = read_selector(&selector).unwrap().store;
@@ -91,7 +91,7 @@ fn r4_reader_uses_the_durable_root_if_a_newer_heads_file_is_missing() {
 fn r4_close_syncs_a_floor_that_an_ordinary_head_already_advertises() {
     let mut h = History::start();
     let mut visits = Visits::default();
-    let mut writer = h.continue_open(1, &mut visits, End);
+    let mut writer = h.continue_open(&mut visits, End);
     let value = vec![2; (64 << 10) + 1];
     let batch = Batch::new([Operation::Put(vec![2], value.clone())]).unwrap();
     writer.commit(&batch, Durability::Strict).unwrap();
@@ -147,15 +147,17 @@ fn child_read(image: &Image, floor: u8) {
 fn cut_at(h: &History, visits: &mut Visits, name: &str, count: &mut usize) {
     let before = h.medium.sampled();
     let mut first = None;
+    let mut visit = 0;
     h.medium.images(h.root.path(), |image| {
-        visits.check(&image, h.close_floor, h.close_floor, name);
+        visit += 1;
+        visits.check(&image, h, name, visit);
         if first.is_none() && image.contains_key("selector") {
             first = Some(image);
         }
     });
     visits.sampled += h.medium.sampled() - before;
     if let Some(image) = first {
-        child_read(&image, h.close_floor);
+        child_read(&image, h.floors.close);
         *count += 1;
     }
 }
@@ -198,7 +200,7 @@ fn replay(
 
 fn recovery_after_failed_log_sync(visits: &mut Visits) {
     let mut h = History::start();
-    let mut writer = h.continue_open(1, visits, End);
+    let mut writer = h.continue_open(visits, End);
     let slots = h.inode;
     *h.host.fault.borrow_mut() = Some(Box::new(move |op| match op {
         NativeOp::Sync(ino) if *ino != slots => Some(io::ErrorKind::Other),
@@ -229,7 +231,7 @@ fn recovery_after_failed_log_sync(visits: &mut Visits) {
     h.host.close(writer).unwrap();
     let closed = changes(&h.host);
     let close = replay(&mut h, &closed, visits, "close after recovery");
-    h.close_floor = 3;
+    h.floors.close = 3;
     let mut processes = 0;
     cut_at(&h, visits, "close returned after recovery", &mut processes);
     assert_eq!(processes, 1);
@@ -258,7 +260,7 @@ fn first_heads(visits: &mut Visits) {
     let writer = host.create(root.path(), 0, 1).unwrap();
     let creation = changes(&host);
     drop(writer);
-    let mut h = History::from_tree(root, host, 0, 0);
+    let mut h = History::from_tree(root, host);
     h.medium = base.model();
     let created = replay(&mut h, &creation, visits, "creation");
     assert_eq!((created.0, created.1), (5, 2));
@@ -314,7 +316,7 @@ fn retries_with_the_anchor_as_predecessor(visits: &mut Visits) {
     );
 
     h.offer(&mut writer, 2, Durability::Relaxed, visits, End);
-    h.close(writer, frontiers::Stop::BeforeSync, 2, visits, End);
+    h.close(writer, frontiers::Stop::BeforeSync, visits, End);
     let (_, files) = selected(&Tree::take(h.root.path()).image()).unwrap();
     let s = read_slots(&files["0"], store).unwrap();
     let (newest, oldest) = s.view.class.unwrap();
@@ -369,7 +371,7 @@ fn retries_with_the_anchor_as_predecessor(visits: &mut Visits) {
 
 fn file_retirement(visits: &mut Visits) {
     let mut h = History::start();
-    let mut writer = h.continue_open(1, visits, End);
+    let mut writer = h.continue_open(visits, End);
     h.offer(&mut writer, 2, Durability::Strict, visits, End);
     drop(writer);
     let writer = h.host.open(h.root.path(), 1).unwrap();
@@ -433,5 +435,190 @@ fn r4_recovery_creation_and_retirement_cut_frontiers() {
         let mut visits = Visits::default();
         run(&mut visits);
         visits.finish(name, started);
+    }
+}
+
+#[test]
+fn r4_head_writer_refuses_an_unresolved_class_without_writing() {
+    let root = tempfile::tempdir().unwrap();
+    let host = plain_host();
+    committed(&host, root.path(), 1);
+    stalled(&host, root.path(), 2);
+    let selector = read_selector(&fs::read(root.path().join("selector")).unwrap()).unwrap();
+    let mut volume = Volume::load(
+        host.active(root.path()).unwrap(),
+        selector,
+        host.lock(root.path()).unwrap(),
+        host.names(),
+        1,
+    )
+    .unwrap();
+    assert!(volume.head_resolution.is_some());
+    assert!(changes(&host).is_empty());
+    let before = Tree::take(root.path()).image();
+
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        volume.write_head(volume.head_slot())
+    }));
+    let remedy = "resolve the native head class before writing a head";
+    match outcome {
+        Ok(result) => {
+            let refusal = result.expect_err("an unresolved class must refuse a head write");
+            assert_eq!(refusal.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(refusal.to_string(), remedy);
+        }
+        Err(panic) => {
+            let text = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied());
+            assert_eq!(text, Some(remedy));
+        }
+    }
+    assert!(changes(&host).is_empty());
+    assert!(Tree::take(root.path()).image() == before);
+}
+
+fn check_refusal(
+    host: &NativeDirectory,
+    root: &Path,
+    expected: Refusal,
+    rule: exact_store_reader::Rule,
+) {
+    let before = Tree::take(root).image();
+    let (selector, files) = selected(&before).unwrap();
+    let store = read_selector(&selector).unwrap().store;
+    let writer = host.open(root, 1).err();
+    assert!(changes(host).is_empty());
+    assert!(Tree::take(root).image() == before);
+    let reader = Outcome::CannotRecover(rule);
+    let inspected = exact_store_reader::native_head(&selector, &files["0"]);
+    assert_eq!(
+        (
+            writer,
+            read_slots(&files["0"], store).err(),
+            read_native(PARTITION, &selector, &files),
+            exact_store_reader::read_native_synced(PARTITION, &selector, &files),
+            inspected,
+        ),
+        (
+            Some(expected.clone()),
+            Some(expected),
+            reader.clone(),
+            reader,
+            None
+        ),
+    );
+}
+
+#[test]
+fn r4_entry_points_refuse_exhausted_counters_above_a_valid_head() {
+    for counter in ["epoch", "last commit"] {
+        let h = History::start();
+        let path = slots_path(&h.host, h.root.path());
+        let selector = fs::read(h.root.path().join("selector")).unwrap();
+        let store = read_selector(&selector).unwrap().store;
+        let mut bytes = fs::read(&path).unwrap();
+        let slots = read_slots(&bytes, store).unwrap();
+        let mut root = slots.root;
+        root.generation += 1;
+        if counter == "epoch" {
+            root.epoch = u64::MAX;
+        } else {
+            root.commit = u64::MAX;
+        }
+        let scratch = slots.roots.iter().position(Option::is_none).unwrap();
+        bytes[scratch * UNIT..(scratch + 1) * UNIT].copy_from_slice(&layout_slot_bytes(
+            root,
+            false,
+            &slots.layout,
+        ));
+        fs::write(path, bytes).unwrap();
+
+        check_refusal(
+            &h.host,
+            h.root.path(),
+            damage(&format!("the {counter} cannot advance")),
+            exact_store_reader::Rule::Sequence,
+        );
+    }
+}
+
+#[test]
+fn r4_entry_points_refuse_a_foreign_root() {
+    let h = History::start();
+    let path = slots_path(&h.host, h.root.path());
+    let selector = fs::read(h.root.path().join("selector")).unwrap();
+    let store = read_selector(&selector).unwrap().store;
+    let mut bytes = fs::read(&path).unwrap();
+    let slots = read_slots(&bytes, store).unwrap();
+    let index = slots
+        .roots
+        .iter()
+        .position(|r| *r == Some(slots.root))
+        .unwrap();
+    let unit = &mut bytes[index * UNIT..(index + 1) * UNIT];
+    let mut foreign = slots.root;
+    foreign.store ^= 1;
+    let mut layout = slots.layout;
+    layout.store = foreign.store;
+    unit.copy_from_slice(&layout_slot_bytes(foreign, false, &layout));
+    assert_eq!(exact_store_web::native::read_root(unit), Some(foreign));
+    fs::write(path, bytes).unwrap();
+
+    check_refusal(
+        &h.host,
+        h.root.path(),
+        damage("root does not identify the selected store"),
+        exact_store_reader::Rule::Manifest,
+    );
+}
+
+#[test]
+fn r4_entry_points_refuse_a_head_above_every_root() {
+    let h = History::start();
+    let path = slots_path(&h.host, h.root.path());
+    let selector = fs::read(h.root.path().join("selector")).unwrap();
+    let store = read_selector(&selector).unwrap().store;
+    let mut bytes = fs::read(&path).unwrap();
+    let slots = read_slots(&bytes, store).unwrap();
+    let (index, mut head) = slots
+        .heads
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, h)| Some((i, h?)))
+        .max_by_key(|(_, h)| h.generation)
+        .unwrap();
+    let at = (HEADS + index) * UNIT;
+    let unit = &mut bytes[at..at + UNIT];
+    let layout = exact_store_web::native::head_layout(unit).unwrap();
+    head.root = slots.root.generation + 1;
+    unit.copy_from_slice(&layout_slot_bytes(head, true, &layout));
+    fs::write(path, bytes).unwrap();
+
+    check_refusal(
+        &h.host,
+        h.root.path(),
+        damage("a head names a root above every valid root slot: the root slot was damaged"),
+        exact_store_reader::Rule::Manifest,
+    );
+}
+
+#[test]
+fn r4_failed_close_witness_keeps_its_rows_before_and_after_a_cut() {
+    let mut h = History::start();
+    let mut visits = Visits::default();
+    h.begin_close(2, frontiers::Stop::BeforeWitness, &mut visits, End);
+    let images = h.reboot_images(&mut visits, "close fails writing its witness");
+    assert_eq!(images.len(), 1, "the head barrier carried all prior writes");
+    let image = images.first().unwrap();
+    let (selector, files) = selected(image).unwrap();
+    let store = read_selector(&selector).unwrap().store;
+    assert!(read_slots(&files["0"], store).unwrap().view.class.is_some());
+    let restarted = h.reboot(image);
+
+    for history in [&h, &restarted] {
+        let writer = history.host.open(history.root.path(), 1).unwrap();
+        assert_eq!(all_rows(&writer).unwrap(), rows(2));
     }
 }
