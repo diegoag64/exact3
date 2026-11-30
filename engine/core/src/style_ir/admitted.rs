@@ -19,6 +19,8 @@ fn candidates() -> Vec<StyleValue> {
         V::Factor(0.5f32.to_bits()),
         V::Factor(2f32.to_bits()),
         V::HeadingWeight,
+        V::Em(0.875f32.to_bits()),
+        V::Points(12.123f32.to_bits()),
     ];
     out.extend([Display::Block, Display::Flex, Display::None, Display::Grid].map(V::Display));
     out.extend([FlexDirection::Row, FlexDirection::Column].map(V::FlexDirection));

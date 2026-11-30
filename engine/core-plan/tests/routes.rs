@@ -98,7 +98,7 @@ fn booted<'p>(
 ) -> Result<Session<'p>, String> {
     let links = exact_core_plan::Links {
         routes: Some(routes),
-        ..exact_core_link::DYNAMIC
+        ..exact_core_link::DYNAMIC.in_column(exact_core_plan::StyleColumn::Web)
     };
     exact_core_plan::boot_selected(p, 1, Default::default(), at, 0., links)
 }

@@ -89,13 +89,10 @@ impl<const DATA: bool> Session<'_, DATA> {
                     .map_err(|e| refuse(ActionError::write(e, name), CoreFault::TypeMismatch))?;
                 final_writes.insert(id, value);
             }
-            // The route link checks the router the turn commits: its last assignment.
-            let router = self.plan.router.and_then(|id| final_writes.get(&id));
-            if let Some(value) = router {
-                let link = state.routes.as_ref().zip(state.router);
-                if !link.is_some_and(|(routes, link)| link.admits(self.plan, routes, value)) {
-                    return Err(refuse(ActionError::RouterRefused, CoreFault::InvalidPlan));
-                }
+            // The router's last write wins, as state's does: the route link checks the
+            // router the turn commits.
+            if !admits(state, self.plan, &final_writes) {
+                return Err(refuse(ActionError::RouterRefused, CoreFault::InvalidPlan));
             }
             let clock = state.graph.clock_source();
             let clock_changed = state.now_ms != state.settled_ms;
@@ -218,7 +215,15 @@ impl<const DATA: bool> Session<'_, DATA> {
                             Some(t) => value.map(|v| (t.themed)(self.plan, field, v)),
                             None => value,
                         };
-                        crate::field::publish(field, turn, &mut names, node, value.as_ref())?
+                        crate::field::publish(
+                            state.columns,
+                            field,
+                            turn,
+                            &mut names,
+                            node,
+                            value.as_ref(),
+                            Some(&mut journal),
+                        )?;
                     }
                     Destination::Style(site, field, ref forms, view, _) => forms.publish(
                         turn,
@@ -275,6 +280,7 @@ impl<const DATA: bool> Session<'_, DATA> {
                         program: region.program.as_ref(),
                         theme: state.theme,
                         positions: region.positions,
+                        publish: repeated(state.columns),
                     });
                     let kept = match (&region.rows, &program) {
                         (Some((k, rows)), Some(program)) => (k.fns.turn)(
@@ -333,7 +339,7 @@ impl<const DATA: bool> Session<'_, DATA> {
                                 &region.live,
                                 &mut live,
                                 Value::text,
-                                crate::field::repeated,
+                                repeated(state.columns),
                             )?;
                             let kept = kept.map(|(links, mut k)| {
                                 (links.fns.placed)(k.as_mut(), turn, region.position.parent);
@@ -352,6 +358,9 @@ impl<const DATA: bool> Session<'_, DATA> {
                     }
                     region_reads = Some(change);
                 }
+            }
+            if let Some(columns) = state.columns {
+                (columns.store.lines)(turn, &mut journal);
             }
             let lines = once(journal);
             self.journal
@@ -390,6 +399,8 @@ impl<const DATA: bool> Session<'_, DATA> {
                 written,
             ))
         };
+        let baked = self.styles.as_ref().and_then(|s| s.values.as_deref());
+        let publish = |turn: &mut Turn<'_>| turn.with_baked_styles(baked, operation);
         let result = if let Some(cap) = cap {
             use exact_core::door::{CapabilityClass, Completion};
             self.core.deliver(
@@ -398,10 +409,10 @@ impl<const DATA: bool> Session<'_, DATA> {
                     class: CapabilityClass::Resource,
                     seq: None,
                 },
-                operation,
+                publish,
             )
         } else {
-            self.core.turn(operation)
+            self.core.turn(publish)
         };
         if let (Some(cap), Some(data)) = (cap, state.data.as_mut()) {
             if matches!(result, Ok(_) | Err(CoreVerdict::Refused(_))) {

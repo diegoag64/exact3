@@ -2632,6 +2632,7 @@ grow = [
   [3600, "LLP 1190 Slice 6 completion schedules and release probes."],
     [373, "Supply text binding inputs, compile observation out of release, and measure layout from owned text."],
     [16, "Share the layout depth limit, honor block flow and signed alignment, and check release sampler storage."],
+    [401, "Group children by their inherited style reads, encode selected font faces, and carry each schema property a plan sets as a column behind a link (LLP 1190 C4)."],
 ]
 
 [[piece]]
@@ -2662,6 +2663,7 @@ grow = [
     [28, "Refuse flex rows whose cross-axis alignment needs an unproven line height."],
     [92, "Select the current-time scheduling entry points from decoded send instructions."],
     [73, "Preserve committed delivery receipts, visit eligible mutations and retain the trapping expression."],
+    [552, "Keep parsed literals on mounts, bind closed box and paint declarations in the session column, and link the carried columns with kinds generated from the schema and the tab panel refused; the admission table loses its refused rows (LLP 1190 C4)."],
 ]
 
 # Shared rigid-body schemas, deterministic arithmetic and saved manifold maps.
@@ -2854,6 +2856,7 @@ interface = "semantics/difftest"
 ceiling = 320
 grow = [
     [34, "Generate action programs and settle their mutation calls at the observation boundary."],
+    [62, "Read committed style choices and extended text in the differential subject and drive real shadow turns."],
 ]
 
 [[piece]]
@@ -2895,6 +2898,7 @@ grow = [
     [12, "Select and exercise a product that releases a typed host call."],
     [18, "Select the mutation work book required by the compiled send operands."],
     [28, "Emit the selected send and scheduler roots and exercise the queued product."],
+    [462, "Select typed alternatives, ordered paint and metric operands in generated products."],
 ]
 
 [[piece]]
@@ -2940,6 +2944,7 @@ grow = [
     [305, "Observe host action refusals and compare generated action and reply turns."],
     [32, "Render the recorded action and trap on host request."],
     [544, "Drive live input deadlines and verify every admitted send through refusal, exhaustion and retry."],
+    [1290, "Compare mounted style operands, host witnesses and fresh sessions through edits, and read a carried disabled and focusable as node flags through the columns' link (LLP 1190 C4)."],
 ]
 
 [[piece]]
@@ -3010,7 +3015,9 @@ check = "cargo test -p exact-core-layout --test laws"
 seeded = "cargo test -p exact-core-layout --test fresh everything_published_is_a_fresh_layout_after_every_generated_turn"
 interface = "engine/core/src/layout_seam/driver.rs"
 ceiling = 331
-grow = []
+grow = [
+    [1, "Invalidate a measured leaf when its resolved face changes."],
+]
 
 [[piece]]
 path = "js/builtins/intl"

@@ -110,6 +110,14 @@ fn programs(root: &Path) -> Vec<(String, Scripted)> {
             .push(diff::script::Event::Type("out".into(), String::new()));
         programs.push(("arithmetic".into(), scripted(case)));
     }
+    for (name, source) in [
+        ("shadow-button", include_str!("../../../apps/web-fixture/shadow/app.contract").to_owned()),
+        ("font-and-box", "component App\n  state on = false\n  action change\n    on = not on\n  view\n    button press=change testId=\"shadow\"\n      text \"value\" font-style=(on ? \"italic\" : \"normal\") line-height=\"24px\" text-align=\"start\" box-sizing=(on ? \"border-box\" : \"content-box\")\n".to_owned()),
+    ] {
+        let mut case = fixture(name, &source);
+        case.events = vec![diff::script::Event::Tap("shadow".into()); 2];
+        programs.push(("style-turns".into(), scripted(case)));
+    }
     let mut change = fixture(
         "text-input",
         r#"component App
@@ -802,6 +810,47 @@ fn switching_arms_reordering_and_repeating_keys_match_lean_turns() {
             leanrun::run_module(&module, &diff::work_dir(), &format!("core-{name}")).unwrap();
         assert_eq!(first_difference(&observed, &expected), None, "{name}");
     }
+}
+
+#[test]
+fn encoded_style_choices_require_distinct_fields_in_order() {
+    let plan = contract::compile(
+        r#"component App
+  state on = false
+  view
+    view background-color=(on ? "red" : "blue") border-top-left-radius=(on ? "3px" : "4px")
+"#,
+    )
+    .unwrap();
+    let mut session = exact_core_link::boot(&plan, 1, Default::default()).unwrap();
+    let delta = session.take_revision().unwrap().delta;
+    let mut bytes = delta.encode().unwrap();
+    mirror::Mirror::default().apply(&bytes).unwrap();
+    let mut choices = BTreeMap::new();
+    for (edit, _) in delta.records() {
+        if let exact_core::scene_delta::NodeEdit::Created(node) = edit {
+            for binding in plan.bindings.iter() {
+                if let Some(choice) = node.properties.style_choice(binding.id) {
+                    choices.insert(binding.id, choice);
+                }
+            }
+        }
+    }
+    assert_eq!(choices.len(), 2);
+    let mut expected = 2u32.to_le_bytes().to_vec();
+    for (id, choice) in choices {
+        expected.extend(id.to_le_bytes());
+        expected.extend(choice.to_le_bytes());
+    }
+    let offset = bytes
+        .windows(expected.len())
+        .position(|w| w == expected)
+        .unwrap();
+    bytes.copy_within(offset + 4..offset + 6, offset + 10);
+    assert_eq!(
+        mirror::Mirror::default().apply(&bytes),
+        Err("unordered style choices".into())
+    );
 }
 
 #[test]

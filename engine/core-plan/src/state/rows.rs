@@ -98,6 +98,8 @@ pub(crate) struct Program<'a> {
     pub theme: Option<crate::ThemeLink>,
     /// Some body of the plan reads an occurrence's index.
     pub positions: bool,
+    /// The publisher of a row's field.
+    pub publish: crate::Repeated,
 }
 
 /// Whether any body of the plan reads an occurrence's index.
@@ -807,7 +809,7 @@ impl Rows {
             previous,
             &mut live,
             Value::text,
-            crate::field::repeated,
+            program.publish,
         )?;
         patch.live = live;
         for ((identity, mut kept), id) in inserted.into_iter().zip(slots) {

@@ -886,6 +886,18 @@ notes/app	late-detail	unit
 notes/app	missing	equal
 notes/app	never	equal
 notes/app	save-and-refresh	unit
+web-fixture/delivery-turn/app	ordered	unit
+web-fixture/delivery-turn/app	filled-first	summed node 1 height +3.40 units over 20 measured texts, a unit a measured text
+web-fixture/delivery-turn/app	late-route	unit
+web-fixture/delivery-turn/app	never	unit
+web-fixture/dynamic-controls/app	ordered	equal
+web-fixture/dynamic-controls/app	duplicate	equal
+web-fixture/dynamic-controls/app	missing	equal
+web-fixture/dynamic-controls/app	never	equal
+web-fixture/finite-values/app	ordered	unit
+web-fixture/finite-values/app	duplicate	unit
+web-fixture/finite-values/app	missing	unit
+web-fixture/finite-values/app	never	unit
 web-fixture/pages/app	list	unit
 web-fixture/pages/app	deep-link-reversed	unit
 web-fixture/pages/app	late-detail	unit
@@ -912,6 +924,10 @@ web-fixture/requests/reuse.contract	overlap	summed node 1 height +1.40 units ove
 web-fixture/requests/reuse.contract	late-route	summed node 1 height +1.40 units over 11 measured texts, a unit a measured text
 web-fixture/requests/reuse.contract	reversed	summed node 1 height +1.40 units over 11 measured texts, a unit a measured text
 web-fixture/requests/reuse.contract	never	summed node 1 height +1.40 units over 11 measured texts, a unit a measured text
+web-fixture/routes/app	ordered	summed node 1 height +1.20 units over 13 measured texts, a unit a measured text
+web-fixture/routes/app	late-route	summed node 1 height +1.20 units over 13 measured texts, a unit a measured text
+web-fixture/routes/app	saved	summed node 1 height +1.20 units over 13 measured texts, a unit a measured text
+web-fixture/routes/app	never	summed node 1 height +1.20 units over 13 measured texts, a unit a measured text
 web-fixture/routes/gates/app	ordered	unit
 web-fixture/routes/gates/app	reversed	unit
 web-fixture/routes/gates/app	interleaved	unit
@@ -932,3 +948,11 @@ web-fixture/turn-shop/app	save-on-search	unit
 web-fixture/turn-shop/app	supersede-save	unit
 web-fixture/turn-shop/app	save-failed	unit
 web-fixture/turn-shop/app	type-before-answer	unit
+web-fixture/wprops/alerts.contract	ordered	equal
+web-fixture/wprops/alerts.contract	duplicate	equal
+web-fixture/wprops/alerts.contract	missing	equal
+web-fixture/wprops/alerts.contract	never	equal
+web-fixture/wprops/nested.contract	ordered	equal
+web-fixture/wprops/nested.contract	duplicate	equal
+web-fixture/wprops/nested.contract	missing	equal
+web-fixture/wprops/nested.contract	never	equal

@@ -2,13 +2,14 @@
 //! applies each revision it takes through the revision's encoded bytes, and a fresh full
 //! read of the session in the same record. The host keeps every field the bytes write and
 //! the fresh read derives each from the session's settled state; after a take and an
-//! acknowledgement the two are equal. Each paint is built by the rule a product host
-//! publishes it by, and a revision that rule refuses is refused whole, so the judge never
-//! holds a border that rule refuses and a read that holds one equals no host.
+//! acknowledgement the two are equal. Each paint is built by the rule a host that carries
+//! no colour role publishes it by, and a revision that rule refuses is refused whole, so
+//! the judge never holds a border that rule refuses and a read that holds one equals no
+//! host.
 use super::super::engine::{
     layout_seam::{Extended, LayoutOutput},
     scene_delta::{ReaderProjection, StringProperty},
-    style_ir::BorderPaint,
+    style_ir::{named::LeadingKind, BorderPaint},
     CoreSession,
 };
 use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
@@ -38,6 +39,9 @@ pub struct Frame {
     pub presentation: Option<(u8, u8, u8, u16)>,
     /// Which of the font start's weight and leading were said, its weight and leading.
     pub start: Option<(u8, u16, u32)>,
+    /// The face's mask, family, slant and numeric form and the dark ink, where the record
+    /// carries a face or an ink beyond one colour.
+    pub face: Option<(u8, u16, u8, u8, u32)>,
     /// The frame and baseline in points as bits, precise where the record carries them.
     pub points: [u32; 5],
     /// The first line's baseline in points as bits.
@@ -106,8 +110,9 @@ fn resolved(style: &super::super::engine::style_ir::ComputedStyle) -> Option<Bor
         source.border_style_bottom,
         source.border_style_left,
     ] = styles;
-    let current = if style.text.colour {
-        ColorValue::Fixed(Color(style.color))
+    let current = if style.text.colour() && !style.text.role_ink() {
+        let [light, dark] = style.text.ink(style.color, style.dark);
+        ColorValue::LightDark(Color(light), Color(dark))
     } else {
         source.text_color
     };
@@ -124,6 +129,17 @@ fn resolved(style: &super::super::engine::style_ir::ComputedStyle) -> Option<Bor
         }
     }
     Some(paint)
+}
+
+/// The bits a record states a named start's leading by.
+fn leading(kind: LeadingKind) -> u8 {
+    match kind {
+        LeadingKind::Fallback => 0,
+        LeadingKind::Shorthand => 2,
+        LeadingKind::Number => 2 | 4,
+        LeadingKind::Points => 2 | 8,
+        LeadingKind::Normal => 2 | 16,
+    }
 }
 
 /// The paint a product host builds from a border, by the rule it publishes one by.
@@ -156,13 +172,20 @@ pub fn read(s: &CoreSession) -> Scene {
             let border = s.computed_style(n.id).and_then(resolved);
             let text = l.text;
             let shown = text != Default::default() || l.relative || l.appearance != 0;
-            let flags = u8::from(text.font)
-                | u8::from(text.colour) << 1
-                | u8::from(text.directed) << 2
-                | u8::from(text.own_weight) << 3
+            let ink = u8::from(text.role_ink()) << 3 | u8::from(text.paired_ink()) << 4;
+            let face = text.face;
+            let mask = u8::from(face.family != 0)
+                | u8::from(face.slant != 0) << 1
+                | u8::from(face.numeric != 0) << 2
+                | ink;
+            let flags = u8::from(text.font())
+                | u8::from(text.colour()) << 1
+                | u8::from(text.directed()) << 2
+                | u8::from(text.own_weight()) << 3
                 | u8::from(text.start != Default::default()) << 4
                 | u8::from(text.size(0).to_bits() != 0) << 5
-                | u8::from(text.aligned) << 6;
+                | u8::from(text.aligned()) << 6
+                | u8::from(mask != 0) << 7;
             let appearance = l.appearance | u8::from(l.relative) << 2;
             let start = text.start;
             Frame {
@@ -179,10 +202,14 @@ pub fn read(s: &CoreSession) -> Scene {
                 display: l.display as u8,
                 presentation: shown.then_some((flags, text.alignment, appearance, text.weight)),
                 start: (shown && start != Default::default()).then_some((
-                    u8::from(start.weight_said) | u8::from(start.leading_said) << 1,
+                    u8::from(start.weight_said) | leading(start.leading_kind),
                     start.weight,
                     start.leading,
                 )),
+                face: (shown && mask != 0).then(|| {
+                    let dark = if mask & 16 != 0 { l.dark } else { 0 };
+                    (mask, face.family, face.slant, face.numeric, dark)
+                }),
                 points: l.points().map(f32::to_bits),
                 #[cfg(exact_typography)]
                 first_line: l.first_line(),
@@ -293,7 +320,7 @@ fn frame(r: &mut Bytes<'_>, raw: u8) -> Result<Frame, String> {
     let rect = [r.i32("x")?, r.i32("y")?, r.i32("width")?, r.i32("height")?];
     let (baseline, font, color) = (r.i32("baseline")?, r.i32("font")?, r.u32("colour")?);
     let (direction, display) = (r.u8("direction")?, r.u8("display")?);
-    let (mut presentation, mut start) = (None, None);
+    let (mut presentation, mut start, mut face) = (None, None, None);
     if raw & 0x40 != 0 {
         let flags = r.u8("flags")?;
         let (alignment, appearance) = (r.u8("alignment")?, r.u8("appearance")?);
@@ -301,6 +328,14 @@ fn frame(r: &mut Bytes<'_>, raw: u8) -> Result<Frame, String> {
         if flags & 16 != 0 {
             let said = r.u8("said")?;
             start = Some((said, r.u16("start weight")?, r.u32("leading")?));
+        }
+        if flags & 128 != 0 {
+            let mask = r.u8("face")?;
+            let family = if mask & 1 != 0 { r.u16("family")? } else { 0 };
+            let slant = if mask & 2 != 0 { r.u8("slant")? } else { 0 };
+            let numeric = if mask & 4 != 0 { r.u8("numeric")? } else { 0 };
+            let dark = if mask & 16 != 0 { r.u32("dark")? } else { 0 };
+            face = Some((mask, family, slant, numeric, dark));
         }
     }
     let fixed = [rect[0], rect[1], rect[2], rect[3], baseline].map(|v| points(v).to_bits());
@@ -347,6 +382,7 @@ fn frame(r: &mut Bytes<'_>, raw: u8) -> Result<Frame, String> {
         display,
         presentation,
         start,
+        face,
         points: geometry,
         #[cfg(exact_typography)]
         first_line,

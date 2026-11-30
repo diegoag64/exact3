@@ -523,7 +523,7 @@ fn a_guard_switch_moves_the_read_set_and_its_subscription() {
 }
 
 impl Session<'_> {
-    fn action_with(
+    pub(super) fn action_with(
         &mut self,
         id: ActionsId,
         params: &[Value],

@@ -618,6 +618,20 @@ impl<S: Answering> Interim<S> {
             input_slots: Default::default(),
         })
     }
+    /// The settled kernel, for a comparison that reads what each node holds.
+    #[doc(hidden)]
+    pub fn kernel(&self) -> Option<&Kernel> {
+        self.runner.as_ref().map(Runner::kernel)
+    }
+    /// The runner's retained journal lines, for a comparison of what each engine journals.
+    #[doc(hidden)]
+    pub fn journal_lines(&self) -> Vec<String> {
+        let lines = self
+            .runner
+            .as_ref()
+            .map(|r| r.journal().map(String::from).collect());
+        lines.unwrap_or_default()
+    }
     pub fn walk(&self) -> Result<Option<Tables>, String> {
         let facts = Facts {
             visits: &self.at.visits,

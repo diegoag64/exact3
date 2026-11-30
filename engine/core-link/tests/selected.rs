@@ -19,7 +19,7 @@ fn selected_bodies_boot_and_refuse_a_foreign_body() {
         Default::default(),
         "/",
         0.,
-        include!("fixtures/body.expr"),
+        include!("fixtures/body.expr").in_column(exact_core_plan::StyleColumn::Web),
     )
     .unwrap();
     linked.action(ActionsId(0), &[]).unwrap();
@@ -33,7 +33,7 @@ fn selected_bodies_boot_and_refuse_a_foreign_body() {
         Default::default(),
         "/",
         0.,
-        include!("fixtures/body.expr")
+        include!("fixtures/body.expr").in_column(exact_core_plan::StyleColumn::Web)
     )
     .err()
     .unwrap()
@@ -49,7 +49,7 @@ fn unselected_data_refuses_a_plan_with_sources_before_boot() {
         Default::default(),
         "/",
         0.,
-        include!("fixtures/body.expr"),
+        include!("fixtures/body.expr").in_column(exact_core_plan::StyleColumn::Web),
     );
     assert_eq!(
         result.err().as_deref(),
@@ -69,7 +69,7 @@ fn a_product_without_sources_reads_an_unissued_mutation() {
         Default::default(),
         "/",
         0.,
-        exact_core_link::DYNAMIC,
+        exact_core_link::DYNAMIC.in_column(exact_core_plan::StyleColumn::Web),
     )
     .unwrap();
     assert_eq!(linked.reader().node_at(0).unwrap().text, "false false");
@@ -94,9 +94,16 @@ fn an_alias_and_a_literal_absent_from_the_links_are_refused() {
         let mut links = include!("fixtures/body.expr");
         links.layout = exact_core_plan::needs_layout(&p)
             .then_some(exact_core_layout::driver_all_without_inline);
-        let refused = exact_core_plan::boot_selected(&p, 7, Default::default(), "/", 0., links)
-            .err()
-            .unwrap();
+        let refused = exact_core_plan::boot_selected(
+            &p,
+            7,
+            Default::default(),
+            "/",
+            0.,
+            links.in_column(exact_core_plan::StyleColumn::Web),
+        )
+        .err()
+        .unwrap();
         assert!(refused.contains("unlinked Contract body"), "{refused}");
     }
 }
@@ -144,8 +151,15 @@ fn plans_select_the_narrowest_delegated_driver_without_inline() {
         let frames = |layout: Driver| {
             let mut links = exact_core_link::DYNAMIC;
             links.layout = Some(layout);
-            let session =
-                exact_core_plan::boot_selected(&p, 7, Default::default(), "/", 0., links).ok()?;
+            let session = exact_core_plan::boot_selected(
+                &p,
+                7,
+                Default::default(),
+                "/",
+                0.,
+                links.in_column(exact_core_plan::StyleColumn::Web),
+            )
+            .ok()?;
             let reader = session.reader();
             let frames = (0..).map_while(|at| reader.node_at(at));
             Some(
@@ -243,19 +257,127 @@ fn only_a_keyed_plan_selects_kept_rows() {
     let branch = contract::compile(cases[0].1).unwrap();
     let links = include!("fixtures/products/branch.expr");
     assert!(links.regions.is_some_and(|r| r.kept.is_none()));
-    let mut s =
-        exact_core_plan::boot_selected(&branch, 7, Default::default(), "/", 0., links).unwrap();
+    let mut s = exact_core_plan::boot_selected(
+        &branch,
+        7,
+        Default::default(),
+        "/",
+        0.,
+        links.in_column(exact_core_plan::StyleColumn::Web),
+    )
+    .unwrap();
     assert_eq!(s.reader().node_at(1).unwrap().text, "shown");
     s.action(ActionsId(0), &[]).unwrap();
     assert!(s.reader().node_at(1).is_none());
     let keyed = contract::compile(cases[1].1).unwrap();
     let links = include!("fixtures/products/keyed.expr");
     assert!(links.regions.is_some_and(|r| r.kept.is_some()));
-    let mut s =
-        exact_core_plan::boot_selected(&keyed, 7, Default::default(), "/", 0., links).unwrap();
+    let mut s = exact_core_plan::boot_selected(
+        &keyed,
+        7,
+        Default::default(),
+        "/",
+        0.,
+        links.in_column(exact_core_plan::StyleColumn::Web),
+    )
+    .unwrap();
     s.action(ActionsId(0), &[]).unwrap();
     let reader = s.reader();
     assert!((0..4).any(|i| reader.node_at(i).is_some_and(|n| n.text == "c")));
+}
+
+/// The carried columns' link is named by a plan that sets a carried property and by no
+/// other: every product fixture without one emits none, and a product built without the
+/// link refuses the plan before boot.
+#[test]
+fn only_a_plan_with_a_carried_property_selects_the_columns() {
+    let carried = include_str!("fixtures/products/carried.contract");
+    let p = contract::compile(carried).unwrap();
+    let links = exact_core_link::emit(&p).unwrap();
+    if let Some(dir) = std::env::var_os("EXACT_CORE_LINK_OUTPUT") {
+        std::fs::write(std::path::Path::new(&dir).join("carried.expr"), &links).unwrap();
+    }
+    assert_eq!(
+        links,
+        include_str!("fixtures/products/carried.expr"),
+        "regenerate the fixture"
+    );
+    assert!(links.contains("columns: Some(&exact_core_plan::COLUMNS)"));
+    for (name, source) in [
+        ("state", include_str!("fixtures/state.contract")),
+        ("colour", include_str!("fixtures/colour.contract")),
+        ("branch", include_str!("fixtures/products/branch.contract")),
+        ("fetch", include_str!("fixtures/products/fetch.contract")),
+        ("field", include_str!("fixtures/products/field.contract")),
+        ("flex", include_str!("fixtures/products/flex.contract")),
+        ("grid", include_str!("fixtures/products/grid.contract")),
+        ("keyed", include_str!("fixtures/products/keyed.contract")),
+        ("link", include_str!("fixtures/products/link.contract")),
+        ("scroll", include_str!("fixtures/products/scroll.contract")),
+        ("source", include_str!("fixtures/products/source.contract")),
+        ("style", include_str!("fixtures/products/style.contract")),
+        (
+            "textgrid",
+            include_str!("fixtures/products/textgrid.contract"),
+        ),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        let emitted = exact_core_link::emit(&plan).unwrap();
+        assert!(emitted.contains("columns: None"), "{name}: {emitted}");
+    }
+    // The product's own links boot the plan and hold the bound column.
+    let links =
+        include!("fixtures/products/carried.expr").in_column(exact_core_plan::StyleColumn::Web);
+    let mut s = exact_core_plan::boot_selected(&p, 7, Default::default(), "/", 0., links).unwrap();
+    let held = |s: &exact_core_plan::Session<'_>| {
+        let node = s.reader().node_at(1).unwrap();
+        format!("{:?}", node.properties.carried().unwrap().rows())
+    };
+    let before = held(&s);
+    s.action(ActionsId(0), &[]).unwrap();
+    assert_ne!(held(&s), before);
+    // Without the link the plan is refused by its key.
+    let unlinked = exact_core_plan::Links {
+        columns: None,
+        ..links
+    };
+    let missing: Vec<_> = unlinked.admit(&p).unwrap().missing.into_keys().collect();
+    assert_eq!(
+        missing,
+        ["prop.accessibilityBusy", "prop.accessibilityKeyShortcuts"]
+    );
+    assert!(exact_core_plan::boot_selected(&p, 7, Default::default(), "/", 0., unlinked).is_err());
+}
+
+/// A navigation tab's panel in a plan that sets no carried property is admitted as it was
+/// before the columns: the product is emitted with no column link, boots and mounts the
+/// panel. The same panel beside a carried property is refused by its key, at admission
+/// and at emission.
+#[test]
+fn a_tab_panel_without_a_carried_property_is_emitted_and_mounts() {
+    let panel = |carried: &str| {
+        let source = format!("component App\n  view\n    view navigationKey=\"k\" navigationBack=\"back\"\n      view role=\"tabpanel\"{carried}\n        text \"panel\"\n");
+        contract::compile(&source).unwrap()
+    };
+    let plain = panel("");
+    assert!(!exact_core_plan::needs_columns(&plain));
+    let missing = exact_core_link::admit(&plain).unwrap().missing;
+    assert!(missing.is_empty(), "{missing:?}");
+    let links = exact_core_link::emit(&plain).unwrap();
+    assert!(links.contains("columns: None"), "{links}");
+    let links = exact_core_plan::Links {
+        columns: None,
+        ..exact_core_link::DYNAMIC.in_column(exact_core_plan::StyleColumn::Web)
+    };
+    let s = exact_core_plan::boot_selected(&plain, 7, Default::default(), "/", 0., links).unwrap();
+    let reader = s.reader();
+    assert!((0..reader.len()).any(|i| reader.node_at(i).is_some_and(|n| n.text == "panel")));
+    let carried = panel(" aria-busy=true");
+    assert!(exact_core_plan::needs_columns(&carried));
+    let missing = exact_core_link::admit(&carried).unwrap().missing;
+    let keys: Vec<_> = missing.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["navigation.tab-panel"]);
+    assert!(exact_core_link::emit(&carried).is_err());
 }
 
 #[test]
@@ -317,7 +439,7 @@ fn an_incompatible_data_link_refuses_a_send_before_the_action_can_run() {
         let plan = contract::compile(source).unwrap();
         let links = exact_core_plan::Links {
             data: Some(link),
-            ..exact_core_link::DYNAMIC
+            ..exact_core_link::DYNAMIC.in_column(exact_core_plan::StyleColumn::Web)
         };
         let result = exact_core_plan::boot_selected(&plan, 7, Default::default(), "/", 0., links);
         assert!(

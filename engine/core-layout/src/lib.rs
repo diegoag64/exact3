@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 use exact_core::{
     layout_seam::{
-        font_size, Constraints, DriverStats, FontSize, LayoutDelta, LayoutDriver, LayoutKind,
+        font_size, Constraints, DriverStats, LayoutDelta, LayoutDriver, LayoutKind,
         LayoutRefusalKey, Rect, ScrollBounds, TextSource,
     },
     style_ir::ComputedStyle,
@@ -611,16 +611,6 @@ fn refused(refusal: LayoutRefusal) -> CoreFault {
     })
 }
 
-fn font_equal(a: FontSize, b: FontSize) -> bool {
-    a.units == b.units
-        && a.points.to_bits() == b.points.to_bits()
-        && a.weight == b.weight
-        && a.direction == b.direction
-        && a.alignment == b.alignment
-        && a.field == b.field
-        && a.leading.map(f32::to_bits) == b.leading.map(f32::to_bits)
-}
-
 impl LayoutDriver for CoreLayoutDriver {
     fn begin(&mut self) {
         self.job.begin_txn();
@@ -940,8 +930,8 @@ impl LayoutDriver for CoreLayoutDriver {
         }
         let key = meta.key.ok_or(CoreFault::StaleSlot)?;
         let kind = meta.kind;
-        let font_changed = Self::is_measured_leaf(kind)
-            && !font_equal(font_size(kind, &meta.style), font_size(kind, style));
+        let font_changed =
+            Self::is_measured_leaf(kind) && font_size(kind, &meta.style) != font_size(kind, style);
         let text_copy = if font_changed {
             Some(meta.text.clone())
         } else {

@@ -7,23 +7,28 @@ pub(super) struct Entries {
     #[cfg(exact_native)]
     pub pushed: std::collections::BTreeSet<u64>,
 }
-/// A committed router has a top visit and a representable order for each entry. The URL
-/// is the location table's canonical one for the top visit, which an action may have
-/// written in another spelling; a visit the table does not hold keeps its own. A product
-/// that links no router (`ROUTES` false) has none, and links none of this.
+/// The location table's spelling of a router's top visit, which an action may have written
+/// in another spelling: `None` when the table refuses it. A router write is admitted by
+/// this rule and a committed router's URL is spelled by it.
+fn spelled(plan: &Plan, router: &exact_route::Router) -> Option<String> {
+    let top = exact_route::top(router)?;
+    exact_engine_host::canonical_url(plan, Some(&top.location())).ok()
+}
+
+/// A committed router has a top visit and a representable order for each entry. The URL is
+/// the location table's spelling of the top visit and never the raw visit: `None` when the
+/// table refuses it, as it can a launch's. A product that links no router (`ROUTES` false)
+/// has none, and links none of this.
 pub(super) fn projection<const DATA: bool, const ROUTES: bool>(
     plan: &Plan,
     session: &Session<'_, DATA>,
-) -> (String, Entries) {
+) -> Option<(String, Entries)> {
     let route = if ROUTES { session.route() } else { None };
     let Some((routes, value)) = route else {
-        return ("/".into(), Entries::default());
+        return Some(("/".into(), Entries::default()));
     };
     let router = routes.router(value).expect("validated router");
-    let written = exact_route::top(&router)
-        .expect("validated visit")
-        .location();
-    let url = exact_engine_host::canonical_url(plan, Some(&written)).unwrap_or(written);
+    let url = spelled(plan, &router)?;
     let mut entries = Entries::default();
     let declared = &routes.table.routes;
     #[cfg(exact_native)]
@@ -50,7 +55,21 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool>(
         }
         entries.rows.insert(visit.id, (row, visit.url.clone()));
     }
-    (url, entries)
+    Some((url, entries))
+}
+
+/// Project a committed router into `url` and `entries`. A router write is admitted only
+/// when the table spells its top, so a committed router has a spelling; one without keeps
+/// the URL and entries last projected, so a host is told only a spelling the table gave.
+pub(super) fn reproject<const DATA: bool, const ROUTES: bool>(
+    plan: &Plan,
+    session: &Session<'_, DATA>,
+    url: &mut String,
+    entries: &mut Entries,
+) {
+    if let Some(projected) = projection::<DATA, ROUTES>(plan, session) {
+        (*url, *entries) = projected;
+    }
 }
 
 /// The router link an engine's session runs: the product's, and beside its check the
@@ -58,15 +77,10 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool>(
 /// the table refuses (a repeated query parameter, a path parameter that encodes a
 /// separator, a fragment) is a refused turn, as it is on the current engine, whose router
 /// makes the same check in each commit (`engine/interim/src/checked.rs`).
-pub(super) fn checked(routes: exact_core_plan::RouteLinks) -> exact_core_plan::RouteLinks {
+pub fn checked(routes: exact_core_plan::RouteLinks) -> exact_core_plan::RouteLinks {
     exact_core_plan::RouteLinks {
         location: Some(|plan, routes, value| {
-            let Some(router) = routes.router(value) else {
-                return false;
-            };
-            exact_route::top(&router).is_some_and(|top| {
-                exact_engine_host::canonical_url(plan, Some(&top.location())).is_ok()
-            })
+            (routes.router(value)).is_some_and(|router| spelled(plan, &router).is_some())
         }),
         ..routes
     }
@@ -85,6 +99,10 @@ where
 
     /// Pop the selected stack; a root is unchanged.
     pub(super) fn back(&mut self, writes: &mut Vec<Write>) -> Verdict {
+        #[cfg(test)]
+        if self.seed == Seed::InertBack {
+            return Verdict::Accepted;
+        }
         self.navigate(|table, router| exact_route::back(table, router).0, writes)
     }
 
@@ -122,7 +140,12 @@ where
             }
             let slot = self.plan.router.unwrap();
             writes.push(journal::write(self.plan, slot, session.slot(slot).unwrap()));
-            (self.url, self.entries) = projection::<DATA, ROUTES>(self.plan, session);
+            #[cfg(test)]
+            if self.seed == Seed::StaleRoute {
+                self.publication.changed(true);
+                return Verdict::Accepted;
+            }
+            reproject::<DATA, ROUTES>(self.plan, session, &mut self.url, &mut self.entries);
             self.publication.changed(true);
         }
         Verdict::Accepted

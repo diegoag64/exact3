@@ -17,7 +17,7 @@ struct Product {
     links: &'static str,
 }
 
-const PRODUCTS: [Product; 16] = [
+const PRODUCTS: [Product; 17] = [
     Product {
         name: "state",
         contract: include_str!("fixtures/state.contract"),
@@ -100,6 +100,12 @@ const PRODUCTS: [Product; 16] = [
         contract: include_str!("fixtures/products/textgrid.contract"),
         links: include_str!("fixtures/products/textgrid.expr"),
     },
+    // A text that carries two properties as columns, one of them bound.
+    Product {
+        name: "carried",
+        contract: include_str!("fixtures/products/carried.contract"),
+        links: include_str!("fixtures/products/carried.expr"),
+    },
 ];
 
 /// A family is the sections whose symbol path starts with `path`; a one-segment
@@ -114,17 +120,74 @@ struct Family {
 
 const ALL: &[&str] = &[
     "state", "calls", "style", "colour", "scroll", "link", "field", "flex", "source", "fetch",
-    "branch", "keyed", "grid", "textgrid", "send", "queued",
+    "branch", "keyed", "grid", "textgrid", "send", "queued", "carried",
 ];
 /// Plans with a button box.
 const BUTTONS: &[&str] = &[];
 /// Plans with state, actions or a property other than text need a session.
 const SESSIONS: &[&str] = &[
     "state", "calls", "colour", "link", "field", "source", "fetch", "branch", "keyed", "send",
-    "queued",
+    "queued", "carried",
 ];
 
 const FAMILIES: &[Family] = &[
+    // The carried columns' store and value rules, and the number formatter a string
+    // column names: held only by a product whose plan sets a carried property.
+    Family {
+        path: &["exact_core", "scene_delta", "columns"],
+        users: &["carried"],
+        bound: Some(6_144),
+    },
+    Family {
+        path: &["exact_core_plan", "paint", "tint_pair"],
+        users: &["style"],
+        bound: None,
+    },
+    Family {
+        path: &["exact_core_plan", "computed", "bind_border"],
+        users: &["colour"],
+        bound: None,
+    },
+    Family {
+        path: &["exact_core_plan", "paint", "corner_em"],
+        users: &["style"],
+        bound: None,
+    },
+    Family {
+        path: &["exact_core_plan", "paint", "colour_role"],
+        users: &["style"],
+        bound: None,
+    },
+    Family {
+        path: &["exact_core_plan", "paint", "shadows", "shadow_layers"],
+        users: &["style"],
+        bound: None,
+    },
+    Family {
+        path: &["exact_core_plan", "paint", "object_fit"],
+        users: &["style"],
+        bound: None,
+    },
+    Family {
+        path: &["exact_core_plan", "paint", "background"],
+        users: &["style"],
+        bound: None,
+    },
+    Family {
+        path: &["exact_core_plan", "paint", "corner_percent"],
+        users: &["style"],
+        bound: None,
+    },
+    Family {
+        path: &["exact_core_plan", "paint", "border"],
+        users: &["colour"],
+        bound: None,
+    },
+    Family {
+        path: &["exact_core_plan", "paint", "corner_points"],
+        users: &["colour"],
+        bound: None,
+    },
     Family {
         path: &["exact_core_data"],
         users: &["source", "fetch", "send", "queued"],
@@ -321,11 +384,21 @@ struct Section {
 
 impl Section {
     /// A one-segment family also takes what its crate's object holds: the generic
-    /// instances it emitted, under other crates' paths.
+    /// instances it emitted, under other crates' paths, for an item of its own. An instance
+    /// over no item of the crate (a vector of integers) is shared: the compiler gives a
+    /// product whichever upstream crate's copy it chooses.
     fn of(&self, family: &[&str]) -> bool {
         let named =
             self.path.len() >= family.len() && self.path.iter().zip(family).all(|(a, b)| a == b);
-        named || family.len() == 1 && self.object == family[0]
+        named || family.len() == 1 && self.object == family[0] && self.names(family[0])
+    }
+
+    /// Whether the symbol names an item of the crate: the crate's name occurs in it other
+    /// than as the instantiating crate that ends a shared instance's name.
+    fn names(&self, krate: &str) -> bool {
+        let id = format!("{}{krate}", krate.len());
+        let name = self.name.split(".llvm.").next().unwrap_or(&self.name);
+        name.strip_suffix(&id).unwrap_or(name).contains(&id)
     }
 }
 
@@ -813,6 +886,24 @@ fn the_map_reader_names_crates_and_modules() {
     );
     let inherent = "NvMs0_NtCs1_12exact_kernel5styleNtB4_8Overflow9from_name";
     assert_eq!(symbol_path(inherent).unwrap(), ["exact_kernel", "style"]);
+    // A generic instantiated for a module's type is the generic's own: the drop of the
+    // erased column set, which a product that carries no column still holds, is counted
+    // to `alloc::rc` and not to the columns' family.
+    let erased = "NvMs6_NtCs6SjEax68zxx_5alloc2rcINtB5_2RcDNtNtNtCslXmIYPpdu2g_10exact_core11scene_delta7columns3SetEL_E9drop_slowBK_";
+    assert_eq!(symbol_path(erased).unwrap(), ["alloc", "rc"]);
+    // A shared instance a crate emitted over no item of its own is not its family's, and
+    // one over its own item is.
+    let section = |name: &str| Section {
+        path: symbol_path(name).unwrap(),
+        object: "exact_route".into(),
+        name: format!("__R{name}"),
+        size: 1,
+    };
+    let shared =
+        "NvMs3_NtCs6SjEax68zxx_5alloc7raw_vecINtB5_6RawVecjE8grow_oneCs4oJygdwv3t_11exact_route";
+    assert!(!section(shared).of(&["exact_route"]));
+    let own = "NvMs3_NtCs6SjEax68zxx_5alloc7raw_vecINtB5_6RawVecNtNtCs4oJygdwv3t_11exact_route5visit5VisitE8grow_oneBQ_";
+    assert!(section(own).of(&["exact_route"]));
     assert_eq!(
         object_crate("/t/x-1.exact_runner-2.exact_runner.3-cgu.0.rcgu.o.rcgu.o"),
         "exact_runner"
@@ -907,20 +998,25 @@ fn a_family_over_its_bound_is_refused() {
 }
 
 /// The engine's hello product, opened through `Engine::open` with its generated links,
-/// holds no source, fetch, reply or data-adapter code, no route code, and exactly the
-/// evaluator steps its plan uses; the same product built with the data-enabled adapter is
-/// refused by family.
+/// holds no source, fetch, reply or data-adapter code, and, its plan having no router, no
+/// route code: neither the engine's routing, the route crates nor the location table's
+/// rule; and exactly the evaluator steps its plan uses. The same product built with the
+/// data-enabled adapter is refused by the data families, and holds no route family: its
+/// route selection is the product's.
 #[test]
 #[ignore = "builds release engine products; the hourly row runs it"]
-fn the_source_free_engine_product_links_no_data_family() {
-    let families: [&[&str]; 7] = [
+fn the_source_and_router_free_engine_product_links_neither_family() {
+    let families: [&[&str]; 10] = [
         &["exact_core_data"],
         &["exact_core_fetch"],
         &["exact_core_http"],
         &["exact_core_plan", "state", "data"],
         &["exact_core_engine", "data"],
-        &["exact_route"],
+        &["exact_core_engine", "routing"],
         &["exact_core_route"],
+        &["exact_route"],
+        &["exact_location", "declared"],
+        &["exact_location", "codec"],
     ];
     let held = |map: &Map| {
         families
@@ -945,7 +1041,10 @@ fn the_source_free_engine_product_links_no_data_family() {
             .any(|r| r.starts_with("exact_core_plan::state::data")),
         "{refused:#?}"
     );
-    let routed = refused.iter().filter(|r| r.contains("route"));
+    let routed = refused.iter().filter(|r| {
+        let route = families[5..].iter().map(|f| f.join("::"));
+        route.into_iter().any(|f| r.starts_with(&f))
+    });
     assert_eq!(
         routed.count(),
         0,

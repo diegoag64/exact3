@@ -1,22 +1,29 @@
 script	equal	unit	differs	joint_refusal	key_refusal
 hello	0	1	0	0	0
-oracle	21	288	39	2	468
-plans	4	15	4	0	67
+oracle	21	295	39	2	463
+plans	7	20	6	0	57
 hello	hello	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 plan	hello/app	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 plan	notes/app	equal	applied scenes agree
 plan	web-fixture/back-hint/app	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 plan	web-fixture/counter/app	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+plan	web-fixture/delivery-turn/app	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
 plan	web-fixture/draft/app	differs	open	node 1 height: core 168.421875, interim 168.39999389648438, a unit a measured text
+plan	web-fixture/dynamic-controls/app	equal	applied scenes agree
+plan	web-fixture/finite-values/app	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+plan	web-fixture/form/app	differs	open	node 1 height: core 200.828125, interim 200.79998779296875, a unit a measured text
 plan	web-fixture/form/items/app	unit	open	node 1 height: core 70.8125, interim 70.80000305175781
+plan	web-fixture/layout-defaults/app	unit	open	node 1 height: core 46.40625, interim 46.400001525878906
 plan	web-fixture/pages/app	equal	applied scenes agree
 plan	web-fixture/requests/joined-handler-index.contract	unit	open	node 2 height: core 19.203125, interim 19.200000762939453
 plan	web-fixture/requests/joined-index.contract	equal	applied scenes agree
 plan	web-fixture/requests/resource.contract	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
 plan	web-fixture/requests/reuse.contract	differs	open	node 1 height: core 270.421875, interim 270.3999938964844, a unit a measured text
+plan	web-fixture/routes/app	differs	open	node 1 height: core 2119.21875, interim 2119.199951171875, a unit a measured text
 plan	web-fixture/routes/gates/app	unit	open	node 1 height: core 212.8125, interim 212.8000030517578
 plan	web-fixture/routes/gates/boolean.contract	unit	open	node 1 height: core 91.609375, interim 91.60000610351563
 plan	web-fixture/routes/navigate/app	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+plan	web-fixture/shadow/app	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 plan	web-fixture/src3-constructors/app	unit	open	node 1 height: core 72.40625, interim 72.4000015258789
 plan	web-fixture/tabs/app	differs	open	node 1 height: core 192.03125, interim 191.99998474121094, a unit a measured text
 plan	web-fixture/turn-shop/app	unit	open	node 1 height: core 261.609375, interim 261.6000061035156
@@ -24,8 +31,11 @@ plan	web-fixture/turn-shop/push-retained/app	differs	open	node 1 height: core 45
 plan	web-fixture/turn-startup/independent/app	unit	open	node 1 height: core 427.203125, interim 427.20001220703125
 plan	web-fixture/turn-startup/owned-visit/app	equal	applied scenes agree
 plan	web-fixture/turn-startup/slots/app	unit	open	node 1 height: core 144.8125, interim 144.8000030517578
+plan	web-fixture/value-projections/app	unit	open	node 2 height: core 19.203125, interim 19.200000762939453
 plan	web-fixture/wprops/navigation.contract	unit	open	node 1 height: core 566.40625, interim 566.4000244140625
+plan	web-fixture/wprops/nested.contract	equal	applied scenes agree
 plan	web-fixture/wprops/state.contract	unit	open	node 1 height: core 73.203125, interim 73.19999694824219
+plan	web-fixture/wprops/symbols-live.contract	equal	applied scenes agree
 corpus/actions	corpus/actions/calls/chain.contract: chain	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
 corpus/actions	corpus/actions/calls/prop-row.contract: prop call in a row	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 corpus/actions	corpus/actions/calls/sequence.contract: positions	unit	open	node 1 height: core 189.203125, interim 189.1999969482422
@@ -68,7 +78,12 @@ corpus/derives	corpus/derives/root-derive-nonfinite.contract: root derive refuse
 corpus/edge	corpus/edge/action-body-now.contract: body reads the clock	equal	applied scenes agree
 corpus/edge	corpus/edge/argument-nonfinite.contract: non-finite arguments are refused	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
 corpus/edge	corpus/edge/body-reads-clock-derive.contract: the body reads the pre-state	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/edge	corpus/edge/disabled-button.contract: disabled press is delivered by dispatch	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
 corpus/edge	corpus/edge/handler-arg-now.contract: argument reads the clock	equal	applied scenes agree
+corpus/edge	corpus/edge/input-attrs.contract: plain	unit	open	node 1 height: core 76.8125, interim 76.80000305175781
+corpus/edge	corpus/edge/input-attrs.contract: readonly	unit	open	node 1 height: core 76.8125, interim 76.80000305175781
+corpus/edge	corpus/edge/input-attrs.contract: disabled	unit	open	node 1 height: core 76.8125, interim 76.80000305175781
+corpus/edge	corpus/edge/input-attrs.contract: number	unit	open	node 1 height: core 76.8125, interim 76.80000305175781
 corpus/edge	corpus/edge/input-handler-not-change.contract: events	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
 corpus/edge	corpus/edge/key-infinity.contract: infinite keys	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
 corpus/edge	corpus/edge/key-nan.contract: nan keys	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
@@ -269,6 +284,8 @@ regions	nested	differs	open	node 1 height: core 172.828125, interim 172.79998779
 regions	when	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 arithmetic	multiply-negative	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 arithmetic	multiply-overflow	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+style-turns	shadow-button	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+style-turns	font-and-box	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 events	text-input	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 events	bound-argument-trap	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 expression	not-equal	unit	open	node 1 height: core 19.203125, interim 19.200000762939453

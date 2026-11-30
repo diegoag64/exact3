@@ -137,10 +137,14 @@ impl<const EDITS: bool, const ROUTES: bool> CoreEngine<'_, true, EDITS, ROUTES> 
                 session.advance(by).expect("validated clock interval");
                 let (verdict, writes) = match session.run_due() {
                     Ok(slots) => {
-                        let routed = self.plan.router.is_some_and(|s| slots.contains(&s));
+                        let routed = ROUTES && self.plan.router.is_some_and(|s| slots.contains(&s));
                         if routed {
-                            (self.url, self.entries) =
-                                routing::projection::<true, ROUTES>(self.plan, session);
+                            routing::reproject::<true, ROUTES>(
+                                self.plan,
+                                session,
+                                &mut self.url,
+                                &mut self.entries,
+                            );
                         }
                         self.publication.changed(routed);
                         let writes = slots
@@ -321,12 +325,15 @@ impl<const EDITS: bool, const ROUTES: bool> CoreEngine<'_, true, EDITS, ROUTES> 
                 source: None,
             });
         }
-        let routed = self
-            .plan
-            .router
-            .is_some_and(|slot| receipt.writes.contains(&slot));
+        let routed =
+            ROUTES && (self.plan.router).is_some_and(|slot| receipt.writes.contains(&slot));
         if routed {
-            (self.url, self.entries) = routing::projection::<true, ROUTES>(self.plan, session);
+            routing::reproject::<true, ROUTES>(
+                self.plan,
+                session,
+                &mut self.url,
+                &mut self.entries,
+            );
         }
         self.publication.changed(routed);
         let verdict = receipt

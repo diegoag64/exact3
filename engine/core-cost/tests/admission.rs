@@ -34,14 +34,7 @@ fn the_measured_plans_are_admitted_as_the_readings_say() {
         (
             "the window exchange's virtualized list",
             window_plan(),
-            vec![
-                "node.List",
-                "prop.estimatedItemHeight",
-                "prop.listRows",
-                "prop.scrollTop",
-                "prop.virtualized",
-                "regions.container",
-            ],
+            vec!["node.List", "prop.virtualized", "regions.container"],
         ),
     ] {
         assert_eq!(keys(&bytes), expected, "{name}");

@@ -5,7 +5,7 @@ corpus/actions	26	0	0	0	19
 corpus/components	8	0	0	0	40
 corpus/counter.contract	1	0	0	0	0
 corpus/derives	4	0	0	0	1
-corpus/edge	12	0	2	0	41
+corpus/edge	17	0	2	0	36
 corpus/fns	1	0	0	0	4
 corpus/format	7	0	0	0	6
 corpus/lists	9	0	0	1	6
@@ -36,6 +36,7 @@ generated/actions	16	0	0	0	0
 generated/state	32	0	0	0	0
 regions	4	0	0	0	0
 roster	51	0	2	0	1
+style-turns	2	0	0	0	0
 turns	2	0	0	0	0
 case	corpus/actions	"corpus/actions/calls/chain.contract: chain"	equal
 case	corpus/actions	"corpus/actions/calls/child-same.contract: own action"	refused	slots.late
@@ -143,12 +144,12 @@ case	corpus/edge	"corpus/edge/boot-refused-with-source.contract: boot refused"	r
 case	corpus/edge	"corpus/edge/date-invalid.contract: valid date"	refused	layout.control-metrics
 case	corpus/edge	"corpus/edge/date-invalid.contract: not a date"	refused	layout.control-metrics
 case	corpus/edge	"corpus/edge/date-invalid.contract: after max"	refused	layout.control-metrics
-case	corpus/edge	"corpus/edge/disabled-button.contract: disabled press is delivered by dispatch"	refused	prop.disabled
+case	corpus/edge	"corpus/edge/disabled-button.contract: disabled press is delivered by dispatch"	equal
 case	corpus/edge	"corpus/edge/handler-arg-now.contract: argument reads the clock"	equal
-case	corpus/edge	"corpus/edge/input-attrs.contract: plain"	refused	prop.disabled
-case	corpus/edge	"corpus/edge/input-attrs.contract: readonly"	refused	prop.disabled
-case	corpus/edge	"corpus/edge/input-attrs.contract: disabled"	refused	prop.disabled
-case	corpus/edge	"corpus/edge/input-attrs.contract: number"	refused	prop.disabled
+case	corpus/edge	"corpus/edge/input-attrs.contract: plain"	equal
+case	corpus/edge	"corpus/edge/input-attrs.contract: readonly"	equal
+case	corpus/edge	"corpus/edge/input-attrs.contract: disabled"	equal
+case	corpus/edge	"corpus/edge/input-attrs.contract: number"	equal
 case	corpus/edge	"corpus/edge/input-handler-not-change.contract: events"	equal
 case	corpus/edge	"corpus/edge/key-infinity.contract: infinite keys"	differs	line 14: core Some("outcome ok"), reference Some("outcome refused")
 case	corpus/edge	"corpus/edge/key-nan.contract: nan keys"	differs	line 51: core Some("outcome ok"), reference Some("outcome refused")
@@ -747,6 +748,8 @@ case	regions	"nested"	equal
 case	regions	"when"	equal
 case	arithmetic	"multiply-negative"	equal
 case	arithmetic	"multiply-overflow"	equal
+case	style-turns	"shadow-button"	equal
+case	style-turns	"font-and-box"	equal
 case	events	"text-input"	equal
 case	events	"bound-argument-trap"	equal
 case	expression	"not-equal"	equal

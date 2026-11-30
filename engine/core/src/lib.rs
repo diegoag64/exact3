@@ -380,6 +380,7 @@ impl CoreSession {
         self.layout.begin(&mut self.layout_links.driver);
         let mut turn = Turn {
             session: self,
+            baked: None,
             fault: None,
         };
         let result = action(&mut turn);
@@ -604,9 +605,28 @@ impl CoreSession {
 /// Action reads observe the committed reader for the entire callback.
 pub struct Turn<'a> {
     session: &'a mut CoreSession,
+    baked: Option<&'a dyn style_ir::literal::Baked>,
     fault: Option<CoreFault>,
 }
 impl Turn<'_> {
+    /// Use the mounting plan's parsed constants while publishing this turn's fields.
+    pub fn with_baked_styles<T>(
+        &mut self,
+        baked: Option<&dyn style_ir::literal::Baked>,
+        publish: impl FnOnce(&mut Turn<'_>) -> Result<T, CoreFault>,
+    ) -> Result<T, CoreFault> {
+        if baked.is_none() {
+            return publish(self);
+        }
+        let mut scoped = Turn {
+            session: self.session,
+            baked,
+            fault: self.fault,
+        };
+        let result = publish(&mut scoped);
+        self.fault = scoped.fault;
+        result
+    }
     pub fn table_work(&self) -> &table_work::TableWork {
         &self.session.table
     }
@@ -691,6 +711,65 @@ impl Turn<'_> {
                 id,
                 scene_delta::PropertyWrite::String(kind, None),
             ))
+        })
+    }
+    pub fn set_style_choice(
+        &mut self,
+        id: SlotId,
+        field: u16,
+        choice: u32,
+    ) -> Result<(), CoreFault> {
+        self.stage(|s| {
+            s.stage(Write::Property(
+                id,
+                scene_delta::PropertyWrite::Style(field, choice),
+            ))
+        })
+    }
+    /// The journal line of each carried column this turn's writes cleared because its
+    /// value was of another kind, in the order written and in the words of the link that
+    /// wrote it: a column of the plan's own nodes, of a repeated row or of a region's
+    /// arm alike. Reached through the columns' link.
+    pub fn unset_lines(&self, lines: &mut alloc::vec::Vec<alloc::string::String>) {
+        for write in &self.session.scratch.writes {
+            if let Write::Property(_, scene_delta::PropertyWrite::Column(staged)) = write {
+                lines.extend(staged.refused());
+            }
+        }
+    }
+    /// Set or clear a carried column of the node, by the rule the link gives its kind. A
+    /// value of another kind refuses its own write and nothing else: the column is unset
+    /// and the answer is `false`. The link is the caller's: a session holds none, so only
+    /// a product whose plan sets a carried property names this entry.
+    pub fn set_column(
+        &mut self,
+        link: &'static scene_delta::columns::Link,
+        id: SlotId,
+        column: u16,
+        kind: scene_delta::columns::Kind,
+        value: Option<scene_delta::Operand<'_>>,
+    ) -> Result<bool, CoreFault> {
+        self.stage(|s| {
+            let (value, held) = match value {
+                Some(operand) => match (link.value)(link, kind, operand, &mut |t| s.text(t)) {
+                    Ok(value) => (Some(value), true),
+                    Err(CoreFault::TypeMismatch) => (None, false),
+                    Err(fault) => return Err(fault),
+                },
+                None => (None, true),
+            };
+            let staged = scene_delta::columns::Staged {
+                link,
+                column,
+                value,
+                refused: !held,
+            };
+            let staged = alloc::boxed::Box::new(staged);
+            s.stage(Write::Property(
+                id,
+                scene_delta::PropertyWrite::Column(staged),
+            ))?;
+            Ok(held)
         })
     }
     pub fn set_role(&mut self, id: SlotId, role: Option<u32>) -> Result<(), CoreFault> {

@@ -16,6 +16,7 @@ impl CoreLayoutDriver {
         Ok(match value {
             StyleValue::Auto => LengthValue::Auto,
             StyleValue::Length(n) => LengthValue::Px(n as f32 / 64.),
+            StyleValue::Points(bits) => LengthValue::Px(f32::from_bits(bits)),
             StyleValue::Percent(bp) => {
                 LengthValue::AuthoredPercent(AuthoredPercentage::from_basis_points(bp))
             }

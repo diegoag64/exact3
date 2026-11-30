@@ -1,6 +1,6 @@
 //! The graph selects one of two typed value locations per root slot. New
 //! payloads travel with the turn until its graph and scene have committed.
-use crate::{binding_name, support, translate};
+use crate::{support, translate};
 use exact_core::demand::bindings::{Binding, Bindings, Candidate, Source};
 use exact_core::keyed::instances::{Context, Instances, LocalWrites};
 use exact_core::scene_names::RegionPosition;
@@ -17,27 +17,8 @@ use exact_plan::{ActionsId, DerivesId, EventKind, Opcode, Plan, SlotsId, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use support::Field;
 
-pub fn direct(body: &[u8], load: Opcode) -> Option<u32> {
-    let [op, a, b, c, d, ret] = *body else {
-        return None;
-    };
-    (op == load as u8 && ret == Opcode::Return as u8).then(|| u32::from_le_bytes([a, b, c, d]))
-}
-
-pub fn needs_session(p: &Plan, usage: &crate::Counts) -> bool {
-    !p.regions.is_empty()
-        || !p.slots.is_empty()
-        || !p.resources.is_empty()
-        || !p.actions.is_empty()
-        || !p.derives.is_empty()
-        || usage.keys().any(|key| match key.split_once('.') {
-            Some(("prop", name)) => name != "text",
-            Some(("opcode", name)) => {
-                !matches!(name, "Str" | "Number" | "Return") && exact_core_eval::supports(name)
-            }
-            _ => false,
-        })
-}
+mod selection;
+pub use selection::{direct, needs_session};
 
 pub const MAX_CLOCK: f64 = 9_007_199_254_740_991.;
 #[derive(Clone, Copy)]
@@ -92,6 +73,8 @@ struct State {
     /// The evaluator the product linked; boot refuses a stateful plan without one.
     run: Option<crate::RunLink>,
     theme: Option<crate::ThemeLink>,
+    /// The carried columns' link, in a product whose plan sets a carried property.
+    columns: Option<&'static crate::ColumnLink>,
     now_ms: f64,
     settled_ms: f64,
     graph: Bindings<Value, Vec<Step>, Destination>,
@@ -102,6 +85,7 @@ struct State {
 
 pub struct Session<'p, const DATA: bool = true> {
     core: CoreSession,
+    styles: Option<Box<crate::baked::Mounted>>,
     plan: &'p Plan,
     state: Option<State>,
     mounted: Sites,
@@ -112,6 +96,7 @@ pub struct Session<'p, const DATA: bool = true> {
 pub type ActionError = exact_core::vm::action::ActionFault<ActionsId, EventError, Trap>;
 
 mod actions;
+mod columns;
 mod data;
 pub(crate) mod rows;
 pub(crate) mod scheduled;
@@ -143,6 +128,12 @@ impl<const DATA: bool> Session<'_, DATA> {
             }
         }
         out
+    }
+    pub fn style_reader(&self) -> crate::paint::Reader<'_> {
+        crate::paint::Reader {
+            core: &self.core,
+            paint: self.styles.as_ref().and_then(|s| s.paint.as_ref()),
+        }
     }
     /// Read the admitted router through Contract's settled router slot.
     pub fn route(&self) -> Option<(&exact_core_eval::routes::Routes, &Value)> {
@@ -612,11 +603,16 @@ pub fn boot_product<'p, const DATA: bool>(
     if !DATA && (!p.resources.is_empty() || !p.fetches.is_empty()) {
         return Err("select sources in the product's generated links".into());
     }
+    let inputs = id.into();
+    if links.style_column.is_none() {
+        return Err("supply the host metric column before boot".into());
+    }
     let mut session = Session {
         plan: p,
         now_ms,
         journal: Vec::new(),
-        core: id.into().session(),
+        core: inputs.session(),
+        styles: None,
         state: None,
         mounted: Sites::default(),
     };
@@ -627,6 +623,7 @@ pub fn boot_product<'p, const DATA: bool>(
     admission.require_supported()?;
     let (order, marker) = translate::schedule(p, links.regions);
     let stateful = needs_session(p, &admission.used);
+    session.styles = crate::baked::Mounted::prepare(p, links, stateful);
     let layout = translate::scene(
         p,
         space,
@@ -674,6 +671,7 @@ pub fn boot_product<'p, const DATA: bool>(
         router: check,
         run: Some(evaluator),
         theme: links.theme,
+        columns: links.columns,
         derives: vec![None; p.derives.len()],
         mutation_start: p.slots.len() + resource_slots,
         graph: Bindings::new(p.slots.len() + p.derives.len() + resource_slots + mutations * 2),
@@ -789,7 +787,7 @@ pub fn boot_product<'p, const DATA: bool>(
     }
     let mut region = if let Some((parent, cut)) = marker {
         let link = links.regions.ok_or("link the declared region")?;
-        let program = (link.lower)(p, lower)?;
+        let program = (link.lower)(p, lower, links.styles, links.columns)?;
         let mut image = Image::<DATA>::new(&state, &changes);
         // The index scan runs only for a region that is kept.
         let keyed = link
@@ -804,6 +802,7 @@ pub fn boot_product<'p, const DATA: bool>(
                     program: program.as_ref(),
                     theme: links.theme,
                     positions,
+                    publish: repeated(links.columns),
                 };
                 let (rows, kept) = (kept_links.fns.whole)(
                     &program,
@@ -855,10 +854,14 @@ pub fn boot_product<'p, const DATA: bool>(
         let mut bindings = Vec::new();
         for index in p.node(id).bindings.iter() {
             let b = p.binding(index);
-            let Some(field) = support::lookup(&binding_name(&b)).and_then(|r| r.field(b.written))
+            let Some(field) = crate::rule_of(&b, links.columns).and_then(|r| r.field(b.written))
             else {
                 continue;
             };
+            let paint = matches!(field, Field::HostStyle(_));
+            if paint && crate::literal_value(p, &b).is_some() {
+                continue;
+            }
             let body = lower(p.code(b.expr))?;
             let mut image = Image::<DATA>::new(&state, &changes);
             let value = match evaluator(&body, p, &mut image) {
@@ -866,7 +869,7 @@ pub fn boot_product<'p, const DATA: bool>(
                 v => Some(v.map_err(|e| format!("binding {}: {e:?}", index.0))?),
             };
             journal.append(&mut image.journal);
-            let forms = if matches!(field, Field::Style(..))
+            let forms = if (paint || matches!(field, Field::Style(..)))
                 && crate::code::Scan::default()
                     .literal(p.code(b.expr))
                     .is_err()
@@ -875,7 +878,7 @@ pub fn boot_product<'p, const DATA: bool>(
                     links
                         .styles
                         .ok_or("link the computed style")?
-                        .prepare(p, &b)
+                        .prepare(p, &b, paint)
                         .ok_or("unrepresented style alternative")?,
                 )
             } else {
@@ -885,99 +888,103 @@ pub fn boot_product<'p, const DATA: bool>(
         }
         fields.push(bindings);
     }
-    let work = core
-        .turn(|turn| {
-            for cell in state.derives.iter().flatten().filter_map(|d| d.alias) {
-                turn.retain(cell, RootKind::Settlement)?;
-            }
-            turn.execute_mounted(&layout, &table, VmBudget::default(), |turn, index, site| {
-                let id = order[index];
-                let bindings = &mut fields[index];
-                let control = crate::sites::literal_prop(p, &p.node(id), "type");
-                mounted.mount(p, site, id, control)?;
-                for (field, value, body, reads, forms, binding) in bindings.drain(..) {
-                    let target = if let Some(forms) = forms {
-                        let view = index as u32 + 1;
-                        forms.publish(
-                            turn,
-                            site,
-                            field,
-                            value.as_ref().ok_or(CoreFault::TypeMismatch)?,
-                            &mut journal,
-                            view,
-                        )?;
-                        Destination::Style(site, field, forms, view, binding)
-                    } else {
-                        let value = match links.theme {
-                            Some(t) => value.map(|v| (t.themed)(p, field, v)),
-                            None => value,
-                        };
-                        crate::field::publish(
-                            field,
-                            turn,
-                            &mut mounted.names,
-                            site,
-                            value.as_ref(),
-                        )?;
-                        Destination::Property(site, field, binding)
+    let publish = |turn: &mut Turn<'_>| {
+        for cell in state.derives.iter().flatten().filter_map(|d| d.alias) {
+            turn.retain(cell, RootKind::Settlement)?;
+        }
+        turn.execute_mounted(&layout, &table, VmBudget::default(), |turn, index, site| {
+            let id = order[index];
+            let bindings = &mut fields[index];
+            let control = crate::sites::literal_prop(p, &p.node(id), "type");
+            mounted.mount(p, site, id, control)?;
+            for (field, value, body, reads, forms, binding) in bindings.drain(..) {
+                let target = if let Some(forms) = forms {
+                    let view = index as u32 + 1;
+                    forms.publish(
+                        turn,
+                        site,
+                        field,
+                        value.as_ref().ok_or(CoreFault::TypeMismatch)?,
+                        &mut journal,
+                        view,
+                    )?;
+                    Destination::Style(site, field, forms, view, binding)
+                } else {
+                    let value = match links.theme {
+                        Some(t) => value.map(|v| (t.themed)(p, field, v)),
+                        None => value,
                     };
-                    if !reads.is_empty() {
-                        state.graph.subscribe(Binding {
-                            target,
-                            body,
-                            reads,
-                        });
-                    }
+                    crate::field::publish(
+                        links.columns,
+                        field,
+                        turn,
+                        &mut mounted.names,
+                        site,
+                        value.as_ref(),
+                        Some(&mut journal),
+                    )?;
+                    Destination::Property(site, field, binding)
+                };
+                if !reads.is_empty() {
+                    state.graph.subscribe(Binding {
+                        target,
+                        body,
+                        reads,
+                    });
                 }
-                if let Some((parent, cut, ..)) = &region {
-                    if order[index] == *parent {
-                        owner = Some(site);
-                    }
-                    if index + 1 == *cut {
-                        exact_core::keyed::tree::attach(
-                            turn,
-                            owner.ok_or(CoreFault::InvalidPlan)?,
-                        )?;
-                    }
+            }
+            if let Some((parent, cut, ..)) = &region {
+                if order[index] == *parent {
+                    owner = Some(site);
                 }
-                Ok(())
-            })?;
-            if let Some((_, cut, rows, program, reads, mut live, kept, positions)) = region.take() {
-                let parent = owner.ok_or(CoreFault::InvalidPlan)?;
-                exact_core::keyed::tree::reconcile(
-                    turn,
-                    parent,
-                    rows,
-                    &Default::default(),
-                    &mut live,
-                    Value::text,
-                    crate::field::repeated,
-                )?;
-                let kept = kept.map(|(links, mut k)| {
-                    (links.fns.placed)(k.as_mut(), turn, parent);
-                    (links, k)
-                });
-                state.region = Some(MountedRegion {
-                    render: links.regions.unwrap().render,
-                    links: links.regions.unwrap(),
-                    live,
-                    program,
-                    position: RegionPosition { parent, cut },
-                    reads,
-                    rows: kept,
-                    positions,
-                });
+                if index + 1 == *cut {
+                    exact_core::keyed::tree::attach(turn, owner.ok_or(CoreFault::InvalidPlan)?)?;
+                }
             }
-            if DATA {
-                state
-                    .data
-                    .as_mut()
-                    .map(|data| data.prepare(p, turn, questions, None))
-                    .transpose()
-            } else {
-                Ok(None)
-            }
-        })
+            Ok(())
+        })?;
+        if let Some((_, cut, rows, program, reads, mut live, kept, positions)) = region.take() {
+            let parent = owner.ok_or(CoreFault::InvalidPlan)?;
+            exact_core::keyed::tree::reconcile(
+                turn,
+                parent,
+                rows,
+                &Default::default(),
+                &mut live,
+                Value::text,
+                repeated(links.columns),
+            )?;
+            let kept = kept.map(|(links, mut k)| {
+                (links.fns.placed)(k.as_mut(), turn, parent);
+                (links, k)
+            });
+            state.region = Some(MountedRegion {
+                render: links.regions.unwrap().render,
+                links: links.regions.unwrap(),
+                live,
+                program,
+                position: RegionPosition { parent, cut },
+                reads,
+                rows: kept,
+                positions,
+            });
+        }
+        if let Some(columns) = links.columns {
+            (columns.store.lines)(turn, &mut journal);
+        }
+        if DATA {
+            state
+                .data
+                .as_mut()
+                .map(|data| data.prepare(p, turn, questions, None))
+                .transpose()
+        } else {
+            Ok(None)
+        }
+    };
+    let baked = session.styles.as_ref().and_then(|s| s.values.as_deref());
+    let work = core
+        .turn(|turn| turn.with_baked_styles(baked, publish))
         .map_err(crate::boot_refused)?;
     if let (true, Some(work)) = (DATA, work) {
         state
@@ -990,6 +997,12 @@ pub fn boot_product<'p, const DATA: bool>(
     session.mounted = mounted;
     session.journal = once(journal);
     Ok(session)
+}
+
+/// The publisher of a repeated row's or an arm's field: the columns' link's where the
+/// product has one.
+fn repeated(columns: Option<&'static crate::ColumnLink>) -> crate::Repeated {
+    columns.map_or(crate::field::repeated, |columns| columns.repeated)
 }
 
 /// Each distinct refusal is journaled once per commit.
@@ -1021,3 +1034,15 @@ mod data_work_tests;
 #[cfg(test)]
 #[path = "state/door_tests.rs"]
 mod door_tests;
+
+/// Whether the route link admits the router among a turn's folded writes, when there is
+/// one: the router the turn commits, its last assignment. It is one call outside the
+/// staging loop, so a product without a router pays for no check in that loop.
+#[inline(never)]
+fn admits(state: &State, plan: &Plan, writes: &BTreeMap<SlotsId, Value>) -> bool {
+    let Some(value) = plan.router.and_then(|router| writes.get(&router)) else {
+        return true;
+    };
+    (state.routes.as_ref().zip(state.router))
+        .is_some_and(|(routes, link)| link.admits(plan, routes, value))
+}

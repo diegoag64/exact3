@@ -75,24 +75,34 @@ pub(crate) fn point_units(v: f32) -> Result<i32, CoreFault> {
 }
 /// The fixed layout input, and the resolved text style a point-space host measures with:
 /// its exact size, effective weight and line height.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct FontSize {
     pub units: i32,
-    pub points: f32,
+    point_bits: u32,
     pub weight: u16,
     pub direction: Direction,
     pub alignment: u8,
     pub field: bool,
     /// A named style's leading times the size; `None` is normal.
-    pub leading: Option<f32>,
+    leading_bits: u32,
+    pub face: crate::style_ir::TextFace,
 }
+impl FontSize {
+    pub fn points(self) -> f32 {
+        f32::from_bits(self.point_bits)
+    }
+    pub fn leading(self) -> Option<f32> {
+        (self.leading_bits != u32::MAX).then(|| f32::from_bits(self.leading_bits))
+    }
+}
+const _: () = assert!(core::mem::size_of::<FontSize>() == 24);
 /// Resolve a node's host text measurement inputs from its kind and computed style.
 pub fn font_size(kind: LayoutKind, style: &ComputedStyle) -> FontSize {
     let points = style.text.size(style.font_size);
     let start = style.text.start;
     FontSize {
         units: style.font_size,
-        points,
+        point_bits: points.to_bits(),
         direction: style.direction,
         alignment: style.text.alignment,
         field: matches!(kind, LayoutKind::Field | LayoutKind::TextArea),
@@ -101,7 +111,8 @@ pub fn font_size(kind: LayoutKind, style: &ComputedStyle) -> FontSize {
             (0, start) => start,
             (own, _) => own,
         },
-        leading: (start.leading != 0).then(|| f32::from_bits(start.leading) * points),
+        leading_bits: start.line_height(points).map_or(u32::MAX, f32::to_bits),
+        face: style.text.face,
     }
 }
 /// The host boundary of text measurement. Every method is the host's to answer; a hostless
@@ -276,6 +287,7 @@ pub struct LayoutOutput {
     pub rect: Rect,
     pub baseline: i32,
     pub color: u32,
+    pub dark: u32,
     pub font_size: i32,
     pub direction: Direction,
     pub display: Display,
@@ -302,12 +314,16 @@ impl Extended {
         usize::from(bits != 0) + usize::from(bits & 1) * 49 + usize::from(bits >> 1 & 1) * 20
     }
 }
+#[cfg(not(exact_typography))]
+const _: () = assert!(core::mem::size_of::<LayoutOutput>() <= 88);
+
 impl LayoutOutput {
     pub(crate) fn wire_size(self) -> usize {
         38 + usize::from(self.precise.is_some()) * 20
             + usize::from(self.has_presentation()) * 5
             + usize::from(self.text.start != Default::default()) * 7
             + usize::from(cfg!(exact_typography)) * 4
+            + self.text.face.wire_size(self.text.ink_flags())
     }
     /// The first line's baseline in points as bits, which a host's text style is given.
     #[cfg(exact_typography)]
@@ -336,6 +352,8 @@ impl LayoutOutput {
         self.text != Default::default() || self.relative || self.appearance != 0
     }
 }
+mod inheritance;
+use inheritance::Subscribers;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LayoutRow {
     kind: LayoutKind,
@@ -349,10 +367,9 @@ pub(crate) struct LayoutRow {
     last: Option<SlotId>,
     prev: Option<SlotId>,
     next: Option<SlotId>,
-    // Each inherited input has its own list of direct consumers.
-    subscribers: [Option<SlotId>; 7],
-    inherit_prev: [Option<SlotId>; 7],
-    inherit_next: [Option<SlotId>; 7],
+    subscribers: Subscribers,
+    inherit_prev: Option<SlotId>,
+    inherit_next: Option<SlotId>,
     space: Constraints,
     #[cfg(exact_typography)]
     content_baseline: u32,
@@ -368,6 +385,7 @@ impl LayoutRow {
             site: self.site.clone(),
             state: self.state.try_copy()?,
             style: self.style.try_copy()?,
+            subscribers: self.subscribers.try_copy()?,
             inline: self.inline.try_copy()?,
             ..*self
         })
@@ -387,6 +405,7 @@ impl LayoutRow {
             rect: self.rect,
             baseline: self.baseline,
             color: self.style.color,
+            dark: self.style.dark,
             font_size: self.style.font_size,
             direction: self.style.direction,
             display: self.style.display,
@@ -655,8 +674,8 @@ impl LayoutSeam {
         }
         while let Some(c) = child {
             let row = self.edit(c, j)?;
-            row.inherit_next = [None; 7];
-            row.inherit_prev = [None; 7];
+            row.inherit_next = None;
+            row.inherit_prev = None;
             child = row.next;
             row.parent = None;
             row.prev = None;
@@ -703,49 +722,6 @@ impl LayoutSeam {
         let row = self.edit(id, j)?;
         if row.site.last(&mut row.state, on)? {
             self.restyle(id, j, driver)?;
-        }
-        Ok(())
-    }
-    fn subscribe(
-        &mut self,
-        id: SlotId,
-        old: u8,
-        new: u8,
-        j: &mut TxnJournal,
-    ) -> Result<(), CoreFault> {
-        if old == new {
-            return Ok(());
-        }
-        let Some(parent) = self.row(id)?.parent else {
-            return Ok(());
-        };
-        for port in 0..7 {
-            let bit = 1 << port;
-            if (old ^ new) & bit == 0 {
-                continue;
-            }
-            if new & bit != 0 {
-                let head = self.row(parent)?.subscribers[port];
-                if let Some(next) = head {
-                    self.edit(next, j)?.inherit_prev[port] = Some(id);
-                }
-                self.edit(parent, j)?.subscribers[port] = Some(id);
-                self.edit(id, j)?.inherit_next[port] = head;
-            } else {
-                let row = self.row(id)?;
-                let (prev, next) = (row.inherit_prev[port], row.inherit_next[port]);
-                if let Some(prev) = prev {
-                    self.edit(prev, j)?.inherit_next[port] = next;
-                } else {
-                    self.edit(parent, j)?.subscribers[port] = next;
-                }
-                if let Some(next) = next {
-                    self.edit(next, j)?.inherit_prev[port] = prev;
-                }
-                let row = self.edit(id, j)?;
-                row.inherit_prev[port] = None;
-                row.inherit_next[port] = None;
-            }
         }
         Ok(())
     }
@@ -811,21 +787,7 @@ impl LayoutSeam {
                 continue;
             }
             let changes = new.inherited_changes(&row.style);
-            for (port, head) in row.subscribers.iter().enumerate() {
-                let bit = 1 << port;
-                if changes & bit == 0 {
-                    continue;
-                }
-                let mut child = *head;
-                while let Some(c) = child {
-                    let consumer = self.row(c)?;
-                    if consumer.style.inherits & changes & (bit - 1) == 0 {
-                        todo.try_reserve(1)?;
-                        todo.push(c);
-                    }
-                    child = consumer.inherit_next[port];
-                }
-            }
+            self.enqueue_readers(&row.subscribers, changes, &mut todo)?;
             self.subscribe(id, row.style.inherits, new.inherits, j)?;
             self.depends(self.row(id)?.style.named, new.named, j)?;
             let relayout = !new.layout_equal(&self.row(id)?.style);

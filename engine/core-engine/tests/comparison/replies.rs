@@ -823,6 +823,43 @@ fn extra_schedules(fixture: &plans::Fixture) -> Vec<(&'static str, Vec<Input>)> 
             ("never", vec![Open("/products/a"), Input::Observe]),
         ];
     }
+    if fixture.name == "web-fixture/routes/app" {
+        use Input::{Drain, Open, Press, Reply};
+        let item = Answer::Bytes(br#"{"id":"a","title":"fetched"}"#);
+        return vec![
+            ("ordered", vec![Open("/items/a"), Reply(0, item)]),
+            (
+                "late-route",
+                vec![Open("/items/a"), Open("/"), Reply(0, item)],
+            ),
+            (
+                "saved",
+                vec![
+                    Open("/items/a"),
+                    Reply(0, item),
+                    Press("save"),
+                    Drain(false, item),
+                ],
+            ),
+            ("never", vec![Open("/items/a"), Input::Observe]),
+        ];
+    }
+    if fixture.name == "web-fixture/delivery-turn/app" {
+        use Input::{Open, Press, Reply};
+        let reply = Answer::Bytes(br#"{"value":"fetched"}"#);
+        return vec![
+            ("ordered", vec![Open("/detail"), Reply(0, reply)]),
+            (
+                "filled-first",
+                vec![Press("fill-8"), Open("/detail"), Reply(0, reply)],
+            ),
+            (
+                "late-route",
+                vec![Open("/detail"), Open("/"), Reply(0, reply)],
+            ),
+            ("never", vec![Open("/detail"), Input::Observe]),
+        ];
+    }
     let mut schedules = schedules(fixture.kind);
     if fixture.name == "web-fixture/requests/joined-handler-index.contract" {
         // Here the row commits its index. The detail request belongs to the open.

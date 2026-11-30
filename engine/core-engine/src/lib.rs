@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod border;
+mod carried;
 mod data;
 pub use data::{Capability, DataPath};
 mod input;
@@ -14,6 +15,7 @@ mod publisher;
 mod refusal;
 pub use refusal::ActionRefusal;
 mod routing;
+pub use routing::checked as session_routes;
 #[cfg(exact_native)]
 mod submit;
 
@@ -149,6 +151,10 @@ pub(crate) enum Seed {
     /// A reply to a spent capability drops the publisher's last projection.
     #[cfg(not(exact_native))]
     SpentDropsProjection,
+    /// A navigation keeps the URL and entries projected before it.
+    StaleRoute,
+    /// Back answers Accepted and leaves the router as it was.
+    InertBack,
 }
 
 /// What a host supplies at construction: its viewport, the styled text measurement the
@@ -171,6 +177,9 @@ fn measure_points(
         let style = TextStyle {
             font_size: r.size,
             font_weight: r.weight,
+            font_style: exact_kernel::FontStyle::from_wire(r.face.slant).unwrap_or_default(),
+            font_family: r.face.family,
+            font_variant_numeric: r.face.numeric,
             line_height: r.leading,
             ..base
         };
@@ -261,6 +270,10 @@ where
         host: HostInputs,
         links: Links,
     ) -> Result<Self, String> {
+        let links = Links {
+            style_column: Some(host.column),
+            ..links
+        };
         let column = exact_kernel::style::relative::column_index(host.column);
         // A product without a router (`ROUTES` false) links no location check either.
         let routes = if ROUTES {
@@ -271,6 +284,11 @@ where
         let links = Links { routes, ..links };
         let admission = links.admit_selected::<DATA>(plan)?;
         admission.require_supported()?;
+        // The location table refuses a routes table it cannot open, as the current engine's
+        // constructor does; a product without a router links neither.
+        if links.routes.is_some() && plan.router.is_some() {
+            exact_engine_host::canonical_url(plan, None).map_err(|e| e.to_string())?;
+        }
         // Each construction has its own document generation, so no receipt, observation or
         // wrapped input another construction issued is admitted here.
         let mut epoch = reply_authority::ReplyEpoch::default();
@@ -300,9 +318,9 @@ where
             sites: publication::Sites::new(
                 plan,
                 &admission.used,
-                links.styles.map(|unit| unit.parse),
                 links.clips,
                 links.regions,
+                links.columns,
             )?,
             numbers: Default::default(),
             last: None,
@@ -571,9 +589,11 @@ where
             #[cfg(test)]
             if self.seed == Seed::BlockedWalk {
                 let mut numbers = self.numbers.clone();
-                let _ = self
-                    .sites
-                    .project::<EDITS>(session.core(), &self.entries, &mut numbers);
+                let _ = self.sites.project::<EDITS>(
+                    &session.style_reader(),
+                    &self.entries,
+                    &mut numbers,
+                );
             }
             return Ok(None);
         }
@@ -639,7 +659,21 @@ where
                 },
             }
         })?;
-        let (canonical, entries) = routing::projection::<DATA, ROUTES>(self.plan, &session);
+        // A launch the table spells is installed; one it refuses is refused before the
+        // session is, so a host is never told a URL the table did not give.
+        let Some((canonical, entries)) = routing::projection::<DATA, ROUTES>(self.plan, &session)
+        else {
+            self.record(
+                Cause::Open(canonical.clone()),
+                Verdict::CommitRefused,
+                Vec::new(),
+            );
+            return Err(Refusal {
+                reason: Reason::Table,
+                detail: format!("{canonical} launches at a location the table refuses"),
+                fix: "open a URL the routes table spells",
+            });
+        };
         let writes = journal::initial_writes(self.plan, &session);
         self.entries = entries;
         self.session = Some(session);
@@ -727,7 +761,7 @@ where
         let session = self.session.as_ref().expect("a booted session");
         // Number a staged copy: a refused publication leaves the host numbers.
         let mut numbers = self.numbers.clone();
-        let core = session.core();
+        let core = &session.style_reader();
         let delta = allowed && self.sites.delta_only(&self.entries);
         let updates = delta.then(|| core.pending_updates()).flatten();
         let projection = match (updates, &self.last) {
@@ -777,7 +811,7 @@ where
     fn delta(&mut self, allowed: bool) -> Result<Option<Revision>, String> {
         let allowed = self.delta_allowed(allowed);
         let session = self.session.as_ref().expect("a booted session");
-        let core = session.core();
+        let core = &session.style_reader();
         let based = allowed && self.scene.based() && self.last.is_some();
         let change = based.then(|| match EDITS {
             true => core.pending_change(),
@@ -905,9 +939,9 @@ where
         let mut numbers = before;
         // The comparison's own projection is the check's work, not the engine's.
         let counted = session.core().table_work().read();
-        let projection = self
-            .sites
-            .project::<EDITS>(session.core(), &self.entries, &mut numbers);
+        let projection =
+            self.sites
+                .project::<EDITS>(&session.style_reader(), &self.entries, &mut numbers);
         session.core().table_work().count(|c| *c = counted);
         let projection = match projection {
             Ok(p) => p,
@@ -955,5 +989,7 @@ mod failure_tests;
 mod fuzz_tests;
 #[cfg(test)]
 mod kept_tests;
+#[cfg(test)]
+mod routing_tests;
 #[cfg(all(test, debug_assertions))]
 mod work_tests;

@@ -557,6 +557,52 @@ fn a_stale_identifier_write_leaves_the_name_index() {
     assert_eq!(names.find("live"), Some(node));
 }
 
+#[test]
+fn a_refused_style_choice_preserves_the_snapshot_and_the_retry_delta() {
+    let mut session = exact_core::CoreSession::new(1);
+    let node = session.turn(|t| t.create_text("x")).unwrap();
+    let cold = session.take_revision().unwrap();
+    session.acknowledge(cold.epoch).unwrap();
+    let held = session.reader();
+    let bad = SlotId {
+        generation: node.generation + 1,
+        ..node
+    };
+    for (other, refused) in [(bad, true), (node, false)] {
+        let result = session.turn(|t| {
+            t.set_style_choice(node, 11, 4)?;
+            t.set_style_choice(other, 7, 1)
+        });
+        assert_eq!(result.is_err(), refused);
+        let read = session.reader().get(node).unwrap().properties;
+        assert_eq!(read.style_choice(11), (!refused).then_some(4));
+        assert_eq!(read.style_choice(7), (!refused).then_some(1));
+        assert_eq!(held.get(node).unwrap().properties.style_choice(11), None);
+        if refused {
+            assert!(session.take_revision().is_none());
+        }
+    }
+    let revision = session.take_revision().unwrap();
+    let actual = revision.delta.encode().unwrap();
+    let mut expected = vec![0x82];
+    for v in [node.slot, node.generation, 1] {
+        expected.extend(v.to_le_bytes());
+    }
+    expected.push(b'x');
+    // Bit 15 of the mask: a byte follows naming the choices (1) as what comes next.
+    expected.extend(0x8000u16.to_le_bytes());
+    expected.push(1);
+    expected.extend(2u32.to_le_bytes());
+    for (k, v) in [(7u16, 1u32), (11, 4)] {
+        expected.extend(k.to_le_bytes());
+        expected.extend(v.to_le_bytes());
+    }
+    assert_eq!(actual, expected);
+    session.acknowledge(revision.epoch).unwrap();
+    session.turn(|t| t.set_style_choice(node, 7, 1)).unwrap();
+    assert!(session.take_revision().is_none());
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn an_acknowledgement_reclaims_no_projection_rows_or_pages() {

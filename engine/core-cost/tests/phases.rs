@@ -68,6 +68,10 @@ const DIRECTORY_BYTES_A_NOTE: usize = 5;
 /// 4-byte counts of the intrinsic sizing keywords below it that a flex container consumes
 /// or no box reads, 176 bytes a node where it was 168, and a note has two boxes.
 const KEYWORD_BYTES_A_NOTE: usize = 16;
+/// The reading restated at 11,418: a layout row keeps its inherited inputs' consumers in one
+/// list and one inheriting neighbour on each side, where it kept a consumer and two
+/// neighbours, 12-byte slot references, for each of seven inputs, and a note has two boxes.
+const ROW_BYTES_A_NOTE: usize = 367;
 
 #[test]
 #[ignore = "release heap readings by phase at 10, 1,000 and 10,000 notes"]
@@ -91,7 +95,8 @@ fn notes_memory_by_phase() {
     let a_note = (large - small) / (10_000 - 10);
     println!("CORE a note after typing: {a_note} bytes");
     assert!(a_note <= CORE_BYTES_A_NOTE, "{a_note} bytes a note");
-    let grown = RESERVED_BYTES_A_NOTE + KEYWORD_BYTES_A_NOTE + DIRECTORY_BYTES_A_NOTE;
+    let grown =
+        RESERVED_BYTES_A_NOTE + KEYWORD_BYTES_A_NOTE + DIRECTORY_BYTES_A_NOTE - ROW_BYTES_A_NOTE;
     assert!(a_note <= grown, "{a_note} bytes a note, over {grown}");
 }
 

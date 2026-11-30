@@ -52,6 +52,8 @@ impl fmt::Debug for Text {
     }
 }
 
+#[path = "scene_delta_columns.rs"]
+pub mod columns;
 #[path = "scene_delta_properties.rs"]
 mod properties;
 pub use properties::{DisplayFields, Field, Operand, Properties, StringProperty};
@@ -868,15 +870,17 @@ impl SceneDelta {
                         bytes.extend_from_slice(&layout.text.weight.to_le_bytes());
                         let start = layout.text.start;
                         if start != Default::default() {
-                            bytes.push(
-                                u8::from(start.weight_said) | u8::from(start.leading_said) << 1,
-                            );
+                            bytes.push(u8::from(start.weight_said) | start.leading_flags());
                             bytes.extend_from_slice(&start.weight.to_le_bytes());
                             bytes.extend_from_slice(&start.leading.to_le_bytes());
                         }
+                        layout
+                            .text
+                            .face
+                            .encode(layout.text.ink_flags(), layout.dark, &mut bytes);
                     }
                     if let Some(frame) = layout.precise {
-                        for v in frame.0 {
+                        for v in frame.bits() {
                             bytes.extend_from_slice(&v.to_le_bytes());
                         }
                     }

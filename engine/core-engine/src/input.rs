@@ -136,9 +136,11 @@ where
             return None;
         }
         if self.publication.dirty() && self.plan.router.is_some() {
-            let tables =
-                self.sites
-                    .project::<EDITS>(s.core(), &self.entries, &mut self.numbers.clone());
+            let tables = self.sites.project::<EDITS>(
+                &s.style_reader(),
+                &self.entries,
+                &mut self.numbers.clone(),
+            );
             #[cfg(exact_native)]
             {
                 let mut producer = Producer::new(self.scene.session(), self.generation).ok()?;
@@ -304,7 +306,12 @@ where
         for slot in changed {
             writes.push(journal::write(self.plan, slot, session.slot(slot).unwrap()));
             if Some(slot) == self.plan.router {
-                (self.url, self.entries) = routing::projection::<DATA, ROUTES>(self.plan, session);
+                routing::reproject::<DATA, ROUTES>(
+                    self.plan,
+                    session,
+                    &mut self.url,
+                    &mut self.entries,
+                );
                 self.publication.changed(true);
             }
         }
