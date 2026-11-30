@@ -2,11 +2,10 @@ import { assertBunVersion } from '../../../web/bun-pin.mjs';
 assertBunVersion();
 // Run from the repository root with the wasm32 target installed.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { cargoArtifact } from '../../../scripts/artifact.mjs';
 import { brotliCompressSync } from 'node:zlib';
-import { assertNoOrderedMap, ledger, stripNames } from '../../../web/build-ledger.mjs';
+import { assertNoOrderedMap, demangle, ledger, stripNames } from '../../../web/build-ledger.mjs';
 import { inspectWasm } from '../../../../gpu/ring/tests/wasm-bytes.mjs';
 
 const explain = process.argv.includes('--ledger');
@@ -121,8 +120,8 @@ await assert.rejects(() => run(trap), WebAssembly.RuntimeError);
 
 const checked = await Promise.allSettled(artifacts.map(async ([name, named]) => {
   const accounting = inspectWasm(named);
-  const input = accounting.functions.map(f => f.name).join('\n') + '\n';
-  const names = execFileSync('c++filt', { input, encoding: 'utf8', maxBuffer: 32 << 20 }).trim().split('\n');
+  // The page's own demangling: a GNU demangler asked plainly adds a hash to each crate's name.
+  const names = demangle(accounting.functions.map(f => f.name));
   assert(names.some(n => n.includes('exact_game_core::')), 'expected demangled core symbols');
   assert(!names.some(n => /::flt2dec::|core::fmt::float::/.test(n)), `${name} links float formatting`);
   const { functions, rows } = ledger(named, accounting, names);
