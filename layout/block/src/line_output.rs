@@ -21,6 +21,20 @@ pub(super) struct LineOutput {
     cells: [usize; 2],
     /// The last glyphless or padded cell's font area.
     cell_extent_cache: Option<(usize, [U; 2])>,
+    /// Each positioned box on the line and its place's resolved bidi level,
+    /// with `BOXED` when an empty inline box stands before it on the line.
+    out_of_flow: HashMap<NodeKey, u32>,
+    /// An empty inline box has been met on the line.
+    boxed: bool,
+    /// The line holds only positioned boxes' places.
+    placeholders: bool,
+    /// The paragraph's direction on this line.
+    direction: Direction,
+    /// Whether the places below have been read.
+    places_read: bool,
+    /// The inline positions of the line's positioned boxes, in visual
+    /// order, read with it.
+    places: Vec<i32>,
 }
 
 /// The accumulated relative offset of each inline box of a paragraph, by
@@ -83,9 +97,27 @@ fn font_extents(style: &TextStyle, shaper: &mut impl Shaper) -> Result<[U; 2], U
         U::saturating_from_f64(f64::from(metrics.descent), Rounding::Ceil)?,
     ])
 }
+/// Marks a place an empty inline box stands before on its line.
+const BOXED: u32 = 1 << 8;
+
 impl LineOutput {
-    pub fn new(f: &mut BlockFrame, line: Line, mut offset: LayoutPoint, inline_shift: U) -> Self {
-        if !line.empty_inline_line {
+    /// `placeholders` says the line holds nothing but positioned boxes'
+    /// places: like a line of only empty inline boxes, it is a phantom line
+    /// (CSS 2 §9.4.2), zero-height and not in the flow.
+    pub fn new(
+        f: &mut BlockFrame,
+        mut line: Line,
+        mut offset: LayoutPoint,
+        inline_shift: U,
+        placeholders: bool,
+        direction: Direction,
+    ) -> Self {
+        let phantom = line.empty_inline_line || placeholders;
+        if placeholders {
+            line.height = Z;
+            line.baseline = Z;
+        }
+        if !phantom {
             f.adjoins = false;
             f.has_content = true;
             f.pending = MarginStrut::default();
@@ -93,15 +125,17 @@ impl LineOutput {
         }
         // A phantom line (CSS 2 §9.4.2: only empty inline boxes) is not in
         // the flow: the cursor and the pending margin stay as they were.
-        if !line.empty_inline_line {
+        if !phantom {
             f.cursor = LayoutSum::ZERO
                 .add_unit(offset.y)
                 .add_unit(line.block)
                 .add_unit(line.height);
         }
-        f.width = f.width.max(line.origin + line.used + inline_shift);
+        if !placeholders {
+            f.width = f.width.max(line.origin + line.used + inline_shift);
+        }
         offset.x = offset.x + inline_shift;
-        if !line.empty_inline_line {
+        if !phantom {
             f.baseline(
                 Some(line.baseline),
                 Some(line.baseline),
@@ -136,6 +170,12 @@ impl LineOutput {
             font_edges: None,
             cells: [usize::MAX; 2],
             cell_extent_cache: None,
+            out_of_flow: HashMap::new(),
+            boxed: false,
+            placeholders,
+            direction,
+            places_read: false,
+            places: Default::default(),
             line,
             offset,
             glyph: 0,
@@ -197,6 +237,7 @@ impl LineOutput {
         &mut self,
         prepared: &Prepared,
         box_edges: &HashMap<usize, Vec<(usize, [U; 2])>>,
+        fragments: &HashMap<NodeKey, FragmentId>,
         shaper: &mut impl Shaper,
     ) -> Result<bool, UnitDiagnostic> {
         let flow = &prepared.flow;
@@ -209,6 +250,17 @@ impl LineOutput {
         let [start, end] = self.cells;
         let stop = end.min(start + 128);
         for (i, cell) in flow.cells[start..stop].iter().enumerate() {
+            use exact_text::items::ItemKind as K;
+            self.boxed |= matches!(cell.kind, K::EmptyInline { .. });
+            // An atomic with no fragment of its own is a positioned box.
+            if let K::AtomicInline { node, .. } = cell.kind {
+                if !fragments.contains_key(&node) {
+                    let level = prepared.bidi.levels.get(start + i).copied().flatten();
+                    let level = u32::from(level.unwrap_or(prepared.bidi.base));
+                    let boxed = if self.boxed { BOXED } else { 0 };
+                    self.out_of_flow.insert(node, level | boxed);
+                }
+            }
             let style = &prepared.styles[cell.style];
             if style.vertical_align != VerticalAlign::Baseline {
                 continue;
@@ -272,8 +324,16 @@ impl LineOutput {
         shaper: &mut impl Shaper,
         _budget: &mut Budget,
     ) -> Result<bool, UnitDiagnostic> {
-        if !self.visit_cells(prepared, box_edges, shaper)? {
+        if !self.visit_cells(prepared, box_edges, fragments, shaper)? {
             return Ok(false);
+        }
+        #[cfg(all(test, debug_assertions))]
+        if f.place_excess == Some(crate::place_seed::Excess::Reread) {
+            self.places_read = false;
+            self.places.clear();
+        }
+        if !self.out_of_flow.is_empty() {
+            self.read_line_places(f, fragments);
         }
         let bytes = &mut f.lines;
         let line = &self.line;
@@ -339,7 +399,9 @@ impl LineOutput {
                 bytes.extend(n.raw().to_le_bytes());
             }
             bytes.extend((line.atomics.len() as u64).to_le_bytes());
-            self.publish_overflow(f, ctx);
+            if !self.placeholders {
+                self.publish_overflow(f, ctx);
+            }
         }
         let bytes = &mut f.lines;
         if let Some(a) = line.atomics.get(self.atomic) {
@@ -376,17 +438,97 @@ impl LineOutput {
                 }
                 f.place(ctx, id, at);
             } else {
+                let (static_position, static_writing) = self.static_position(f, ctx, a.node, pos);
                 f.pending_oof.push_back(OutOfFlow {
                     node: a.node,
-                    static_position: pos,
-                    static_writing: ctx.tree.style(ctx.node).writing,
+                    static_position,
+                    static_writing,
                     containing_block: None,
-                    static_rect: None,
+                    // Refused, if at all, when the box joined the run.
+                    static_rect: f.place_alignment(ctx, a.node).ok().flatten(),
                 });
             }
             self.atomic += 1;
         }
         Ok(self.atomic == line.atomics.len())
+    }
+
+    /// CSS 2.2 §10.3.7: the static position of a positioned box on this
+    /// line is the corner of its hypothetical box. An inline-level one sits
+    /// at its place in the line, at the line box's top, its inline start on
+    /// the side its resolved bidi level reads from. A block-level one starts
+    /// at the container's inline-start content edge, below the line when
+    /// in-flow content precedes it there, as the pinned browser places it.
+    fn static_position(
+        &self,
+        f: &BlockFrame,
+        ctx: &StepContext<'_>,
+        node: NodeKey,
+        at: LayoutPoint,
+    ) -> (LayoutPoint, Writing) {
+        let writing = ctx.tree.style(ctx.node).writing;
+        let top = self.offset.y + self.line.block;
+        if ctx.tree.style(node).hypothetical_inline && f.applies(BlockRule::InlineStaticPosition) {
+            let rtl = self
+                .out_of_flow
+                .get(&node)
+                .map_or(writing.direction == Direction::Rtl, |level| level % 2 == 1);
+            let direction = if rtl { Direction::Rtl } else { Direction::Ltr };
+            return (
+                point(at.x, top),
+                Writing {
+                    direction,
+                    ..writing
+                },
+            );
+        }
+        let x = match f.metrics.inner(0) {
+            Some(inner) if writing.direction == Direction::Rtl => f.metrics.start.x + inner,
+            _ => f.metrics.start.x,
+        };
+        // Preceded: the line's content reaches past the box's place on the
+        // line's inline-start side, read in visual order from that side, or
+        // an empty inline box stands before the place where the place
+        // reads in the line's direction: the box has a fragment on the
+        // line though no extent.
+        let start = self.offset.x + self.line.origin;
+        let rtl = self.direction == Direction::Rtl;
+        let boxed = f.applies(BlockRule::BoxBeforeBlockPlace)
+            && self
+                .out_of_flow
+                .get(&node)
+                .is_some_and(|l| l & BOXED != 0 && (l % 2 == 1) == rtl);
+        let preceded = !f.applies(BlockRule::BlockStaticPositionOnLine)
+            || boxed
+            || match self.direction {
+                Direction::Rtl => at.x < start + self.line.used,
+                Direction::Ltr => at.x > start,
+            };
+        let y = if preceded {
+            top + self.line.height
+        } else {
+            top
+        };
+        (point(x, y), writing)
+    }
+
+    /// The places of the line's positioned boxes, in visual order: one read
+    /// of the line's atomics, for a line that holds a positioned box.
+    fn read_line_places(&mut self, f: &mut BlockFrame, fragments: &HashMap<NodeKey, FragmentId>) {
+        if self.places_read {
+            return;
+        }
+        self.places_read = true;
+        #[cfg(debug_assertions)]
+        {
+            f.place_reads += self.line.atomics.len() as u32;
+        }
+        let _ = &f;
+        for a in &self.line.atomics {
+            if a.size.width == Z && !fragments.contains_key(&a.node) {
+                self.places.push(a.inline.raw());
+            }
+        }
     }
 
     fn publish_piece(
@@ -399,6 +541,15 @@ impl LineOutput {
         fragments: &HashMap<NodeKey, FragmentId>,
         shift: LayoutPoint,
     ) -> Result<Option<U>, UnitDiagnostic> {
+        // A positioned box's place on the line is no content of the culled
+        // box around it: it adds no rectangle (CSS 2.2 §10.3.7).
+        if piece.atomic.is_some()
+            && piece.extent_of.is_none()
+            && piece.width == Z
+            && self.places.binary_search(&piece.inline.raw()).is_ok()
+        {
+            return Ok(None);
+        }
         // A culled box's rectangle is its own text's content area, a
         // descendant box's border area or an atomic inline's border box; its
         // own padding and border are zero.
@@ -416,7 +567,7 @@ impl LineOutput {
             border.right = Z;
         }
         let (mut inline, mut width) = (piece.inline, piece.width);
-        let (top, height) = if self.line.empty_inline_line {
+        let (top, height) = if self.line.empty_inline_line || self.placeholders {
             (Z, Z)
         } else if let (Some([top, _]), Some(&id)) = (
             piece.atomic,

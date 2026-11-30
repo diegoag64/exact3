@@ -170,6 +170,23 @@ whose edges carry no preserved space. Every length reaches the engine in
 pixels, so no rule rewrites units. The pinned browser lays out `calc(p%)`
 as `p%` in every control with a percentage (`browser_` test).
 
+## Kept lists
+
+Two results are lists kept in the tree and compared row for row, so a
+control that changes sides fails by name.
+`data/controls-space-before-a-positioned-box-differing.tsv` judges every
+control of its family. Its header counts the controls that match, the ones
+with places that stand beside a differing place-free baseline (every place
+where the browser puts it, every other box differing exactly as the
+baseline does) and the ones that differ, by cause; each differing control
+is a row with its name, its cause and its first differing field.
+`data/block-seeds/` has one list for each rule a positioned box's place
+depends on: the controls that turn when a development build leaves the
+rule out, each with the edge that differs. A control that is unpublished
+or not read as frames under a seed fails the test, and a control that
+differs before the seed is not counted as turned.
+`EXACT_CONTROLS_REFRESH=1` rewrites a list from the current solver.
+
 ## Writers
 
 Both writers start from the browser's user-agent values: a `div` is a

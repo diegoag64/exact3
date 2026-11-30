@@ -603,7 +603,9 @@ fn refused(refusal: LayoutRefusal) -> CoreFault {
         LayoutRefusal::UnlinkedSolver(_) => Key::UnlinkedSolver,
         LayoutRefusal::UnsupportedSpace | LayoutRefusal::Busy => Key::Space,
         LayoutRefusal::UnsupportedFragmentation(_) => Key::Fragmentation,
-        LayoutRefusal::InvalidLength(_) => Key::Length,
+        // A sizing keyword only a flex container reads, on a box none reads it for, is a
+        // size the box cannot take. The core's styles carry no such keyword.
+        LayoutRefusal::InvalidLength(_) | LayoutRefusal::MisplacedFlexItemKeywords => Key::Length,
         LayoutRefusal::Leaf(_) => Key::Leaf,
         LayoutRefusal::UnknownNode => Key::Node,
     })

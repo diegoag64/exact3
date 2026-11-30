@@ -73,7 +73,7 @@ impl Admission {
     pub fn new(
         node: NodeKey,
         s: &BoxStyle,
-        c: Container,
+        c: &Container,
         space: &ConstraintSpace,
         calc: &CalcTable,
     ) -> Self {
@@ -100,7 +100,7 @@ impl Admission {
         node: NodeKey,
         parent: &BoxStyle,
         s: &BoxStyle,
-        c: Container,
+        c: &Container,
         calc: &CalcTable,
     ) -> Result<(), UnitDiagnostic> {
         self.grows += factor(s.flex_grow);
@@ -113,7 +113,7 @@ impl Admission {
         let swapped = usize::from(vertical(s.writing) != vertical(c.writing));
         let a = c.main ^ swapped;
         let p = physical(a, s.writing);
-        let basis = c.basis();
+        let basis = c.item_basis();
         let align_prop = if s.align_self == AlignSelf::Auto {
             "align-items"
         } else {
@@ -228,7 +228,7 @@ pub fn diagnose_fast_path_exit(
     let s = tree.style(node);
     let calc = tree.calc_table();
     let c = Container::new(s, space, calc)?;
-    let mut admission = Admission::new(node, s, c, space, calc);
+    let mut admission = Admission::new(node, s, &c, space, calc);
     let mut children = BoxChildren::new(node);
     let mut known = Some(Bases::default());
     let mut outer = LayoutSum::ZERO;
@@ -238,9 +238,9 @@ pub fn diagnose_fast_path_exit(
         if let Some(key) = child {
             let item = tree.style(key);
             if in_flow(item) {
-                admission.item(key, s, item, c, calc)?;
+                admission.item(key, s, item, &c, calc)?;
                 if let Some(bases) = known.as_mut() {
-                    let metrics = Item::new(key, s, item, c, calc)?;
+                    let metrics = Item::new(key, s, item, &c, calc)?;
                     if let Some(base) = metrics.base {
                         bases.add(key, base, item);
                         let gap = if count == 0 {
@@ -249,7 +249,7 @@ pub fn diagnose_fast_path_exit(
                             i64::from(c.gap[c.main].raw())
                         };
                         extras += gap
-                            + metrics.margin_sum(c, c.main)
+                            + metrics.margin_sum(&c, c.main)
                             + i64::from(metrics.metrics.edges[metrics.axis].raw());
                         outer = outer.add_unit(base.max(ZERO));
                     } else {

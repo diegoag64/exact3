@@ -70,6 +70,9 @@ pub(crate) struct Seeds {
     /// Lays each round out twice, the second time as the reading.
     #[cfg(all(test, debug_assertions))]
     pub repeat_round: bool,
+    /// Builds every block frame without this rule: a seed that deletes it.
+    #[cfg(all(test, debug_assertions))]
+    pub omitted: Option<exact_layout_block::BlockRule>,
 }
 
 #[cfg(test)]
@@ -326,6 +329,8 @@ fn lay_out(
         aligned = false;
     }
     let clamps = Rc::new(clamps);
+    #[cfg(all(test, debug_assertions))]
+    let omitted = seeds.omitted;
     let clamp_sizes = exact_layout_block::ClampSizes::default();
     let registry = registry.with_configured_factory(move |question| {
         let measured = measurements
@@ -334,6 +339,11 @@ fn lay_out(
         // The alignment rules are linked only for a tree that asks for them.
         let block = move |kind: &QuestionKind| -> Box<dyn SolverFrame> {
             let frame = exact_layout_block::BlockFrame::new(kind);
+            #[cfg(all(test, debug_assertions))]
+            let frame = match omitted {
+                Some(rule) => frame.omitting(rule),
+                None => frame,
+            };
             let frame = if aligned {
                 frame.with_block_alignment()
             } else {
@@ -1180,7 +1190,10 @@ fn shape(request: &ShapeRequest<'_>) -> Result<ShapedRun, String> {
             unsafe_to_concat: None,
         });
     }
-    if !target.is_ascii() {
+    // The hyphen a taken soft hyphen draws is one em in the pinned face,
+    // like every glyph the corpus draws (the soft-hyphen controls of the
+    // space-before-a-positioned-box family measure it).
+    if !target.chars().all(|c| c.is_ascii() || c == '\u{2010}') {
         return Err(format!(
             "the corpus shapes only single-em ASCII glyphs, got {target:?}"
         ));

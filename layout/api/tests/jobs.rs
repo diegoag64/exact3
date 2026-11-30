@@ -447,3 +447,148 @@ fn vertical_contents_counts_only_text_that_produces_a_box() {
     start(&mut job, root);
     run(&mut job);
 }
+
+#[test]
+fn moving_an_intrinsic_keyword_between_formatting_contexts_updates_admission() {
+    let flex = BoxStyle {
+        display: Display::Flex,
+        ..Default::default()
+    };
+    let wrapper = BoxStyle {
+        display: Display::Contents,
+        ..Default::default()
+    };
+    let mut style = BoxStyle::default();
+    style
+        .flex_item_keywords
+        .set_basis(Some(IntrinsicSizeKeyword::FitContent));
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, flex.clone());
+    let group = tree.insert(Some(root), wrapper.clone());
+    let item = tree.insert(Some(group), style);
+    let block = tree.insert(Some(root), BoxStyle::default());
+    let mut job = LayoutJob::new(
+        1,
+        1,
+        tree,
+        SolverRegistry::new(|_, _| Err(LayoutRefusal::UnlinkedSolver("test"))),
+    );
+    let check = |job: &mut LayoutJob, expected| {
+        assert_eq!(
+            job.start(root, ConstraintSpace::default(), Solver::Block),
+            Err(expected)
+        );
+    };
+    let accepted_context = LayoutRefusal::UnlinkedSolver("test");
+    let refused_context = LayoutRefusal::MisplacedFlexItemKeywords;
+    check(&mut job, accepted_context);
+    job.write(move |tree| tree.reparent(group, block, 0));
+    check(&mut job, refused_context);
+    job.write(move |tree| tree.set_style(block, flex));
+    check(&mut job, accepted_context);
+    job.write(move |tree| tree.set_style(group, BoxStyle::default()));
+    check(&mut job, refused_context);
+    job.write(move |tree| tree.remove(item));
+    check(&mut job, accepted_context);
+}
+
+/// Edits made in place keep the same count as the whole-tree edits, and an undone
+/// edit gives back the verdict that held before it.
+#[test]
+fn an_intrinsic_keyword_edited_in_place_updates_admission_and_undoing_restores_it() {
+    let flex = BoxStyle {
+        display: Display::Flex,
+        ..Default::default()
+    };
+    let wrapper = BoxStyle {
+        display: Display::Contents,
+        ..Default::default()
+    };
+    let mut keyword = BoxStyle::default();
+    keyword
+        .flex_item_keywords
+        .set_basis(Some(IntrinsicSizeKeyword::FitContent));
+    let mut job = LayoutJob::new(
+        1,
+        1,
+        SimpleTree::default(),
+        SolverRegistry::new(|_, _| Err(LayoutRefusal::UnlinkedSolver("test"))),
+    );
+    let root = job.txn_insert(None, flex.clone());
+    let group = job.txn_insert(Some(root), wrapper);
+    let item = job.txn_insert(Some(group), keyword.clone());
+    let block = job.txn_insert(Some(root), BoxStyle::default());
+    let stray = job.txn_insert(None, keyword.clone());
+    let read = LayoutRefusal::UnlinkedSolver("test");
+    let unread = LayoutRefusal::MisplacedFlexItemKeywords;
+    let check = |job: &mut LayoutJob, expected: &LayoutRefusal| {
+        assert_eq!(
+            job.start(root, ConstraintSpace::default(), Solver::Block),
+            Err(expected.clone())
+        );
+    };
+    check(&mut job, &read);
+    type Edit = Box<dyn Fn(&mut LayoutJob)>;
+    let edits: [(Edit, &LayoutRefusal); 6] = [
+        (
+            Box::new(move |job| job.txn_reparent(group, block, 0)),
+            &unread,
+        ),
+        (
+            Box::new({
+                let flex = flex.clone();
+                move |job| job.txn_set_style(block, flex.clone())
+            }),
+            &read,
+        ),
+        (
+            Box::new(move |job| job.txn_set_style(group, BoxStyle::default())),
+            &unread,
+        ),
+        (
+            Box::new(move |job| {
+                job.txn_remove_one(item);
+            }),
+            &read,
+        ),
+        (
+            Box::new(move |job| job.txn_reparent(stray, group, 0)),
+            &unread,
+        ),
+        (
+            Box::new({
+                let keyword = keyword.clone();
+                move |job| {
+                    job.txn_set_style(group, flex.clone());
+                    job.txn_insert(Some(group), keyword.clone());
+                }
+            }),
+            &read,
+        ),
+    ];
+    let mut before = &read;
+    for (edit, after) in &edits {
+        job.begin_txn();
+        edit(&mut job);
+        job.rollback_txn();
+        check(&mut job, before);
+        job.begin_txn();
+        edit(&mut job);
+        job.commit_txn();
+        check(&mut job, after);
+        before = after;
+    }
+    // The same edits made on the tree itself.
+    job.write(move |tree| tree.set_style_local(group, BoxStyle::default(), &mut Vec::new()));
+    check(&mut job, &unread);
+    job.write(move |tree| {
+        for key in [tree.children(group)[1], stray] {
+            tree.remove_one_local(key, &mut Vec::new());
+        }
+    });
+    check(&mut job, &read);
+    job.write(move |tree| {
+        tree.insert_local(Some(group), keyword, &mut Vec::new());
+    });
+    check(&mut job, &unread);
+}

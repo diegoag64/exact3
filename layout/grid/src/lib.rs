@@ -46,7 +46,6 @@ enum Pending {
     Layout(usize, ItemGeometry),
     PositionedIntrinsic(Positioned),
     PositionedLayout(Positioned),
-    StaticMeasurement(Positioned),
 }
 
 #[derive(Default)]
@@ -531,13 +530,25 @@ impl GridFrame {
             + area.margin[0][0].unwrap_or_default()
             + area.margin[0][1].unwrap_or_default();
         let contributions = self.inline_contributions.get_mut(&index).unwrap();
-        let mut contribution = contributions.initial;
-        if minimum > contribution.min_content || minimum > contribution.minimum {
-            contribution.min_content = contribution.min_content.max(minimum);
-            contribution.max_content = contribution.max_content.max(minimum);
-            if contribution.cap_automatic_minimum {
-                contribution.minimum = contribution.minimum.max(minimum);
-            }
+        let initial = contributions.initial;
+        // The block size the row gives decides the inline size, so the
+        // transfer is the contribution at either content keyword. Only an
+        // automatic minimum holds it at the content's own minimum (CSS
+        // Sizing 4 §5.1; the pinned browser's grid-ratio-heights controls).
+        let mut contribution = initial;
+        if initial.cap_automatic_minimum {
+            contribution.min_content = initial.min_content.max(minimum);
+            contribution.minimum = initial.minimum.max(minimum);
+        } else {
+            contribution.min_content = minimum;
+        }
+        contribution.max_content = contribution.min_content;
+        if (
+            contribution.min_content,
+            contribution.max_content,
+            contribution.minimum,
+        ) != (initial.min_content, initial.max_content, initial.minimum)
+        {
             contributions.revised = Some((self.intrinsic_min.is_some(), contribution));
             self.repeat_columns = true;
         }
@@ -793,15 +804,8 @@ impl GridFrame {
         }
         let position = Positioned::new(ctx, geometry, size, node, inherited, establishes, edges)?;
         if !contains {
-            if !position.needs_static_size(style) {
-                self.out_of_flow
-                    .push(position.static_entry(LayoutSize::default()));
-                return Ok(None);
-            }
-            let step =
-                Self::child_question(ctx, node, QuestionKind::Measure(position.space.clone()));
-            self.pending = Some(Pending::StaticMeasurement(position));
-            return Ok(Some(step));
+            self.out_of_flow.push(position.static_entry());
+            return Ok(None);
         }
         if position.needs_intrinsic(style) {
             let sp = &position.space;
@@ -936,13 +940,6 @@ impl GridFrame {
                             panic!("grid child layout returned intrinsic sizes")
                         };
                         self.record_layout(ctx, index, geometry, id);
-                    }
-                    Pending::StaticMeasurement(position) => {
-                        let FrameAnswer::Layout(id) = answer else {
-                            unreachable!("static position measurement returns a fragment")
-                        };
-                        self.out_of_flow
-                            .push(position.static_entry(ctx.arena.get(id).size));
                     }
                     Pending::PositionedIntrinsic(mut position) => {
                         let FrameAnswer::Intrinsic(sizes) = answer else {

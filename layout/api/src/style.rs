@@ -287,6 +287,43 @@ pub struct GridItemStyle {
     pub justify_self: GridAlignment,
     pub align_self: GridAlignment,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum IntrinsicSizeKeyword {
+    MinContent = 1,
+    MaxContent,
+    FitContent,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FlexItemKeywords(u8);
+
+impl FlexItemKeywords {
+    fn get(self, shift: u8) -> Option<IntrinsicSizeKeyword> {
+        match self.0 >> shift & 3 {
+            1 => Some(IntrinsicSizeKeyword::MinContent),
+            2 => Some(IntrinsicSizeKeyword::MaxContent),
+            3 => Some(IntrinsicSizeKeyword::FitContent),
+            _ => None,
+        }
+    }
+    fn set(&mut self, shift: u8, value: Option<IntrinsicSizeKeyword>) {
+        self.0 = (self.0 & !(3 << shift)) | (value.map_or(0, |k| k as u8) << shift);
+    }
+    pub fn preferred(self, axis: usize) -> Option<IntrinsicSizeKeyword> {
+        self.get([0, 2][axis])
+    }
+    pub fn set_preferred(&mut self, axis: usize, value: Option<IntrinsicSizeKeyword>) {
+        self.set([0, 2][axis], value);
+    }
+    pub fn basis(self) -> Option<IntrinsicSizeKeyword> {
+        self.get(4)
+    }
+    pub fn set_basis(&mut self, value: Option<IntrinsicSizeKeyword>) {
+        self.set(4, value);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoxStyle {
     pub display: Display,
@@ -294,6 +331,11 @@ pub struct BoxStyle {
     pub box_sizing: BoxSizing,
     pub leaf_sizing: crate::LeafSizing,
     pub position: Position,
+    /// An absolutely positioned box whose display before blockification
+    /// (CSS Display 3 §2.7) was inline-level: its hypothetical static box is
+    /// inline content, placed in a line (CSS 2.2 §10.3.7). False for every
+    /// other box.
+    pub hypothetical_inline: bool,
     pub size: [LengthValue; 2],
     pub min_size: [LengthValue; 2],
     pub max_size: [LengthValue; 2],
@@ -311,6 +353,7 @@ pub struct BoxStyle {
     pub flex_grow: f32,
     pub flex_shrink: f32,
     pub flex_basis: LengthValue,
+    pub flex_item_keywords: FlexItemKeywords,
     pub justify_content: JustifyContent,
     pub align_items: AlignItems,
     pub align_self: AlignSelf,
@@ -330,6 +373,7 @@ pub struct BoxStyle {
     pub resolved_deps: SubtreeDeps,
 }
 impl Default for BoxStyle {
+    #[inline]
     fn default() -> Self {
         Self {
             display: Display::default(),
@@ -337,6 +381,7 @@ impl Default for BoxStyle {
             box_sizing: BoxSizing::default(),
             leaf_sizing: Default::default(),
             position: Position::default(),
+            hypothetical_inline: false,
             size: [LengthValue::Auto; 2],
             min_size: [LengthValue::Auto; 2],
             max_size: [LengthValue::Auto; 2],
@@ -353,6 +398,7 @@ impl Default for BoxStyle {
             flex_grow: 0.,
             flex_shrink: 1.,
             flex_basis: LengthValue::Auto,
+            flex_item_keywords: FlexItemKeywords::default(),
             justify_content: JustifyContent::Normal,
             align_items: AlignItems::Normal,
             align_self: AlignSelf::Auto,
@@ -627,6 +673,7 @@ struct TreeNode {
     epoch: Epoch,
     deps: SubtreeDeps,
     vertical_boxes: u32,
+    keyword_children: KeywordUses,
     /// The style of the node's anonymous text box, made when first read: a tree whose
     /// texts are all measured leaves never reads one.
     anonymous: std::cell::OnceCell<Box<BoxStyle>>,
@@ -639,6 +686,38 @@ fn computed(style: impl Into<std::rc::Rc<BoxStyle>>) -> std::rc::Rc<BoxStyle> {
         std::rc::Rc::make_mut(&mut style).overflow = overflow;
     }
     style
+}
+/// Uses exported through display:contents, and uses already inside a box that
+/// cannot consume them. A flex formatting context consumes its in-flow items.
+#[derive(Default, Copy, Clone, PartialEq)]
+struct KeywordUses {
+    items: u32,
+    unread: u32,
+}
+impl TreeNode {
+    // One body for the edits that read it: the count is kept by every edit of the
+    // tree and each undo, and a tree with no keyword pays for it in code alone.
+    #[inline(never)]
+    fn keyword_uses(&self) -> KeywordUses {
+        let mut uses = self.keyword_children;
+        let authored = u32::from(self.style.flex_item_keywords != FlexItemKeywords::default());
+        match self.style.display {
+            Display::Contents => {
+                uses.unread += authored;
+                return uses;
+            }
+            Display::Flex | Display::InlineFlex => (),
+            _ => uses.unread += uses.items,
+        }
+        uses.items = authored;
+        if self.style.display == Display::None
+            || matches!(self.style.position, Position::Fixed | Position::Absolute)
+        {
+            uses.unread += uses.items;
+            uses.items = 0;
+        }
+        uses
+    }
 }
 fn vertical_box(style: &BoxStyle, text: &str, white_space: WhiteSpace) -> u32 {
     u32::from(
@@ -780,6 +859,7 @@ impl SimpleTree {
         let n = TreeNode {
             vertical_boxes,
             parent,
+            keyword_children: KeywordUses::default(),
             children: vec![],
             anonymous: std::cell::OnceCell::new(),
             style,
@@ -802,6 +882,11 @@ impl SimpleTree {
         };
         if let Some(p) = parent {
             self.node_mut(p).children.push(key);
+            self.adjust_keywords(
+                Some(p),
+                KeywordUses::default(),
+                self.node(key).keyword_uses(),
+            );
             self.adjust_vertical(Some(p), 0, vertical_boxes);
             self.adjust_crossed(Some(p), SubtreeDeps::default(), deps, crossed);
             self.touch_local(p);
@@ -824,12 +909,14 @@ impl SimpleTree {
         let old = self.style(k).dependencies(&self.calc);
         let new = style.dependencies(&self.calc);
         let visible = self.vertical_boxes(k);
+        let keywords = self.node(k).keyword_uses();
         let node = self.node_mut(k);
         node.vertical_boxes = node.vertical_boxes
             - vertical_box(&node.style, &node.text, node.text_style.white_space)
             + vertical_box(&style, &node.text, node.text_style.white_space);
         node.anonymous = std::cell::OnceCell::new();
         node.style = style;
+        self.adjust_keywords(self.parent(k), keywords, self.node(k).keyword_uses());
         let new_visible = self.vertical_boxes(k);
         if visible != new_visible {
             self.adjust_vertical(self.parent(k), visible, new_visible);
@@ -881,6 +968,11 @@ impl SimpleTree {
         if let Some(old_p) = self.parent(k) {
             self.node_mut(old_p).children.retain(|&child| child != k);
             if !same_parent {
+                self.adjust_keywords(
+                    Some(old_p),
+                    self.node(k).keyword_uses(),
+                    KeywordUses::default(),
+                );
                 self.adjust_vertical(Some(old_p), self.vertical_boxes(k), 0);
                 self.adjust_crossed(Some(old_p), *self.deps(k), SubtreeDeps::default(), crossed);
                 self.touch_local(old_p);
@@ -889,6 +981,7 @@ impl SimpleTree {
         self.node_mut(k).parent = Some(p);
         self.node_mut(p).children.insert(index, k);
         if !same_parent {
+            self.adjust_keywords(Some(p), KeywordUses::default(), self.node(k).keyword_uses());
             self.adjust_vertical(Some(p), 0, self.vertical_boxes(k));
             self.adjust_crossed(Some(p), SubtreeDeps::default(), *self.deps(k), crossed);
         }
@@ -899,6 +992,7 @@ impl SimpleTree {
     pub fn remove_one_local(&mut self, k: NodeKey, crossed: &mut Vec<NodeKey>) -> Vec<NodeKey> {
         if let Some(p) = self.parent(k) {
             self.node_mut(p).children.retain(|&child| child != k);
+            self.adjust_keywords(Some(p), self.node(k).keyword_uses(), KeywordUses::default());
             self.adjust_vertical(Some(p), self.vertical_boxes(k), 0);
             self.adjust_crossed(Some(p), *self.deps(k), SubtreeDeps::default(), crossed);
             self.touch_local(p);
@@ -923,6 +1017,26 @@ impl SimpleTree {
             removed.push(k);
         }
         children
+    }
+    pub(crate) fn has_unread_keywords(&self, root: NodeKey) -> bool {
+        !root.is_anonymous_text() && self.node(root).keyword_uses() != KeywordUses::default()
+    }
+    fn adjust_keywords(
+        &mut self,
+        mut parent: Option<NodeKey>,
+        mut old: KeywordUses,
+        mut new: KeywordUses,
+    ) {
+        while old != new {
+            let Some(key) = parent else { break };
+            let node = self.node_mut(key);
+            let before = node.keyword_uses();
+            node.keyword_children.items = node.keyword_children.items - old.items + new.items;
+            node.keyword_children.unread = node.keyword_children.unread - old.unread + new.unread;
+            old = before;
+            new = node.keyword_uses();
+            parent = node.parent;
+        }
     }
     pub(crate) fn vertical_boxes(&self, k: NodeKey) -> u32 {
         if k.is_anonymous_text() {
@@ -963,6 +1077,7 @@ impl SimpleTree {
         let deps = style.dependencies(&self.calc);
         let vertical_boxes = vertical_box(&style, "", WhiteSpace::Normal);
         let n = TreeNode {
+            keyword_children: KeywordUses::default(),
             vertical_boxes,
             parent,
             children: vec![],
@@ -987,6 +1102,11 @@ impl SimpleTree {
         };
         if let Some(p) = parent {
             self.node_mut(p).children.push(key);
+            self.adjust_keywords(
+                Some(p),
+                KeywordUses::default(),
+                self.node(key).keyword_uses(),
+            );
             self.adjust_vertical(Some(p), 0, vertical_boxes);
             self.adjust(Some(p), SubtreeDeps::default(), deps);
             self.touch(p);
@@ -998,12 +1118,14 @@ impl SimpleTree {
         let old = self.style(k).dependencies(&self.calc);
         let new = style.dependencies(&self.calc);
         let visible = self.vertical_boxes(k);
+        let keywords = self.node(k).keyword_uses();
         let node = self.node_mut(k);
         node.vertical_boxes = node.vertical_boxes
             - vertical_box(&node.style, &node.text, node.text_style.white_space)
             + vertical_box(&style, &node.text, node.text_style.white_space);
         node.anonymous = std::cell::OnceCell::new();
         node.style = style;
+        self.adjust_keywords(self.parent(k), keywords, self.node(k).keyword_uses());
         self.adjust_vertical(self.parent(k), visible, self.vertical_boxes(k));
         self.adjust(Some(k), old, new);
         self.touch(k);
@@ -1055,6 +1177,7 @@ impl SimpleTree {
     fn detach(&mut self, k: NodeKey) {
         if let Some(p) = self.parent(k) {
             self.node_mut(p).children.retain(|&child| child != k);
+            self.adjust_keywords(Some(p), self.node(k).keyword_uses(), KeywordUses::default());
             self.adjust_vertical(Some(p), self.vertical_boxes(k), 0);
             self.adjust(Some(p), *self.deps(k), SubtreeDeps::default());
             self.touch(p);
@@ -1072,6 +1195,7 @@ impl SimpleTree {
         self.detach(k);
         self.node_mut(k).parent = Some(p);
         self.node_mut(p).children.insert(index, k);
+        self.adjust_keywords(Some(p), KeywordUses::default(), self.node(k).keyword_uses());
         self.adjust_vertical(Some(p), 0, self.vertical_boxes(k));
         self.adjust(Some(p), SubtreeDeps::default(), *self.deps(k));
         self.touch(p);

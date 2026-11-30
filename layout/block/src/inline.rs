@@ -52,6 +52,10 @@ pub(crate) struct Paragraph {
     /// A deferred float being laid out, and whether the line job restarts
     /// after it.
     placing: Option<(Child, bool)>,
+    /// The run was opened by its first box, which it takes whatever follows.
+    opener: bool,
+    /// In-flow inline content has been met in the run.
+    inline_met: bool,
 }
 pub(crate) enum InlineStep {
     Work(FrameStep),
@@ -149,6 +153,8 @@ impl Paragraph {
             deferred: Default::default(),
             placing: None,
             balanced: None,
+            opener: text.is_none(),
+            inline_met: text.is_some(),
         };
         if let Some(node) = text {
             p.anonymous_text(ctx, node);
@@ -195,11 +201,25 @@ impl Paragraph {
         }
         match f.peek(ctx) {
             FlowChild::Box(n) => {
-                if !is_inline(ctx.tree.style(n)) && ctx.tree.style(n).display != Display::None {
+                // A positioned box of either level is in the run whose
+                // in-flow inline content stands before it or follows it:
+                // its hypothetical static box sits on a line (CSS 2.2
+                // §10.3.7).
+                let s = ctx.tree.style(n);
+                let placed = positioned(s)
+                    && (std::mem::take(&mut self.opener)
+                        || (self.inline_met && f.applies(BlockRule::InlineBeforePlaceKeepsIt))
+                        || f.inline_follows(ctx));
+                if !is_inline(s) && !placed && s.display != Display::None {
                     return FlowChild::End;
                 }
+                self.inline_met |= is_inline(s);
                 f.bump();
                 FlowChild::Box(n)
+            }
+            FlowChild::Text(n) => {
+                self.inline_met = true;
+                FlowChild::Text(n)
             }
             other => other,
         }
@@ -276,6 +296,7 @@ impl Paragraph {
                 height: h,
                 baseline: base,
                 vertical_align: self.styles[style].vertical_align,
+                out_of_flow: false,
             };
             self.items
                 .push(kind(w), self.source..self.source + 1, style);
@@ -326,6 +347,9 @@ impl Paragraph {
             self.styles.push(text_style);
             if positioned(s) {
                 if !f.intrinsic() {
+                    if let Err(refusal) = f.place_alignment(ctx, n) {
+                        return Ok(Some(FrameStep::Refuse(refusal)));
+                    }
                     self.push(
                         ItemKind::AtomicInline {
                             node: n,
@@ -333,6 +357,7 @@ impl Paragraph {
                             height: Z,
                             baseline: Z,
                             vertical_align: VerticalAlign::Baseline,
+                            out_of_flow: f.applies(BlockRule::SpaceBeforePlaceTrails),
                         },
                         style,
                     );
@@ -522,6 +547,8 @@ impl Paragraph {
                 }),
                 direction: ctx.tree.style(ctx.node).writing.direction,
                 vertical_calc: self.vertical_calc.as_slice().into(),
+                #[cfg(debug_assertions)]
+                omitted: f.omitted_place(),
                 ..Default::default()
             };
             let items = if self.min_pass {
@@ -657,11 +684,25 @@ impl Paragraph {
                         } else {
                             Z
                         };
+                        // Only positioned boxes' places: no glyph, no forced
+                        // break, no box of its own on the line.
+                        let placeholders = f.applies(BlockRule::PlaceholderPhantomLine)
+                            && !line.forced
+                            && line.glyphs.is_empty()
+                            && !line.atomics.is_empty()
+                            && line
+                                .atomics
+                                .iter()
+                                .all(|a| !self.fragments.contains_key(&a.node))
+                            && line.pieces.iter().all(|piece| piece.atomic.is_some());
+                        let direction = p.line_direction(&line);
                         self.emit = Some(crate::line_output::LineOutput::new(
                             f,
                             line,
                             self.start,
                             inline_shift,
+                            placeholders,
+                            direction,
                         ));
                     }
                 }

@@ -97,6 +97,11 @@ pub(super) struct PaintJob {
     first: usize,
     fit_end: usize,
     ink_end: usize,
+    /// Where the line's trailing white space, and the out-of-flow places
+    /// among it, begin.
+    places: usize,
+    /// The byte after the soft hyphen the line ends at, when it takes one.
+    hyphen_end: Option<usize>,
     cursor: usize,
     run: usize,
     run_start: usize,
@@ -142,6 +147,14 @@ pub(super) struct PaintJob {
     alignment_lookups: usize,
     #[cfg(test)]
     justification_corrections: usize,
+    /// Cells read to find the white space that trails before the places
+    /// that end the line.
+    #[cfg(test)]
+    place_reads: usize,
+    /// Cells the constructor read to find where the line's content, its
+    /// trailing white space and its last places end, not yet paid for: the
+    /// job's first steps pay one each. A paragraph with no place reads none.
+    walked: usize,
     /// The seed for the lookup count: a lookup at every cell of every box.
     #[cfg(test)]
     lookup_every_cell: bool,
@@ -177,7 +190,72 @@ impl PaintJob {
     ) -> Self {
         let end = p.flow.index(b.byte);
         let first = p.trim_start[start].min(end);
-        let fit_end = p.trim_end[end].max(first);
+        // An out-of-flow box's place is no content of its line: white space
+        // that would trail without it trails before it (CSS Text 3 §4.1.3).
+        // The place stays on the line only where that space fits, so the
+        // measure counts the space and the painted line does not. The line's
+        // content ends before the last run of trailing white space and
+        // places, however they alternate.
+        let mut fit_end = end;
+        let mut space = false;
+        #[cfg(test)]
+        let mut place_reads = 0;
+        // The three walks below read cells only in a paragraph that has a
+        // place, each cell of the line at most once a walk, and the job
+        // pays for every read as its first steps.
+        let placed = p.flow.has_place;
+        let mut walked = 0;
+        loop {
+            let trimmed = p.trim_end[fit_end].max(first);
+            space |= trimmed < fit_end;
+            let mut content = trimmed;
+            while placed && content > first && p.flow.cells[content - 1].kind.place() {
+                content -= 1;
+            }
+            let reads = trimmed - content + usize::from(placed && content > first);
+            walked += reads;
+            #[cfg(test)]
+            {
+                place_reads += reads;
+            }
+            fit_end = content;
+            // No place stepped over: nothing before this trails.
+            if content == trimmed {
+                break;
+            }
+        }
+        // White space the line keeps is still its trailing white space when
+        // the line is reordered (UAX #9 L1), and a place among it does not
+        // end it. With no place, the visual order finds it unaided.
+        let mut places = fit_end;
+        while placed
+            && places > first
+            && (p.flow.cells[places - 1].kind.place()
+                || matches!(p.flow.cells[places - 1].ch, ' ' | '\t'))
+        {
+            places -= 1;
+        }
+        walked += fit_end - places + usize::from(placed && places > first);
+        // A soft hyphen taken at the line's end shows its hyphen whatever
+        // places follow it on the line.
+        let mut hyphen_end = None;
+        if b.byte < p.flow.text.len() {
+            let mut last = end;
+            let past = placed && p.settings.applies(PlaceRule::SoftHyphen);
+            while past && last > start && p.flow.cells[last - 1].kind.place() {
+                last -= 1;
+            }
+            walked += end - last + usize::from(past && last > start);
+            if last > start && p.flow.cells[last - 1].ch == '\u{ad}' {
+                hyphen_end = Some(p.flow.byte(last));
+            }
+        }
+        // With no white space before them and no hyphen drawn there, the
+        // places that end the line keep their positions in its content: an
+        // inline box around one has a piece there.
+        if !space && hyphen_end.is_none() {
+            fit_end = p.trim_end[end].max(first);
+        }
         let leading_and_trailing = p.styles[0].white_space == WhiteSpace::BreakSpaces
             && fit_end > first
             && p.flow.cells[first].ch == ' '
@@ -194,6 +272,8 @@ impl PaintJob {
             end,
             first,
             fit_end,
+            places,
+            hyphen_end,
             ink_end: end,
             cursor: 0,
             run: p
@@ -241,6 +321,9 @@ impl PaintJob {
             #[cfg(test)]
             justification_corrections: 0,
             #[cfg(test)]
+            place_reads,
+            walked,
+            #[cfg(test)]
             lookup_every_cell: false,
         }
     }
@@ -256,6 +339,10 @@ impl PaintJob {
                 #[cfg(test)]
                 {
                     self.steps += 1;
+                }
+                if self.walked > 0 {
+                    self.walked -= 1;
+                    continue;
                 }
                 if self.step(p, shaper) {
                     return Poll::Ready(self.finish(p));
@@ -282,7 +369,9 @@ impl PaintJob {
             Phase::Trim => {
                 if self.ink_end > self.fit_end {
                     let c = &p.flow.cells[self.ink_end - 1];
+                    // A place is passed whatever its own `white-space`.
                     if c.kind == ItemKind::ForcedBreak
+                        || (c.kind.place() && p.settings.applies(PlaceRule::TrailingTrim))
                         || whitespace::phase_two(p.styles[c.style].white_space)
                             != whitespace::Trailing::Hang
                     {
@@ -575,9 +664,7 @@ impl PaintJob {
         let edges = Edges {
             join_start: joining && joined(range.start),
             join_end: joining && joined(range.end),
-            hyphen: range.end == self.b.byte
-                && self.b.byte < p.flow.text.len()
-                && p.flow.text[..self.b.byte].ends_with('\u{ad}'),
+            hyphen: Some(range.end) == self.hyphen_end,
         };
         self.phase = match cache.line_source(
             &p.styles[cache.run.style],
@@ -735,10 +822,22 @@ impl PaintJob {
             let [first, last] = widths.map(|v| unit(v, Rounding::Ceil).to_f64());
             self.justification_edges = Some([self.x + first, self.x + first + last]);
         }
-        let hyphen =
-            self.b.byte < p.flow.text.len() && p.flow.text[..self.b.byte].ends_with('\u{ad}');
         self.phase = Phase::Visual(
-            bidi::VisualOrder::new(self.start..self.end, base, hyphen).with_paint_positions(),
+            bidi::VisualOrder::new(self.start..self.end, base, self.hyphen_end.is_some())
+                .with_paint_positions(p.settings.applies(PlaceRule::RemovedBesideNext))
+                // White space the line keeps before or among the places
+                // that end it is the line's trailing white space (UAX #9
+                // L1). Where the line removed it, a place stays beside the
+                // run it follows.
+                .with_trailing_places(
+                    if p.settings.applies(PlaceRule::Reset)
+                        && (self.places < self.fit_end || self.ink_end > self.fit_end)
+                    {
+                        self.places
+                    } else {
+                        self.end
+                    },
+                ),
         );
     }
 
@@ -1016,6 +1115,7 @@ mod tests {
                         height: LayoutUnit::ZERO,
                         baseline: LayoutUnit::ZERO,
                         vertical_align: VerticalAlign::Baseline,
+                        out_of_flow: false,
                     },
                     count + 1..count + 2,
                     0,
@@ -1151,6 +1251,121 @@ mod tests {
             };
             assert_eq!(paint(false), (limit, true));
             assert_eq!(paint(true), (limit + cells * depth as usize, false));
+        }
+    }
+
+    /// Cost law (LLP 1177.010 W10): finding the white space that trails
+    /// before the places that end a line reads each cell of the line at
+    /// most once, however many runs of space and place alternate there.
+    #[test]
+    fn the_walk_over_places_that_end_a_line_reads_each_cell_once() {
+        for groups in [32usize, 256] {
+            let mut items = Items::default();
+            items.push_text("X", 0, 0);
+            for group in 0..groups {
+                let at = 1 + 2 * group;
+                items.push_text(" ", at, 0);
+                items.push(
+                    ItemKind::AtomicInline {
+                        node: NodeKey {
+                            index: group as u32,
+                            generation: 0,
+                        },
+                        width: LayoutUnit::ZERO,
+                        height: LayoutUnit::ZERO,
+                        baseline: LayoutUnit::ZERO,
+                        vertical_align: VerticalAlign::Baseline,
+                        out_of_flow: true,
+                    },
+                    at + 1..at + 2,
+                    0,
+                );
+            }
+            let mut shaper = DeterministicShaper { em: 1. };
+            // Preserved, so that no space collapses across a place.
+            let style = TextStyle {
+                white_space: WhiteSpace::PreWrap,
+                ..Default::default()
+            };
+            let p = Prepared::new(&items, &[style], Settings::default(), &mut shaper);
+            let cells = 1 + 2 * groups;
+            assert_eq!(p.flow.cells.len(), cells);
+            let paint =
+                || PaintJob::new(&p, 0, *p.breaks.last().unwrap(), LayoutUnit::ZERO, 0., 1e6);
+            let job = paint();
+            // Every space trails: the painted line is the first cell, and
+            // its trailing white space and places begin right after it.
+            assert_eq!((job.fit_end, job.places), (1, 1));
+            for seed in [false, true] {
+                // Seed: the walk made a second time.
+                let reads = job.place_reads + if seed { paint().place_reads } else { 0 };
+                assert_eq!(reads <= cells, !seed);
+                println!("{cells} cells, seed {seed}: {reads} of {cells} reads");
+            }
+        }
+    }
+
+    /// Cost law (LLP 1177.010 W10): every cell the constructor reads to
+    /// find where a line's content, trailing white space and last places
+    /// end is a step charged to the budget before the line's own, and a
+    /// paragraph with no place reads none.
+    #[test]
+    fn the_walks_that_find_a_lines_end_are_paid_from_the_budget() {
+        let place = |index| ItemKind::AtomicInline {
+            node: NodeKey {
+                index,
+                generation: 0,
+            },
+            width: LayoutUnit::ZERO,
+            height: LayoutUnit::ZERO,
+            baseline: LayoutUnit::ZERO,
+            vertical_align: VerticalAlign::Baseline,
+            out_of_flow: true,
+        };
+        let style = TextStyle {
+            white_space: WhiteSpace::PreWrap,
+            ..Default::default()
+        };
+        for groups in [64usize, 512] {
+            let prepared = |places: bool| {
+                let mut items = Items::default();
+                items.push_text("X", 0, 0);
+                for group in 0..groups {
+                    let at = 1 + 2 * group;
+                    items.push_text(" ", at, 0);
+                    if places {
+                        items.push(place(group as u32), at + 1..at + 2, 0);
+                    } else {
+                        items.push_text(" ", at + 1, 0);
+                    }
+                }
+                let mut shaper = DeterministicShaper { em: 1. };
+                Prepared::new(&items, &[style.clone()], Settings::default(), &mut shaper)
+            };
+            let steps = |p: &Prepared, unpaid: bool| {
+                let mut job =
+                    PaintJob::new(p, 0, *p.breaks.last().unwrap(), LayoutUnit::ZERO, 0., 1e6);
+                let walked = job.walked;
+                // Seed: the walks left unpaid.
+                if unpaid {
+                    job.walked = 0;
+                }
+                let mut shaper = DeterministicShaper { em: 1. };
+                while job.poll(p, &mut shaper, &mut Budget::new(1)).is_pending() {}
+                (walked, job.steps)
+            };
+            let mut p = prepared(true);
+            let (walked, paid) = steps(&p, false);
+            let (_, unpaid) = steps(&p, true);
+            // Each space and place once, and the cell that ends each walk.
+            assert_eq!(walked, 2 * groups + 2);
+            assert_eq!(paid, unpaid + walked);
+            p = prepared(false);
+            assert_eq!(steps(&p, false).0, 0);
+            // Seed: a paragraph with no place walked as one that has one.
+            p.flow.has_place = true;
+            assert!(steps(&p, false).0 > 0);
+            println!("{groups} groups: {walked} cells walked, {paid} steps, {unpaid} unpaid");
         }
     }
 }

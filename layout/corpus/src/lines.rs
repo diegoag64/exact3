@@ -22,14 +22,18 @@ pub struct Paragraph {
 impl Paragraph {
     /// Whether a line of these glyphs (character, source start) can be this
     /// paragraph's: each glyph is the source character it names, a
-    /// transformed white space being a space.
-    fn holds(&self, glyphs: &[(u32, usize)]) -> bool {
+    /// transformed white space being a space and a taken soft hyphen a
+    /// hyphen.
+    fn holds(&self, base: usize, glyphs: &[(u32, usize)]) -> bool {
         glyphs.iter().all(|&(id, start)| {
-            let Some(found) = self.text.get(start..).and_then(|t| t.chars().next()) else {
+            let at = base + start;
+            let Some(found) = self.text.get(at..).and_then(|t| t.chars().next()) else {
                 return false;
             };
+            // A taken soft hyphen is drawn as a hyphen.
             char::from_u32(id) == Some(found)
                 || (id == u32::from(' ') && found.is_ascii_whitespace())
+                || (id == 0x2010 && found == '\u{ad}')
         })
     }
 }
@@ -152,6 +156,10 @@ pub fn attribute(
 ) -> Result<(), String> {
     let mut reader = Reader(bytes);
     let mut paragraph = 0;
+    // Where in its paragraph's text the solver's source positions count
+    // from: past zero when the solver ended the paragraph early and began
+    // another inside it.
+    let mut base = 0;
     let mut previous_end = 0;
     let mut first = true;
     while !reader.0.is_empty() {
@@ -179,8 +187,11 @@ pub fn attribute(
             let restart = !first && source.start < previous_end;
             let from = if restart { paragraph + 1 } else { paragraph };
             let newline = (from..paragraphs.len()).find_map(|p| {
-                let found = paragraphs[p].text.get(source.clone())?;
-                let at = source.start + found.find(['\n', '\r'])?;
+                let shift = if p == paragraph { base } else { 0 };
+                let found = paragraphs[p]
+                    .text
+                    .get(shift + source.start..shift + source.end)?;
+                let at = shift + source.start + found.find(['\n', '\r'])?;
                 paragraphs[p]
                     .segments
                     .iter()
@@ -210,22 +221,33 @@ pub fn attribute(
             .collect();
         let restart = !first && source.start < previous_end;
         first = false;
-        previous_end = source.end;
         let from = if restart { paragraph + 1 } else { paragraph };
-        paragraph = (from..paragraphs.len())
-            .find(|&p| paragraphs[p].holds(&characters))
-            .ok_or_else(|| {
-                format!(
-                    "a line at source {source:?} is the text of none of the {} paragraphs from {from}",
-                    paragraphs.len()
-                )
-            })?;
+        let holds =
+            |p: usize| paragraphs[p].holds(if p == paragraph { base } else { 0 }, &characters);
+        match (from..paragraphs.len()).find(|&p| holds(p)) {
+            Some(p) if p == paragraph => {}
+            Some(p) => (paragraph, base) = (p, 0),
+            // The solver began a paragraph inside this one, where the last
+            // one's source ended: its positions count from there.
+            None if restart && paragraphs[paragraph].holds(base + previous_end, &characters) => {
+                base += previous_end
+            }
+            None => {
+                let count = paragraphs.len();
+                return Err(format!(
+                    "a line at source {source:?} is the text of none of the {count} paragraphs \
+                     from {from}"
+                ));
+            }
+        }
+        previous_end = source.end;
         let segments = paragraphs[paragraph].segments.as_slice();
         // Per box on this line: left, right, baseline.
         let mut line: Vec<(usize, [i32; 3], f32)> = Vec::new();
         for (_, advance, glyph, inline, baseline) in glyphs {
-            let Some(&(owner, _, size)) =
-                segments.iter().find(|(_, r, _)| r.contains(&glyph.start))
+            let Some(&(owner, _, size)) = segments
+                .iter()
+                .find(|(_, r, _)| r.contains(&(base + glyph.start)))
             else {
                 return Err(format!("a glyph at source {} has no owner", glyph.start));
             };

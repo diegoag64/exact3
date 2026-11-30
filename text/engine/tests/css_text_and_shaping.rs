@@ -490,6 +490,7 @@ fn atomic_baseline_half_leading_and_tall_exclusion_band() {
             height: px(5.),
             baseline: px(3.),
             vertical_align: VerticalAlign::Baseline,
+            out_of_flow: false,
         },
         1..4,
         0,
@@ -523,6 +524,95 @@ fn atomic_baseline_half_leading_and_tall_exclusion_band() {
     assert_eq!(l[0].origin, px(2.));
     assert_eq!(l[0].atomics[0].inline, px(3.));
     assert_eq!(l[0].atomics[0].source, 1..4);
+}
+/// Text, a zero-size atomic inline, then more text, in lines of `width`
+/// one-unit advances. `out_of_flow` marks the atomic as an out-of-flow
+/// box's place; without it the atomic is content with a fragment.
+fn around_an_atomic(
+    before: &str,
+    after: &str,
+    out_of_flow: bool,
+    mode: WhiteSpace,
+    direction: Direction,
+    width: f64,
+) -> Vec<exact_text::lines::Line> {
+    let mut items = Items::plain(before);
+    let at = before.len();
+    items.push(
+        ItemKind::AtomicInline {
+            node: NodeKey::default(),
+            width: LayoutUnit::ZERO,
+            height: LayoutUnit::ZERO,
+            baseline: LayoutUnit::ZERO,
+            vertical_align: VerticalAlign::Baseline,
+            out_of_flow,
+        },
+        at..at + 1,
+        0,
+    );
+    items.push_text(after, at + 1, 0);
+    let mut shaper = DeterministicShaper { em: 1. };
+    let style = TextStyle {
+        white_space: mode,
+        ..Default::default()
+    };
+    let settings = Settings {
+        width: px(width),
+        direction,
+        ..Default::default()
+    };
+    Prepared::new(&items, &[style], settings, &mut shaper).layout(&mut shaper, None)
+}
+/// An out-of-flow box's place is no content of its line (CSS Text 3 §4.1.3
+/// and §5.1, UAX #9 L1). Each leg has its seed: the same atomic with a
+/// fragment keeps the space, wraps at the atomic, and ends the line's
+/// trailing white space.
+#[test]
+fn an_out_of_flow_place_is_no_content_of_its_line() {
+    use Direction::{Ltr, Rtl};
+    use WhiteSpace::{Normal, PreWrap};
+    let at = |line: &exact_text::lines::Line| line.atomics[0].inline;
+    // A collapsible space that fits before the place trails: the line is
+    // its text, and the place follows the text.
+    let lines = around_an_atomic("aaa ", "bb", true, Normal, Ltr, 5.);
+    assert_eq!(
+        (lines.len(), lines[0].used, at(&lines[0])),
+        (2, px(3.), px(3.))
+    );
+    let seeded = around_an_atomic("aaa ", "bb", false, Normal, Ltr, 5.);
+    assert_eq!((seeded[0].used, at(&seeded[0])), (px(4.), px(4.)));
+    // A space that does not fit ends the line, and the place starts the next.
+    let lines = around_an_atomic("aaa ", "bb", true, Normal, Ltr, 3.);
+    assert_eq!((lines[0].used, lines[0].atomics.len()), (px(3.), 0));
+    assert_eq!(at(&lines[1]), LayoutUnit::ZERO);
+    // A space before a place in the middle of a line stays.
+    let lines = around_an_atomic("a ", "b", true, Normal, Ltr, 5.);
+    assert_eq!(
+        (lines.len(), lines[0].used, at(&lines[0])),
+        (1, px(3.), px(2.))
+    );
+    // A preserved space is kept and hangs as it does without the place.
+    let lines = around_an_atomic("aaa ", "bb", true, PreWrap, Ltr, 5.);
+    assert_eq!(lines[0].hanging, Some([px(3.), px(4.)]));
+    assert_eq!(at(&lines[0]), px(4.));
+    // The place introduces no wrap opportunity: the word around it is whole.
+    let lines = around_an_atomic("aa aaa", "bb", true, Normal, Ltr, 6.);
+    assert_eq!(
+        (lines.len(), lines[0].used, lines[1].used),
+        (2, px(2.), px(5.))
+    );
+    assert_eq!(at(&lines[1]), px(3.));
+    let seeded = around_an_atomic("aa aaa", "bb", false, Normal, Ltr, 6.);
+    assert_eq!((seeded[0].used, seeded[1].used), (px(6.), px(2.)));
+    // In a right-to-left line a preserved space before the place is the
+    // line's trailing white space: it and the place lie at the line's end.
+    let lines = around_an_atomic("aaa ", "bb", true, PreWrap, Rtl, 5.);
+    assert_eq!(at(&lines[0]), px(1.));
+    let seeded = around_an_atomic("aaa ", "bb", false, PreWrap, Rtl, 5.);
+    assert_eq!(at(&seeded[0]), px(5.));
+    // A removed space leaves the place after the text it follows.
+    let lines = around_an_atomic("aaa ", "bb", true, Normal, Rtl, 5.);
+    assert_eq!((lines[0].used, at(&lines[0])), (px(3.), px(5.)));
 }
 #[test]
 fn checkpoints_resume_weak_types_and_lookahead() {

@@ -66,6 +66,9 @@ pub struct LayoutWork {
     pub column_position_pieces: u32,
     /// Pieces of columns taken back from the container's column record.
     pub column_retained: u32,
+    /// Siblings a block frame reads to keep positioned boxes in an inline
+    /// run, and atomics of each line that holds one.
+    pub positioned_place_reads: u32,
 }
 #[derive(Debug)]
 pub struct AcceptedLayout {
@@ -98,6 +101,7 @@ pub enum LayoutRefusal {
     Busy,
     UnknownNode,
     UnsupportedWritingMode,
+    MisplacedFlexItemKeywords,
     GridTrackLimit { maximum: usize },
     InvalidLength(UnitDiagnostic),
     Leaf(LeafFailure),
@@ -441,6 +445,9 @@ impl LayoutJob {
     pub(crate) fn ask(&mut self, work: &mut Work, mut q: Question) -> Result<(), LayoutRefusal> {
         if !self.tree.contains(q.node) {
             return Err(LayoutRefusal::UnknownNode);
+        }
+        if work.stack.is_empty() && self.tree.has_unread_keywords(q.node) {
+            return Err(LayoutRefusal::MisplacedFlexItemKeywords);
         }
         let writing = match &q.kind {
             QuestionKind::Layout(space) | QuestionKind::Measure(space) => space.writing,

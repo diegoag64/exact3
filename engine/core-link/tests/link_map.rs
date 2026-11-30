@@ -156,30 +156,33 @@ const FAMILIES: &[Family] = &[
     },
     // One layout path (LLP 1190 C4): every product whose plan has a node holds the driver,
     // the solvers' job and block flow without its inline phase. The bounds are the
-    // measured maxima on Linux, the grid product's (85,519 and 197,261 B in a product
-    // without a second solver). The driver's 6,177 B over the earlier
-    // reading make a native button's captions boxes when it goes, keep their order, and
-    // restore a rolled-back turn's shared styles and captions; the job's 405 B give back
-    // a revalidation's answers when it is refused part-way and cut the calculation table.
+    // measured maxima on Linux, the grid product's (82,139 and 199,098 B in a product
+    // without a second solver). The driver makes a native button's captions boxes when
+    // it goes, keeps their order, and restores a rolled-back turn's shared styles and
+    // captions; the job gives back a revalidation's answers when it is refused part-way.
+    // Of the job, 2,035 B in a product without a second solver are right-to-left block
+    // flow, a static position its containing block resolves, and the intrinsic keywords
+    // of flex items: the wider style, and their count kept through every edit and its
+    // undo, by which a keyword no flex container reads is refused (LLP 1186 §2.1).
     Family {
         path: &["exact_core_layout"],
         users: ALL,
-        bound: Some(92_120),
+        bound: Some(88_726),
     },
     Family {
         path: &["exact_layout"],
         users: ALL,
-        bound: Some(201_050),
+        bound: Some(202_512),
     },
     Family {
         path: &["exact_layout_block"],
         users: ALL,
-        bound: Some(48_817),
+        bound: Some(48_796),
     },
     Family {
         path: &["exact_layout_flex"],
         users: &["flex"],
-        bound: Some(69_555),
+        bound: Some(66_445),
     },
     // No product links the solvers' inline phase or the text engine: every core text
     // reaches the solvers as a measured leaf, which asks the host. Of the unit crate a
@@ -204,7 +207,7 @@ const FAMILIES: &[Family] = &[
     Family {
         path: &["exact_layout_grid"],
         users: &["grid"],
-        bound: Some(140_705),
+        bound: Some(136_485),
     },
     Family {
         path: &["exact_layout_block", "button"],
@@ -749,9 +752,9 @@ fn a_family_over_its_bound_is_refused() {
         size,
     };
     for (product, path, bytes) in [
-        ("style", "exact_core_layout", 92_120),
-        ("style", "exact_layout", 201_050),
-        ("style", "exact_layout_block", 48_817),
+        ("style", "exact_core_layout", 88_726),
+        ("style", "exact_layout", 202_512),
+        ("style", "exact_layout_block", 48_796),
         ("source", "exact_core_data", 112_000),
         ("source", "exact_core_data::lower", 32_768),
         ("source", "exact_core_plan::state::data", 24_576),

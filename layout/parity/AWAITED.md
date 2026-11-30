@@ -37,22 +37,22 @@ A departure requires agreement with the solver on every comparable field and a d
 
 | First differing turn | Rows |
 |---|---:|
-| `departs` | 1830 |
-| `neither` | 438 |
-| `unattributable` | 498 |
+| `departs` | 1834 |
+| `neither` | 432 |
+| `unattributable` | 500 |
 
 Of 2766 generated rows, 2739 contain a measured disagreement with the recording.
 
 | Why the first field is unattributable | Rows |
 |---|---:|
 | a box with no client rectangle, whose position the page does not read | 7 |
-| both values of the differing scroll size fall in the browser's whole-pixel window | 491 |
+| both values of the differing scroll size fall in the browser's whole-pixel window | 493 |
 
-Each world contributes one row per generator mode that departs. The 936 departing worlds include 322 with a first difference of at least 1 px.
+Each world contributes one row per generator mode that departs. The 938 departing worlds include 322 with a first difference of at least 1 px.
 
-The first difference is at most 1/64 px in 1129 departure rows, over 1/64 and under 1 px in 98, 1 to under 4 px in 146, 4 to under 16 px in 118, and at least 16 px in 325. In 14 departure rows the first difference is a rectangle count. In 458 rows every measured disagreement is at most 1/64 px. In 391 a first difference that small accompanies another measured disagreement of at least 16 px. In 184 unattributable rows the solver agrees throughout and another measured field differs from the recording by at least 16 px.
+The first difference is at most 1/64 px in 1133 departure rows, over 1/64 and under 1 px in 98, 1 to under 4 px in 146, 4 to under 16 px in 118, and at least 16 px in 325. In 14 departure rows the first difference is a rectangle count. In 458 rows every measured disagreement is at most 1/64 px. In 393 a first difference that small accompanies another measured disagreement of at least 16 px. In 186 unattributable rows the solver agrees throughout and another measured field differs from the recording by at least 16 px.
 
-Of the departure rows, 1589 use modelled advances for visible text and 1510 change class when the advance changes from 0.6em to 1em. The recording engine makes columns only for views and text and lays out text as a leaf regardless of its flex properties. The first differing node is text in 303 departure rows (273 with flex properties, including 189 with `display:flex`), a block scroll view declaring columns in 30, and another block excluded from columns in 0.
+Of the departure rows, 1591 use modelled advances for visible text and 1510 change class when the advance changes from 0.6em to 1em. The recording engine makes columns only for views and text and lays out text as a leaf regardless of its flex properties. The first differing node is text in 303 departure rows (273 with flex properties, including 189 with `display:flex`), a block scroll view declaring columns in 30, and another block excluded from columns in 0.
 
 The pinned browser’s element scroll getters round the extent itself to a whole pixel. A difference in the rounded extents distinguishes the candidates at any box offset.
 
@@ -181,6 +181,12 @@ Of the 490 original whole-pixel window readings, the classifications are 447 una
 
 The attribution contains no case where the browser agrees with every recording field and disagrees with the solver.
 
+### Remaining disagreements in flex item contexts
+
+The recorded first difference on a flex child can come from paragraph truncation, column layout or a positioned descendant’s scroll area. The by-name attribution records the node, field and values on the disputed turn. Removing the paragraph limit or column declaration from the complete document distinguishes those effects from flex placement.
+
+The flex control families replay content-sized percentage margins, widths and bases, independent inline overflow and alignments, text baselines under reversed wrapping, nested column bases and bounded ratio transfer. The padded static-position controls also measure the containing block’s influence on the last layout unit of a centred absolute box, where the flex container holds it and where a block, a multi-column container or a grid receives it. The flex rule-removal tables name each previously matching control that changes and its first changed edge.
+
 ### Solver rows
 
 Coordinates and extents are in CSS pixels. The turn identifies the measured field. The pinned browser and solver both give the root of multicol/000000ae a 163.5 px scrollport on turn 14.
@@ -194,6 +200,16 @@ Coordinates and extents are in CSS pixels. The turn identifies the measured fiel
 A definite-height overflow column contributes its full anonymous track to scrollable overflow. The browser and solver give the root scroll widths of 484 px on multicol/00000122 turn 1 and 644 px on random/0000002d turn 15. On random/00000040 turn 10 the growable flex item contributes its preferred width of 7.5 px within its 43 px maximum. Both give the root a scroll width of 364 px.
 
 The 18 scale-one flex baseline controls span 10 to 20 px, with normal or negative leading. Restoring fractional ascent and descent changes 14. Font sizes below 3.75 px and additional device scales await a separate browser measurement. Controls for an anonymous flex paragraph keep its owner’s alignment with an unbound line limit. Column controls isolate empty boxes’ overflow, forced margins, continued empty boxes and a positioned descendant’s contribution to the row height. Each control compares the same browser field as the reduced case.
+
+### Block flow's part
+
+Of the attributed rows whose first measured browser–solver disagreement is a root, a block child or a positioned box outside every multi-column container, none is decided by block flow alone. Each holds, inside the disputed box, a feature another record already awaits, or sits under a flex container.
+
+| Cause inside the disputed box | Rows | Representative (turn) |
+|---|---:|---|
+| a paragraph limit the recording contract keeps (`line-clamp`) | 47 | `random/000000a1/baseline` (0) |
+| a multi-column box | 23 | `random/00000046/baseline` (0) |
+| block flow under a flex container; the positioned box's y differs by 1/64 px | 2 | `panes/000001a7/baseline` (0) |
 
 ## Fragmentation and host observations
 

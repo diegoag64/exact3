@@ -109,6 +109,11 @@ pub(crate) struct VisualOrder {
     /// Give each character X9 removed a paint position (the painter's
     /// order); the algorithm's own visual line leaves them out.
     paint_positions: bool,
+    /// A removed character is painted at the level of the cell after it.
+    beside_next: bool,
+    /// Cells from here to the line's end are white space and out-of-flow
+    /// places, which do not end the line's trailing white space.
+    places: usize,
     pub(crate) result: VisualLine,
 }
 
@@ -129,6 +134,8 @@ impl VisualOrder {
             },
             cursor: len,
             paint_positions: false,
+            beside_next: true,
+            places: usize::MAX,
             result: VisualLine {
                 levels: Vec::with_capacity(len),
                 order: Vec::with_capacity(len),
@@ -137,8 +144,15 @@ impl VisualOrder {
     }
 
     /// The painter's order: a removed character keeps a paint position.
-    pub(crate) fn with_paint_positions(mut self) -> Self {
+    pub(crate) fn with_paint_positions(mut self, beside_next: bool) -> Self {
         self.paint_positions = true;
+        self.beside_next = beside_next;
+        self
+    }
+
+    /// The line ends in white space and out-of-flow places from this cell on.
+    pub(crate) fn with_trailing_places(mut self, from: usize) -> Self {
+        self.places = from;
         self
     }
 
@@ -170,10 +184,15 @@ impl VisualOrder {
                 if level.is_none() && self.paint_positions {
                     // A character X9 removed (a word joiner holding an empty
                     // box's place, an untaken soft hyphen, an explicit
-                    // embedding control) keeps a paint position: the level
-                    // of the character before it, or the paragraph's when it
-                    // is trailing white space's neighbour (UAX #9 §5.2).
-                    level = if self.reset {
+                    // embedding control) keeps a paint position beside the
+                    // cell after it on the line, at that cell's level. The
+                    // last on its line is at the paragraph's level when the
+                    // line's trailing white space is its neighbour, and at
+                    // the level of the character before it otherwise (UAX
+                    // #9 §5.2).
+                    level = if i + 1 < self.range.end && self.beside_next {
+                        levels.last().copied().flatten().or(Some(self.base))
+                    } else if self.reset {
                         Some(self.base)
                     } else {
                         paragraph.levels[self.range.start..i]
@@ -191,7 +210,7 @@ impl VisualOrder {
                         if self.reset {
                             level = Some(self.base);
                         }
-                    } else {
+                    } else if i < self.places {
                         self.reset = false;
                     }
                 }
