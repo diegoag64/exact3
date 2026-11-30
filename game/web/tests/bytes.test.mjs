@@ -461,6 +461,7 @@ const ARRIVAL = "the merged arrival of a whole crop into each index, the one ind
 const STORE_REFUSALS = "the store's coded fallback refusals";
 const ADMITTED = "the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses";
 const CROP = "the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links";
+const SWEEP = "the rigid tiers' continuous sweep and a held kinematic root's sleepers (LLP 1188 D4)";
 const ALLOWANCES = {
   'stable': [25600, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}`],
   'lantern-field': [15360, `${LF}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${ADMITTED}, and ${CROP}`],
@@ -474,7 +475,7 @@ const ALLOWANCES = {
   'plant-life-stable': [60416, `${STABLE}, and the bloom and the garden's glow this game registers, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}`],
   'look-rows-stable': [6144, `${JOINED}, and ${ARRIVAL}, and ${ADMITTED}, and ${CROP}`],
   'look-rows-plain-stable': [5120, `${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}`],
-  'cairn-stable': [28672, `${STABLE}, the spatial physics' free tumble and its sweep, and ${JOINED}, and ${ARRIVAL}`],
+  'cairn-stable': [31744, `${STABLE}, the spatial physics' free tumble and its sweep, and ${JOINED}, and ${ARRIVAL}, and ${SWEEP}`],
   'nightly': [2048, `${ARRIVAL}, and ${ADMITTED}`],
   'drift-kept-nightly': [4096, `${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}`],
   'host-count-nightly': [3072, `${ARRIVAL}, and ${ADMITTED}, and ${CROP}`],
