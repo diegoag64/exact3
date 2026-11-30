@@ -12,6 +12,7 @@ macro_rules! charged {
                 + 24 * $realm.constructors.len()
                 + 16 * $realm.resumptions.len()
                 + suspension::Delivery::BYTES * $realm.deliveries.len()
+                + 8 * $realm.delegating.len()
                 + classes::DerivedFields::BYTES * $realm.derived_fields.len()
                 + $realm.scratch
                 + 48 * $realm.thrown_values.len()
@@ -35,6 +36,7 @@ mod gc;
 mod generators;
 mod host_shapes;
 mod ic;
+mod image_graphs;
 mod instance_checks;
 mod keyed;
 mod literals;
@@ -195,16 +197,18 @@ struct Frame {
     func: u32,
     pc: u32,
     base: u32,
+    /// Register stack length to restore on return, with the high bit set on
+    /// a forwarding frame which returns its inner call directly.
     top: u32,
-    /// The arguments passed, the receiver included, and in the top bit
-    /// whether the return delivers an iterator result.
+    /// Argument count including the receiver; the high bit requests an iterator result.
     argc_flags: u32,
     dest: u32,
 }
 const ITERATOR_RESULT: u32 = 1 << 31;
+const FORWARD_RETURN: u32 = 1 << 31;
 impl Frame {
     fn new(func: u32, closure: V, base: usize, top: usize, argc: usize, dest: u32) -> Run<Self> {
-        let narrow = |n: usize| u32::try_from(n).ok().filter(|&n| n < ITERATOR_RESULT);
+        let narrow = |n: usize| u32::try_from(n).ok().filter(|&n| n < FORWARD_RETURN);
         let (Some(base), Some(top), Some(argc)) = (narrow(base), narrow(top), narrow(argc)) else {
             return Err(heap::oom());
         };
@@ -221,6 +225,9 @@ impl Frame {
     fn base(&self) -> usize {
         self.base as usize
     }
+    fn upval_base(&self) -> Option<usize> {
+        self.closure.as_number().map(|n| n as usize)
+    }
     fn argc(&self) -> usize {
         (self.argc_flags & !ITERATOR_RESULT) as usize
     }
@@ -230,6 +237,12 @@ impl Frame {
     fn set_iterator_result(&mut self, on: bool) {
         self.argc_flags =
             (self.argc_flags & !ITERATOR_RESULT) | if on { ITERATOR_RESULT } else { 0 };
+    }
+    fn forward_return(&self) -> bool {
+        self.top & FORWARD_RETURN != 0
+    }
+    fn top(&self) -> usize {
+        (self.top & !FORWARD_RETURN) as usize
     }
 }
 struct Construction {
@@ -242,6 +255,7 @@ pub struct Realm {
     feedback: ic::Feedback,
     walks: atoms::Walks,
     instance_checks: instance_checks::Checks,
+    prototype_reads: instance_checks::PrototypeReads,
     keyed: keyed::Keyed,
     /// Reservations made so far, so a remembered answer can tell that the
     /// lookups it stands for made none.
@@ -324,7 +338,10 @@ pub struct Realm {
     /// Seeds the run loop's side of its differential: 1 calls a proxy's
     /// `has` trap twice when a computed `in` misses past the receiver, 2
     /// drops the key's root from a remembered add of a symbol, 3 marks with
-    /// the mark reserve of a heap limit 256 bytes lower.
+    /// the mark reserve of a heap limit 256 bytes lower, 4 counts one
+    /// argument more, 5 reads each capture of a callback run from its
+    /// caller's registers from the register after its own, 6 prices a
+    /// remembered `prototype` read by the lifetime counter's difference.
     #[cfg(test)]
     loop_seed: u8,
     /// A seeded implementation's debits: 1 charges as written, 0 removes every
@@ -341,7 +358,7 @@ pub struct Realm {
     peak: Option<counts::Breakdown>,
     /// Production sites sent down their general paths; development only.
     #[cfg(debug_assertions)]
-    seeds: u64,
+    seeds: u128,
     /// The largest charge a collection has left; development only.
     #[cfg(debug_assertions)]
     surviving: usize,
@@ -354,10 +371,22 @@ pub struct Realm {
     constructors: Vec<Construction>,
     resumptions: Vec<(usize, suspension::Resume)>,
     deliveries: Vec<(usize, suspension::Delivery)>,
+    /// Generators suspended at delegation points for running frames, the
+    /// one suspended last at the end: each stands for the frame the generic
+    /// `yield*` route would keep, so the frame limit counts it, and the
+    /// last is the one a completing frame resumes (fuel schedule 11).
+    delegating: Vec<V>,
     derived_fields: Vec<classes::DerivedFields>,
     pause: Option<(V, suspension::Pause)>,
     regs: Vec<V>,
     roots: Vec<V>,
+    /// What a constructor dispatch reached through bound functions and
+    /// derived classes (the class to construct, the new target and the
+    /// bound arguments), held while the new target's `prototype` is read:
+    /// a getter or a proxy trap there may unlink the chain they hang from.
+    /// Their words are those the bound arguments reserved, so holding them
+    /// is no charge.
+    constructing: Vec<V>,
     #[cfg(debug_assertions)]
     gc_stress: bool,
     #[cfg(debug_assertions)]
@@ -431,6 +460,7 @@ impl Realm {
             feedback: ic::Feedback::for_shapes(generation),
             walks: Default::default(),
             instance_checks: Default::default(),
+            prototype_reads: Default::default(),
             keyed: Default::default(),
             reservations: 0,
             constant_strings: state
@@ -500,10 +530,12 @@ impl Realm {
             constructors: vec![],
             resumptions: vec![],
             deliveries: vec![],
+            delegating: vec![],
             derived_fields: vec![],
             pause: None,
             regs: vec![],
             roots: vec![],
+            constructing: vec![],
             #[cfg(debug_assertions)]
             gc_stress: std::env::var_os("EXACT_JS_GC_STRESS").is_some(),
             #[cfg(debug_assertions)]
@@ -770,10 +802,12 @@ impl Realm {
         self.constructors = Vec::new();
         self.resumptions = Vec::new();
         self.deliveries = Vec::new();
+        self.delegating = Vec::new();
         self.derived_fields = Vec::new();
         self.pause = None;
         self.regs = Vec::new();
         self.roots = Vec::new();
+        self.constructing = Vec::new();
         self.kept = Vec::new();
         self.jobs = VecDeque::new();
         self.active = false;
@@ -798,16 +832,22 @@ mod admission_tests;
 #[cfg(test)]
 mod annex_b_tests;
 #[cfg(test)]
+mod bounds_tests;
+#[cfg(test)]
 mod cap_tests;
 #[cfg(test)]
 mod frame_tests;
+#[cfg(test)]
+mod handler_tests;
 #[cfg(test)]
 mod hardening_tests;
 #[cfg(test)]
 mod holder_tests;
 #[cfg(test)]
+mod image_tests;
+#[cfg(test)]
 mod literal_tests;
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 mod loop_differential;
 #[cfg(test)]
 mod relocation_tests;

@@ -282,6 +282,7 @@ impl Realm {
             .regs
             .iter()
             .chain(&self.roots)
+            .chain(&self.constructing)
             .chain(&self.kept)
             .chain(&self.state.globals)
             .chain(&self.state.shared)
@@ -313,6 +314,9 @@ impl Realm {
             for value in delivery.roots() {
                 m.mark(value);
             }
+        }
+        for &generator in &self.delegating {
+            m.mark(generator);
         }
         for fields in &self.derived_fields {
             m.mark(fields.classes);

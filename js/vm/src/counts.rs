@@ -445,6 +445,9 @@ pub enum Seed {
     /// A remembered `instanceof` check holds whatever became of the
     /// prototypes its lookup visited (wrong).
     InstanceChainUnchecked,
+    /// A remembered `prototype` read of a constructor by `new` holds whatever
+    /// became of the constructor's own storage (wrong).
+    PrototypeReadUnchecked,
     /// A computed key is looked up by walking at every read, and `in` and a
     /// computed store on an ordinary object take the general property path.
     KeyedWalk,
@@ -457,6 +460,35 @@ pub enum Seed {
     /// A read site's remembered entry and the span's remembered reads miss,
     /// so every named read and store takes the general path's walk.
     SiteMiss,
+    /// Unsound, as each below is, for the allocation-form test that must
+    /// refuse it: any function of two registers or more is taken as proven
+    /// to only call its first argument.
+    ForwardUnproven,
+    /// A native or bound call reads one argument of its window.
+    NativeWindowCut,
+    /// A pop in place leaves the array's length.
+    PopKeepsLength,
+    /// A constructor's single argument is dropped from the delivery.
+    DeliveryArgumentDropped,
+    /// A field appended to retained overflow slots is written undefined.
+    SlotAppendedUndefined,
+    /// An implicit empty array is made again at every use.
+    ArrayRemade,
+    /// A packed object's inline slots are written undefined.
+    PackedSlotUndefined,
+    /// A literal's value that overwrites a spread key is dropped.
+    SpreadValueDropped,
+    /// A literal's names after a spread of no field are found by their
+    /// bytes, and paid for, where the definitions take the layout's shape.
+    SpreadNameBytes,
+    /// A loop's iterator is made at index zero when it closes.
+    CloseAtZero,
+    /// A forwarding call skips its wrapper at the depth limit.
+    WrapperSkippedAtLimit,
+    /// Sound: a completing delegation finds the generator that delegated,
+    /// and an error its delegating generators, by walking the chain from
+    /// its outermost generator.
+    DelegatorWalked,
     /// A computed read or `in` the span could answer from a remembered walk
     /// leaves it, and the general path answers from the realm's table.
     KeyedWords,
@@ -472,18 +504,34 @@ impl super::Realm {
     /// Development only: sends `site` down its general path.
     #[cfg(debug_assertions)]
     pub fn seed(&mut self, site: Seed) {
-        self.seeds |= 1 << site as u64
+        self.seeds |= 1 << site as u32
     }
 
     #[inline(always)]
     pub(crate) fn seeded(&self, site: Seed) -> bool {
         #[cfg(debug_assertions)]
-        return self.seeds & (1 << site as u64) != 0;
+        return self.seeds & (1 << site as u32) != 0;
         #[cfg(not(debug_assertions))]
         {
             let _ = site;
             false
         }
+    }
+
+    /// Development only: from here on every reservation collects first and
+    /// no reclaimed handle is issued again, so a read through one is counted
+    /// (`reclaimed_reads`) whatever is allocated after it.
+    #[cfg(debug_assertions)]
+    pub fn collect_at_every_reservation(&mut self) {
+        self.gc_stress = true;
+        self.state.heap.quarantine = true;
+    }
+
+    /// Development only: reads through a reclaimed handle since
+    /// `collect_at_every_reservation`.
+    #[cfg(debug_assertions)]
+    pub fn reclaimed_reads(&self) -> u64 {
+        self.state.heap.reclaimed.get()
     }
 
     /// Development only: every lookup site's general path.

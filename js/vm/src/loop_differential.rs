@@ -3,7 +3,7 @@
 //! string and symbol keys on ordinary objects and instances, computed reads
 //! and `in` on arrays, maps, sets and built-in functions, reads by a
 //! receiver's kind, an absent named read, `instanceof`, string equality,
-//! `typeof`, ToInt32 and each fused sequence.
+//! `typeof`, ToInt32, each fused sequence, and the forms of fuel schedule 11.
 //!
 //! A case is a short sequence of calls of one module. It runs on the loop as
 //! built and on its general path in the same build (`Realm::general_loop`,
@@ -25,6 +25,14 @@
 //! retirement and image, and at a limit the same frames and registers as
 //! they stood before retirement cleared them.
 //!
+//! A build without debug assertions seeds nothing. Its reference is the
+//! general path as that build has it, one word a run: the loop's plain and
+//! fused words complete and remembered answers stand, and no string step,
+//! constant, read or computed key is answered in the loop. That build
+//! compiles the loop's text in `dispatch`, not as a function (`run_loop!`),
+//! and must compute the readings pinned here, as the build with debug
+//! assertions must (`both_builds_compute_the_pinned_readings`).
+//!
 //! The ordinary pass runs `SAMPLE` generated cases and one case for each
 //! finding the check was written against; the hourly pass
 //! (`EXACT_JS_LOOP_DIFFERENTIAL=<cases>`, `--ignored`) runs more.
@@ -37,6 +45,7 @@ use exact_js_vm_api::{
 /// The general path's own implementations of what the run loop now
 /// shares with it, as they stood before: the reference runs these, so a
 /// fault in a shared helper shows as a difference.
+#[cfg(debug_assertions)]
 pub(super) mod reference {
     use crate::{HandleKind as K, Realm, V};
     use exact_js_vm_api::bytecode::Op;
@@ -273,6 +282,75 @@ function proxied(n, k) {
     for (let j = 0; j <= n; j++) { if (k in o) c += 1; if (o[k] === undefined) c += 2; }
     return has * 10000 + get * 100 + c;
 }
+function forward(f) { return f(); }
+function callbacks(n) {
+    let s = 0, t = 1;
+    for (let j = 0; j <= n; j++) {
+        const u = j + 2;
+        s += forward(() => { t = t + 1; return t + u; });
+        s += forward(() => u + j + t, j);
+    }
+    return s + t;
+}
+function counted() { return arguments.length; }
+function argumentCounts(n) {
+    let s = 0;
+    for (let j = 0; j <= n; j++) s += counted(j, j) + counted() + counted(1, 2, 3);
+    return s;
+}
+function lazyArrays(n) {
+    let s = 0;
+    for (let j = 0; j <= n; j++) {
+        const a = [];
+        s += a.length;
+        if (j > 0) { a.push(j); a.push(j + 1); }
+        s += a.length;
+    }
+    return s;
+}
+function spreads(n, k) {
+    const from = {a: 1, b: 2};
+    let s = 0;
+    for (let j = 0; j <= n; j++) { const o = {...from, c: j}; s += o.a + o.c + o[k]; }
+    return s;
+}
+function arrayLoops(n) {
+    const a = [1, 2, 3];
+    let s = 0;
+    for (let j = 0; j <= n; j++) {
+        for (const v of a) s += v + j;
+        for (const v of a) { if (v > j + 1) break; s += v; }
+    }
+    return s;
+}
+function fields(n, k) {
+    class P {
+        #h = 3; x = 1; y = 2;
+        constructor(v) { this.z = v; }
+        h() { this.#h = this.#h + 1; return this.#h; }
+        static has(o) { return #h in o; }
+    }
+    class Q extends P { w = 4; }
+    let s = 0;
+    for (let j = 0; j <= n; j++) {
+        const o = new Q(j);
+        s += o.x + o.z + o.w + o.h() + o[k];
+        if (P.has(o)) s += 1;
+    }
+    return s;
+}
+function* inner(n) { for (let j = 0; j <= n; j++) yield j; return 7; }
+function* outer(n) { try { const r = yield* inner(n); yield r; } finally { G = G + 1; } }
+function generators(n) {
+    let s = 0;
+    for (const v of outer(n)) s += v;
+    const g = outer(n);
+    s += g.next().value;
+    try { g.throw(5); } catch (e) { s += e; }
+    const h = outer(n);
+    h.next();
+    return s + h.return(9).value + G;
+}
 function install() {
     const m = new Map(), s = new Set(), it = Symbol.iterator;
     return 'a'.repeat(1).concat('b').length + m.size + s.size + (typeof it.toString === 'function' ? 1 : 0);
@@ -301,17 +379,28 @@ export function main(i, n, row, rec) {
         case 16: return kindKeys(n, 'size');
         case 17: return symbolKeys(n);
         case 18: return proxied(n, 'x');
-        case 19: return n;
-        case 20: return install();
+        case 19: return callbacks(n);
+        case 20: return argumentCounts(n);
+        case 21: return lazyArrays(n);
+        case 22: return spreads(n, 'b');
+        case 23: return arrayLoops(n);
+        case 24: return fields(n, 'y');
+        case 25: return generators(n);
+        case 26: return n;
+        case 27: return install();
         default: return warm();
     }
 }
 "#;
 
-const STATEMENTS: u32 = 19;
+/// Statements 19 on are the forms of fuel schedule 11: a callback run from
+/// its caller's registers, an argument count, an empty array not yet made,
+/// a literal from a spread, an array stepped in place, fields and private
+/// names under `new`, and generators suspended at points.
+const STATEMENTS: u32 = 26;
 /// The first call of every compiled case: one that installs the families
 /// the statements use, or one that also fills the caches of several.
-const INSTALL: u32 = 20;
+const INSTALL: u32 = 27;
 const WARM: u32 = 99;
 
 #[derive(Clone, Copy, Debug)]
@@ -420,6 +509,7 @@ fn compiled() -> [VerifiedBytecode; 2] {
 }
 
 fn reference(r: &mut Realm) {
+    #[cfg(debug_assertions)]
     r.refuse_remembered();
     r.general_loop = true;
 }
@@ -801,11 +891,19 @@ fn a_fresh_realm_matches_the_general_path() {
     }
 }
 
-/// Inherited reads by a receiver's kind and inherited computed reads with
-/// the lifetime counter at its maximum.
+/// Inherited reads by a receiver's kind, inherited computed reads and
+/// constructions with the lifetime counter at its maximum.
 #[test]
 fn a_saturated_counter_matches_the_general_path() {
     holds("kinds, saturated", case(&[(7, 2)], true, false, u64::MAX));
+    holds(
+        "instances, saturated",
+        case(&[(13, 2)], true, false, u64::MAX),
+    );
+    holds(
+        "fields, saturated",
+        case(&[(24, 1)], false, false, u64::MAX),
+    );
     holds(
         "inherited, saturated",
         case(&[(6, 2)], true, false, u64::MAX),
@@ -827,6 +925,63 @@ fn fused_words_match_the_general_path() {
     holds("types", case(&[(10, 1)], true, false, 0));
 }
 
+/// Each form of fuel schedule 11, in a realm that has run it once and in
+/// one that has not, at every fuel cut and heap limit: the loop's own arms
+/// (a captured variable read from the caller's registers, the argument
+/// count, an unmade array's length) and the instructions it leaves to the
+/// general path.
+#[test]
+fn schedule_11_forms_match_the_general_path() {
+    std::thread::scope(|scope| {
+        for (statement, name) in [
+            (19, "callbacks"),
+            (20, "argument counts"),
+            (21, "lazy arrays"),
+            (22, "spreads"),
+            (23, "array loops"),
+            (24, "fields"),
+            (25, "generators"),
+        ] {
+            scope.spawn(move || {
+                holds(
+                    name,
+                    case(&[(statement, 1), (statement, 2)], false, false, 0),
+                )
+            });
+        }
+    });
+}
+
+/// The loop's arms for an argument count and for a callback's captures are
+/// held by the differential: one argument more is refused, and so is each
+/// capture read from the register after its own, which throws where the
+/// general path answers, so that the loop's side has no image to compare.
+#[test]
+fn seeded_a_wrong_schedule_11_arm_is_refused() {
+    let code = compiled();
+    let mut counted = case(&[(20, 1)], false, false, 0);
+    counted.seed = 4;
+    assert!(difference(&code, &counted).is_some());
+    let answer = |general: bool| {
+        let mut r = realm(&code[0], general, 0, 5);
+        call(&mut r, (INSTALL, 1), false, None, false);
+        call(&mut r, (19, 1), false, None, false).answer
+    };
+    assert!(answer(true).starts_with("Number("), "{}", answer(true));
+    assert_ne!(answer(false), answer(true));
+}
+
+/// A remembered `prototype` read priced by the lifetime counter's
+/// difference, which is nothing once the counter is at its maximum, is
+/// refused.
+#[test]
+fn seeded_a_price_read_from_the_lifetime_counter_is_refused() {
+    let mut counted = case(&[(13, 2)], false, false, u64::MAX);
+    counted.seed = 6;
+    let found = difference(&compiled(), &counted).unwrap_or_default();
+    assert!(found.contains("reading 1"), "{found}");
+}
+
 /// A remembered read across a restore and a fork: the restored realm
 /// remembers nothing, and answers as the general path does.
 #[test]
@@ -836,6 +991,81 @@ fn a_boundary_matches_the_general_path() {
         across.boundary = (boundary, 0);
         holds("across", across);
     }
+}
+
+/// What the loop as built computes, as one number: every reading of the
+/// sample's generated cases, each call whole and at every fuel budget up to
+/// one past its cost, and of one case for each statement, whole. `seed` is
+/// a defect of the loop (`Realm::loop_seed`), or 0.
+fn readings(seed: u8) -> u64 {
+    let mut rng = Rng(1);
+    let mut cases: Vec<Case> = (0..SAMPLE).map(|_| generate(&mut rng)).collect();
+    cases.extend((0..STATEMENTS).map(|s| {
+        let counter = COUNTERS[s as usize % COUNTERS.len()];
+        case(&[(s, 1), (s, 2)], s % 2 == 0, s % 3 == 0, counter)
+    }));
+    let texts: Vec<String> = std::thread::scope(|scope| {
+        let threads: Vec<_> = cases
+            .iter_mut()
+            .enumerate()
+            .map(|(n, case)| {
+                case.seed = seed;
+                let case = &*case;
+                scope.spawn(move || {
+                    let code = compiled();
+                    let (whole, _) = run(&code, case, false, None);
+                    let mut text = format!("{whole:?}");
+                    let first = usize::from(!case.assembled);
+                    for i in 0..case.calls.len() * usize::from(n < SAMPLE) {
+                        let Some(cost) = whole.get(first + i).map(|reading| reading.spent) else {
+                            break;
+                        };
+                        for fuel in 0..=cost + 1 {
+                            let (cut, _) = run(&code, case, false, Some((i, Limit::Fuel(fuel))));
+                            text.push_str(&format!("{:?}", cut.last()));
+                        }
+                    }
+                    text
+                })
+            })
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    // FNV-1a.
+    texts
+        .iter()
+        .flat_map(|text| text.bytes())
+        .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+}
+
+/// The readings every build computes.
+const READINGS: u64 = 0x4558_0dfc_41aa_7aba;
+
+/// An optimized build compiles the run loop's text in `dispatch` and an
+/// unoptimized one compiles it as `span` (`run_loop!`, LLP 1189 E1). This
+/// test runs in both, and each must compute the readings pinned here: so
+/// both compute the same answers, refusals, budgets, counters, charges,
+/// frames and registers at a cut, and images. A realm whose every
+/// reservation collects charges otherwise and is not compared.
+#[test]
+fn both_builds_compute_the_pinned_readings() {
+    if std::env::var_os("EXACT_JS_GC_STRESS").is_some() {
+        return;
+    }
+    let computed = readings(0);
+    assert_eq!(computed, READINGS, "computed {computed:#018x}");
+}
+
+/// The pinned readings hold the loop's arms: a loop that counts one
+/// argument more computes others.
+#[test]
+fn seeded_a_wrong_arm_computes_other_readings() {
+    if std::env::var_os("EXACT_JS_GC_STRESS").is_some() {
+        return;
+    }
+    assert_ne!(readings(4), READINGS);
 }
 
 /// Generated cases, each on its own thread.

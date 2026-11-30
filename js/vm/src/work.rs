@@ -1,6 +1,6 @@
 use super::*;
 
-const WORK_PER_FUEL: u64 = 4;
+pub(super) const WORK_PER_FUEL: u64 = 4;
 pub(super) const BATCH: usize = 4096;
 
 #[cfg(debug_assertions)]
@@ -17,7 +17,7 @@ pub(super) struct Reading {
 }
 
 #[cfg(debug_assertions)]
-fn observe(observer: &Cell<Option<Reading>>, fuel: u64, units: usize) {
+pub(super) fn observe(observer: &Cell<Option<Reading>>, fuel: u64, units: usize) {
     if let Some(mut reading) = observer.get() {
         reading.work += units as u64;
         reading.batch = reading.batch.max(units);

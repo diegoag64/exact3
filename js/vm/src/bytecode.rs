@@ -248,15 +248,29 @@ impl Realm {
             std::cmp::Ordering::Equal => return Ok(false),
             std::cmp::Ordering::Greater => self.word(obj, K::Object, shape::INLINE + 1)?,
         };
-        let heap = &self.state.heap;
-        if heap.bytes(owner)?.len() + 8 > heap.capacity(owner)? {
-            return Ok(false);
+        let owner_len = self.state.heap.bytes(owner)?.len();
+        if owner_len + 8 <= self.state.heap.capacity(owner)? {
+            self.changed(obj);
+            let heap = &mut self.state.heap;
+            heap.extend_words(owner, 0, &[value])?;
+            heap.set_word(obj, 0, V::number(next.0 as f64))?;
+            return Ok(true);
         }
-        self.changed(obj);
-        let heap = &mut self.state.heap;
-        heap.extend_words(owner, 0, &[value])?;
-        heap.set_word(obj, 0, V::number(next.0 as f64))?;
-        Ok(true)
+        if count > shape::INLINE
+            && self.fuel_version() >= 11
+            && owner_len + 8 <= heap::CLASSES[heap::CLASSES.len() - 1]
+        {
+            let value = if self.seeded(counts::Seed::SlotAppendedUndefined) {
+                V::UNDEFINED
+            } else {
+                value
+            };
+            self.append_words(owner, 0, &[value])?;
+            self.changed(obj);
+            self.state.heap.set_word(obj, 0, V::number(next.0 as f64))?;
+            return Ok(true);
+        }
+        Ok(false)
     }
     pub(super) fn index(v: V) -> Option<usize> {
         let n = v.as_number()?;
@@ -357,7 +371,7 @@ impl Realm {
             {
                 let shape = self.state.layouts[b as usize];
                 let n = program.shapes[b as usize].len();
-                self.pack_object(shape, &vec![V::UNDEFINED; n * 2], None)?
+                self.pack_shaped(shape, std::iter::repeat_n(V::UNDEFINED, n), None)?
             }
             NewObject => {
                 let start = self.roots.len();
@@ -881,15 +895,19 @@ impl Realm {
             }
             InstanceOf => V::bool(self.instance_of(reg(b), reg(c), host)?),
             DefineFields => {
-                self.define_fields(reg(a), b as usize, base + c as usize, host)?;
+                self.define_fields(reg(a), b as usize, base + c as usize, false, host)?;
                 return Ok(Control::Next);
             }
             SpreadObject => {
                 self.spread_object(reg(a), reg(b), host)?;
                 return Ok(Control::Next);
             }
+            ObjectFromSpread => {
+                self.object_from_spread(reg(b), c as usize, base + d as usize, host)?
+            }
             ArrayIterator => self.array_iteration(reg(b), reg(c))?,
             NativeIterator => V::bool(self.steps_natively(reg(b), reg(c))?),
+            MaterializeIterator => self.materialize_iterator(reg(b), reg(c), reg(d))?,
             IteratorStep => {
                 let src = reg(b);
                 let i = Self::index(reg(c)).ok_or_else(type_error)?;

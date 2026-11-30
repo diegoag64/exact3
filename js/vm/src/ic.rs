@@ -600,6 +600,7 @@ impl Realm {
         if self.feedback.epoch == u32::MAX {
             self.feedback.clear_prototype_slots();
             self.instance_checks.clear();
+            self.prototype_reads.clear();
             self.keyed.clear();
         }
         self.feedback.epoch = self.feedback.epoch.wrapping_add(1);

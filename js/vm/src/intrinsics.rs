@@ -3,8 +3,8 @@ use exact_js_builtins_core as core;
 use heap::type_error;
 use seam::Key;
 
-const TYPED: u32 = 1 << 16;
-const PROTOTYPE: u32 = 1 << 17;
+pub(super) const TYPED: u32 = 1 << 16;
+pub(super) const PROTOTYPE: u32 = 1 << 17;
 pub(super) const ITERATOR: u32 = 1 << 18;
 /// `%Array.prototype.values%`, the realm's original, from fuel schedule 6.
 const ARRAY_VALUES: u32 = (1 << 18) | 11;

@@ -24,6 +24,7 @@ opcode! {
     StrictEq => STRICT_EQ, Eq => EQ, IsObject => IS_OBJECT, BitAnd => BIT_AND,
     BitOr => BIT_OR, BitXor => BIT_XOR, Shl => SHL, Shr => SHR, UShr => USHR,
     CoreGlobal => CORE_GLOBAL, GetElem => GET_ELEM, TypeOf => TYPE_OF,
+    ArgumentCount => ARGUMENT_COUNT, LazyArrayLen => LAZY_ARRAY_LEN,
     Jump => JUMP, JumpIfTrue => JUMP_IF_TRUE, JumpIfFalse => JUMP_IF_FALSE
 }
 /// Fused words. One dispatch completes the instruction at the word's index
@@ -140,6 +141,8 @@ const SPAN_CASES: [bool; 256] = {
     table[JUMP_IF_FALSE as usize] = true;
     table[LOAD_CONST as usize] = true;
     table[TYPE_OF as usize] = true;
+    table[ARGUMENT_COUNT as usize] = true;
+    table[LAZY_ARRAY_LEN as usize] = true;
     table
 };
 const HAS_PROPERTY: u8 = Op::HasProperty as u8;
@@ -469,9 +472,11 @@ impl Word {
     pub(super) fn step(
         self,
         regs: &mut [V],
+        upvals: &[V],
         globals: &mut [V],
         heap: &Heap,
         closure: V,
+        argc: usize,
         constants: &[Literal],
         code: &[Self],
         pc: &mut u32,
@@ -542,10 +547,14 @@ impl Word {
                 return true;
             }
             LOAD_UPVALUE => {
-                let Some(v) = record_word(heap, closure, K::Closure, 1 + b) else {
-                    return false;
-                };
-                v
+                if !upvals.is_empty() {
+                    upvals[b]
+                } else {
+                    let Some(v) = record_word(heap, closure, K::Closure, 1 + b) else {
+                        return false;
+                    };
+                    v
+                }
             }
             LOAD_CELL => {
                 let Some(v) = record_word(heap, regs[b], K::Cell, 0) else {
@@ -588,6 +597,17 @@ impl Word {
                 V::bool(equal)
             }
             IS_OBJECT => V::bool(regs[b].is_object()),
+            ARGUMENT_COUNT => V::number(argc.saturating_sub(1) as f64),
+            LAZY_ARRAY_LEN => {
+                let value = regs[b];
+                if value == V::UNDEFINED {
+                    V::int(0)
+                } else if let Some(len) = heap.dense_array_length(value) {
+                    V::number(len as f64)
+                } else {
+                    return false;
+                }
+            }
             ADD | INCREMENT => numeric!(Add),
             SUB | DECREMENT => numeric!(Sub),
             MUL => numeric!(Mul),
@@ -633,8 +653,13 @@ impl Word {
             }
             // A captured variable's cell, the cell's word, and its check.
             F_UPVALUE_CELL => {
-                let Some(cell) = record_word(heap, closure, K::Closure, 1 + b) else {
-                    return false;
+                let cell = if !upvals.is_empty() {
+                    upvals[b]
+                } else {
+                    let Some(cell) = record_word(heap, closure, K::Closure, 1 + b) else {
+                        return false;
+                    };
+                    cell
                 };
                 regs[a] = cell;
                 if *left == 0 {
