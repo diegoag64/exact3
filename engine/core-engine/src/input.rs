@@ -44,7 +44,7 @@ pub(super) fn mask(event: &mut Event, writes: &mut [Write]) {
     }
 }
 
-impl<const DATA: bool, const EDITS: bool> CoreEngine<'_, DATA, EDITS>
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool> CoreEngine<'_, DATA, EDITS, ROUTES>
 where
     Self: DataPath,
 {
@@ -291,7 +291,7 @@ where
             Ok(changed) => changed,
             Err(error) => {
                 self.refused.push((
-                    self.turns.len() as u64,
+                    self.forgotten + self.turns.len() as u64,
                     refusal::Reason::Action(ActionRefusal {
                         action: session.handler(id, kind),
                         retry: false,
@@ -304,7 +304,7 @@ where
         for slot in changed {
             writes.push(journal::write(self.plan, slot, session.slot(slot).unwrap()));
             if Some(slot) == self.plan.router {
-                (self.url, self.entries) = routing::projection(self.plan, session);
+                (self.url, self.entries) = routing::projection::<DATA, ROUTES>(self.plan, session);
                 self.publication.changed(true);
             }
         }

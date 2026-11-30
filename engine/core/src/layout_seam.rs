@@ -404,6 +404,11 @@ impl LayoutRow {
 pub struct LayoutSeam {
     token_work: crate::style_ir::TokenWork,
     column: named::FontColumn,
+    pub(crate) body: BodyFont,
+    /// The mounted boxes whose size starts from a named style: the body's dependents, since
+    /// the named ramp is generated at the 16-point body alone. It counts to the session's
+    /// slot limit, so every slot the session can address can hold one.
+    pub(crate) named: u32,
     needs_flush: bool,
     pub(crate) rows: PagedColumn<LayoutRow>,
     #[cfg(debug_assertions)]
@@ -536,6 +541,7 @@ impl LayoutSeam {
             row.parent.and_then(|p| self.style(p)),
             self.column,
             row.kind,
+            self.body,
             &self.token_work,
         )?;
         let root_space = row.parent.is_none().then_some(row.space);
@@ -543,6 +549,7 @@ impl LayoutSeam {
             d.mount(id, row.parent, row.kind, &row.style, text_str, root_space)?;
         }
         self.log(id, j)?;
+        self.depends(false, row.style.named, j)?;
         let inherits = row.style.inherits;
         self.rows.insert(id, row)?;
         self.subscribe(id, 0, inherits, j)?;
@@ -625,7 +632,9 @@ impl LayoutSeam {
             return Ok(());
         };
         let (parent, prev, next, mut child) = (row.parent, row.prev, row.next, row.first);
+        let named = row.style.named;
         self.subscribe(id, row.style.inherits, 0, j)?;
+        self.depends(named, false, j)?;
         if let Some(p) = parent {
             if let Some(prev) = prev {
                 self.edit(prev, j)?.next = next;
@@ -740,6 +749,40 @@ impl LayoutSeam {
         }
         Ok(())
     }
+    /// A new body font restyles each root and what inherits from it.
+    pub(crate) fn set_body(
+        &mut self,
+        roots: &[SlotId],
+        body: BodyFont,
+        j: &mut TxnJournal,
+        driver: &mut Option<Box<dyn LayoutDriver>>,
+    ) -> Result<(), CoreFault> {
+        if body == self.body {
+            return Ok(());
+        }
+        if self.named > 0 && body != BodyFont::default() {
+            return Err(CoreFault::LayoutRefused(LayoutRefusalKey::NamedFontBody));
+        }
+        j.before_body(self.body)?;
+        self.body = body;
+        roots.iter().try_for_each(|&id| self.restyle(id, j, driver))
+    }
+    /// Count a box whose style starts from a named style, or no longer does, as a dependent
+    /// of the body.
+    fn depends(&mut self, was: bool, is: bool, j: &mut TxnJournal) -> Result<(), CoreFault> {
+        if was == is {
+            return Ok(());
+        }
+        j.before_named(self.named)?;
+        self.named = match is {
+            true => self
+                .named
+                .checked_add(1)
+                .ok_or(CoreFault::IntegerOverflow)?,
+            false => self.named - 1,
+        };
+        Ok(())
+    }
     fn restyle(
         &mut self,
         id: SlotId,
@@ -761,6 +804,7 @@ impl LayoutSeam {
                 row.parent.and_then(|p| self.style(p)),
                 self.column,
                 row.kind,
+                self.body,
                 &self.token_work,
             )?;
             if new == row.style {
@@ -783,6 +827,7 @@ impl LayoutSeam {
                 }
             }
             self.subscribe(id, row.style.inherits, new.inherits, j)?;
+            self.depends(self.row(id)?.style.named, new.named, j)?;
             let relayout = !new.layout_equal(&self.row(id)?.style);
             self.edit(id, j)?.style = new;
             if relayout {
@@ -1028,6 +1073,21 @@ pub(crate) mod tests {
             assert_eq!(next == before.output(), !skip);
         }
     }
+
+    /// The count of named styles reaches the session's slot limit: the box mounted in the
+    /// last slot the session can address is counted, and leaving it is too.
+    #[test]
+    fn a_named_style_in_the_last_slot_is_counted() {
+        let mut seam = LayoutSeam {
+            named: crate::slot::SLOT_LIMIT - 1,
+            ..LayoutSeam::default()
+        };
+        let mut j = TxnJournal::default();
+        assert_eq!(seam.depends(false, true, &mut j), Ok(()));
+        assert_eq!(seam.named, crate::slot::SLOT_LIMIT);
+        assert_eq!(seam.depends(true, false, &mut j), Ok(()));
+        assert_eq!(seam.named, crate::slot::SLOT_LIMIT - 1);
+    }
 }
 
 impl crate::CoreSession {
@@ -1037,7 +1097,18 @@ impl crate::CoreSession {
         roots: &[crate::SlotId],
         space: Constraints,
     ) -> Result<(), crate::CoreVerdict> {
+        let body = self.layout.body;
+        self.resize_session(roots, space, body)
+    }
+    /// Apply a viewport and a body font to every root in one layout turn.
+    pub fn resize_session(
+        &mut self,
+        roots: &[crate::SlotId],
+        space: Constraints,
+        body: BodyFont,
+    ) -> Result<(), crate::CoreVerdict> {
         self.turn(|turn| {
+            turn.set_body_font(roots, body)?;
             roots
                 .iter()
                 .try_for_each(|&id| turn.constrain_root(id, space))

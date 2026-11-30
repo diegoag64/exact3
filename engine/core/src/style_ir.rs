@@ -512,9 +512,11 @@ impl StyleSite {
         parent: Option<&ComputedStyle>,
         column: named::FontColumn,
         kind: crate::layout_seam::LayoutKind,
+        body: BodyFont,
         work: &TokenWork,
     ) -> Result<ComputedStyle, CoreFault> {
         let mut style = ComputedStyle::default();
+        style.font_size = body.0;
         if let Some(p) = parent {
             style.text = p.text;
             style.text.own_weight = false;
@@ -562,7 +564,7 @@ impl StyleSite {
                 match (prop, v) {
                     (StylePropId::FONT_SIZE, StyleValue::NamedFont(id)) => named = Some(id),
                     (StylePropId::FONT_SIZE, StyleValue::Factor(bits)) => {
-                        let base = parent.map_or(16., |s| s.text.size(s.font_size));
+                        let base = parent.map_or(body.points(), |s| s.text.size(s.font_size));
                         style.set_font_points(base * f32::from_bits(bits))?;
                     }
                     (StylePropId::SHORTHAND, StyleValue::Keyword(on)) => shorthand = on == 1,
@@ -571,17 +573,43 @@ impl StyleSite {
                             style.apply(prop, StyleValue::Keyword(column.heading()), 0)?;
                         }
                     }
-                    _ => style.apply(prop, v, parent.map_or(16 * 64, |p| p.font_size))?,
+                    _ => style.apply(prop, v, parent.map_or(body.0, |p| p.font_size))?,
                 }
             }
         }
         if let Some(id) = named {
+            // The named ramp is generated at the 16-point body alone.
+            if body != BodyFont::default() {
+                return Err(CoreFault::LayoutRefused(
+                    crate::layout_seam::LayoutRefusalKey::NamedFontBody,
+                ));
+            }
             style.font_start(column, id, shorthand);
+            style.named = true;
         }
         style
             .text
             .author(implied, style.written, kind, style.appearance);
         Ok(style)
+    }
+}
+/// The session's body font in 1/64 points (LLP 1069.000 D3): a root's size, the base of its
+/// relative sizes and lengths, and what its descendants inherit. The host reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BodyFont(i32);
+impl Default for BodyFont {
+    fn default() -> Self {
+        Self(16 * 64)
+    }
+}
+impl BodyFont {
+    /// A positive size on the 1/64-point grid.
+    pub fn from_points(points: f32) -> Option<Self> {
+        let fixed = crate::layout_seam::point_units(points).ok()?;
+        (fixed > 0 && fixed as f32 / 64. == points).then_some(Self(fixed))
+    }
+    fn points(self) -> f32 {
+        self.0 as f32 / 64.
     }
 }
 #[derive(Default)]
@@ -858,6 +886,9 @@ pub struct ComputedStyle {
     pub flex_basis: StyleValue,
     written: u64,
     pub(crate) inherits: u8,
+    /// Whether the size starts from a named style, whose ramp is generated at the 16-point
+    /// body alone: the box depends on the session's body.
+    pub(crate) named: bool,
     tokens: Vec<(u16, Option<StyleValue>)>,
 }
 impl Default for ComputedStyle {
@@ -894,6 +925,7 @@ impl Default for ComputedStyle {
             appearance: 0,
             written: 0,
             inherits: 127,
+            named: false,
             tokens: Vec::new(),
         }
     }

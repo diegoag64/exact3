@@ -12,13 +12,14 @@ fn release_sampler_storage_is_absent() {
     // their code.
     // The scene carries one 32-byte root for the originals of pending updates and an 8-byte
     // root for the border paint and scroll bounds of the nodes that have either. The
-    // session's index of text bindings by node is 8 bytes; the defects the unit tests seed
-    // are not in a release session.
+    // session counts its named styles to the slot limit, past a 16-bit field, and its index
+    // of text bindings by node is 8 bytes; the defects the unit tests seed are not in a
+    // release session.
     let sizes = [
         (
             "CoreSession",
             size_of::<CoreSession>() - size_of::<Seeds>(),
-            1392,
+            1400,
         ),
         ("CompletionDoor", size_of::<CompletionDoor>(), 104),
         ("LayoutSeam", size_of::<layout_seam::LayoutSeam>(), 64),

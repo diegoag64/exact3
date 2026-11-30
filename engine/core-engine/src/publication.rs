@@ -679,13 +679,20 @@ fn fault(e: exact_core::CoreFault) -> String {
     format!("published scene: {e:?}")
 }
 
-/// Remove every side row keyed by `node`, in each table the selected catalogue declares.
+/// Remove every side row keyed by `node`, in each table the scene declares for this target.
 fn remove_rows(sides: &mut exact_scene::Sides, node: u32) {
-    let node = u64::from(node);
-    include!(concat!(env!("OUT_DIR"), "/sides_remove.rs"));
+    struct Remove<'s>(&'s mut exact_scene::Sides, u64);
+    impl exact_scene::Visit for Remove<'_> {
+        fn side<R: exact_scene::Side>(&mut self) {
+            if R::BY_NODE {
+                R::of_mut(self.0).remove(&self.1);
+            }
+        }
+    }
+    exact_scene::each_side(&mut Remove(sides, u64::from(node)));
 }
 
-impl<const DATA: bool, const EDITS: bool> CoreEngine<'_, DATA, EDITS>
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool> CoreEngine<'_, DATA, EDITS, ROUTES>
 where
     Self: DataPath,
 {

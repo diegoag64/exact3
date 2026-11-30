@@ -780,6 +780,18 @@ fn inspect_selected<const DATA: bool>(
 
 struct Sources<'a>(BTreeMap<&'a str, &'static str>);
 
+/// A refused boot's detail: a solver's or the style's refusal by its public name, which the
+/// host maps to its fix, and any other by its verdict.
+pub(crate) fn boot_refused(e: exact_core::CoreVerdict) -> String {
+    use exact_core::{CoreFault, CoreVerdict, RefusalCause};
+    match e {
+        CoreVerdict::Refused(RefusalCause::Fault(CoreFault::LayoutRefused(key))) => {
+            key.key().into()
+        }
+        e => format!("core boot refused: {e:?}"),
+    }
+}
+
 /// A resource or fetch declaration needs a work book independently of action bodies.
 pub fn needs_data(plan: &Plan) -> bool {
     !plan.resources.is_empty() || !plan.fetches.is_empty()

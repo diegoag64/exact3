@@ -26,8 +26,10 @@ pub(super) fn write(plan: &Plan, slot: SlotsId, value: &Value) -> Write {
     }
 }
 
+/// Record a turn at `index`, which counts the turns a host has forgotten.
 pub(super) fn record(
     turns: &mut Vec<Turn>,
+    index: u64,
     url: &str,
     cause: Cause,
     verdict: Verdict,
@@ -35,7 +37,7 @@ pub(super) fn record(
     effects: exact_core_plan::WorkEvents,
 ) {
     turns.push(Turn {
-        index: turns.len() as u64,
+        index,
         cause,
         reads: Vec::new(),
         writes,

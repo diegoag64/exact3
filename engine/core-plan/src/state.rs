@@ -116,6 +116,7 @@ mod data;
 pub(crate) mod rows;
 pub(crate) mod scheduled;
 mod settlement;
+mod turns;
 
 impl<const DATA: bool> Session<'_, DATA> {
     /// What the session retains beyond its slots, as text two sessions of the same state
@@ -143,53 +144,12 @@ impl<const DATA: bool> Session<'_, DATA> {
         }
         out
     }
-    /// The reservation bounds for this session's turns.
-    pub fn limits(&mut self) -> &mut exact_core::journal::Limits {
-        self.core.limits()
-    }
-    pub fn core(&self) -> &CoreSession {
-        &self.core
-    }
-    /// Constrain every root to a new viewport in one layout turn.
-    pub fn resize_roots(
-        &mut self,
-        roots: &[SlotId],
-        space: Constraints,
-    ) -> Result<(), CoreVerdict> {
-        self.core.resize_roots(roots, space)
-    }
-    /// Freeze the reader for a host revision just taken.
-    pub fn taken(
-        &mut self,
-        host: &mut exact_core::HostPublication,
-        revision: Option<u64>,
-    ) -> Result<(), CoreFault> {
-        host.taken(&mut self.core, revision)
-    }
-    /// Settle the host's receipt for the revision in flight: present it, or recover.
-    pub fn settle_receipt(
-        &mut self,
-        host: &mut exact_core::HostPublication,
-        revision: u64,
-        present: bool,
-    ) -> Result<(), CoreFault> {
-        host.settle(&mut self.core, revision, present)
-    }
     /// Read the admitted router through Contract's settled router slot.
     pub fn route(&self) -> Option<(&exact_core_eval::routes::Routes, &Value)> {
         Some((
             self.state.as_ref()?.routes.as_ref()?,
             self.slot(self.plan.router?)?,
         ))
-    }
-    pub fn reader(&self) -> exact_core::scene_delta::ReaderProjection {
-        self.core.reader()
-    }
-    pub fn take_revision(&mut self) -> Option<exact_core::scene_delta::PublishedRevision> {
-        self.core.take_revision()
-    }
-    pub fn acknowledge(&mut self, epoch: u64) -> Result<(), CoreFault> {
-        self.core.acknowledge(epoch)
     }
     pub fn slot(&self, id: SlotsId) -> Option<&Value> {
         if self.plan.slots.get(id.0 as usize)?.owner.is_some() {
@@ -684,7 +644,7 @@ pub fn boot_product<'p, const DATA: bool>(
                     .iter()
                     .any(|b| p.binding(b).kind == exact_plan::BindingKind::Prop)
             })
-            .map_err(|e| format!("core boot refused: {e:?}"))?;
+            .map_err(crate::boot_refused)?;
         return Ok(session);
     }
     let (routes, router) = if p.router.is_some() {
@@ -1018,7 +978,7 @@ pub fn boot_product<'p, const DATA: bool>(
                 Ok(None)
             }
         })
-        .map_err(|e| format!("core boot refused: {e:?}"))?;
+        .map_err(crate::boot_refused)?;
     if let (true, Some(work)) = (DATA, work) {
         state
             .data

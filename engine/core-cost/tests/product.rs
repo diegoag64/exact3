@@ -73,6 +73,23 @@ fn crate_of(symbol: &str) -> Option<String> {
 /// generic is the crate that instantiated it; in the example's own object, by the symbol's
 /// mangled crate root; outside Rust, by the library's file.
 fn families(map: &str) -> BTreeMap<String, u64> {
+    families_by(map, |family, _| Some(family.to_owned()))
+}
+
+#[cfg(target_os = "macos")]
+/// Each crate's own code: the bytes of every symbol whose mangled crate root is that crate,
+/// in whichever object holds it. A generic another crate defines, instantiated in this
+/// crate's object and shared with the crates that depend on it, as a build optimized for
+/// size shares it, is the defining crate's code; and a crate's function another crate's
+/// object holds is still its own.
+fn own_code(map: &str) -> BTreeMap<String, u64> {
+    families_by(map, |_, symbol| crate_of(symbol))
+}
+
+#[cfg(target_os = "macos")]
+/// Symbol bytes by the family `by` names for each symbol, given its object's family and
+/// its name, leaving out the symbols it names none for.
+fn families_by(map: &str, by: impl Fn(&str, &str) -> Option<String>) -> BTreeMap<String, u64> {
     let mut objects = BTreeMap::new();
     let mut out = BTreeMap::new();
     let mut section = "";
@@ -102,7 +119,9 @@ fn families(map: &str) -> BTreeMap<String, u64> {
                 Some(Some(c)) => c.clone(),
                 _ => crate_of(name.trim()).unwrap_or_else(|| "(example)".into()),
             };
-            *out.entry(family).or_default() += size;
+            if let Some(family) = by(&family, name.trim()) {
+                *out.entry(family).or_default() += size;
+            }
         }
     }
     out
@@ -197,9 +216,18 @@ fn launch(exe: &Path) -> serde_json::Value {
 /// share, each with the core products whose plans use it: flex, and the button frame of
 /// a pressable without a destination.
 const SELECTED: [(&str, &[&str]); 2] = [
-    ("17exact_layout_flex", &["notes_core", "product_flex"]),
+    (
+        "17exact_layout_flex",
+        &["notes_core", "product_flex", "rows_core"],
+    ),
     ("11ButtonFrame", &["notes_core"]),
 ];
+
+#[cfg(target_os = "macos")]
+/// The crates of a router's code, by the link map's rows, which only a routed plan's
+/// product holds: the route table and the core's route links. A product without a router
+/// holds of the location crate only the refusal record every open returns.
+const ROUTE_CODE: [&str; 2] = ["exact_route", "exact_core_route"];
 
 #[cfg(target_os = "macos")]
 /// The calls product's stripped bytes over the state product's, as measured on arm64
@@ -212,7 +240,10 @@ fn plan_of(example: &str) -> exact_plan::Plan {
     let fixtures = workspace().join("engine/core-link/tests/fixtures");
     let source = |path: &str| std::fs::read_to_string(fixtures.join(path)).unwrap();
     let bytes = match example {
-        "hello_core" => include_bytes!(concat!(env!("OUT_DIR"), "/hello.plan")).to_vec(),
+        "hello_core" | "adapter_hello" => {
+            include_bytes!(concat!(env!("OUT_DIR"), "/hello.plan")).to_vec()
+        }
+        "rows_core" => include_bytes!(concat!(env!("OUT_DIR"), "/rows.plan")).to_vec(),
         "notes_core" => include_bytes!(concat!(env!("OUT_DIR"), "/notes.plan")).to_vec(),
         "product_state" => contract::compile(&source("state.contract"))
             .unwrap()
@@ -338,10 +369,12 @@ fn hello_and_text_free_products_on_both_engines() {
         ("exact-core-cost", "hello_interim", Some("launch_interim")),
         ("exact-core-link", "product_flex", None),
         ("exact-core-link", "product_scroll", None),
+        ("exact-core-cost", "rows_core", None),
         ("exact-core-link", "product_state", None),
         ("exact-core-link", "product_calls", None),
         ("exact-core-cost", "notes_core", None),
         ("exact-core-cost", "notes_interim", None),
+        ("exact-core-engine", "adapter_hello", None),
     ] {
         let map = std::fs::read(linked(package, example, &dir)).unwrap();
         // A map can hold symbol names that are not UTF-8; their bytes still count.
@@ -354,11 +387,19 @@ fn hello_and_text_free_products_on_both_engines() {
             "families": by, "launch": launch});
         println!("PRODUCT {line}");
         // A solver links only where a plan can produce its boxes: Notes has a flex
-        // container and a pressable without a destination, the flex product the first,
-        // Hello and the scroll product neither.
-        if example.ends_with("core") || example.starts_with("product_") {
+        // container and a pressable without a destination, the flex product and Rows the first,
+        // Hello and the scroll product neither. Route code links only with a router,
+        // which Notes alone declares: not with a region, which Rows has without one, nor
+        // in the adapter's Hello.
+        let core = example.ends_with("core") || example == "adapter_hello";
+        if core || example.starts_with("product_") {
             let refused = selected_refusals(example, &plan_of(example), &map);
             assert!(refused.is_empty(), "{refused:#?}");
+            let own = own_code(&map);
+            for family in ROUTE_CODE {
+                let held = own.get(family).is_some_and(|&b| b > 0);
+                assert_eq!(held, example == "notes_core", "{example}: {family}");
+            }
         }
         // The leaf crate of the roster's bodies is held only by a product that calls one.
         let leaf = by.iter().any(|f| f.0 == "exact_stdlib");
@@ -391,4 +432,32 @@ fn a_mangled_name_names_its_crate() {
     let object = "/t/hello-0a.exact_core-1b2c3d4e5f607182.exact_core.4f-cgu.0.rcgu.o.rcgu.o";
     assert_eq!(object_crate(object).as_deref(), Some("exact_core"));
     assert_eq!(object_crate("/t/hello-0a.hello.4f-cgu.0.rcgu.o"), None);
+}
+
+/// A crate's own code leaves out a generic of another crate's that its object holds, and
+/// keeps its own functions.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_shared_generic_is_not_its_instantiating_crates_code() {
+    let map = "# Object files:\n\
+        [  1] /t/rows-0a.exact_route-1b2c.exact_route.4f-cgu.0.rcgu.o.rcgu.o\n\
+        # Symbols:\n\
+        0x1\t0x00000060\t[  1] __RNvMs3_NtCs6SjEax68zxx_5alloc7raw_vecINtB5_6RawVecTNtNtB7_6string6StringBN_EE8grow_oneCsgUpUeexekfW_11exact_route\n";
+    assert_eq!(families(map).get("exact_route"), Some(&0x60));
+    assert_eq!(own_code(map).get("exact_route"), None);
+    let routed = format!("{map}0x2\t0x00000010\t[  1] __RNvCsgUpUeexekfW_11exact_route2go\n");
+    assert_eq!(own_code(&routed).get("exact_route"), Some(&0x10));
+}
+
+/// A route crate's function that another crate's object holds is still the route crate's
+/// own code.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_route_symbol_in_another_crates_object_is_route_code() {
+    let map = "# Object files:\n\
+        [  1] /t/rows-0a.exact_core_engine-1b2c.exact_core_engine.4f-cgu.0.rcgu.o.rcgu.o\n\
+        # Symbols:\n\
+        0x1\t0x00000020\t[  1] __RNvCsgUpUeexekfW_11exact_route2go\n";
+    assert_eq!(own_code(map).get("exact_route"), Some(&0x20));
+    assert_eq!(own_code(map).get("exact_core_engine"), None);
 }

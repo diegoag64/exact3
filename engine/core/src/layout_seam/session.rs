@@ -35,6 +35,7 @@ pub struct SessionInputs {
     pub id: u64,
     pub measure: Option<MeasurePoints>,
     pub column: named::FontColumn,
+    pub body: BodyFont,
     pub driver: Option<LayoutDriverFactory>,
 }
 impl From<u64> for SessionInputs {
@@ -43,6 +44,7 @@ impl From<u64> for SessionInputs {
             id,
             measure: None,
             column: Default::default(),
+            body: Default::default(),
             driver: None,
         }
     }
@@ -53,12 +55,14 @@ impl SessionInputs {
             id,
             measure: None,
             column: named::FontColumn::from_index(index)?,
+            body: Default::default(),
             driver: None,
         })
     }
     pub fn session(self) -> CoreSession {
         let mut result = CoreSession::new(self.id);
         result.layout.column = self.column;
+        result.layout.body = self.body;
         result.layout_links.text.0 = self
             .measure
             .map(|f| Rc::new(HostText::Platform(points::PlatformText(f))));
@@ -231,6 +235,16 @@ impl Turn<'_> {
             r.site.last(&mut r.state, last)?;
             s.layout
                 .restyle(id, &mut s.scratch.journal, &mut s.layout_links.driver)
+        })
+    }
+    pub fn set_body_font(&mut self, roots: &[SlotId], body: BodyFont) -> Result<(), CoreFault> {
+        self.stage(|s| {
+            s.layout.set_body(
+                roots,
+                body,
+                &mut s.scratch.journal,
+                &mut s.layout_links.driver,
+            )
         })
     }
     pub fn constrain_root(&mut self, id: SlotId, space: Constraints) -> Result<(), CoreFault> {

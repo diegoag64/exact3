@@ -49,7 +49,9 @@ pub fn layout_values() -> Vec<(StylePropId, StyleValue)> {
     let state = SelectorState::default();
     let inline = InlineStyle::default();
     let kind = crate::layout_seam::LayoutKind::Container;
-    let Ok(base) = plain.compute(&state, &inline, None, column, kind, &TokenWork::default()) else {
+    let body = BodyFont::default();
+    let work = TokenWork::default();
+    let Ok(base) = plain.compute(&state, &inline, None, column, kind, body, &work) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -70,7 +72,7 @@ pub fn layout_values() -> Vec<(StylePropId, StyleValue)> {
                 continue;
             };
             let site = StyleSite::new(program);
-            let styled = site.compute(&state, &inline, None, column, kind, &TokenWork::default());
+            let styled = site.compute(&state, &inline, None, column, kind, body, &work);
             if styled.is_ok_and(|styled| !styled.layout_equal(&base)) {
                 out.push((property, value));
             }

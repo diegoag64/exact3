@@ -28,7 +28,7 @@ pub trait DataPath {
     fn work_events(&mut self) -> exact_core_plan::WorkEvents;
 }
 
-impl<const EDITS: bool> DataPath for CoreEngine<'_, false, EDITS> {
+impl<const EDITS: bool, const ROUTES: bool> DataPath for CoreEngine<'_, false, EDITS, ROUTES> {
     fn deliver_reply(&mut self, _: &Capability, _: Reply) -> Verdict {
         Verdict::UnknownCapability
     }
@@ -50,7 +50,7 @@ impl<const EDITS: bool> DataPath for CoreEngine<'_, false, EDITS> {
     }
 }
 
-impl<const EDITS: bool> DataPath for CoreEngine<'_, true, EDITS> {
+impl<const EDITS: bool, const ROUTES: bool> DataPath for CoreEngine<'_, true, EDITS, ROUTES> {
     fn deliver_reply(&mut self, cap: &Capability, reply: Reply) -> Verdict {
         CoreEngine::deliver_reply(self, cap, reply)
     }
@@ -125,20 +125,22 @@ impl<const EDITS: bool> DataPath for CoreEngine<'_, true, EDITS> {
     }
 }
 
-impl<const EDITS: bool> CoreEngine<'_, true, EDITS> {
+impl<const EDITS: bool, const ROUTES: bool> CoreEngine<'_, true, EDITS, ROUTES> {
     fn drive_due(&mut self, end: f64) -> Verdict {
         let mut result = Verdict::Accepted;
         self.session
             .as_mut()
             .unwrap()
             .visit_due(end, |session, at, due| {
+                let index = self.forgotten + self.turns.len() as u64;
                 let by = (at - session.now()).max(0.);
                 session.advance(by).expect("validated clock interval");
                 let (verdict, writes) = match session.run_due() {
                     Ok(slots) => {
                         let routed = self.plan.router.is_some_and(|s| slots.contains(&s));
                         if routed {
-                            (self.url, self.entries) = routing::projection(self.plan, session);
+                            (self.url, self.entries) =
+                                routing::projection::<true, ROUTES>(self.plan, session);
                         }
                         self.publication.changed(routed);
                         let writes = slots
@@ -159,7 +161,7 @@ impl<const EDITS: bool> CoreEngine<'_, true, EDITS> {
                             exact_core_plan::Due::Queue(_) => None,
                         };
                         let (reason, verdict) = refusal::Reason::delivery(action, error);
-                        self.refused.push((self.turns.len() as u64, reason));
+                        self.refused.push((index, reason));
                         if result == Verdict::Accepted {
                             result = verdict;
                         }
@@ -168,6 +170,7 @@ impl<const EDITS: bool> CoreEngine<'_, true, EDITS> {
                 };
                 journal::record(
                     &mut self.turns,
+                    index,
                     &self.url,
                     Cause::Event(Event::Clock { by_ms: Some(by) }),
                     verdict,
@@ -290,7 +293,7 @@ impl<const EDITS: bool> CoreEngine<'_, true, EDITS> {
             }
             Err(error) => {
                 let (reason, _) = refusal::Reason::delivery(None, error);
-                self.refused.push((self.turns.len() as u64, reason));
+                self.refused.push((self.recorded(), reason));
                 return empty(if invalid {
                     Verdict::ReplyRefused
                 } else {
@@ -323,14 +326,14 @@ impl<const EDITS: bool> CoreEngine<'_, true, EDITS> {
             .router
             .is_some_and(|slot| receipt.writes.contains(&slot));
         if routed {
-            (self.url, self.entries) = routing::projection(self.plan, session);
+            (self.url, self.entries) = routing::projection::<true, ROUTES>(self.plan, session);
         }
         self.publication.changed(routed);
         let verdict = receipt
             .refused
             .map_or(Verdict::Accepted, |(action, error)| {
                 let (reason, verdict) = refusal::Reason::delivery(action, error);
-                self.refused.push((self.turns.len() as u64, reason));
+                self.refused.push((self.recorded(), reason));
                 verdict
             });
         let verdict = if invalid {
@@ -342,7 +345,7 @@ impl<const EDITS: bool> CoreEngine<'_, true, EDITS> {
     }
 }
 
-impl<const EDITS: bool> Calls for CoreEngine<'_, true, EDITS> {
+impl<const EDITS: bool, const ROUTES: bool> Calls for CoreEngine<'_, true, EDITS, ROUTES> {
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
         let calls = self
             .session

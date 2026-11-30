@@ -9,12 +9,14 @@ pub(super) struct Entries {
 }
 /// A committed router has a top visit and a representable order for each entry. The URL
 /// is the location table's canonical one for the top visit, which an action may have
-/// written in another spelling; a visit the table does not hold keeps its own.
-pub(super) fn projection<const DATA: bool>(
+/// written in another spelling; a visit the table does not hold keeps its own. A product
+/// that links no router (`ROUTES` false) has none, and links none of this.
+pub(super) fn projection<const DATA: bool, const ROUTES: bool>(
     plan: &Plan,
     session: &Session<'_, DATA>,
 ) -> (String, Entries) {
-    let Some((routes, value)) = session.route() else {
+    let route = if ROUTES { session.route() } else { None };
+    let Some((routes, value)) = route else {
         return ("/".into(), Entries::default());
     };
     let router = routes.router(value).expect("validated router");
@@ -70,7 +72,7 @@ pub(super) fn checked(routes: exact_core_plan::RouteLinks) -> exact_core_plan::R
     }
 }
 
-impl<const DATA: bool, const EDITS: bool> CoreEngine<'_, DATA, EDITS>
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool> CoreEngine<'_, DATA, EDITS, ROUTES>
 where
     Self: DataPath,
 {
@@ -102,6 +104,10 @@ where
         step: impl FnOnce(&exact_route::Table, exact_route::Router) -> exact_route::Router,
         writes: &mut Vec<Write>,
     ) -> Verdict {
+        // Boot refuses a router a product does not link, so without one there is no route.
+        if !ROUTES {
+            return Verdict::CommitRefused;
+        }
         let sample = self.clock.as_mut().map(|clock| clock());
         let session = self.session.as_mut().expect("open document");
         let Some((routes, current)) = session.route() else {
@@ -116,7 +122,7 @@ where
             }
             let slot = self.plan.router.unwrap();
             writes.push(journal::write(self.plan, slot, session.slot(slot).unwrap()));
-            (self.url, self.entries) = projection(self.plan, session);
+            (self.url, self.entries) = projection::<DATA, ROUTES>(self.plan, session);
             self.publication.changed(true);
         }
         Verdict::Accepted

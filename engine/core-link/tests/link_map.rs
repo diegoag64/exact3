@@ -150,10 +150,9 @@ const FAMILIES: &[Family] = &[
         users: &["queued"],
         bound: None,
     },
-    // 61,304 B read on Linux with replies decoded against the held value, plus the 1,344 B
-    // that comparing each string with the held text as it is read and building a list from
-    // its first differing element add in the arm64 macOS Notes product (45,576 against
-    // 46,920): the sum is not yet read on Linux.
+    // 61,304 B read on Linux with replies decoded against the held value, and 62,688 B
+    // with each string compared with the held text as it is read and a list built from its
+    // first differing element.
     Family {
         path: &["exact_core_fetch"],
         users: &["fetch", "queued"],
@@ -166,18 +165,20 @@ const FAMILIES: &[Family] = &[
     },
     // One layout path (LLP 1190 C4): every product whose plan has a node holds the driver,
     // the solvers' job and block flow without its inline phase. The bounds are the
-    // measured maxima on Linux, the grid product's (82,139 and 199,098 B in a product
+    // measured maxima on Linux, the grid product's (82,279 and 199,121 B in a product
     // without a second solver). The driver makes a native button's captions boxes when
     // it goes, keeps their order, and restores a rolled-back turn's shared styles and
     // captions; the job gives back a revalidation's answers when it is refused part-way.
     // Of the job, 2,035 B in a product without a second solver are right-to-left block
     // flow, a static position its containing block resolves, and the intrinsic keywords
     // of flex items: the wider style, and their count kept through every edit and its
-    // undo, by which a keyword no flex container reads is refused (LLP 1186 §2.1).
+    // undo, by which a keyword no flex container reads is refused (LLP 1186 §2.1). The
+    // driver's 140 B over 88,726 count the boxes a named style makes dependents of the body
+    // as they mount, restyle and unmount.
     Family {
         path: &["exact_core_layout"],
         users: ALL,
-        bound: Some(88_726),
+        bound: Some(88_866),
     },
     Family {
         path: &["exact_layout"],
@@ -882,7 +883,7 @@ fn a_family_over_its_bound_is_refused() {
         size,
     };
     for (product, path, bytes) in [
-        ("style", "exact_core_layout", 88_726),
+        ("style", "exact_core_layout", 88_866),
         ("style", "exact_layout", 202_512),
         ("style", "exact_layout_block", 48_796),
         ("source", "exact_core_data", 112_000),
@@ -906,17 +907,20 @@ fn a_family_over_its_bound_is_refused() {
 }
 
 /// The engine's hello product, opened through `Engine::open` with its generated links,
-/// holds no source, fetch, reply or data-adapter code; the same product built with the
-/// data-enabled adapter is refused by family.
+/// holds no source, fetch, reply or data-adapter code, no route code, and exactly the
+/// evaluator steps its plan uses; the same product built with the data-enabled adapter is
+/// refused by family.
 #[test]
 #[ignore = "builds release engine products; the hourly row runs it"]
 fn the_source_free_engine_product_links_no_data_family() {
-    let families: [&[&str]; 5] = [
+    let families: [&[&str]; 7] = [
         &["exact_core_data"],
         &["exact_core_fetch"],
         &["exact_core_http"],
         &["exact_core_plan", "state", "data"],
         &["exact_core_engine", "data"],
+        &["exact_route"],
+        &["exact_core_route"],
     ];
     let held = |map: &Map| {
         families
@@ -928,6 +932,9 @@ fn the_source_free_engine_product_links_no_data_family() {
     let hello = product_in("exact-core-engine", "adapter_hello", &[]);
     report("engine hello", &hello);
     assert!(held(&hello).is_empty(), "{:#?}", held(&hello));
+    let source = std::fs::read_to_string(workspace().join("apps/hello/app.contract")).unwrap();
+    let steps = call_steps::refusals("engine hello", &plan(&source), |s| step_held(&hello, s));
+    assert!(steps.is_empty(), "{steps:#?}");
     let seeded = product_in("exact-core-engine", "seed_adapter_hello_data", &[]);
     report("seeded engine hello", &seeded);
     let refused = held(&seeded);
@@ -937,5 +944,11 @@ fn the_source_free_engine_product_links_no_data_family() {
             .iter()
             .any(|r| r.starts_with("exact_core_plan::state::data")),
         "{refused:#?}"
+    );
+    let routed = refused.iter().filter(|r| r.contains("route"));
+    assert_eq!(
+        routed.count(),
+        0,
+        "the seed's route selection is the product's"
     );
 }

@@ -201,6 +201,17 @@ impl CoreSession {
     pub fn status(&self) -> Option<TurnRecord> {
         self.outcomes().get(self.last_refusal?).copied()
     }
+    /// Forget the outcome of every settled transaction but the last refusal's, which
+    /// [`status`](Self::status) reports; the unsettled ones stay pending.
+    pub fn forget_settled_outcomes(&mut self) {
+        let settled = self.settled_records;
+        let forgotten = self.protocol.forget(settled, self.last_refusal);
+        self.settled_records -= forgotten;
+        self.last_refusal = self.last_refusal.map(|at| match at < settled {
+            true => 0,
+            false => at - forgotten,
+        });
+    }
     pub fn pending_status_marker(&self) -> bool {
         self.outcomes().len() != self.settled_records
     }

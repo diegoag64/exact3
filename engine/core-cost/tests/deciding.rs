@@ -6,7 +6,7 @@
 //! core as its product links it, and the core with every link answering at run time, as
 //! the earlier readings ran it. The host's application is read in its own bracket and left
 //! out of every total. Every kept frame of each core is compared with the current
-//! engine's at 16 points, the core's only admitted body font.
+//! engine's at 16 points, the body font both subjects read.
 //!
 //! The counter these readings take exists only on macOS, so the file compiles only there.
 #![cfg(target_os = "macos")]
