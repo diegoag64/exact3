@@ -103,7 +103,6 @@ impl<S: Store> Store for FaultStore<S> {
         self.fault.set(fault);
         if let Some(primary) = keys.iter().find(|key| scan && key.starts_with(b"C\x01")) {
             // The store wrapper retains the scan's cost in the same counters.
-            assert_eq!(keys.len(), 1);
             let mut found = None;
             visit_family(&self.inner, &primary[..7], usize::MAX, &mut |key, bytes| {
                 if key == *primary {
@@ -111,7 +110,16 @@ impl<S: Store> Store for FaultStore<S> {
                 }
                 true
             })?;
-            return Ok(vec![found]);
+            return keys
+                .iter()
+                .map(|key| {
+                    if key == primary {
+                        Ok(found.clone())
+                    } else {
+                        self.inner.get(key)
+                    }
+                })
+                .collect();
         }
         self.inner.get_many(keys)
     }

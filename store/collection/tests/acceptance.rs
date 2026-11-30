@@ -441,3 +441,6 @@ mod source_records;
 
 #[path = "model/local_points.rs"]
 mod local_points;
+
+#[path = "origin/mod.rs"]
+mod origin;

@@ -4,6 +4,7 @@
 
 mod coverage;
 pub mod layout;
+mod origin;
 mod pages;
 mod point;
 mod reclaim;
@@ -37,6 +38,7 @@ pub struct Engine<'a, S> {
     maintenance_owed: bool,
     uncertain: Cell<bool>,
     window: window::Window,
+    origin: Option<origin::Origin<'a>>,
 }
 
 /// The partition owner's plain batch port for the binary carrier.
@@ -286,7 +288,16 @@ impl<'a, S: Store> Engine<'a, S> {
         let jobs = reclaim::load(schema, &store)
             .map_err(|(id, error)| DescriptorError::OpenStore(id, error.remedy()))?;
         layout::open(schema, &mut store, allow_local)?;
-        Ok(Self {
+        Ok(Self::from_store(schema, store, jobs, None))
+    }
+
+    fn from_store(
+        schema: &'a Descriptor<'a>,
+        store: S,
+        jobs: reclaim::Jobs,
+        origin: Option<origin::Origin<'a>>,
+    ) -> Self {
+        Self {
             schema,
             store,
             jobs,
@@ -295,7 +306,8 @@ impl<'a, S: Store> Engine<'a, S> {
             maintenance_owed: true,
             uncertain: Cell::new(false),
             window: Default::default(),
-        })
+            origin,
+        }
     }
 
     pub fn store(&self) -> &S {
@@ -379,6 +391,9 @@ impl<'a, S: Store> Engine<'a, S> {
     }
 
     pub fn lookup(&self, collection: CollectionId, key: &[Value]) -> Result<Option<Row>, Refusal> {
+        if self.origin.is_some() {
+            return Err(Refusal::WrongCollection);
+        }
         if self.uncertain.get() {
             return Err(Refusal::LostAuthority);
         }
@@ -419,6 +434,9 @@ impl<'a, S: Store> Engine<'a, S> {
         cut: &Cut,
         before: bool,
     ) -> Result<Coverage, Refusal> {
+        if self.origin.is_some() {
+            return Err(Refusal::WrongCollection);
+        }
         if self.uncertain.get() {
             return Err(Refusal::LostAuthority);
         }
@@ -443,6 +461,9 @@ impl<'a, S: Store> Engine<'a, S> {
         }
         if local.is_empty() {
             return Ok(());
+        }
+        if self.origin.is_some() {
+            return Err(Refusal::WrongCollection);
         }
         let mut writes = point::Writes::new(None);
         self.fence(writes.local_points(self.schema, &self.store, &self.jobs, local))?;
@@ -510,6 +531,9 @@ impl<'a, S: Store> Engine<'a, S> {
         &self,
         id: CollectionId,
     ) -> Result<(&exact_collection_api::Collection<'_>, SourceId), Refusal> {
+        if self.origin.is_some() {
+            return Err(Refusal::WrongCollection);
+        }
         let source = self
             .schema
             .sources
@@ -524,6 +548,9 @@ impl<'a, S: Store> Engine<'a, S> {
     }
 
     fn check_source(&self, source: SourceId) -> Result<(), Refusal> {
+        if self.origin.is_some() {
+            return Err(Refusal::WrongSource);
+        }
         self.schema
             .sources
             .iter()
@@ -659,16 +686,24 @@ impl<'a, S: Store> Engine<'a, S> {
         batch: &StoreBatch,
         durability: exact_store_api::Durability,
     ) -> Result<(), Refusal> {
+        self.commit_store(batch, durability).map_err(store_refusal)
+    }
+
+    fn commit_store(
+        &mut self,
+        batch: &StoreBatch,
+        durability: exact_store_api::Durability,
+    ) -> Result<(), StoreRefusal> {
         match self.store.commit(batch, durability) {
             Ok(()) => {
                 self.maintenance_owed = true;
                 Ok(())
             }
-            Err(StoreRefusal::HostFailure(_)) => {
+            Err(error @ StoreRefusal::HostFailure(_)) => {
                 self.lose_reply();
-                Err(Refusal::HostFailure)
+                Err(error)
             }
-            Err(error) => Err(store_refusal(error)),
+            Err(error) => Err(error),
         }
     }
 }
