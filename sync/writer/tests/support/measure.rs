@@ -114,6 +114,7 @@ fn through_writer(path: &Path, retained: usize) -> Vec<Call> {
     let Some(Answer {
         capability: (),
         reply: Reply::Written(Written::Saved { .. }),
+        ..
     }) = writer.step()
     else {
         panic!("one write step should save");
@@ -285,4 +286,60 @@ fn native_certify_store_cost_matches_a_direct_session() {
             assert!(writer_calls.is_empty());
         }
     }
+}
+
+#[test]
+fn a_second_handle_at_the_same_epoch_can_invalidate_a_held_answer() {
+    use exact_sync_writer::Held;
+
+    let root = root();
+    let path = root.path().join("notes");
+    let observed = Rc::new(Observed::default());
+    let mut writer = Writer::launch(observed.directory(native()), &path, partition(1)).unwrap();
+    assert!(matches!(
+        super::step(&mut writer, 0, Work::Certify),
+        Reply::Certified(Availability::Ready)
+    ));
+
+    let (intent, edits) = input();
+    observed
+        .lose_commit
+        .set(Some(super::LostCommit { applied: false }));
+    observed.fail_open.set(true);
+    writer.post(Posted {
+        capability: 1,
+        work: Work::Write { intent, edits },
+    });
+    assert!(writer.step().is_none());
+    let Some(Held::Write { handle, key }) = writer.held() else {
+        panic!("the writer should keep the lost write");
+    };
+
+    // The store takes this handle for the original writer returning.
+    let store = native().open(&path, writer.epoch()).unwrap();
+    let mut second = open_direct(store, partition(1));
+    assert_eq!(second.certify(), Availability::Ready);
+    let other = Intent::Add {
+        title: b"another note".to_vec(),
+    };
+    assert_eq!(
+        second.write(&other, &[]),
+        Written::Saved {
+            handle,
+            key: key.clone()
+        }
+    );
+    drop(second);
+
+    let answer = writer
+        .recover()
+        .expect("the writer sees the same saved number");
+    assert_eq!(answer.capability, 1);
+    assert!(
+        matches!(answer.reply, Reply::Written(Written::Saved { handle: saved, key: issued }) if saved == handle && issued == key)
+    );
+    assert_eq!(
+        writer.window().unwrap()[0].row,
+        notes::row(b"another note", b"")
+    );
 }

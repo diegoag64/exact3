@@ -14,6 +14,8 @@ use exact_sync_device::{CollectionPort, DevicePort, Error};
 
 use crate::{handle::Handle, Partition};
 
+const BUSY_COMMIT_SLICE_LIMIT: usize = 28;
+
 pub(crate) struct Grant<'a, D: StoreDirectory>(Arc<Mutex<Lease<'a, D>>>);
 
 struct Lease<'a, D: StoreDirectory> {
@@ -71,6 +73,13 @@ impl<'a, D: StoreDirectory> Grant<'a, D> {
             .is_some_and(|engine| engine.store().owed())
     }
 
+    pub(crate) fn tending(&self) -> Option<StoreRefusal> {
+        self.lease()
+            .engine
+            .as_ref()
+            .and_then(|engine| engine.store().tending())
+    }
+
     fn lease(&self) -> MutexGuard<'_, Lease<'a, D>> {
         self.0.lock().expect("the writer's grant is poisoned")
     }
@@ -86,7 +95,7 @@ impl<'a, D: StoreDirectory> Grant<'a, D> {
             return false;
         }
         lease
-            .with_engine(|engine, _, _| engine.store().maintain_if_owed().map_err(store_refusal))
+            .with_engine(|engine, _, _| engine.store().maintain_idle().map_err(store_refusal))
             .as_ref()
             .is_err_and(fences)
     }
@@ -120,7 +129,9 @@ impl<'a, D: StoreDirectory> Lease<'a, D> {
             .directory
             .open(&self.path, self.epoch)
             .map_err(|error| {
-                self.retired = matches!(error, StoreRefusal::Superseded { .. });
+                if matches!(error, StoreRefusal::Superseded { .. }) {
+                    self.retired = true;
+                }
                 store_refusal(error)
             })?;
         let engine = Engine::new_with_local_collections(self.catalog, Handle::new(handle))
@@ -202,11 +213,15 @@ impl<D: StoreDirectory> CollectionPort for Grant<'_, D> {
                 .is_some_and(|engine| engine.store().take_commit_busy());
         if refused_commit {
             let serviced = lease.with_engine(|engine, _, _| {
-                while engine.store().maintain_if_owed().map_err(store_refusal)? {}
-                Ok(())
+                for _ in 0..BUSY_COMMIT_SLICE_LIMIT {
+                    if !engine.store().maintain_if_owed().map_err(store_refusal)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
             });
-            // The original refusal remains definite if service fenced the handle.
-            if serviced.is_ok() {
+            // Keep the busy answer if service was refused or more work is owed.
+            if serviced == Ok(true) {
                 applied = lease.with_engine(apply);
             }
         }

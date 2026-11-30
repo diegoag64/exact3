@@ -6,6 +6,7 @@ pub(crate) struct Handle<S> {
     store: RefCell<S>,
     owed: Cell<bool>,
     commit_busy: Cell<bool>,
+    tending: RefCell<Option<Refusal>>,
 }
 
 impl<S> Handle<S> {
@@ -14,6 +15,7 @@ impl<S> Handle<S> {
             store: RefCell::new(store),
             owed: Cell::new(true),
             commit_busy: Cell::new(false),
+            tending: RefCell::new(None),
         }
     }
 
@@ -24,9 +26,19 @@ impl<S> Handle<S> {
     pub(crate) fn owed(&self) -> bool {
         self.owed.get()
     }
+
+    pub(crate) fn tending(&self) -> Option<Refusal> {
+        self.tending.borrow().clone()
+    }
 }
 
 impl<S: Store> Handle<S> {
+    pub(crate) fn maintain_idle(&self) -> Result<bool, Refusal> {
+        self.maintain_if_owed().inspect_err(|error| {
+            self.tending.replace(Some(error.clone()));
+        })
+    }
+
     /// A busy commit can request service after the previous debt has cleared.
     pub(crate) fn maintain_if_owed(&self) -> Result<bool, Refusal> {
         if !self.owed() {
@@ -38,6 +50,7 @@ impl<S: Store> Handle<S> {
     fn maintain_slice(&self) -> Result<bool, Refusal> {
         let more = self.store.borrow_mut().maintain()?;
         self.owed.set(more);
+        self.tending.replace(None);
         Ok(more)
     }
 }

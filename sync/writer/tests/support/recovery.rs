@@ -112,17 +112,9 @@ fn prepare<D: StoreDirectory>(
         }
         Kind::Dismiss => {
             let too_long = [b'x'; 65];
-            assert!(
-                matches!(step(writer, 1, write(&too_long, vec![draft(b"old")])), Reply::Written(Written::Saved { handle: saved, .. }) if saved == handle)
-            );
             let mut server = Server::start(INCARNATION, Limits::V1, 0);
             server.register(handle.installation);
-            let bytes = server.request(&writer.request().unwrap());
-            assert!(matches!(
-                step(writer, 2, Work::Install(bytes)),
-                Reply::Installed(Installed::Installed)
-            ));
-            assert_eq!(writer.poll(handle), Some(Ok(Poll::Refused(1))));
+            keep_refusal(writer, &mut server, handle, &too_long);
             expected.position = 1;
             expected.held = Held::Dismiss;
             expected.reply = Reply::Dismissed(if applied {
@@ -167,6 +159,23 @@ fn prepare<D: StoreDirectory>(
     (work, expected)
 }
 
+fn keep_refusal<D: StoreDirectory>(
+    writer: &mut Writer<'_, D, usize>,
+    server: &mut Server,
+    handle: Handle,
+    title: &[u8],
+) {
+    assert!(
+        matches!(step(writer, 1, write(title, vec![draft(b"old")])), Reply::Written(Written::Saved { handle: saved, .. }) if saved == handle)
+    );
+    let bytes = server.request(&writer.request().unwrap());
+    assert!(matches!(
+        step(writer, 2, Work::Install(bytes)),
+        Reply::Installed(Installed::Installed)
+    ));
+    assert_eq!(writer.poll(handle), Some(Ok(Poll::Refused(1))));
+}
+
 fn image_after_close(path: &Path, epoch: u64, expected: Expected) {
     let mut reopened = Writer::launch(native(), path, partition(2)).unwrap();
     assert_eq!(reopened.window(), Some(expected.window));
@@ -193,83 +202,100 @@ fn image_after_close(path: &Path, epoch: u64, expected: Expected) {
 }
 
 #[test]
-fn native_lost_calls_answer_once_from_the_store() {
-    for kind in [Kind::Write, Kind::Dismiss, Kind::Edit, Kind::Install] {
-        for applied in [false, true] {
-            for defer in [false, true] {
-                println!("{kind:?}, applied={applied}, defer={defer}");
-                let root = root();
-                let path = root.path().join("notes");
-                let observed = Rc::new(Observed::default());
-                let mut writer =
-                    Writer::launch(observed.directory(native()), &path, partition(1)).unwrap();
-                certify(&mut writer);
-                let (work, expected) = prepare(&mut writer, kind, applied);
-                observed.take_calls();
-                observed.lose_commit.set(Some(LostCommit { applied }));
-                observed.fail_open.set(defer);
-                post(&mut writer, 3, work);
-                let stepped = writer.step();
-                let calls = observed.take_calls();
-                let commits = calls
-                    .iter()
-                    .filter(|call| matches!(call, Call::Commit(_)))
-                    .count();
-                let wanted = if matches!(kind, Kind::Edit) && !defer {
-                    2
-                } else {
-                    1
-                };
-                assert_eq!(commits, wanted, "only edits can replay, once");
-                assert!(calls.contains(&Call::Open(writer.epoch())));
-                let answer = if defer {
-                    assert!(
-                        stepped.is_none(),
-                        "a call with unknown outcome keeps its capability"
-                    );
-                    assert_eq!(writer.held(), Some(expected.held.clone()));
-                    assert_eq!(writer.availability(), Availability::Unsettled);
-                    assert!(writer.failure().is_some());
-                    assert!(writer.step().is_none());
-                    assert_eq!(observed.take_calls(), []);
-                    writer.recover()
-                } else {
-                    stepped
-                }
-                .expect("the successful round must answer");
-                assert_eq!(answer.capability, 3);
-                match (answer.reply, &expected.reply) {
-                    (Reply::Written(answer), Reply::Written(expected)) => {
-                        assert_eq!(&answer, expected)
-                    }
-                    (Reply::Dismissed(answer), Reply::Dismissed(expected)) => {
-                        assert_eq!(&answer, expected)
-                    }
-                    (Reply::Edited(answer), Reply::Edited(expected)) => {
-                        assert_eq!(&answer, expected)
-                    }
-                    (Reply::Installed(answer), Reply::Installed(expected)) => {
-                        assert_eq!(&answer, expected)
-                    }
-                    (answer, expected) => panic!("expected {expected:?}, got {answer:?}"),
-                }
+fn native_lost_calls_answer_once_from_the_store_write() {
+    check_native_lost_call(Kind::Write);
+}
+
+#[test]
+fn native_lost_calls_answer_once_from_the_store_dismiss() {
+    check_native_lost_call(Kind::Dismiss);
+}
+
+#[test]
+fn native_lost_calls_answer_once_from_the_store_edit() {
+    check_native_lost_call(Kind::Edit);
+}
+
+#[test]
+fn native_lost_calls_answer_once_from_the_store_install() {
+    check_native_lost_call(Kind::Install);
+}
+
+fn check_native_lost_call(kind: Kind) {
+    for applied in [false, true] {
+        for defer in [false, true] {
+            println!("{kind:?}, applied={applied}, defer={defer}");
+            let root = root();
+            let path = root.path().join("notes");
+            let observed = Rc::new(Observed::default());
+            let mut writer =
+                Writer::launch(observed.directory(native()), &path, partition(1)).unwrap();
+            certify(&mut writer);
+            let (work, expected) = prepare(&mut writer, kind, applied);
+            observed.take_calls();
+            observed.lose_commit.set(Some(LostCommit { applied }));
+            observed.fail_open.set(defer);
+            post(&mut writer, 3, work);
+            let stepped = writer.step();
+            let calls = observed.take_calls();
+            let commits = calls
+                .iter()
+                .filter(|call| matches!(call, Call::Commit(_)))
+                .count();
+            let wanted = if matches!(kind, Kind::Edit) && !defer {
+                2
+            } else {
+                1
+            };
+            assert_eq!(commits, wanted, "only edits can replay, once");
+            assert!(calls.contains(&Call::Open(writer.epoch())));
+            let answer = if defer {
                 assert!(
-                    writer.recover().is_none(),
-                    "a capability is answered exactly once"
+                    stepped.is_none(),
+                    "a call with unknown outcome keeps its capability"
                 );
-                assert_eq!(writer.held(), None);
-                assert_eq!(writer.availability(), Availability::Ready);
-                assert_eq!(writer.window().as_ref(), Some(&expected.window));
-                assert_eq!(
-                    writer.writes().as_ref(),
-                    Some(&expected.writes),
-                    "recovery never posts the intent again"
-                );
+                assert_eq!(writer.held(), Some(expected.held.clone()));
+                assert_eq!(writer.availability(), Availability::Unsettled);
+                assert!(writer.failure().is_some());
                 assert!(writer.step().is_none());
-                let epoch = writer.epoch();
-                drop(writer);
-                image_after_close(&path, epoch, expected);
+                assert_eq!(observed.take_calls(), []);
+                writer.recover()
+            } else {
+                stepped
             }
+            .expect("the successful round must answer");
+            assert_eq!(answer.capability, 3);
+            match (answer.reply, &expected.reply) {
+                (Reply::Written(answer), Reply::Written(expected)) => {
+                    assert_eq!(&answer, expected)
+                }
+                (Reply::Dismissed(answer), Reply::Dismissed(expected)) => {
+                    assert_eq!(&answer, expected)
+                }
+                (Reply::Edited(answer), Reply::Edited(expected)) => {
+                    assert_eq!(&answer, expected)
+                }
+                (Reply::Installed(answer), Reply::Installed(expected)) => {
+                    assert_eq!(&answer, expected)
+                }
+                (answer, expected) => panic!("expected {expected:?}, got {answer:?}"),
+            }
+            assert!(
+                writer.recover().is_none(),
+                "a capability is answered exactly once"
+            );
+            assert_eq!(writer.held(), None);
+            assert_eq!(writer.availability(), Availability::Ready);
+            assert_eq!(writer.window().as_ref(), Some(&expected.window));
+            assert_eq!(
+                writer.writes().as_ref(),
+                Some(&expected.writes),
+                "recovery never posts the intent again"
+            );
+            assert!(writer.step().is_none());
+            let epoch = writer.epoch();
+            drop(writer);
+            image_after_close(&path, epoch, expected);
         }
     }
 }
@@ -408,4 +434,333 @@ fn dropping_the_writer_drops_held_and_posted_capabilities() {
             .0,
         b"held"
     );
+}
+
+#[test]
+fn kept_replace_remove_and_append_have_no_key() {
+    use exact_sync_api::Intent;
+
+    let root = root();
+    let observed = Rc::new(Observed::default());
+    let mut writer = Writer::launch(
+        observed.directory(native()),
+        &root.path().join("notes"),
+        partition(1),
+    )
+    .unwrap();
+    certify(&mut writer);
+    let Reply::Written(Written::Saved { key: Some(key), .. }) =
+        step(&mut writer, 1, write(b"note", vec![]))
+    else {
+        panic!("the initial add should save");
+    };
+    for (number, intent) in [
+        Intent::Replace {
+            key: key.clone(),
+            title: b"renamed".to_vec(),
+        },
+        Intent::Append {
+            key: key.clone(),
+            text: b"body".to_vec(),
+        },
+        Intent::Remove { key },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let capability = number + 2;
+        let handle = Handle {
+            installation: [1; 16],
+            number: capability as u64,
+        };
+        observed.lose_commit.set(Some(LostCommit { applied: true }));
+        observed.fail_open.set(true);
+        post(
+            &mut writer,
+            capability,
+            Work::Write {
+                intent,
+                edits: vec![],
+            },
+        );
+        assert!(writer.step().is_none());
+        assert_eq!(writer.held(), Some(Held::Write { handle, key: None }));
+        let answer = writer.recover().expect("the stored write should settle");
+        assert_eq!(answer.capability, capability);
+        let Reply::Written(saved) = answer.reply else {
+            panic!("expected a write reply");
+        };
+        assert_eq!(saved, Written::Saved { handle, key: None });
+        assert!(writer.recover().is_none());
+    }
+}
+
+#[test]
+fn a_kept_edit_survives_a_refused_replay_commit() {
+    use exact_collection_api::Refusal as CollectionRefusal;
+    use exact_sync_api::{CallError, Failure};
+    use exact_sync_device::Error;
+
+    let root = root();
+    let observed = Rc::new(Observed::default());
+    let mut writer = Writer::launch(
+        observed.directory(native()),
+        &root.path().join("notes"),
+        partition(1),
+    )
+    .unwrap();
+    certify(&mut writer);
+    observed
+        .lose_commit
+        .set(Some(LostCommit { applied: false }));
+    observed.fail_open.set(true);
+    post(&mut writer, 1, Work::Edit(vec![draft(b"keep this edit")]));
+    assert!(writer.step().is_none());
+    assert_eq!(writer.held(), Some(Held::Edit));
+
+    observed.take_calls();
+    observed
+        .refuse_commits
+        .borrow_mut()
+        .push_back(Refusal::Full);
+    assert!(writer.recover().is_none());
+    assert_eq!(writer.held(), Some(Held::Edit));
+    assert_eq!(
+        writer.failure(),
+        Some(Failure::Commit(CallError::Store(Error::Collection(
+            CollectionRefusal::Full,
+        ))))
+    );
+    let calls = observed.take_calls();
+    assert_eq!(calls.first(), Some(&Call::Open(writer.epoch())));
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| matches!(call, Call::Commit(_)))
+            .count(),
+        1
+    );
+
+    let answer = writer.recover().expect("the next replay should settle");
+    assert_eq!(answer.capability, 1);
+    assert!(matches!(answer.reply, Reply::Edited(Edited::Edited)));
+    assert_eq!(writer.held(), None);
+    assert!(writer.recover().is_none());
+}
+
+#[test]
+fn busy_reapply_persists_device_only_edits_with_each_kind_of_call() {
+    for kind in [Kind::Write, Kind::Edit, Kind::Dismiss] {
+        let root = root();
+        let path = root.path().join("notes");
+        let observed = Rc::new(Observed::default());
+        let mut writer = Writer::launch(observed.directory(native()), &path, partition(1)).unwrap();
+        certify(&mut writer);
+        let (work, expected) = prepare(&mut writer, kind, true);
+        observed.take_calls();
+        observed
+            .refuse_commits
+            .borrow_mut()
+            .push_back(Refusal::Busy);
+        let reply = step(&mut writer, 3, work);
+        match (reply, &expected.reply) {
+            (Reply::Written(answer), Reply::Written(expected)) => assert_eq!(&answer, expected),
+            (Reply::Edited(answer), Reply::Edited(expected)) => assert_eq!(&answer, expected),
+            (Reply::Dismissed(answer), Reply::Dismissed(expected)) => assert_eq!(&answer, expected),
+            (answer, expected) => panic!("expected {expected:?}, got {answer:?}"),
+        }
+        let calls = observed.take_calls();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| matches!(call, Call::Commit(_)))
+                .count(),
+            2
+        );
+        assert!(calls.contains(&Call::Maintain));
+        let epoch = writer.epoch();
+        drop(writer);
+
+        // Read the committed draft and the session image after reopening for each call.
+        // The write's pending row and its draft must be present together.
+        image_after_close(&path, epoch, expected);
+    }
+}
+
+#[test]
+fn successive_lost_calls_each_keep_and_return_their_own_capability() {
+    let root = root();
+    let observed = Rc::new(Observed::default());
+    let mut writer = Writer::launch(
+        observed.directory(native()),
+        &root.path().join("notes"),
+        partition(1),
+    )
+    .unwrap();
+    certify(&mut writer);
+
+    let refused = Handle {
+        installation: [1; 16],
+        number: 1,
+    };
+    let mut server = Server::start(INCARNATION, Limits::V1, 0);
+    server.register(refused.installation);
+    keep_refusal(&mut writer, &mut server, refused, &[b'x'; 65]);
+    let dismiss = Work::Dismiss {
+        handle: refused,
+        edits: vec![],
+    };
+    let hold_and_recover = |writer: &mut Writer<'_, _, _>, capability, work, expected| {
+        observed.lose_commit.set(Some(LostCommit { applied: true }));
+        observed.fail_open.set(true);
+        post(writer, capability, work);
+        assert!(
+            writer.step().is_none(),
+            "call {capability} should keep its answer"
+        );
+        assert_eq!(writer.held(), Some(expected));
+        let answer = writer.recover().expect("the held call should settle");
+        assert_eq!(answer.capability, capability);
+        assert_eq!(writer.held(), None);
+        assert!(writer.recover().is_none());
+        answer.reply
+    };
+    let epoch = writer.epoch();
+    for number in [2, 3] {
+        let handle = Handle {
+            installation: [1; 16],
+            number,
+        };
+        let (_, key) =
+            notes::encode_saved(&add(b"lost write"), handle.installation, number).unwrap();
+        let held = Held::Write {
+            handle,
+            key: key.clone(),
+        };
+        let reply = hold_and_recover(
+            &mut writer,
+            number as usize + 1,
+            write(b"lost write", vec![]),
+            held,
+        );
+        let Reply::Written(answer) = reply else {
+            panic!("expected a write reply")
+        };
+        assert_eq!(answer, Written::Saved { handle, key });
+    }
+    assert!(matches!(
+        hold_and_recover(&mut writer, 5, dismiss, Held::Dismiss),
+        Reply::Dismissed(Dismissed::Dismissed)
+    ));
+    assert!(matches!(
+        hold_and_recover(
+            &mut writer,
+            6,
+            Work::Edit(vec![draft(b"last draft")]),
+            Held::Edit
+        ),
+        Reply::Edited(Edited::Edited)
+    ));
+
+    server.other(&notes::operation(0, b"remote", Some(b"installed")).unwrap());
+    let bytes = server.request(&writer.request().unwrap());
+    assert!(matches!(
+        hold_and_recover(&mut writer, 7, Work::Install(bytes), Held::Install),
+        Reply::Installed(Installed::Reopened)
+    ));
+    assert_eq!(writer.epoch(), epoch);
+    assert!(writer
+        .window()
+        .unwrap()
+        .iter()
+        .any(|row| row.key == b"remote" && !row.pending));
+}
+
+#[test]
+fn a_held_edit_runs_slices_in_recovery_only_when_its_replay_is_busy() {
+    use exact_store_api::Durability;
+
+    let root = root();
+    let observed = Rc::new(Observed::default());
+    let mut writer = Writer::launch(
+        observed.directory(native()),
+        &root.path().join("notes"),
+        partition(1),
+    )
+    .unwrap();
+    certify(&mut writer);
+    observed
+        .lose_commit
+        .set(Some(LostCommit { applied: false }));
+    observed.fail_open.set(true);
+    post(&mut writer, 1, Work::Edit(vec![draft(b"replayed")]));
+    assert!(writer.step().is_none());
+    assert_eq!(writer.held(), Some(Held::Edit));
+    observed.take_calls();
+
+    assert!(writer.step().is_none());
+    assert_eq!(observed.take_calls(), []);
+    assert_eq!(writer.held(), Some(Held::Edit));
+
+    observed
+        .refuse_commits
+        .borrow_mut()
+        .push_back(Refusal::Busy);
+    let answer = writer.recover().expect("the serviced replay should settle");
+    assert_eq!(answer.capability, 1);
+    assert!(matches!(answer.reply, Reply::Edited(Edited::Edited)));
+    let commit = Call::Commit(Durability::Strict);
+    let calls = observed.take_calls();
+    let writes: Vec<_> = calls
+        .into_iter()
+        .filter(|call| *call == Call::Maintain || *call == commit)
+        .collect();
+    let [first, service @ .., last] = writes.as_slice() else {
+        panic!("expected two replay commits and service: {writes:?}");
+    };
+    assert_eq!((*first, *last), (commit, commit));
+    assert!(!service.is_empty());
+    assert!(service.iter().all(|call| *call == Call::Maintain));
+    assert!(writer.recover().is_none());
+}
+
+#[test]
+fn a_lost_certification_answers_at_once_and_recovery_certifies() {
+    use exact_sync_api::{CallError, Failure};
+
+    for applied in [false, true] {
+        let root = root();
+        let observed = Rc::new(Observed::default());
+        let mut writer = Writer::launch(
+            observed.directory(native()),
+            &root.path().join("notes"),
+            partition(1),
+        )
+        .unwrap();
+        observed.take_calls();
+        observed.lose_commit.set(Some(LostCommit { applied }));
+        let failure = Failure::Certify(CallError::Unknown {
+            number: None,
+            key: None,
+        });
+        let answer = step(&mut writer, 1, Work::Certify);
+        assert!(
+            matches!(answer, Reply::Certified(Availability::Failed(cause)) if *cause == failure)
+        );
+        assert_eq!(writer.failure(), Some(failure));
+        assert_eq!(writer.held(), None);
+        assert!(!observed
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, Call::Open(_))));
+
+        assert!(writer.recover().is_none());
+        assert_eq!(
+            observed.take_calls().first(),
+            Some(&Call::Open(writer.epoch()))
+        );
+        assert_eq!(writer.availability(), Availability::Ready);
+        assert_eq!(writer.failure(), None);
+        assert_eq!(writer.held(), None);
+    }
 }

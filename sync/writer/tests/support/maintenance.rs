@@ -1,6 +1,6 @@
 use std::{fs, path::Path, rc::Rc};
 
-use exact_store_api::StoreDirectory;
+use exact_store_api::{Refusal, StoreDirectory};
 use exact_store_sqlite::SqliteDirectory;
 use exact_sync_api::{Availability, Edit, Written};
 use exact_sync_writer::{Reply, Work, Writer};
@@ -42,18 +42,20 @@ fn history<D: StoreDirectory>(
 ) -> (u64, usize) {
     let observed = Rc::new(Observed::default());
     let mut config = partition(1);
-    config.limits.pending = 200;
-    config.limits.kept = 200;
+    config.limits.pending = 201;
+    config.limits.kept = 201;
     let mut writer = Writer::launch(observed.directory(directory), path, config).unwrap();
     assert!(matches!(
         step(&mut writer, 0, Work::Certify),
         Reply::Certified(Availability::Ready)
     ));
+    observed.take_calls();
     if maintain {
-        observed.take_calls();
         drain(&mut writer, &observed);
     }
     let mut first_write_slices = 0;
+    let mut busy_writes = 0;
+    let mut most_busy_slices = 0;
     for number in 1..=200 {
         let work = Work::Write {
             intent: add(b"saved note"),
@@ -68,8 +70,12 @@ fn history<D: StoreDirectory>(
             "{path:?}, write {number}: {reply:?}, {} bytes",
             bytes(path)
         );
+        let slices = slices_in_step(&observed);
+        if slices > 0 {
+            busy_writes += 1;
+            most_busy_slices = most_busy_slices.max(slices);
+        }
         if maintain {
-            observed.take_calls();
             let slices = drain(&mut writer, &observed);
             if number == 1 {
                 first_write_slices = slices;
@@ -77,7 +83,36 @@ fn history<D: StoreDirectory>(
         }
     }
     assert_eq!(writer.waiting(), Some(200));
-    (bytes(path), first_write_slices)
+    let held_bytes = bytes(path);
+    println!(
+        "{}: {busy_writes} busy writes, maximum {most_busy_slices} slices after a busy commit",
+        path.file_name().unwrap().to_string_lossy()
+    );
+    if !maintain {
+        // Ask the live store to service its remaining debt after the history.
+        observed
+            .refuse_commits
+            .borrow_mut()
+            .push_back(Refusal::Busy);
+        let reply = step(&mut writer, 201, write());
+        assert!(
+            matches!(reply, Reply::Written(Written::Saved { handle, .. }) if handle.number == 201),
+            "the probe write must save: {reply:?}"
+        );
+        println!(
+            "post-history busy probe: {} slices",
+            slices_in_step(&observed)
+        );
+    }
+    (held_bytes, first_write_slices)
+}
+
+fn slices_in_step(observed: &Observed) -> usize {
+    observed
+        .take_calls()
+        .into_iter()
+        .filter(|call| *call == Call::Maintain)
+        .count()
 }
 
 fn maintenance_bounds_size<D: StoreDirectory>(directory: impl Fn() -> D, name: &str) {
@@ -478,4 +513,138 @@ fn a_service_failure_leaves_a_busy_commit_definitely_absent() {
     assert!(writer.recover().is_none());
     assert_eq!(writer.availability(), Availability::Ready);
     assert_eq!(writer.waiting(), Some(0));
+}
+
+fn busy_write() -> Written<exact_sync_device::Error> {
+    use exact_collection_api::Refusal;
+    use exact_sync_api::{CallError, Failure};
+
+    Written::StoreFailed(Failure::Commit(CallError::Store(
+        exact_sync_device::Error::Collection(Refusal::Busy),
+    )))
+}
+
+#[test]
+fn a_refused_idle_slice_leaves_maintenance_owed() {
+    use exact_store_api::Refusal;
+
+    let root = root();
+    let observed = Rc::new(Observed::default());
+    let mut writer = Writer::<_, ()>::launch(
+        observed.directory(native()),
+        &root.path().join("notes"),
+        partition(1),
+    )
+    .unwrap();
+    observed.take_calls();
+    observed.refuse_maintain.set(Some(Refusal::Full));
+    assert!(writer.step().is_none());
+    assert_eq!(observed.take_calls(), [Call::Maintain]);
+    assert!(writer.owed());
+    assert!(writer.step().is_none());
+    assert_eq!(observed.take_calls(), [Call::Maintain]);
+}
+
+#[test]
+fn a_full_slice_leaves_a_busy_write_absent_and_maintenance_owed() {
+    use exact_store_api::{Durability, Refusal};
+
+    let root = root();
+    let observed = Rc::new(Observed::default());
+    let mut writer = Writer::launch(
+        observed.directory(native()),
+        &root.path().join("notes"),
+        partition(1),
+    )
+    .unwrap();
+    assert!(matches!(
+        step(&mut writer, 0, Work::Certify),
+        Reply::Certified(Availability::Ready)
+    ));
+    observed.take_calls();
+    observed
+        .refuse_commits
+        .borrow_mut()
+        .push_back(Refusal::Busy);
+    observed.refuse_maintain.set(Some(Refusal::Full));
+    let Reply::Written(answer) = step(&mut writer, 1, write()) else {
+        panic!("expected a write reply");
+    };
+    assert_eq!(answer, busy_write());
+    let calls = observed.take_calls();
+    // The session loads and certifies after a definite failure. Its certification
+    // is a separate batch from either attempt at the write.
+    let write_attempts: Vec<_> = calls
+        .into_iter()
+        .take_while(|call| *call != Call::GetMany)
+        .filter(|call| matches!(call, Call::Commit(_) | Call::Maintain))
+        .collect();
+    assert_eq!(
+        write_attempts,
+        [Call::Commit(Durability::Strict), Call::Maintain]
+    );
+    assert_eq!(writer.waiting(), Some(0));
+    assert_eq!(writer.window(), Some(vec![]));
+    assert!(writer.owed());
+}
+
+#[test]
+fn tending_reports_a_refused_idle_slice_until_one_succeeds() {
+    let root = root();
+    let observed = Rc::new(Observed::default());
+    let mut writer = Writer::<_, ()>::launch(
+        observed.directory(native()),
+        &root.path().join("notes"),
+        partition(1),
+    )
+    .unwrap();
+    observed.take_calls();
+
+    assert_eq!(writer.tending(), None);
+    observed.refuse_maintain.set(Some(Refusal::Full));
+    assert!(writer.step().is_none());
+    assert_eq!(writer.tending(), Some(Refusal::Full));
+    assert_eq!(observed.take_calls(), [Call::Maintain]);
+    assert!(writer.owed());
+
+    assert!(writer.step().is_none());
+    assert_eq!(writer.tending(), None);
+    assert_eq!(observed.take_calls(), [Call::Maintain]);
+}
+
+#[test]
+fn tending_clears_when_an_idle_slice_drops_the_engine() {
+    use exact_sync_api::Failure;
+    use exact_sync_device::Error;
+
+    let root = root();
+    let observed = Rc::new(Observed::default());
+    let mut writer = Writer::<_, ()>::launch(
+        observed.directory(native()),
+        &root.path().join("notes"),
+        partition(1),
+    )
+    .unwrap();
+    observed.take_calls();
+
+    observed.refuse_maintain.set(Some(Refusal::Full));
+    assert!(writer.step().is_none());
+    assert_eq!(writer.tending(), Some(Refusal::Full));
+    assert_eq!(observed.take_calls(), [Call::Maintain]);
+
+    observed.fail_maintain.set(true);
+    observed.fail_open.set(true);
+    assert!(writer.step().is_none());
+    assert_eq!(writer.tending(), None);
+    assert_eq!(
+        observed.take_calls(),
+        [Call::Maintain, Call::Open(writer.epoch())]
+    );
+    assert_eq!(
+        writer.failure(),
+        Some(Failure::Load(Error::Collection(
+            exact_collection_api::Refusal::HostFailure
+        )))
+    );
+    assert!(!writer.owed());
 }

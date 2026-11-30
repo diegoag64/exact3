@@ -1,7 +1,7 @@
 check = "cargo test -p exact-sync-writer"
-measured_ms = 2019
-budget_ms = 4100
-readings_ms = [1864, 2019, 2012, 1848, 1945]
+measured_ms = 3252
+budget_ms = 6600
+readings_ms = [3099, 3122, 3081, 3252, 3251]
 gate = true
 # No package: the writer's tests build the native file store and SQLite, and those
 # paths' blocking selections have no room for this unit. The hourly row names the package.

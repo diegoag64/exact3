@@ -36,9 +36,12 @@ pub struct Observed {
     pub refuse_commits: RefCell<VecDeque<Refusal>>,
     pub fail_get: Cell<Option<Refusal>>,
     pub fail_open: Cell<bool>,
+    pub refuse_open: Cell<Option<Refusal>>,
     pub fail_load_on_open: Cell<Option<Refusal>>,
     pub fail_maintain: Cell<bool>,
+    pub refuse_maintain: Cell<Option<Refusal>>,
     pub more_maintain: Cell<bool>,
+    pub maintain_replies: RefCell<Option<VecDeque<bool>>>,
 }
 
 impl Observed {
@@ -70,6 +73,9 @@ impl<D: StoreDirectory> StoreDirectory for Directory<D> {
         self.observed.log(Call::Open(epoch));
         if self.observed.fail_open.take() {
             return Err(Refusal::HostFailure("reopen lost".into()));
+        }
+        if let Some(error) = self.observed.refuse_open.take() {
+            return Err(error);
         }
         let store = self.inner.open(path, epoch)?;
         let handle = self.observe(store);
@@ -166,6 +172,14 @@ impl<S: Store> Store for Handle<S> {
         if self.observed.fail_maintain.take() {
             return Err(Refusal::HostFailure("maintenance failed".into()));
         }
+        if let Some(error) = self.observed.refuse_maintain.take() {
+            return Err(error);
+        }
+        if let Some(replies) = self.observed.maintain_replies.borrow_mut().as_mut() {
+            return Ok(replies
+                .pop_front()
+                .expect("a slice ran past the scripted bound"));
+        }
         let more = self.inner.maintain()?;
         Ok(more || self.observed.more_maintain.take())
     }
@@ -173,33 +187,5 @@ impl<S: Store> Store for Handle<S> {
     fn space(&self) -> Result<Space, Refusal> {
         self.observed.log(Call::Space);
         self.inner.space()
-    }
-}
-
-pub struct BeforeClaim<D, F> {
-    pub inner: D,
-    pub epoch: Epoch,
-    pub while_held: F,
-}
-
-impl<D: StoreDirectory, F: FnMut()> StoreDirectory for BeforeClaim<D, RefCell<F>> {
-    type Handle = D::Handle;
-
-    fn open(&self, path: &Path, epoch: Epoch) -> Result<Self::Handle, Refusal> {
-        self.inner.open(path, epoch)
-    }
-
-    fn open_next(&self, path: &Path) -> Result<(Self::Handle, Epoch), Refusal> {
-        let _holder = self.inner.open(path, self.epoch)?;
-        (self.while_held.borrow_mut())();
-        Err(Refusal::NotAByteStore)
-    }
-
-    fn close(&self, handle: Self::Handle) -> Result<(), Refusal> {
-        self.inner.close(handle)
-    }
-
-    fn destroy(&self, path: &Path) -> Result<(), Refusal> {
-        self.inner.destroy(path)
     }
 }

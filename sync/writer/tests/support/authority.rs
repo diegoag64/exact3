@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
@@ -6,7 +7,7 @@ use std::{
 };
 
 use exact_collection_api::Refusal as CollectionRefusal;
-use exact_store_api::{Durability, Refusal as StoreRefusal, StoreDirectory};
+use exact_store_api::{Durability, Epoch, Refusal as StoreRefusal, StoreDirectory};
 use exact_store_file_host::NativeDirectory;
 use exact_store_sqlite::SqliteDirectory;
 use exact_sync_api::{
@@ -227,6 +228,34 @@ fn native_refused_launch_leaves_the_held_epoch_recoverable() {
     lost_write_after_contention(true);
 }
 
+struct BeforeClaim<D, F> {
+    inner: D,
+    epoch: Epoch,
+    while_held: F,
+}
+
+impl<D: StoreDirectory, F: FnMut()> StoreDirectory for BeforeClaim<D, RefCell<F>> {
+    type Handle = D::Handle;
+
+    fn open(&self, path: &Path, epoch: Epoch) -> Result<Self::Handle, StoreRefusal> {
+        self.inner.open(path, epoch)
+    }
+
+    fn open_next(&self, path: &Path) -> Result<(Self::Handle, Epoch), StoreRefusal> {
+        let _holder = self.inner.open(path, self.epoch)?;
+        (self.while_held.borrow_mut())();
+        Err(StoreRefusal::NotAByteStore)
+    }
+
+    fn close(&self, handle: Self::Handle) -> Result<(), StoreRefusal> {
+        self.inner.close(handle)
+    }
+
+    fn destroy(&self, path: &Path) -> Result<(), StoreRefusal> {
+        self.inner.destroy(path)
+    }
+}
+
 fn lost_write_after_contention(refused_launch: bool) {
     let root = root();
     let path = root.path().join("notes");
@@ -262,10 +291,10 @@ fn lost_write_after_contention(refused_launch: bool) {
     };
     if refused_launch {
         // Pause the losing open between leasing the native directory and refusing it.
-        let directory = super::BeforeClaim {
+        let directory = BeforeClaim {
             inner: native(),
             epoch,
-            while_held: std::cell::RefCell::new(while_held),
+            while_held: RefCell::new(while_held),
         };
         let refused = Writer::<_, ()>::launch(directory, &path, partition(2));
         assert!(matches!(
@@ -548,4 +577,230 @@ fn native_wrong_peer_stops_requests_but_keeps_local_calls_available() {
     );
     assert_eq!(writer.stopped(), Stopped::WrongPeer);
     assert!(writer.request().is_none());
+}
+
+#[test]
+fn nonsuperseded_open_refusals_leave_a_held_call_recoverable() {
+    use exact_store_api::StoreKind;
+
+    let root = root();
+    let observed = Rc::new(Observed::default());
+    let mut writer = Writer::launch(
+        observed.directory(native()),
+        &root.path().join("notes"),
+        partition(1),
+    )
+    .unwrap();
+    certify(&mut writer);
+    for (index, (refusal, cause)) in [
+        (
+            StoreRefusal::NotAByteStore,
+            CollectionRefusal::IncompatibleStore,
+        ),
+        (
+            StoreRefusal::UnsupportedFormat { version: 99 },
+            CollectionRefusal::IncompatibleStore,
+        ),
+        (
+            StoreRefusal::DifferentStoreKind {
+                found: StoreKind::NumberedFiles,
+            },
+            CollectionRefusal::IncompatibleStore,
+        ),
+        (
+            StoreRefusal::CannotRecover("damaged".into()),
+            CollectionRefusal::IncompatibleStore,
+        ),
+        (StoreRefusal::Full, CollectionRefusal::Full),
+        (
+            StoreRefusal::HostFailure("host refused open".into()),
+            CollectionRefusal::HostFailure,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let capability = index + 1;
+        let handle = Handle {
+            installation: [1; 16],
+            number: capability as u64,
+        };
+        observed.lose_commit.set(Some(LostCommit { applied: true }));
+        observed.fail_open.set(true);
+        writer.post(Posted {
+            capability,
+            work: write(b"held"),
+        });
+        assert!(writer.step().is_none());
+        let held = writer.held();
+        assert!(matches!(held, Some(Held::Write { handle: kept, .. }) if kept == handle));
+        observed.take_calls();
+
+        observed.refuse_open.set(Some(refusal.clone()));
+        assert!(writer.recover().is_none());
+        assert!(
+            !writer.retired(),
+            "{refusal:?} must leave the writer active"
+        );
+        assert_eq!(
+            writer.failure(),
+            Some(Failure::Load(Error::Collection(cause)))
+        );
+        assert_eq!(writer.held(), held);
+        assert_eq!(observed.take_calls(), [Call::Open(writer.epoch())]);
+
+        let answer = writer
+            .recover()
+            .expect("the next round should settle the call");
+        assert_eq!(answer.capability, capability);
+        assert!(
+            matches!(answer.reply, Reply::Written(Written::Saved { handle: saved, .. }) if saved == handle)
+        );
+        assert_eq!(
+            observed.take_calls().first(),
+            Some(&Call::Open(writer.epoch()))
+        );
+        assert!(writer.recover().is_none());
+    }
+}
+
+#[test]
+fn retired_recovery_preserves_every_read_and_calls_nothing() {
+    let root = root();
+    let path = root.path().join("notes");
+    let observed = Rc::new(Observed::default());
+    let mut writer = Writer::launch(observed.directory(native()), &path, partition(1)).unwrap();
+    certify(&mut writer);
+    observed.lose_commit.set(Some(LostCommit { applied: true }));
+    observed.fail_open.set(true);
+    writer.post(Posted {
+        capability: 1,
+        work: write(b"held at retirement"),
+    });
+    assert!(writer.step().is_none());
+    let later = Writer::<_, ()>::launch(native(), &path, partition(2)).unwrap();
+    drop(later);
+    assert!(writer.recover().is_none());
+    assert!(writer.retired());
+    assert!(matches!(writer.held(), Some(Held::Write { .. })));
+    let reads = (
+        writer.revision(),
+        writer.failure(),
+        writer.availability(),
+        writer.held(),
+    );
+    observed.take_calls();
+
+    for _ in 0..3 {
+        assert!(writer.recover().is_none());
+        assert_eq!(writer.revision(), reads.0);
+        assert_eq!(writer.failure(), reads.1);
+        assert_eq!(writer.availability(), reads.2);
+        assert_eq!(writer.held(), reads.3);
+        assert_eq!(observed.take_calls(), []);
+    }
+}
+
+struct BeforeFirstHead(NativeDirectory);
+
+impl StoreDirectory for BeforeFirstHead {
+    type Handle = <NativeDirectory as StoreDirectory>::Handle;
+
+    fn open(&self, path: &Path, epoch: Epoch) -> Result<Self::Handle, StoreRefusal> {
+        self.0.open(path, epoch)
+    }
+
+    fn open_next(&self, path: &Path) -> Result<(Self::Handle, Epoch), StoreRefusal> {
+        use std::os::unix::fs::FileExt;
+
+        // The native slots file starts with three 4 KiB roots. Reconstruct the cut
+        // after the new root synced and before any head for it was written.
+        const ROOT_BYTES: usize = 3 * 4096;
+        let slots = self.0.active(path)?.join("0");
+        let before = fs::read(&slots).unwrap();
+        drop(self.0.open_next(path)?);
+        let after = fs::read(&slots).unwrap();
+        assert_ne!(before[..ROOT_BYTES], after[..ROOT_BYTES]);
+        assert_ne!(before[ROOT_BYTES..], after[ROOT_BYTES..]);
+        let file = fs::OpenOptions::new().write(true).open(&slots).unwrap();
+        file.write_all_at(&before[ROOT_BYTES..], ROOT_BYTES as u64)
+            .unwrap();
+        file.sync_all().unwrap();
+        Err(StoreRefusal::HostFailure("first head was refused".into()))
+    }
+
+    fn close(&self, store: Self::Handle) -> Result<(), StoreRefusal> {
+        self.0.close(store)
+    }
+
+    fn destroy(&self, path: &Path) -> Result<(), StoreRefusal> {
+        self.0.destroy(path)
+    }
+}
+
+#[test]
+fn refused_launch_can_raise_the_epoch_without_changing_rows() {
+    use exact_store_api::{Range, Store};
+    use std::ops::Bound;
+
+    let root = root();
+    let path = root.path().join("notes");
+    let observed = Rc::new(Observed::default());
+    let mut writer = Writer::launch(observed.directory(native()), &path, partition(1)).unwrap();
+    certify(&mut writer);
+    assert!(matches!(
+        step(&mut writer, 1, write(b"kept row")),
+        Reply::Written(Written::Saved { .. })
+    ));
+    observed
+        .lose_commit
+        .set(Some(LostCommit { applied: false }));
+    observed.fail_open.set(true);
+    writer.post(Posted {
+        capability: 2,
+        work: write(b"unknown write"),
+    });
+    assert!(writer.step().is_none());
+    let held = writer.held();
+    assert!(matches!(held, Some(Held::Write { .. })));
+    let epoch = writer.epoch();
+    let rows = |epoch| {
+        let handle = native().open(&path, epoch).unwrap();
+        let mut rows = Vec::new();
+        handle
+            .range(
+                Range {
+                    lo: Bound::Unbounded,
+                    hi: Bound::Unbounded,
+                    limit: usize::MAX,
+                    reverse: false,
+                },
+                &mut |key, value| {
+                    rows.push((key.to_vec(), value.to_vec()));
+                    true
+                },
+            )
+            .unwrap();
+        rows
+    };
+    let before = rows(epoch);
+    assert!(!before.is_empty());
+
+    let launched = Writer::<_, ()>::launch(BeforeFirstHead(native()), &path, partition(2));
+    assert!(matches!(
+        launched,
+        Err(Refused::Store(StoreRefusal::HostFailure(_)))
+    ));
+    observed.take_calls();
+    assert!(writer.recover().is_none());
+    assert!(writer.retired());
+    assert_eq!(writer.held(), held);
+    assert_eq!(
+        writer.failure(),
+        Some(Failure::Load(Error::Collection(
+            CollectionRefusal::LostAuthority
+        )))
+    );
+    assert_eq!(observed.take_calls(), [Call::Open(epoch)]);
+    assert_eq!(rows(epoch + 1), before);
 }

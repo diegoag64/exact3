@@ -350,10 +350,18 @@ fn sqlite_two_device_road() {
 }
 
 #[test]
-fn native_road_restarts_at_sampled_steps() {
-    for stop in [3, 7, 11] {
-        drive(native, Some(stop), false);
-    }
+fn native_road_restarts_at_sampled_steps_3() {
+    drive(native, Some(3), false);
+}
+
+#[test]
+fn native_road_restarts_at_sampled_steps_7() {
+    drive(native, Some(7), false);
+}
+
+#[test]
+fn native_road_restarts_at_sampled_steps_11() {
+    drive(native, Some(11), false);
 }
 
 #[test]
