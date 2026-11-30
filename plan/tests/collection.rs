@@ -622,7 +622,7 @@ fn a_reader_without_the_port_names_the_collection() {
 #[test]
 fn in_place_consumers_refuse_the_collection_by_name() {
     let (plan, decl) = notes(false);
-    let block = declaration_block(&[decl.clone()]);
+    let block = declaration_block(std::slice::from_ref(&decl));
     let bytes = envelope(&block, b"invalid v6");
     let declaration_end = 16 + block.len();
     assert_eq!(
@@ -692,7 +692,8 @@ fn malformed_envelopes_are_refused_before_the_body() {
         Err(Error::Format(PlanError::TrailingBytes(1)))
     );
 
-    let cases: &[(Refusal, fn(&mut Declaration))] = &[
+    type RefusalCase = (Refusal, fn(&mut Declaration));
+    let cases: &[RefusalCase] = &[
         (Refusal::Authority, |d| d.authority = 1),
         (Refusal::Order, |d| d.order.push(KEY_ASCENDING)),
         (Refusal::Order, |d| d.order = vec![1]),
