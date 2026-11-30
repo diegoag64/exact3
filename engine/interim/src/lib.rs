@@ -224,6 +224,9 @@ impl<S: Answering> std::ops::DerefMut for Calling<S> {
     }
 }
 impl<S: Answering> Calling<S> {
+    /// The host's links are constants where this is called, and a product links only the
+    /// entries they select, so the selection is made at the call.
+    #[inline(always)]
     pub fn new(
         plan: &[u8],
         session: u64,
@@ -490,6 +493,7 @@ impl<S: Answering> Interim<S> {
     fn interim(&mut self) -> &mut Self {
         self
     }
+    #[inline(always)]
     fn calling(
         plan: &[u8],
         session: u64,

@@ -953,8 +953,13 @@ impl<D: DataSource> Runner<D> {
     #[doc(hidden)]
     pub fn origin_publish(&mut self) -> Result<CommitReceipt, RunnerError> {
         let result = self.publish_owed("collection projection published", None);
-        self.origin_mut().expect("present").refused_publication = result.is_err();
-        self.arm_next(result.is_ok());
+        // A publication committed before a later step failed stands as an accepted one does:
+        // none of it stays owed, so it is not a refused one.
+        let stood = result
+            .as_ref()
+            .map_or_else(RunnerError::committed, |_| true);
+        self.origin_mut().expect("present").refused_publication = !stood;
+        self.arm_next(stood);
         result
     }
 
@@ -1062,11 +1067,16 @@ impl<D: DataSource> Runner<D> {
             state.demand_read();
         }
         let result = self.publish_owed(what, journal);
-        self.arm_next(result.is_ok());
+        // A publication committed before a later step failed stands as an accepted one does.
+        let stood = result
+            .as_ref()
+            .map_or_else(RunnerError::committed, |_| true);
+        self.arm_next(stood);
         result
     }
 
     /// One turn that publishes everything owed; if it is refused, all of it stays owed.
+    /// A publication whose document advanced stands, whatever failed after it.
     fn publish_owed(
         &mut self,
         what: &str,
@@ -1086,10 +1096,10 @@ impl<D: DataSource> Runner<D> {
             .settle(false)
             .and_then(|_| self.gate_step())
             .and_then(|_| self.update());
-        self.conclude(checkpoint, &result);
+        let stood = self.conclude(checkpoint, &result);
         self.log_outcome(what, &result);
         let state = self.origin_mut().expect("present");
-        if result.is_err() {
+        if !stood {
             let newer = std::mem::replace(&mut state.owed, owed);
             state.owe(newer);
         } else if std::mem::take(&mut state.owed_opens) {

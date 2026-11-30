@@ -609,7 +609,7 @@ pub struct Runner<D: DataSource> {
     seek: Option<into_view::SeekDriver<D>>,
     reply: Option<reply::ReplyDriver<D>>,
     request_entry: Option<request_links::AppendRequest<D>>,
-    list_feedback: Option<collection::FeedbackTransaction<D>>,
+    list_feedback: Option<collection::ListEntries<D>>,
     router: Option<Box<dyn router::Routing>>,
     /// What happened, one line each, for the agent API's `logs`: the last
     /// [`JOURNAL_RING`] lines, and how many were dropped before them.
@@ -1476,8 +1476,12 @@ impl<D: DataSource> Runner<D> {
     }
 }
 #[cfg(test)]
+mod committed_tests;
+#[cfg(test)]
 mod held_tests;
 mod origin;
+#[cfg(test)]
+mod staged_tests;
 #[cfg(test)]
 mod stream_tests;
 #[cfg(test)]
