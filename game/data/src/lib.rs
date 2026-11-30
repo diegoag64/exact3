@@ -282,7 +282,15 @@ impl<T: Data> Data for Vec<T> {
         let n = r.count()?;
         let mut out = Vec::new();
         for _ in 0..n {
-            out.push(T::decode(r)?);
+            let at = r.position();
+            let item = T::decode(r)?;
+            if r.position() == at {
+                return Err(DecodeError::Invalid {
+                    at,
+                    what: "a growing list whose items encode to at least one byte",
+                });
+            }
+            out.push(item);
         }
         Ok(out)
     }
@@ -298,7 +306,18 @@ impl<T: Data> Data for Vec<T> {
         Shape::Seq(Box::new(item), Cap::NONE)
     }
     fn skip(r: &mut Reader) -> Result<(), DecodeError> {
-        slots::items(r, |r| r.count(), T::skip)
+        let n = r.count()?;
+        for _ in 0..n {
+            let at = r.position();
+            T::skip(r)?;
+            if r.position() == at {
+                return Err(DecodeError::Invalid {
+                    at,
+                    what: "a growing list whose items encode to at least one byte",
+                });
+            }
+        }
+        Ok(())
     }
     fn about() -> About {
         About::Items(T::about)

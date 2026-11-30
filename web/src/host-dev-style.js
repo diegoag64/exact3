@@ -14,12 +14,14 @@
         const [red,green,blue,alpha=1]=value.match(/[\d.]+/g).map(Number);
         value='#'+[red,green,blue,Math.round(alpha*255)].map(v=>Math.round(v).toString(16).padStart(2,'0')).join('');
       }
-      let own=binding&&n.style.getPropertyValue(css)!=='inherit',origin=own?binding:{kind:'default',owner:'css'};
+      const clears=(el,prop)=>{const raw=prop?el.style.getPropertyValue(prop).trim():'';return raw==='inherit'||raw==='unset'||/^var\(--exact-mode-[^,]+,\s*inherit\)$/.test(raw);};
+      let own=!!(binding&&!clears(n,css)),origin=own?binding:{kind:'default',owner:'css'};
       if(!own&&inherited){
         for(let parent=n.parentElement;parent&&parent!==r;parent=parent.parentElement){
-          if(hostSites[parent.dataset.site]?.origins.bindings[property]){
+          const parentEntry=hostSites[parent.dataset.site],parentCss=defaultCss??parentEntry?.style_css?.[property];
+          if(parentEntry?.origins.bindings[property]&&!clears(parent,parentCss)){
             origin={kind:'inherited',node:number(parent),property};
-            return [{node:number(n),property,value,origin},...read(parent)];
+            return [{node:number(n),property,value,origin,...(selection?{selection}:{})},...read(parent)];
           }
         }
       }

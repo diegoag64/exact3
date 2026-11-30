@@ -8,7 +8,7 @@ fn state_and_presented_cli() {
     let run = |words: &[&str]| exact(&app, words).unwrap();
     assert_eq!(run(&["open", "/notes/1"])["verdict"], "pass");
     let state = |expr: &str| run(&["wait", "--state", expr, "--within", "0"]);
-    let hold = state("draft == \"\"");
+    let hold = state("draft == Draft.Clean");
     eprintln!("engine state hold: {hold}");
     assert_eq!(hold["verdict"], "pass");
     let arithmetic = state("(1 + 2) == 3");
@@ -19,7 +19,7 @@ fn state_and_presented_cli() {
             .contains("left = 3"),
         "{arithmetic}"
     );
-    let miss = state("draft == \"ready\"");
+    let miss = state("draft == Draft.Editing(openId, \"ready\")");
     eprintln!("engine state miss: {miss}");
     assert_eq!(miss["findings"][0]["id"], "session.wait-missed");
     let message = miss["findings"][0]["message"].as_str().unwrap();
@@ -28,7 +28,7 @@ fn state_and_presented_cli() {
         "{message}"
     );
     for (expr, wanted) in [
-        ("draft", "string"),
+        ("draft", "record"),
         ("undeclaredName == true", "undeclaredName"),
     ] {
         let refusal = state(expr);
@@ -43,7 +43,10 @@ fn state_and_presented_cli() {
         run(&["type", "title", "--text", "ready"])["verdict"],
         "pass"
     );
-    assert_eq!(state("draft == \"ready\"")["verdict"], "pass");
+    assert_eq!(
+        state("draft == Draft.Editing(openId, \"ready\")")["verdict"],
+        "pass"
+    );
     // `title` reads the `detail` resource: a state wait reads state and derives of state.
     let resource = state("title == \"ready\"");
     assert_eq!(
@@ -57,7 +60,7 @@ fn state_and_presented_cli() {
     assert_eq!(run(&["clock", "+5"])["verdict"], "pass");
     assert_eq!(run(&["clock", "settle"])["verdict"], "pass");
     assert_eq!(
-        state("draft == \"ready\" && draftOf != \"\"")["verdict"],
+        state("draft == Draft.Editing(openId, \"ready\") && isOpen")["verdict"],
         "pass"
     );
     let hold = run(&["wait", "--presented", "--within", "0"]);

@@ -10,7 +10,10 @@ use crate::{Sink, Ty, TypeError, Types};
 use contract_syntax::{Expanded, File, Owner};
 
 fn scalar(t: &Ty) -> bool {
-    matches!(t, Ty::Number | Ty::String | Ty::Enum(_) | Ty::Bool)
+    matches!(
+        t,
+        Ty::Number | Ty::String | Ty::Enum(_) | Ty::Id(..) | Ty::Bool
+    )
 }
 
 const KEEPS: &str =

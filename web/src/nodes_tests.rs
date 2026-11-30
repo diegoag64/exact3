@@ -667,6 +667,45 @@ fn seeded_email_selection_hook_refuses_missing_and_duplicate_anchors() {
 }
 
 #[test]
+fn href_refuses_unsafe_constant_and_svg_urls_by_name() {
+    use exact_kernel::{PropId, PropValue};
+    for bad in [
+        "javascript:alert(1)",
+        "  JaVaScRiPt:alert(1)",
+        "javascript:alert(1)#x",
+        "data:text/html,<script>alert(1)</script>",
+        "vbscript:msgbox(1)",
+        "file:///etc/passwd",
+        "https://example.com\n",
+        "#frag\x00",
+    ] {
+        for (tag, ns) in [
+            ("a", nodes::HTML),
+            ("use", nodes::SVG),
+            ("image", nodes::SVG),
+        ] {
+            assert!(
+                props::attribute(PropId::Href, &PropValue::Str(bad.into()), tag, ns, &[]).is_err(),
+                "{tag} should refuse {bad:?}"
+            );
+        }
+    }
+    for ok in [
+        "/about",
+        "#section",
+        "https://example.com/a?b=1#c",
+        "HTTP://example.com",
+        "mailto:user@example.com",
+        "tel:+15551234567",
+        "relative.html",
+    ] {
+        for (tag, ns) in [("a", nodes::HTML), ("use", nodes::SVG)] {
+            props::attribute(PropId::Href, &PropValue::Str(ok.into()), tag, ns, &[]).unwrap();
+        }
+    }
+}
+
+#[test]
 fn chrome_properties_without_a_presenter_refuse_with_the_mechanism_and_fix() {
     for id in [
         P::ButtonStyle,

@@ -1,0 +1,906 @@
+//! `exact dev`: local web development server with live reload and interactive
+//! platform shortcuts, including human iOS Simulator targets (LLP 1199).
+
+mod server;
+mod terminal;
+mod watch;
+
+use exact_apple_tool::{
+    build::resident::{Publication, Resident},
+    interactive::{self, HumanSimulator, Selection},
+};
+use exact_diag::{ids, Applicability, Diagnostic, Fix};
+use exact_op::{Outcome, Request, Verdict};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::{self, BufRead, Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use server::DevServer;
+use terminal::TerminalGuard;
+use watch::Snapshot;
+
+const DEV_SESSION: &str = "dev-interactive";
+const DEFAULT_IOS_URL: &str = "exact3:///";
+
+pub fn run(request: &Request) -> Outcome {
+    let app = request.cwd.clone();
+    if !app.join("app.contract").is_file() {
+        return Outcome::refused(vec![Diagnostic::new(
+            ids::DEV_NO_APP,
+            "no `app.contract` in the current directory",
+        )
+        .lost("The development launcher did not start.")
+        .expected("a directory containing `app.contract`")
+        .fix(Fix::command(
+            "See `exact dev` usage",
+            Applicability::None,
+            ["exact", "help", "dev"],
+        ))]);
+    }
+
+    let host = request.host;
+    let pick = request.flag("pick");
+    let no_interactive = request.flag("no-interactive");
+    let once = request.flag("once");
+    let json_flag = request.flag("json");
+    let port = request.integer("port").map(|p| p as u16);
+    let sim_arg = request.string("sim").map(str::to_string);
+    let can_tty = !no_interactive && !once && !json_flag && terminal::interactive_tty();
+
+    if pick && (once || json_flag || no_interactive || host == Some("web") || !can_tty) {
+        let reason = if host == Some("web") {
+            "`--pick` selects an iOS Simulator and cannot be combined with host `web`"
+        } else {
+            "`--pick` requires an interactive terminal (cannot be used with `--once`, `--json`, `--no-interactive`, or non-TTY stdio)"
+        };
+        return Outcome::refused(vec![refused(reason, Some("--sim <udid|name>"))]);
+    }
+
+    if once {
+        return run_once(&app, host, sim_arg.as_deref());
+    }
+
+    let mut server = match DevServer::bind(app.clone(), port) {
+        Ok(s) => s,
+        Err(err) => return Outcome::refused(vec![refused(err, None)]),
+    };
+
+    let first = server.rebuild();
+    let url = server.url();
+    eprintln!("exact dev: serving {url}");
+    report_build(&first);
+
+    let mut term = if can_tty {
+        match TerminalGuard::enter() {
+            Ok(guard) if guard.is_raw() => Some(guard),
+            Ok(_) => None,
+            Err(err) => {
+                eprintln!("exact dev: interactive keys unavailable ({err})");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let interactive = term.is_some();
+
+    let mut ios = IosRunner::new(app.clone());
+    if host == Some("web") {
+        open_browser(&url);
+    } else if host == Some("ios") {
+        if let Err(err) = ios.launch(sim_arg.as_deref(), pick, &mut term) {
+            if let Some(mut guard) = term.take() {
+                guard.restore();
+            }
+            server.shutdown();
+            return Outcome::refused(vec![refused(err, None)]);
+        }
+    }
+
+    if interactive {
+        print_keybar();
+    }
+
+    let mut last_snapshot = Snapshot::capture(&app);
+    let mut last_poll = Instant::now();
+    let mut stdin = io::stdin();
+    let mut byte = [0u8; 1];
+
+    loop {
+        if interactive {
+            match stdin.read(&mut byte) {
+                Ok(0) => {
+                    // Timeout from `stty min 0 time 1`; not EOF.
+                }
+                Ok(_) => match byte[0] {
+                    b'q' | 0x03 => break,
+                    b'w' => {
+                        eprintln!("exact dev: opening {url}");
+                        open_browser(&url);
+                    }
+                    b'r' => {
+                        eprintln!("exact dev: rebuilding...");
+                        let out = server.rebuild();
+                        report_build(&out);
+                        if ios.is_active() {
+                            if let Err(err) = ios.reload() {
+                                eprintln!("exact dev (iOS): {err}");
+                            }
+                        }
+                        last_snapshot = Snapshot::capture(&app);
+                    }
+                    b'i' => {
+                        if let Err(err) = ios.launch(sim_arg.as_deref(), false, &mut term) {
+                            eprintln!("exact dev (iOS): {err}");
+                        }
+                    }
+                    b'I' => {
+                        if let Err(err) = ios.launch(None, true, &mut term) {
+                            eprintln!("exact dev (iOS): {err}");
+                        }
+                    }
+                    b'l' => {
+                        if let Err(err) = ios.toggle_logs() {
+                            eprintln!("exact dev (logs): {err}");
+                        }
+                    }
+                    b'?' => print_keybar(),
+                    _ => {}
+                },
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => break,
+                Err(_) => break,
+            }
+        } else {
+            thread::sleep(Duration::from_millis(200));
+        }
+
+        if last_poll.elapsed() >= Duration::from_millis(300) {
+            last_poll = Instant::now();
+            let next = Snapshot::capture(&app);
+            if next != last_snapshot {
+                last_snapshot = next;
+                eprintln!("exact dev: change detected, rebuilding...");
+                loop {
+                    let out = server.rebuild();
+                    report_build(&out);
+                    if ios.is_active() {
+                        if let Err(err) = ios.reload() {
+                            eprintln!("exact dev (iOS): {err}");
+                        }
+                    }
+                    let after = Snapshot::capture(&app);
+                    if after == last_snapshot {
+                        break;
+                    }
+                    last_snapshot = after;
+                }
+            }
+        }
+    }
+
+    ios.stop_logs();
+    if let Some(mut guard) = term.take() {
+        guard.restore();
+    }
+    let rebuilds = server.rebuilds();
+    let sim_value = ios.active_sim.as_ref().map(simulator_json);
+    server.shutdown();
+
+    let result = json!({
+        "url": url,
+        "host": host,
+        "rebuilds": rebuilds,
+        "simulator": sim_value,
+        "interactive": interactive,
+    });
+    let text = format!("exact dev: stopped after {rebuilds} build(s) ({url})\n");
+    Outcome::new(result, text)
+}
+
+fn run_once(app: &Path, host: Option<&str>, sim_arg: Option<&str>) -> Outcome {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let out_dir = app
+        .join(".exact/dev-web")
+        .join(format!("once-{}-{now_ms}", std::process::id()));
+    let envelope = exact_static_web::build(&exact_static_web::Build {
+        app: app.to_path_buf(),
+        out: out_dir.clone(),
+        development: true,
+        fragment: None,
+    });
+    let _ = fs::remove_dir_all(&out_dir);
+    if envelope.verdict != Verdict::Pass {
+        let details: Vec<String> = envelope.findings.iter().map(exact_diag::render).collect();
+        let message = if details.is_empty() {
+            envelope.text
+        } else {
+            details.join("\n")
+        };
+        return Outcome::refused(vec![refused(message, None)]);
+    }
+
+    let simulator = if host == Some("ios") {
+        match resolve_simulator_noninteractive(app, sim_arg) {
+            Ok(sim) => Some(sim),
+            Err(err) => return Outcome::refused(vec![refused(err, Some("--sim <udid|name>"))]),
+        }
+    } else {
+        None
+    };
+
+    let sim_json = simulator.as_ref().map(simulator_json);
+    let text = match &simulator {
+        Some(sim) => format!(
+            "exact dev --once: web build passed; target simulator {} ({}, {})\n",
+            sim.name,
+            sim.os_label(),
+            sim.udid
+        ),
+        None => "exact dev --once: web build passed\n".to_string(),
+    };
+    Outcome::new(
+        json!({
+            "url": Value::Null,
+            "host": host,
+            "rebuilds": 1,
+            "simulator": sim_json,
+            "interactive": false,
+        }),
+        text,
+    )
+}
+
+fn resolve_simulator_noninteractive(
+    app: &Path,
+    sim_arg: Option<&str>,
+) -> Result<HumanSimulator, String> {
+    let query = sim_arg.map(str::to_string).or_else(|| {
+        std::env::var("EXACT_SIM")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    });
+    let candidates = interactive::list_available().map_err(|e| e.to_string())?;
+    let installed = installed_for_app(app, &candidates);
+    let remembered = interactive::read_remembered(app);
+    match interactive::select_simulator(
+        &candidates,
+        query.as_deref(),
+        &installed,
+        remembered.as_deref(),
+    ) {
+        Selection::Chosen { device, .. } => {
+            if query.is_some() {
+                let _ = interactive::write_remembered(app, &device.udid);
+            }
+            Ok(device)
+        }
+        Selection::Ambiguous(list) => Err(format_ambiguous(&list)),
+        Selection::NotFound(msg) => Err(msg),
+    }
+}
+
+struct IosRunner {
+    app: PathBuf,
+    run_root: PathBuf,
+    generation: u64,
+    current: Option<Publication>,
+    current_dir: Option<PathBuf>,
+    active_sim: Option<HumanSimulator>,
+    launched_pid: Option<u32>,
+    log_child: Option<Child>,
+    logs_enabled: bool,
+}
+
+impl IosRunner {
+    fn new(app: PathBuf) -> Self {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let root = app.join(".exact/dev-ios");
+        let run_root = root.join(format!("run-{}-{now_ms}", std::process::id()));
+        Self {
+            app,
+            run_root,
+            generation: 0,
+            current: None,
+            current_dir: None,
+            active_sim: None,
+            launched_pid: None,
+            log_child: None,
+            logs_enabled: false,
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        self.active_sim.is_some()
+    }
+
+    fn launch(
+        &mut self,
+        sim_arg: Option<&str>,
+        force_pick: bool,
+        term: &mut Option<TerminalGuard>,
+    ) -> Result<(), String> {
+        preflight_interactive_ios(&self.app)?;
+        let query = if force_pick {
+            None
+        } else {
+            sim_arg.map(str::to_string).or_else(|| {
+                std::env::var("EXACT_SIM")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+        };
+        let candidates = interactive::list_available().map_err(|e| e.to_string())?;
+        let installed = installed_for_app(&self.app, &candidates);
+        let remembered = interactive::read_remembered(&self.app);
+
+        let chosen = if force_pick {
+            let sorted = interactive::sort_candidates(&candidates, remembered.as_deref());
+            match pick_simulator_interactive(&sorted, remembered.as_deref(), term)? {
+                Some(sim) => {
+                    let _ = interactive::write_remembered(&self.app, &sim.udid);
+                    sim
+                }
+                None => {
+                    eprintln!("exact dev: simulator selection cancelled");
+                    return Ok(());
+                }
+            }
+        } else {
+            match interactive::select_simulator(
+                &candidates,
+                query.as_deref(),
+                &installed,
+                remembered.as_deref(),
+            ) {
+                Selection::Chosen { device, .. } => {
+                    if query.is_some() {
+                        let _ = interactive::write_remembered(&self.app, &device.udid);
+                    }
+                    device
+                }
+                Selection::Ambiguous(list) => {
+                    if term.is_some() {
+                        match pick_simulator_interactive(&list, remembered.as_deref(), term)? {
+                            Some(sim) => {
+                                let _ = interactive::write_remembered(&self.app, &sim.udid);
+                                sim
+                            }
+                            None => {
+                                eprintln!("exact dev: simulator selection cancelled");
+                                return Ok(());
+                            }
+                        }
+                    } else {
+                        return Err(format_ambiguous(&list));
+                    }
+                }
+                Selection::NotFound(msg) => return Err(msg),
+            }
+        };
+
+        self.active_sim = Some(chosen);
+        self.stamp_and_launch()
+    }
+
+    fn reload(&mut self) -> Result<(), String> {
+        if self.active_sim.is_none() {
+            return Ok(());
+        }
+        preflight_interactive_ios(&self.app)?;
+        self.stamp_and_launch()
+    }
+
+    fn stamp_and_launch(&mut self) -> Result<(), String> {
+        let Some(sim) = self.active_sim.clone() else {
+            return Err("no iOS Simulator selected".into());
+        };
+        prune_stale_ios_runs(&self.app.join(".exact/dev-ios"));
+        fs::create_dir_all(&self.run_root)
+            .map_err(|e| format!("create {}: {e}", self.run_root.display()))?;
+        self.generation += 1;
+        let gen_dir = self.run_root.join(format!("gen-{}", self.generation));
+        eprintln!(
+            "exact dev (iOS): stamping and launching on {} ({})...",
+            sim.name,
+            sim.os_label()
+        );
+        let publication = Resident::launch_with(DEV_SESSION, &gen_dir, &self.app, |_| Ok(()))
+            .map_err(|e| e.to_string())?;
+        interactive::boot_and_raise(&sim).map_err(|e| e.to_string())?;
+        let pid = interactive::launch_interactive(&sim, &publication, DEFAULT_IOS_URL)
+            .map_err(|e| e.to_string())?;
+
+        // Swap the live publication only after stamp, install, and launch succeed so the
+        // previous generation stays locked until replaced and no directory deadlock occurs.
+        let previous_dir = self.current_dir.replace(gen_dir);
+        self.current = Some(publication);
+        if let Some(old) = previous_dir {
+            let _ = fs::remove_dir_all(old);
+        }
+        self.launched_pid = pid;
+        if self.logs_enabled {
+            self.restart_logs()?;
+        }
+        eprintln!(
+            "exact dev (iOS): running on {} ({}){}",
+            sim.name,
+            sim.os_label(),
+            pid.map_or_else(String::new, |p| format!(" [pid {p}]"))
+        );
+        Ok(())
+    }
+
+    fn toggle_logs(&mut self) -> Result<(), String> {
+        if self.logs_enabled {
+            self.logs_enabled = false;
+            self.stop_logs();
+            eprintln!("exact dev: iOS logs off");
+            Ok(())
+        } else {
+            if self.active_sim.is_none() {
+                return Err("launch iOS first with `i` before streaming logs".into());
+            }
+            self.logs_enabled = true;
+            self.restart_logs()?;
+            eprintln!("exact dev: iOS logs on");
+            Ok(())
+        }
+    }
+
+    fn restart_logs(&mut self) -> Result<(), String> {
+        self.stop_logs();
+        let Some(ref sim) = self.active_sim else {
+            return Ok(());
+        };
+        let child = interactive::spawn_log_stream(&sim.udid, self.launched_pid)
+            .map_err(|e| e.to_string())?;
+        self.log_child = Some(child);
+        Ok(())
+    }
+
+    fn stop_logs(&mut self) {
+        if let Some(mut child) = self.log_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for IosRunner {
+    fn drop(&mut self) {
+        self.stop_logs();
+    }
+}
+
+fn preflight_interactive_ios(app: &Path) -> Result<(), String> {
+    match Resident::preflight(DEV_SESSION, app) {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err(
+            "interactive iOS mode does not yet host app-source carriers; run `exact open ios /` for a deterministic carrier session"
+                .into(),
+        ),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+fn installed_for_app(app: &Path, candidates: &[HumanSimulator]) -> BTreeSet<String> {
+    let booted: Vec<HumanSimulator> = candidates
+        .iter()
+        .filter(|d| d.is_booted())
+        .cloned()
+        .collect();
+    if booted.len() < 2 {
+        return BTreeSet::new();
+    }
+    let Some(bundle_id) = stamped_bundle_id(app) else {
+        return BTreeSet::new();
+    };
+    interactive::installed_on(&booted, &bundle_id)
+}
+
+fn stamped_bundle_id(app: &Path) -> Option<String> {
+    let text = fs::read_to_string(app.join("app.json")).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let id = value
+        .get("app")
+        .and_then(|a| a.get("id"))
+        .or_else(|| value.get("id"))
+        .and_then(Value::as_str)?;
+    Some(format!("org.exact.skeleton.{id}.development.{DEV_SESSION}"))
+}
+
+fn pick_simulator_interactive(
+    candidates: &[HumanSimulator],
+    remembered: Option<&str>,
+    term: &mut Option<TerminalGuard>,
+) -> Result<Option<HumanSimulator>, String> {
+    if candidates.is_empty() {
+        return Err(
+            "no available iOS 16+ simulator was found; install an iOS simulator runtime in Xcode"
+                .into(),
+        );
+    }
+    let prompt_fn = || -> Result<Option<HumanSimulator>, String> {
+        let mut err = io::stderr();
+        let _ = writeln!(err, "\nSelect an iOS Simulator:");
+        for (i, sim) in candidates.iter().enumerate() {
+            let mut tags = Vec::new();
+            if sim.is_booted() {
+                tags.push("booted");
+            }
+            if remembered == Some(sim.udid.as_str()) {
+                tags.push("last");
+            }
+            let suffix = if tags.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", tags.join(", "))
+            };
+            let _ = writeln!(
+                err,
+                "  {}) {} ({}){suffix}",
+                i + 1,
+                sim.name,
+                sim.os_label()
+            );
+        }
+        let _ = write!(
+            err,
+            "Enter 1-{} (default 1, q to cancel): ",
+            candidates.len()
+        );
+        let _ = err.flush();
+        let mut line = String::new();
+        let stdin = io::stdin();
+        let mut lock = stdin.lock();
+        if lock.read_line(&mut line).is_err() {
+            return Ok(None);
+        }
+        let trimmed = line.trim();
+        if trimmed.eq_ignore_ascii_case("q") {
+            return Ok(None);
+        }
+        if trimmed.is_empty() {
+            return Ok(Some(candidates[0].clone()));
+        }
+        let idx: usize = trimmed
+            .parse()
+            .map_err(|_| format!("invalid selection `{trimmed}`"))?;
+        if idx == 0 || idx > candidates.len() {
+            return Err(format!(
+                "selection {idx} is out of range 1..={}",
+                candidates.len()
+            ));
+        }
+        Ok(Some(candidates[idx - 1].clone()))
+    };
+    match term {
+        Some(guard) => guard.suspend(prompt_fn),
+        None => prompt_fn(),
+    }
+}
+
+fn format_ambiguous(list: &[HumanSimulator]) -> String {
+    let lines: Vec<String> = list
+        .iter()
+        .map(|s| format!("  - {} ({}, {})", s.name, s.os_label(), s.udid))
+        .collect();
+    format!(
+        "multiple iOS Simulators match; pass `--sim <udid|name>` or use `--pick` on a TTY:\n{}",
+        lines.join("\n")
+    )
+}
+
+fn prune_stale_ios_runs(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix("run-") else {
+            continue;
+        };
+        let Some(pid_str) = rest.split('-').next() else {
+            continue;
+        };
+        if let Ok(pid) = pid_str.parse::<u32>() {
+            if pid != std::process::id() && !pid_alive(pid) {
+                let _ = fs::remove_dir_all(&path);
+            }
+        }
+    }
+}
+
+fn pid_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+fn open_browser(url: &str) {
+    #[cfg(target_os = "macos")]
+    let cmd = ("open", vec![url]);
+    #[cfg(target_os = "linux")]
+    let cmd = ("xdg-open", vec![url]);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let cmd: (&str, Vec<&str>) = ("", vec![]);
+
+    if cmd.0.is_empty() {
+        return;
+    }
+    let _ = Command::new(cmd.0)
+        .args(cmd.1)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+fn report_build(outcome: &server::BuildOutcome) {
+    if outcome.passed {
+        eprintln!("exact dev: built ({})", outcome.revision);
+        for warning in &outcome.warnings {
+            eprintln!("{warning}");
+        }
+    } else {
+        eprintln!(
+            "exact dev: build failed ({}):\n{}",
+            outcome.revision, outcome.summary
+        );
+    }
+}
+
+fn print_keybar() {
+    eprintln!("keys: w web · i iOS · I pick sim · r reload · l logs · ? keys · q quit");
+}
+
+fn simulator_json(sim: &HumanSimulator) -> Value {
+    json!({
+        "udid": sim.udid,
+        "name": sim.name,
+        "runtime": sim.runtime,
+    })
+}
+
+fn refused(message: impl Into<String>, hint: Option<&str>) -> Diagnostic {
+    let mut diag = Diagnostic::new(ids::DEV_REFUSED, message.into())
+        .lost("The development launcher did not complete.");
+    if let Some(flag) = hint {
+        diag = diag.expected(flag);
+    }
+    diag.fix(Fix::command(
+        "See `exact dev` options",
+        Applicability::None,
+        ["exact", "help", "dev"],
+    ))
+}
+
+#[cfg(test)]
+mod dev_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("exact3-dev-{tag}-{}-{now}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn http_get(port: u16, path: &str) -> (u16, String, String) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+        let status: u16 = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        (status, head.to_string(), body.to_string())
+    }
+
+    const SAMPLE_MANIFEST: &str =
+        r#"{"name":"Example","app":{"id":"com.exact.example","name":"Example"}}"#;
+
+    const SAMPLE_APP: &str = r#"component Example
+  view
+    text "Hello dev" testId="greeting"
+"#;
+
+    const ROUTED_APP: &str = r#"routes nav
+  home "/" render=build
+    about "/about" render=build
+    item "/items/:id"
+  notfound render=build
+
+component Example
+  view
+    main
+      if top(nav).name == "home"
+        text "Home screen"
+      else if top(nav).name == "about"
+        text "About screen"
+      else if top(nav).name == "item"
+        text "Item detail"
+      else
+        text "Not found"
+"#;
+
+    #[test]
+    fn dev_refuses_missing_app_contract() {
+        let dir = temp_dir("no-app");
+        let env = crate::run(&["dev".into(), "--once".into()], &dir);
+        assert_eq!(env.verdict, Verdict::Usage);
+        assert_eq!(env.findings[0].id, "dev.no-app");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dev_refuses_pick_with_once_or_web() {
+        let dir = temp_dir("pick-refused");
+        fs::write(dir.join("app.contract"), SAMPLE_APP).unwrap();
+        fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
+
+        let env_once = crate::run(&["dev".into(), "--once".into(), "--pick".into()], &dir);
+        assert_eq!(env_once.verdict, Verdict::Environment);
+        assert_eq!(env_once.findings[0].id, "dev.refused");
+
+        let env_web = crate::run(
+            &["dev".into(), "web".into(), "--pick".into(), "--once".into()],
+            &dir,
+        );
+        assert_eq!(env_web.verdict, Verdict::Environment);
+        assert_eq!(env_web.findings[0].id, "dev.refused");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dev_once_builds_and_returns_valid_envelope() {
+        let dir = temp_dir("once");
+        fs::write(dir.join("app.contract"), SAMPLE_APP).unwrap();
+        fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
+        let env = crate::run(&["dev".into(), "--once".into()], &dir);
+        assert_eq!(env.verdict, Verdict::Pass, "{:#?}", env.findings);
+        assert_eq!(env.result["url"], Value::Null);
+        assert_eq!(env.result["rebuilds"], json!(1));
+        assert_eq!(env.result["interactive"], json!(false));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dev_server_serves_pages_routes_redirects_404_and_reload_script() {
+        let dir = temp_dir("routes");
+        fs::write(dir.join("app.contract"), ROUTED_APP).unwrap();
+        fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
+        let mut server = DevServer::bind(dir.clone(), Some(0)).unwrap();
+        let built = server.rebuild();
+        assert!(built.passed, "{}", built.summary);
+
+        let port = server.port();
+        let (status, _, version1) = http_get(port, "/__exact_dev/version");
+        assert_eq!(status, 200);
+        assert_eq!(version1, built.revision);
+
+        let (status, _, root_html) = http_get(port, "/");
+        assert_eq!(status, 200);
+        assert!(
+            root_html.contains("/__exact_dev/version"),
+            "HTML response should carry dev-server reload script"
+        );
+
+        let (status, _, item_html) = http_get(port, "/items/42");
+        assert_eq!(status, 200);
+        assert!(item_html.contains("/__exact_dev/version"));
+
+        let (status, headers, _) = http_get(port, "/%61%62%6F%75%74");
+        assert_eq!(status, 308);
+        assert!(headers.contains("Location: /about"), "{headers}");
+
+        let (status, _, not_found_html) = http_get(port, "/does/not/exist");
+        assert_eq!(status, 404);
+        assert!(not_found_html.contains("/__exact_dev/version"));
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dev_server_advances_version_on_error_and_recovers_on_fix() {
+        let dir = temp_dir("error-recover");
+        fs::write(dir.join("app.contract"), SAMPLE_APP).unwrap();
+        fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
+        let mut server = DevServer::bind(dir.clone(), Some(0)).unwrap();
+        let ok1 = server.rebuild();
+        assert!(ok1.passed, "{}", ok1.summary);
+
+        // Introduce a compile error and verify revision advances and 500 error page serves with reload hook.
+        fs::write(
+            dir.join("app.contract"),
+            "component Broken\n  view\n    unknown_tag\n",
+        )
+        .unwrap();
+        let fail = server.rebuild();
+        assert!(!fail.passed);
+        assert_ne!(fail.revision, ok1.revision);
+
+        let (status, _, err_body) = http_get(server.port(), "/");
+        assert_eq!(status, 500);
+        assert!(err_body.contains("Exact dev: build failed"));
+        assert!(err_body.contains("/__exact_dev/version"));
+
+        let (_, _, ver_fail) = http_get(server.port(), "/__exact_dev/version");
+        assert_eq!(ver_fail, fail.revision);
+
+        // Repair the file and verify the server recovers with a third revision.
+        fs::write(dir.join("app.contract"), SAMPLE_APP).unwrap();
+        let ok2 = server.rebuild();
+        assert!(ok2.passed, "{}", ok2.summary);
+        assert_ne!(ok2.revision, fail.revision);
+
+        let (status, _, ok_body) = http_get(server.port(), "/");
+        assert_eq!(status, 200);
+        assert!(ok_body.contains("/__exact_dev/version"));
+
+        server.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dev_watch_detects_edits_and_new_optional_files() {
+        let dir = temp_dir("watch");
+        fs::write(dir.join("app.contract"), SAMPLE_APP).unwrap();
+        let s1 = Snapshot::capture(&dir);
+        // Adding a new optional file triggers change detection.
+        fs::write(dir.join("app.json"), r#"{"id":"demo"}"#).unwrap();
+        let s2 = Snapshot::capture(&dir);
+        assert_ne!(s1, s2);
+
+        // Files under .exact/ are ignored so dev builds do not self-trigger.
+        fs::create_dir_all(dir.join(".exact/dev-web")).unwrap();
+        fs::write(dir.join(".exact/dev-web/marker"), "x").unwrap();
+        let s3 = Snapshot::capture(&dir);
+        assert_eq!(s2, s3);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

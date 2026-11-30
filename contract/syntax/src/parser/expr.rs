@@ -206,6 +206,40 @@ impl Parser<'_> {
             let (field, span) = self.field_name()?;
             // `xs.map(f)`: the web's method call, directly after the name.
             let next = self.peek().span;
+            // `Enum.Variant(args…)` or `Enum.Variant` (LLP 1196 D2b).
+            if let Expr::Ident(ref enum_name, _) = e {
+                if enum_name.starts_with(|c: char| c.is_ascii_uppercase())
+                    && field.starts_with(|c: char| c.is_ascii_uppercase())
+                {
+                    let enum_name = enum_name.clone();
+                    if self.at_punct("(")
+                        && next.line == span.line
+                        && next.col == span.col + field.chars().count() as u32
+                    {
+                        let below = self.last;
+                        self.next();
+                        let args = self.call_args()?;
+                        self.built(below.max(self.last), span)?;
+                        e = Expr::EnumVariant {
+                            enum_name,
+                            variant: field,
+                            args,
+                            span,
+                        };
+                        self.record_expression(start, &mut e);
+                        continue;
+                    }
+                    self.built(self.last, span)?;
+                    e = Expr::EnumVariant {
+                        enum_name,
+                        variant: field,
+                        args: Vec::new(),
+                        span,
+                    };
+                    self.record_expression(start, &mut e);
+                    continue;
+                }
+            }
             if self.at_punct("(")
                 && next.line == span.line
                 && next.col == span.col + field.chars().count() as u32
@@ -339,6 +373,7 @@ impl Parser<'_> {
             "false" => Ok(Expr::Bool(false, span)),
             "none" => Ok(Expr::None(span)),
             "some" => self.some_expression(span),
+            "parseId" if self.at_punct("<") => self.parse_id_expr(span),
             "match" => self.match_expression(span),
             // A contextual keyword (`state`, `key`, `refresh`) reads as the
             // name it is here; a reserved one is never a value (LLP 1088 D5).
@@ -378,6 +413,9 @@ impl Parser<'_> {
         let subject = self.expr()?;
         let below = self.last;
         self.expect_punct("{")?;
+        if self.is_enum_match_ahead() {
+            return self.enum_match_expr(subject, below, span);
+        }
         self.expect_word("case")?;
         self.case_word("some")?;
         self.expect_punct("(")?;

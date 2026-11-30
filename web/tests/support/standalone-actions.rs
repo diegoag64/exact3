@@ -137,13 +137,33 @@ fn read_case_with(
         }
         values
     });
+    // A cancelled composition is two edits an `input` reader hears: the marked text, then
+    // what the platform left (LLP 1172.011.000 D9). A timer turn falls between them.
+    let heard = case.browser_event["heard"].as_array();
+    let hear = |runner: &mut Option<Runner<()>>, index: usize| {
+        if let Some(text) = heard.and_then(|heard| heard[index].as_str()) {
+            let runner = runner.as_mut().unwrap();
+            runner
+                .dispatch(view(runner, case.control), Event::Input(text.into()))
+                .unwrap();
+        }
+    };
+    hear(&mut runner, 0);
     if let Some(at) = case.browser_event["timer"].as_f64() {
         let receipts = runner.as_mut().unwrap().advance(at).unwrap();
         assert_eq!(receipts.len(), 1, "one timer turn");
     }
+    hear(&mut runner, 1);
     let mut turn_refusal = Value::Null;
     let dispatch = case.event.zip(runner.as_mut()).map_or_else(
-        || "no committed input".into(),
+        || {
+            if heard.is_some() {
+                "heard the marked text and what the cancel left"
+            } else {
+                "no committed input"
+            }
+            .into()
+        },
         |(event, runner)| match runner.dispatch(view(runner, case.control), event) {
             Ok(_) => "accepted".into(),
             Err(error) => {
@@ -708,7 +728,7 @@ fn composition_cancel() -> Case<'static> {
         control: "draft",
         event: None,
         plan: None,
-        browser_event: json!({"kind":"cancel"}),
+        browser_event: json!({"kind":"cancel","heard":["候",""]}),
         reads: &["draft", "count", "sent"],
     }
 }
@@ -851,7 +871,7 @@ fn input_only_cancel() -> Case<'static> {
         control: "run",
         event: None,
         plan: None,
-        browser_event: json!({"kind":"cancel","edits":["a",""]}),
+        browser_event: json!({"kind":"cancel","edits":["a",""],"heard":["候",""]}),
         reads: &["run", "out"],
     }
 }
@@ -868,7 +888,7 @@ fn unbound_input_cancel() -> Case<'static> {
       input input=edit aria-label="Draft" testId="run"
       text count.toString() testId="out"
 "#,
-        browser_event: json!({"kind":"cancel","edits":["a",""],"native":""}),
+        browser_event: json!({"kind":"cancel","edits":["a",""],"native":"","heard":["候",""]}),
         ..input_only_cancel()
     }
 }
@@ -1067,9 +1087,9 @@ browser_case!(
     "Chrome Enter delivery through the native submit path requires a browser."
 );
 browser_case!(
-    standalone_action_cancelling_composition_delivers_no_edit,
+    standalone_action_cancelling_composition_delivers_what_it_left,
     composition_cancel,
-    "Chrome IME cancellation delivers no runner event and requires a browser."
+    "Chrome IME cancellation delivers the marked text and then what it left."
 );
 browser_case!(
     standalone_action_scopes_checks_in_a_submit_local,
@@ -1092,7 +1112,7 @@ browser_case!(
     "Chrome compares rollback of a field whose dependent derive refused."
 );
 browser_case!(
-    standalone_action_input_only_cancel_delivers_no_edit,
+    standalone_action_input_only_cancel_delivers_what_it_left,
     unbound_input_cancel,
     "Chrome cancels IME on a page with only an input handler."
 );
@@ -1131,14 +1151,23 @@ fn standalone_action_settlement_work_follows_the_edited_field() {
     let scratch = tempfile::tempdir().unwrap();
     let mut records = vec![];
     // One attempted edit visits its own field. A refusal can restore that
-    // field once. Release skips the write when a cancelled composition has
-    // already restored its value. The development row patcher restores it
-    // explicitly once. Neither writes another field or a retained text.
+    // field once. A cancelled composition is heard as two edits and leaves
+    // the field as the platform left it, so release writes the field zero
+    // times and the development row patcher at most once. Neither writes
+    // another field, or a retained text that reads state the edit left alone.
     for count in [8, 64] {
         for (mut case, field_writes) in [(refused_derive_edit(), 1), (input_only_cancel(), 0)] {
             let name = format!("{}_{count}", case.name);
             let mut source = case.source.to_owned();
-            let state = if field_writes == 1 { "word" } else { "draft" };
+            let state = if field_writes == 1 { "word" } else { "still" };
+            if field_writes == 0 {
+                source = source
+                    .replace(
+                        "  state count = 0\n",
+                        "  state count = 0\n  state still = \"\"\n",
+                    )
+                    .replace("    count = count + (v == \"\" ? 1 : 0)\n", "");
+            }
             for index in 0..count {
                 source.push_str(&format!("      text {state} testId=\"retained-{index}\"\n"));
             }
@@ -1156,11 +1185,11 @@ fn standalone_action_settlement_work_follows_the_edited_field() {
                 seeded["event"]["seed"] = json!(true);
                 seeded["publications"].as_array_mut().unwrap().truncate(1);
                 let publication = &mut seeded["publications"][0]["html"];
-                let anchor = "n1.ending=false;if(!n1.composing&&n1.value!==s0)n1.value=s0;return;";
+                let anchor = "{n.value=n.model;n._shown=null;}";
                 *publication = json!(crate::events::replace_once(
                     publication.as_str().unwrap(),
                     anchor,
-                    &anchor.replace("n1.value=s0;return;", "{n1.value=s0;n1.value=s0;}return;"),
+                    &anchor.replace("n.value=n.model;", "n.value=n.model;n.value=n.model;"),
                 )
                 .unwrap());
                 records.push(seeded);
@@ -1199,65 +1228,108 @@ fn standalone_actions_match_recorded_turns() {
     let accepted = "accepted";
     for (fixture, verdict, before, after, release, development) in [
         (
-            snapshot_read as fn() -> Case<'static>, accepted, json!([""]), json!([""]),
+            snapshot_read as fn() -> Case<'static>,
+            accepted,
+            json!([""]),
+            json!([""]),
             r#"const v0="x";const v1=s0;s0=v0;s1=v1;"#,
             r#"turn(()=>{write(0,"x");write(1,s0);})"#,
         ),
         (
-            identity_write, accepted, json!(["1", "0"]), json!(["1", "1"]),
-            "s0=s0;s1=s0;", "turn(()=>{write(0,s0);write(1,s0);})",
+            identity_write,
+            accepted,
+            json!(["1", "0"]),
+            json!(["1", "1"]),
+            "s0=s0;s1=s0;",
+            "turn(()=>{write(0,s0);write(1,s0);})",
         ),
         (
-            negative_argument, accepted, json!(["0"]), json!(["1"]),
+            negative_argument,
+            accepted,
+            json!(["0"]),
+            json!(["1"]),
             FOLDED_NEGATIVE,
-            r#"((p0)=>{write(0,finite(((s0>=0)?(s0-p0):0),"n"));})(-1);"#,
+            r#"((p0)=>{write(0,finite(((s0>=0)?(s0-p0):0),"n"));})((-1));"#,
         ),
         (
-            branch_operand, accepted, json!(["0"]), json!(["2"]),
-            OPERAND_JOIN, OPERAND_JOIN,
+            branch_operand,
+            accepted,
+            json!(["0"]),
+            json!(["2"]),
+            OPERAND_JOIN,
+            OPERAND_JOIN,
         ),
         (
-            branch_local, accepted, json!([""]), json!(["yes"]),
-            r#"((true?"":"")+(true?"yes":"no"))"#, r#"$concat((true?"":""),(true?"yes":"no"),67108864)"#,
+            branch_local,
+            accepted,
+            json!([""]),
+            json!(["yes"]),
+            r#"((true?"":"")+(true?"yes":"no"))"#,
+            r#"$concat((true?"":""),(true?"yes":"no"),67108864)"#,
         ),
         (
-            option_argument, r#"NonFiniteValue { name: "p" }"#, json!(["false"]), json!(["false"]),
+            option_argument,
+            r#"NonFiniteValue { name: "p" }"#,
+            json!(["false"]),
+            json!(["false"]),
             OPTION_CHECK,
             r#"write(1,finite((!equal(p0,p0)),"flag"));"#,
         ),
         (
-            unused_local, r#"Trap(StringTooLong { pc: 6 }) in action "edit": past the 64 MiB a string may hold"#,
-            json!(["false"]), json!(["false"]),
+            unused_local,
+            r#"Trap(StringTooLong { pc: 6 }) in action "edit": past the 64 MiB a string may hold"#,
+            json!(["false"]),
+            json!(["false"]),
             "var p0=e.target.value;var c6=$concat(p0,p0,67108864);var v0=true;s0=v0;",
             "var c6=$concat(p0,p0,67108864);write(0,true);",
         ),
         (
-            refused_edit, r#"NonFiniteValue { name: "n" }"#, json!(["","","1"]), json!(["","","1"]),
+            refused_edit,
+            r#"NonFiniteValue { name: "n" }"#,
+            json!(["", "", "1"]),
+            json!(["", "", "1"]),
             r#"finite(v1,"n");s0=v0;s1=v1;"#,
-            "})==='CommitRefused'){const n=e.target;if(n.model!==undefined&&!n.composing&&!n._eventComposing&&n.value!==n.model)n.value=n.model;",
+            "finally{n._reading=previous;if(r.contains(n))controlRepair(n);}",
         ),
         (
-            option_derive, r#"NonFiniteValue { name: "ratio" }"#, json!(["true","1"]), json!(["true","1"]),
+            option_derive,
+            r#"NonFiniteValue { name: "ratio" }"#,
+            json!(["true", "1"]),
+            json!(["true", "1"]),
             "}d0();s0=v0;",
             r#"finite((1/s0),"ratio")"#,
         ),
         (
-            derive_guard, accepted, json!(["0"]), json!(["1"]),
+            derive_guard,
+            accepted,
+            json!(["0"]),
+            json!(["1"]),
             "finite((v0*s1.length),",
             "derived(0,k,[s0,s1],",
         ),
         (
-            hidden_handler, accepted, json!([null,"false"]), json!([null,"true"]),
-            "...(false?[{tag:'button',key:'n2'+k", "...(false?[{tag:'button',key:'n2'+k",
+            hidden_handler,
+            accepted,
+            json!([null, "false"]),
+            json!([null, "true"]),
+            "...(false?[{tag:'button',key:'n2'+k",
+            "...(false?[{tag:'button',key:'n2'+k",
         ),
         (
-            single_submit, accepted, json!([""]), json!(["ok"]),
-            r#"event:["submit","Form"]"#, r#"event:["submit","Form"]"#,
+            single_submit,
+            accepted,
+            json!([""]),
+            json!(["ok"]),
+            r#"event:["submit","Form"]"#,
+            r#"event:["submit","Form"]"#,
         ),
         (
-            composition_cancel, "no committed input", json!(["","0","false"]), json!(["","0","false"]),
-            "if(e.type==='compositionend'&&e.data===''&&n1.value===n1.beforeComposition){if(!n1.composing&&n1.value!==s0)n1.value=s0;return;}",
-            "const edited=node.model===model&&node.value!==before;before=model=null;if(e.data!==''||node._press&&edited)node._door(e);",
+            composition_cancel,
+            "heard the marked text and what the cancel left",
+            json!(["", "0", "false"]),
+            json!(["", "2", "false"]),
+            "const value=n.value;if(n._input&&n._heard!==value)controlRun(n,e,n._input,{value});",
+            "const value=n.value;if(n._input&&n._heard!==value)controlRun(n,e,n._input,{value});",
         ),
     ] {
         let record = read_case(scratch.path(), fixture());

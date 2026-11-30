@@ -32,9 +32,10 @@ impl Grove {
     /// The rows the step after a tick recomputes.
     pub fn law(&self) -> u64 {
         let movers = self.entities as u64 / 100;
-        match self.trees && !self.leaves {
-            true => movers * 10,
-            false => movers,
+        match (self.trees, self.leaves) {
+            (true, false) => movers * 10,
+            (true, true) => movers,
+            (false, _) => 0,
         }
     }
 }

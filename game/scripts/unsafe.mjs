@@ -20,6 +20,7 @@ export const rules = {
   // An allowed item: its file, then its whole attribute list and header, whitespace collapsed.
   deny: {
     'exact-game-core': [
+      'core/src/pose.rs: #[allow(unsafe_code)] pub(crate) fn bind_fallback(store: &mut exact_game_store::Store)',
       'core/src/sim.rs: #[doc(hidden)] #[cfg(debug_assertions)] #[allow(unsafe_code)] pub unsafe fn inject_unsound(&self, fault: Fault)',
     ],
     'exact-game-web': [

@@ -1082,6 +1082,11 @@ async function compareTrips(work, failures, profile) {
 }
 
 async function compare(work) {
+  const rawLength = process.env.EXACT_ROUTE_MODEL_LENGTH;
+  if (rawLength !== undefined && (!rawLength.trim() || !Number.isSafeInteger(Number(rawLength)) || Number(rawLength) < 1)) {
+    throw new RangeError(`EXACT_ROUTE_MODEL_LENGTH must be a positive integer, got ${JSON.stringify(rawLength)}`);
+  }
+  const length = rawLength === undefined ? 2 : Number(rawLength);
   const start = performance.now(), failures = await adverse(work);
   await startupCounts(work, failures);
   let words = 0;
@@ -1203,7 +1208,6 @@ async function compare(work) {
     JSON.stringify(unguarded.live) !== '[[0,"/"],[1,"/b"]]')
     failures.push({ ...borrowed, name: 'seed: ' + lateName, error: 'the comparison accepted the id belonging at /a on the /b entry' });
   else console.info('ROUTE_SEED a mismatched visit id is refused at Forward');
-  const length = Number(process.env.EXACT_ROUTE_MODEL_LENGTH ?? 2);
   const keptWords = await compareOwnerWords(work, failures, length);
   let trips;
   if (length >= 3) trips = {

@@ -1234,6 +1234,13 @@ fn seeded_nested_open_syncs_each_new_directory_into_its_parent() {
         let denied = |mode| rustix::fs::access(*parent, mode) == Err(Errno::ACCESS);
         !(denied(Access::READ_OK) && denied(Access::WRITE_OK))
     });
+    #[cfg(not(target_os = "android"))]
+    let parents = parents.take_while(|parent| {
+        !matches!(
+            open_directory(parent).and_then(|file| file.sync_all()),
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied
+        )
+    });
     let expected = parents.count();
     assert!(expected >= 3, "all three new names need a parent sync");
     let syncs = std::cell::Cell::new(0);
@@ -1415,4 +1422,70 @@ fn wal_admission_measures_under_the_write_lock() {
         [Some(vec![11]), Some(vec![22]), None]
     );
     assert_eq!(refused, Err(Refusal::Busy));
+}
+
+#[cfg(unix)]
+#[test]
+fn open_succeeds_under_traverse_only_ancestor_and_still_syncs_new_parents() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct Restore(PathBuf, fs::Permissions);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, self.1.clone());
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let restricted = temp.path().join("exec_only");
+    let app_data = restricted.join("app_data");
+    let existing = app_data.join("existing");
+    fs::create_dir_all(&existing).unwrap();
+    let saved = fs::metadata(&restricted).unwrap().permissions();
+    fs::set_permissions(&restricted, fs::Permissions::from_mode(0o111)).unwrap();
+    let _restore = Restore(restricted.clone(), saved);
+
+    let ancestor_denied = File::open(&restricted).is_err();
+
+    // Opening a brand-new nested store beneath the traverse-only ancestor must succeed
+    // and still sync the newly created directories into their readable parents.
+    let nested = app_data.join("outer/inner/store");
+    let syncs = std::cell::Cell::new(0);
+    let mut store = open(&nested, 1, false, |stage| {
+        if stage == "parent synced" {
+            syncs.set(syncs.get() + 1);
+        }
+    })
+    .unwrap();
+    if ancestor_denied {
+        // Synced: `inner`, `outer`, and `app_data`, then stopped at `exec_only`.
+        assert_eq!(syncs.get(), 3);
+    }
+    store
+        .commit(&Batch::new([put(1, vec![7])]).unwrap(), Durability::Strict)
+        .unwrap();
+    SqliteDirectory.close(store).unwrap();
+    let reopened = SqliteDirectory.open(&nested, 1).unwrap();
+    assert_eq!(reopened.get(&[1]), Ok(Some(vec![7])));
+    SqliteDirectory.close(reopened).unwrap();
+
+    // Opening a new store inside a pre-existing empty directory beneath the ancestor must succeed.
+    let mut in_existing = SqliteDirectory.open(&existing, 1).unwrap();
+    in_existing
+        .commit(&Batch::new([put(2, vec![9])]).unwrap(), Durability::Strict)
+        .unwrap();
+    SqliteDirectory.close(in_existing).unwrap();
+
+    // The target store directory itself is still synced strictly (PermissionDenied fails open).
+    let unreadable = app_data.join("unreadable");
+    fs::create_dir(&unreadable).unwrap();
+    let unreadable_saved = fs::metadata(&unreadable).unwrap().permissions();
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o300)).unwrap();
+    let _restore_target = Restore(unreadable.clone(), unreadable_saved);
+    if File::open(&unreadable).is_err() {
+        assert!(matches!(
+            SqliteDirectory.open(&unreadable, 1),
+            Err(Refusal::HostFailure(_))
+        ));
+    }
 }

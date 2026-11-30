@@ -861,6 +861,12 @@ impl Held {
     }
 }
 
+pub(crate) enum Hold {
+    Met(String),
+    Pending(String),
+    Refused(Refused),
+}
+
 /// The hosts a session holds, under its directory.
 pub(crate) struct Running {
     hosts: Arc<Hosts>,
@@ -1206,16 +1212,35 @@ impl Running {
     /// Relaunch the named host and replay its journal to checkpoint `id`; refused when the
     /// replay does not reach the URL, requests and texts read there.
     pub fn reopen(&mut self, name: &str, id: &str) -> Result<Said, Refused> {
-        self.sent += 1;
         let app = self.app.clone();
-        let held = self.carrier(name)?;
         let message = format!("no checkpoint {id} on `{name}`'s journal");
-        let n = (api::parse_checkpoint(id).map(|c| c.0 as usize))
-            .filter(|&n| n <= held.journal.len() && held.checkpoint(n) == id)
-            .ok_or(Refused::new(Code::UnknownCheckpoint, message))?;
+        if !self.held.contains_key(name) {
+            let carrier = name.split('#').next().unwrap_or(name);
+            if !self.hosts.carries(carrier) {
+                return Err(Refused::new(
+                    Code::NoHost,
+                    format!("the session holds no `{name}`; register its carrier"),
+                ));
+            }
+            return Err(Refused::new(Code::UnknownCheckpoint, message));
+        }
+        let held = self.held.get_mut(name).expect("held");
         let not = |message: String| Refused::new(Code::NotReproduced, message);
-        held.ensure_replayable(n).map_err(not)?;
+        let known = |held: &Held| {
+            (api::parse_checkpoint(id).map(|c| c.0 as usize))
+                .filter(|&n| n <= held.journal.len() && held.checkpoint(n) == id)
+        };
+        // A checkpoint that cannot be replayed is refused before the carrier is
+        // asked to be ready; a carrier that is not ready is busy before an
+        // unknown checkpoint is named.
+        if let Some(Err(message)) = known(held).map(|n| held.ensure_replayable(n)) {
+            self.sent += 1;
+            return Err(not(message));
+        }
         held.ready()?;
+        let n = known(held).ok_or(Refused::new(Code::UnknownCheckpoint, message))?;
+        self.sent += 1;
+        held.ensure_replayable(n).map_err(not)?;
         let reached_at = held.reached_at(n);
         if let Some(scope) = &mut held.replay {
             let replay = held.host.calls().expect("scoped replay host");
@@ -1308,15 +1333,25 @@ impl Running {
         admitted
     }
 
-    /// Whether a wait's condition holds on the named host: what satisfied it, or the last
-    /// value seen.
-    pub fn holds(&mut self, name: &str, until: &Until) -> Result<String, String> {
-        let held = self.get(name).map_err(|r| r.message)?;
+    /// Whether a wait's condition holds on the named host: what satisfied it, the last
+    /// value seen, or a refusal when the host is no longer held. Never launches an absent host.
+    pub fn holds(&mut self, name: &str, until: &Until) -> Hold {
+        let Some(held) = self.held.get_mut(name) else {
+            return Hold::Refused(Refused::new(
+                Code::NoHost,
+                format!("`{name}` closed while waiting"),
+            ));
+        };
         let result = Self::observe_condition(held, until);
-        if held.note_answers()? {
-            self.sent += 1;
+        match held.note_answers() {
+            Ok(true) => self.sent += 1,
+            Ok(false) => {}
+            Err(message) => return Hold::Pending(message),
         }
-        result
+        match result {
+            Ok(seen) => Hold::Met(seen),
+            Err(last) => Hold::Pending(last),
+        }
     }
 
     fn observe_condition(held: &mut Held, until: &Until) -> Result<String, String> {
@@ -1411,8 +1446,13 @@ impl Running {
                 held.attach_wake(name, Some(owner));
             }
         }
-        self.held.append(&mut task.held);
-        self.sent += task.sent;
+        for (name, held) in std::mem::take(&mut task.held) {
+            if let Some(mut displaced) = self.held.insert(name, held) {
+                displaced.detach_wake();
+                let _ = displaced.host.send(Record::Close);
+            }
+        }
+        self.sent += task.sent.max(1);
     }
 }
 impl Drop for Running {

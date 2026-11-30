@@ -890,3 +890,38 @@ fn zero_argument_refusal_never_panics() {
         "resource standard function:PerformanceNow"
     );
 }
+
+#[test]
+fn negative_literals_under_sub_and_neg_are_parenthesized() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder};
+
+    let mut builder = PlanBuilder::new(0, 1);
+    let mut sub_neg = Asm::new();
+    sub_neg.number(5.0).number(-1.0).op(Opcode::Sub, &[]);
+    let sub_neg = builder.code(sub_neg);
+    let mut neg_neg_zero = Asm::new();
+    neg_neg_zero.number(-0.0).op(Opcode::Neg, &[]);
+    let neg_neg_zero = builder.code(neg_neg_zero);
+    let plan = builder.finish().unwrap();
+    let plan = crate::plan::Plan::new(&plan);
+
+    assert_eq!(
+        crate::expr::lower(&plan, sub_neg, &Default::default()).unwrap(),
+        "(5-(-1))"
+    );
+    assert_eq!(
+        crate::expr::lower(&plan, neg_neg_zero, &Default::default()).unwrap(),
+        "(-(-0))"
+    );
+    assert_eq!(
+        crate::lowering::lower(&plan, sub_neg).unwrap().value.js(),
+        "(5-(-1))"
+    );
+    assert_eq!(
+        crate::lowering::lower(&plan, neg_neg_zero)
+            .unwrap()
+            .value
+            .js(),
+        "(-(-0))"
+    );
+}

@@ -442,9 +442,20 @@ impl<S: Subject> DoorSubject for RunnerSubject<S> {
         for (index, waited) in response.waited.iter_mut().enumerate() {
             let (_, action) = before.queued[index];
             let old = self.observation.state.clone();
-            let _accepted = self.settle_action(action, waited.verdict == Verdict::CommitRefused);
+            let accepted = self.settle_action(action, waited.verdict == Verdict::CommitRefused);
+            if accepted && waited.verdict != Verdict::Accepted {
+                waited.verdict = Verdict::Accepted;
+            }
+            if !accepted && waited.verdict == Verdict::Accepted {
+                waited.verdict = Verdict::AppRefused;
+            }
             self.releases(waited, &self.observation.clone());
             self.project(waited, &old);
+            waited
+                .records
+                .last_mut()
+                .expect("waited witness record")
+                .verdict = waited.verdict;
         }
         let action = match &command {
             Command::Drain

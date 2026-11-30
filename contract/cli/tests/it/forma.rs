@@ -1256,10 +1256,18 @@ fn a_batch_sets_a_running_builds_rows_without_a_plan() {
     // The wire round-trips.
     assert_eq!(design::Edit::parse(&batch.json()), Some(batch.clone()));
     let mut r = booted(a.clone());
-    // A release build takes none.
-    r.admit_live(Some(r#"{"embedded":{"trust":"production"}}"#));
+    // A release build takes none even if compat claims development.
+    r.admit_live(Some(r#"{"embedded":{"trust":"development"}}"#));
     assert!(matches!(r.apply_live(&batch), Err(LiveRefusal::Refused(_))));
-    r.admit_live(None);
+    r.admit_live_with_authority(
+        Some(r#"{"embedded":{"trust":"production"}}"#),
+        exact_runner::delivery::BuildAuthority::development_linked(),
+    );
+    assert!(matches!(r.apply_live(&batch), Err(LiveRefusal::Refused(_))));
+    r.admit_live_with_authority(
+        Some(r#"{"embedded":{"trust":"development"}}"#),
+        exact_runner::delivery::BuildAuthority::development_linked(),
+    );
     let mix_before = row(&r, "mix", StyleId::TextColor);
     let applied = r.apply_live(&batch).unwrap();
     assert!(
@@ -1342,7 +1350,10 @@ fn a_batch_sets_a_role_override_without_a_plan() {
     let names: Vec<&str> = batch.tokens.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["Canvas", "AccentColor"]);
     let mut r = booted(a.clone());
-    r.admit_live(None);
+    r.admit_live_with_authority(
+        Some(r#"{"embedded":{"trust":"development"}}"#),
+        exact_runner::delivery::BuildAuthority::development_linked(),
+    );
     let (canvas, accent) = (
         exact_kernel::style::roles::role("Canvas").unwrap(),
         exact_kernel::style::roles::role("AccentColor").unwrap(),
@@ -1384,7 +1395,10 @@ fn a_bare_role_overrides_edit_sets_the_rows_that_spell_the_role() {
     let shape = design::shape(&a);
     let batch = design::batch(&shape, &design::tokens(&a), &design::tokens(&b)).unwrap();
     let mut r = booted(a);
-    r.admit_live(None);
+    r.admit_live_with_authority(
+        Some(r#"{"embedded":{"trust":"development"}}"#),
+        exact_runner::delivery::BuildAuthority::development_linked(),
+    );
     assert_eq!(row(&r, "text", StyleId::TextColor), parsed("#111111"));
     assert!(r.apply_live(&batch).unwrap().roles);
     assert_eq!(row(&r, "text", StyleId::TextColor), parsed("#222222"));
@@ -1425,7 +1439,10 @@ fn a_token_a_keyframe_names_is_a_rebuild_not_a_live_edit() {
         "a row's token is a value"
     );
     let mut r = booted(a.clone());
-    r.admit_live(None);
+    r.admit_live_with_authority(
+        Some(r#"{"embedded":{"trust":"development"}}"#),
+        exact_runner::delivery::BuildAuthority::development_linked(),
+    );
     let refused = design::batch(
         &design::shape(&chip),
         &design::tokens(&a),

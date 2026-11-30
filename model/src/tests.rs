@@ -907,3 +907,53 @@ fn mutants_are_found_with_minimal_schedules() {
     }
     println!("MUTANTS_FOUND {count}");
 }
+
+#[test]
+fn counter_arithmetic_overflow_returns_app_refused() {
+    let mut model = setup(Fixture::Counter);
+    let mut commands = Vec::new();
+    for _ in 0..19 {
+        model.step(action(4));
+        assert_eq!(model.step(Command::Drain).verdict, Verdict::Accepted);
+        commands.push(action(4));
+        commands.push(Command::Drain);
+    }
+    let before = model.observe();
+    assert_eq!(before.state[&0], 2_222_222_222_222_222_222);
+    model.step(action(4));
+    let refused = model.step(Command::Drain);
+    assert_eq!(refused.verdict, Verdict::AppRefused);
+    assert_eq!(refused.observation.state, before.state);
+    assert_eq!(refused.observation.revision, before.revision);
+    commands.push(action(4));
+    commands.push(Command::Drain);
+    law(Fixture::Counter, commands);
+
+    let checkpoint = DurableState {
+        session: 100,
+        state: State::from([(0, i64::MAX)]),
+        capabilities: vec![],
+        requests: vec![],
+        held: vec![],
+        next_ticket: 1,
+        next_operation: 1,
+    };
+    let mut max_model = Fixture::Counter.model();
+    max_model.step(Command::End);
+    assert_eq!(
+        max_model
+            .step(Command::RestoreFrom(Box::new(checkpoint)))
+            .verdict,
+        Verdict::Accepted
+    );
+    for command in Fixture::Counter.setup() {
+        max_model.step(command);
+    }
+    let before = max_model.observe();
+    assert_eq!(before.state[&0], i64::MAX);
+    max_model.step(action(3));
+    let refused = max_model.step(Command::Drain);
+    assert_eq!(refused.verdict, Verdict::AppRefused);
+    assert_eq!(refused.observation.state, before.state);
+    assert_eq!(refused.observation.revision, before.revision);
+}

@@ -4,7 +4,7 @@ use crate::gpu::Writer;
 use crate::poses::ViewKey;
 use crate::renderer::Seat;
 use crate::{RenderFault, Renderer, ScheduledPass, SCHEDULE};
-use exact_game_core::{Sim, View, ViewId};
+use exact_game_core::{Change, Sim, View, ViewId};
 use exact_gpu_device::{Frame, PresentTarget};
 
 pub(crate) struct PostHooks {
@@ -92,10 +92,21 @@ fn check(renderer: &mut Renderer, sim: &Sim, view: &View, seat: &mut Seat) -> (b
     let changed = seat
         .serial
         .is_none_or(|since| looks.starts_over(since) || looks.changes(since).next().is_some());
-    for change in looks.changes(seat.serial.unwrap_or(0)) {
-        if change.owner().ordered_ordinal("exact.post").is_some()
-            && !renderer.producer_of.contains_key(change.look())
+    let since = seat.serial.unwrap_or(0);
+    for change in looks.changes(since) {
+        if change.change() == Change::Removed
+            || change.owner().ordered_ordinal("exact.post").is_none()
+            || renderer.producer_of.contains_key(change.look())
         {
+            continue;
+        }
+        let mut present = false;
+        for entry in looks.changes(since) {
+            if entry.owner() == change.owner() && entry.look() == change.look() {
+                present = entry.change() != Change::Removed;
+            }
+        }
+        if present {
             crate::refusal::post_unlisted(
                 sim.registered_name(change.look())
                     .unwrap_or("unknown effect"),
@@ -136,17 +147,59 @@ fn frame(
     phase: f32,
     target: PresentTarget,
 ) -> Frame {
+    if !(0.0..=1.0).contains(&phase) {
+        crate::refusal::frame_phase(phase);
+    }
+    let _ = renderer.seat(sim, view);
     let id = renderer.id(view);
-    let schedule = std::mem::take(&mut renderer.seats.get_mut(ViewKey(id)).unwrap().schedule);
-    let passes = if schedule.is_empty() {
-        &SCHEDULE[..]
-    } else {
-        &schedule
-    };
     let draw = renderer.merged.unwrap_or(renderer.post.unwrap().1.draw);
-    let frame = draw(renderer, sim, view, phase, target, passes);
-    renderer.seats.get_mut(ViewKey(id)).unwrap().schedule = schedule;
-    frame
+    if renderer
+        .seats
+        .get(ViewKey(id))
+        .expect("a validated view")
+        .schedule
+        .is_empty()
+    {
+        return draw(renderer, sim, view, phase, target, &SCHEDULE);
+    }
+    let schedule = std::mem::take(
+        &mut renderer
+            .seats
+            .get_mut(ViewKey(id))
+            .expect("a validated view")
+            .schedule,
+    );
+    let scheduled = &mut Scheduled {
+        renderer,
+        id,
+        schedule,
+    };
+    draw(
+        scheduled.renderer,
+        sim,
+        view,
+        phase,
+        target,
+        &scheduled.schedule,
+    )
+}
+
+/// A view's post schedule while its frame is drawn, put back in its seat when the
+/// draw returns or unwinds.
+struct Scheduled<'r> {
+    renderer: &'r mut Renderer,
+    id: ViewId,
+    schedule: Vec<ScheduledPass>,
+}
+
+impl Drop for Scheduled<'_> {
+    fn drop(&mut self) {
+        self.renderer
+            .seats
+            .get_mut(ViewKey(self.id))
+            .expect("a validated view")
+            .schedule = std::mem::take(&mut self.schedule);
+    }
 }
 
 fn prepare(renderer: &mut Renderer, writer: &mut Writer, id: ViewId, passes: &[ScheduledPass]) {

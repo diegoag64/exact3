@@ -670,3 +670,376 @@ fn image_publication_at_posting() {
         );
     }
 }
+
+#[test]
+fn composition_end_dropped_on_newer_revision_or_disabled_field_releases_authority() {
+    const SOURCE: &str = r#"component App
+  state draft = "start"
+  state label = "a"
+  state off = false
+  action edit(v: string)
+    draft = v
+  action bump
+    label = "b"
+  action toggle
+    off = not off
+  view
+    column
+      input value=draft disabled=off input=edit testId="field" aria-label="Draft"
+      button "Bump" press=bump testId="bump"
+      button "Toggle" press=toggle testId="toggle"
+      text label
+"#;
+    let field_text = |r: &Revision, n: u32| -> Option<String> {
+        let row = r.texts.iter().find(|t| t.node == n)?;
+        let range = row.text_offset as usize..(row.text_offset + row.text_count) as usize;
+        Some(String::from_utf8(r.utf8[range].to_vec()).unwrap())
+    };
+    let send_obs = |e: &mut Interim,
+                    r: &Revision,
+                    node: u32,
+                    g: u32,
+                    interaction: u32,
+                    kind: Observed,
+                    phase: Phase,
+                    value: &str| {
+        let bytes = value.as_bytes().to_vec();
+        let mut record = Observation::new(
+            r.header.session,
+            r.header.revision,
+            r.header.generation,
+            node,
+            g,
+            interaction,
+            kind as u32,
+            phase as u32,
+        );
+        record.value_count = bytes.len() as u32;
+        e.post(Event::Observed {
+            record,
+            value: bytes,
+        });
+        e.run()
+    };
+
+    let mut e = engine(SOURCE);
+    e.open("/").unwrap();
+    let field = find(&mut e, "field");
+    let bump = find(&mut e, "bump");
+    let toggle = find(&mut e, "toggle");
+    let r1 = e.take_revision().unwrap().unwrap();
+    let field_gen = r1
+        .nodes
+        .iter()
+        .find(|x| x.node == field)
+        .unwrap()
+        .generation;
+    assert_eq!(e.acknowledge(ack(&r1)), Verdict::Accepted);
+
+    // (a) Newer revision publishes while composition is open; prior-revision completion drops and retires.
+    assert_eq!(
+        send_obs(
+            &mut e,
+            &r1,
+            field,
+            field_gen,
+            1,
+            Observed::Composition,
+            Phase::Began,
+            ""
+        ),
+        Verdict::Accepted
+    );
+    e.post(Event::Press { node: bump });
+    assert_eq!(e.run(), Verdict::Accepted);
+    let r2 = e.take_revision().unwrap().unwrap();
+    assert_eq!(e.acknowledge(ack(&r2)), Verdict::Accepted);
+    assert_eq!(
+        send_obs(
+            &mut e,
+            &r1,
+            field,
+            field_gen,
+            1,
+            Observed::Composition,
+            Phase::Completed,
+            "done"
+        ),
+        Verdict::Dropped
+    );
+    assert_eq!(
+        send_obs(
+            &mut e,
+            &r2,
+            field,
+            field_gen,
+            2,
+            Observed::Value,
+            Phase::Completed,
+            "after-prior"
+        ),
+        Verdict::Accepted
+    );
+    let r3 = e.take_revision().unwrap().unwrap();
+    assert_eq!(field_text(&r3, field).as_deref(), Some("after-prior"));
+    assert_eq!(e.acknowledge(ack(&r3)), Verdict::Accepted);
+
+    // (b) Field becomes disabled while composition is open; dropped cancellation retires it.
+    assert_eq!(
+        send_obs(
+            &mut e,
+            &r3,
+            field,
+            field_gen,
+            3,
+            Observed::Composition,
+            Phase::Began,
+            ""
+        ),
+        Verdict::Accepted
+    );
+    e.post(Event::Press { node: toggle });
+    assert_eq!(e.run(), Verdict::Accepted);
+    let r4 = e.take_revision().unwrap().unwrap();
+    assert_eq!(e.acknowledge(ack(&r4)), Verdict::Accepted);
+    assert_eq!(
+        send_obs(
+            &mut e,
+            &r4,
+            field,
+            field_gen,
+            3,
+            Observed::Composition,
+            Phase::Cancelled,
+            ""
+        ),
+        Verdict::Dropped
+    );
+    e.post(Event::Press { node: toggle });
+    assert_eq!(e.run(), Verdict::Accepted);
+    let r5 = e.take_revision().unwrap().unwrap();
+    assert_eq!(e.acknowledge(ack(&r5)), Verdict::Accepted);
+    assert_eq!(
+        send_obs(
+            &mut e,
+            &r5,
+            field,
+            field_gen,
+            4,
+            Observed::Value,
+            Phase::Completed,
+            "re-enabled"
+        ),
+        Verdict::Accepted
+    );
+    let r6 = e.take_revision().unwrap().unwrap();
+    assert_eq!(field_text(&r6, field).as_deref(), Some("re-enabled"));
+}
+
+#[test]
+fn composition_preserves_held_text_across_empty_transitions_and_unrelated_edits() {
+    // Case 1: non-empty "hello" -> "" mid-composition must keep "hello" with no Text removal.
+    {
+        let mut e = engine(concat!(
+            "component App\n",
+            "  state draft = \"hello\"\n",
+            "  state note = \"a\"\n",
+            "  action edit(v: string)\n",
+            "    draft = v\n",
+            "  action clear\n",
+            "    draft = \"\"\n",
+            "  action bump\n",
+            "    note = \"b\"\n",
+            "  view\n",
+            "    column\n",
+            "      input value=draft input=edit testId=\"field\" aria-label=\"Draft\"\n",
+            "      button press=clear testId=\"clear\"\n",
+            "        text \"Clear\"\n",
+            "      button press=bump testId=\"bump\"\n",
+            "        text note\n",
+        ));
+        e.open("/").unwrap();
+        let field = find(&mut e, "field");
+        let clear = find(&mut e, "clear");
+        let bump = find(&mut e, "bump");
+        let first = e.take_revision().unwrap().unwrap();
+        let mut shown = Snapshot::default();
+        shown.apply(&first).unwrap();
+        e.acknowledge(ack(&first));
+        assert_eq!(
+            shown
+                .row::<exact_scene::Text>(field)
+                .map(|(_, s)| s.as_str()),
+            Some("hello")
+        );
+
+        observe(
+            &mut e,
+            &first,
+            field,
+            Observed::Composition,
+            Phase::Began,
+            "",
+        );
+        assert_eq!(e.run(), Verdict::Accepted);
+
+        // Clearing draft to "" while composing must neither remove Text nor clear Host::walk.
+        e.post(Event::Press { node: clear });
+        assert_eq!(e.run(), Verdict::Accepted);
+        assert!(
+            e.take_revision().unwrap().is_none(),
+            "clearing kernel value while composing must not emit a Text removal revision"
+        );
+        assert_eq!(
+            e.walk()
+                .unwrap()
+                .unwrap()
+                .sides
+                .texts
+                .get(&u64::from(field))
+                .map(|(_, s)| s.as_str()),
+            Some("hello")
+        );
+
+        // An unrelated edit while composing must not emit a spurious Text row for the composing field.
+        e.post(Event::Press { node: bump });
+        assert_eq!(e.run(), Verdict::Accepted);
+        let unrelated = e.take_revision().unwrap().unwrap();
+        assert!(!unrelated.texts.iter().any(|t| t.node == field));
+        assert!(!unrelated
+            .removals
+            .iter()
+            .any(|r| r.table == exact_scene::Table::Text as u32 && r.key == u64::from(field)));
+        shown.apply(&unrelated).unwrap();
+        e.acknowledge(ack(&unrelated));
+        assert_eq!(
+            shown
+                .row::<exact_scene::Text>(field)
+                .map(|(_, s)| s.as_str()),
+            Some("hello")
+        );
+
+        // Cancelling composition releases the empty kernel value and removes the Text row.
+        let cancel = Observation {
+            session: 7,
+            revision: unrelated.header.revision,
+            generation: 1,
+            node: field,
+            node_generation: shown.item(field).unwrap().node.generation,
+            interaction: 3,
+            kind: Observed::Composition as u32,
+            phase: Phase::Cancelled as u32,
+            value_offset: 0,
+            value_count: 0,
+        };
+        assert_eq!(
+            e.post(Event::Observed {
+                record: cancel,
+                value: vec![]
+            }),
+            Verdict::Queued
+        );
+        assert_eq!(e.run(), Verdict::Accepted);
+        let released = e.take_revision().unwrap().unwrap();
+        shown.apply(&released).unwrap();
+        assert!(shown.row::<exact_scene::Text>(field).is_none());
+        assert_eq!(Some(shown.tables()), e.walk().unwrap());
+    }
+
+    // Case 2: empty "" -> "draft" mid-composition must omit Text row and publish no revision.
+    {
+        let mut e = engine(concat!(
+            "component App\n",
+            "  state draft = \"\"\n",
+            "  state note = \"a\"\n",
+            "  action edit(v: string)\n",
+            "    draft = v\n",
+            "  action fill\n",
+            "    draft = \"draft\"\n",
+            "  action bump\n",
+            "    note = \"b\"\n",
+            "  view\n",
+            "    column\n",
+            "      input value=draft input=edit testId=\"field\" aria-label=\"Draft\"\n",
+            "      button press=fill testId=\"fill\"\n",
+            "        text \"Fill\"\n",
+            "      button press=bump testId=\"bump\"\n",
+            "        text note\n",
+        ));
+        e.open("/").unwrap();
+        let field = find(&mut e, "field");
+        let fill = find(&mut e, "fill");
+        let bump = find(&mut e, "bump");
+        let first = e.take_revision().unwrap().unwrap();
+        let mut shown = Snapshot::default();
+        shown.apply(&first).unwrap();
+        e.acknowledge(ack(&first));
+        assert!(shown.row::<exact_scene::Text>(field).is_none());
+
+        observe(
+            &mut e,
+            &first,
+            field,
+            Observed::Composition,
+            Phase::Began,
+            "",
+        );
+        assert_eq!(e.run(), Verdict::Accepted);
+
+        // Writing "draft" while composing over "" must emit no revision and no empty Text row.
+        e.post(Event::Press { node: fill });
+        assert_eq!(e.run(), Verdict::Accepted);
+        assert!(
+            e.take_revision().unwrap().is_none(),
+            "spurious empty Text row must not be published when composition started empty"
+        );
+        assert!(
+            !e.walk()
+                .unwrap()
+                .unwrap()
+                .sides
+                .texts
+                .contains_key(&u64::from(field)),
+            "Host::walk must omit empty kept composition text"
+        );
+
+        // An unrelated edit while composing over "" emits no Text row for the composing field.
+        e.post(Event::Press { node: bump });
+        assert_eq!(e.run(), Verdict::Accepted);
+        let unrelated = e.take_revision().unwrap().unwrap();
+        assert!(!unrelated.texts.iter().any(|t| t.node == field));
+        shown.apply(&unrelated).unwrap();
+        e.acknowledge(ack(&unrelated));
+
+        // Cancelling composition publishes the pending "draft" text.
+        let cancel = Observation {
+            session: 7,
+            revision: unrelated.header.revision,
+            generation: 1,
+            node: field,
+            node_generation: shown.item(field).unwrap().node.generation,
+            interaction: 3,
+            kind: Observed::Composition as u32,
+            phase: Phase::Cancelled as u32,
+            value_offset: 0,
+            value_count: 0,
+        };
+        assert_eq!(
+            e.post(Event::Observed {
+                record: cancel,
+                value: vec![]
+            }),
+            Verdict::Queued
+        );
+        assert_eq!(e.run(), Verdict::Accepted);
+        let released = e.take_revision().unwrap().unwrap();
+        shown.apply(&released).unwrap();
+        assert_eq!(
+            shown
+                .row::<exact_scene::Text>(field)
+                .map(|(_, s)| s.as_str()),
+            Some("draft")
+        );
+        assert_eq!(Some(shown.tables()), e.walk().unwrap());
+    }
+}

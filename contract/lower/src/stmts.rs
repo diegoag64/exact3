@@ -68,7 +68,12 @@ impl Lowerer<'_> {
         match stmt {
             Stmt::Let { .. } => unreachable!("bound by the block"),
             Stmt::Assign { target, expr, span } => {
-                expr::compile(self, asm, expr, scope, locals)?;
+                let have = expr::compile(self, asm, expr, scope, locals)?;
+                if let Some(Ok(si)) = self.slot_names.get(target.as_str()).copied() {
+                    if let Some(want) = self.types.components[0].slots.get(si) {
+                        crate::tagged_enums::coerce_id(asm, &have, want);
+                    }
+                }
                 if let Some(sites) = &mut self.sites {
                     sites.writes.push((u64::from(asm.position()), *span));
                 }
@@ -84,9 +89,13 @@ impl Lowerer<'_> {
                     source.as_str(),
                     "startActivity" | "updateActivity" | "endActivity"
                 );
+                let declared_params = self.source_params.get(source.as_str()).cloned();
                 let mut types = Vec::new();
                 for (i, arg) in args.iter().enumerate() {
                     let ty = expr::compile(self, asm, arg, scope, locals)?;
+                    if let Some(want) = declared_params.as_ref().and_then(|ps| ps.get(i)) {
+                        crate::tagged_enums::coerce_id(asm, &ty, want);
+                    }
                     if activity {
                         let ty = contract_types::activity_option_type(source, i).unwrap_or(ty);
                         types.push(self.ty_id(&ty)?.0.to_string());

@@ -23,7 +23,7 @@ impl Shapes {
             Ty::Option(inner) | Ty::List(inner) | Ty::BoundedList(inner, _) => {
                 1 + self.depth(inner)
             }
-            Ty::Record(name) => self.depths.get(name).copied().unwrap_or(1),
+            Ty::Record(name) | Ty::TaggedEnum(name) => self.depths.get(name).copied().unwrap_or(1),
             _ => 0,
         }
     }
@@ -41,35 +41,42 @@ impl Shapes {
                 t = inner;
             }
             match t {
-                Ty::Record(name) => (wrappers, Some(name)),
+                Ty::Record(name) | Ty::TaggedEnum(name) => (wrappers, Some(name)),
                 _ => (wrappers, None),
             }
         }
-        let map = &self.map;
+        let mut all_fields: BTreeMap<&str, Vec<&Ty>> = BTreeMap::new();
+        for (name, fields) in &self.map {
+            all_fields.insert(name.as_str(), fields.iter().map(|(_, t)| t).collect());
+        }
+        for (name, variants) in &self.tagged_enums {
+            all_fields.insert(
+                name.as_str(),
+                variants
+                    .iter()
+                    .flat_map(|(_, fs)| fs.iter().map(|(_, t)| t))
+                    .collect(),
+            );
+        }
         let mut depths: BTreeMap<String, u32> = BTreeMap::new();
-        // A shape is pushed unopened, then again opened above what it holds,
+        // A shape or enum is pushed unopened, then again opened above what it holds,
         // and measured when the opened entry comes back to the top.
         let mut opened: BTreeSet<&str> = BTreeSet::new();
-        let mut stack: Vec<(&str, bool)> = map.keys().rev().map(|n| (n.as_str(), false)).collect();
+        let mut stack: Vec<(&str, bool)> = all_fields.keys().rev().map(|&n| (n, false)).collect();
         while let Some((name, open)) = stack.pop() {
             if depths.contains_key(name) {
                 continue;
             }
-            let fields = map.get(name).map(Vec::as_slice).unwrap_or_default();
+            let fields = all_fields.get(name).map(Vec::as_slice).unwrap_or_default();
             if !open {
                 // A shape already opened would be a cycle, refused before this.
                 if opened.insert(name) {
                     stack.push((name, true));
-                    stack.extend(
-                        fields
-                            .iter()
-                            .filter_map(|(_, t)| leaf(t).1)
-                            .map(|n| (n, false)),
-                    );
+                    stack.extend(fields.iter().filter_map(|t| leaf(t).1).map(|n| (n, false)));
                 }
                 continue;
             }
-            let inner = fields.iter().map(|(_, t)| match leaf(t) {
+            let inner = fields.iter().map(|t| match leaf(t) {
                 (wrappers, Some(held)) => wrappers + depths.get(held).copied().unwrap_or(1),
                 (wrappers, None) => wrappers,
             });

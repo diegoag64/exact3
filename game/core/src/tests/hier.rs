@@ -1,6 +1,6 @@
 //! The hierarchy's marks (`InHierarchy`): after every operation their rows are
-//! the entities with a transform or a parent, which is what a rebuild makes, so
-//! a rebuilt world holds the column a continuous one does.
+//! the entities with a parent, which is what a rebuild makes, so a rebuilt world
+//! holds the column a continuous one does.
 
 use crate::hier::{HierFault, InHierarchy, Links};
 use crate::math::Pose;
@@ -25,19 +25,17 @@ fn unlike(w: &World) -> Option<Entity> {
         .iter()
         .map(|r| r.0)
         .collect();
-    let mut placed: Vec<Entity> = w.store.query::<&Transform>().iter().map(|r| r.0).collect();
     let links: Vec<(Entity, Links)> = w
         .store
         .query::<&Links>()
         .iter()
         .map(|(e, l)| (e, *l))
         .collect();
-    placed.extend(
-        links
-            .into_iter()
-            .filter(|(e, _)| w.parent(*e).is_some())
-            .map(|r| r.0),
-    );
+    let mut placed: Vec<Entity> = links
+        .into_iter()
+        .filter(|(e, _)| w.parent(*e).is_some())
+        .map(|r| r.0)
+        .collect();
     rows.sort_unstable();
     placed.sort_unstable();
     placed.dedup();

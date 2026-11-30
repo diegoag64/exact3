@@ -174,6 +174,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
+name = "calendrical_calculations"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5abbd6eeda6885048d357edc66748eea6e0268e3dd11f326fff5bd248d779c26"
+dependencies = [
+ "core_maths",
+ "displaydoc",
+]
+
+[[package]]
 name = "caltrain"
 version = "0.1.0"
 dependencies = [
@@ -231,10 +241,38 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
+name = "chrono"
+version = "0.4.45"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
+name = "chrono-tz"
+version = "0.10.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6139a8597ed92cf816dfb33f5dd6cf0bb93a6adc938f11039f371bc5bcd26c3"
+dependencies = [
+ "chrono",
+ "phf 0.12.1",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
+
+[[package]]
+name = "cobs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
+dependencies = [
+ "thiserror",
+]
 
 [[package]]
 name = "combine"
@@ -292,6 +330,24 @@ version = "0.1.0"
 dependencies = [
  "contract-syntax",
  "contract-types",
+]
+
+[[package]]
+name = "contract-certify"
+version = "0.1.0"
+dependencies = [
+ "contract-analyze",
+ "contract-certify-validator",
+ "contract-syntax",
+ "serde",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "contract-certify-validator"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -353,13 +409,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "core-foundation"
-version = "0.9.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91e195e091a93c46f7102ec7818a2aa394e1e1771c3ab4825963fa03e45afb8f"
+name = "contract-validate"
+version = "0.1.0"
 dependencies = [
- "core-foundation-sys",
- "libc",
+ "contract-syntax",
+ "exact-plan",
+ "serde",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -377,6 +433,15 @@ name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
+
+[[package]]
+name = "core_maths"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77745e017f5edba1a9c1d854f6f3a52dac8a12dd5af5d2f54aecf61e43d80d30"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "cow-utils"
@@ -494,6 +559,29 @@ checksum = "261af4dc7a06ea8a527a8717d8cbba3417530d6ea14e1edb3de6b67806be474f"
 dependencies = [
  "cmov",
  "subtle",
+]
+
+[[package]]
+name = "databake"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "74d4b1db5ca40636726f1f73daff0d626accbd49bcd8136fcade87d7cf1e6bbb"
+dependencies = [
+ "databake-derive",
+ "proc-macro2",
+ "quote",
+]
+
+[[package]]
+name = "databake-derive"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "495503291b258422ea2bb9863d9f4e31eadbc5bcbdbe8b721769fa2c98dc4d41"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.4",
+ "synstructure 0.14.0",
 ]
 
 [[package]]
@@ -643,10 +731,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "embedded-io"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef1a6892d9eef45c8fa6b9e0086428a2cca8491aca8f787c534a3d6d0bcb3ced"
+
+[[package]]
+name = "embedded-io"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
+
+[[package]]
 name = "equivalent"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
+
+[[package]]
+name = "erased-serde"
+version = "0.4.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e59b668157f32d3459d4bd634861a06ffa2503a461ca5f0916b9f0252605e66"
+dependencies = [
+ "serde",
+ "serde_core",
+ "typeid",
+]
 
 [[package]]
 name = "errno"
@@ -827,6 +938,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-builtins-parity"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "exact-canvas"
 version = "0.1.0"
 dependencies = [
@@ -855,6 +974,7 @@ dependencies = [
 name = "exact-cli"
 version = "0.1.0"
 dependencies = [
+ "exact-apple-tool",
  "exact-diag",
  "exact-governs",
  "exact-op",
@@ -1096,6 +1216,8 @@ dependencies = [
 name = "exact-data"
 version = "0.1.0"
 dependencies = [
+ "exact-fs",
+ "exact-grants",
  "exact-kernel",
  "exact-plan",
  "exact-runner",
@@ -1108,15 +1230,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-data-actor-api"
+version = "0.1.0"
+dependencies = [
+ "exact-engine-wire",
+ "exact-model",
+]
+
+[[package]]
 name = "exact-data-host"
 version = "0.1.0"
 dependencies = [
  "exact-data",
+ "exact-fs",
+ "exact-grants",
  "exact-plan",
+ "exact-raw-sqlite",
  "exact-runner",
- "ibex2",
- "ibex2-sqlite",
  "serde_json",
+]
+
+[[package]]
+name = "exact-desktop-secrets"
+version = "0.1.0"
+dependencies = [
+ "exact-data",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -1127,6 +1269,15 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "toml 1.2.1+spec-1.1.0",
+]
+
+[[package]]
+name = "exact-documents-parity"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -1401,6 +1552,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-fs"
+version = "0.1.0"
+dependencies = [
+ "exact-grants",
+ "getrandom 0.3.4",
+ "libc",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "exact-governs"
 version = "0.1.0"
 dependencies = [
@@ -1427,9 +1591,15 @@ dependencies = [
 name = "exact-grants"
 version = "0.1.0"
 dependencies = [
- "ibex2",
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "exact-hermes-sys"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -1438,6 +1608,19 @@ version = "0.1.0"
 dependencies = [
  "exact-engine-api",
  "serde",
+]
+
+[[package]]
+name = "exact-js-admit"
+version = "0.1.0"
+
+[[package]]
+name = "exact-js-api"
+version = "0.1.0"
+dependencies = [
+ "exact-engine-api",
+ "exact-js-value",
+ "exact-plan",
 ]
 
 [[package]]
@@ -1545,6 +1728,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-js-hermes"
+version = "0.1.0"
+dependencies = [
+ "exact-data",
+ "exact-engine-api",
+ "exact-hermes-sys",
+ "exact-js-api",
+ "exact-js-prelude",
+ "exact-js-value",
+ "exact-plan",
+ "url",
+]
+
+[[package]]
 name = "exact-js-intl"
 version = "0.1.0"
 dependencies = [
@@ -1553,6 +1750,77 @@ dependencies = [
  "exact-js-vm-api",
  "exact-text",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "exact-js-intl-catalogue"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "fixed_decimal",
+ "icu_calendar",
+ "icu_casemap",
+ "icu_datetime",
+ "icu_decimal",
+ "icu_experimental",
+ "icu_list",
+ "icu_locale_core",
+ "icu_locale_fallback",
+ "icu_plurals",
+ "icu_provider",
+ "icu_time",
+ "postcard",
+ "serde",
+ "writeable",
+]
+
+[[package]]
+name = "exact-js-intl-collator"
+version = "0.1.0"
+dependencies = [
+ "exact-js-intl-catalogue",
+ "icu_collator",
+ "icu_locale_core",
+ "icu_provider",
+]
+
+[[package]]
+name = "exact-js-intl-pack"
+version = "0.1.0"
+dependencies = [
+ "exact-js-intl-catalogue",
+ "exact-js-intl-collator",
+ "icu_calendar",
+ "icu_calendar_data",
+ "icu_casemap",
+ "icu_casemap_data",
+ "icu_collator",
+ "icu_collator_data",
+ "icu_collections",
+ "icu_datetime",
+ "icu_datetime_data",
+ "icu_decimal",
+ "icu_decimal_data",
+ "icu_experimental",
+ "icu_experimental_data",
+ "icu_list",
+ "icu_list_data",
+ "icu_locale_core",
+ "icu_locale_fallback",
+ "icu_locale_fallback_data",
+ "icu_normalizer",
+ "icu_normalizer_data",
+ "icu_pattern",
+ "icu_plurals",
+ "icu_plurals_data",
+ "icu_provider",
+ "icu_time",
+ "icu_time_data",
+ "postcard",
+ "serde",
+ "zerotrie",
+ "zerovec",
 ]
 
 [[package]]
@@ -1572,6 +1840,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-js-prelude"
+version = "0.1.0"
+dependencies = [
+ "exact-js-api",
+]
+
+[[package]]
 name = "exact-js-regexp"
 version = "0.1.0"
 dependencies = [
@@ -1580,6 +1855,20 @@ dependencies = [
  "exact-js-vm",
  "exact-js-vm-api",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "exact-js-runtime"
+version = "0.1.0"
+dependencies = [
+ "exact-data",
+ "exact-engine-api",
+ "exact-js-api",
+ "exact-js-prelude",
+ "exact-js-value",
+ "exact-plan",
+ "rquickjs-sys",
+ "url",
 ]
 
 [[package]]
@@ -1856,6 +2145,141 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-module-door"
+version = "0.1.0"
+dependencies = [
+ "exact-engine-api",
+ "exact-grants",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-module-doubles"
+version = "0.1.0"
+dependencies = [
+ "exact-engine-api",
+ "exact-module-door",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "exact-module-receipts"
+version = "0.1.0"
+dependencies = [
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-module-registry"
+version = "0.1.0"
+dependencies = [
+ "exact-builtins-parity",
+ "exact-desktop-secrets",
+ "exact-documents-parity",
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-receipts",
+ "exact-module-schema",
+ "exact-pkg-age-range",
+ "exact-pkg-alarms",
+ "exact-pkg-app-icon",
+ "exact-pkg-attestation",
+ "exact-pkg-audio",
+ "exact-pkg-auth-session",
+ "exact-pkg-background",
+ "exact-pkg-bluetooth",
+ "exact-pkg-calendar",
+ "exact-pkg-calls",
+ "exact-pkg-clipboard",
+ "exact-pkg-compose",
+ "exact-pkg-contacts",
+ "exact-pkg-convex",
+ "exact-pkg-desktop-shell",
+ "exact-pkg-desktop-update",
+ "exact-pkg-desktop-window",
+ "exact-pkg-device",
+ "exact-pkg-gamepad",
+ "exact-pkg-geocoding",
+ "exact-pkg-global-shortcuts",
+ "exact-pkg-haptics",
+ "exact-pkg-health",
+ "exact-pkg-hid",
+ "exact-pkg-in-app-browser",
+ "exact-pkg-keyboard",
+ "exact-pkg-language-model",
+ "exact-pkg-local-auth",
+ "exact-pkg-local-network",
+ "exact-pkg-local-server",
+ "exact-pkg-location",
+ "exact-pkg-maps",
+ "exact-pkg-media",
+ "exact-pkg-midi",
+ "exact-pkg-model-viewer",
+ "exact-pkg-nfc",
+ "exact-pkg-notifications",
+ "exact-pkg-oauth",
+ "exact-pkg-passkeys",
+ "exact-pkg-payments",
+ "exact-pkg-photos",
+ "exact-pkg-print",
+ "exact-pkg-process",
+ "exact-pkg-purchases",
+ "exact-pkg-quick-actions",
+ "exact-pkg-reading",
+ "exact-pkg-screen-capture",
+ "exact-pkg-search-index",
+ "exact-pkg-sensors",
+ "exact-pkg-serial",
+ "exact-pkg-shader",
+ "exact-pkg-sign-in",
+ "exact-pkg-speech-recognition",
+ "exact-pkg-speech-synthesis",
+ "exact-pkg-store-review",
+ "exact-pkg-store-update",
+ "exact-pkg-tracking-consent",
+ "exact-pkg-translation",
+ "exact-pkg-usb",
+ "exact-pkg-vision",
+ "exact-pkg-webview",
+ "exact-pkg-webview-automation",
+ "exact-subtle-crypto",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-module-schema"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "exact-module-vertical-slice"
+version = "0.1.0"
+dependencies = [
+ "exact-engine-api",
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-receipts",
+ "exact-module-schema",
+ "exact-plan",
+ "exact-session-verify",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "exact-motion"
 version = "0.1.0"
 dependencies = [
@@ -1896,6 +2320,673 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-pkg-age-range"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-alarms"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-app-icon"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-attestation"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-audio"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-auth-session"
+version = "0.1.0"
+dependencies = [
+ "exact-grants",
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "exact-pkg-local-server",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-background"
+version = "0.1.0"
+dependencies = [
+ "exact-engine-api",
+ "exact-grants",
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-bluetooth"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-calendar"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-calls"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-clipboard"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-compose"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-contacts"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-convex"
+version = "0.1.0"
+dependencies = [
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-desktop-shell"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-desktop-update"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "exact-subtle-crypto",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "exact-pkg-desktop-window"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-device"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-gamepad"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-geocoding"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-global-shortcuts"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-haptics"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-health"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-hid"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-in-app-browser"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-keyboard"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-language-model"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-local-auth"
+version = "0.1.0"
+dependencies = [
+ "exact-desktop-secrets",
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-local-network"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-local-server"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "exact-pkg-location"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-maps"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-media"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-midi"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-model-viewer"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-nfc"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-notifications"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-oauth"
+version = "0.1.0"
+dependencies = [
+ "exact-grants",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "exact-pkg-passkeys"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-payments"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-photos"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-print"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-process"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-purchases"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-quick-actions"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-reading"
+version = "0.1.0"
+dependencies = [
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-screen-capture"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-search-index"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-sensors"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-serial"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-shader"
+version = "0.1.0"
+dependencies = [
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-sign-in"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "exact-pkg-speech-recognition"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-speech-synthesis"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-store-review"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-store-update"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-tracking-consent"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-translation"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-usb"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-vision"
+version = "0.1.0"
+dependencies = [
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-webview"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-pkg-webview-automation"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "exact-pkg-webview",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "exact-plan"
 version = "0.1.0"
 dependencies = [
@@ -1905,6 +2996,21 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "triomphe",
+]
+
+[[package]]
+name = "exact-process"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "exact-raw-sqlite"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "tempfile",
 ]
 
 [[package]]
@@ -1976,6 +3082,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-secrets"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "exact-data",
+ "exact-grants",
+ "exact-runner",
+ "tempfile",
+]
+
+[[package]]
 name = "exact-session"
 version = "0.1.0"
 dependencies = [
@@ -2004,6 +3121,7 @@ dependencies = [
  "exact-style",
  "exact-style-api",
  "libc",
+ "rustix",
  "serde_json",
  "tempfile",
 ]
@@ -2084,15 +3202,23 @@ version = "0.1.0"
 dependencies = [
  "caltrain-data",
  "contract",
+ "contract-analyze",
+ "contract-certify",
+ "contract-certify-validator",
  "contract-syntax",
+ "contract-validate",
  "exact-apple-inputs",
  "exact-apple-session",
+ "exact-data-actor-api",
  "exact-diag",
  "exact-engine-api",
  "exact-engine-calls",
  "exact-engine-carrier",
  "exact-engine-interim",
  "exact-kernel",
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
  "exact-plan",
  "exact-route",
  "exact-runner",
@@ -2101,9 +3227,11 @@ dependencies = [
  "exact-session",
  "exact-session-host",
  "exact-session-verify-api",
+ "exact-static-web",
  "exact-style-api",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -2136,6 +3264,7 @@ dependencies = [
  "contract",
  "contract-lower",
  "contract-syntax",
+ "contract-types",
  "cssparser 0.37.0",
  "exact-diag",
  "exact-engine-api",
@@ -2169,6 +3298,17 @@ dependencies = [
 [[package]]
 name = "exact-store-api"
 version = "0.1.0"
+
+[[package]]
+name = "exact-store-collection"
+version = "0.1.0"
+dependencies = [
+ "exact-engine-wire",
+ "exact-store-api",
+ "exact-store-memory",
+ "exact-store-sqlite",
+ "tempfile",
+]
 
 [[package]]
 name = "exact-store-conformance"
@@ -2294,6 +3434,8 @@ dependencies = [
  "exact-session-web",
  "exact-static-web",
  "exact-studio",
+ "getrandom 0.3.4",
+ "rustix",
  "serde_json",
  "toml 1.2.1+spec-1.1.0",
 ]
@@ -2319,6 +3461,15 @@ name = "exact-style-api"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "exact-subtle-crypto"
+version = "0.1.0"
+dependencies = [
+ "p256",
+ "ring",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -2369,14 +3520,17 @@ name = "exact-toolchain"
 version = "0.1.0"
 dependencies = [
  "exact-toolchain-api",
+ "exact-trust",
  "flate2",
  "ring",
  "rustix",
+ "rustls-pemfile",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tar",
  "tempfile",
+ "ureq",
 ]
 
 [[package]]
@@ -2384,6 +3538,14 @@ name = "exact-toolchain-api"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "exact-trust"
+version = "0.1.0"
+dependencies = [
+ "ring",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -2541,6 +3703,18 @@ name = "find-msvc-tools"
 version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d45db016d36b838f563236e9193d0ee6ce38f3f68b6c94e914b4929c96bbb890"
+
+[[package]]
+name = "fixed_decimal"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2214fb00f669ee96bee5bb29dfb1ddabe058b2bc426817efc79afa03c9bc55ae"
+dependencies = [
+ "displaydoc",
+ "ryu",
+ "smallvec",
+ "writeable",
+]
 
 [[package]]
 name = "flate2"
@@ -2701,36 +3875,80 @@ dependencies = [
 ]
 
 [[package]]
-name = "ibex2"
-version = "0.1.0"
+name = "icu_calendar"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "58655df2f728e46e4eee80bddebefacf52ec3e77cdb925014b47c5a5905eb55c"
 dependencies = [
- "base64 0.22.1",
- "cc",
- "form_urlencoded",
- "getrandom 0.2.17",
- "jni",
- "libc",
- "mio",
- "rustls",
- "rustls-native-certs 0.7.3",
- "rustls-platform-verifier",
- "serde_json",
- "sha2 0.10.9",
- "socket2",
- "ureq",
- "url",
- "webpki-roots",
- "windows-sys 0.61.2",
+ "calendrical_calculations",
+ "databake",
+ "displaydoc",
+ "icu_calendar_data",
+ "icu_locale_core",
+ "icu_locale_fallback",
+ "icu_provider",
+ "ixdtf",
+ "serde",
+ "tinystr",
+ "zerovec",
 ]
 
 [[package]]
-name = "ibex2-sqlite"
-version = "0.1.0"
+name = "icu_calendar_data"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc00caaa3fb3201ff7a18aa458e8c3ab042b9da154cfdf948bdde3936c31c36e"
+
+[[package]]
+name = "icu_casemap"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2edfd120d8445de853cf53a1abec916f638f933a70a6f4bf8f7e2d7b7f884e9"
 dependencies = [
- "cc",
- "ibex2",
- "rusqlite",
+ "databake",
+ "icu_casemap_data",
+ "icu_collections",
+ "icu_locale_core",
+ "icu_properties",
+ "icu_provider",
+ "potential_utf",
+ "serde",
+ "writeable",
+ "zerovec",
 ]
+
+[[package]]
+name = "icu_casemap_data"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "059fcda0fc8d33effc6633a8cf0d8a3c17caf7d7c91918fba9918744f501e4e8"
+
+[[package]]
+name = "icu_collator"
+version = "2.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08984ed58ac439ebf3e13d2cf26b0c46a60afcd21721c1d14087c0b240344dda"
+dependencies = [
+ "databake",
+ "icu_collator_data",
+ "icu_collections",
+ "icu_locale_core",
+ "icu_locale_fallback",
+ "icu_normalizer",
+ "icu_properties",
+ "icu_provider",
+ "serde",
+ "smallvec",
+ "utf16_iter",
+ "utf8_iter",
+ "zerovec",
+]
+
+[[package]]
+name = "icu_collator_data"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f7d7e54efdddeb1208c08dd5d32b53a879ac00d2d3d051b2255fd26821d16368"
 
 [[package]]
 name = "icu_collections"
@@ -2738,13 +3956,139 @@ version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fa68d21081c4a05d5a901a1c62add574c77048b6a1c67be3b50ce0b60d4ca513"
 dependencies = [
+ "databake",
  "displaydoc",
  "potential_utf",
+ "serde",
  "utf8_iter",
  "yoke",
  "zerofrom",
  "zerovec",
 ]
+
+[[package]]
+name = "icu_datetime"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c44df99c4c5297b05653d1a1629f13bdc9fd4044acfbbaf30b15194a1eed4cd6"
+dependencies = [
+ "databake",
+ "displaydoc",
+ "fixed_decimal",
+ "icu_calendar",
+ "icu_datetime_data",
+ "icu_decimal",
+ "icu_locale_core",
+ "icu_locale_fallback",
+ "icu_pattern",
+ "icu_plurals",
+ "icu_provider",
+ "icu_time",
+ "potential_utf",
+ "serde",
+ "smallvec",
+ "tinystr",
+ "writeable",
+ "zerotrie",
+ "zerovec",
+]
+
+[[package]]
+name = "icu_datetime_data"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bb5555f6e4b42233f58564351ce16d73e9e6ebfce6bdcf29875d0cfc554d6a8"
+
+[[package]]
+name = "icu_decimal"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9eb8f655bba2d0c0459e43a5b0e6cd3cd388109898fb3d85d048165e8b0abd08"
+dependencies = [
+ "databake",
+ "displaydoc",
+ "fixed_decimal",
+ "icu_decimal_data",
+ "icu_locale_core",
+ "icu_locale_fallback",
+ "icu_pattern",
+ "icu_plurals",
+ "icu_provider",
+ "serde",
+ "writeable",
+ "zerovec",
+]
+
+[[package]]
+name = "icu_decimal_data"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4c887fc7d4c297cf3f9436864af9e3dba7f8be9415a6c2a7f392f3b1636298c"
+
+[[package]]
+name = "icu_experimental"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c09609ad18e249b97a0afa20e19502c4d11ab039e6e35f5ecf48bebd4eedd7e"
+dependencies = [
+ "databake",
+ "displaydoc",
+ "either",
+ "fixed_decimal",
+ "icu_casemap",
+ "icu_collections",
+ "icu_decimal",
+ "icu_experimental_data",
+ "icu_list",
+ "icu_locale",
+ "icu_locale_core",
+ "icu_locale_fallback",
+ "icu_normalizer",
+ "icu_pattern",
+ "icu_plurals",
+ "icu_properties",
+ "icu_provider",
+ "litemap",
+ "log",
+ "num-bigint 0.4.8",
+ "num-rational",
+ "num-traits",
+ "potential_utf",
+ "serde",
+ "smallvec",
+ "tinystr",
+ "writeable",
+ "zerotrie",
+ "zerovec",
+]
+
+[[package]]
+name = "icu_experimental_data"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "377481a8935d6774f410424d79a6dc8a09d9bd8def9560cff17abe755a246280"
+
+[[package]]
+name = "icu_list"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a5c625125085fac4bf9ad111888a90c6ab9dc7bcaec392ca79cab417f46e3fb"
+dependencies = [
+ "databake",
+ "icu_list_data",
+ "icu_locale_fallback",
+ "icu_provider",
+ "regex-automata",
+ "serde",
+ "writeable",
+ "zerovec",
+]
+
+[[package]]
+name = "icu_list_data"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ffef91ee351bd195a803115615a034dfb9f02bb48850980548c31cb78568a91"
 
 [[package]]
 name = "icu_locale"
@@ -2767,6 +4111,7 @@ version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d56e28588da92eee5c3201a6eff33fabdd49b62269c8938d4ff050ce4d900deb"
 dependencies = [
+ "databake",
  "displaydoc",
  "litemap",
  "serde",
@@ -2787,10 +4132,12 @@ version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "251af8e57c9400e3eb58242fe5b8b1152b2a64fdf4cf632f923c38ccee6f2fa9"
 dependencies = [
+ "databake",
  "icu_locale_core",
  "icu_locale_fallback_data",
  "icu_provider",
  "potential_utf",
+ "serde",
  "tinystr",
  "zerovec",
 ]
@@ -2807,11 +4154,16 @@ version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "12f9cf5f235641ed274641dd81c3f28d870e276763d0797aeeab72317b1c646f"
 dependencies = [
+ "databake",
  "icu_collections",
  "icu_normalizer_data",
  "icu_properties",
  "icu_provider",
+ "serde",
  "smallvec",
+ "utf16_iter",
+ "utf8_iter",
+ "write16",
  "zerovec",
 ]
 
@@ -2822,16 +4174,55 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1563da1ed3e0b3bf3d74c9b85917ac9c56464d2f57242270c09c9e752f8021a0"
 
 [[package]]
+name = "icu_pattern"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc43ce0e76ee8cb0482dc6e2dbb9b76278e8038f45daabf2a2877577e2ceb18f"
+dependencies = [
+ "databake",
+ "displaydoc",
+ "either",
+ "serde",
+ "writeable",
+ "yoke",
+ "zerovec",
+]
+
+[[package]]
+name = "icu_plurals"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e475e6766ef87b1d3c1f97be6363995b0bfaeddbc789671615df598a97ff0593"
+dependencies = [
+ "databake",
+ "displaydoc",
+ "fixed_decimal",
+ "icu_locale_fallback",
+ "icu_plurals_data",
+ "icu_provider",
+ "serde",
+ "zerovec",
+]
+
+[[package]]
+name = "icu_plurals_data"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1251aa39a95e1333888e499b1263e1c196447a28948acf5bdabd82c046f153bf"
+
+[[package]]
 name = "icu_properties"
 version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e7ca276ad3145661a65914e6daf131ca5120cd3dcee8f8f3214b8875184a148"
 dependencies = [
+ "databake",
  "displaydoc",
  "icu_collections",
  "icu_locale_core",
  "icu_properties_data",
  "icu_provider",
+ "serde",
  "zerotrie",
  "zerovec",
 ]
@@ -2848,8 +4239,11 @@ version = "2.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d27bbb9d3abbefac45d55f647c9de1d44aafcd1186eb91879afef17c396c3e73"
 dependencies = [
+ "databake",
  "displaydoc",
+ "erased-serde",
  "icu_locale_core",
+ "postcard",
  "serde",
  "stable_deref_trait",
  "writeable",
@@ -2880,6 +4274,31 @@ name = "icu_segmenter_data"
 version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae293c039020f9ec10710af98d29ce6aa2051486638b49c9a6409f3b4a9e98ad"
+
+[[package]]
+name = "icu_time"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af37e1c3b9f3ab564b619fdf4b22de169f6381eb0f7048e3ca454290c438126b"
+dependencies = [
+ "calendrical_calculations",
+ "databake",
+ "displaydoc",
+ "icu_calendar",
+ "icu_locale_core",
+ "icu_provider",
+ "icu_time_data",
+ "ixdtf",
+ "serde",
+ "zerotrie",
+ "zerovec",
+]
+
+[[package]]
+name = "icu_time_data"
+version = "2.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d9e21be527807cda7562cbfbdb04179f9cca46c12691d6a8073ffae6cfd7aeec"
 
 [[package]]
 name = "idna"
@@ -2926,6 +4345,12 @@ name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+
+[[package]]
+name = "ixdtf"
+version = "0.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4754a1731458af0443709c9667302793d3f63cc90ec4ba4c8259f2b9515478e5"
 
 [[package]]
 name = "jni"
@@ -3016,6 +4441,9 @@ name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "lock_api"
@@ -3070,18 +4498,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mio"
-version = "1.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1788edb87fdc09c7e26304471e2f5be8cdefb1b6930d6e3985fc02ff53bf86ee"
-dependencies = [
- "libc",
- "log",
- "wasi",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "multi-stash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3113,6 +4529,16 @@ checksum = "610a5acd306ec67f907abe5567859a3c693fb9886eb1f012ab8f2a47bef3db51"
 
 [[package]]
 name = "num-bigint"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
+dependencies = [
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
+name = "num-bigint"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
@@ -3131,6 +4557,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "num-rational"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f83d14da390562dca69fc84082e73e548e1ad308d24accdedd2720017cb37824"
+dependencies = [
+ "num-bigint 0.4.8",
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3144,12 +4581,6 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
-
-[[package]]
-name = "openssl-probe"
-version = "0.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d05e27ee213611ffe7d6348b942e8f942b37114c00cc03cec254295a4a17852e"
 
 [[package]]
 name = "openssl-probe"
@@ -3243,7 +4674,7 @@ checksum = "0caa01bfdeaf6d236c2389ac7d2f957c093b1697112394386298a31fa43af79a"
 dependencies = [
  "dragonbox_ecma",
  "itoa",
- "num-bigint",
+ "num-bigint 0.5.1",
  "num-traits",
  "oxc_ast",
  "oxc_data_structures",
@@ -3276,7 +4707,7 @@ dependencies = [
  "bitflags 2.13.1",
  "cow-utils",
  "memchr",
- "num-bigint",
+ "num-bigint 0.5.1",
  "num-traits",
  "oxc_allocator",
  "oxc_ast",
@@ -3420,6 +4851,15 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "phf"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "913273894cec178f401a31ec4b656318d95473527be05c0752cc41cdc32be8b7"
+dependencies = [
+ "phf_shared 0.12.1",
+]
+
+[[package]]
+name = "phf"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1562dc717473dbaa4c1f85a36410e03c047b2e7df7f45ee938fbef64ae7fadf"
@@ -3498,6 +4938,15 @@ dependencies = [
 
 [[package]]
 name = "phf_shared"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06005508882fb681fd97892ecff4b7fd0fee13ef1aa569f8695dae7ab9099981"
+dependencies = [
+ "siphasher",
+]
+
+[[package]]
+name = "phf_shared"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e57fef6bc5981e38c2ce2d63bfa546861309f875b8a75f092d1d54ae2d64f266"
@@ -3531,6 +4980,18 @@ dependencies = [
  "fdeflate",
  "flate2",
  "miniz_oxide 0.8.9",
+]
+
+[[package]]
+name = "postcard"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
+dependencies = [
+ "cobs",
+ "embedded-io 0.4.0",
+ "embedded-io 0.6.1",
+ "serde",
 ]
 
 [[package]]
@@ -3668,6 +5129,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rquickjs-sys"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cee271d0eeba64f0915b846cb7ae02e16faf3dfdffdca91731101d9d30fe3423"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "rsqlite-vfs"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3736,27 +5206,14 @@ dependencies = [
 
 [[package]]
 name = "rustls-native-certs"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5bfb394eeed242e909609f56089eecfe5fda225042e8b171791b9c95f5931e5"
-dependencies = [
- "openssl-probe 0.1.6",
- "rustls-pemfile",
- "rustls-pki-types",
- "schannel",
- "security-framework 2.11.1",
-]
-
-[[package]]
-name = "rustls-native-certs"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dab5152771c58876a2146916e53e35057e1a4dfa2b9df0f0305b07f611fdea4d"
 dependencies = [
- "openssl-probe 0.2.1",
+ "openssl-probe",
  "rustls-pki-types",
  "schannel",
- "security-framework 3.7.0",
+ "security-framework",
 ]
 
 [[package]]
@@ -3783,16 +5240,16 @@ version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26d1e2536ce4f35f4846aa13bff16bd0ff40157cdb14cc056c7b14ba41233ba0"
 dependencies = [
- "core-foundation 0.10.1",
+ "core-foundation",
  "core-foundation-sys",
  "jni",
  "log",
  "once_cell",
  "rustls",
- "rustls-native-certs 0.8.4",
+ "rustls-native-certs",
  "rustls-platform-verifier-android",
  "rustls-webpki",
- "security-framework 3.7.0",
+ "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
  "windows-sys 0.61.2",
@@ -3820,6 +5277,12 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "ryu"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "same-file"
@@ -3875,25 +5338,12 @@ dependencies = [
 
 [[package]]
 name = "security-framework"
-version = "2.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "897b2245f0b511c87893af39b033e5ca9cce68824c4d7e7630b5a1d339658d02"
-dependencies = [
- "bitflags 2.13.1",
- "core-foundation 0.9.4",
- "core-foundation-sys",
- "libc",
- "security-framework-sys",
-]
-
-[[package]]
-name = "security-framework"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
 dependencies = [
  "bitflags 2.13.1",
- "core-foundation 0.10.1",
+ "core-foundation",
  "core-foundation-sys",
  "libc",
  "security-framework-sys",
@@ -4136,16 +5586,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "socket2"
-version = "0.6.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
-dependencies = [
- "libc",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4250,6 +5690,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "synstructure"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "901704edd0dfe137f1987838ee4f259e4e063c31371bdb423f7ae38ec6f77f02"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.4",
 ]
 
 [[package]]
@@ -4358,6 +5809,7 @@ version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1e27c91459209c2986af3dcf603a5a74a4368754ce37414f59acc971167f643"
 dependencies = [
+ "databake",
  "displaydoc",
  "serde_core",
  "zerovec",
@@ -4456,6 +5908,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
+name = "typeid"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc7d623258602320d5c55d1bc22793b57daff0ec7efc270ea7d55ce1d5f5471c"
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4539,6 +5997,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "utf16_iter"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c7de35d9d8757dbc1f5125dc8b51438c68b4430546a735c3a9b91aaaaf9a18a"
+dependencies = [
+ "utf_types",
+]
+
+[[package]]
 name = "utf8-zero"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4549,6 +6016,12 @@ name = "utf8_iter"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6c140620e7ffbb22c2dee59cafe6084a59b5ffc27a8859a5f0d494b5d52b6be"
+
+[[package]]
+name = "utf_types"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "vcpkg"
@@ -4845,10 +6318,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "write16"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d1890f4022759daae28ed4fe62859b1236caebfc61ede2f63ed4e695f3f6d936"
+
+[[package]]
 name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+dependencies = [
+ "either",
+]
 
 [[package]]
 name = "xattr"
@@ -4862,9 +6344,9 @@ dependencies = [
 
 [[package]]
 name = "yoke"
-version = "0.8.3"
+version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "709fe23a0424b6a435d82152b1bd3fdfb0833487d5fa90d05d42762a9891fef5"
+checksum = "417ef3fcf6c300b7dbd25c85531a746931c02ad536f3cf4786ed1e88223340b3"
 dependencies = [
  "stable_deref_trait",
  "yoke-derive",
@@ -4873,14 +6355,14 @@ dependencies = [
 
 [[package]]
 name = "yoke-derive"
-version = "0.8.2"
+version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "de844c262c8848816172cef550288e7dc6c7b7814b4ee56b3e1553f275f1858e"
+checksum = "ec8ebde2db3681e8c9980cc27822030e68752690ddfa9473e739aeb4dbde6d71"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
- "synstructure",
+ "syn 3.0.4",
+ "synstructure 0.14.0",
 ]
 
 [[package]]
@@ -4901,7 +6383,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
- "synstructure",
+ "synstructure 0.13.2",
 ]
 
 [[package]]
@@ -4916,7 +6398,10 @@ version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ea269c3bd32f0a32c321907a2ae912ba6f4649bb0fc764a15627e99a7095a3f"
 dependencies = [
+ "databake",
  "displaydoc",
+ "litemap",
+ "serde_core",
  "yoke",
  "zerofrom",
  "zerovec",
@@ -4924,10 +6409,11 @@ dependencies = [
 
 [[package]]
 name = "zerovec"
-version = "0.11.8"
+version = "0.11.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb0464e17806c1d976d5cba29399c7f08e516e279e2ba493f63123b5fca67dd8"
+checksum = "f58a2799cfe9a1670c7ea8edbd52ef8edb93cb37a7f83bf31ba9e35d9dae6a40"
 dependencies = [
+ "databake",
  "serde",
  "yoke",
  "zerofrom",
@@ -4936,9 +6422,9 @@ dependencies = [
 
 [[package]]
 name = "zerovec-derive"
-version = "0.11.6"
+version = "0.11.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34df6fc39dbd26ddc9c10e6a2984476e13acce22e64e4487636ef494369225da"
+checksum = "c3743ddbf47738d929cd1ae2e199d40d0162979dfe31aef8ae646d2bf00bf97a"
 dependencies = [
  "proc-macro2",
  "quote",

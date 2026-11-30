@@ -37,11 +37,8 @@ pub fn typescript_exporting(
     );
     summary(plan, rust_sources, &mut out);
     out.push('\n');
-    // Ibex2 owns the storage surface. Include its declaration source directly:
-    // this compiler needs neither its Rust runtime nor a JavaScript engine.
-    out.push_str(include_str!(
-        "../../../vendor/ibex/crates/ibex2/src/bindings/storage.d.ts"
-    ));
+    // First-party storage declaration source; compiler needs no native runtime.
+    out.push_str(include_str!("../../../data/storage.d.ts"));
     out.push('\n');
     for (i, row) in plan.types.iter().enumerate() {
         write!(out, "type T{i} = ").unwrap();

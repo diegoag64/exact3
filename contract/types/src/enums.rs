@@ -108,6 +108,7 @@ fn accepts(
 /// An assignment diagnostic keeps the rejected literal visible through wrappers.
 pub(super) fn assignment_error(target: &str, want: &Ty, expr: &Expr, have: &Ty) -> String {
     let mut message = format!("`{target}` is `{want}`, cannot assign `{have}`");
+    message.push_str(&super::ids::mismatch_hint(want, have));
     if let Some(value) = rejected(want, expr) {
         message.push_str(&format!("; {value:?} is not a declared member"));
     }

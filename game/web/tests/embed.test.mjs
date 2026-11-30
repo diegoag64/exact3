@@ -17,7 +17,7 @@ test('the host and shipped script source stay within their ceilings', async () =
     if (/(^|\/)(dist(?:-kept)?|target|tests)\/|(^|\/)page\.mjs$/.test(file) || ['build.mjs', 'build-ledger.mjs', 'development-scan.mjs', 'pages.mjs', 'head.mjs', 'check.mjs', 'bun-pin.mjs', 'bundler-pin.mjs'].includes(file)) continue;
     shipped += await count(file);
   }
-  const ceiling = { host: 488, shipped: 1314 };
+  const ceiling = { host: 488 + 2, shipped: 1314 + 6 }; // the lifecycle restorations' lines, as build.mjs states
   const accept = (host, shipped) => assert(host <= ceiling.host && shipped <= ceiling.shipped, `host ${host}/${ceiling.host}; shipped ${shipped}/${ceiling.shipped}`);
   accept(host, shipped);
   assert.throws(() => accept(ceiling.host + 1, shipped), /host/);

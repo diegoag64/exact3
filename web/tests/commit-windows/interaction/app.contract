@@ -15,6 +15,11 @@ component App
     count = count + 1
     editor = false
     showModal("confirm")
+  action revealTwo
+    count = count + 1
+    editor = false
+    showModal("confirm")
+    showModal("second")
   action insert
     count = count + 1
     extra = true
@@ -36,6 +41,8 @@ component App
         text "Invalid"
       button press=reveal testId="reveal"
         text "Reveal"
+      button press=revealTwo testId="reveal-two"
+        text "Reveal two"
       button press=insert testId="insert"
         text "Insert"
       button press=arm testId="arm"
@@ -46,6 +53,8 @@ component App
         text "Cursor" testId="cursor"
       dialog id="confirm" testId="dialog"
         text "Confirm"
+      dialog id="second" testId="dialog2"
+        text "Second"
       if editor
         column height=64 overflow-y="scroll" testId="pane"
           input value=draft input=edit testId="draft" aria-label="Draft"

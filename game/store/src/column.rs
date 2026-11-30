@@ -176,6 +176,8 @@ pub struct Column {
     retired: RefCell<Vec<Slot>>,
     pub(crate) shared: Rc<Shared>,
     shift: u32,
+    /// Slot of the column read when this column has no row at an index.
+    pub(crate) fallback: Option<usize>,
     /// Least allocated page, or usize::MAX when the table is empty.
     pub(crate) first_page: usize,
 }
@@ -217,6 +219,7 @@ impl Column {
             retired: RefCell::default(),
             shared,
             shift,
+            fallback: None,
             first_page: usize::MAX,
         };
         let revision = column.shared.advance();
@@ -266,8 +269,27 @@ impl Column {
 
     /// How many page slots the column has.
     #[inline]
-    pub(crate) fn pages(&self) -> usize {
+    pub fn pages(&self) -> usize {
         self.table.slots.len()
+    }
+
+    /// How many rows each page holds.
+    #[inline]
+    pub fn page_rows(&self) -> usize {
+        self.table.kind.rows
+    }
+
+    /// Presence word `word` of `page` in this column alone (ignoring any fallback).
+    #[inline]
+    pub fn page_word(&self, page: usize, word: usize) -> u64 {
+        self.shared.whole();
+        let ptr = self.page(page);
+        if ptr.is_null() {
+            0
+        } else {
+            // SAFETY: a non-null slot is a page this table holds.
+            unsafe { Kind::mask(ptr)[word].get() }
+        }
     }
 
     /// The page at a slot, or null.
@@ -468,24 +490,46 @@ impl Column {
         page.add(crate::page::offset_of::<C>()).cast::<C>().add(row)
     }
 
+    /// Closes any page prepared by row-wise writes before a dense traversal.
+    #[inline]
+    pub(crate) fn close_writes(&self) {
+        self.close();
+    }
+
     /// Prepares a page as a write does, before a dense traversal lends any row of
     /// it; it stays this store's while the traversal holds the column.
+    #[inline]
     pub(crate) fn lend(&self, page: usize) -> *mut u8 {
+        self.shared.whole();
         let (side, work) = (&self.sides[page], self.work());
         if work.fault(Fault::DenseLendShared) {
             side.epoch.set(self.epoch.get());
         }
-        let hashed = side.hashed.get();
-        self.prepare(page);
-        if work.fault(Fault::DenseHashAfter) {
-            side.hashed.set(hashed);
+        if side.epoch.get() != self.epoch.get() {
+            self.own(page);
         }
-        self.page(page)
+        if !work.fault(Fault::DenseHashAfter) {
+            side.hashed.set(false);
+        }
+        work.add(Count::PagesPrepared, 1);
+        self.table.slots[page].get().ptr
     }
 
     /// A seeded fault's order: the hash cleared after the page's calls.
     pub(crate) fn unhash(&self, page: usize) {
         self.sides[page].hashed.set(false);
+    }
+
+    /// Marks `0..pages` whole at `revision` by their floors, after a dense
+    /// traversal that matched every row on every visited page.
+    pub(crate) fn publish_full(&self, pages: usize, revision: u64) {
+        let work = self.work();
+        for side in &self.sides[..pages] {
+            side.floor.set(revision);
+            side.newest.set(revision);
+        }
+        self.newest.set(revision);
+        work.add(Count::FloorsSet, pages as u64);
     }
 
     /// Marks at `revision` the rows `words` names: a whole page by its floor, any

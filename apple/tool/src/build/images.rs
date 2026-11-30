@@ -52,17 +52,7 @@ fn image_api_from(source: &str) -> Result<(String, String)> {
 }
 
 pub(super) fn copy_assets(from: &Path, to: &Path) -> Result<()> {
-    fs::create_dir_all(to).map_err(|e| e.to_string())?;
-    for entry in fs::read_dir(from).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let dest = to.join(entry.file_name());
-        if entry.path().is_dir() {
-            copy_assets(&entry.path(), &dest)?;
-        } else {
-            fs::copy(entry.path(), dest).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(())
+    resident::copy_dir(from, to, false)
 }
 
 #[cfg(test)]

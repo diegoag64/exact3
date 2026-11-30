@@ -17,13 +17,20 @@ fn parse(text: &str, what: &str) -> Value {
 /// the receipt's `input`.
 pub fn input(op: &OpSpec) -> Value {
     let engine = "None: the session's engine.";
-    let host = match (op.hosts.is_empty(), op.engine) {
-        (true, false) => json!({ "type": "null", "description": "It takes no host." }),
-        (true, true) => json!({ "type": "null", "description": engine }),
-        (false, false) => json!({ "enum": op.hosts }),
-        (false, true) => {
+    let host = match (op.hosts.is_empty(), op.engine, op.host_optional) {
+        (true, false, _) => json!({ "type": "null", "description": "It takes no host." }),
+        (true, true, _) => json!({ "type": "null", "description": engine }),
+        (false, false, false) => json!({ "enum": op.hosts }),
+        (false, true, _) => {
             let hosts = op.hosts.iter().map(|h| json!(h)).chain([Value::Null]);
             json!({ "enum": hosts.collect::<Vec<_>>(), "description": engine })
+        }
+        (false, false, true) => {
+            let hosts = op.hosts.iter().map(|h| json!(h)).chain([Value::Null]);
+            json!({
+                "enum": hosts.collect::<Vec<_>>(),
+                "description": "Optional host to launch immediately; null starts the interactive launcher."
+            })
         }
     };
     let target = match &op.target {

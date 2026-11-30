@@ -118,3 +118,80 @@ fn cargo_dependency_cleanup_skips_foreign_hourly_entries() {
     assert!(!root.join("fixture-profile/deps").exists());
     assert_eq!(fs::read_to_string(root.join("hourly/deps/keep")).unwrap(), "fixture");
 }
+
+#[test]
+fn deps_files_rechecks_count_and_absence_under_cargo_build_lock() {
+    use std::sync::mpsc;
+
+    // Case 1: another process removes deps/ while we wait for .cargo-build-lock.
+    {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        let deps = root.join("debug/deps");
+        fs::create_dir_all(&deps).unwrap();
+        for name in ["a", "b", "c"] {
+            fs::write(deps.join(name), "").unwrap();
+        }
+        let lock = root.join("debug/.cargo-build-lock");
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (scanned_tx, scanned_rx) = mpsc::channel();
+        let deps_clone = deps.clone();
+        std::thread::scope(|scope| {
+            let holder = scope.spawn(move || {
+                let file = fs::File::create(lock).unwrap();
+                file.try_lock().unwrap();
+                locked_tx.send(()).unwrap();
+                scanned_rx.recv_timeout(FIXTURE_WAIT).unwrap();
+                fs::remove_dir_all(&deps_clone).unwrap();
+            });
+            locked_rx.recv_timeout(FIXTURE_WAIT).unwrap();
+            let count = crate::gate::deps_files_with(
+                root,
+                2,
+                Instant::now() + Duration::from_secs(5),
+                |_| scanned_tx.send(()).unwrap(),
+            )
+            .expect("already-removed deps/ must not fail with NotFound");
+            assert_eq!(count, 0);
+            assert!(!deps.exists());
+            holder.join().unwrap();
+        });
+    }
+
+    // Case 2: another process prunes deps/ and populates fewer than limit fresh files.
+    {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        let deps = root.join("debug/deps");
+        fs::create_dir_all(&deps).unwrap();
+        for name in ["a", "b", "c"] {
+            fs::write(deps.join(name), "").unwrap();
+        }
+        let lock = root.join("debug/.cargo-build-lock");
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (scanned_tx, scanned_rx) = mpsc::channel();
+        let deps_clone = deps.clone();
+        std::thread::scope(|scope| {
+            let holder = scope.spawn(move || {
+                let file = fs::File::create(lock).unwrap();
+                file.try_lock().unwrap();
+                locked_tx.send(()).unwrap();
+                scanned_rx.recv_timeout(FIXTURE_WAIT).unwrap();
+                fs::remove_dir_all(&deps_clone).unwrap();
+                fs::create_dir_all(&deps_clone).unwrap();
+                fs::write(deps_clone.join("fresh.rlib"), "fresh").unwrap();
+            });
+            locked_rx.recv_timeout(FIXTURE_WAIT).unwrap();
+            let count = crate::gate::deps_files_with(
+                root,
+                2,
+                Instant::now() + Duration::from_secs(5),
+                |_| scanned_tx.send(()).unwrap(),
+            )
+            .expect("recreated small deps/ must succeed");
+            assert_eq!(count, 1);
+            assert_eq!(fs::read_to_string(deps.join("fresh.rlib")).unwrap(), "fresh");
+            holder.join().unwrap();
+        });
+    }
+}

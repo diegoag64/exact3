@@ -2,6 +2,7 @@
 mod declared;
 mod exemptions;
 mod format;
+mod substitutes;
 
 use crate::process::capture;
 use crate::tree::{self as inputs, Inputs};
@@ -480,6 +481,7 @@ fn inspect_file(
             || !name.starts_with("vendor/")
             || table.vendor.iter().any(|v| under(name, &v.path)));
     patterns.scan(name, &content, false, vendor, &mut report);
+    substitutes::scan(name, &content, &mut report);
     Ok(report)
 }
 
@@ -678,10 +680,9 @@ fn generators(
             continue;
         }
         for path in generator.outputs {
-            let committed =
-                capture(root, &["git", "rev-parse", &format!("HEAD:{path}")], &[], deadline)?;
+            let expected = inputs.get(&path).filter(|i| i.link.is_none()).map(inputs::Input::oid);
             let generated = view.path().join(&path);
-            let generated_hash = if generated.is_file() {
+            let generated_hash = if fs::symlink_metadata(&generated).is_ok_and(|m| m.is_file()) {
                 Some(capture(
                     root,
                     &[
@@ -696,7 +697,7 @@ fn generators(
             } else {
                 None
             };
-            if generated_hash.as_deref().map(str::trim) != Some(committed.trim()) {
+            if expected.is_none() || generated_hash.as_deref().map(str::trim) != expected {
                 report.finding(&path, 1, "generator-drift", &command);
             }
         }

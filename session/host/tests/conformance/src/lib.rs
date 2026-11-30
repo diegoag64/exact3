@@ -764,10 +764,34 @@ fn described<C>(w: &Work<C>) -> Work<()> {
 
 /// Run the check on `host`, launched on the app at `app` and not yet sent a record. The
 /// reference session keeps its state under `scratch`, which must be short enough for a
-/// socket's path. Every failure is listed; none means the host conforms. A host with a
-/// platform runs [`conform_with`] and its witness instead.
+/// socket's path. Every failure is listed; none means the host conforms without refusing
+/// verbs or leaving steps unreached. A host with a platform is refused here and must run
+/// [`conform_with`] with its platform witness instead.
 pub fn conform<H: Host>(host: &mut H, app: &Path, scratch: &Path) -> Result<Vec<Failure>, String> {
-    conform_with(host, app, scratch, None).map(|report| report.failures)
+    if let Some(platform) = &host.about().platform {
+        return Err(format!(
+            "host `{}` declares platform `{platform}`; run conform_with with a platform witness",
+            host.about().host
+        ));
+    }
+    let mut report = conform_with(host, app, scratch, None)?;
+    for refusal in report.refused {
+        report.failures.push(Failure {
+            step: refusal.step,
+            what: "refused",
+            host: format!("refused `{}`", refusal.verb),
+            reference: "all verbs supported".into(),
+        });
+    }
+    for unreached in report.unreached {
+        report.failures.push(Failure {
+            step: unreached.steps.join(", "),
+            what: "unreached",
+            host: format!("unreached after refusing `{}`", unreached.verb),
+            reference: "all steps reached".into(),
+        });
+    }
+    Ok(report.failures)
 }
 
 /// [`conform`], with the platform's witness of the inputs it delivered when one is given,

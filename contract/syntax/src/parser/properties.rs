@@ -41,69 +41,83 @@ impl Parser<'_> {
         let after = matches!(kind, PropertyKind::After(_) | PropertyKind::Clock);
         let form = if self.at_ident("expect") {
             self.next();
-            self.expect_word("state")?;
-            let (name, _) = self.ident()?;
-            if self.at_punct(".") || self.at_punct("[") {
-                return self.err(
-                    "syntax-property-name",
-                    "a property names a state or a derive by its bare name; fields are stage 2",
-                );
-            }
-            let test = if self.eat_punct("==") {
-                if self.at_ident("old") || self.at_ident("not") {
-                    if !after {
-                        return self.err(
-                            "syntax-property-old",
-                            "`old` is admitted only inside `after`",
-                        );
-                    }
-                    if self.at_ident("not") {
-                        self.next();
-                        self.expect_word("old")?;
-                        PropertyTest::NotOld
-                    } else {
-                        self.next();
-                        if self.eat_punct("+") {
-                            PropertyTest::Add(self.step_number("a number after `old +`")?)
-                        } else if self.eat_punct("-") {
-                            PropertyTest::Subtract(self.step_number("a number after `old -`")?)
-                        } else {
-                            PropertyTest::Old
-                        }
-                    }
-                } else {
-                    PropertyTest::Equal(self.property_value(false)?)
-                }
-            } else if self.at_ident("in") {
+            if self.at_ident("state") {
                 self.next();
-                let mut values = Vec::new();
-                while !self.property_line_end() {
-                    values.push(self.property_value(true)?);
-                }
-                PropertyTest::In(values)
-            } else if self.eat_punct(">=") {
-                PropertyTest::AtLeast(self.step_number("a lower bound")?)
-            } else if self.eat_punct("<=") {
-                PropertyTest::AtMost(self.step_number("an upper bound")?)
-            } else if self.at_ident("whole") {
-                self.next();
-                PropertyTest::Whole
-            } else if self.at_ident("stays") {
-                if after {
+                let (name, _) = self.ident()?;
+                if self.at_punct(".") || self.at_punct("[") {
                     return self.err(
-                        "syntax-property-stays",
-                        "`stays` is admitted only inside `always`",
+                        "syntax-property-name",
+                        "a property names a state or a derive by its bare name; fields are stage 2",
                     );
                 }
-                self.next();
-                PropertyTest::Stays(self.property_value(false)?)
+                let test = if self.eat_punct("==") {
+                    if self.at_ident("old") || self.at_ident("not") {
+                        if !after {
+                            return self.err(
+                                "syntax-property-old",
+                                "`old` is admitted only inside `after`",
+                            );
+                        }
+                        if self.at_ident("not") {
+                            self.next();
+                            self.expect_word("old")?;
+                            PropertyTest::NotOld
+                        } else {
+                            self.next();
+                            if self.eat_punct("+") {
+                                PropertyTest::Add(self.step_number("a number after `old +`")?)
+                            } else if self.eat_punct("-") {
+                                PropertyTest::Subtract(self.step_number("a number after `old -`")?)
+                            } else {
+                                PropertyTest::Old
+                            }
+                        }
+                    } else {
+                        PropertyTest::Equal(self.property_value(false)?)
+                    }
+                } else if self.at_ident("in") {
+                    self.next();
+                    let mut values = Vec::new();
+                    while !self.property_line_end() {
+                        values.push(self.property_value(true)?);
+                    }
+                    PropertyTest::In(values)
+                } else if self.eat_punct(">=") {
+                    PropertyTest::AtLeast(self.step_number("a lower bound")?)
+                } else if self.eat_punct("<=") {
+                    PropertyTest::AtMost(self.step_number("an upper bound")?)
+                } else if self.at_ident("whole") {
+                    self.next();
+                    PropertyTest::Whole
+                } else if self.at_ident("stays") {
+                    if after {
+                        return self.err(
+                            "syntax-property-stays",
+                            "`stays` is admitted only inside `always`",
+                        );
+                    }
+                    self.next();
+                    PropertyTest::Stays(self.property_value(false)?)
+                } else {
+                    return self.err(
+                        "syntax-property-form",
+                        "a property tests `==`, `in`, `>=`, `<=`, `whole`, or `stays`",
+                    );
+                };
+                PropertyForm::Hold { name, test }
             } else {
-                return self.err(
-                    "syntax-property-form",
-                    "a property tests `==`, `in`, `>=`, `<=`, `whole`, or `stays`",
-                );
-            };
-            PropertyForm::Hold { name, test }
+                let expr = self.expr()?;
+                if !after {
+                    if let Some(old_span) = find_old_call(&expr) {
+                        return Err(SyntaxError {
+                            id: "syntax-property-old",
+                            message: "`old` is admitted only inside `after`".into(),
+                            span: old_span,
+                        });
+                    }
+                }
+                PropertyForm::Expr(expr)
+            }
         } else {
             if !after {
                 return self.err("syntax-property-frame", "frame lines are admitted only inside `after`; `always` takes `expect state` lines");
@@ -169,4 +183,37 @@ impl Parser<'_> {
             }),
         })
     }
+
+    pub(super) fn requires_clause(&mut self) -> R<RequiresClause> {
+        let span = self.expect_word("requires")?;
+        let expr = self.expr()?;
+        self.newline()?;
+        Ok(RequiresClause { expr, span })
+    }
+
+    pub(super) fn action_body(&mut self) -> R<(Vec<RequiresClause>, Vec<Stmt>)> {
+        let mut requires = Vec::new();
+        let mut body = Vec::new();
+        self.block(|p| {
+            if body.is_empty()
+                && p.at_ident("requires")
+                && !matches!(p.peek2(), TokenKind::Punct("=" | "("))
+            {
+                requires.push(p.requires_clause()?);
+            } else {
+                body.push(p.stmt()?);
+            }
+            Ok(())
+        })?;
+        Ok((requires, body))
+    }
+}
+
+fn find_old_call(expr: &Expr) -> Option<Span> {
+    if let Expr::Call(name, _, span) = expr {
+        if name == "old" {
+            return Some(*span);
+        }
+    }
+    expr.operands().find_map(find_old_call)
 }

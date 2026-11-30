@@ -58,7 +58,7 @@ const settle=()=>new Promise(resolve=>setImmediate(resolve));
 // Runs one case on one build. `door` is false for a release document.
 export async function run(p,html,door){
   const document={head:{insertAdjacentHTML(){}},activeElement:null,createElement(tag){return new Element(tag,this)},createTextNode(data){return new Text(data)}};
-  const {body,script}=read(html,document);document.body=body;document.currentScript={parentElement:script.parent};
+  const {body,script}=read(html,document);document.body=body;document.currentScript={parentElement:script.parent,remove(){}};
   document.querySelector=s=>body.querySelector(s);document.querySelectorAll=s=>body.querySelectorAll(s);
   const fetches=[],tasks=[],errors=[],listeners=new Map(),location={pathname:'/',search:'',hash:'',origin:'https://page.example',get href(){return this.origin+this.pathname+this.search+this.hash;}};
   const go=url=>{const u=new URL(url,location.href);Object.assign(location,{pathname:u.pathname,search:u.search,hash:u.hash});};

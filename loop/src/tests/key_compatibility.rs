@@ -113,6 +113,8 @@ fn compatibility_digest(receipts: &str, gate: &str, units: &str) -> String {
             (receipts, "\n    fn reading("),
             (receipts, "\n    pub(crate) fn reads("),
             (receipts, "\n    pub(crate) fn receipt_paths"),
+            (receipts, "\n    pub(crate) fn command_packages"),
+            (receipts, "\nfn cargo_packages("),
             (receipts, "\npub(crate) fn partial("),
             (units, "\n    pub(crate) fn selection_packages"),
             (units, "\n    pub(crate) fn undeclared("),

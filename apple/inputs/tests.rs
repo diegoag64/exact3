@@ -1125,3 +1125,335 @@ mod suspension_wake;
 
 #[path = "tests/turn_retention.rs"]
 mod turn_retention;
+
+#[test]
+#[cfg(exact_native)]
+fn scroll_observation_uses_active_dialog_generation() {
+    unsafe extern "C" fn measure(_: *const u8, len: usize, size: f32, _: f32, out: *mut Metrics) {
+        *out = Metrics {
+            width: len as f32 * size * 0.5,
+            height: size * 1.2,
+            baseline: size * 0.8,
+        };
+    }
+    let plan = contract::compile(
+        r#"component App
+  action openDialog
+    showModal("dlg")
+  view
+    column width=390 height=400
+      button "Open" press=openDialog
+      dialog id="dlg" width=240 height=120
+        text "Modal"
+      list virtualized=true height=120 estimated-item-height=44 testId="scroller"
+        for item in range(10) key=item
+          text `${item}` height=44
+"#,
+    )
+    .unwrap()
+    .encode();
+
+    // 1. Captured shown+dialog constructor + exact_clock_shown_scrolled
+    let links = Interim::required_links(&plan).unwrap();
+    let links_raw = Box::into_raw(Box::new(exact_engine_interim::Linked::from(links))).cast();
+    let raw = unsafe {
+        captured::dialogs::exact_clock_shown_create_inputs_dialogs(
+            plan.as_ptr(),
+            plan.len(),
+            7,
+            390.,
+            400.,
+            17.,
+            Some(measure),
+            links_raw,
+        )
+    };
+    let session = unsafe { &mut *raw.cast::<SelectedSession>() };
+    let revision = session.take().expect("initial revision");
+    let header = revision.header;
+    assert!(
+        header.generation >= 2,
+        "dialog commands must select generation >= 2, got {}",
+        header.generation
+    );
+    let mut snapshot = exact_scene::Snapshot::default();
+    snapshot.apply(&revision).unwrap();
+    assert_eq!(
+        session.engine().unwrap().acknowledge(Acknowledgement::new(
+            header.session,
+            header.revision,
+            header.generation,
+        )),
+        Verdict::Accepted
+    );
+    let Ok(Answered::Node(Some(node))) = session.engine().unwrap().sync(Question::Find {
+        test_id: "scroller".into(),
+    }) else {
+        panic!("scroller was not mounted");
+    };
+    let target = exact_scene::Target::new(
+        header.revision,
+        node,
+        snapshot.item(node).unwrap().node.generation,
+    );
+    let turns_before = session.engine().unwrap().turns(0).len();
+    assert!(
+        unsafe { captured::both::scrolled(raw, header.session, header.generation, &target, 50.0) },
+        "scroll failed: {}",
+        std::str::from_utf8(session.error_output()).unwrap()
+    );
+    let turns = session.engine().unwrap().turns(0);
+    assert_eq!(turns.len(), turns_before + 1);
+    assert_eq!(turns.last().unwrap().verdict, Verdict::Accepted);
+    unsafe { exact_session_free(raw) };
+
+    // 2. Plain exact_session_scrolled with dialog commands selected on Session
+    #[cfg(not(exact_apple_canvas))]
+    {
+        let links = Interim::required_links(&plan).unwrap();
+        let mut engine = Interim::from_plan_inputs::<true>(
+            &plan,
+            9,
+            Box::new(Measured),
+            Viewport {
+                width: 390.,
+                height: 400.,
+                font: 17.,
+            },
+            links,
+        )
+        .unwrap();
+        assert!(engine.select_dialog_commands().unwrap());
+        let mut plain = exact_apple_session::Session::prepared::<true>(engine).unwrap();
+        let revision = plain.take().expect("initial revision");
+        let header = revision.header;
+        assert!(header.generation >= 2);
+        let mut snapshot = exact_scene::Snapshot::default();
+        snapshot.apply(&revision).unwrap();
+        assert_eq!(
+            plain.engine().unwrap().acknowledge(Acknowledgement::new(
+                header.session,
+                header.revision,
+                header.generation,
+            )),
+            Verdict::Accepted
+        );
+        let Ok(Answered::Node(Some(node))) = plain.engine().unwrap().sync(Question::Find {
+            test_id: "scroller".into(),
+        }) else {
+            panic!("scroller was not mounted");
+        };
+        let target = exact_scene::Target::new(
+            header.revision,
+            node,
+            snapshot.item(node).unwrap().node.generation,
+        );
+        let turns_before = plain.engine().unwrap().turns(0).len();
+        let raw = (&mut plain as *mut exact_apple_session::Session).cast();
+        assert!(
+            unsafe {
+                crate::entries::exact_session_scrolled(
+                    raw,
+                    header.session,
+                    header.generation,
+                    &target,
+                    50.0,
+                )
+            },
+            "plain scroll failed"
+        );
+        let turns = plain.engine().unwrap().turns(0);
+        assert_eq!(turns.len(), turns_before + 1);
+        assert_eq!(turns.last().unwrap().verdict, Verdict::Accepted);
+    }
+}
+
+#[test]
+#[cfg(all(exact_apple_canvas, exact_canvas_seek, exact_canvas_field_events))]
+fn canvas_wake_drains_queued_input_without_owner_gone_refusal() {
+    use exact_apple_session::canvas::Interim as CanvasEngine;
+    use exact_engine_interim::{Calling, Drawing, Links};
+    extern "C" {
+        fn exact_canvas_shown_identity(raw: *mut c_void) -> *mut c_void;
+        fn exact_canvas_shown_identity_release(raw: *mut c_void);
+        fn exact_canvas_post_press(
+            raw: *mut c_void,
+            target: *const exact_scene::Target,
+            identity: *const c_void,
+            queued: *mut bool,
+        ) -> bool;
+        fn exact_canvas_run_native(raw: *mut c_void, ran: *mut bool) -> bool;
+    }
+
+    let plan = contract::compile(
+        r#"component App
+  state ticks = 0
+  state taps = 0
+  action tick
+    ticks = ticks + 1
+  action tap
+    taps = taps + 1
+  task expiry when ticks == 0
+    after(50, tick)
+  view
+    column
+      canvas surface=tile width=40 height=40
+      button "Tap" press=tap testId="btn"
+      text `${taps}:${ticks}` testId="read"
+"#,
+    )
+    .unwrap()
+    .encode();
+
+    for use_live_clock in [true, false] {
+        let core =
+            Calling::<exact_engine_interim::CapturedInputs<true, true>>::from_plan_inputs::<true>(
+                &plan,
+                11,
+                Box::new(Measured),
+                Viewport {
+                    width: 390.,
+                    height: 700.,
+                    font: 17.,
+                },
+                Links::ALL,
+            )
+            .unwrap();
+        let engine: CanvasEngine =
+            Drawing::new(core, DrawSession::new(11).advance(), &["tile"], 1.).unwrap();
+        let mut session = exact_apple_session::Session::prepared::<true>(engine).unwrap();
+        let now_ms = Rc::new(Cell::new(1_000.0));
+        if use_live_clock {
+            let clock = now_ms.clone();
+            assert_eq!(
+                session
+                    .engine()
+                    .unwrap()
+                    .engine
+                    .live_clock(Box::new(move || clock.get())),
+                Verdict::Accepted
+            );
+        }
+        let publication = session
+            .engine()
+            .unwrap()
+            .engine
+            .take_canvas_revision()
+            .unwrap()
+            .unwrap();
+        let mut snapshot = exact_scene::Snapshot::default();
+        snapshot.apply(&publication.scene).unwrap();
+        assert_eq!(
+            session
+                .engine()
+                .unwrap()
+                .engine
+                .acknowledge_canvas(&publication.acknowledgement),
+            Verdict::Accepted
+        );
+        let h = publication.scene.header;
+        let Ok(Answered::Node(Some(btn))) = session.engine().unwrap().sync(Question::Find {
+            test_id: "btn".into(),
+        }) else {
+            panic!("missing btn");
+        };
+        let Ok(Answered::Node(Some(read))) = session.engine().unwrap().sync(Question::Find {
+            test_id: "read".into(),
+        }) else {
+            panic!("missing read");
+        };
+        let target =
+            exact_scene::Target::new(h.revision, btn, snapshot.item(btn).unwrap().node.generation);
+        let raw = (&mut session as *mut exact_apple_session::Session).cast::<c_void>();
+        unsafe {
+            let shown = exact_canvas_shown_identity(raw);
+            assert!(!shown.is_null());
+
+            // Arm the timer, then queue a press before the wake fires.
+            let (mut at, mut leeway) = (0.0, 0.0);
+            let mut arm = std::ptr::null_mut();
+            assert!(crate::entries::exact_canvas_deadline(
+                raw,
+                now_ms.get(),
+                &mut at,
+                &mut leeway,
+                &mut arm
+            ));
+            let mut queued = false;
+            assert!(exact_canvas_post_press(raw, &target, shown, &mut queued));
+            assert!(queued);
+
+            // Wake fires while the press is still queued.
+            now_ms.set(now_ms.get().max(at) + 1.0);
+            let mut ran = false;
+            assert!(
+                crate::entries::exact_canvas_wake(raw, arm, now_ms.get(), &mut ran),
+                "live={use_live_clock}: exact_canvas_wake refused"
+            );
+            assert!(
+                ran,
+                "live={use_live_clock}: drained press must record a turn"
+            );
+
+            // Follow-up async run must NOT fail with OwnerGone.
+            let mut follow_ran = true;
+            assert!(
+                exact_canvas_run_native(raw, &mut follow_ran),
+                "live={use_live_clock}: follow-up exact_canvas_run_native refused with OwnerGone"
+            );
+            assert!(!follow_ran);
+            let mut err_len = 0;
+            let _ = exact_apple_session::exact_session_error(raw, &mut err_len);
+            assert_eq!(err_len, 0);
+
+            // A stale/dropped queued press with the retired arm must report ran == false.
+            let stale_target = exact_scene::Target::new(h.revision, btn, target.generation + 99);
+            assert!(exact_canvas_post_press(
+                raw,
+                &stale_target,
+                shown,
+                &mut queued
+            ));
+            let mut stale_ran = true;
+            assert!(crate::entries::exact_canvas_wake(
+                raw,
+                arm,
+                now_ms.get(),
+                &mut stale_ran
+            ));
+            assert!(
+                !stale_ran,
+                "live={use_live_clock}: dropped input + retired arm must not set ran=true"
+            );
+            captured::exact_armed_deadline_release(arm);
+
+            // Re-arm and fire the timer cleanly after the drained press.
+            let mut next_arm = std::ptr::null_mut();
+            assert!(crate::entries::exact_canvas_deadline(
+                raw,
+                now_ms.get(),
+                &mut at,
+                &mut leeway,
+                &mut next_arm
+            ));
+            now_ms.set(now_ms.get().max(at) + 1.0);
+            assert!(crate::entries::exact_canvas_wake(
+                raw,
+                next_arm,
+                now_ms.get(),
+                &mut ran
+            ));
+            assert!(ran, "live={use_live_clock}: re-armed timer must fire");
+            captured::exact_armed_deadline_release(next_arm);
+            exact_canvas_shown_identity_release(shown);
+        }
+        let Ok(Answered::Texts(texts)) = session
+            .engine()
+            .unwrap()
+            .sync(Question::Text { node: read })
+        else {
+            panic!("missing read text");
+        };
+        assert_eq!(texts, ["1:1"], "live={use_live_clock}");
+    }
+}

@@ -198,10 +198,18 @@ impl Held {
                     ),
                 )
             })?;
+            // Staged before the host is asked: a source that cannot be written refuses
+            // with nothing sent.
+            let staged = match crate::edit::stage(&edit) {
+                Ok(staged) => staged,
+                Err(error) => {
+                    return refused(self.at, crate::edit::Refusal::Compile(error), None);
+                }
+            };
             let taken = self.host.send(record.clone());
             if matches!(taken.result, Ok(Answered::StyleSet(_))) {
                 let accepted = Self::observe(&mut self.host).and_then(|observation| {
-                    crate::edit::commit(&edit)?;
+                    staged.commit().map_err(String::from)?;
                     Ok(observation)
                 });
                 let (at, mut reached) = match accepted {

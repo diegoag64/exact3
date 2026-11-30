@@ -56,8 +56,11 @@ export function page(request, listen, held, gate) {
     const run = gestured && !document.hidden && !suspended && !closed;
     node.port.postMessage({ hidden: !run });
     if (!run) return context.suspend();
-    await opened.resume();
-    if (closed || opened !== context || reported === context) return;
+    // A resume the browser refuses leaves the output suspended for the gate's next gesture, served once it runs (`host.mjs`).
+    await opened.resume().catch(() => {});
+    if (closed || opened !== context || opened.state !== 'running') return;
+    gate.serve?.();
+    if (reported === context) return;
     // The output's latency is known once audio flows: read again after 200 ms.
     const opening = { baseLatency: context.baseLatency, outputLatency: context.outputLatency, sampleRate: context.sampleRate }, now = reported = context;
     openings.push(opening); setTimeout(() => { if (!closed && context === now) opening.outputLatency = now.outputLatency; }, 200);
@@ -79,7 +82,8 @@ export function page(request, listen, held, gate) {
     const current = () => !closed && context === opened;
     if (opened.state === 'running') await opened.suspend();
     if (!current()) return;
-    const made = await mixer(opened, module, sounds, hz, held, sentence, current);
+    // A context whose worklet does not load is closed, first or on reopening; the error is still said.
+    const made = await mixer(opened, module, sounds, hz, held, sentence, current).catch(error => { if (current()) { context = undefined; opened.close().catch(() => {}); } throw error; });
     if (!current()) { made?.node.disconnect(); made?.port.close(); return; }
     node = made.node; node.port.postMessage({ held }); node.onrefused = text => { refusals.push(text); console.error(text); };
     opened.onstatechange = () => { if (opened.state === 'closed' && current()) { opened.onstatechange = null; node.disconnect(); node = null; linked = null; open().catch(report); } };
@@ -91,7 +95,7 @@ export function page(request, listen, held, gate) {
     begin = () => { cancelAnimationFrame(frame); go(); };
   });
   const report = error => { if (!closed) console.error(`${error}; fix: reload the game to reopen sound`); };
-  gate.wake = () => { if (!closed && !gestured) { gestured = true; tell().catch(report); } };
+  gate.wake = () => { if (closed) return; if (gestured) return void apply().catch(report); gestured = true; tell().catch(report); };
   listen(document, 'visibilitychange', () => { if (document.hidden) begin?.(); });
   listen(document, 'visibilitychange', () => { apply().catch(report); });
   listen(navigator.mediaDevices ?? window, 'devicechange', () => context && openings.push({ baseLatency: context.baseLatency, outputLatency: context.outputLatency, device: true }));

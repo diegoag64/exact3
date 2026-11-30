@@ -272,6 +272,7 @@ pub(crate) fn guard_resource_turn(
     plan: &Plan,
     js: &mut String,
     mut runtime: String,
+    finite: bool,
 ) -> Checked<String> {
     let values = (0..crate::resource::slots(plan).len())
         .map(|i| format!("s{i}"))
@@ -280,8 +281,20 @@ pub(crate) fn guard_resource_turn(
     js.push_str(&format!(
         "const read=()=>[{values}],restore=v=>{{[{values}]=v}};"
     ));
-    js.push_str(include_str!("finite.js"));
-    js.push_str(include_str!("resource-turn.js"));
+    if finite {
+        js.push_str(include_str!("finite.js"));
+    }
+    // A refresh asks nothing of a resource whose gate is closed, so it marks nothing pending.
+    let turn = include_str!("resource-turn.js");
+    if plan.resources.iter().any(|r| !r.gate.is_empty()) {
+        js.push_str(&crate::active::events::replace_once(
+            turn,
+            "resource.pending=true;resource.failed=false;",
+            "if(!resource.gate())return;resource.pending=true;resource.failed=false;",
+        )?);
+    } else {
+        js.push_str(turn);
+    }
     let mark_failed = "resource.pending=false;resource.failed=true;resource.failure=['error',turn.error.message,'']";
     let fail = format!("const fail=()=>{{{mark_failed}}};turn(fail)==='CommitRefused'&&fail()");
     let recover = if plan.resources.is_empty() {

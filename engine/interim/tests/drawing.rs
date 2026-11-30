@@ -1474,3 +1474,6 @@ fn a_tied_timer_precedes_the_refused_canvas_observation() {
         )
     );
 }
+
+#[path = "drawing/accent.rs"]
+mod accent;

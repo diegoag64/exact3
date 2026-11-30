@@ -780,3 +780,161 @@ fn resident_admission_names_both_refusals_with_source_positions() {
     assert!(std::panic::catch_unwind(|| check(seeded)).is_err());
     fs::remove_dir_all(out).unwrap();
 }
+#[test]
+fn directory_copy_skips_symlinks_and_refuses_self_containment() {
+    let base = std::env::temp_dir().join(format!("exact-copy-guard-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let _cleanup = Building(base.clone());
+    let app = base.join("app");
+    fs::create_dir_all(app.join("assets/nested")).unwrap();
+    fs::create_dir_all(app.join("node_modules")).unwrap();
+    fs::write(
+        app.join("app.contract"),
+        "component App\n  view\n    text \"ok\"\n",
+    )
+    .unwrap();
+    fs::write(app.join("assets/nested/icon.png"), b"png").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("..", app.join("assets/loop")).unwrap();
+        std::os::unix::fs::symlink("../..", app.join("node_modules/cycle")).unwrap();
+    }
+
+    let out = base.join("copied-app");
+    resident::copy(&app, &out).unwrap();
+    assert!(out.join("app.contract").is_file());
+    assert_eq!(
+        fs::read(out.join("assets/nested/icon.png")).unwrap(),
+        b"png"
+    );
+    assert!(!out.join("assets/loop").exists());
+    assert!(!out.join("node_modules/cycle").exists());
+
+    let out_assets = base.join("copied-assets");
+    images::copy_assets(&app.join("assets"), &out_assets).unwrap();
+    assert_eq!(
+        fs::read(out_assets.join("nested/icon.png")).unwrap(),
+        b"png"
+    );
+    assert!(!out_assets.join("loop").exists());
+
+    // Self-contained destinations outside `.exact` must be refused before creating files.
+    assert!(resident::copy(&app, &app.join("out/source")).is_err());
+    assert!(!app.join("out").exists());
+    assert!(resident::copy(&app, &app).is_err());
+    assert!(images::copy_assets(&app.join("assets"), &app.join("assets/sub")).is_err());
+    assert!(images::copy_assets(&app.join("assets"), &app.join("assets/.exact/sub")).is_err());
+
+    // Destinations under `<app>/.exact/` remain allowed because `.exact` is skipped during copy.
+    let dev_out = app.join(".exact/dev-ios/run-1/gen-1/source");
+    resident::copy(&app, &dev_out).unwrap();
+    assert!(dev_out.join("app.contract").is_file());
+    assert!(!dev_out.join(".exact").exists());
+}
+
+#[test]
+fn hash_files_includes_compiled_transport_bridge_and_skips_ordinary_tests() {
+    let base = std::env::temp_dir().join(format!("exact-prebuilt-bridge-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let _cleanup = Building(base.clone());
+    let bridge = base.join("apple/transport/tests/bridge.rs");
+    let ordinary = base.join("apple/transport/tests/other.rs");
+    fs::create_dir_all(bridge.parent().unwrap()).unwrap();
+    fs::write(&bridge, b"fn a() {}").unwrap();
+    fs::write(&ordinary, b"fn test_a() {}").unwrap();
+    let files = "apple/transport/tests/bridge.rs\0apple/transport/tests/other.rs\0";
+
+    let digest_now = || {
+        let mut h = Sha256::new();
+        hash_files(&mut h, &base, files, |p| fs::read(p)).unwrap();
+        format!("{:x}", h.finalize())
+    };
+    let initial = digest_now();
+
+    fs::write(&ordinary, b"fn test_b() {}").unwrap();
+    assert_eq!(digest_now(), initial, "ordinary test file must be excluded");
+
+    fs::write(&bridge, b"fn b() {}").unwrap();
+    assert_ne!(
+        digest_now(),
+        initial,
+        "compiled apple/transport/tests/bridge.rs must change the host key"
+    );
+}
+
+#[test]
+fn prebuilt_build_inputs_key_profile_env_and_cargo_configs() {
+    use std::ffi::OsString;
+    let base = std::env::temp_dir().join(format!("exact-prebuilt-env-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let _cleanup = Building(base.clone());
+    let workspace = base.join("parent/worktree");
+    let cargo_home = base.join("cargo-home");
+    fs::create_dir_all(&workspace).unwrap();
+    fs::create_dir_all(&cargo_home).unwrap();
+
+    let compute = |extra_env: &[(&str, &str)]| {
+        let mut env = BTreeMap::<OsString, OsString>::new();
+        for (k, v) in extra_env {
+            env.insert(OsString::from(k), OsString::from(v));
+        }
+        let mut h = Sha256::new();
+        hash_build_inputs(&mut h, &workspace, &env, Some(&cargo_home), |p| fs::read(p)).unwrap();
+        format!("{:x}", h.finalize())
+    };
+
+    let baseline = compute(&[]);
+    for (k, v) in [
+        ("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "true"),
+        ("CARGO_PROFILE_RELEASE_OPT_LEVEL", "0"),
+        ("CARGO_TARGET_AARCH64_APPLE_IOS_SIM_LINKER", "/tmp/ld"),
+        ("CC", "/tmp/cc"),
+        ("CFLAGS", "-O0"),
+        ("LDFLAGS", "-Wl,-dead_strip"),
+        ("ICU4X_DATA_DIR", "/tmp/icu"),
+    ] {
+        assert_ne!(
+            compute(&[(k, v)]),
+            baseline,
+            "changing {k} must change the resident host key"
+        );
+    }
+
+    // Selector aliases and path-only Cargo vars must keep the same key.
+    for (k, v) in [
+        ("SDKROOT", "/Applications/Xcode.app/SDK"),
+        (
+            "DEVELOPER_DIR",
+            "/Applications/Xcode.app/Contents/Developer",
+        ),
+        ("RUSTUP_TOOLCHAIN", "stable"),
+        ("CARGO_TARGET_DIR", "/tmp/target"),
+        ("CARGO_BUILD_JOBS", "8"),
+    ] {
+        assert_eq!(
+            compute(&[(k, v)]),
+            baseline,
+            "{k} should not split the resident host key"
+        );
+    }
+
+    // $CARGO_HOME/config.toml changes the key.
+    fs::write(
+        cargo_home.join("config.toml"),
+        "[profile.release]\ndebug = true\n",
+    )
+    .unwrap();
+    let with_home_cfg = compute(&[]);
+    assert_ne!(with_home_cfg, baseline);
+
+    // Ancestor .cargo/config.toml changes the key.
+    let ancestor_cargo = base.join("parent/.cargo");
+    fs::create_dir_all(&ancestor_cargo).unwrap();
+    fs::write(
+        ancestor_cargo.join("config.toml"),
+        "[build]\nrustflags = []\n",
+    )
+    .unwrap();
+    let with_ancestor_cfg = compute(&[]);
+    assert_ne!(with_ancestor_cfg, with_home_cfg);
+}

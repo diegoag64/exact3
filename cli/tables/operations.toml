@@ -79,7 +79,7 @@ refusals = [
 # Raised by the hostless verify (LLP 1172.025 A8): one verb, `verify`, its page, its two
 # bounded arguments and its line in the list, inside the help-byte budget's reserve.
 [budget]
-verbs = 42 # Add undo of an accepted source edit (LLP 1172.020 E7).
+verbs = 43 # Add undo of an accepted source edit (LLP 1172.020 E7) and the `dev` interactive development launcher (LLP 1199 D1).
 # +1428 buys scroll and clock: two input pages, arguments, named refusals and list entries.
 # +1000 reserves the provenance page and inspection fields.
 # +36 buys `requests` saying it lists app calls (LLP 1172.005 E20).
@@ -91,7 +91,8 @@ verbs = 42 # Add undo of an accepted source edit (LLP 1172.020 E7).
 # +207 records set-style removal, its flag and the literal unset remedy.
 # +314 names the held selection, expectation and their refusals in set-style.
 # +910 adds the undo help page and its list entry.
-help_bytes = 32130
+# +1398 buys `dev` (LLP 1199 D1): its page, flags, arguments, refusals and list entry.
+help_bytes = 33528
 
 [[flag]]
 name = "json"
@@ -1766,42 +1767,41 @@ output = """
 
 [[operation]]
 verb = "verify"
-summary = "Check the facts every app gets, hostless, and print a receipt of their evidence."
+summary = "Check hostless app facts and print a receipt."
 description = """
-A bounded walk checks errors, controls, reachability, cold URLs, and failure
-and reply order for HTTP and app calls. The receipt names evidence and gaps.
-Exhaustive walks merge and cut no paths within their depth.
-In app.test.contract, use `at`, `before data`, and taps or text inputs.
-After the final tap, `expect no requests` checks for zero releases.
-`expect request PATCH "https://example.org/notes/1" {"title":""}` checks
-for one release matching the method, full URL and JSON. Each test has its
-own bounds and verdict. A fresh session replays a counterexample and
-records its inputs and checkpoint. A long walk
-returns a handle for exact wait."""
+Bounded walk checks errors, controls, reachability, URLs, and reply order.
+Exhaustive walks merge and cut no paths. Authored tests in app.test.contract
+use `at`, `before data`, inputs, `expect no requests`, and `expect request`.
+Fresh sessions replay counterexamples. Long walks return a wait handle."""
 handler = "crate::ops::verify::verify"
-flags = [{ name = "handle", help = "Return the walk's handle immediately; take its receipt with exact wait." }]
+flags = [
+    { name = "handle", help = "Return the walk's handle immediately; take its receipt with exact wait." },
+]
 hosts = []
 args = [
     { name = "depth", type = "integer", required = false, min = 0, max = 32, help = "Inputs after an open, at most (default 6)." },
     { name = "states", type = "integer", required = false, min = 1, max = 100000, help = "States visited, at most (default 400)." },
+    { name = "merge", type = "string", required = false, help = "State merge: key (default), exact-state, or path." },
 ]
 side_effects = ["writes-files", "spawns"]
 progress = "none"
 cancellation = "instant"
-refusals = ["session.no-app", "session.refused", "verify.false"]
+refusals = ["session.no-app", "session.refused", "verify.false", "verify.incomplete"]
 refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
 output = '''
 {
   "type": "object",
   "description": "One claim per fact, each with its verdict and the evidence it rests on; or the walk's handle.",
   "additionalProperties": false,
-  "anyOf": [{"required":["app","scope","verdict","world","claims"]},{"required":["checkpoint","handle"]}],
+  "anyOf": [{"required":["app","scope","execution","coverage","verdict","world","claims"]},{"required":["checkpoint","handle"]}],
   "properties": {
     "handle": { "type": "object" },
     "checkpoint": { "type": "string", "description": "Where the session stands; the walk does not move it." },
     "app": { "type": "string" },
     "scope": { "enum": ["hostless"] },
-    "verdict": { "type": "string", "description": "`verified (hostless)` unless a claim is false, with the counts." },
+    "execution": { "enum": ["zero-defects", "failed"], "description": "Whether any claim was falsified." },
+    "coverage": { "enum": ["complete", "incomplete"], "description": "Whether every in-scope claim has evidence." },
+    "verdict": { "type": "string", "description": "`verified (hostless)` only when execution is zero-defects and coverage is complete; otherwise `incomplete` or `not verified`, with the counts." },
     "world": { "type": "array", "items": { "type": "string" } },
     "claims": { "type": "array", "items": { "$ref": "#/$defs/claim" } },
     "properties": { "type": "array", "items": { "$ref": "#/$defs/property" } }
@@ -1883,6 +1883,60 @@ output = '''
     "head_age_seconds": {"type": "integer"},
     "head_future_seconds": {"type": "integer"},
     "head_age_warning": {"type": "boolean"}
+  }
+}
+'''
+
+[[operation]]
+verb = "dev"
+summary = "Serve the app locally with live reload and interactive platform launch keys."
+description = """
+Watches the app in the current directory, serves its development web build on
+loopback HTTP with live reload, and offers single-key interactive shortcuts on
+a TTY (w web, i iOS Simulator, Shift+I pick simulator, r rebuild, l logs,
+q quit). Pass `web` or `ios` to launch immediately, or `--once` to build once
+and return."""
+handler = "crate::ops::dev::run"
+hosts = ["web", "ios"]
+host_optional = true
+flags = [
+  { name = "pick", help = "Open an interactive iOS Simulator picker before launching iOS." },
+  { name = "no-interactive", help = "Disable TTY single-key controls and interactive pickers." },
+  { name = "once", help = "Build once (and resolve the target simulator if `ios`), return the envelope, and exit." },
+]
+args = [
+  { name = "port", type = "integer", required = false, min = 0, max = 65535, help = "Loopback HTTP port (0 selects an ephemeral port; omitted scans 8765..=8864)." },
+  { name = "sim", type = "string", required = false, help = "iOS Simulator UDID, exact name, or unambiguous iOS substring." },
+]
+side_effects = ["writes-files", "network", "spawns", "device"]
+progress = "events"
+cancellation = "instant"
+refusals = ["dev.no-app", "dev.refused"]
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["url", "host", "rebuilds", "simulator", "interactive"],
+  "properties": {
+    "url": { "type": ["string", "null"], "description": "Loopback URL served by `exact dev`, or null under `--once`." },
+    "host": { "enum": ["web", "ios", null], "description": "Requested immediate launch host, or null." },
+    "rebuilds": { "type": "integer", "minimum": 0, "description": "Number of web builds completed." },
+    "simulator": {
+      "anyOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["udid", "name", "runtime"],
+          "properties": {
+            "udid": { "type": "string" },
+            "name": { "type": "string" },
+            "runtime": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "interactive": { "type": "boolean", "description": "Whether interactive TTY controls were enabled." }
   }
 }
 '''

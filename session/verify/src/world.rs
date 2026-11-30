@@ -13,6 +13,19 @@ use std::time::Duration;
 /// What answers an app call.
 pub trait Answers {
     fn answer(&mut self, source: &str, args: &[u8]) -> Reply;
+    /// Whether `source` carries provider state whose replies depend on prior calls or
+    /// external transitions (LLP 1172.008 E12). Stateful sources bypass argument-only
+    /// caching in [`World`].
+    fn stateful(&self, _source: &str) -> bool {
+        false
+    }
+    /// Future-relevant provider state folded into the verifier's state key so equal
+    /// visible UI with distinct provider state does not merge (LLP 1172.008 E12).
+    fn state_key(&self) -> Option<Vec<u8>> {
+        None
+    }
+    /// Reset stateful provider state before replaying a fresh fork from launch.
+    fn reset(&mut self) {}
 }
 
 impl<F: FnMut(&str, &[u8]) -> Reply> Answers for F {
@@ -66,6 +79,10 @@ impl Answers for Process {
 pub struct World {
     answers: Option<Box<dyn Answers>>,
     kept: BTreeMap<(String, Vec<u8>), Reply>,
+    #[cfg(test)]
+    pub(crate) seed_cache_stateful: bool,
+    #[cfg(test)]
+    pub(crate) seed_omit_state_key: bool,
 }
 
 /// Released work carried in one fork. Tickets of the last input are in release order.
@@ -190,7 +207,28 @@ const ROUNDS: usize = 64;
 impl World {
     /// A world whose calls `answers` answers; with none, a call is an error.
     pub fn new(answers: Option<Box<dyn Answers>>) -> World {
-        World { answers, kept: BTreeMap::new() }
+        World {
+            answers,
+            kept: BTreeMap::new(),
+            #[cfg(test)]
+            seed_cache_stateful: false,
+            #[cfg(test)]
+            seed_omit_state_key: false,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        if let Some(answers) = self.answers.as_mut() {
+            answers.reset();
+        }
+    }
+
+    pub fn state_key(&self) -> Option<Vec<u8>> {
+        #[cfg(test)]
+        if self.seed_omit_state_key {
+            return None;
+        }
+        self.answers.as_deref().and_then(Answers::state_key)
     }
 
     /// Answer every call the engine released, and the calls those answers release, then
@@ -243,6 +281,13 @@ impl World {
     }
 
     pub fn answer<C>(&mut self, call: &Call<C>) -> Result<Reply, String> {
+        #[cfg(test)]
+        let cache_stateful = self.seed_cache_stateful;
+        #[cfg(not(test))]
+        let cache_stateful = false;
+        if !cache_stateful && self.answers.as_deref().is_some_and(|a| a.stateful(&call.source)) {
+            return Ok(self.answers.as_mut().unwrap().answer(&call.source, &call.args));
+        }
         let asked = (call.source.clone(), call.args.clone());
         if let Some(kept) = self.kept.get(&asked) {
             return Ok(kept.clone());

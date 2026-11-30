@@ -320,12 +320,13 @@ fn world_poses_follow_transforms(fault: Option<Fault>) -> Check {
         let since = sim.world().revision();
         sim.reset_counters();
         sim.step(1);
-        // The bound, stated before the run: the step after a tick copies the
-        // transforms the tick wrote, one in a hundred.
+        // The bound, stated before the run: parentless entities read Transform
+        // directly (LLP 1183.005 P2), so zero rows are propagated while readers
+        // still see the moved world poses marked.
         let (moved, c) = ((n as u64).div_ceil(100), sim.counters());
         ensure!(
-            !Counters::COUNTED || c.rows_propagated() == moved,
-            "N = {n}: a tick wrote {moved} transforms and {} were propagated",
+            !Counters::COUNTED || c.rows_propagated() == 0,
+            "N = {n}: a tick wrote {moved} parentless transforms and {} were propagated",
             c.rows_propagated()
         );
         let marked = sim.world().changed::<WorldPose>(since).count() as u64;
@@ -380,7 +381,7 @@ fn world_poses_follow_transforms(fault: Option<Fault>) -> Check {
     sim.step(1);
     let propagated = sim.counters().rows_propagated();
     ensure!(
-        !Counters::COUNTED || propagated == 334,
+        !Counters::COUNTED || propagated == 0,
         "the tick after a restore propagated {propagated} rows"
     );
     posed(&sim, "after a restore")
@@ -396,7 +397,7 @@ fn a_world_pose_follows_its_transform_and_costs_the_rows_a_tick_wrote() {
 fn seeded_a_step_that_propagates_every_pose_is_refused() {
     refused(
         world_poses_follow_transforms(Some(Fault::PropagateEveryPose)),
-        "a tick wrote 10 transforms and 1000 were propagated",
+        "a tick wrote 10 parentless transforms and 1000 were propagated",
     );
 }
 

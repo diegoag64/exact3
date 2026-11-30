@@ -4,11 +4,11 @@ import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureDeadlineMs,fixtureReady} from './support/browser.mjs';
-let temp,browser,server,html,streaming=false,holdActivation=false,releaseActivation;
+let temp,browser,server,html,streaming=false,holdActivation=false,releaseActivation,holdEnable=null;
 function once(s,from,to){if(s.split(from).length!==2)throw Error('viewport seed needs exactly one anchor: '+from);return s.replace(from,to);}
 beforeAll(async()=>{
  temp=mkdtempSync(resolve(tmpdir(),'exact-viewport-'));
- server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:req=>{if(new URL(req.url).pathname.startsWith('/enable/'))return Response.json('ready');const body=html;if(streaming){const at=body.lastIndexOf('<script>'),encoder=new TextEncoder();let timer,finish;return new Response(new ReadableStream({start(controller){controller.enqueue(encoder.encode(body.slice(0,at)));finish=()=>{if(releaseActivation===finish)releaseActivation=null;controller.enqueue(encoder.encode(body.slice(at)));controller.close();};if(holdActivation)releaseActivation=finish;else timer=setTimeout(finish,200);},cancel(){clearTimeout(timer);if(releaseActivation===finish)releaseActivation=null;}}),{headers:{'content-type':'text/html','cache-control':'no-store'}});}return new Response(body,{headers:{'content-type':'text/html','cache-control':'no-store'}});}});
+ server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:async req=>{if(new URL(req.url).pathname.startsWith('/enable/')){if(holdEnable)await holdEnable;return Response.json('ready');}const body=html;if(streaming){const at=body.lastIndexOf('<script>'),encoder=new TextEncoder();let timer,finish;return new Response(new ReadableStream({start(controller){controller.enqueue(encoder.encode(body.slice(0,at)));finish=()=>{if(releaseActivation===finish)releaseActivation=null;controller.enqueue(encoder.encode(body.slice(at)));controller.close();};if(holdActivation)releaseActivation=finish;else timer=setTimeout(finish,200);},cancel(){clearTimeout(timer);if(releaseActivation===finish)releaseActivation=null;}}),{headers:{'content-type':'text/html','cache-control':'no-store'}});}return new Response(body,{headers:{'content-type':'text/html','cache-control':'no-store'}});}});
  const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','viewport','viewport_publication'],{env:{...process.env,EXACT_VIEWPORT_OUTPUT:temp,EXACT_VIEWPORT_ORIGIN:server.url.origin},stdout:'inherit',stderr:'inherit'});
  expect(await child.exited).toBe(0);
 
@@ -295,6 +295,24 @@ test('gated viewport resources settle after size and real request inputs',async(
   await send('Emulation.setDeviceMetricsOverride',{width:960,height:600,deviceScaleFactor:1,mobile:false});await frames(e);
   expect(await e(`document.querySelector('[data-testid=measured]').textContent`)).toBe('960');
  },s=>s);
+},60000);
+test('gated viewport resources deliver resizes back to the pre-gate width',async()=>{
+ for(const name of ['keyed-gate','keyed-gate-dev']){
+  let release;
+  holdEnable=new Promise(resolve=>{release=resolve;});
+  try{
+   await onePage(name,800,async(e,send)=>{
+    await send('Emulation.setDeviceMetricsOverride',{width:480,height:600,deviceScaleFactor:1,mobile:false});
+    await frames(e);
+    release();
+    await fixtureReady({evaluate:e},name+' opens at 480',`document.querySelector('[data-testid=measured]').textContent==='480'||viewportErrors.length>0`);
+    expect(await e('viewportErrors')).toEqual([]);
+    await send('Emulation.setDeviceMetricsOverride',{width:800,height:600,deviceScaleFactor:1,mobile:false});
+    await frames(e);
+    expect(await e(`document.querySelector('[data-testid=measured]').textContent`)).toBe('800');
+   },s=>s);
+  }finally{release?.();holdEnable=null;}
+ }
 },60000);
 async function removeUnpinnedRow(seed=s=>s) {
  await page('keyed-removal',800,async e=>{

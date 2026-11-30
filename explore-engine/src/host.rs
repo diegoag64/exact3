@@ -30,6 +30,12 @@ pub(crate) struct Effects {
     pub changes: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TurnOutcome {
+    pub verdict: Verdict,
+    pub writes: Vec<(u16, i64)>,
+}
+
 pub(crate) struct Host<E: Boundary> {
     engine: E,
     shown: Snapshot,
@@ -109,11 +115,17 @@ impl<E: Boundary> Host<E> {
         verdict
     }
 
-    pub(crate) fn barrier(&mut self) -> Result<Vec<Verdict>, Verdict> {
+    pub(crate) fn barrier(&mut self) -> Result<Vec<TurnOutcome>, Verdict> {
         self.engine.sync(Question::Find {
             test_id: "ask".into(),
         })?;
         Ok(self.present())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn barrier_verdicts(&mut self) -> Result<Vec<Verdict>, Verdict> {
+        self.barrier()
+            .map(|turns| turns.into_iter().map(|turn| turn.verdict).collect())
     }
 
     fn run_if_posted(&mut self, verdict: Verdict) -> Verdict {
@@ -219,26 +231,35 @@ impl<E: Boundary> Host<E> {
         (0..).zip(values).collect()
     }
 
-    fn present(&mut self) -> Vec<Verdict> {
+    fn present(&mut self) -> Vec<TurnOutcome> {
         let turns = self.engine.turns(self.turn);
         self.turn += turns.len() as u64;
-        let mut verdicts = Vec::with_capacity(turns.len());
+        let mut outcomes = Vec::with_capacity(turns.len());
         let mut slots = self
             .content
             .is_empty()
             .then(State::new)
             .unwrap_or_else(|| self.state());
         for turn in turns {
-            verdicts.push(turn.verdict);
             let before = slots.clone();
+            let mut slot_writes = Vec::new();
             for write in turn.writes {
-                if let Some(Ok(key)) = write.slot.strip_prefix('p').map(str::parse) {
-                    slots.insert(key, write.value.parse().expect("integer slot"));
+                if let Some(Ok(key)) = write.slot.strip_prefix('p').map(str::parse::<u16>)
+                    && let Ok(value) = write.value.parse::<f64>()
+                    && value.fract() == 0.0
+                    && (i64::MIN as f64..-(i64::MIN as f64)).contains(&value)
+                {
+                    slot_writes.push((key, value as i64));
+                    slots.insert(key, value as i64);
                 }
                 let writes = &mut self.effects.writes;
                 writes.entry(write.slot).or_default().push(write.value);
             }
             self.effects.changes += u64::from(slots != before);
+            outcomes.push(TurnOutcome {
+                verdict: turn.verdict,
+                writes: slot_writes,
+            });
         }
         if let Some(revision) = self.engine.take_revision().expect("take fixture revision") {
             let header = revision.header;
@@ -261,6 +282,6 @@ impl<E: Boundary> Host<E> {
             }
             assert!(!self.content.is_empty(), "fixture renders p0/p1/p2/valid");
         }
-        verdicts
+        outcomes
     }
 }

@@ -287,6 +287,7 @@ pub(crate) fn check_component(
                 .collect(),
         );
         scope.enter_action();
+        crate::properties::check_requires_list(&a.requires, &scope, shapes, sink);
         // A lifted child action is `name#N` (LLP 1017 P4c).
         let lifted = a.name.contains('#');
         let written =
@@ -440,6 +441,7 @@ pub(crate) fn check_component(
     check_view(&c.view, &scope, shapes, sink);
     super::tasks::check_tasks(c, &scope, shapes, sink);
     super::tasks::sequences::check(c, owners.is_some(), &scope, shapes, sink);
+    crate::properties::check_component_properties(c, &ct, &scope, shapes, sink);
     ct
 }
 

@@ -687,7 +687,7 @@ impl<'a> Resolver<'a> {
                     self.refer("shape", name, *span, None, None);
                 }
             }
-            TypeExpr::Enum(..) => {}
+            TypeExpr::Enum(..) | TypeExpr::Id(..) => {}
             TypeExpr::List(inner, _)
             | TypeExpr::Option(inner, _)
             | TypeExpr::BoundedList(inner, _, _) => self.ty(inner),

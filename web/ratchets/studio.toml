@@ -16,7 +16,9 @@
 # Native cancellation delivers a selection edit. Page and script each add 37 raw bytes.
 # The native editor remembers its starting field and binding to retain a newer commit on cancellation.
 # The board resource and mutation replies preserve the original commit refusal after settlement.
-raw = 33572
-brotli = 7738
-script = 32395
-script_brotli = 7462
+# The colour field is bound and read, so the page links the single control writer in place
+# of the row text writer (LLP 1172.011.000 §7): document and script +3028 raw, +818 / +832 Brotli.
+raw = 36600
+brotli = 8556
+script = 35423
+script_brotli = 8294

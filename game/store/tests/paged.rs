@@ -124,6 +124,22 @@ fn a_shared_reader_survives_fork_writes_and_pooled_pages() {
 }
 
 #[test]
+fn paged_vec_refuses_unjustified_counts_and_zero_width_items() {
+    use exact_game_data::{Data, Reader};
+    let huge = u32::MAX.to_le_bytes();
+    assert!(decode::<PagedVec<()>>(&huge).is_err());
+    assert!(PagedVec::<()>::decode(&mut Reader::new(&[1, 0, 0, 0, 0])).is_err());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "at least one byte")]
+fn paged_vec_of_zero_width_items_is_refused_in_shape() {
+    use exact_game_data::Data;
+    let _ = PagedVec::<()>::shape();
+}
+
+#[test]
 #[cfg(debug_assertions)]
 fn growing_directories_keep_unchanged_marks_and_refuse_a_full_scan() {
     let check = |seed| {

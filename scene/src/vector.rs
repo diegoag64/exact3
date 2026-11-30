@@ -3,11 +3,16 @@ use crate::walk::{row, Sink};
 use crate::*;
 use exact_kernel::{ColorValue, NodeRef, RowValue, StyleId};
 
+fn is_label_role(id: u8) -> bool {
+    exact_kernel::style::roles::role_of(id)
+        .is_some_and(|role| matches!(role.name, "CanvasText" | "label"))
+}
+
 fn colour(value: ColorValue) -> Refused<(u32, u32, u32)> {
     match value {
         ColorValue::Fixed(c) => Ok((1, c.0, c.0)),
         ColorValue::LightDark(l, d) => Ok((1, l.0, d.0)),
-        ColorValue::Role(_) => Ok((0, 0, 0)),
+        ColorValue::Role(id) if is_label_role(id) => Ok((0, 0, 0)),
         _ => Err("vector paint needs sRGB or light-dark colours; replace the platform or wide-gamut colour".into()),
     }
 }

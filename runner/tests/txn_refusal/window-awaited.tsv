@@ -1,5 +1,1 @@
 # Each entry must fail until its cause is repaired; a listed pass refuses acceptance.
-# Each needs the kernel to end a document after an applied phase and restore what the phase wrote.
-window/into_view	next_ordinary_apply
-window/into_view	protocol_and_receipts
-window/into_view	retained_tree

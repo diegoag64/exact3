@@ -26,8 +26,8 @@ mod copy;
 #[path = "tests/old_step.rs"]
 mod old_step;
 
-use copy::copy;
 pub(crate) use copy::union;
+use copy::{collect, place};
 
 /// Where an entity is in the forest: its parent, the siblings before and after
 /// it, and its first and last child. Saved and hashed. Only the operations of
@@ -353,9 +353,8 @@ struct Scratch {
     chain: Vec<Entity>,
     /// The entities whose parent changed, by index, in order.
     moved: Vec<u32>,
-    /// What the copy left to the walk, and what it placed.
+    /// Marked transforms in a relation, left to the walk.
     left: Vec<u32>,
-    joined: Vec<u32>,
 }
 
 /// What is known above an entity, once one search has read it.
@@ -673,7 +672,11 @@ impl Frame {
     /// none has this frame, and passing it on is counted as a composition is. The
     /// transform's rotation is admitted at length one ([`Quat::unit`]).
     fn child(self, local: Option<Pose>, hier: &Hier) -> Frame {
-        if local.is_some() || !hier.fault(HierFault::PassThroughUncounted) {
+        self.child_raw(local, hier, true)
+    }
+
+    fn child_raw(self, local: Option<Pose>, hier: &Hier, count: bool) -> Frame {
+        if count && (local.is_some() || !hier.fault(HierFault::PassThroughUncounted)) {
             hier.count(|c| c.compositions += 1);
         }
         let Some(mut local) = local else {
@@ -706,13 +709,16 @@ impl Frame {
         let Some(e) = e else {
             return ROOT;
         };
+        if links(w, e).parent.is_none() {
+            return ROOT.child_raw(local(w, e), &w.hier, false);
+        }
         let matrix = w.store.get::<WorldMatrix>(e).map(|m| Affine::read(m.0));
         let pose = w.store.require::<WorldPose>(e).0;
         Frame { pose, matrix }
     }
 }
 
-fn links(w: &World, e: Entity) -> Links {
+pub(super) fn links(w: &World, e: Entity) -> Links {
     w.store.get::<Links>(e).map_or_else(Links::default, |l| *l)
 }
 
@@ -824,9 +830,18 @@ fn walk(
     }
 }
 
-/// Writes a frame's world pose and matrix, or takes both off an entity with no
-/// transform.
+/// Writes a frame's world pose and matrix for a parented entity, or removes
+/// stale derived rows on a root or an entity with no transform.
 fn write(w: &mut World, e: Entity, frame: Option<Frame>) {
+    if links(w, e).parent.is_none() {
+        if w.store.own_has::<WorldPose>(e) {
+            w.store.remove::<WorldPose>(e);
+        }
+        if w.store.own_has::<WorldMatrix>(e) {
+            w.store.remove::<WorldMatrix>(e);
+        }
+        return;
+    }
     let Some(frame) = frame else {
         if w.hier.fault(HierFault::PoseOutlivesTransform) {
             return;
@@ -844,23 +859,26 @@ fn write(w: &mut World, e: Entity, frame: Option<Frame>) {
 
 /// The step after a tick, and after anything else that may have written a
 /// transform or a parent: recomputes, once each, the world poses of the
-/// subtrees under the roots of change.
+/// subtrees under the roots of change (LLP 1183.005 P2).
 ///
-/// A root of change is an entity whose transform was marked after `since` or
-/// whose parent changed, with no such ancestor. One in no relation is copied
-/// ([`copy`]). Each other root's subtree is composed from the world pose the step
-/// left on the nearest entity above it, so the work is one composition for each
-/// row written, and the ancestors read to find the roots ([`roots`]). Nothing is
-/// read when nothing changed.
+/// An entity with no parent keeps no stored `WorldPose` row: readers fall back
+/// to its `Transform`. Only entities in a relation (or just reparented) are
+/// walked, so a world with no parents finishes immediately.
 pub(crate) fn propagate(w: &mut World, since: Revision) {
     #[cfg(test)]
     if w.hier.old {
         return old_step::propagate(w, since);
     }
     let every = w.store.work().fault(Fault::PropagateEveryPose);
+    let walk_all =
+        w.hier.fault(HierFault::SearchRoots) || w.hier.fault(HierFault::RewriteMembership);
     let since = if every { Revision(0) } else { since };
-    let moved = w.store.changed_pages::<Transform>(since).next().is_some();
-    if !moved && w.hier.reparented.is_empty() {
+    if !every
+        && !walk_all
+        && w.hier.reparented.is_empty()
+        && w.store.own_pages::<Links>() == 0
+        && w.store.own_pages::<WorldPose>() == 0
+    {
         return;
     }
     let mut s = std::mem::take(&mut w.hier.scratch);
@@ -874,7 +892,11 @@ pub(crate) fn propagate(w: &mut World, since: Revision) {
     s.moved.extend(w.hier.reparented.drain(..).map(|e| e.index));
     crate::data::shared_sort_by_key_with(&mut s.moved, &mut s.sort, |&i| i as u64);
     s.moved.dedup();
-    copy(w, since, &mut s);
+    collect(w, since, every || walk_all, &mut s.left);
+    if s.left.is_empty() && s.moved.is_empty() {
+        w.hier.scratch = s;
+        return;
+    }
     union(&s.left, &s.moved, &mut s.set);
     roots(w, &s.set, true, &mut s.found);
     for &(root, above) in &s.found.roots {
@@ -892,56 +914,7 @@ pub(crate) fn propagate(w: &mut World, since: Revision) {
         write(w, e, frame);
     }
     place(w, &s.set, &s.found.roots, &s.moved);
-    for index in s.joined.drain(..) {
-        let e = w.store.at(index).expect("a copied row's entity is alive");
-        w.hier.count(|c| c.placed += 1);
-        w.store.insert(e, InHierarchy);
-    }
     w.hier.scratch = s;
-}
-
-/// Writes [`InHierarchy`] where a changed entity comes into the hierarchy or
-/// leaves it, and on each root of change whose parent changed, since what
-/// [`changed_subtrees`] reads of a moved subtree with no pose is that mark. The
-/// roots and the reparented are walked beside `set`, all in index order.
-fn place(w: &mut World, set: &[u32], roots: &[(Entity, Option<Entity>)], moved: &[u32]) {
-    let (search, mut r, mut m) = (w.hier.fault(HierFault::SearchRoots), 0, 0);
-    let rewrite = w.hier.fault(HierFault::RewriteMembership);
-    for &index in set {
-        let root = match search {
-            true => {
-                w.hier.count(|c| c.searches += 1);
-                roots.binary_search_by_key(&index, |(r, _)| r.index).is_ok()
-            }
-            false => {
-                let before = |(e, _): &(Entity, _)| e.index < index;
-                while roots
-                    .get(r)
-                    .inspect(|_| w.hier.count(|c| c.merged += 1))
-                    .is_some_and(before)
-                {
-                    r += 1;
-                }
-                roots.get(r).is_some_and(|(e, _)| e.index == index)
-            }
-        };
-        m += moved[m..].iter().take_while(|x| **x < index).count();
-        let reparented = moved.get(m) == Some(&index);
-        let Some(e) = w.store.at(index) else {
-            continue;
-        };
-        let placed = w.store.has::<Transform>(e) || links(w, e).parent.is_some();
-        let changed = placed != w.store.has::<InHierarchy>(e);
-        let roots_only = w.hier.fault(HierFault::PlaceRootsOnly);
-        if root && (reparented || rewrite) || changed && (root || !roots_only) {
-            match placed {
-                true => w.store.insert(e, InHierarchy),
-                false if w.store.remove::<InHierarchy>(e).is_none() => continue,
-                false => {}
-            }
-            w.hier.count(|c| c.placed += 1);
-        }
-    }
 }
 
 /// Gives every entity under a break the next serial: the requests are reduced to
@@ -1184,23 +1157,23 @@ pub(crate) fn check(w: &World, saved: &[(u32, Links)]) -> Result<(), (Entity, Li
     Ok(())
 }
 
-fn entity_key(e: &Entity) -> u64 {
-    ((e.index as u64) << 32) | e.generation as u64
-}
-
-/// Every world pose, or every matrix, computed again from the roots down.
+/// Every parented entity's world pose, or matrix, computed again from the roots down.
 fn rebuild(w: &mut World, poses: bool) {
-    let mut roots: Vec<Entity> = w.store.query::<&Transform>().iter().map(|r| r.0).collect();
-    roots.extend(w.store.query::<&Links>().iter().map(|r| r.0));
-    roots.retain(|e| links(w, *e).parent.is_none());
-    crate::data::shared_sort_by_key(&mut roots, entity_key);
-    roots.dedup();
+    let roots: Vec<Entity> = w
+        .store
+        .query::<&Links>()
+        .iter()
+        .filter_map(|(e, l)| (l.parent.is_none() && l.first.is_some()).then_some(e))
+        .collect();
     let (mut path, mut rows) = (Vec::new(), Vec::new());
     for root in roots {
         walk(w, root, ROOT, &mut path, &mut rows);
     }
     let flat = w.hier.fault(HierFault::RebuildFlat);
     for (e, frame) in rows {
+        if links(w, e).parent.is_none() {
+            continue;
+        }
         let Some(mut frame) = frame else {
             continue;
         };
@@ -1230,17 +1203,14 @@ impl Rebuild for WorldMatrix {
 }
 
 impl Rebuild for InHierarchy {
-    const READS: &'static [u64] = &[Transform::ID, Links::ID];
+    const READS: &'static [u64] = &[Links::ID];
     fn rebuild(w: &mut World, _: Cleared<'_>) {
-        let mut placed: Vec<Entity> = w.store.query::<&Transform>().iter().map(|r| r.0).collect();
-        placed.extend(
-            w.store
-                .query::<&Links>()
-                .iter()
-                .filter_map(|(e, l)| l.parent.map(|_| e)),
-        );
-        crate::data::shared_sort_by_key(&mut placed, entity_key);
-        placed.dedup();
+        let placed: Vec<Entity> = w
+            .store
+            .query::<&Links>()
+            .iter()
+            .filter_map(|(e, l)| l.parent.map(|_| e))
+            .collect();
         placed
             .into_iter()
             .for_each(|e| w.store.insert(e, InHierarchy));

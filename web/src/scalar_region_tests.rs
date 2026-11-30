@@ -85,3 +85,33 @@ component App
     )
     .unwrap();
 }
+
+#[test]
+fn scalar_script_falls_back_when_non_href_or_region_reads_url() {
+    let source = r#"routes nav
+  home "/" render=build
+    detail "/detail" render=request
+component App
+  state count = 0
+  action inc
+    count = count + 1
+  action follow(url: string)
+    nav = go(nav, url)
+  view
+    main navigationKey=`${top(nav).id}` navigate=follow
+      if top(nav).name == "home"
+        button press=inc
+          text `${count}`
+        text searchParam(top(nav), "q")
+        link href="/detail"
+          text "Detail"
+      else
+        text "Detail"
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    let runner = projection::boot(compiled.clone(), "/").unwrap();
+    assert!(script(&plan, &runner, false, None, false)
+        .unwrap()
+        .is_none());
+}

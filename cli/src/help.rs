@@ -43,10 +43,13 @@ pub fn verb(op: &OpSpec) -> String {
         op.description
     );
     let hosts = op.hosts.join(", ");
-    out.push_str(&match (op.hosts.is_empty(), op.engine) {
-        (true, false) => "Hosts: none; it takes no host.\n".to_string(),
-        (true, true) => "Hosts: the session's engine.\n".to_string(),
-        (false, engine) => {
+    out.push_str(&match (op.hosts.is_empty(), op.engine, op.host_optional) {
+        (true, false, _) => "Hosts: none; it takes no host.\n".to_string(),
+        (true, true, _) => "Hosts: the session's engine.\n".to_string(),
+        (false, false, true) => {
+            format!("Hosts: {hosts}; optional (with none, serves the app interactively).\n")
+        }
+        (false, engine, _) => {
             let none = [" it needs one", " or none, for the session's engine"][engine as usize];
             format!("Hosts: {hosts};{none}.\n")
         }

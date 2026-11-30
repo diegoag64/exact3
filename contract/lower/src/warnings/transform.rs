@@ -378,7 +378,8 @@ impl<'a> Walk<'a> {
             | Expr::Unary(_, e, _)
             | Expr::Some(e, _)
             | Expr::NamedArg(_, e, _)
-            | Expr::Typed(e, _, _) => self.collect_dependencies(e, out),
+            | Expr::Typed(e, _, _)
+            | Expr::ParseId { expr: e, .. } => self.collect_dependencies(e, out),
             Expr::Binary(_, a, b, _)
             | Expr::Let {
                 value: a, body: b, ..
@@ -391,7 +392,9 @@ impl<'a> Walk<'a> {
                     self.collect_dependencies(e, out);
                 }
             }
-            Expr::Call(_, items, _) | Expr::List(items, _) => {
+            Expr::Call(_, items, _)
+            | Expr::List(items, _)
+            | Expr::EnumVariant { args: items, .. } => {
                 for e in items {
                     self.collect_dependencies(e, out);
                 }
@@ -411,6 +414,12 @@ impl<'a> Walk<'a> {
             } => {
                 for e in [subject, some, none] {
                     self.collect_dependencies(e, out);
+                }
+            }
+            Expr::EnumMatch { subject, arms, .. } => {
+                self.collect_dependencies(subject, out);
+                for arm in arms {
+                    self.collect_dependencies(&arm.body, out);
                 }
             }
             Expr::Arrow { body, .. } => self.collect_dependencies(body, out),

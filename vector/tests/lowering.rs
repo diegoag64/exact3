@@ -150,3 +150,148 @@ fn baking_keeps_the_fixture_and_refuses_bound_geometry_before_publication() {
     assert!(refusal.contains("dynamic d"), "{refusal}");
     assert!(refusal.contains("literal"), "{refusal}");
 }
+
+#[test]
+fn wire_limits_are_refused_before_encoding_and_boundaries_round_trip() {
+    use exact_vector::record::{try_encode, Align, Cap, Join, Node, Record, Row, Shape};
+
+    // 1. Path segments: 65,536 segments refused; exact boundary 65,535 accepted with u16 count 65,535.
+    let path_source = |lines: usize| {
+        let mut d = String::with_capacity(6 + lines * 4);
+        d.push_str("M0 0");
+        for _ in 0..lines {
+            d.push_str("l1 0");
+        }
+        format!("component App\n  view\n    svg width=24 height=24\n      path d=\"{d}\"\n")
+    };
+    let over_path = contract::compile(&path_source(u16::MAX as usize)).unwrap();
+    let err = exact_vector::bake(&over_path).unwrap_err();
+    assert!(err.contains("65536 segments"), "{err}");
+
+    let max_path = contract::compile(&path_source(u16::MAX as usize - 1)).unwrap();
+    let (records, refusals) = lower_plan(&max_path, None);
+    assert_eq!(refusals, vec![]);
+    assert!(exact_vector::bake(&max_path).is_ok());
+    let encoded = try_encode(&records[0].record).unwrap();
+    // Header (6 bytes) + node header (4 bytes) + default fill paint (1 + 4 bytes) = 15 bytes before seg count.
+    assert_eq!(u16::from_le_bytes(encoded[15..17].try_into().unwrap()), u16::MAX);
+
+    // 2. Polygon segments (65,535 points + Close = 65,536 segments) refused.
+    let mut pts = String::with_capacity(u16::MAX as usize * 4);
+    for i in 0..u16::MAX as usize {
+        if i > 0 {
+            pts.push(' ');
+        }
+        pts.push_str("1,2");
+    }
+    let over_poly = contract::compile(&format!(
+        "component App\n  view\n    svg width=24 height=24\n      polygon points=\"{pts}\"\n"
+    ))
+    .unwrap();
+    let err = exact_vector::bake(&over_poly).unwrap_err();
+    assert!(err.contains("65536 segments"), "{err}");
+
+    // 3. Accessible label UTF-8 bytes: 65,536 refused; exact boundary 65,535 accepted.
+    let over_label = contract::compile(&format!(
+        "component App\n  view\n    svg width=24 height=24 aria-label=\"{}\"\n      rect width=4 height=4\n",
+        "a".repeat(u16::MAX as usize + 1)
+    ))
+    .unwrap();
+    let err = exact_vector::bake(&over_label).unwrap_err();
+    assert!(err.contains("accessible label is 65536 bytes"), "{err}");
+
+    let max_label = contract::compile(&format!(
+        "component App\n  view\n    svg width=24 height=24 aria-label=\"{}\"\n      rect width=4 height=4\n",
+        "a".repeat(u16::MAX as usize)
+    ))
+    .unwrap();
+    let (records, refusals) = lower_plan(&max_label, None);
+    assert_eq!(refusals, vec![]);
+    assert!(exact_vector::bake(&max_label).is_ok());
+    let encoded = try_encode(&records[0].record).unwrap();
+    assert_eq!(u16::from_le_bytes(encoded[6..8].try_into().unwrap()), u16::MAX);
+
+    // 4. Lowering refuses > 65,535 nodes and > 65,535 dynamic paint rows before emitting bytes.
+    let mut over_nodes =
+        contract::compile("component App\n  view\n    svg width=24 height=24\n      rect width=4 height=4\n").unwrap();
+    let rect_node = over_nodes.nodes.to_mut()[1].clone();
+    {
+        let nodes = over_nodes.nodes.to_mut();
+        nodes.reserve(u16::MAX as usize);
+        for order in 1..=(u16::MAX as u32) {
+            let mut copy = rect_node.clone();
+            copy.order = order;
+            nodes.push(copy);
+        }
+    }
+    let err = exact_vector::bake(&over_nodes).unwrap_err();
+    assert!(err.contains("more than 65535 nodes"), "{err}");
+
+    let mut over_rows = contract::compile(
+        "component App\n  state on = false\n  view\n    svg width=24 height=24\n      rect width=4 height=4 fill=(on ? \"red\" : \"blue\") stroke=(on ? \"blue\" : \"red\")\n",
+    )
+    .unwrap();
+    let dyn_rect = over_rows.nodes.to_mut()[1].clone();
+    {
+        let nodes = over_rows.nodes.to_mut();
+        // 32,768 nodes x 2 dynamic paint bindings each = 65,536 dynamic rows (within 65,535 node limit).
+        nodes.reserve(32_768);
+        for order in 1..32_768u32 {
+            let mut copy = dyn_rect.clone();
+            copy.order = order;
+            nodes.push(copy);
+        }
+    }
+    let err = exact_vector::bake(&over_rows).unwrap_err();
+    assert!(err.contains("more than 65535 dynamic paint rows"), "{err}");
+
+    // 5. Checked encoder refuses parent sentinel 0xffff collision and oversized tables directly.
+    let empty_group = Node { parent: None, transform: None, opacity: 1.0, shape: None };
+    let bad_parent = Record {
+        view_box: None,
+        align: Align::Fit(1, 1),
+        slice: false,
+        label: None,
+        nodes: vec![Node { parent: Some(u16::MAX), ..empty_group.clone() }],
+        rows: vec![],
+    };
+    assert!(try_encode(&bad_parent).unwrap_err().contains("0xffff"));
+
+    let bad_dashes = Record {
+        view_box: None,
+        align: Align::Fit(1, 1),
+        slice: false,
+        label: None,
+        nodes: vec![Node {
+            parent: None,
+            transform: None,
+            opacity: 1.0,
+            shape: Some(Shape {
+                geometry: Geometry::Rect { x: 0.0, y: 0.0, w: 4.0, h: 4.0, rx: 0.0, ry: 0.0 },
+                fill: Paint::None,
+                fill_opacity: 1.0,
+                even_odd: false,
+                stroke: Paint::Color { light: 0xff, dark: 0xff },
+                stroke_opacity: 1.0,
+                width: 1.0,
+                cap: Cap::Butt,
+                join: Join::Miter,
+                miter: 4.0,
+                dashes: vec![1.0; 256],
+                dash_offset: 0.0,
+            }),
+        }],
+        rows: vec![],
+    };
+    assert!(try_encode(&bad_dashes).unwrap_err().contains("256 entries"));
+
+    let too_many_rows = Record {
+        view_box: None,
+        align: Align::Fit(1, 1),
+        slice: false,
+        label: None,
+        nodes: vec![],
+        rows: vec![Row { site: 0, what: Dynamic::Fill }; u16::MAX as usize + 1],
+    };
+    assert!(try_encode(&too_many_rows).unwrap_err().contains("65536 dynamic paint rows"));
+}

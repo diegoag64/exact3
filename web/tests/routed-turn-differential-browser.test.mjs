@@ -18,6 +18,27 @@ test('a refused turn and a stale projection both survive shortest-prefix reducti
   expect(audit(known, [], 'routed-turn')).toHaveLength(4);
 });
 
+test('diagnosis reclassifies parameter-driven visit binding mismatches without throwing on own state', async () => {
+  const { diagnosis } = await import('./routed-turn-differential/run.mjs');
+  const routerWith = param => ({ tab: 'home', next: 2, tabs: [['home', [[0, 'home', '/', 'home', [], ''], [1, 'detail', '/detail/a', 'home', [param], '']]]] });
+  const answer = { url: '/detail/a', state: { cart: 0, own: 1 }, router: routerWith('a') };
+  const makeRow = cause => ({ fixture: 'f', mode: 'release', seed: 's', step: 0, prefix: [], cause, expected: 'a: 1', actual: 'b: 1' });
+
+  const sameOwn = { frames: [{ url: '/detail/a', state: { cart: 0, own: 1 }, router: routerWith('b') }] };
+  const classified = diagnosis(sameOwn, [answer])[0](makeRow('visit bindings'));
+  expect(classified.cause).toBe('cold stack binds wrong visit parameters');
+  expect(classified.observation).toBe('visit bindings');
+
+  const rebuiltClassified = diagnosis(sameOwn, [answer])[0](makeRow('cold rebuild / visit bindings'));
+  expect(rebuiltClassified.cause).toBe('cold stack binds wrong visit parameters');
+  expect(rebuiltClassified.observation).toBe('cold rebuild / visit bindings');
+
+  const diffOwn = { frames: [{ url: '/detail/a', state: { cart: 0, own: 0 }, router: routerWith('b') }] };
+  const preserved = diagnosis(diffOwn, [answer])[0](makeRow('visit bindings'));
+  expect(preserved.cause).toBe('visit bindings');
+  expect(preserved.observation).toBeUndefined();
+});
+
 test('generated routed turns agree with the runner except the awaited prefixes', async () => {
   const { run } = await import('./routed-turn-differential/run.mjs');
   const { seedJobs, verifySeeds } = await import('./routed-turn-differential/seeds.mjs');

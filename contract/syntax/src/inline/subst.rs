@@ -7,7 +7,7 @@
 //! apart — to `x@1`, a spelling no author can write — so an expression a
 //! parent passes in can never be captured by a child's `match` or `let`.
 
-use crate::ast::{Expr, Stmt, TemplatePart};
+use crate::ast::{EnumMatchArm, Expr, Stmt, TemplatePart};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -268,6 +268,65 @@ pub(super) fn subst_expr<T: SubstitutionValue>(e: &Expr, s: &mut Subst<'_, T>) -
                 var,
                 some,
                 none,
+                span: *span,
+            }
+        }
+        Expr::ParseId {
+            entity,
+            carrier,
+            expr,
+            span,
+        } => Expr::ParseId {
+            entity: entity.clone(),
+            carrier: *carrier,
+            expr: Box::new(subst_expr(expr, s)),
+            span: *span,
+        },
+        Expr::EnumVariant {
+            enum_name,
+            variant,
+            args,
+            span,
+        } => Expr::EnumVariant {
+            enum_name: enum_name.clone(),
+            variant: variant.clone(),
+            args: args.iter().map(|a| subst_expr(a, s)).collect(),
+            span: *span,
+        },
+        Expr::EnumMatch {
+            subject,
+            arms,
+            span,
+        } => {
+            let subject = Box::new(subst_expr(subject, s));
+            let arms = arms
+                .iter()
+                .map(|arm| {
+                    let bindings: Vec<String> = arm
+                        .bindings
+                        .iter()
+                        .map(|b| {
+                            s.enter(b, &|n| {
+                                occurs(&arm.body, n) || arm.bindings.iter().any(|q| q == n)
+                            })
+                        })
+                        .collect();
+                    let body = subst_expr(&arm.body, s);
+                    for _ in &arm.bindings {
+                        s.leave();
+                    }
+                    EnumMatchArm {
+                        qualifier: arm.qualifier.clone(),
+                        variant: arm.variant.clone(),
+                        bindings,
+                        body,
+                        span: arm.span,
+                    }
+                })
+                .collect();
+            Expr::EnumMatch {
+                subject,
+                arms,
                 span: *span,
             }
         }

@@ -11,7 +11,7 @@ fn reply(id: &str) -> crate::Outcome {
     })
 }
 #[test]
-fn late_refusal_keeps_published_seeks_consumed() {
+fn late_refusal_before_publish_restores_document_and_seeks() {
     let plan = contract::compile(LATE_SOURCE).unwrap();
     let locale = exact_plan::SlotsId(0);
     assert_eq!(plan.str(plan.slot(locale).name), "language");
@@ -29,32 +29,31 @@ fn late_refusal_keeps_published_seeks_consumed() {
         r.held_edges.push(list);
         let batch = r.batch;
         let fault = faults::arm(&mut r, "held_edge", 0);
-        if case == "action" {
-            let error = r.act("choose", vec![]).unwrap_err();
-            assert!(format!("{error:?}").contains("held_edge"));
-            let direction = r.kernel.node(list).unwrap().paragraph().direction;
-            assert_eq!(direction, exact_kernel::Direction::Rtl);
+        let published = |r: &Runner<_>| r.kernel.receipts().any(|rc| rc.batch == batch + 1);
+        let err = if case == "action" {
+            r.act("choose", vec![]).unwrap_err()
         } else {
             let ticket = r.take_requests()[0].ticket;
-            assert!(r.fulfill(ticket, reply("2")).unwrap().is_some());
-            assert!(r.journal().any(|s| s.contains("held_edge")));
-            check(
-                "reply_recovery_did_not_replay",
-                r.collections()[0].request <= 1,
-            );
-        }
-        assert_eq!(fault.borrow().hits, 1, "{case}");
-        check(
-            "published_before_refusal",
-            r.kernel
-                .receipts()
-                .any(|receipt| receipt.batch == batch + 1),
-        );
-        check("seek_consumed", r.into_view.is_empty());
+            r.fulfill(ticket, reply("2")).unwrap_err()
+        };
+        assert!(format!("{err:?}").contains("held_edge"));
+        let dir = r.kernel.node(list).unwrap().paragraph().direction;
+        assert_eq!(dir, exact_kernel::Direction::Ltr);
+        assert!(case == "action" || r.journal().any(|s| s.contains("held_edge")));
+        check("not_published", !published(&r));
+        check("no_refused_receipt", r.batch == batch);
+        check("prior_seek_kept", r.into_view.len() == 1);
+        check("held_edge_kept", r.held_edges == vec![list]);
         r.refusal_fault = None;
-        let request = r.collections()[0].request;
+        if case == "action" {
+            r.held_edges.clear();
+        }
         r.act("bump", vec![]).unwrap();
-        check("no_seek_replay", r.collections()[0].request == request);
+        let req = r.collections()[0].request;
+        check("recovery_seek_once", req == 1);
+        r.act("bump", vec![]).unwrap();
+        check("no_seek_replay", r.collections()[0].request == req);
+        assert!(fault.borrow().hits >= 1, "{case}");
     }
     qualify(failures, "");
 }

@@ -187,6 +187,7 @@ impl<D: DataSource> Runner<D> {
     ) -> Result<Advanced, RunnerError> {
         let view = feedback.view;
         let mut tree = self.tree.take().expect("booted");
+        let saved_last_work = tree.last_work;
         let mut ids = std::mem::take(&mut self.ids);
         // A report is its own transaction: refused, the lists are as they were.
         let mut turn = self.spare_turn.take().unwrap_or_default();
@@ -225,17 +226,20 @@ impl<D: DataSource> Runner<D> {
         };
         self.tree = Some(tree);
         self.ids = ids;
-        let ((changed, edge), ops, surfaces) = match updated {
+        let saved_shown = self.shown.clone();
+        let saved_renewed = self.renewed.clone();
+        let saved_notes = self.notes.clone();
+        let ((changed, edge), ops, surfaces, refused) = match updated {
             Ok((changed, ops, surfaces, notes, renewed, shown, refused)) => {
                 self.notes = notes;
                 self.renewed = renewed;
                 self.shown.extend(shown);
-                for (list, why) in refused {
-                    self.record_refusal(&list, why);
-                }
-                (changed, ops, surfaces)
+                (changed, ops, surfaces, refused)
             }
             Err(error) => {
+                if let Some(tree) = self.tree.as_mut() {
+                    tree.last_work = saved_last_work;
+                }
                 self.end_turn(turn, false);
                 return Err(error.into());
             }
@@ -248,21 +252,43 @@ impl<D: DataSource> Runner<D> {
             .iter()
             .any(|v| self.kernel.is_awaiting(*v));
         if changed || !ops.is_empty() || revealed {
-            match self.apply(ops) {
+            let prior_batch = self.batch;
+            let outer_turn = self.turn.replace(turn);
+            let applied = self.apply(ops);
+            let turn = self.turn.take().expect("installed");
+            self.turn = outer_turn;
+            match applied {
                 Ok(receipt) => {
                     self.publish_surfaces(surfaces);
                     result.receipts.push(Timed {
                         at_ms: self.now_ms,
                         receipt,
                     });
+                    for (list, why) in refused {
+                        self.record_refusal(&list, why);
+                    }
+                    self.end_turn(turn, true);
                 }
                 Err(error) => {
-                    self.end_turn(turn, false);
+                    let committed = self.batch != prior_batch;
+                    if !committed {
+                        self.shown = saved_shown;
+                        self.renewed = saved_renewed;
+                        self.notes = saved_notes;
+                        if let Some(tree) = self.tree.as_mut() {
+                            tree.last_work = saved_last_work;
+                        }
+                    }
+                    self.end_turn(turn, committed);
                     return Err(error);
                 }
             }
+        } else {
+            for (list, why) in refused {
+                self.record_refusal(&list, why);
+            }
+            self.end_turn(turn, true);
         }
-        self.end_turn(turn, true);
         // @ref LLP 1010 — a list on a route its stack keeps covered (a deep
         // link's root, a feed under a thread) is hidden and inert: its edge
         // waits, armed, for the route to show, so nothing is asked for a
@@ -364,25 +390,46 @@ impl<D: DataSource> Runner<D> {
         }
         let mut tree = self.tree.take().expect("booted");
         let mut ids = std::mem::take(&mut self.ids);
-        let shown = {
+        let mut turn = self.spare_turn.take().unwrap_or_default();
+        ids.mark(&mut turn);
+        let (turn, shown) = {
             let mut update = Update::new(self.env(&[], &[]), &self.sites, &mut ids);
             update.fonts = Some(self.fonts.clone());
+            update.turn = Some(turn);
             tree.show_collection(&mut update, view, offset);
-            update.shown
+            (update.turn.take().expect("given"), update.shown)
         };
         self.tree = Some(tree);
         self.ids = ids;
+        let saved_shown = self.shown.clone();
+        let saved_notes = self.notes.clone();
         self.shown.extend(shown);
         if (self.shown.revealed.iter()).any(|v| self.kernel.is_awaiting(*v)) {
-            match self.apply(Vec::new()) {
-                Ok(receipt) => result.receipts.push(Timed {
-                    at_ms: self.now_ms,
-                    receipt,
-                }),
+            let prior_batch = self.batch;
+            let outer_turn = self.turn.replace(turn);
+            let applied = self.apply(Vec::new());
+            let turn = self.turn.take().expect("installed");
+            self.turn = outer_turn;
+            match applied {
+                Ok(receipt) => {
+                    result.receipts.push(Timed {
+                        at_ms: self.now_ms,
+                        receipt,
+                    });
+                    self.end_turn(turn, true);
+                }
                 Err(error) => {
+                    let committed = self.batch != prior_batch;
+                    if !committed {
+                        self.shown = saved_shown;
+                        self.notes = saved_notes;
+                    }
+                    self.end_turn(turn, committed);
                     return Err(error);
                 }
             }
+        } else {
+            self.end_turn(turn, true);
         }
         Ok(result)
     }
@@ -393,23 +440,36 @@ impl<D: DataSource> Runner<D> {
         let Some(lists) = self.links.lists else {
             return Ok(());
         };
-        for view in std::mem::take(&mut self.held_edges) {
-            let tree = self.tree.as_ref().expect("booted");
-            if lists.mounted_collection(tree, view).is_none() {
-                continue;
+        let saved = self.held_edges.clone();
+        let result = (|| -> Result<(), RunnerError> {
+            for view in std::mem::take(&mut self.held_edges) {
+                let tree = self.tree.as_ref().expect("booted");
+                if lists.mounted_collection(tree, view).is_none() {
+                    continue;
+                }
+                if self.inactive(view) {
+                    self.held_edges.push(view);
+                } else {
+                    if let Some(turn) = self.turn.as_mut() {
+                        self.tree
+                            .as_mut()
+                            .expect("booted")
+                            .record_collection_in_turn(turn, view);
+                    }
+                    self.tree
+                        .as_mut()
+                        .expect("booted")
+                        .wake_collection_edge(view)?;
+                    #[cfg(test)]
+                    self.refusal_checkpoint("held_edge")?;
+                }
             }
-            if self.inactive(view) {
-                self.held_edges.push(view);
-            } else {
-                self.tree
-                    .as_mut()
-                    .expect("booted")
-                    .wake_collection_edge(view)?;
-                #[cfg(test)]
-                self.refusal_checkpoint("held_edge")?;
-            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.held_edges = saved;
         }
-        Ok(())
+        result
     }
     /// Called once per ordinary commit, after settlement. Follow targets across
     /// continuation tickets, discard unmounted owners, and wake each ready edge
@@ -418,20 +478,44 @@ impl<D: DataSource> Runner<D> {
         let Some(lists) = self.links.lists else {
             return Ok(());
         };
-        let tree = self.tree.as_mut().expect("booted");
-        for (view, targets) in std::mem::take(&mut self.deferred_edges) {
-            if lists.mounted_collection(tree, view).is_none() {
-                continue;
-            }
-            if self.pending.iter().any(|p| targets.contains(&p.target)) {
-                self.deferred_edges.push((view, targets));
-            } else {
-                tree.wake_collection_edge(view)?;
-                #[cfg(test)]
-                crate::instance::RefusalFault::check(&self.refusal_fault, "deferred_edge")?;
-            }
+        let local_turn = self.turn.is_none();
+        if local_turn {
+            self.turn = Some(self.spare_turn.take().unwrap_or_default());
         }
-        Ok(())
+        let saved = self.deferred_edges.clone();
+        let result = (|| -> Result<(), RunnerError> {
+            for (view, targets) in std::mem::take(&mut self.deferred_edges) {
+                let tree = self.tree.as_ref().expect("booted");
+                if lists.mounted_collection(tree, view).is_none() {
+                    continue;
+                }
+                if self.pending.iter().any(|p| targets.contains(&p.target)) {
+                    self.deferred_edges.push((view, targets));
+                } else {
+                    if let Some(turn) = self.turn.as_mut() {
+                        self.tree
+                            .as_mut()
+                            .expect("booted")
+                            .record_collection_in_turn(turn, view);
+                    }
+                    self.tree
+                        .as_mut()
+                        .expect("booted")
+                        .wake_collection_edge(view)?;
+                    #[cfg(test)]
+                    crate::instance::RefusalFault::check(&self.refusal_fault, "deferred_edge")?;
+                }
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.deferred_edges = saved;
+        }
+        if local_turn {
+            let turn = self.turn.take().expect("opened");
+            self.end_turn(turn, result.is_ok());
+        }
+        result
     }
 }
 
@@ -583,6 +667,7 @@ pub(super) fn scroll_margin(kernel: &exact_kernel::Kernel, view: ViewId) -> [f64
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::instance::collection::{ReorderProgress, RowMeasurement};
 
     #[test]
     pub(in crate::runner) fn ordinary_turn_wakes_each_edge_tail_once_per_collection() {
@@ -687,5 +772,225 @@ pub(super) mod tests {
         let advanced = runner.collection_feedback(report).unwrap();
         assert!(advanced.receipts.is_empty() && advanced.error.is_none());
         assert_eq!(runner.last_instance_work(), Default::default());
+    }
+
+    struct GroupData;
+    impl DataSource for GroupData {
+        fn query(&mut self, name: &str, _: &[Value]) -> Result<Value, DataError> {
+            match name {
+                "left" => Ok(Value::list(
+                    (0..30).map(|i| Value::str(&format!("l{i}"))).collect(),
+                )),
+                "right" => Ok(Value::list(
+                    (0..30).map(|i| Value::str(&format!("r{i}"))).collect(),
+                )),
+                _ => Err(DataError::UnknownSource(name.into())),
+            }
+        }
+    }
+
+    const GROUP_SOURCE: &str = r#"keyframes fade
+  0% opacity=0
+  100% opacity=1
+component App
+  state last = ""
+  resource leftRows = left() as shape string[]
+  resource rightRows = right() as shape string[]
+  action noop(item: string, before: option<string>)
+    last = item
+  view
+    column
+      list id="src" testId="src" virtualized=true estimated-item-height=20 height=100 reorderGroup="board" reorderdrop=noop
+        for x in leftRows key=x
+          column reorderFor="src" testId=`grip-${x}` height=20 animation="fade 1s" -exact-animation-trigger="view"
+            text x
+      list id="dst" testId="dst" virtualized=true estimated-item-height=20 height=100 reorderGroup="board" reorderdrop=noop
+        for x in rightRows key=x
+          column reorderFor="dst" testId=`grip-${x}` height=20
+            text x
+"#;
+
+    fn booted_grouped_preview() -> (Runner<GroupData>, ViewId, ViewId) {
+        let plan = contract::compile(GROUP_SOURCE).expect("compile");
+        let mut runner = Runner::boot(
+            plan,
+            GroupData,
+            Kernel::with_monospace(),
+            Default::default(),
+            "/",
+        )
+        .expect("boot");
+        for pass in 0..3 {
+            let grip_view = runner
+                .kernel
+                .find_first_by_test_id("grip-l0")
+                .and_then(|k| runner.kernel.node_by_key(k))
+                .map(|n| n.id);
+            let src_id = runner.collections()[0].view;
+            for list in runner.collections() {
+                let measurements = list
+                    .rows
+                    .iter()
+                    .map(|row| RowMeasurement {
+                        view: row.view,
+                        epoch: row.epoch,
+                        size: 20.0,
+                    })
+                    .collect();
+                runner
+                    .collection_feedback(CollectionFeedback {
+                        view: list.view,
+                        revision: list.revision,
+                        scroll_sequence: list.scroll_sequence + 1,
+                        offset: 0.0,
+                        port_main: 100.0,
+                        port_cross: 200.0,
+                        cross: 200.0,
+                        padding: [0.0, 0.0],
+                        measurements,
+                        focus_view: None,
+                        interaction_view: (pass == 2 && list.view == src_id)
+                            .then_some(grip_view)
+                            .flatten(),
+                    })
+                    .expect("measure");
+            }
+        }
+        let lists = runner.collections();
+        let src_view = lists[0].view;
+        let dst_view = lists[1].view;
+        let grip = runner
+            .kernel
+            .find_first_by_test_id("grip-l0")
+            .expect("grip-l0");
+        let binding = runner.reorder_binding(grip).expect("binding");
+        let src_geom = runner.reorder_geometry(binding.list).expect("src geom");
+        let token = runner
+            .begin_group_reorder(binding, src_geom, false)
+            .expect("begin")
+            .expect("started")
+            .token;
+        let dst_key = runner.kernel.node(dst_view).expect("dst node").key;
+        let dst_geom = runner.reorder_geometry(dst_key).expect("dst geom");
+        assert!(matches!(
+            runner
+                .preview_reorder_into(token, dst_key, dst_geom, 30.0)
+                .expect("preview"),
+            ReorderProgress::Accepted { .. }
+        ));
+        (runner, src_view, dst_view)
+    }
+
+    #[test]
+    fn collection_feedback_and_shown_roll_back_secondary_reorder_reconcile() {
+        // 1. collection_feedback_filled: scrolling src unmounts grip-l0, causing
+        //    reconcile_reorder inside apply() to close dst's incoming preview.
+        {
+            let (mut runner, src_view, dst_view) = booted_grouped_preview();
+            let before_batch = runner.batch;
+            let before_tree = runner.tree.as_ref().expect("tree").refusal_bytes();
+            let before_kernel = runner.kernel.export(None).expect("kernel");
+            let before_collections = runner.collections();
+            let before_reorder = runner.reorder_json();
+            let src = runner.collection(src_view).expect("src");
+
+            let fault = std::rc::Rc::new(std::cell::RefCell::new(crate::instance::RefusalFault {
+                point: "reconcile_reorder",
+                skip: 0,
+                hits: 0,
+                operations: Vec::new(),
+            }));
+            runner.refusal_fault = Some(fault.clone());
+
+            let fb = CollectionFeedback {
+                view: src.view,
+                revision: src.revision,
+                scroll_sequence: src.scroll_sequence + 1,
+                offset: 500.0,
+                port_main: 100.0,
+                port_cross: 200.0,
+                cross: 200.0,
+                padding: [0.0, 0.0],
+                measurements: src
+                    .rows
+                    .iter()
+                    .map(|row| RowMeasurement {
+                        view: row.view,
+                        epoch: row.epoch,
+                        size: 20.0,
+                    })
+                    .collect(),
+                focus_view: None,
+                interaction_view: None,
+            };
+            let err = runner.collection_feedback(fb.clone()).expect_err("refused");
+            assert!(format!("{err:?}").contains("reconcile_reorder"), "{err:?}");
+            assert!(fault.borrow().hits >= 1);
+
+            assert_eq!(runner.batch, before_batch);
+            assert_eq!(
+                runner.tree.as_ref().expect("tree").refusal_bytes(),
+                before_tree
+            );
+            assert_eq!(runner.kernel.export(None).expect("kernel"), before_kernel);
+            assert_eq!(runner.collections(), before_collections);
+            assert_eq!(runner.reorder_json(), before_reorder);
+            assert!(runner.collection(dst_view).is_some());
+
+            runner.refusal_fault = None;
+            let ok = runner.collection_feedback(fb).expect("retry succeeds");
+            assert!(!ok.receipts.is_empty());
+            assert!(before_reorder.contains("\"phase\":\"active\""));
+            assert!(runner.reorder_json().contains("\"phase\":\"cancelling\""));
+        }
+
+        // 2. collection_shown: revealing an awaiting row triggers apply(Vec::new()),
+        //    which reconciles a Holding grouped session by calling end_session on both src and dst.
+        {
+            let (mut runner, src_view, dst_view) = booted_grouped_preview();
+            {
+                let session = runner.reorder_session.as_deref_mut().expect("session");
+                session.phase = crate::instance::collection::ReorderPhase::Holding;
+                session.item = "missing".into();
+            }
+            let before_batch = runner.batch;
+            let before_tree = runner.tree.as_ref().expect("tree").refusal_bytes();
+            let before_kernel = runner.kernel.export(None).expect("kernel");
+            let before_collections = runner.collections();
+            let before_reorder = runner.reorder_json();
+            assert!(before_reorder.contains("\"phase\":\"holding\""));
+
+            let fault = std::rc::Rc::new(std::cell::RefCell::new(crate::instance::RefusalFault {
+                point: "reconcile_reorder",
+                skip: 0,
+                hits: 0,
+                operations: Vec::new(),
+            }));
+            runner.refusal_fault = Some(fault.clone());
+
+            // Offset 120 overlaps rows mounted ahead of the 0..100 port that started awaiting.
+            let err = runner
+                .collection_shown(src_view, 120.0)
+                .expect_err("refused");
+            assert!(format!("{err:?}").contains("reconcile_reorder"), "{err:?}");
+            assert!(fault.borrow().hits >= 1);
+
+            assert_eq!(runner.batch, before_batch);
+            assert_eq!(
+                runner.tree.as_ref().expect("tree").refusal_bytes(),
+                before_tree
+            );
+            assert_eq!(runner.kernel.export(None).expect("kernel"), before_kernel);
+            assert_eq!(runner.collections(), before_collections);
+            assert_eq!(runner.reorder_json(), before_reorder);
+            assert!(runner.collection(dst_view).is_some());
+
+            runner.refusal_fault = None;
+            let ok = runner
+                .collection_shown(src_view, 120.0)
+                .expect("retry succeeds");
+            assert!(!ok.receipts.is_empty());
+            assert!(runner.reorder_json().contains("\"phase\":\"settling\""));
+        }
     }
 }

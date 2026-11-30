@@ -611,7 +611,7 @@ pub fn select_dialog_carrier<S: Answering>(mut engine: Calling<S>) -> Result<Cal
 }
 
 #[cfg(exact_native)]
-mod dialogs {
+pub(crate) mod dialogs {
     use super::*;
 
     type DialogSession = Session<Selected<{ !cfg!(feature = "shown-archive") }, true>>;
@@ -620,7 +620,7 @@ mod dialogs {
         ($name:ident, $factory:ident, $measure:ty, $scroll:literal) => {
             #[cfg(not(exact_apple_canvas))]
             #[no_mangle]
-            unsafe extern "C" fn $name(
+            pub(crate) unsafe extern "C" fn $name(
                 bytes: *const u8,
                 len: usize,
                 id: u64,

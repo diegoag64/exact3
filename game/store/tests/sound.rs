@@ -681,3 +681,60 @@ fn seeded_current_copy_aliases_a_live_writer() {
         std::hint::black_box(held);
     });
 }
+
+#[test]
+fn an_unbounded_allocator_len_is_refused_before_allocating_slots() {
+    let mut w = Writer::new();
+    for word in [u32::MAX, 1, u32::MAX - 1, 1, 0] {
+        w.u32(word);
+    }
+    for rows in [64, 512] {
+        let kinds = vec![Kind::saved::<Place>(Place::ID, "Place", rows)];
+        let s = Store::new(rows, vec![(LIST, kinds)]);
+        let refused = s.decode_allocator(&mut Reader::new(w.as_bytes()));
+        assert_eq!(refusal(refused), "a generation for every entity ever made");
+        #[cfg(debug_assertions)]
+        assert_eq!(s.work().counters().pages_allocated(), 0);
+        assert_eq!(s.len(), 0);
+    }
+}
+
+#[test]
+fn multi_page_allocator_and_zero_sized_column_round_trip() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Tag;
+    impl Data for Tag {
+        fn encode(&self, _: &mut Writer) {}
+        fn decode(_: &mut Reader) -> Result<Self, DecodeError> {
+            Ok(Tag)
+        }
+        fn shape() -> Shape {
+            <() as Data>::shape()
+        }
+    }
+    component!(Tag, 0);
+    for rows in [64, 512] {
+        let count = rows + 188;
+        let kinds = || vec![Kind::saved::<Tag>(Tag::ID, "Tag", rows)];
+        let mut src = Store::new(rows, vec![(LIST, kinds())]);
+        for i in 0..count {
+            let e = src.spawn(());
+            if i % 2 == 0 {
+                src.insert(e, Tag);
+            }
+        }
+        let mut alloc = Writer::new();
+        src.encode_allocator(&mut alloc, Location::caller());
+        let mut col = Writer::new();
+        src.columns()[0].encode(&mut col, Location::caller());
+
+        let mut dst = Store::new(rows, vec![(LIST, kinds())]);
+        let mut cap = dst
+            .decode_allocator(&mut Reader::new(alloc.as_bytes()))
+            .expect("multi-page allocator decodes");
+        dst.decode_column(&mut cap, 0, &mut Reader::new(col.as_bytes()))
+            .expect("multi-page zero-sized column decodes");
+        dst.restore(&cap);
+        assert_eq!(dst.len() as usize, count);
+    }
+}

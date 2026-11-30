@@ -72,7 +72,7 @@ fn synchronous_find_drains_the_shown_input_queue() {
     assert_eq!(host.action(4, false, false), Some(Verdict::Queued));
     assert_eq!(host.state()[&0], 0);
     assert_eq!(
-        host.barrier(),
+        host.barrier_verdicts(),
         Ok(vec![Verdict::Accepted, Verdict::Accepted])
     );
     assert_eq!(host.state()[&0], 12);
@@ -878,10 +878,10 @@ fn drain_alike(model: &mut Model<Fixture>, engine: &mut Subject<'_>) {
 fn step_past_the_gate<E: Boundary>(engine: &mut Subject<'_, E>, command: Command) -> Response {
     let before = engine.observed.clone();
     let mut response = engine.model.step(command.clone());
-    if let Ok(verdict) = engine.drive(&command, &before, &response) {
-        response.verdict = verdict;
+    if let Ok(driven) = engine.drive(&command, &before, &response) {
+        response.verdict = driven.verdict();
     }
-    engine.project(&mut response);
+    engine.project(&mut response, &before, None);
     response
 }
 

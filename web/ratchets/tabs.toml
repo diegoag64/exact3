@@ -24,5 +24,7 @@
 # The selected editor settles against its starting binding and path refusals carry their code.
 # The mount check refuses late resource replies after retirement (+37 raw / +12 Brotli).
 # A refused resource commit returns its original verdict after settling the request (+17 raw / +20 Brotli).
-script = 40723
-script_brotli = 11301
+# The search field is bound and read, so the script links the single control writer in place of
+# the row text writer (LLP 1172.011.000 §7): +3148 raw, +845 Brotli.
+script = 43871
+script_brotli = 12146

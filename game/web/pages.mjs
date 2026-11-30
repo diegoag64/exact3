@@ -100,11 +100,11 @@ export function pageSeams(sources, game) {
   if (sources['./store.mjs']) seams.push(['./store.mjs', '/* PAGE_AWAY_ENABLED */ true', String(!!game.away)]);
   seams.push(['./worker.mjs', '/* PAGE_AWAY */ null', JSON.stringify(game.away ?? null)], ['./host.mjs', '/* PAGE_SAVE */', '']);
   if (game.away) seams[0][2] = `let frozen = false, ready = false;
-  const visibility = () => { if (ready) { if (document.hidden || frozen) release(); request('suspend', { value: document.hidden || frozen }).catch(failure); } };
+  const visibility = () => { if (ready) { if (document.hidden || frozen) release(); request('suspend', { value: resting() }).catch(failure); } };
   listen(document, 'visibilitychange', visibility);
   listen(document, 'freeze', () => { frozen = true; visibility(); });
   listen(document, 'resume', () => { frozen = false; visibility(); });\n  ` + setup;
-  if (game.away) seams.push(['./host.mjs', "listen(document, 'visibilitychange', () => { if (document.hidden) release(); request('suspend', { value: document.hidden }).catch(failure); });\n  if (document.hidden || workerOptions.hidden) await request('suspend', { value: document.hidden });", "ready = true; await request('suspend', { value: document.hidden || frozen });"]);
+  if (game.away) seams.push(['./host.mjs', 'const resting = () => suspended || document.hidden;', 'const resting = () => suspended || document.hidden || frozen;'], ['./host.mjs', "listen(document, 'visibilitychange', () => { if (document.hidden) release(); request('suspend', { value: resting() }).catch(failure); });\n  if (document.hidden || workerOptions.hidden) await request('suspend', { value: document.hidden });", "ready = true; await request('suspend', { value: resting() });"]);
   for (const [id, seam, text] of [...['./host.mjs', './worker.mjs'].map(id => [id, /\bLOOKS\b/g, String(!!game.looks)]), ...seams]) {
     if (typeof seam === 'string') assert.equal(sources[id].split(seam).length, 2, `${id} holds no single ${seam}; fix: write the seam once`);
     sources[id] = sources[id].replace(seam, () => text);

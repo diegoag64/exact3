@@ -874,30 +874,36 @@ impl Tree {
         view: ViewId,
         index: usize,
     ) -> Result<bool, InstanceError> {
-        let Some((list, frames)) = by_view(&mut self.children, view, &[]) else {
-            return Ok(false);
-        };
-        if list.index.key(index).is_none() {
+        if by_view(&mut self.children, view, &[])
+            .is_none_or(|(list, _)| list.index.key(index).is_none())
+        {
             return Ok(false);
         }
-        // Keyboard focus owns the next position. An earlier authored seek
-        // must not pull it back after a resize (including a zero-sized port).
-        let cancelled = list.end_into_view(IntoViewStatus::Cancelled);
-        if cancelled || list.correction.is_some() {
+        if let Some(turn) = u.turn.as_mut() {
+            self.record_collection_in_turn(turn, view);
+        }
+        let (list, frames) =
+            by_view(&mut self.children, view, &[]).expect("validated mounted list");
+        u.unrecorded(|u| {
+            // Keyboard focus owns the next position. An earlier authored seek
+            // must not pull it back after a resize (including a zero-sized port).
+            let cancelled = list.end_into_view(IntoViewStatus::Cancelled);
+            if cancelled || list.correction.is_some() {
+                list.correction = None;
+                advance(&mut list.revision)?;
+            }
+            if list.mounted.iter().any(|row| row.position == index) {
+                return Ok(true);
+            }
+            // This window is provisional. The host focuses its chosen descendant
+            // before reporting geometry; ordinary focus reveal sets the offset.
+            list.restored_at = None;
+            list.at_end = false;
+            list.admit(u, &frames, index, Align::Nearest, false, None)?;
             list.correction = None;
             advance(&mut list.revision)?;
-        }
-        if list.mounted.iter().any(|row| row.position == index) {
-            return Ok(true);
-        }
-        // This window is provisional. The host focuses its chosen descendant
-        // before reporting geometry; ordinary focus reveal sets the offset.
-        list.restored_at = None;
-        list.at_end = false;
-        list.admit(u, &frames, index, Align::Nearest, false, None)?;
-        list.correction = None;
-        advance(&mut list.revision)?;
-        Ok(true)
+            Ok(true)
+        })
     }
 
     /// Carry out one `scrollIntoView` (LLP 1070.000 §2): resolve the list,
@@ -916,29 +922,38 @@ impl Tree {
             ));
         }
         if let Some(view) = request.view {
+            if let Some(turn) = u.turn.as_mut() {
+                self.record_collection_in_turn(turn, view);
+            }
             let Some((list, frames)) = by_view(&mut self.children, view, &[]) else {
                 return Ok(IntoViewStatus::Refused(format!(
                     "view {view} is not a mounted virtualized list"
                 )));
             };
-            return Ok(list
-                .begin_request(u, &frames, request)?
+            return Ok(u
+                .unrecorded(|u| list.begin_request(u, &frames, request))?
                 .map_or_else(IntoViewStatus::Refused, |()| IntoViewStatus::Pending));
         }
         let mut found = Vec::new();
         lists(&mut self.children, (plan, u.sites), &[], &mut found);
         let Some(row) = &request.row else {
-            let Some((list, _, frames)) = found
+            let Some(target_view) = found
                 .into_iter()
                 .find(|(_, id, _)| id.as_deref() == Some(request.list.as_str()))
+                .map(|(list, _, _)| list.view)
             else {
                 return Ok(IntoViewStatus::Refused(format!(
                     "no virtualized list has id {}",
                     request.list
                 )));
             };
-            return Ok(list
-                .begin_request(u, &frames, request)?
+            if let Some(turn) = u.turn.as_mut() {
+                self.record_collection_in_turn(turn, target_view);
+            }
+            let (list, frames) =
+                by_view(&mut self.children, target_view, &[]).expect("resolved target list");
+            return Ok(u
+                .unrecorded(|u| list.begin_request(u, &frames, request))?
                 .map_or_else(IntoViewStatus::Refused, |()| IntoViewStatus::Pending));
         };
         // An inner list: the outer list whose rows hold lists with this id,
@@ -949,7 +964,7 @@ impl Tree {
         for (outer, _, frames) in found {
             match outer.inner_target(u, &frames, row, request)? {
                 Some(Ok(())) => {
-                    selected = Some((outer, frames));
+                    selected = Some(outer.view);
                     break;
                 }
                 Some(Err(e)) => {
@@ -958,7 +973,7 @@ impl Tree {
                 None => {}
             }
         }
-        let Some((outer, frames)) = selected else {
+        let Some(outer_view) = selected else {
             return Ok(IntoViewStatus::Refused(why.unwrap_or_else(|| {
                 format!(
                     "no virtualized list holds a row keyed {}",
@@ -966,9 +981,14 @@ impl Tree {
                 )
             })));
         };
+        if let Some(turn) = u.turn.as_mut() {
+            self.record_collection_in_turn(turn, outer_view);
+        }
+        let (outer, frames) =
+            by_view(&mut self.children, outer_view, &[]).expect("resolved outer list");
         let row_key = outer.resolve(row).expect("resolved");
         let align = outer.align_for(request);
-        outer.begin_into_view(u, &frames, &row_key, align, request.smooth, None)?;
+        u.unrecorded(|u| outer.begin_into_view(u, &frames, &row_key, align, request.smooth, None))?;
         // The outer list waits (§2.6): the inner part begins when the outer
         // row lands (`begin_inner`).
         if outer.request_waits() {
@@ -978,7 +998,7 @@ impl Tree {
             }
         }
         // `inner_target` found the list in the row before the outer list moved
-        let list = match outer.inner_list(u, &frames, &row_key, &request.list) {
+        let list = match u.unrecorded(|u| outer.inner_list(u, &frames, &row_key, &request.list)) {
             Ok((list, _)) => list.view,
             Err(why) => return Ok(IntoViewStatus::Refused(why)),
         };

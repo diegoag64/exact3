@@ -1,0 +1,16 @@
+[package]
+name = "exact-store-collection"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+description = "Collection engine vertical slice over store/api::Store: effective-row overlay, insert/patch/remove outbox, secondary indexes, counted prefixes, resident overflow, and atomic follower cursors (LLP 1192 D2)."
+
+[dependencies]
+exact-engine-wire = { path = "../../engine/wire" }
+exact-store-api = { path = "../api" }
+
+[dev-dependencies]
+exact-store-memory = { path = "../memory" }
+exact-store-sqlite = { path = "../sqlite" }
+tempfile = "3"

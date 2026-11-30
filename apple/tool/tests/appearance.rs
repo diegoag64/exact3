@@ -168,3 +168,409 @@ fn styled_hover_source() -> Result<PathBuf> {
 
 #[path = "appearance/paint.rs"]
 mod paint;
+
+#[test]
+#[ignore = "exercises SceneContent hitTest on navigation routes and modal sheets on an iOS simulator"]
+fn scene_content_hit_testing_on_routes_and_sheets() -> Result<()> {
+    let dir = root()
+        .join("target/scene-content-hit-probe")
+        .join(format!("{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let bundle = dir.join("HitProbe.app");
+    fs::create_dir_all(&bundle).map_err(|e| e.to_string())?;
+    fs::write(dir.join("Scene.h"), exact_scene::ADMISSION_HEADERS[0].0)
+        .map_err(|e| e.to_string())?;
+    fs::write(dir.join("Scene.swift"), exact_scene::ADMISSION_HEADERS[0].1)
+        .map_err(|e| e.to_string())?;
+
+    let bridge_h = r#"#include <stddef.h>
+#include <stdint.h>
+#include "Scene.h"
+const uint8_t *exact_snapshot_side_text(const void *s, uint32_t t, uint64_t k, size_t *n);
+"#;
+    let stubs_c = r#"#include "HitProbe.h"
+const uint8_t *exact_snapshot_side_text(const void *s, uint32_t t, uint64_t k, size_t *n) {
+    (void)s; (void)t; (void)k; *n = 0; return (const uint8_t *)"";
+}
+"#;
+    let id = "org.exact.scene-content-hit-probe".to_string();
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>HitProbe</string>
+<key>CFBundleIdentifier</key><string>{id}</string>
+<key>CFBundleName</key><string>HitProbe</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>MinimumOSVersion</key><string>16.0</string><key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+<key>UILaunchScreen</key><dict/>
+<key>UIApplicationSceneManifest</key><dict>
+  <key>UIApplicationSupportsMultipleScenes</key><false/>
+  <key>UISceneConfigurations</key><dict>
+    <key>UIWindowSceneSessionRoleApplication</key><array><dict>
+      <key>UISceneConfigurationName</key><string>Exact</string>
+      <key>UISceneClassName</key><string>UIWindowScene</string>
+      <key>UISceneDelegateClassName</key><string>HitProbe.SceneDelegate</string>
+    </dict></array>
+  </dict>
+</dict>
+</dict></plist>"#
+    );
+    fs::write(bundle.join("Info.plist"), plist).map_err(|e| e.to_string())?;
+    fs::write(dir.join("HitProbe.h"), bridge_h).map_err(|e| e.to_string())?;
+    fs::write(dir.join("stubs.c"), stubs_c).map_err(|e| e.to_string())?;
+
+    let probe_swift = r#"import UIKit
+
+func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -> String {
+    var count = 0
+    return String(decoding: UnsafeBufferPointer(start: read(&count), count: count), as: UTF8.self)
+}
+struct NativeTarget { var target: ExactSceneTarget }
+
+final class Snapshot {
+    let raw = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
+    deinit { raw.deallocate() }
+    var nodesMap: [UInt32: ExactSceneNode] = [:]
+    var parents: [UInt32: Int64] = [:]
+    var childrenMap: [UInt32: [UInt32]] = [:]
+    var effects: [UInt32: ExactSceneEffect] = [:]
+    var orderList: [UInt32] = []
+
+    var all: [UInt32] { orderList }
+    var order: [UInt32] { orderList }
+    func node(_ id: UInt32) -> ExactSceneNode? { nodesMap[id] }
+    func parent<T: BinaryInteger>(_ id: T) -> Int64 { parents[UInt32(id)] ?? -1 }
+    func children(_ id: UInt32) -> [UInt32] { childrenMap[id] ?? [] }
+    func role(_ id: UInt32) -> SceneRole { .none }
+    func name(_ id: UInt32) -> String { "" }
+    func text(_ id: UInt32) -> String { "" }
+    func font(_ id: UInt32) -> Float? { nil }
+    func inert(_ id: UInt32) -> Bool { false }
+    func subtree(_ roots: [UInt32]) -> [UInt32] { roots }
+    func nativeTarget(_ id: UInt32) -> NativeTarget? {
+        nodesMap[id].map { NativeTarget(target: ExactSceneTarget(revision: 1, node: id, generation: $0.generation)) }
+    }
+    func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
+        if table == .effect { return effects[id] as? T }
+        return nil
+    }
+    func add(_ id: UInt32, parent: Int64, kind: SceneKind, flags: UInt32, frame: CGRect,
+             opacity: Float? = nil, interactive: UInt32 = 1) {
+        nodesMap[id] = ExactSceneNode(node: id, generation: 1, kind: kind.rawValue, flags: flags,
+                                      x: Float(frame.minX), y: Float(frame.minY),
+                                      width: Float(frame.width), height: Float(frame.height),
+                                      children_offset: 0, children_count: 0)
+        parents[id] = parent
+        if parent >= 0 { childrenMap[UInt32(parent), default: []].append(id) }
+        if let opacity {
+            effects[id] = ExactSceneEffect(node: id, opacity: opacity, interactive: interactive, disabled_styled: 0)
+        }
+        orderList.append(id)
+    }
+}
+
+final class DialogStub {
+    func coversAccessibility(of controller: UIViewController?) -> Bool { false }
+    func hostController() -> UIViewController? { nil }
+}
+
+final class SessionView: UIView {
+    let identity: UInt64
+    var snapshot: Snapshot? = Snapshot()
+    var views: [UInt32: UIView] = [:]
+    var layers: [UInt32: CALayer] = [:]
+    var navigation: [UInt32: UINavigationController] = [:]
+    let dialogues = DialogStub()
+    var started = false
+
+    init(frame: CGRect, identity: UInt64) {
+        self.identity = identity
+        super.init(frame: frame)
+    }
+    required init?(coder: NSCoder) { fatalError("unused") }
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { sceneHit(self, point, event) }
+    func seeded(_ name: String) -> Bool { false }
+    func resize(_ frame: CGRect) -> Bool { self.frame = frame; return false }
+    func placement(_ id: UInt32) -> (UIView, CGRect)? { snapshot?.node(id).map { (self, $0.frame) } }
+    func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] { [] }
+    func refuse(_ message: String) {}
+    func platformFont(_ id: UInt32) -> UIFont { .preferredFont(forTextStyle: .body) }
+    func styleText(_ label: UILabel, _ id: UInt32) {}
+    func packedControlColour(_ light: UInt32, _ dark: UInt32) -> UIColor { packedColour(light, dark) }
+    @discardableResult func nativeInput(_ target: NativeTarget, _ event: SceneNativeEvent, value: String = "") -> Bool { true }
+
+    func open(_ location: String) {
+        guard !started else { return }
+        started = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { self.runHitChecks() }
+    }
+
+    private func center(of view: UIView, in window: UIWindow) -> CGPoint {
+        let r = view.convert(view.bounds, to: window)
+        return CGPoint(x: r.midX, y: r.midY)
+    }
+
+    private func mountControls(in content: SceneContent, base: UInt32, s: Snapshot) -> (SceneButton, UITextField, LinkTextControl, SceneButton, UILabel, SceneBox, SceneButton) {
+        let btn = SceneButton(type: .system)
+        btn.host = self; btn.tag = Int(base + 1)
+        btn.frame = CGRect(x: 20, y: 120, width: 200, height: 44)
+        btn.setTitle("Hidden Button", for: .normal)
+        s.add(base + 1, parent: Int64(base), kind: .button, flags: SceneFlag.pressable, frame: btn.frame, opacity: 0, interactive: 1)
+        views[base + 1] = btn
+        content.addSubview(btn)
+        applyNativeAppearance(base + 1)
+
+        let field = UITextField(frame: CGRect(x: 20, y: 180, width: 200, height: 44))
+        field.tag = Int(base + 2)
+        s.add(base + 2, parent: Int64(base), kind: .field, flags: SceneFlag.editable, frame: field.frame, opacity: 0, interactive: 1)
+        views[base + 2] = field
+        content.addSubview(field)
+        applyNativeAppearance(base + 2)
+
+        let link = LinkTextControl(frame: CGRect(x: 20, y: 240, width: 200, height: 44))
+        link.tag = Int(base + 3)
+        link.label.text = "Hidden Link"
+        s.add(base + 3, parent: Int64(base), kind: .text, flags: SceneFlag.pressable, frame: link.frame, opacity: 0, interactive: 1)
+        views[base + 3] = link
+        content.addSubview(link)
+        applyNativeAppearance(base + 3)
+
+        let underBtn = SceneButton(type: .system)
+        underBtn.host = self; underBtn.tag = Int(base + 4)
+        underBtn.frame = CGRect(x: 20, y: 300, width: 200, height: 44)
+        underBtn.setTitle("Underneath", for: .normal)
+        s.add(base + 4, parent: Int64(base), kind: .button, flags: SceneFlag.pressable, frame: underBtn.frame, opacity: 1, interactive: 1)
+        views[base + 4] = underBtn
+        content.addSubview(underBtn)
+        applyNativeAppearance(base + 4)
+
+        let hoverLabel = UILabel(frame: CGRect(x: 20, y: 300, width: 200, height: 44))
+        hoverLabel.tag = Int(base + 5); hoverLabel.text = "Hover Hint"
+        s.add(base + 5, parent: Int64(base), kind: .text, flags: SceneFlag.nativeHover, frame: hoverLabel.frame, opacity: 1, interactive: 1)
+        views[base + 5] = hoverLabel
+        content.addSubview(hoverLabel)
+        updateHover(hoverLabel, s.node(base + 5)!)
+        applyNativeAppearance(base + 5)
+
+        let blockedBox = SceneBox(frame: CGRect(x: 20, y: 360, width: 200, height: 80))
+        blockedBox.host = self; blockedBox.tag = Int(base + 6)
+        s.add(base + 6, parent: Int64(base), kind: .box, flags: 0, frame: blockedBox.frame, opacity: 1, interactive: 0)
+        views[base + 6] = blockedBox
+        content.addSubview(blockedBox)
+        applyNativeAppearance(base + 6)
+
+        let restoredBtn = SceneButton(type: .system)
+        restoredBtn.host = self; restoredBtn.tag = Int(base + 7)
+        restoredBtn.frame = CGRect(x: 10, y: 10, width: 120, height: 44)
+        restoredBtn.setTitle("Restored", for: .normal)
+        s.add(base + 7, parent: Int64(base + 6), kind: .button, flags: SceneFlag.pressable, frame: restoredBtn.frame, opacity: 1, interactive: 1)
+        views[base + 7] = restoredBtn
+        blockedBox.addSubview(restoredBtn)
+        applyNativeAppearance(base + 7)
+
+        return (btn, field, link, underBtn, hoverLabel, blockedBox, restoredBtn)
+    }
+
+    private func runHitChecks() {
+        var failures: [String] = []
+        func check(_ cond: Bool, _ msg: String) { if !cond { failures.append(msg) } }
+        guard let window = self.window, let s = self.snapshot,
+              let rootVC = window.rootViewController else {
+            writeResult(["window or root controller missing"])
+            return
+        }
+
+        // Case 1: Pushed UINavigationController route whose root view is SceneContent.
+        let routeVC = UIViewController()
+        let routeContent = SceneContent()
+        routeContent.host = self
+        routeContent.tag = 10
+        routeContent.backgroundColor = .systemBackground
+        routeVC.view = routeContent
+        s.add(10, parent: -1, kind: .box, flags: 0, frame: bounds)
+        let nav = UINavigationController(rootViewController: routeVC)
+        rootVC.addChild(nav)
+        addSubview(nav.view)
+        nav.view.frame = bounds
+        nav.didMove(toParent: rootVC)
+        navigation[10] = nav
+
+        let (rBtn, rField, rLink, rUnder, rHover, _, rRestored) = mountControls(in: routeContent, base: 10, s: s)
+        window.layoutIfNeeded()
+
+        check(rHover.isUserInteractionEnabled, "route setup: hover label should have interaction enabled")
+        let hitRouteBtn = window.hitTest(center(of: rBtn, in: window), with: nil)
+        check(hitRouteBtn === rBtn || hitRouteBtn?.isDescendant(of: rBtn) == true,
+              "route opacity=0 SceneButton unhittable: got \(String(describing: hitRouteBtn))")
+        let hitRouteField = window.hitTest(center(of: rField, in: window), with: nil)
+        check(hitRouteField === rField || hitRouteField?.isDescendant(of: rField) == true,
+              "route opacity=0 UITextField unhittable: got \(String(describing: hitRouteField))")
+        let hitRouteLink = window.hitTest(center(of: rLink, in: window), with: nil)
+        check(hitRouteLink === rLink || hitRouteLink?.isDescendant(of: rLink) == true,
+              "route opacity=0 LinkTextControl unhittable: got \(String(describing: hitRouteLink))")
+        let hitRouteUnder = window.hitTest(center(of: rHover, in: window), with: nil)
+        check(hitRouteUnder === rUnder || hitRouteUnder?.isDescendant(of: rUnder) == true,
+              "route hover UILabel swallowed touch instead of hitting button behind: got \(String(describing: hitRouteUnder))")
+        let hitRouteRestored = window.hitTest(center(of: rRestored, in: window), with: nil)
+        check(hitRouteRestored === rRestored || hitRouteRestored?.isDescendant(of: rRestored) == true,
+              "route pointer-events:auto child inside pointer-events:none parent unhittable: got \(String(describing: hitRouteRestored))")
+
+        // Case 2: Presented modal sheet whose root view is SceneContent mounted outside SessionView.
+        let sheetVC = UIViewController()
+        let sheetContent = SceneContent()
+        sheetContent.host = self
+        sheetContent.tag = 20
+        sheetContent.backgroundColor = .systemBackground
+        sheetVC.view = sheetContent
+        sheetVC.modalPresentationStyle = .pageSheet
+        s.add(20, parent: -1, kind: .box, flags: 0, frame: bounds)
+        let (sBtn, sField, sLink, sUnder, sHover, _, sRestored) = mountControls(in: sheetContent, base: 20, s: s)
+
+        rootVC.present(sheetVC, animated: false) {
+            window.layoutIfNeeded()
+            check(!sheetContent.isDescendant(of: self), "sheet setup: expected sheet outside SessionView")
+            let hitSheetBtn = window.hitTest(self.center(of: sBtn, in: window), with: nil)
+            check(hitSheetBtn === sBtn || hitSheetBtn?.isDescendant(of: sBtn) == true,
+                  "sheet opacity=0 SceneButton unhittable: got \(String(describing: hitSheetBtn))")
+            let hitSheetField = window.hitTest(self.center(of: sField, in: window), with: nil)
+            check(hitSheetField === sField || hitSheetField?.isDescendant(of: sField) == true,
+                  "sheet opacity=0 UITextField unhittable: got \(String(describing: hitSheetField))")
+            let hitSheetLink = window.hitTest(self.center(of: sLink, in: window), with: nil)
+            check(hitSheetLink === sLink || hitSheetLink?.isDescendant(of: sLink) == true,
+                  "sheet opacity=0 LinkTextControl unhittable: got \(String(describing: hitSheetLink))")
+            let hitSheetUnder = window.hitTest(self.center(of: sHover, in: window), with: nil)
+            check(hitSheetUnder === sUnder || hitSheetUnder?.isDescendant(of: sUnder) == true,
+                  "sheet hover UILabel swallowed touch instead of hitting button behind: got \(String(describing: hitSheetUnder))")
+            let hitSheetRestored = window.hitTest(self.center(of: sRestored, in: window), with: nil)
+            check(hitSheetRestored === sRestored || hitSheetRestored?.isDescendant(of: sRestored) == true,
+                  "sheet pointer-events:auto child unhittable: got \(String(describing: hitSheetRestored))")
+            self.writeResult(failures)
+        }
+    }
+
+    private func writeResult(_ failures: [String]) {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let data = try! JSONSerialization.data(withJSONObject: ["failures": failures])
+        try! data.write(to: docs.appendingPathComponent("result.json"), options: .atomic)
+    }
+}
+"#;
+    fs::write(dir.join("Probe.swift"), probe_swift).map_err(|e| e.to_string())?;
+
+    let sdk = exact_apple_tool::sdk_tool(
+        "xcrun",
+        &exact_apple_tool::strings(&["--sdk", "iphonesimulator", "--show-sdk-path"]),
+    )?;
+    let triple = "arm64-apple-ios16.0-simulator";
+    let stub_obj = dir.join("stubs.o");
+    exact_apple_tool::run(
+        "xcrun",
+        &[
+            "clang".into(),
+            "-isysroot".into(),
+            sdk.clone(),
+            "-target".into(),
+            triple.into(),
+            "-c".into(),
+            dir.join("stubs.c").display().to_string(),
+            "-I".into(),
+            dir.display().to_string(),
+            "-o".into(),
+            stub_obj.display().to_string(),
+        ],
+    )?;
+
+    let executable = bundle.join("HitProbe");
+    exact_apple_tool::run_swift(
+        &[
+            "swiftc".into(),
+            "-parse-as-library".into(),
+            "-sdk".into(),
+            sdk,
+            "-target".into(),
+            triple.into(),
+            "-swift-version".into(),
+            "5".into(),
+            "-module-name".into(),
+            "HitProbe".into(),
+            "-D".into(),
+            "NAVIGATION".into(),
+            "-D".into(),
+            "ALERTS".into(),
+            "-D".into(),
+            "APPEARANCE".into(),
+            "-D".into(),
+            "VISUAL_STYLE".into(),
+            "-D".into(),
+            "HOVER".into(),
+            "-D".into(),
+            "BUTTON".into(),
+            "-D".into(),
+            "HREFS".into(),
+            "-D".into(),
+            "FIELD".into(),
+            "-D".into(),
+            "DEVELOPMENT".into(),
+            "-import-objc-header".into(),
+            dir.join("HitProbe.h").display().to_string(),
+            dir.join("Scene.swift").display().to_string(),
+            root().join("apple/swift/App.swift").display().to_string(),
+            root().join("apple/swift/Style.swift").display().to_string(),
+            root()
+                .join("apple/swift/NativeAppearance.swift")
+                .display()
+                .to_string(),
+            root().join("apple/swift/Hover.swift").display().to_string(),
+            root()
+                .join("apple/swift/Button.swift")
+                .display()
+                .to_string(),
+            root().join("apple/swift/Href.swift").display().to_string(),
+            dir.join("Probe.swift").display().to_string(),
+            stub_obj.display().to_string(),
+            "-o".into(),
+            executable.display().to_string(),
+        ],
+        &dir,
+    )?;
+    exact_apple_tool::run(
+        "/usr/bin/codesign",
+        &[
+            "--force".into(),
+            "--sign".into(),
+            "-".into(),
+            bundle.display().to_string(),
+        ],
+    )?;
+
+    let product = build::Product {
+        bundle: bundle.clone(),
+        executable,
+        identifier: id,
+        executable_bytes: 0,
+        bundle_bytes: 0,
+        ledger: Default::default(),
+    };
+    let mut device = Simulator::named(&format!("hit-probe-{}", std::process::id()))?;
+    let outcome = (|| -> Result<()> {
+        device.install(&product)?;
+        let _ = fs::remove_file(device.documents(&product)?.join("result.json"));
+        let pid = device.start(&product, &[])?;
+        let record = device.tree(&product, "result.json", pid);
+        device.stop(pid)?;
+        let record = record?;
+        let failures = record["failures"].as_array().ok_or("missing failures")?;
+        assert!(
+            failures.is_empty(),
+            "SceneContent hit-testing probe failed: {failures:#?}"
+        );
+        Ok(())
+    })();
+    let deleted = device.delete();
+    let _ = fs::remove_dir_all(&dir);
+    outcome?;
+    deleted
+}

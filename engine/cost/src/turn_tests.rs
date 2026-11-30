@@ -73,7 +73,7 @@ impl Answering for Counted {
     fn land(&mut self, _: &Plan, _: Ticket, reply: Reply) -> Result<Outcome, String> {
         exact_engine_interim::http(reply)
     }
-    fn wrote(_: &mut Runner<Self>, _: &mut Vec<Write>) {}
+    fn wrote(_: &mut Runner<Self>, _: Verdict, _: &mut Vec<Write>) {}
 
     fn slot_encoding_counts(&self) -> Option<&Cell<[usize; 2]>> {
         Some(&self.0)

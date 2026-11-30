@@ -306,7 +306,7 @@ export async function heardChecks(browser, origin, served, only = []) {
     // The game runs on, raising cues: wait until the worklet played the ones delivered then, and read what it was delivered since.
     const read = plain(await evaluate(page, 'const c = await until(s.node.counts, c => arg.every(k => c.keys.includes(k)), 15000); return { played: c.keys, delivered: (await s.send({})).keys };', r.ledger.keys));
     assert(read.played.every(k => read.delivered.includes(k)), `and the worklet plays only keys delivered: ${JSON.stringify(read)}`);
-    assert.deepEqual((await listeners(page)).filter(l => /^window:(pointerdown|keydown)$/.test(l)), [], 'the gate, once served, holds no listener');
+    assert.deepEqual((await listeners(page)).filter(l => /^window:(pointerdown|pointerup|keydown)$/.test(l)), [], 'the gate, once served, holds no listener');
     return { ledger: { cues: r.ledger.cues, dropped: r.ledger.dropped }, openings: r.openings };
   });
   // 5c. Closing a page whose context waits for an animation frame that does not come (one stubbed for the check)
@@ -390,7 +390,7 @@ export async function heardChecks(browser, origin, served, only = []) {
     held.release('arrives');
     await page.waitForFunction(() => window.game);
     const r = await evaluate(page, 'return (await until(() => [s.context?.state, s.openings.length], ([state, n]) => state === \'running\' && n >= 1))[1];');
-    assert.deepEqual((await listeners(page)).filter(l => /^window:(pointerdown|keydown)$/.test(l)), [], 'the gate, open from the start, holds no listener');
+    assert.deepEqual((await listeners(page)).filter(l => /^window:(pointerdown|pointerup|keydown)$/.test(l)), [], 'the gate, open from the start, holds no listener');
     return { openings: r };
   });
   // 5b. The session's lifecycle is the sound's: its suspension, its closing, and an opening while hidden.

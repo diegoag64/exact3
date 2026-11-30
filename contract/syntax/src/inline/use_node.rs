@@ -435,6 +435,7 @@ fn prepare_use(node: &Node, subst: &mut Subst<'_, Expr>, ctx: &mut Ctx<'_>) -> O
                     .map(|(param, _, _)| param.clone())
                     .chain(a.params.iter().cloned())
                     .collect(),
+                requires: Vec::new(),
                 body: call_marked(with_captures(body, &held), &called),
                 span: a.span,
             },

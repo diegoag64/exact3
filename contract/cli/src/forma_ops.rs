@@ -3,7 +3,7 @@
 
 use exact_forma::Op;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 /// The wire's operations (D13's names, kebab-case; named fields), each with
 /// the file it edits (the design's own when unsaid). A `restore` is no
@@ -329,10 +329,10 @@ pub(crate) fn required(v: &Value, key: &str) -> Result<String, Value> {
 }
 
 /// A request's `files` (or `requires`), each path's digest as the client saw it.
-pub(crate) fn seen_files(request: &Value, key: &str) -> Result<HashMap<String, String>, Value> {
+pub(crate) fn seen_files(request: &Value, key: &str) -> Result<BTreeMap<String, String>, Value> {
     let bad = || json!({"message": format!("`{key}` is an object of digests")});
     match &request[key] {
-        Value::Null => Ok(HashMap::new()),
+        Value::Null => Ok(BTreeMap::new()),
         Value::Object(m) => m
             .iter()
             .map(|(k, v)| Ok((k.clone(), v.as_str().ok_or_else(bad)?.to_string())))
@@ -349,4 +349,24 @@ pub(crate) fn files_json(files: &[(String, String, String)]) -> Value {
             .map(|(p, _, d)| (p.clone(), json!(d)))
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seen_files_preserves_sorted_path_order() {
+        let req = json!({
+            "requires": {
+                "z.forma": "01",
+                "a.forma": "02",
+                "m.forma": "03",
+                "b.forma": "04"
+            }
+        });
+        let seen = seen_files(&req, "requires").unwrap();
+        let keys: Vec<&str> = seen.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["a.forma", "b.forma", "m.forma", "z.forma"]);
+    }
 }

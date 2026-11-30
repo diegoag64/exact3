@@ -577,8 +577,6 @@ pub(crate) fn apply_document(
     Ok(finish_document(arena, commit))
 }
 
-/// Private work retained until a logical document commit publishes once.
-/// The ordinary apply path keeps this on its stack; only continuation boxes it.
 #[derive(Debug)]
 pub(crate) struct DocumentCommit {
     receipt: CommitReceipt,
@@ -588,6 +586,7 @@ pub(crate) struct DocumentCommit {
     leavers: Vec<crate::handoff::Leaver>,
     pub(crate) failed: bool,
     pub(crate) language: Option<Box<str>>,
+    pub(crate) rollback: crate::kernel::document::RollbackSlot,
 }
 
 impl DocumentCommit {
@@ -605,12 +604,11 @@ impl DocumentCommit {
             leavers: Vec::new(),
             failed: false,
             language: None,
+            rollback: Default::default(),
         }
     }
 }
 
-/// Validate one phase before writes, then resolve its computed styles. No
-/// lifecycle finalization or receipt publication occurs at this boundary.
 pub(crate) fn continue_document(
     target: Target<'_>,
     ops: &[Op],
@@ -623,6 +621,7 @@ pub(crate) fn continue_document(
         #[cfg(exact_native)]
         None,
     )?;
+    commit.rollback.capture(target.arena, target.selectors);
     let Target {
         arena,
         layout,
@@ -895,11 +894,17 @@ pub(crate) fn continue_document(
                     let context = arena.default_context(slot);
                     let old: Vec<u32> = arena.children(slot).to_vec();
                     let retained: IdSet<u32> = new.iter().copied().collect();
+                    // The accent each child passed through under its old ancestors, kept
+                    // apart so a batch with no tint-role child allocates nothing for it.
+                    let mut accents: Vec<(u32, Option<crate::ColorValue>)> = Vec::new();
                     let detached: Vec<_> = old
                         .iter()
                         .copied()
                         .filter(|o| !retained.contains(o))
-                        .map(|o| (o, arena.computed_inherited(o), arena.default_context(o)))
+                        .map(|o| {
+                            accents.extend(inherited::enclosing_accent(arena, o).map(|a| (o, a)));
+                            (o, arena.computed_inherited(o), arena.default_context(o))
+                        })
                         .collect();
                     // Whether a grouped list's margins reach each box that
                     // arrives or leaves, read before any parent changes.
@@ -929,6 +934,7 @@ pub(crate) fn continue_document(
                         .filter(|n| arena.parent(*n) != Some(slot))
                         .map(|n| {
                             let before = arena.computed_inherited(n);
+                            accents.extend(inherited::enclosing_accent(arena, n).map(|a| (n, a)));
                             (n, before, arena.default_context(n))
                         })
                         .collect();
@@ -974,12 +980,22 @@ pub(crate) fn continue_document(
                     touched.push(arena.key(slot));
                     receipt.layout_invalidated = true;
                     defaults::changed(arena, layout, slot, context, touched, receipt);
+                    let mut accents = accents.into_iter().peekable();
                     for (orphan, before, context) in detached {
                         if matches!(arena.node_type(orphan), NodeType::Text | NodeType::Image) {
                             text_nodes.push(arena.key(orphan));
                         }
+                        let before_accent = accents.next_if(|a| a.0 == orphan).map(|a| a.1);
                         defaults::changed(arena, layout, orphan, context, touched, receipt);
-                        inherited_after_move(arena, layout, orphan, before, touched, receipt);
+                        inherited_after_move(
+                            arena,
+                            layout,
+                            orphan,
+                            before,
+                            before_accent,
+                            touched,
+                            receipt,
+                        );
                     }
                     for (m, before, context) in moved {
                         if arena.node_type(m) == NodeType::Image
@@ -988,8 +1004,17 @@ pub(crate) fn continue_document(
                         {
                             text_nodes.push(arena.key(m));
                         }
+                        let before_accent = accents.next_if(|a| a.0 == m).map(|a| a.1);
                         defaults::changed(arena, layout, m, context, touched, receipt);
-                        inherited_after_move(arena, layout, m, before, touched, receipt);
+                        inherited_after_move(
+                            arena,
+                            layout,
+                            m,
+                            before,
+                            before_accent,
+                            touched,
+                            receipt,
+                        );
                     }
                 }
                 Op::AttachRoot { id } => {
@@ -1344,6 +1369,7 @@ fn inherited_after_move(
     layout: &mut dyn LayoutMirror,
     slot: u32,
     before: InheritedStyle,
+    before_accent: Option<Option<crate::ColorValue>>,
     touched: &mut Vec<NodeKey>,
     receipt: &mut CommitReceipt,
 ) {
@@ -1355,7 +1381,10 @@ fn inherited_after_move(
     invalidate_text_sources(arena, slot);
     receipt.layout_invalidated |= crate::kernel::owner::moved(arena, layout, slot);
     let after = arena.computed_inherited(slot);
-    let changed = before.changed_mask(&after);
+    let mut changed = before.changed_mask(&after);
+    if before_accent != inherited::enclosing_accent(arena, slot) {
+        changed.set(crate::StyleId::AccentColor);
+    }
     if !changed.is_empty() {
         inherited_changed(arena, layout, slot, changed, receipt);
         touched.push(arena.key(slot));

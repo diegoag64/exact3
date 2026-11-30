@@ -8,13 +8,15 @@ function run(row) {
   if (row.script.refusal) return {refusal: row.script.refusal};
   const match = /^<script>([^]*?)<\/script>$/.exec(row.script.html);
   if (!match) throw new Error('expected one standalone script');
-  const field = {value: row.fieldBefore ?? '', addEventListener() {}};
+  // The control door asks whether the field is connected, enabled and as the document parsed it.
+  const cold = row.fieldBefore ?? '';
+  const field = {value: cold, defaultValue: cold, isConnected: true, matches: () => false, addEventListener() {}};
   const values = new Map(row.probes.map((id, index) => {
     const [type, value] = row.before[index];
     return [id, {firstChild: {data: type === 'number' && value === '-0' ? -0 : value}}];
   }));
   values.set(row.inputNode, field);
-  const root = {querySelector: selector => values.get(+selector.match(/"([0-9]+)"/)[1])};
+  const root = {contains: () => true, querySelector: selector => values.get(+selector.match(/"([0-9]+)"/)[1])};
   const document = {currentScript: {parentElement: root}};
   const reasons = [];
   const observeError = message => {

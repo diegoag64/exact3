@@ -9,6 +9,18 @@ impl<E: crate::Carries + Resolved + Provenance> state::State<E> {
             bounds,
         };
         let edit = matches!(op, BoardOp::Edit { .. });
+        if edit {
+            if let Some(app) = &self.app {
+                if contract::design_path(&app.join("app.contract")) != self.design {
+                    return Err(Refused::new(
+                        Code::EditRefused,
+                        "The selected design changed since launch. Reopen the app before editing.",
+                    ));
+                }
+            }
+            self.check_saved_design()
+                .map_err(|error| Refused::new(Code::EditRefused, error))?;
+        }
         let before = self
             .design
             .as_ref()
@@ -30,6 +42,7 @@ impl<E: crate::Carries + Resolved + Provenance> state::State<E> {
                 let written = std::fs::read(path)
                     .map_err(|e| Refused::new(Code::Malformed, e.to_string()))?;
                 self.kept = Some((self.kept.take().map_or(before, |k| k.0), written));
+                self.authored = self.app.as_deref().map(crate::authored::Sources::read);
             }
             self.journal_call(record);
         }

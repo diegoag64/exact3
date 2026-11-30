@@ -19,6 +19,7 @@ mod bound;
 mod candidate;
 #[cfg(test)]
 mod candidate_tests;
+mod canonical;
 pub mod collection;
 mod deps;
 mod document;
@@ -163,6 +164,7 @@ fn unlinked() -> InstanceError {
 
 pub(crate) mod errors;
 use errors::invalid;
+pub(crate) use errors::invalid_face;
 pub use errors::InstanceError;
 
 /// One realized node.
@@ -1289,13 +1291,6 @@ impl NodeInst {
         collection::work::retire_node(u, self);
         u.ops.push(Op::DestroyView { id: self.view });
     }
-}
-
-/// A face's colour that is no colour (LLP 1045.000 D2), as written; `then`
-/// says what is drawn instead.
-pub(crate) fn invalid_face(view: ViewId, text: String, then: &str) -> String {
-    let shown = serde_json::Value::String(text);
-    format!("view {view}: invalid atomFaces colour {shown}; {then}")
 }
 
 /// The root of the instance tree: the plan's top-level sites.

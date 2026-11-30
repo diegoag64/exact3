@@ -303,6 +303,9 @@ impl Shell {
             Reply::Called(_) => {
                 return Err("the shell issues no app calls: answer HTTP work".into())
             }
+            Reply::Durable(_) => {
+                return Err("the shell issues no durable work: answer HTTP work".into())
+            }
             #[cfg(exact_canvas_draw)]
             Reply::Drawn(_) => {
                 return Err("the shell issues no canvas draws: answer HTTP work".into())

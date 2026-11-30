@@ -229,6 +229,7 @@ pub fn check(
             events: depth.into(),
             cut: 0,
             merge: Merge::Path,
+            exact_degraded: vec![],
             varied: vec![],
             fixed: first.inputs.clone(),
             elapsed_ms: start.elapsed().as_millis() as u64,

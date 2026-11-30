@@ -1,4 +1,5 @@
 # Local constructor instructions initialize fresh arrays per activation.
+# Own-property validation in field() adds 10 raw / 6 Brotli bytes.
 [src3_constructors]
 # Replies check the connected mount before the ticket changes.
 raw = 12195

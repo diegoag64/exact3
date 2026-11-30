@@ -33,6 +33,7 @@ pub struct Ios {
     reinstalled: bool,
     retiring: Option<(String, i32)>,
     journal: Vec<replay::Entry>,
+    edits: Vec<replay::CheckpointEdit>,
     draft_key: String,
     carrier: Option<carrier::Carrier>,
     call_cursor: carrier::Exchange,
@@ -64,7 +65,8 @@ struct KeptPublication {
     applied_revision: u64,
 }
 
-/// The resident launch selects scoped replay only for a plan with an app carrier.
+/// Resident iOS launches use scoped candidate replay so failed reopens never disturb the
+/// live simulator process.
 pub struct ResidentIos(Ios);
 
 impl ResidentIos {
@@ -75,12 +77,7 @@ impl ResidentIos {
 
 impl From<Box<ResidentIos>> for exact_session_host::Launched {
     fn from(host: Box<ResidentIos>) -> Self {
-        let host = Box::new(host.0);
-        if host.carrier.is_some() {
-            Self::Scoped(host)
-        } else {
-            Self::Staged(host)
-        }
+        Self::Scoped(Box::new(host.0))
     }
 }
 
@@ -267,6 +264,7 @@ impl Ios {
             reinstalled: false,
             retiring: None,
             journal: vec![],
+            edits: vec![],
             draft_key,
             carrier,
             call_cursor: Default::default(),
@@ -560,14 +558,23 @@ impl Ios {
     }
     fn close(&mut self) -> Result<Answered, String> {
         self.stream = None;
-        let device = self.device.as_mut().ok_or("device already closed")?;
-        checked(device.delete())?;
         if let Some(carrier) = self.carrier.as_mut() {
             carrier.retire();
         }
-        fs::remove_file(&self.lease).map_err(|e| e.to_string())?;
+        let mut device = self.device.take().ok_or("device already closed")?;
+        let deleted = checked(device.delete());
+        if deleted.is_err() && !device.is_closed() {
+            self.device = Some(device);
+            return Err(deleted.unwrap_err());
+        }
+        let lease_removed = match fs::remove_file(&self.lease) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        };
         let _ = fs::remove_file(&self.socket);
-        self.device = None;
+        deleted?;
+        lease_removed?;
         Ok(Answered::Closed)
     }
     pub fn device_id(&self) -> Option<&str> {

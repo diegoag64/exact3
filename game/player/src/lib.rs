@@ -292,7 +292,10 @@ impl Player {
         if self.mixer.is_none() || self.counts[Count::Refusals as usize] > 0 {
             return false;
         }
-        let lead = self.arrived as i64 - self.next as i64;
+        let gap = |arrived: u64, next: u64| {
+            (arrived as i128 - next as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64
+        };
+        let lead = gap(self.arrived, self.next);
         if self.held || cfg!(exact_sound_seed = "wait") {
             return lead > 0 && self.tick(self.next + 1, true);
         }
@@ -301,10 +304,14 @@ impl Player {
             return false;
         }
         let error = self.delay as i64 - lead;
-        let (rate, hz, s) = (self.rate as u64, self.hz as u64, stretch(self.rate) as i64);
+        let (rate, hz, s) = (
+            self.rate as u128,
+            self.hz as u128,
+            stretch(self.rate) as i64,
+        );
         if error > RESYNC {
             // A whole tick's length, held: the tick itself waits for a later block.
-            let t = self.next;
+            let t = self.next as u128;
             self.add(Count::Resyncs, 1);
             let length = (t + 1) * rate / hz - t * rate / hz;
             return self.hold(length as i64) && self.tick(self.next, true);
@@ -352,7 +359,7 @@ impl Player {
             self.fade_in = s as u64;
         }
         // The error again: a skip moved the clock.
-        let error = self.delay as i64 - (self.arrived as i64 - self.next as i64);
+        let error = self.delay as i64 - gap(self.arrived, self.next);
         let adjust = match error {
             2.. => s,
             ..=-2 => -s,
@@ -362,7 +369,7 @@ impl Player {
             return false;
         }
         self.add(Count::Starved, (self.arrived <= self.next) as u64);
-        let lead = (self.arrived as i64 - self.next as i64).clamp(-8, 7);
+        let lead = gap(self.arrived, self.next).clamp(-8, 7);
         self.leads[(lead + 8) as usize] += 1;
         self.tick(self.next + 1, true)
     }

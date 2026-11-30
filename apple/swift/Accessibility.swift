@@ -84,6 +84,24 @@ import UIKit
       scene.node(id) != nil && !scene.inert(id)
         && !(accessHidden(id) && !seeded("hidden-reachable"))
     }
+    private func accessReachable(_ id: UInt32, in scene: Snapshot) -> Bool {
+      guard accessExposed(id, in: scene), !nativeDialogOwnsAccessibility(id) else { return false }
+      var parent = scene.parent(id)
+      while parent >= 0 {
+        let ancestor = UInt32(parent)
+        guard accessExposed(ancestor, in: scene), !nativeDialogOwnsAccessibility(ancestor),
+          !scene.role(ancestor).control
+        else { return false }
+        parent = scene.parent(ancestor)
+      }
+      return true
+    }
+    private func clearContainerElements(_ object: NSObject) {
+      object.accessibilityElements = nil
+      #if TEST_IDENTIFIERS
+        setContainerElements(object, nil, forAutomation: true)
+      #endif
+    }
     func accessValue(_ id: UInt32) -> Float { Float(authored(id)?.value ?? 0) / 1_000_000 }
     func progressType(_ n: ExactSceneNode) -> UIView.Type? {
       guard n.kind == SceneKind.progress.rawValue else { return nil }
@@ -119,16 +137,18 @@ import UIKit
       #if STATUS_ANNOUNCEMENTS
         if role == .status && name.isEmpty { view.accessibilityLabel = snapshot.text(id) }
       #endif
-      #if LANDMARKS
-        if role != .region && view.accessibilityContainerType == .landmark {
-          view.accessibilityContainerType = .none
-          view.accessibilityElements = nil
-        }
-      #endif
       if let access = role.access, !access.element {
-        view.isAccessibilityElement = seeded("container-swallows")
-        view.accessibilityContainerType = access.container
-        view.accessibilityViewIsModal = access.modal && !seeded("dialog-behind-reachable")
+        let silent = access.container == .none && access.traits.isEmpty && !access.modal
+        let active = !silent && !(access.named && name.isEmpty)
+        view.isAccessibilityElement = active ? seeded("container-swallows") : false
+        view.accessibilityContainerType = active ? access.container : .none
+        view.accessibilityViewIsModal =
+          active && access.modal && !seeded("dialog-behind-reachable")
+        if !active { clearContainerElements(view) }
+      } else {
+        view.accessibilityContainerType = .none
+        view.accessibilityViewIsModal = false
+        clearContainerElements(view)
       }
       #if !ACCESSIBILITY_HIDDEN
         view.accessibilityElementsHidden =
@@ -138,50 +158,23 @@ import UIKit
     }
     func accessibleTree(_ root: UInt32?, forAutomation: Bool = false) -> [Any] {
       guard let snapshot = snapshot else { return [] }
-      let content = accessContent(
-        root.map { [$0] } ?? snapshot.all.filter { snapshot.parent($0) < 0 }, within: root,
-        forAutomation: forAutomation)
-      let modal = content.last { ($0 as? NSObject)?.accessibilityViewIsModal == true }
-      if let modal = modal, !seeded("dialog-behind-reachable") { return [modal] }
-      return content
-    }
-    private func nativeDialogOwnsAccessibility(_ id: UInt32) -> Bool {
-      #if ALERTS
-        return dialogues.row(id)?.commanded == 1 && !seeded("closed-dialog-reachable")
-      #else
-        return false
-      #endif
-    }
-    private func accessContent(_ ids: [UInt32], within root: UInt32?, forAutomation: Bool) -> [Any]
-    {
-      guard let snapshot = snapshot else { return [] }
-      return ids.flatMap { id -> [Any] in
-        guard accessExposed(id, in: snapshot) else { return [] }
-        let role = snapshot.role(id)
-        let children = {
-          self.accessContent(snapshot.children(id), within: root, forAutomation: forAutomation)
-        }
-        if role == .status && seeded("omits-released-status") { return [] }
-        // UIKit owns the presented subtree. A sheet asks for its own contents.
-        if nativeDialogOwnsAccessibility(id) { return id == root ? children() : [] }
-        if role == .none {
-          #if TEST_IDENTIFIERS
-            if let identified = identifiedContainer(
-              id, forAutomation: forAutomation, children: children)
-            {
-              return identified
-            }
-          #endif
-          return children()
-        }
-        #if LANDMARKS
-          // https://developer.apple.com/documentation/uikit/uiaccessibilitycontainertype/landmark
-          if role == .region && seeded("region-flattens") { return children() }
-        #endif
-        if let access = role.access, !access.element {
-          let name = snapshot.name(id)
-          let silent = access.container == .none && access.traits.isEmpty && !access.modal
-          if silent || (access.named && name.isEmpty) {
+      let scoped = !seeded("dialog-behind-reachable")
+      var modal: Any?
+      func modalScoped(_ elements: [Any]) -> [Any] {
+        guard scoped,
+          let top = elements.last(where: { ($0 as? NSObject)?.accessibilityViewIsModal == true })
+        else { return elements }
+        return [top]
+      }
+      func accessContent(_ ids: [UInt32]) -> [Any] {
+        ids.flatMap { id -> [Any] in
+          guard accessExposed(id, in: snapshot) else { return [] }
+          let role = snapshot.role(id)
+          let children = { accessContent(snapshot.children(id)) }
+          if role == .status && seeded("omits-released-status") { return [] }
+          // UIKit owns the presented subtree. A sheet asks for its own contents.
+          if nativeDialogOwnsAccessibility(id) { return id == root ? children() : [] }
+          if role == .none {
             #if TEST_IDENTIFIERS
               if let identified = identifiedContainer(
                 id, forAutomation: forAutomation, children: children)
@@ -191,60 +184,98 @@ import UIKit
             #endif
             return children()
           }
-          if let view = views[id] {
-            #if TEST_IDENTIFIERS
-              setContainerElements(view, children(), forAutomation: forAutomation)
-            #else
-              view.accessibilityElements = children()
-            #endif
-            return [view]
-          }
-          guard let container = accessObject(id) else { return children() }
-          container.isAccessibilityElement = seeded("container-swallows")
-          container.accessibilityLabel = name
-          container.accessibilityTraits = access.traits
-          container.accessibilityContainerType = access.container
-          container.accessibilityViewIsModal = access.modal && !seeded("dialog-behind-reachable")
-          #if TEST_IDENTIFIERS
-            setContainerElements(container, children(), forAutomation: forAutomation)
-          #else
-            container.accessibilityElements = children()
+          #if LANDMARKS
+            // https://developer.apple.com/documentation/uikit/uiaccessibilitycontainertype/landmark
+            if role == .region && seeded("region-flattens") { return children() }
           #endif
-          return [container]
-        }
-        let element: NSObject
-        if let view = views[id] {
-          element = view
-        } else {
-          guard let synthesized = accessObject(id) else { return [] }
-          let state = accessState(id)
-          synthesized.isAccessibilityElement = true
-          synthesized.accessibilityLabel = snapshot.name(id)
-          #if STATUS_ANNOUNCEMENTS
-            if role == .status && synthesized.accessibilityLabel == "" {
-              synthesized.accessibilityLabel = snapshot.text(id)
+          if let access = role.access, !access.element {
+            let name = snapshot.name(id)
+            let silent = access.container == .none && access.traits.isEmpty && !access.modal
+            if silent || (access.named && name.isEmpty) {
+              #if TEST_IDENTIFIERS
+                if let identified = identifiedContainer(
+                  id, forAutomation: forAutomation, children: children)
+                {
+                  return identified
+                }
+              #endif
+              return children()
+            }
+            if let view = views[id] {
+              if view.accessibilityViewIsModal { modal = view }
+              let kids = modalScoped(children())
+              #if TEST_IDENTIFIERS
+                setContainerElements(view, kids, forAutomation: forAutomation)
+              #else
+                view.accessibilityElements = kids
+              #endif
+              return [view]
+            }
+            guard let container = accessObject(id) else { return children() }
+            container.isAccessibilityElement = seeded("container-swallows")
+            container.accessibilityLabel = name
+            container.accessibilityTraits = access.traits
+            container.accessibilityValue = nil
+            container.accessibilityContainerType = access.container
+            container.accessibilityViewIsModal = access.modal && !seeded("dialog-behind-reachable")
+            if container.accessibilityViewIsModal { modal = container }
+            let kids = modalScoped(children())
+            #if TEST_IDENTIFIERS
+              setContainerElements(container, kids, forAutomation: forAutomation)
+            #else
+              container.accessibilityElements = kids
+            #endif
+            return [container]
+          }
+          let element: NSObject
+          if let view = views[id] {
+            element = view
+          } else {
+            guard let synthesized = accessObject(id) else { return [] }
+            let state = accessState(id)
+            synthesized.isAccessibilityElement = true
+            synthesized.accessibilityLabel = snapshot.name(id)
+            #if STATUS_ANNOUNCEMENTS
+              if role == .status && synthesized.accessibilityLabel == "" {
+                synthesized.accessibilityLabel = snapshot.text(id)
+              }
+            #endif
+            synthesized.accessibilityTraits = (role.access?.traits ?? role.traits).union(
+              stateTraits(state))
+            synthesized.accessibilityValue =
+              role.access?.percent == true && state & SceneState.valued != 0
+              ? NumberFormatter.localizedString(
+                from: NSNumber(value: accessValue(id)), number: .percent)
+              : nil
+            synthesized.accessibilityContainerType = .none
+            synthesized.accessibilityViewIsModal = false
+            clearContainerElements(synthesized)
+            element = synthesized
+          }
+          #if TEST_IDENTIFIERS
+            if forAutomation && role.control {
+              setContainerElements(element, children(), forAutomation: true)
             }
           #endif
-          synthesized.accessibilityTraits = (role.access?.traits ?? role.traits).union(
-            stateTraits(state))
-          if role.access?.percent == true, state & SceneState.valued != 0 {
-            synthesized.accessibilityValue = NumberFormatter.localizedString(
-              from: NSNumber(value: accessValue(id)), number: .percent)
-          }
-          element = synthesized
+          #if STATUS_OBSERVATION
+            if role == .status && !forAutomation && seeded("duplicates-voiceover-status") {
+              return [element, element]
+            }
+          #endif
+          return [element] + (role.control ? [] : children())
         }
-        #if TEST_IDENTIFIERS
-          if forAutomation && role.control {
-            setContainerElements(element, children(), forAutomation: true)
-          }
-        #endif
-        #if STATUS_OBSERVATION
-          if role == .status && !forAutomation && seeded("duplicates-voiceover-status") {
-            return [element, element]
-          }
-        #endif
-        return [element] + (role.control ? [] : children())
       }
+      let content = accessContent(
+        root.map { [$0] } ?? snapshot.all.filter { snapshot.parent($0) < 0 })
+      if let modal = modal, scoped { return [modal] }
+      return content
+    }
+    private func nativeDialogOwnsAccessibility(_ id: UInt32) -> Bool {
+      #if ALERTS
+        return dialogues.row(id)?.commanded == 1 && !seeded("closed-dialog-reachable")
+      #else
+        return false
+      #endif
     }
     /// Keep the object that speaks for a viewless node across changes to its state.
     func accessObject(_ id: UInt32) -> UIAccessibilityElement? {
@@ -265,8 +296,7 @@ import UIKit
     func announceModal() {
       guard let snapshot = snapshot else { return }
       let open = snapshot.order.last {
-        snapshot.role($0).access?.modal == true && !nativeDialogOwnsAccessibility($0)
-          && !snapshot.inert($0) && accessState($0) & SceneState.hidden == 0
+        snapshot.role($0).access?.modal == true && accessReachable($0, in: snapshot)
       }
       guard open != openModal else { return }
       openModal = open

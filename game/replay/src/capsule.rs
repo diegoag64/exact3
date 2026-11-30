@@ -310,6 +310,13 @@ impl Capsule {
                 return Err(refusal::chain_differs());
             }
         }
+        crate::events::validate(
+            &h.input_shapes,
+            self.records
+                .iter()
+                .flat_map(|r| &r.frames)
+                .flat_map(Frame::events),
+        )?;
         Ok(())
     }
     /// Writes each boundary's chain again from the start, and returns the last.

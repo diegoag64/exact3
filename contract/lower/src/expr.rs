@@ -4,7 +4,7 @@
 //! (a re-inference at every node made deep expressions quadratic).
 
 use crate::{err, LowerError, Lowerer};
-use contract_syntax::{BinOp, Expr, Span, TemplatePart, UnOp};
+use contract_syntax::{BinOp, Expr, TemplatePart, UnOp};
 use contract_types::{Ref, Scope, Ty};
 use exact_plan::asm::Asm;
 use exact_plan::{Opcode, Stdlib};
@@ -184,51 +184,7 @@ fn emit(
             asm.simple(Opcode::Some);
             Ty::Option(Box::new(t))
         }
-        Expr::Template(parts, _) => {
-            // Component expansion can make every interpolated string literal.
-            // Reuse should then cost the same as spelling the final text once.
-            if parts.iter().all(|part| {
-                matches!(
-                    part,
-                    TemplatePart::Text(_) | TemplatePart::Expr(Expr::Str(..))
-                )
-            }) {
-                let text: String = parts
-                    .iter()
-                    .map(|part| match part {
-                        TemplatePart::Text(text) | TemplatePart::Expr(Expr::Str(text, _)) => {
-                            text.as_str()
-                        }
-                        _ => unreachable!(),
-                    })
-                    .collect();
-                asm.str(l.b.str(&text));
-                return Ok(Ty::String);
-            }
-            let mut first = true;
-            for p in parts {
-                match p {
-                    TemplatePart::Text(t) => {
-                        let id = l.b.str(t);
-                        asm.str(id);
-                    }
-                    TemplatePart::Expr(x) => {
-                        if !compile(l, asm, x, scope, locals)?.is_string() {
-                            asm.call(Stdlib::ToString);
-                        }
-                    }
-                }
-                if !first {
-                    asm.simple(Opcode::Concat);
-                }
-                first = false;
-            }
-            if parts.is_empty() {
-                let id = l.b.str("");
-                asm.str(id);
-            }
-            Ty::String
-        }
+        Expr::Template(parts, _) => compile_template(l, asm, parts, scope, locals)?,
         Expr::Ident(name, span) => match scope.lookup(name) {
             Some((Ref::Slot(i), t)) => {
                 asm.load_slot(l.slots[i as usize]);
@@ -318,123 +274,42 @@ fn emit(
                 }
             }
         }
-        Expr::Binary(op, a, b, _) => {
-            match op {
-                BinOp::And | BinOp::Or => {
-                    // Short-circuit: evaluate `a`; if it decides, keep it.
-                    compile(l, asm, a, scope, locals)?;
-                    let end = asm.label();
-                    let other = asm.label();
-                    // Stack: [a]. Duplicate by re-evaluating is wrong (effects are none, but cost);
-                    // instead branch on a copy via BindLocal/LoadLocal.
-                    asm.bind_local();
-                    asm.load_local(*locals);
-                    if *op == BinOp::And {
-                        asm.jump_if_false(other);
-                    } else {
-                        asm.simple(Opcode::Not);
-                        asm.jump_if_false(other);
-                    }
-                    asm.drop_local();
-                    compile(l, asm, b, scope, locals)?;
-                    asm.jump(end);
-                    asm.place(other);
-                    asm.load_local(*locals);
-                    asm.drop_local();
-                    asm.place(end);
-                    Ty::Bool
-                }
-                _ => {
-                    let ta = compile(l, asm, a, scope, locals)?;
-                    let tb = compile(l, asm, b, scope, locals)?;
-                    asm.simple(match op {
-                        BinOp::Add if ta.is_string() => Opcode::Concat,
-                        BinOp::Add => Opcode::Add,
-                        BinOp::Sub => Opcode::Sub,
-                        BinOp::Mul => Opcode::Mul,
-                        BinOp::Div => Opcode::Div,
-                        BinOp::Rem => Opcode::Rem,
-                        BinOp::Eq => Opcode::Eq,
-                        BinOp::Ne => Opcode::Ne,
-                        BinOp::Lt => Opcode::Lt,
-                        BinOp::Le => Opcode::Le,
-                        BinOp::Gt => Opcode::Gt,
-                        BinOp::Ge => Opcode::Ge,
-                        BinOp::And | BinOp::Or => unreachable!(),
-                    });
-                    match op {
-                        BinOp::Add if ta.is_string() && tb.is_string() => Ty::String,
-                        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
-                            if ta == Ty::Number && tb == Ty::Number =>
-                        {
-                            Ty::Number
-                        }
-                        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
-                            Ty::Unknown
-                        }
-                        _ => Ty::Bool,
-                    }
-                }
-            }
+        Expr::Binary(op, a, b, _) => compile_binary(l, asm, *op, a, b, scope, locals)?,
+        Expr::Ternary(c, a, b, _) => compile_ternary(l, asm, e, c, a, b, scope, locals)?,
+        Expr::ParseId {
+            entity,
+            carrier,
+            expr,
+            ..
+        } => {
+            compile(l, asm, expr, scope, locals)?;
+            Ty::Id(entity.clone(), *carrier)
         }
-        Expr::Ternary(c, a, b, _) => {
-            compile(l, asm, c, scope, locals)?;
-            let otherwise = asm.label();
-            let end = asm.label();
-            asm.jump_if_false(otherwise);
-            let ta = compile(l, asm, a, scope, locals)?;
-            asm.jump(end);
-            asm.place(otherwise);
-            let tb = compile(l, asm, b, scope, locals)?;
-            asm.place(end);
-            ta.unify(&tb).unwrap_or(Ty::Unknown)
-        }
+        Expr::EnumVariant {
+            enum_name,
+            variant,
+            args,
+            span,
+        } => crate::tagged_enums::compile_variant(
+            l, asm, enum_name, variant, args, *span, scope, locals,
+        )?,
+        Expr::EnumMatch {
+            subject,
+            arms,
+            span,
+        } => crate::tagged_enums::compile_match(
+            l, asm, e, subject, arms, *span, scope, locals,
+        )?,
         Expr::Match {
             subject,
             var,
             some,
             none,
             ..
-        } => {
-            let bound_ty = match compile(l, asm, subject, scope, locals)? {
-                Ty::Option(t) => *t,
-                _ => Ty::Unknown,
-            };
-            let is_none = asm.label();
-            let end = asm.label();
-            asm.jump_if_none(is_none);
-            asm.simple(Opcode::Unwrap);
-            asm.bind_local();
-            let index = *locals;
-            *locals += 1;
-            let mut inner = scope.clone();
-            inner.push(vec![(var.clone(), Ref::Local(index as u32), bound_ty)]);
-            let ta = compile(l, asm, some, &inner, locals)?;
-            *locals -= 1;
-            asm.drop_local();
-            asm.jump(end);
-            asm.place(is_none);
-            asm.simple(Opcode::Pop);
-            let tb = compile(l, asm, none, scope, locals)?;
-            asm.place(end);
-            ta.unify(&tb).unwrap_or(Ty::Unknown)
-        }
+        } => compile_opt_match(l, asm, subject, var, some, none, scope, locals)?,
         Expr::Let {
             name, value, body, ..
-        } => {
-            // Evaluated once, then read from the locals stack, as an inline
-            // `match` binds its value.
-            let ty = compile(l, asm, value, scope, locals)?;
-            asm.bind_local();
-            let index = *locals;
-            *locals += 1;
-            let mut inner = scope.clone();
-            inner.push_let(name, index as u32, ty);
-            let ty = compile(l, asm, body, &inner, locals)?;
-            *locals -= 1;
-            asm.drop_local();
-            ty
-        }
+        } => compile_let(l, asm, name, value, body, scope, locals)?,
         Expr::Typed(value, ty, span) => {
             let t = compile(l, asm, value, scope, locals)?;
             contract_types::ascribe(&t, value, ty, &l.types.shapes, *span, scope).map_err(|e| LowerError {
@@ -453,6 +328,58 @@ fn emit(
     })
 }
 
+// Keep `compile`'s stack frame small for deeply nested expression trees in debug builds.
+#[inline(never)]
+fn compile_template(
+    l: &mut Lowerer<'_>,
+    asm: &mut Asm,
+    parts: &[TemplatePart],
+    scope: &Scope,
+    locals: &mut u16,
+) -> Result<Ty, LowerError> {
+    // Component expansion can make every interpolated string literal.
+    // Reuse should then cost the same as spelling the final text once.
+    if parts.iter().all(|part| {
+        matches!(
+            part,
+            TemplatePart::Text(_) | TemplatePart::Expr(Expr::Str(..))
+        )
+    }) {
+        let text: String = parts
+            .iter()
+            .map(|part| match part {
+                TemplatePart::Text(text) | TemplatePart::Expr(Expr::Str(text, _)) => text.as_str(),
+                _ => unreachable!(),
+            })
+            .collect();
+        asm.str(l.b.str(&text));
+        return Ok(Ty::String);
+    }
+    let mut first = true;
+    for p in parts {
+        match p {
+            TemplatePart::Text(t) => {
+                let id = l.b.str(t);
+                asm.str(id);
+            }
+            TemplatePart::Expr(x) => {
+                if !compile(l, asm, x, scope, locals)?.is_string() {
+                    asm.call(Stdlib::ToString);
+                }
+            }
+        }
+        if !first {
+            asm.simple(Opcode::Concat);
+        }
+        first = false;
+    }
+    if parts.is_empty() {
+        let id = l.b.str("");
+        asm.str(id);
+    }
+    Ok(Ty::String)
+}
+
 // Calls keep their argument and diagnostic temporaries off other expression frames.
 #[inline(never)]
 fn compile_call(
@@ -460,10 +387,13 @@ fn compile_call(
     asm: &mut Asm,
     name: &str,
     args: &[Expr],
-    span: Span,
+    span: contract_syntax::Span,
     scope: &Scope,
     locals: &mut u16,
 ) -> Result<Ty, LowerError> {
+    if name == "formatId" && !l.fns.contains_key(name) {
+        return crate::tagged_enums::compile_format_id(l, asm, args, span, scope, locals);
+    }
     if name == "path" && !l.fns.contains_key(name) {
         let template = l.path_expr(args, span, scope)?;
         return compile(l, asm, &template, scope, locals);
@@ -501,7 +431,7 @@ fn compile_call(
                     "lower-failed",
                     format!("`{target}` is not a resource or mutation"),
                     span,
-                );
+                )
             }
         }
         if name == "failed" {
@@ -541,7 +471,7 @@ fn compile_call(
                     "lower-pending",
                     format!("`{target}` is not a resource or a mutation"),
                     span,
-                );
+                )
             }
         };
         return Ok(Ty::Bool);
@@ -562,12 +492,13 @@ fn compile_call(
             );
         }
         let base = *locals;
-        for a in args {
-            compile(l, asm, a, scope, locals)?;
+        let param_tys = l.types.shapes.fns[name].0.clone();
+        for (a, want) in args.iter().zip(&param_tys) {
+            let have = compile(l, asm, a, scope, locals)?;
+            crate::tagged_enums::coerce_id(asm, &have, want);
             asm.bind_local();
             *locals += 1;
         }
-        let param_tys = &l.types.shapes.fns[name].0;
         let mut inner = Scope::default();
         inner.push(
             f.params
@@ -666,6 +597,177 @@ fn compile_call(
     })
 }
 
+#[inline(never)]
+fn compile_binary(
+    l: &mut Lowerer<'_>,
+    asm: &mut Asm,
+    op: BinOp,
+    a: &Expr,
+    b: &Expr,
+    scope: &Scope,
+    locals: &mut u16,
+) -> Result<Ty, LowerError> {
+    match op {
+        BinOp::And | BinOp::Or => {
+            // Short-circuit: evaluate `a`; if it decides, keep it.
+            compile(l, asm, a, scope, locals)?;
+            let end = asm.label();
+            let other = asm.label();
+            // Stack: [a]. Duplicate by re-evaluating is wrong (effects are none, but cost);
+            // instead branch on a copy via BindLocal/LoadLocal.
+            asm.bind_local();
+            asm.load_local(*locals);
+            if op == BinOp::And {
+                asm.jump_if_false(other);
+            } else {
+                asm.simple(Opcode::Not);
+                asm.jump_if_false(other);
+            }
+            asm.drop_local();
+            compile(l, asm, b, scope, locals)?;
+            asm.jump(end);
+            asm.place(other);
+            asm.load_local(*locals);
+            asm.drop_local();
+            asm.place(end);
+            Ok(Ty::Bool)
+        }
+        _ => {
+            let ta = compile(l, asm, a, scope, locals)?;
+            let cross_a_to_str = matches!(op, BinOp::Eq | BinOp::Ne)
+                && matches!(ta, Ty::Id(_, contract_syntax::IdCarrier::Number))
+                && matches!(
+                    contract_types::infer(b, scope, &l.types.shapes),
+                    Ok(Ty::Id(_, contract_syntax::IdCarrier::String))
+                );
+            if cross_a_to_str {
+                asm.call(Stdlib::ToString);
+            }
+            let tb = compile(l, asm, b, scope, locals)?;
+            if matches!(op, BinOp::Eq | BinOp::Ne)
+                && matches!(ta, Ty::Id(_, contract_syntax::IdCarrier::String))
+                && matches!(tb, Ty::Id(_, contract_syntax::IdCarrier::Number))
+            {
+                asm.call(Stdlib::ToString);
+            }
+            asm.simple(match op {
+                BinOp::Add if ta.is_string() => Opcode::Concat,
+                BinOp::Add => Opcode::Add,
+                BinOp::Sub => Opcode::Sub,
+                BinOp::Mul => Opcode::Mul,
+                BinOp::Div => Opcode::Div,
+                BinOp::Rem => Opcode::Rem,
+                BinOp::Eq => Opcode::Eq,
+                BinOp::Ne => Opcode::Ne,
+                BinOp::Lt => Opcode::Lt,
+                BinOp::Le => Opcode::Le,
+                BinOp::Gt => Opcode::Gt,
+                BinOp::Ge => Opcode::Ge,
+                BinOp::And | BinOp::Or => unreachable!(),
+            });
+            Ok(match op {
+                BinOp::Add if ta.is_string() && tb.is_string() => Ty::String,
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+                    if ta == Ty::Number && tb == Ty::Number =>
+                {
+                    Ty::Number
+                }
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => Ty::Unknown,
+                _ => Ty::Bool,
+            })
+        }
+    }
+}
+
+#[inline(never)]
+fn compile_ternary(
+    l: &mut Lowerer<'_>,
+    asm: &mut Asm,
+    e: &Expr,
+    c: &Expr,
+    a: &Expr,
+    b: &Expr,
+    scope: &Scope,
+    locals: &mut u16,
+) -> Result<Ty, LowerError> {
+    compile(l, asm, c, scope, locals)?;
+    let want = contract_types::infer(e, scope, &l.types.shapes).ok();
+    let otherwise = asm.label();
+    let end = asm.label();
+    asm.jump_if_false(otherwise);
+    let ta = compile(l, asm, a, scope, locals)?;
+    if let Some(w) = &want {
+        crate::tagged_enums::coerce_id(asm, &ta, w);
+    }
+    asm.jump(end);
+    asm.place(otherwise);
+    let tb = compile(l, asm, b, scope, locals)?;
+    if let Some(w) = &want {
+        crate::tagged_enums::coerce_id(asm, &tb, w);
+    }
+    asm.place(end);
+    Ok(want.unwrap_or_else(|| ta.unify(&tb).unwrap_or(Ty::Unknown)))
+}
+
+#[inline(never)]
+fn compile_opt_match(
+    l: &mut Lowerer<'_>,
+    asm: &mut Asm,
+    subject: &Expr,
+    var: &str,
+    some: &Expr,
+    none: &Expr,
+    scope: &Scope,
+    locals: &mut u16,
+) -> Result<Ty, LowerError> {
+    let bound_ty = match compile(l, asm, subject, scope, locals)? {
+        Ty::Option(t) => *t,
+        _ => Ty::Unknown,
+    };
+    let is_none = asm.label();
+    let end = asm.label();
+    asm.jump_if_none(is_none);
+    asm.simple(Opcode::Unwrap);
+    asm.bind_local();
+    let index = *locals;
+    *locals += 1;
+    let mut inner = scope.clone();
+    inner.push(vec![(var.to_owned(), Ref::Local(index as u32), bound_ty)]);
+    let ta = compile(l, asm, some, &inner, locals)?;
+    *locals -= 1;
+    asm.drop_local();
+    asm.jump(end);
+    asm.place(is_none);
+    asm.simple(Opcode::Pop);
+    let tb = compile(l, asm, none, scope, locals)?;
+    asm.place(end);
+    Ok(ta.unify(&tb).unwrap_or(Ty::Unknown))
+}
+
+#[inline(never)]
+fn compile_let(
+    l: &mut Lowerer<'_>,
+    asm: &mut Asm,
+    name: &str,
+    value: &Expr,
+    body: &Expr,
+    scope: &Scope,
+    locals: &mut u16,
+) -> Result<Ty, LowerError> {
+    // Evaluated once, then read from the locals stack, as an inline
+    // `match` binds its value.
+    let ty = compile(l, asm, value, scope, locals)?;
+    asm.bind_local();
+    let index = *locals;
+    *locals += 1;
+    let mut inner = scope.clone();
+    inner.push_let(name, index as u32, ty);
+    let ty = compile(l, asm, body, &inner, locals)?;
+    *locals -= 1;
+    asm.drop_local();
+    Ok(ty)
+}
+
 /// `Shape(field=expr, …)` or `Shape(base, field=expr, …)` (LLP 1035.005.000
 /// D3), checked already: each field's value in declaration order, then
 /// `Record`. A copy binds its base once as a local and reads each field it
@@ -678,10 +780,7 @@ fn record(
     scope: &Scope,
     locals: &mut u16,
 ) -> Result<Ty, LowerError> {
-    let fields: Vec<String> = l.types.shapes.map[shape]
-        .iter()
-        .map(|(f, _)| f.clone())
-        .collect();
+    let fields: Vec<(String, Ty)> = l.types.shapes.map[shape].clone();
     let base = match contract_types::records::base(args) {
         Some(b) => {
             compile(l, asm, b, scope, locals)?;
@@ -691,14 +790,15 @@ fn record(
         }
         None => None,
     };
-    for (i, field) in fields.iter().enumerate() {
+    for (i, (field, want_ty)) in fields.iter().enumerate() {
         let named = args.iter().find_map(|a| match a {
             Expr::NamedArg(n, value, _) if n == field => Some(value.as_ref()),
             _ => None,
         });
         match (named, base) {
             (Some(value), _) => {
-                compile(l, asm, value, scope, locals)?;
+                let have = compile(l, asm, value, scope, locals)?;
+                crate::tagged_enums::coerce_id(asm, &have, want_ty);
             }
             (None, Some(local)) => {
                 asm.load_local(local);

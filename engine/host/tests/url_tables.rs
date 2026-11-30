@@ -127,12 +127,12 @@ component Home
                     .filter_map(|s| s.strip_prefix(':'))
                     .map(|name| Param {
                         name,
-                        kind: Kind::Text,
+                        kind: exact_location::Kind::Text,
                         required: true,
                     })
                     .chain(plan.query_params.iter().map(|q| Param {
                         name: plan.str(q.name),
-                        kind: Kind::Text,
+                        kind: exact_location::Kind::Text,
                         required: false,
                     }))
                     .collect()

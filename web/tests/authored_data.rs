@@ -957,8 +957,9 @@ fn publish_data_browser_fixtures(root: &Path, development: bool) {
         );
         if name.ends_with("window-input") {
             let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+            // The control writer owns the windowed field, and no second writer is beside it.
             assert!(
-                html.contains("!row.windowDraft"),
+                html.contains("function controlPublish(") && !html.contains("windowDraft"),
                 "{name}: windowed input writer"
             );
         }

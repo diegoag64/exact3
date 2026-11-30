@@ -90,6 +90,47 @@ fn generator_compares_committed_bytes_and_preserves_checkout() {
 }
 
 #[test]
+fn generator_compares_working_tree_snapshot_across_uncommitted_changes() {
+    let repo = Repo::new();
+    repo.write("table.txt", "v1\n");
+    repo.write("generated.txt", "v1\n");
+    repo.write(
+        "loop/tables/revision.toml",
+        "[[generator]]\nname = \"fixture\"\ncommand = [\"cp\", \"table.txt\", \"generated.txt\"]\noutputs = [\"generated.txt\"]\n",
+    );
+    repo.commit();
+    assert!(check(&options(&repo)).unwrap().passed);
+
+    // 1. Hand-edited uncommitted output must fail with generator-drift.
+    repo.write("generated.txt", "hand-edited\n");
+    let drifted = check(&options(&repo)).unwrap();
+    assert!(
+        !drifted.passed && drifted.by_category.get("generator-drift") == Some(&1),
+        "{drifted:?}"
+    );
+
+    // 2. Uncommitted updated input table + matching regenerated output must pass.
+    repo.write("table.txt", "v2\n");
+    repo.write("generated.txt", "v2\n");
+    let updated = check(&options(&repo)).unwrap();
+    assert!(updated.passed, "{updated:?}");
+
+    // 3. Newly added uncommitted output (not in HEAD) passes when matching and drifts when absent.
+    repo.write(
+        "loop/tables/revision.toml",
+        "[[generator]]\nname = \"fixture\"\ncommand = [\"sh\", \"-c\", \"cp table.txt generated.txt && cp table.txt generated2.txt\"]\noutputs = [\"generated.txt\", \"generated2.txt\"]\n",
+    );
+    let missing = check(&options(&repo)).unwrap();
+    assert!(
+        !missing.passed && missing.by_category.get("generator-drift") == Some(&1),
+        "{missing:?}"
+    );
+    repo.write("generated2.txt", "v2\n");
+    let added = check(&options(&repo)).unwrap();
+    assert!(added.passed, "{added:?}");
+}
+
+#[test]
 fn builtins_report_categories_without_matched_text() {
     let patterns = Patterns::load(None).unwrap();
     let text = [
@@ -461,4 +502,43 @@ fn repository_discovery_counts_owner_and_cargo_input_probes() {
         start.elapsed()
     );
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn seeded_new_package_substitute_in_runtime_is_refused() {
+    let repo = Repo::new();
+    repo.write("packages/geolocation/src/lib.rs", "const PKG: &str = \"@exact/geolocation\";\n");
+    repo.write("apps/demo/app.contract", "use read from \"@exact/geolocation\"\n");
+    repo.write("runner/src/process.rs", "const LEGACY: &str = \"@exact/geolocation\";\n");
+    let clean = check(&options(&repo)).unwrap();
+    assert!(
+        !clean.by_category.contains_key("package-substitute"),
+        "packages, apps and the frozen legacy allowlist must pass: {clean:?}"
+    );
+
+    repo.write("engine/src/door.rs", "const BAD: &str = \"@exact/geolocation\";\n");
+    repo.write("apple/src/host.swift", "final class AgentStore {}\n");
+    repo.write("runner/src/new_sub.rs", "const BAD: &str = \"@exact/recording\";\n");
+    repo.write(
+        "runner/src/process.rs",
+        "const LEGACY: &str = \"@exact/geolocation\";\nstruct AgentCalendar;\n",
+    );
+    let seeded = check(&options(&repo)).unwrap();
+    assert!(!seeded.passed);
+    assert_eq!(seeded.by_category.get("package-substitute"), Some(&4), "{seeded:?}");
+    for expected in [
+        "engine/src/door.rs",
+        "apple/src/host.swift",
+        "runner/src/new_sub.rs",
+        "runner/src/process.rs",
+    ] {
+        assert!(
+            seeded
+                .findings
+                .iter()
+                .any(|f| f.file == expected && f.category == "package-substitute"),
+            "missing package-substitute finding for {expected}: {:?}",
+            seeded.findings
+        );
+    }
 }

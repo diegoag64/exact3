@@ -30,6 +30,120 @@ pub struct Owner {
     pub life: Life,
 }
 
+/// Recursive component instance identity mapped to `Owner { kind: Component }`
+/// (LLP 1191 S0, consumed by LLP 1192 S1).
+///
+/// Distinctness is conditional on the caller supplying distinct
+/// `(parent_instance, use_or_slot_site, keyed_row_path, mount_incarnation)`
+/// inputs (such as a distinct `use_or_slot_site`, loop `row_key`, or
+/// `mount_incarnation` for repeated slot fills or remounts). `owner_key`
+/// applies deterministic length-prefixed 64-bit structural framing (not a
+/// cryptographic hash).
+#[derive(
+    Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub struct InstanceKey {
+    pub parent_instance: OwnerId,
+    pub use_or_slot_site: u32,
+    pub keyed_row_path: Vec<String>,
+    pub mount_incarnation: u64,
+}
+
+impl InstanceKey {
+    pub fn new(
+        parent_instance: OwnerId,
+        use_or_slot_site: u32,
+        keyed_row_path: Vec<String>,
+        mount_incarnation: u64,
+    ) -> Self {
+        Self {
+            parent_instance,
+            use_or_slot_site,
+            keyed_row_path,
+            mount_incarnation,
+        }
+    }
+
+    /// Derives a nested component or repeated slot-fill instance key under
+    /// `child_parent_instance`, appending `row_key` when inside a keyed loop.
+    /// When `row_key` is `None`, the parent's `keyed_row_path` is inherited
+    /// unchanged; callers distinguish repeated unkeyed placements via
+    /// `use_or_slot_site` or `mount_incarnation`.
+    pub fn child(
+        &self,
+        child_parent_instance: OwnerId,
+        use_or_slot_site: u32,
+        row_key: Option<String>,
+        mount_incarnation: u64,
+    ) -> Self {
+        let mut keyed_row_path = self.keyed_row_path.clone();
+        if let Some(key) = row_key {
+            keyed_row_path.push(key);
+        }
+        Self {
+            parent_instance: child_parent_instance,
+            use_or_slot_site,
+            keyed_row_path,
+            mount_incarnation,
+        }
+    }
+
+    /// Deterministic domain-separated 64-bit owner key with length-prefixed
+    /// segment framing so `["a", "bc"]` and `["ab", "c"]` never alias.
+    pub fn owner_key(&self) -> u64 {
+        fn mix_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+            for &b in bytes {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            h
+        }
+        let mut h = 0xcbf29ce484222325_u64;
+        h = mix_bytes(h, b"exact.instance-key.v1\0");
+        h = mix_bytes(h, &self.parent_instance.to_le_bytes());
+        h = mix_bytes(h, &self.use_or_slot_site.to_le_bytes());
+        h = mix_bytes(h, &(self.keyed_row_path.len() as u64).to_le_bytes());
+        for segment in &self.keyed_row_path {
+            h = mix_bytes(h, &(segment.len() as u64).to_le_bytes());
+            h = mix_bytes(h, segment.as_bytes());
+        }
+        h = mix_bytes(h, &self.mount_incarnation.to_le_bytes());
+        // SplitMix64 finalizer for uniform avalanche into the 64-bit owner key.
+        h ^= h >> 30;
+        h = h.wrapping_mul(0xbf58476d1ce4e5b9);
+        h ^= h >> 27;
+        h = h.wrapping_mul(0x94d049bb133111eb);
+        h ^ (h >> 31)
+    }
+
+    /// Builds the door creation command for this component instance.
+    pub fn create_command(&self) -> Command {
+        Command::Create {
+            parent: self.parent_instance,
+            kind: OwnerKind::Component,
+            key: self.owner_key(),
+        }
+    }
+
+    /// Structural match across hot reload (ignoring transient `mount_incarnation`).
+    pub fn reload_compatible(&self, other: &Self) -> bool {
+        self.parent_instance == other.parent_instance
+            && self.use_or_slot_site == other.use_or_slot_site
+            && self.keyed_row_path == other.keyed_row_path
+    }
+
+    /// Full hot-reload compatibility: structural identity AND declared local-slot types
+    /// must both match (LLP 1191 S0).
+    pub fn reload_compatible_with_slots(
+        &self,
+        other: &Self,
+        declared_local_slot_types: &[&str],
+        other_local_slot_types: &[&str],
+    ) -> bool {
+        self.reload_compatible(other) && declared_local_slot_types == other_local_slot_types
+    }
+}
+
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]

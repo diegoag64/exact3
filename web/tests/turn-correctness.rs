@@ -584,17 +584,18 @@ fn covered_members_fixture_publishes() {
                 false,
             );
         }
-        // Brotli document ceilings include mount admission and refusal settlement.
+        // Brotli document ceilings include mount admission and refusal settlement, and
+        // the single control writer the bound search field links (LLP 1172.011.000 §7).
         for (name, source, release, dev) in [
-            ("member-shared", shared, 12584, 20450),
-            ("member-shared-window", &shared_window, 14561, 22713),
-            ("member-shared-scroller", &shared_scroller, 13598, 21433), // Task placement adds 12 Brotli bytes.
-            ("member-shared-equal", &shared_equal, 12591, 20484),
+            ("member-shared", shared, 13448, 21321),
+            ("member-shared-window", &shared_window, 15367, 23390),
+            ("member-shared-scroller", &shared_scroller, 14453, 22303), // Task placement adds 12 Brotli bytes.
+            ("member-shared-equal", &shared_equal, 13443, 21322),
             (
                 "member-routed",
                 include_str!("fixtures/covered-routed.contract"),
-                12686, // Visit slots retain their accepted values and roll back edited cells.
-                20598,
+                13530, // Visit slots retain their accepted values and roll back edited cells.
+                21404,
             ),
             ("member-selector-3", &small_selector, 10367, 17753),
             ("member-selector-12", &large_selector, 11081, 19032),
@@ -608,8 +609,8 @@ fn covered_members_fixture_publishes() {
                 .unwrap();
             if name == "member-routed" && !development {
                 let raw = document["raw"].as_u64().unwrap();
-                if raw > 52_591 {
-                    document_failures.push(format!("{name}-{mode}: {raw} raw B exceeds 52591 B"));
+                if raw > 55_782 {
+                    document_failures.push(format!("{name}-{mode}: {raw} raw B exceeds 55782 B"));
                 }
             }
             let actual = document["brotli"].as_u64().unwrap();

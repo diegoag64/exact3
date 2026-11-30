@@ -13,7 +13,7 @@ pub fn main() {
     };
     let app = app.clone();
     let hosts = exact_session::Hosts::default()
-        .carrier(
+        .carrier_with_candidate_style(
             "engine",
             std::sync::Arc::new(|app, dir| {
                 Ok(Box::new(exact_session_host_interim::Interim::launch(

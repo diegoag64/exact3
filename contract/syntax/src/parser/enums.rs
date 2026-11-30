@@ -1,0 +1,230 @@
+//! Payload-bearing `enum` declarations, opaque `Id<T[, carrier]>` types,
+//! `parseId<T[, carrier]>(v)` ingress expressions, and exhaustive enum `match`
+//! expressions (LLP 1196 D2).
+
+use super::*;
+
+impl Parser<'_> {
+    /// `enum Name` followed by an indented block of `Variant` or
+    /// `Variant(field: type, …)` declarations.
+    pub(super) fn enum_decl(&mut self) -> R<EnumDecl> {
+        let span = self.expect_word("enum")?;
+        let name = self.named_ident(span)?;
+        self.newline()?;
+        let variants = self.block(|p| {
+            let (vname, vspan) = p.ident()?;
+            if !vname.starts_with(|c: char| c.is_ascii_uppercase()) {
+                return Err(SyntaxError {
+                    id: "syntax-enum-variant",
+                    message: format!("enum variant `{vname}` must start with an uppercase letter"),
+                    span: vspan,
+                });
+            }
+            let mut fields = Vec::new();
+            if p.eat_punct("(") {
+                while !p.at_punct(")") {
+                    let (fname, fspan) = p.field_name()?;
+                    if let Some(first) = fields.iter().find(|f: &&Field| f.name == fname) {
+                        return duplicate("variant field", &fname, fspan, first.span);
+                    }
+                    p.expect_punct(":")?;
+                    let ty = p.type_expr()?;
+                    fields.push(Field {
+                        name: fname,
+                        ty,
+                        span: fspan,
+                    });
+                    if !p.eat_punct(",") {
+                        break;
+                    }
+                }
+                p.expect_punct(")")?;
+            }
+            p.newline()?;
+            Ok(VariantDecl {
+                name: vname,
+                fields,
+                span: vspan,
+            })
+        })?;
+        if variants.is_empty() {
+            return Err(SyntaxError {
+                id: "syntax-enum-empty",
+                message: format!("`enum {name}` must declare at least one variant"),
+                span,
+            });
+        }
+        for (index, variant) in variants.iter().enumerate() {
+            if let Some(first) = variants[..index]
+                .iter()
+                .find(|prior| prior.name == variant.name)
+            {
+                return duplicate("enum variant", &variant.name, variant.span, first.span);
+            }
+        }
+        Ok(EnumDecl {
+            name,
+            variants,
+            span,
+        })
+    }
+
+    /// `Id<Entity>`, `Id<Entity, string>`, or `Id<Entity, number>`.
+    pub(super) fn id_type(&mut self, span: Span) -> R<TypeExpr> {
+        let (entity, carrier) = self.id_type_args()?;
+        Ok(TypeExpr::Id(entity, carrier, span))
+    }
+
+    /// `parseId<Entity[, string|number]>(expr)`.
+    pub(super) fn parse_id_expr(&mut self, span: Span) -> R<Expr> {
+        let (entity, carrier) = self.id_type_args()?;
+        self.expect_punct("(")?;
+        let expr = self.expr()?;
+        let below = self.last;
+        self.expect_punct(")")?;
+        self.built(below, span)?;
+        Ok(Expr::ParseId {
+            entity,
+            carrier,
+            expr: Box::new(expr),
+            span,
+        })
+    }
+
+    /// `<Entity>` or `<Entity, string|number>`.
+    fn id_type_args(&mut self) -> R<(String, IdCarrier)> {
+        self.expect_punct("<")?;
+        let (entity, _) = self.ident()?;
+        let carrier = if self.eat_punct(",") {
+            let (word, at) = self.ident()?;
+            match word.as_str() {
+                "string" => IdCarrier::String,
+                "number" => IdCarrier::Number,
+                _ => {
+                    return Err(SyntaxError {
+                        id: "syntax-id-carrier",
+                        message: format!(
+                            "`Id` carrier must be `string` or `number`, found `{word}`"
+                        ),
+                        span: at,
+                    });
+                }
+            }
+        } else {
+            IdCarrier::String
+        };
+        self.expect_punct(">")?;
+        Ok((entity, carrier))
+    }
+
+    /// Whether the inline `match` block after `{` starts with an enum variant
+    /// arm (`case Uppercase…`) rather than an option arm (`case some`/`none`).
+    pub(super) fn is_enum_match_ahead(&self) -> bool {
+        let mut i = self.pos;
+        while matches!(
+            self.tokens.get(i).map(|t| &t.kind),
+            Some(TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent)
+        ) {
+            i += 1;
+        }
+        if !matches!(self.tokens.get(i).map(|t| &t.kind), Some(TokenKind::Ident(w)) if w == "case")
+        {
+            return false;
+        }
+        matches!(
+            self.tokens.get(i + 1).map(|t| &t.kind),
+            Some(TokenKind::Ident(w)) if w.starts_with(|c: char| c.is_ascii_uppercase())
+        )
+    }
+
+    /// Parse `{ case [Enum.]Variant[(a, b)] => expr, … }` after `{` has been consumed.
+    pub(super) fn enum_match_expr(
+        &mut self,
+        subject: Expr,
+        mut below: usize,
+        span: Span,
+    ) -> R<Expr> {
+        let mut arms = Vec::new();
+        loop {
+            while matches!(
+                self.peek_kind(),
+                TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent
+            ) {
+                self.next();
+            }
+            if self.eat_punct("}") {
+                break;
+            }
+            let arm_span = self.expect_word("case")?;
+            let (first, first_span) = self.ident()?;
+            let (qualifier, variant) = if self.eat_punct(".") {
+                let (v, _) = self.ident()?;
+                (Some(first), v)
+            } else {
+                (None, first)
+            };
+            if !variant.starts_with(|c: char| c.is_ascii_uppercase()) {
+                return Err(SyntaxError {
+                    id: "syntax-enum-match",
+                    message: format!(
+                        "expected an enum variant name starting with an uppercase letter, found `{variant}`"
+                    ),
+                    span: first_span,
+                });
+            }
+            let mut bindings = Vec::new();
+            if self.eat_punct("(") {
+                while !self.at_punct(")") {
+                    let (bname, bspan) = self.ident()?;
+                    if bname != "_" && bindings.iter().any(|existing: &String| existing == &bname) {
+                        return duplicate("match binding", &bname, bspan, arm_span);
+                    }
+                    bindings.push(bname);
+                    if !self.eat_punct(",") {
+                        break;
+                    }
+                }
+                self.expect_punct(")")?;
+            }
+            self.expect_punct("=>")?;
+            let body = self.expr()?;
+            below = below.max(self.last);
+            arms.push(EnumMatchArm {
+                qualifier,
+                variant,
+                bindings,
+                body,
+                span: arm_span,
+            });
+            let comma = self.eat_punct(",");
+            while matches!(
+                self.peek_kind(),
+                TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent
+            ) {
+                self.next();
+            }
+            if !comma && !self.at_punct("}") && !self.at_ident("case") {
+                return self.err(
+                    "syntax-expected",
+                    format!(
+                        "expected `,` or `}}` after enum match arm, found {}",
+                        describe(self.peek_kind())
+                    ),
+                );
+            }
+        }
+        if arms.is_empty() {
+            return Err(SyntaxError {
+                id: "syntax-enum-match",
+                message: "`match` must have at least one `case` arm".into(),
+                span,
+            });
+        }
+        self.built(below, span)?;
+        Ok(Expr::EnumMatch {
+            subject: Box::new(subject),
+            arms,
+            span,
+        })
+    }
+}

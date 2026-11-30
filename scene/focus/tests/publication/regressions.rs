@@ -638,3 +638,98 @@ fn menu_keys_keep_the_kernel_fallback_around_a_nested_radio_group() {
         assert_eq!(find(&applied, query, |_| true), Ok(want), "{command}");
     }
 }
+
+#[cfg(exact_native)]
+#[test]
+fn covered_route_header_buttons_are_pruned_from_focus_order() {
+    let mut runner = boot(concat!(
+        "component App\n",
+        "  view\n",
+        "    column testId=\"outlet\"\n",
+        "      column testId=\"route\"\n",
+        "        header testId=\"hdr\"\n",
+        "          button \"Back\" id=\"back\" testId=\"back\"\n",
+        "          text \"Title\" role=\"heading\"\n",
+        "          button \"Ranked\" tabindex=1 testId=\"hdr-rank\"\n",
+        "          button \"Action\" testId=\"hdr-action\"\n",
+        "        button \"Body\" testId=\"body\"\n",
+    ));
+    let (outlet, route, hdr, back, hdr_rank, hdr_action, body) = {
+        let k = runner.kernel();
+        (
+            id(k, "outlet"),
+            id(k, "route"),
+            id(k, "hdr"),
+            id(k, "back"),
+            id(k, "hdr-rank"),
+            id(k, "hdr-action"),
+            id(k, "body"),
+        )
+    };
+    runner
+        .kernel_mut()
+        .apply(
+            0,
+            1,
+            &[
+                prop(outlet, PropId::NavigationBack, "back"),
+                prop(route, PropId::NavigationKey, "1"),
+                prop(route, PropId::NavigationPresentation, ""),
+            ],
+        )
+        .unwrap();
+    let visits = vec![(1, "/".to_owned())];
+    let pressed = |_: u32| true;
+    let facts = Facts { visits: &visits, pressed: Some(&pressed), ..Facts::default() };
+    let mut publisher = Publisher::new(7, 1).unwrap();
+    let mut applied = Applied::default();
+    let mut scene = exact_scene::Snapshot::default();
+
+    let step = |publisher: &mut Publisher,
+                applied: &mut Applied,
+                scene: &mut exact_scene::Snapshot,
+                kernel: &Kernel| {
+        let publication = publisher.publish(kernel, &facts).unwrap().unwrap();
+        applied.apply(&publication).unwrap();
+        scene.apply(&publication.scene).unwrap();
+        publisher.acknowledge(&ack(&publication)).unwrap();
+    };
+
+    step(&mut publisher, &mut applied, &mut scene, runner.kernel());
+    assert!(scene.row::<exact_scene::Covered>(hdr).is_some_and(|(r, _)| r.whole != 0));
+    assert!(scene.inert(hdr_action));
+    let k = runner.kernel();
+    let (back_key, rank_key, action_key, body_key) =
+        (key(k, back), key(k, hdr_rank), key(k, hdr_action), key(k, body));
+    assert_eq!(find(&applied, Query::First, |_| true), Ok(Some(Target::Mounted(body_key))));
+    assert_eq!(find(&applied, Query::Last, |_| true), Ok(Some(Target::Mounted(body_key))));
+    assert_eq!(
+        find(&applied, Query::Next(action_key), |_| true),
+        Ok(Some(Target::Mounted(body_key)))
+    );
+
+    // Turning the native bar off removes Covered; header stops and positive ranks return.
+    runner.kernel_mut().apply(0, 2, &[prop(route, PropId::NavigationBar, "none")]).unwrap();
+    step(&mut publisher, &mut applied, &mut scene, runner.kernel());
+    assert!(scene.row::<exact_scene::Covered>(hdr).is_none());
+    assert_eq!(find(&applied, Query::First, |_| true), Ok(Some(Target::Mounted(rank_key))));
+    assert_eq!(
+        find(&applied, Query::Next(rank_key), |_| true),
+        Ok(Some(Target::Mounted(back_key)))
+    );
+
+    // Turning the native bar back on re-covers the header and prunes its ranked stop again.
+    runner.kernel_mut().apply(0, 3, &[prop(route, PropId::NavigationBar, "auto")]).unwrap();
+    step(&mut publisher, &mut applied, &mut scene, runner.kernel());
+    assert!(scene.row::<exact_scene::Covered>(hdr).is_some_and(|(r, _)| r.whole != 0));
+    assert_eq!(find(&applied, Query::First, |_| true), Ok(Some(Target::Mounted(body_key))));
+    assert_eq!(find(&applied, Query::Last, |_| true), Ok(Some(Target::Mounted(body_key))));
+
+    // A Covered active scope root has no scope even without any authored inert prop.
+    let mut covered_root = first(runner.kernel(), &facts);
+    covered_root.scene.covered.push(exact_scene::Covered::new(route, 1));
+    covered_root.scene.header.tables |= 1 << exact_scene::Table::Covered as u32;
+    let mut root_applied = Applied::default();
+    root_applied.apply(&covered_root).unwrap();
+    assert!(root_applied.scope().is_none());
+}

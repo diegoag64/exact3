@@ -208,6 +208,23 @@ pub(crate) fn evaluate(properties: &[PropertyDecl], observation: &[String]) -> R
                     count.false_ += 1;
                     let (observed, previous) = match &line.form {
                         F::Hold { name, .. } => (current.line(name), old.map(|s| s.line(name))),
+                        F::Expr(_) => (
+                            current
+                                .lines
+                                .iter()
+                                .filter(|l| l.starts_with("slot ") || l.starts_with("derive "))
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join("; "),
+                            old.map(|s| {
+                                s.lines
+                                    .iter()
+                                    .filter(|l| l.starts_with("slot ") || l.starts_with("derive "))
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .join("; ")
+                            }),
+                        ),
                         F::OnlyWrites(_) => {
                             let changed = changed(old, current);
                             (
@@ -321,6 +338,7 @@ fn holds(form: &F, old: Option<&Step<'_>>, current: &Step<'_>, commands: &[&Step
                 T::Stays(v) => before != Some(literal(v).as_str()) || value == literal(v),
             }
         }
+        F::Expr(expr) => eval_obs_bool(expr, old, current).unwrap_or(false),
         F::OnlyWrites(names) => {
             old.is_some() && changed(old, current).iter().all(|n| names.contains(n))
         }
@@ -333,6 +351,98 @@ fn holds(form: &F, old: Option<&Step<'_>>, current: &Step<'_>, commands: &[&Step
             );
             commands.iter().any(|s| s.lines.contains(&line))
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ObsVal {
+    Num(f64),
+    Bool(bool),
+    Str(String),
+    Raw(String),
+}
+
+fn parse_obs_val(raw: &str) -> ObsVal {
+    if let Some(n) = number(raw) {
+        return ObsVal::Num(n);
+    }
+    if raw == "true" {
+        return ObsVal::Bool(true);
+    }
+    if raw == "false" {
+        return ObsVal::Bool(false);
+    }
+    if raw.starts_with('"') && raw.ends_with('"') {
+        if let Ok(s) = serde_json::from_str::<String>(raw) {
+            return ObsVal::Str(s);
+        }
+    }
+    ObsVal::Raw(raw.to_string())
+}
+
+fn eval_obs(
+    expr: &contract_syntax::Expr,
+    old: Option<&Step<'_>>,
+    cur: &Step<'_>,
+) -> Option<ObsVal> {
+    use contract_syntax::{BinOp, Expr, UnOp};
+    match expr {
+        Expr::Number(n, _) => Some(ObsVal::Num(*n)),
+        Expr::Bool(b, _) => Some(ObsVal::Bool(*b)),
+        Expr::Str(s, _) => Some(ObsVal::Str(s.clone())),
+        Expr::None(_) => Some(ObsVal::Raw("none".into())),
+        Expr::Ident(name, _) => cur.value(name).map(parse_obs_val),
+        Expr::Call(name, args, _) if name == "old" && args.len() == 1 => {
+            if let Expr::Ident(slot, _) = &args[0] {
+                old.and_then(|s| s.value(slot)).map(parse_obs_val)
+            } else {
+                None
+            }
+        }
+        Expr::Unary(UnOp::Not, inner, _) => match eval_obs(inner, old, cur)? {
+            ObsVal::Bool(b) => Some(ObsVal::Bool(!b)),
+            _ => None,
+        },
+        Expr::Unary(UnOp::Neg, inner, _) => match eval_obs(inner, old, cur)? {
+            ObsVal::Num(n) => Some(ObsVal::Num(-n)),
+            _ => None,
+        },
+        Expr::Binary(op, a, b, _) => {
+            let va = eval_obs(a, old, cur)?;
+            let vb = eval_obs(b, old, cur)?;
+            match (op, va, vb) {
+                (BinOp::And, ObsVal::Bool(x), ObsVal::Bool(y)) => Some(ObsVal::Bool(x && y)),
+                (BinOp::Or, ObsVal::Bool(x), ObsVal::Bool(y)) => Some(ObsVal::Bool(x || y)),
+                (BinOp::Add, ObsVal::Num(x), ObsVal::Num(y)) => Some(ObsVal::Num(x + y)),
+                (BinOp::Sub, ObsVal::Num(x), ObsVal::Num(y)) => Some(ObsVal::Num(x - y)),
+                (BinOp::Mul, ObsVal::Num(x), ObsVal::Num(y)) => Some(ObsVal::Num(x * y)),
+                (BinOp::Div, ObsVal::Num(x), ObsVal::Num(y)) => Some(ObsVal::Num(x / y)),
+                (BinOp::Lt, ObsVal::Num(x), ObsVal::Num(y)) => Some(ObsVal::Bool(x < y)),
+                (BinOp::Le, ObsVal::Num(x), ObsVal::Num(y)) => Some(ObsVal::Bool(x <= y)),
+                (BinOp::Gt, ObsVal::Num(x), ObsVal::Num(y)) => Some(ObsVal::Bool(x > y)),
+                (BinOp::Ge, ObsVal::Num(x), ObsVal::Num(y)) => Some(ObsVal::Bool(x >= y)),
+                (BinOp::Eq, x, y) => Some(ObsVal::Bool(x == y)),
+                (BinOp::Ne, x, y) => Some(ObsVal::Bool(x != y)),
+                _ => None,
+            }
+        }
+        Expr::Ternary(c, t, e, _) => match eval_obs(c, old, cur)? {
+            ObsVal::Bool(true) => eval_obs(t, old, cur),
+            ObsVal::Bool(false) => eval_obs(e, old, cur),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn eval_obs_bool(
+    expr: &contract_syntax::Expr,
+    old: Option<&Step<'_>>,
+    cur: &Step<'_>,
+) -> Option<bool> {
+    match eval_obs(expr, old, cur)? {
+        ObsVal::Bool(b) => Some(b),
+        _ => None,
     }
 }
 

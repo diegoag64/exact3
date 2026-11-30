@@ -104,8 +104,14 @@ fn seek_refusal(nested: bool, preceding_seek: bool) {
     assert_eq!(press(&mut engine, "edit"), Verdict::CommitRefused);
     refusal(&engine, "RangeCount");
     assert_eq!(engine.state(&["label".into()]).unwrap(), ["\"old\""]);
-    assert_eq!(press(&mut engine, "read"), Verdict::CommitRefused);
-    refusal(&engine, "a document commit is already active");
+    following_read(&mut engine);
+}
+
+/// The kernel ends a document whose later phase refused and restores what the
+/// applied phase wrote (LLP 1196 D1b), so the next action is accepted.
+fn following_read(engine: &mut Interim) {
+    assert_eq!(press(engine, "read"), Verdict::Accepted);
+    assert_eq!(engine.state(&["label".into()]).unwrap(), ["\"read\""]);
 }
 
 #[test]
@@ -175,8 +181,7 @@ fn nested_seek_can_refuse_while_probing_rows_it_would_never_mount() {
             if divisor == 0 {
                 assert_eq!(press(&mut engine, "edit"), Verdict::CommitRefused);
                 refusal(&engine, "RangeCount");
-                assert_eq!(press(&mut engine, "read"), Verdict::CommitRefused);
-                refusal(&engine, "a document commit is already active");
+                following_read(&mut engine);
             } else {
                 assert_eq!(press(&mut engine, "edit"), Verdict::Accepted);
                 for owner in 0..candidates {
@@ -219,8 +224,7 @@ fn a_valid_plan_can_reach_kernel_batch_validation_in_a_seek_phase() {
     let mut engine = open(&source);
     assert_eq!(press(&mut engine, "edit"), Verdict::CommitRefused);
     refusal(&engine, "TooDeep");
-    assert_eq!(press(&mut engine, "read"), Verdict::CommitRefused);
-    refusal(&engine, "a document commit is already active");
+    following_read(&mut engine);
 }
 
 #[test]

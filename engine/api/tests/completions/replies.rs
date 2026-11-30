@@ -628,3 +628,107 @@ component App
         Some(Cause::ClockFired(_))
     ));
 }
+
+pub fn durable_cannot_answer_one_shot() {
+    let reply = || {
+        Reply::Durable(DurableCompletion {
+            operation: 1,
+            attempt: 1,
+            recovery: Recovery::Idempotent,
+            outcome: Ok(vec![1]),
+        })
+    };
+    fn check<E: Inspect>(engine: E, take: impl Fn(&mut E) -> Vec<E::Capability>, reply: Reply) {
+        let mut drive = Drive::new(engine);
+        let capability = take(&mut drive.e).pop().unwrap();
+        assert_eq!(E::info(&capability).class(), Class::Ui);
+        assert_eq!(drive.e.deliver(&capability, reply), Verdict::CommitRefused);
+        drive.usable();
+    }
+    check(interim(SOURCE, 7), http, reply());
+    check(shell(SOURCE, 7), http, reply());
+    check(calling(SOURCE, 7), app_calls, reply());
+}
+
+pub fn durable_identity_and_recovery_matrix() {
+    use exact_engine_api::reply_authority::ReplyEpoch;
+
+    for recovery in [Recovery::Idempotent, Recovery::Unknown] {
+        let mut epoch = ReplyEpoch::default();
+        let (live, stamp) = epoch.issue_durable(7, 21, 3, recovery);
+        assert_eq!(live.kind, Kind::Durable(recovery));
+        assert_eq!(live.class(), Class::Durable);
+        let (_, foreign_stamp) =
+            ReplyEpoch::default().issue_durable(7, live.ticket, live.owner, recovery);
+        let admit = |info: &CapabilityInfo,
+                     stamp: &exact_engine_api::reply_authority::ReplyStamp| {
+            epoch.admit_durable(7, info, stamp, |ticket| {
+                assert_eq!(ticket, live.ticket);
+                Some((live.owner, Verdict::Queued))
+            })
+        };
+        assert_eq!(admit(&live, &stamp), Verdict::Queued);
+        assert_eq!(
+            admit(
+                &CapabilityInfo {
+                    session: 8,
+                    ..live.clone()
+                },
+                &stamp
+            ),
+            Verdict::WrongSession
+        );
+        assert_eq!(
+            admit(
+                &CapabilityInfo {
+                    generation: live.generation ^ 1,
+                    ..live.clone()
+                },
+                &stamp
+            ),
+            Verdict::StaleGeneration
+        );
+        assert_eq!(admit(&live, &foreign_stamp), Verdict::StaleGeneration);
+        assert_eq!(
+            admit(
+                &CapabilityInfo {
+                    owner: live.owner + 1,
+                    ..live.clone()
+                },
+                &stamp
+            ),
+            Verdict::OwnerGone
+        );
+        assert_eq!(
+            epoch.admit_durable(7, &live, &stamp, |_| Some((live.owner, Verdict::Consumed))),
+            Verdict::Consumed
+        );
+        assert_eq!(
+            epoch.admit_durable(7, &live, &stamp, |_| Some((live.owner, Verdict::Cancelled))),
+            Verdict::Cancelled
+        );
+    }
+}
+
+#[test]
+fn seeded_durable_class_confusion_is_refused() {
+    use exact_engine_api::reply_authority::ReplyEpoch;
+
+    let mut epoch = ReplyEpoch::default();
+    let (oneshot, stamp) = epoch.issue_for_owner(7, 21, 3);
+    let mut touched_table = false;
+    assert_eq!(
+        epoch.admit_durable(7, &oneshot, &stamp, |_| {
+            touched_table = true;
+            Some((oneshot.owner, Verdict::Queued))
+        }),
+        Verdict::CommitRefused,
+        "a one-shot capability must never pass durable admission"
+    );
+    assert!(
+        !touched_table,
+        "class mismatch must fail before consulting the ticket table"
+    );
+    durable_cannot_answer_one_shot();
+    durable_identity_and_recovery_matrix();
+}

@@ -35,7 +35,7 @@ fn parts() -> exact_toolchain::Result<()> {
         && !args
             .iter()
             .find(|s| !s.starts_with('-'))
-            .is_some_and(|s| ["open", "studio", "verify"].contains(&s.as_str()))
+            .is_some_and(|s| ["open", "studio", "verify", "dev"].contains(&s.as_str()))
     {
         return Ok(());
     }
@@ -43,7 +43,7 @@ fn parts() -> exact_toolchain::Result<()> {
         .ok()
         .and_then(|cwd| exact_cli::parse::parse(&exact_cli::grammar(), &args, &cwd).ok())
         .filter(|(_, r)| {
-            ["open", "studio declare", "verify"].contains(&r.verb)
+            ["open", "studio declare", "verify", "dev"].contains(&r.verb)
                 && r.cwd.join("app.contract").is_file()
         });
     let Some(root) = std::env::var_os("EXACT_TOOLCHAIN_ROOT") else {
@@ -55,8 +55,9 @@ fn parts() -> exact_toolchain::Result<()> {
     // directory is the one a part is separated from and whose record admits a complete one
     // (a command that opens nothing asks for no part, and its app is not read).
     let own = opening.as_ref().map(|(_, r)| r.cwd.clone());
-    let usage = if args.first().is_some_and(|s| s == "--static-web")
-        && static_web::parse(&args[1..]).is_ok()
+    let usage = if (args.first().is_some_and(|s| s == "--static-web")
+        && static_web::parse(&args[1..]).is_ok())
+        || opening.as_ref().is_some_and(|(_, r)| r.verb == "dev")
     {
         Use::WebBuild
     } else if opening.is_some_and(|(_, r)| r.host == Some("web")) {

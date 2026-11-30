@@ -226,6 +226,14 @@ fn label(out: &mut String, name: &str, tag: u32) {
     }
 }
 
+fn charge(hollow: &mut u64, n: u64, at: usize) -> Result<(), DecodeError> {
+    *hollow = hollow.checked_sub(n).ok_or(DecodeError::Invalid {
+        at,
+        what: "a count the bytes that remain can hold",
+    })?;
+    Ok(())
+}
+
 impl Shape {
     /// The shape as a save's header holds it: kinds, ids and tags, and no names.
     pub fn encode(&self, w: &mut Writer) {
@@ -437,7 +445,7 @@ impl Shape {
 
     /// The fewest bytes a value of this shape takes, or one where it takes
     /// some: zero only for records and arrays of nothing else.
-    pub(crate) fn least(&self) -> u64 {
+    pub fn least(&self) -> u64 {
         let add = |sum: u64, f: &Field| sum.saturating_add(f.shape.least());
         match self {
             Shape::Array(item, n) => item.least().saturating_mul(u64::from(*n)),
@@ -454,50 +462,64 @@ impl Shape {
 
     /// Reads one value of this shape and writes it as text.
     pub fn render(&self, r: &mut Reader, out: &mut String) -> Result<(), DecodeError> {
+        let mut hollow = r.rest().len() as u64;
+        self.render_with(r, out, &mut hollow)
+    }
+
+    fn render_with(
+        &self,
+        r: &mut Reader,
+        out: &mut String,
+        hollow: &mut u64,
+    ) -> Result<(), DecodeError> {
         if self.leaf(r, out)? {
             return Ok(());
         }
-        let fields = |fields: &[Field], r: &mut Reader, out: &mut String| {
+        let fields = |fields: &[Field], r: &mut Reader, out: &mut String, hollow: &mut u64| {
             out.push('{');
             for (i, f) in fields.iter().enumerate() {
                 out.push_str(if i == 0 { "" } else { ", " });
                 label(out, f.name, f.tag);
                 out.push_str(": ");
-                f.shape.render(r, out)?;
+                f.shape.render_with(r, out, hollow)?;
             }
             out.push('}');
             Ok(())
         };
         match self {
             Shape::Seq(item, _) | Shape::Array(item, _) => {
+                let at = r.position();
                 let n = if let Shape::Array(_, n) = self {
                     *n as usize
                 } else {
                     r.count()?
                 };
+                if n > 0 && item.least() == 0 {
+                    charge(hollow, n as u64, at)?;
+                }
                 out.push('[');
                 for i in 0..n {
                     out.push_str(if i == 0 { "" } else { ", " });
-                    item.render(r, out)?;
+                    item.render_with(r, out, hollow)?;
                 }
                 out.push(']');
                 Ok(())
             }
             Shape::Option(item) => match r.bool()? {
-                true => item.render(r, out),
+                true => item.render_with(r, out, hollow),
                 false => {
                     out.push_str("none");
                     Ok(())
                 }
             },
-            Shape::Record(record) => fields(&record.fields, r, out),
+            Shape::Record(record) => fields(&record.fields, r, out, hollow),
             Shape::Enum(e) => {
                 let v = Self::variant(e, r)?;
                 label(out, v.name, v.tag);
                 if v.fields.is_empty() {
                     Ok(())
                 } else {
-                    fields(&v.fields, r, out)
+                    fields(&v.fields, r, out, hollow)
                 }
             }
             _ => unreachable!("leaves were rendered above"),
@@ -513,11 +535,28 @@ impl Shape {
         b: &mut Reader,
         path: &mut Vec<u32>,
     ) -> Result<Option<(String, String)>, DecodeError> {
+        let (mut hollow_a, mut hollow_b) = (a.rest().len() as u64, b.rest().len() as u64);
+        self.first_difference_with(a, b, path, &mut hollow_a, &mut hollow_b)
+    }
+
+    fn first_difference_with(
+        &self,
+        a: &mut Reader,
+        b: &mut Reader,
+        path: &mut Vec<u32>,
+        hollow_a: &mut u64,
+        hollow_b: &mut u64,
+    ) -> Result<Option<(String, String)>, DecodeError> {
         let differ = |x: String, y: String| Ok((x != y).then_some((x, y)));
-        let within = |fields: &[Field], a: &mut Reader, b: &mut Reader, path: &mut Vec<u32>| {
+        let within = |fields: &[Field],
+                      a: &mut Reader,
+                      b: &mut Reader,
+                      path: &mut Vec<u32>,
+                      ha: &mut u64,
+                      hb: &mut u64| {
             for f in fields {
                 path.push(f.tag);
-                if let Some(found) = f.shape.first_difference(a, b, path)? {
+                if let Some(found) = f.shape.first_difference_with(a, b, path, ha, hb)? {
                     return Ok(Some(found));
                 }
                 path.pop();
@@ -526,16 +565,27 @@ impl Shape {
         };
         match self {
             Shape::Seq(item, _) | Shape::Array(item, _) => {
+                let (at_a, at_b) = (a.position(), b.position());
                 let (n, m) = match self {
                     Shape::Array(_, n) => (*n as usize, *n as usize),
                     _ => (a.count()?, b.count()?),
                 };
+                if item.least() == 0 {
+                    if n > 0 {
+                        charge(hollow_a, n as u64, at_a)?;
+                    }
+                    if m > 0 {
+                        charge(hollow_b, m as u64, at_b)?;
+                    }
+                }
                 if n != m {
                     return differ(format!("{n} items"), format!("{m} items"));
                 }
                 for i in 0..n {
                     path.push(i as u32);
-                    if let Some(found) = item.first_difference(a, b, path)? {
+                    if let Some(found) =
+                        item.first_difference_with(a, b, path, hollow_a, hollow_b)?
+                    {
                         return Ok(Some(found));
                     }
                     path.pop();
@@ -543,13 +593,13 @@ impl Shape {
                 Ok(None)
             }
             Shape::Option(item) => match (a.bool()?, b.bool()?) {
-                (true, true) => item.first_difference(a, b, path),
+                (true, true) => item.first_difference_with(a, b, path, hollow_a, hollow_b),
                 (x, y) => {
                     let text = |set| if set { "some" } else { "none" }.to_string();
                     differ(text(x), text(y))
                 }
             },
-            Shape::Record(record) => within(&record.fields, a, b, path),
+            Shape::Record(record) => within(&record.fields, a, b, path, hollow_a, hollow_b),
             Shape::Enum(e) => {
                 let (va, vb) = (Self::variant(e, a)?, Self::variant(e, b)?);
                 if va.tag != vb.tag {
@@ -561,7 +611,7 @@ impl Shape {
                     return differ(text(va), text(vb));
                 }
                 path.push(va.tag);
-                let found = within(&va.fields, a, b, path)?;
+                let found = within(&va.fields, a, b, path, hollow_a, hollow_b)?;
                 if found.is_none() {
                     path.pop();
                 }

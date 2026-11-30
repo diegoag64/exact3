@@ -158,6 +158,8 @@ fn open_with_reserve(
         remove_files(dir, STAGED.into_iter().rev())?;
         if !exists {
             // Another opener may have made directories before acquiring the lease.
+            // Stop climbing once an ancestor denies a directory handle: open cannot
+            // have created it or any directory above it.
             let absolute = std::path::absolute(dir).map_err(io_refusal)?;
             for parent in absolute.ancestors().skip(1) {
                 let directory = open_directory(parent);
@@ -172,10 +174,14 @@ fn open_with_reserve(
                     // where it cannot create directory entries.
                     break;
                 }
-                directory
-                    .and_then(|file| file.sync_all())
-                    .map_err(io_refusal)?;
-                stage("parent synced");
+                match directory.and_then(|file| file.sync_all()) {
+                    Ok(()) => stage("parent synced"),
+                    // Elsewhere, stop climbing once an ancestor denies a directory
+                    // handle: open cannot have created it or any directory above it.
+                    #[cfg(not(target_os = "android"))]
+                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => break,
+                    Err(error) => return Err(io_refusal(error)),
+                }
             }
             let staged = connect(&dir.join(STAGED[0]), RW | OpenFlags::SQLITE_OPEN_CREATE)?;
             create(staged, dir, epoch, stage)?;

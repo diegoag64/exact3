@@ -134,7 +134,8 @@ impl Session {
             links.selected(),
         )?)
     }
-    fn prepared<const OPEN: bool>(engine: Interim) -> Result<Self, String> {
+    #[doc(hidden)]
+    pub fn prepared<const OPEN: bool>(engine: Interim) -> Result<Self, String> {
         let mut engine: SessionLoader<Interim> =
             Loaded::with_turn_count(engine, Faults::default(), BODY_CEILING, |engine| {
                 engine.next_turn_index() as usize
@@ -185,7 +186,8 @@ impl Session {
         self.record(result)
     }
 
-    fn settler(&self) -> impl FnOnce(&mut SessionLoader<Interim>) + use<> {
+    #[doc(hidden)]
+    pub fn settler(&self) -> impl FnOnce(&mut SessionLoader<Interim>) + use<> {
         let (turns, hook) = (self.turns, self.settle);
         move |loaded| turns.settle(loaded, hook)
     }

@@ -128,3 +128,172 @@ fn subscription_carrier_verdict_distinguishes_terminal_refusal_from_gap() {
         Some(Delivery::Ended)
     );
 }
+
+#[cfg(test)]
+mod waited_verdict_regression {
+    use super::*;
+    use crate::replay_checked_on;
+    use exact_explore::Law;
+
+    struct Wrapped<const MODE: u8>(Runner<Carrier>);
+
+    const FLIP_A2: u8 = 0;
+    const ACCEPT_A1: u8 = 1;
+    const DROP_REQUESTS: u8 = 2;
+
+    impl<const MODE: u8> Subject for Wrapped<MODE> {
+        fn boot(prepared: &Prepared, stored: Vec<(String, Vec<u8>)>) -> Self {
+            Self(<Runner<Carrier> as Subject>::boot(prepared, stored))
+        }
+        fn reload(self, prepared: &Prepared) -> Self {
+            Self(self.0.reload(prepared))
+        }
+        fn action(&mut self, action: u16, refuse: bool) -> bool {
+            let real = self.0.action(action, refuse);
+            match MODE {
+                FLIP_A2 if action == 2 => !real,
+                ACCEPT_A1 if action == 1 => true,
+                _ => real,
+            }
+        }
+        fn act(&mut self, action: &str, args: Vec<Value>) -> Result<(), String> {
+            <Runner<Carrier> as Subject>::act(&mut self.0, action, args)
+        }
+        fn bind_work(&self, work: RawWork) -> RawWork {
+            <Runner<Carrier> as Subject>::bind_work(&self.0, work)
+        }
+        fn deliver_work(
+            &mut self,
+            work: &RawWork,
+            completion: Completion,
+            refuse: bool,
+        ) -> Option<Delivery> {
+            <Runner<Carrier> as Subject>::deliver_work(&mut self.0, work, completion, refuse)
+        }
+        fn take_requests(&mut self) -> Vec<(u64, crate::differential::RequestDescription)> {
+            let requests = <Runner<Carrier> as Subject>::take_requests(&mut self.0);
+            if MODE == DROP_REQUESTS {
+                vec![]
+            } else {
+                requests
+            }
+        }
+        fn take_cancelled(&mut self) -> Vec<u64> {
+            self.0.take_cancelled()
+        }
+        fn holds(&self, ticket: u64) -> bool {
+            self.0.holds(ticket)
+        }
+        fn pending(&self) -> Vec<(String, u64)> {
+            self.0.pending()
+        }
+        fn timer(&self) -> Option<(f64, u64)> {
+            self.0.timer()
+        }
+        fn state(&self) -> State {
+            self.0.state()
+        }
+        fn key(&self) -> String {
+            self.0.key()
+        }
+        fn stored(self) -> Vec<(String, Vec<u8>)> {
+            self.0.stored()
+        }
+        fn can_step(&self, command: &Command) -> Result<(), String> {
+            self.0.can_step(command)
+        }
+    }
+
+    fn schedule(app: Fixture, tail: &[Command]) -> Schedule {
+        Schedule {
+            scenario: app as u16,
+            seed: 0,
+            commands: [app.setup(), tail.to_vec()].concat(),
+        }
+    }
+
+    #[test]
+    fn waited_turns_project_real_subject_verdicts_and_release_mismatches() {
+        let counter = Prepared::compile(Fixture::Counter).unwrap();
+        let valid_noop = schedule(
+            Fixture::Counter,
+            &[
+                Command::Call {
+                    call: Call::Posted,
+                    owner: 3,
+                    action: 2,
+                },
+                Command::Call {
+                    call: Call::Sync(SyncCall::Agent),
+                    owner: 3,
+                    action: 0,
+                },
+            ],
+        );
+        let failure = replay_checked_on::<Wrapped<FLIP_A2>>(&counter, &valid_noop)
+            .unwrap()
+            .expect("wrong acceptance on valid waited no-op must fail");
+        assert_eq!(failure.law, Law::CommitVerdict);
+
+        let refused_noop = schedule(
+            Fixture::Counter,
+            &[
+                Command::RefuseNext,
+                Command::Call {
+                    call: Call::Posted,
+                    owner: 3,
+                    action: 2,
+                },
+                Command::Call {
+                    call: Call::Sync(SyncCall::Agent),
+                    owner: 3,
+                    action: 0,
+                },
+            ],
+        );
+        let failure = replay_checked_on::<Wrapped<FLIP_A2>>(&counter, &refused_noop)
+            .unwrap()
+            .expect("wrong acceptance on refused waited no-op must fail");
+        assert_eq!(failure.law, Law::CommitVerdict);
+
+        let trapping = schedule(
+            Fixture::Counter,
+            &[
+                Command::Call {
+                    call: Call::Posted,
+                    owner: 3,
+                    action: 1,
+                },
+                Command::Call {
+                    call: Call::Sync(SyncCall::Agent),
+                    owner: 3,
+                    action: 2,
+                },
+            ],
+        );
+        let failure = replay_checked_on::<Wrapped<ACCEPT_A1>>(&counter, &trapping)
+            .unwrap()
+            .expect("wrong acceptance on trapping waited action must fail");
+        assert_eq!(failure.law, Law::FreshEvaluation);
+
+        let refused_commit = Prepared::compile(Fixture::RefusedCommit).unwrap();
+        let mut subject = refused_commit.subject_with::<Wrapped<DROP_REQUESTS>>(PressMode::Posted);
+        for command in Fixture::RefusedCommit.setup() {
+            subject.step(command);
+        }
+        subject.step(Command::Call {
+            call: Call::Posted,
+            owner: 3,
+            action: 0,
+        });
+        let response = subject.step(Command::Call {
+            call: Call::Sync(SyncCall::Agent),
+            owner: 3,
+            action: 2,
+        });
+        assert_eq!(response.waited.len(), 1);
+        assert_eq!(response.waited[0].verdict, Verdict::AppRefused);
+        assert_eq!(response.waited[0].records[0].verdict, Verdict::AppRefused);
+        assert_eq!(response.records[0].waited[0].verdict, Verdict::AppRefused);
+    }
+}

@@ -435,16 +435,20 @@ describe('the recorded reading', () => {
 // Each is today's excess rounded up to the next kibibyte. `--record` never writes one for an existing row.
 const STABLE = "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds";
 const LF = "every capability crate the tier admits, linked with Lantern Field's own rules and content, reads over the tier's budget for those crates";
+const JOINED = "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links";
 const ALLOWANCES = {
-  'stable': [19456, STABLE],
-  'lantern-field': [8192, LF],
-  'lantern-field-stable': [48128, `${STABLE}, over Lantern Field's own excess on nightly`],
-  'sounding-stable': [24576, STABLE],
-  'belfry-stable': [16384, STABLE],
-  'drift-kept-stable': [20480, STABLE],
-  'sounding-kept-stable': [25600, STABLE],
-  'host-count-stable': [19456, STABLE],
-  'plant-life-stable': [52224, `${STABLE}, and the bloom and the garden's glow this game registers`],
+  'stable': [21504, `${STABLE}, and ${JOINED}`],
+  'lantern-field': [11264, `${LF}, and ${JOINED}`],
+  'lantern-field-stable': [51200, `${STABLE}, over Lantern Field's own excess on nightly, and ${JOINED}`],
+  'sounding-stable': [26624, `${STABLE}, and ${JOINED}`],
+  'belfry-stable': [19456, `${STABLE}, and ${JOINED}`],
+  'drift-kept-stable': [23552, `${STABLE}, and ${JOINED}`],
+  'sounding-kept-stable': [28672, `${STABLE}, and ${JOINED}`],
+  'host-count-stable': [20480, `${STABLE}, and ${JOINED}`],
+  'plant-life-nightly': [2048, JOINED],
+  'plant-life-stable': [55296, `${STABLE}, and the bloom and the garden's glow this game registers, and ${JOINED}`],
+  'look-rows-stable': [2048, JOINED],
+  'look-rows-plain-stable': [1024, JOINED],
 };
 const recordOf = row => row.total + row.grow.reduce((n, g) => n + g.bytes, 0);
 async function recordedPages() {

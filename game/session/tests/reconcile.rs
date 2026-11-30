@@ -615,3 +615,89 @@ fn seeded_a_live_resume_that_takes_releases_at_the_tick_is_refused() {
     let error = live_resume(Some(Seed::LiveResumeAtTick)).expect_err("not refused");
     assert!(error.contains("releases before"), "{error}");
 }
+
+#[test]
+fn a_rewind_to_before_a_contact_drops_the_phantom_contact_silently() {
+    use exact_game_session::Held;
+    let mut session = session(None, script::bindings()).unwrap();
+    session.advance(1).unwrap();
+    let _recording = session.read(|sim| sim.record_inputs()).unwrap();
+    session.hold().unwrap();
+    session
+        .device(pointer(0, [10.0, 20.0], PointerPhase::Down))
+        .unwrap();
+    session.advance(1).unwrap();
+    let got = after_recorded(&mut session, |s| {
+        s.rewind()?;
+        assert!(
+            !s.held().iter().any(|h| matches!(h, Held::Contact(_))),
+            "rewind left phantom contact held: {:?}",
+            s.held()
+        );
+        s.advance(1)?;
+        let before_hash = s.hash()?;
+        s.device(pointer(0, [15.0, 25.0], PointerPhase::Move))?;
+        assert!(!s.nudged(), "stray pointer move woke session");
+        assert_eq!(s.hash()?, before_hash);
+        s.device(pointer(0, [15.0, 25.0], PointerPhase::Up))?;
+        assert!(!s.nudged(), "stray pointer up woke session");
+        s.device(D::Focus(false))?;
+        assert!(!s.nudged(), "focus loss with phantom contact woke session");
+        Ok(())
+    })
+    .unwrap();
+    expect("after rewind before contact", got, (vec![], vec![])).unwrap();
+}
+
+#[test]
+fn pointer_events_on_another_view_preserve_an_active_contact_across_rewind() {
+    use exact_game_session::Held;
+    let mut session = session(None, script::bindings()).unwrap();
+    session.attach(ViewId(1), [300.0, 200.0], SCALE).unwrap();
+    session
+        .device(pointer(0, [10.0, 20.0], PointerPhase::Down))
+        .unwrap();
+    session.advance(1).unwrap();
+    let _recording = session.read(|sim| sim.record_inputs()).unwrap();
+    session.hold().unwrap();
+    session
+        .device(pointer(1, [5.0, 6.0], PointerPhase::Move))
+        .unwrap();
+    assert!(
+        session
+            .held()
+            .iter()
+            .any(|h| matches!(h, Held::Contact(p) if p.view == 0)),
+        "move in view 1 overwrote view 0 contact: {:?}",
+        session.held()
+    );
+    session
+        .device(pointer(1, [5.0, 6.0], PointerPhase::Up))
+        .unwrap();
+    assert!(
+        session
+            .held()
+            .iter()
+            .any(|h| matches!(h, Held::Contact(p) if p.view == 0)),
+        "up in view 1 dropped view 0 contact: {:?}",
+        session.held()
+    );
+    let got = after_recorded(&mut session, |s| Ok(s.rewind()?)).unwrap();
+    let held_contact = Pointer {
+        position: [0; 2],
+        view_size: [0; 2],
+        view: 0,
+        phase: PointerPhase::Down,
+        ray: None,
+    };
+    expect(
+        "rewind after move and up on another view",
+        got,
+        (vec![], vec![(Player(0), InputKind::Pointer(held_contact))]),
+    )
+    .unwrap();
+    assert!(session
+        .held()
+        .iter()
+        .any(|h| matches!(h, Held::Contact(p) if p.view == 0)));
+}

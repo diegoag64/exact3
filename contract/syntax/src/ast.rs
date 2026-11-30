@@ -8,6 +8,8 @@ use std::num::NonZeroU32;
 
 #[cfg(test)]
 mod extent_tests;
+mod spelling;
+pub use spelling::{one_spelling_edit, suggestion};
 /// Authored source ranges beside the AST's diagnostic spans.
 /// Compiler tooling consumes these; they never enter an executable plan.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -122,6 +124,8 @@ pub struct File {
     pub sounds: Vec<SoundDecl>,
     /// `shape` declarations, in order.
     pub shapes: Vec<ShapeDecl>,
+    /// Payload-bearing `enum` declarations, in order (LLP 1196 D2b).
+    pub enums: Vec<EnumDecl>,
     /// `style` declarations, in order (LLP 1017 P6).
     pub styles: Vec<StyleDecl>,
     /// Named textarea decoration rows (LLP 1114.007).
@@ -301,6 +305,9 @@ pub enum PropertyForm {
         /// Test of its observation.
         test: PropertyTest,
     },
+    /// Generalized boolean expression predicate (`expect <expr>`, LLP 1196 D3b).
+    /// Inside `after`, `old(slot)` reads the pre-state value of `slot`.
+    Expr(Expr),
     /// Every changed root slot belongs to this set; empty means `writes none`.
     OnlyWrites(Vec<String>),
     /// A host command emitted by the step or pair.
@@ -310,6 +317,14 @@ pub enum PropertyForm {
         /// Literal arguments in order.
         args: Vec<PropertyValue>,
     },
+}
+/// An erased `requires <expr>` precondition clause on a component or action (LLP 1196 D3b).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RequiresClause {
+    /// Boolean precondition expression.
+    pub expr: Expr,
+    /// Where.
+    pub span: Span,
 }
 /// A literal in the property vocabulary.
 #[derive(Debug, Clone, PartialEq)]
@@ -474,6 +489,42 @@ pub struct ShapeDecl {
     /// Where it was declared.
     pub span: Span,
 }
+/// `enum Name` with its variants (LLP 1196 D2b).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnumDecl {
+    /// The enum's name.
+    pub name: String,
+    /// Variants in declaration order.
+    pub variants: Vec<VariantDecl>,
+    /// Where it was declared.
+    pub span: Span,
+}
+/// One variant of a payload-bearing [`EnumDecl`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct VariantDecl {
+    /// The variant's name.
+    pub name: String,
+    /// Payload fields in declaration order (empty for a unit variant).
+    pub fields: Vec<Field>,
+    /// Where it was declared.
+    pub span: Span,
+}
+/// Wire carrier for an opaque [`TypeExpr::Id`] (LLP 1196 D2a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IdCarrier {
+    /// String-carried identifier (`Id<T>` / `Id<T, string>`).
+    String,
+    /// Number-carried identifier (`Id<T, number>`).
+    Number,
+}
+impl std::fmt::Display for IdCarrier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IdCarrier::String => write!(f, "string"),
+            IdCarrier::Number => write!(f, "number"),
+        }
+    }
+}
 /// One shape field.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Field {
@@ -484,12 +535,14 @@ pub struct Field {
     /// Where.
     pub span: Span,
 }
-/// A written type: `number`, `string`, `bool`, a shape name, `option<T>`, `T[]`.
+/// A written type: `number`, `string`, `bool`, a shape or enum name, `Id<T>`, `option<T>`, `T[]`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TypeExpr {
     /// A finite string vocabulary, `enum<"a", "b">`.
     Enum(Vec<String>, Span),
-    /// A named type: a primitive or a shape.
+    /// An opaque nominal identifier with an explicit wire carrier, `Id<T[, string|number]>`.
+    Id(String, IdCarrier, Span),
+    /// A named type: a primitive, shape, or payload enum.
     Named(String, Span),
     /// `option<T>`.
     Option(Box<TypeExpr>, Span),
@@ -504,13 +557,14 @@ impl TypeExpr {
         match self {
             Self::Enum(..) => true,
             Self::Option(t, _) | Self::List(t, _) | Self::BoundedList(t, _, _) => t.contains_enum(),
-            Self::Named(..) => false,
+            Self::Named(..) | Self::Id(..) => false,
         }
     }
     /// Where it was written.
     pub fn span(&self) -> Span {
         match self {
             TypeExpr::Enum(_, s)
+            | TypeExpr::Id(_, _, s)
             | TypeExpr::Named(_, s)
             | TypeExpr::Option(_, s)
             | TypeExpr::List(_, s)
@@ -555,6 +609,10 @@ pub struct Component {
     pub sequences: Vec<crate::sequence::Sequence>,
     /// `tool` lines (LLP 1111 D2), the root's only.
     pub tools: Vec<crate::tool::Tool>,
+    /// Erased component-level `requires <expr>` preconditions (LLP 1196 D3b).
+    pub requires: Vec<RequiresClause>,
+    /// Properties declared directly beside/inside the component (LLP 1196 D3b).
+    pub properties: Vec<PropertyDecl>,
     /// The view's top-level nodes.
     pub view: Vec<Node>,
     /// The `params` section and the component's identity (LLP 1121 D15).
@@ -705,13 +763,15 @@ pub struct Param {
     /// Where.
     pub span: Span,
 }
-/// `action name(params)` with a body of statements.
+/// `action name(params)` with optional erased `requires` clauses and a body of statements.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Action {
     /// Name.
     pub name: String,
     /// Parameters.
     pub params: Vec<Param>,
+    /// Erased preconditions (`requires <expr>`, LLP 1196 D3b); compiles to nothing at runtime.
+    pub requires: Vec<RequiresClause>,
     /// Statements.
     pub body: Vec<Stmt>,
     /// Where.
@@ -1140,6 +1200,9 @@ pub fn unsupported_input_type(value: &Expr) -> Option<&str> {
         Expr::Match { some, none, .. } => {
             unsupported_input_type(some).or_else(|| unsupported_input_type(none))
         }
+        Expr::EnumMatch { arms, .. } => arms
+            .iter()
+            .find_map(|arm| unsupported_input_type(&arm.body)),
         Expr::Let { body, .. } => unsupported_input_type(body),
         _ => None,
     }
@@ -1264,6 +1327,37 @@ pub enum Expr {
         /// Where.
         span: Span,
     },
+    /// Explicit ingress cast `parseId<Entity[, string|number]>(expr)` (LLP 1196 D2a).
+    ParseId {
+        /// Entity tag name.
+        entity: String,
+        /// Wire carrier.
+        carrier: IdCarrier,
+        /// Underlying raw value expression.
+        expr: Box<Expr>,
+        /// Where.
+        span: Span,
+    },
+    /// Tagged enum constructor `Enum.Variant` or `Enum.Variant(args…)` (LLP 1196 D2b).
+    EnumVariant {
+        /// Enum type name.
+        enum_name: String,
+        /// Variant name.
+        variant: String,
+        /// Positional payload arguments (empty for a unit variant).
+        args: Vec<Expr>,
+        /// Where.
+        span: Span,
+    },
+    /// Exhaustive `match subject { case Variant(a, b) => expr, … }` over a payload enum (LLP 1196 D2b).
+    EnumMatch {
+        /// Subject expression.
+        subject: Box<Expr>,
+        /// Match arms in source order.
+        arms: Vec<EnumMatchArm>,
+        /// Where.
+        span: Span,
+    },
     /// `(item, index) => body`: a callback, only ever the second argument
     /// of `map`, `filter` or `sortBy` (LLP 1017.003 D1, LLP 1116.016 §5). Its
     /// zero to two parameters are the item and its index.
@@ -1294,6 +1388,21 @@ pub enum Expr {
     /// `none` or a `[]` in the prop's declared type, so `C(o=none)` for
     /// `o: option<number>` is an `option<number>` wherever the child reads it.
     Typed(Box<Expr>, TypeExpr, Span),
+}
+
+/// One arm of an [`Expr::EnumMatch`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnumMatchArm {
+    /// Optional enum qualifier written before `.Variant`.
+    pub qualifier: Option<String>,
+    /// Variant name.
+    pub variant: String,
+    /// Bound payload names in positional order.
+    pub bindings: Vec<String>,
+    /// Arm expression.
+    pub body: Expr,
+    /// Where.
+    pub span: Span,
 }
 
 /// One part of a template string.
@@ -1335,6 +1444,9 @@ impl Expr {
             | Expr::Binary(_, _, _, s)
             | Expr::Ternary(_, _, _, s)
             | Expr::Match { span: s, .. }
+            | Expr::ParseId { span: s, .. }
+            | Expr::EnumVariant { span: s, .. }
+            | Expr::EnumMatch { span: s, .. }
             | Expr::Arrow { span: s, .. } => s.expression = Some(id),
             Expr::Let { .. } | Expr::Typed(..) => {
                 unreachable!("the parser emits authored expressions")
@@ -1359,62 +1471,12 @@ impl Expr {
             | Expr::Binary(_, _, _, s)
             | Expr::Ternary(_, _, _, s)
             | Expr::Match { span: s, .. }
+            | Expr::ParseId { span: s, .. }
+            | Expr::EnumVariant { span: s, .. }
+            | Expr::EnumMatch { span: s, .. }
             | Expr::Arrow { span: s, .. }
             | Expr::Let { span: s, .. }
             | Expr::Typed(_, _, s) => s,
-        }
-    }
-}
-
-/// The one candidate a misspelled `name` most plausibly meant: the same
-/// letters in another case, else one spelling edit away. `None` when no
-/// candidate fits or two different ones do — a refusal never guesses.
-pub fn suggestion<'a>(
-    name: &str,
-    candidates: impl IntoIterator<Item = &'a str> + Clone,
-) -> Option<&'a str> {
-    let unique = |fits: &dyn Fn(&str) -> bool| {
-        let mut found = None;
-        for candidate in candidates.clone() {
-            if candidate != name && fits(candidate) {
-                if found.is_some_and(|f| f != candidate) {
-                    return Err(());
-                }
-                found = Some(candidate);
-            }
-        }
-        Ok(found)
-    };
-    match unique(&|c| c.eq_ignore_ascii_case(name)) {
-        Ok(Some(found)) => Some(found),
-        Err(()) => None,
-        Ok(None) => unique(&|c| one_spelling_edit(name.as_bytes(), c.as_bytes()))
-            .ok()
-            .flatten(),
-    }
-}
-
-/// One ASCII insertion, deletion, substitution, or adjacent transposition.
-pub fn one_spelling_edit(a: &[u8], b: &[u8]) -> bool {
-    if !a.is_ascii()
-        || !b.is_ascii()
-        || a.len() > 64
-        || b.len() > 64
-        || a.len().abs_diff(b.len()) > 1
-        || a == b
-    {
-        return false;
-    }
-    let i = a.iter().zip(b).take_while(|(a, b)| a == b).count();
-    match a.len().cmp(&b.len()) {
-        std::cmp::Ordering::Less => a[i..] == b[i + 1..],
-        std::cmp::Ordering::Greater => a[i + 1..] == b[i..],
-        std::cmp::Ordering::Equal => {
-            a[i + 1..] == b[i + 1..]
-                || (i + 1 < a.len()
-                    && a[i] == b[i + 1]
-                    && a[i + 1] == b[i]
-                    && a[i + 2..] == b[i + 2..])
         }
     }
 }

@@ -102,15 +102,6 @@ fn seeded_missing_or_duplicate_event_hook_is_refused() {
         events::replace_once("hook", "hook", "attached").unwrap(),
         "attached"
     );
-    let input = include_str!("../src/control/row-input.js");
-    for name in ["before", "end"] {
-        let marker = format!("/*control.{name}*/");
-        assert!(control_emission::parts(input, &[(name, "")]).is_ok());
-        for replacement in [String::new(), marker.repeat(2)] {
-            let seeded = events::replace_once(input, &marker, &replacement).unwrap();
-            assert!(control_emission::parts(&seeded, &[(name, "")]).is_err());
-        }
-    }
     let plan =
         contract::compile_path(&root().join("apps/web-fixture/events/app.contract")).unwrap();
     let runtime = include_str!("../src/resource.js");
@@ -124,11 +115,7 @@ fn seeded_missing_or_duplicate_event_hook_is_refused() {
 
 #[test]
 fn editor_and_key_attachment_are_selected_together() {
-    for (input, controlled, legacy) in [
-        (false, None, false),
-        (true, None, true),
-        (true, Some(true), false),
-    ] {
+    for (input, controlled) in [(false, None), (true, None), (true, Some(true))] {
         let hooks = control_emission::RowHooks {
             control_dispatch: controlled,
             ..Default::default()
@@ -137,8 +124,8 @@ fn editor_and_key_attachment_are_selected_together() {
             events::row_wire(&[E::Keyup], true, false, input, &hooks, "", false).unwrap();
         assert!(helper.contains("function attachEvent("));
         assert!(rows.contains("if(row.event)attachEvent(node,row);"));
-        assert_eq!(rows.contains("input(node);"), legacy);
-        assert_eq!(helper.contains("function input(node)"), legacy);
+        assert!(!rows.contains("input(node);"));
+        assert!(!helper.contains("function input(node)"));
     }
 }
 
@@ -617,7 +604,7 @@ fn cases() -> serde_json::Value {
     let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
     for from in [
         "if(pending)return;",
-        "const p0=e.key;s4=finite(p0,\"keyName\");",
+        "const p0=e.key;write(4,finite(p0,\"keyName\"));",
     ] {
         assert_eq!(html.matches(from).count(), 1, "seed hook {from}");
     }
@@ -659,13 +646,13 @@ fn seeded_events_same_trace_refuses_wrong_value_and_extra_frame_work() {
         ("duplicate scroll frame", "if(pending)return;", ""),
         (
             "wrong key value",
-            "const p0=e.key;s4=finite(p0,\"keyName\");",
-            "const p0=\"wrong\";s4=finite(p0,\"keyName\");",
+            "const p0=e.key;write(4,finite(p0,\"keyName\"));",
+            "const p0=\"wrong\";write(4,finite(p0,\"keyName\"));",
         ),
         (
             "beforeinput cancels typing",
-            "n.onbeforeinput=()=>{n._eventEnding=false};",
-            "n.onbeforeinput=()=>n._eventEnding=false;",
+            "n.onbeforeinput=()=>{n._ending=false;};",
+            "n.onbeforeinput=()=>n._ending=false;",
         ),
     ];
     let mut pages = vec![html.to_string()];
@@ -729,7 +716,21 @@ fn check_mechanism_costs(data: &serde_json::Value) {
     let html = data["html"].as_str().unwrap();
     let plan =
         contract::compile_path(&root().join("apps/web-fixture/events/app.contract")).unwrap();
-    assert_eq!(html.matches(&events::runtime(&plan, true)).count(), 1);
+    let (controlled_helper, _) = events::row_wire(
+        &events::kinds(&plan),
+        false,
+        false,
+        false,
+        &control_emission::RowHooks {
+            control_dispatch: Some(true),
+            retired_events: events::hover(&plan),
+            ..Default::default()
+        },
+        "",
+        false,
+    )
+    .unwrap();
+    assert_eq!(html.matches(&controlled_helper).count(), 1);
     let limits: toml::Value = recorded::ratchets();
     for (name, kind, input) in [
         ("events_listener", E::Focus, false),

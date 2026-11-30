@@ -234,3 +234,18 @@ for(const kind of ['nodes','dials'])for(const count of [8,64,512])test(`structur
 test('a missed structural refresh refuses the added node after it is mounted',async()=>{
  staleSeed=true;try{await page(async e=>{await add(e);expect(await e(`!!document.querySelector('[data-testid=added]')`)).toBe(true);await expect(e(`document.body.sessionHost.styleTrace('added','text_color')`)).rejects.toThrow('No mounted node added')},'live-nodes-8')}finally{staleSeed=false}
 });
+test('styleTrace skips explicit CSS clears on self and ancestors in parity with engine',()=>page(async e=>{
+ const engine=JSON.parse(readFileSync(resolve(temp,'explicit-clears.json'),'utf8'));
+ const normalize=(trace,prop)=>trace.map(({node,value,...row},i)=>({...row,node:i,value:value==='CanvasText'?'#000000ff':prop==='font_size'?value.replace(/px$/,''):value,origin:row.origin.kind==='inherited'?{...row.origin,node:i+1}:row.origin}));
+ for(const [id,prop] of [
+  ['mid-inherit','text_color'],['leaf-inherit','text_color'],
+  ['mid-inherit','font_size'],['leaf-inherit','font_size'],
+  ['mid-unset','text_color'],['leaf-unset','text_color'],
+  ['mid-current','text_color'],['leaf-current','text_color'],
+  ['bare-inherit','text_color'],['bare-leaf','text_color'],
+ ]){
+  const web=await e(`document.body.sessionHost.styleTrace(${JSON.stringify(id)},${JSON.stringify(prop)})`);
+  const want=engine[`${id}:${prop}`];
+  expect(normalize(web,prop),`${id}:${prop}`).toEqual(normalize(want,prop));
+ }
+},'explicit-clears'));

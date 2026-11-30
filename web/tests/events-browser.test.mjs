@@ -19,7 +19,7 @@ beforeAll(async()=>{
   expect(data.awaited_kinds).toEqual(['navigate','submit']);
   server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(req){
     if(new URL(req.url).pathname==='/rows'){requests++;return Response.json([]);}
-    return new Response(sourcePage?replaceOnce(html,'https://events.example',server.url.origin):html,{headers:{'content-type':'text/html'}});
+    return new Response(sourcePage?(expect(html).toContain('https://events.example'),html.replaceAll('https://events.example',server.url.origin)):html,{headers:{'content-type':'text/html'}});
   }});
   browser=await cdpBrowser();
 },120000);
@@ -67,8 +67,8 @@ test('page listeners and native frames match eleven runner inputs without inject
 test('comparison refuses duplicate frame delivery and a wrong carried key',async()=>{
   const seeds=[
     ['scroll more than once per frame','if(pending)return;',''],
-    ['beforeinput cancels typing','n.onbeforeinput=()=>{n._eventEnding=false};','n.onbeforeinput=()=>n._eventEnding=false;'],
-    ['wrong carried value','const p0=e.key;s4=finite(p0,"keyName");','const p0="wrong";s4=finite(p0,"keyName");'],
+    ['beforeinput cancels typing','n.onbeforeinput=()=>{n._ending=false;};','n.onbeforeinput=()=>n._ending=false;'],
+    ['wrong carried value','const p0=e.key;write(4,finite(p0,"keyName"));','const p0="wrong";write(4,finite(p0,"keyName"));'],
   ];
   for(const [name,from,to]of seeds){
     await expect(compare(s=>replaceOnce(s,from,to)),name).rejects.toThrow();

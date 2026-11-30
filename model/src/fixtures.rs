@@ -117,10 +117,18 @@ impl App for Fixture {
                 (Self::Counter, 1) => return Err(Verdict::AppRefused),
                 (Self::Counter, 3) => {
                     let value = reads.get(0);
-                    p.writes.push(write(0, value + 1));
+                    p.writes
+                        .push(write(0, value.checked_add(1).ok_or(Verdict::AppRefused)?));
                     p.writes.push(write(0, value));
                 }
-                (Self::Counter, 4) => p.writes.push(write(0, reads.get(0) * 10 + 2)),
+                (Self::Counter, 4) => p.writes.push(write(
+                    0,
+                    reads
+                        .get(0)
+                        .checked_mul(10)
+                        .and_then(|v| v.checked_add(2))
+                        .ok_or(Verdict::AppRefused)?,
+                )),
                 (Self::Subscription, 0) => {
                     p.effects
                         .push(effect(owner, Kind::Subscription, 0, Ordering::Independent))

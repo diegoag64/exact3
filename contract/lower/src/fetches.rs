@@ -54,7 +54,10 @@ fn fail(id: &'static str, message: String, span: Span) -> LowerError {
 
 /// The parameters a template may put in as text.
 fn textual(ty: &Ty) -> bool {
-    matches!(ty, Ty::String | Ty::Number | Ty::Bool | Ty::Enum(_))
+    matches!(
+        ty,
+        Ty::String | Ty::Number | Ty::Bool | Ty::Enum(_) | Ty::Id(..)
+    )
 }
 
 /// Each `{…}` of `template`, with its byte range, or why it has a stray brace.

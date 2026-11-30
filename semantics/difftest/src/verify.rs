@@ -1017,6 +1017,12 @@ fn print_property(
                 })
                 .cloned()
                 .unwrap_or_else(|| format!("slot {name} <not printed>")),
+            Some(PropertyForm::Expr(_)) => step
+                .iter()
+                .filter(|l| l.starts_with("slot ") || l.starts_with("derive "))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("; "),
             Some(PropertyForm::OnlyWrites(_)) => step
                 .iter()
                 .filter(|l| l.starts_with("slot "))

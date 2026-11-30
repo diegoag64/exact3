@@ -6,6 +6,9 @@ use exact_game_render_core::{
     Changes, Pass, Producer, Records, Registrar, Reported, Role, Seen, ViewMath,
 };
 
+/// The chunks of 64 parts a layer's part numbers hold.
+pub(crate) const MAX_CHUNKS: usize = (u16::MAX as usize + 1) / 64;
+
 /// The body of a tile producer's sync: the layers of look `$look` (mapped by
 /// `$tiles` to their [`TileLayer`]) drawn by `$s`, each tile's sprite `$sprite`
 /// of its cell `$tile`. Written once and expanded in each producer, so the
@@ -63,19 +66,42 @@ macro_rules! sync_layers {
                         changed.push(key)
                     });
             }
+            #[cfg(debug_assertions)]
+            let recycle = !$s.retain_slots;
+            #[cfg(not(debug_assertions))]
+            let recycle = true;
+            // A chunk with no tile to draw holds no slot.
+            let drawn = |key: &[i32; 2]| {
+                let cells = layer.cells.chunks.get(key);
+                cells.is_some_and(|cells| cells.iter().any(|cell| cell.tile != 0))
+            };
+            // A layer's parts end at 65,536: more live chunks than that holds are
+            // refused before a record or a slot changes.
+            let held = before.as_ref().map(|b| &b.slots);
+            let (mut freed, mut needed) = (0usize, 0usize);
+            for key in &changed {
+                let had = held.is_some_and(|slots| slots.get(key).is_some());
+                match (!recycle || drawn(key), had) {
+                    (true, false) => needed += 1,
+                    (false, true) => freed += 1,
+                    _ => {}
+                }
+            }
+            if held.map_or(0, |slots| slots.len()) - freed + needed > $crate::picture::MAX_CHUNKS {
+                if let Some(before) = before {
+                    $s.layers.insert(key, before);
+                }
+                panic!("E0406");
+            }
             let mut cache = before.unwrap_or_else(|| $crate::picture::Cached {
                 look: layer.clone(),
                 slots: exact_game_core::data::OrderedMap::new(),
                 next: 0,
                 free: Vec::new(),
             });
-            #[cfg(debug_assertions)]
-            let recycle = !$s.retain_slots;
-            #[cfg(not(debug_assertions))]
-            let recycle = true;
             if recycle {
                 for key in &changed {
-                    if layer.cells.chunks.get(key).is_some() {
+                    if drawn(key) {
                         continue;
                     }
                     if let Some(base) = cache.slots.remove(key) {
@@ -93,7 +119,7 @@ macro_rules! sync_layers {
                 }
             }
             for key in changed {
-                if recycle && layer.cells.chunks.get(&key).is_none() {
+                if recycle && !drawn(&key) {
                     continue;
                 }
                 let base = match cache.slots.get(&key) {

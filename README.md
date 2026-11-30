@@ -12,7 +12,7 @@
 
 The current Exact, exact2, is the oracle of behaviour: its Lean semantics, its differential tests, Chrome layout parity and its apps' captured plans judge what exact3 copies or replaces. The plan is [LLP 1177](llp/1177-exact3.rfc.md).
 
-Platforms arrive in this order: the web, iOS, macOS, Android, Linux, Windows, then watchOS and the others.
+Platforms arrive in this order: the web, iOS, macOS, Android, Windows, Linux, then watchOS and the others.
 
 ## Building
 

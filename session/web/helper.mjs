@@ -37,10 +37,17 @@ async function fresh(){
   awaitingEdit=undefined;selectedFrame=undefined;parkedDecisions=new Map();recoveryDocument=undefined;
 }
 async function stop(){
-  if(closing)return;closing=true;
-  if(browser)await quitBrowser(browser,cdp,exited,{kill:()=>browser.kill('SIGKILL')});
-  await stopServing(server);
-  if(replacement)await stopServing(replacement.server);
+  if(closing)return;
+  try{
+    if(browser)await quitBrowser(browser,cdp,exited,{kill:()=>browser.kill('SIGKILL')});
+  }finally{
+    try{
+      await stopServing(server);
+    }finally{
+      if(replacement)await stopServing(replacement.server);
+    }
+  }
+  closing=true;
 }
 class InputRefusal extends Error {
   constructor(verb,id,reason,missing){
@@ -448,7 +455,7 @@ async function serve(initial){
   return server;
 }
 async function stopServing(served){
-  if(!served)return;
+  if(!served?.listening)return;
   served.closeAllConnections();
   await new Promise(resolve=>served.close(resolve));
 }
@@ -457,8 +464,9 @@ function resources(){
   writeFileSync(join(dir,'resources.json'),JSON.stringify({holder,port,browser:browser.pid,helper:process.pid,context,profile}));
   return port;
 }
-async function reloadEdit(name,target,baseline){
+async function reloadEdit(name,target,baseline,sourceRevision){
   if(!['accepted-a','accepted-b','reopen-a','reopen-b'].includes(name))throw Error('The accepted publication has no recovery slot');
+  if(baseline&&typeof sourceRevision!=='string')throw Error('The baseline reload has no source revision');
   if(replacement?.edit)await decideReplacement(false);
   awaitingEdit=undefined;
   const origin=`http://127.0.0.1:${server.address().port}`;
@@ -487,7 +495,7 @@ async function reloadEdit(name,target,baseline){
       at=frame.at;
       booted=true;
       generation++;
-      if(baseline)server.keepPublication();
+      if(baseline){server.keepPublication();launchRevision=sourceRevision;}
       recoveryDocument=undefined;
       return at;
     }
@@ -525,8 +533,8 @@ try{
     try{
       const record=JSON.parse(line);
       if(record?.reload_edit){
-        const {slot,url,baseline}=record.reload_edit;
-        const at=await reloadEdit(slot,url,baseline);
+        const {slot,url,baseline,source_revision}=record.reload_edit;
+        const at=await reloadEdit(slot,url,baseline,source_revision);
         emit({editReloaded:at,port:server.address().port});
         continue;
       }
@@ -572,4 +580,4 @@ try{
     }
   }
 }catch(error){emit({error:String(error)});process.exitCode=1;}
-finally{await stop();process.stdin.destroy();}
+finally{try{await stop();}finally{process.stdin.destroy();}}

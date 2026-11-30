@@ -10,9 +10,14 @@ impl<S: Answering> Interim<S> {
         let Some(runner) = self.runner.as_mut() else {
             return Ok(());
         };
+        let previous = runner.viewport();
         let viewport = runner.set_viewport(self.viewport.width as f64, self.viewport.height as f64);
         let viewport_committed = matches!(&viewport, Ok(Some(_)));
+        let viewport_ok = viewport.is_ok();
         let result = viewport.and_then(|_| runner.set_root_font_size(self.viewport.font as f64));
+        if viewport_ok && result.is_err() {
+            let _ = runner.set_viewport(previous.width, previous.height);
+        }
         self.retire_after_commit(viewport_committed || matches!(&result, Ok(Some(_))));
         result.map_err(|e| format!("{e:?}"))?;
         let runner = self.runner.as_mut().expect("layout has a runner");
@@ -237,9 +242,15 @@ pub(super) fn count(work: &std::cell::Cell<[usize; 5]>, column: usize) {
 
 impl<S: Answering> Interim<S> {
     pub(super) fn apply_resize(&mut self, viewport: Viewport) -> Verdict {
+        let previous = self.viewport;
         self.viewport = viewport;
-        self.layout()
-            .map_or(Verdict::AppRefused, |_| Verdict::Accepted)
+        match self.layout() {
+            Ok(()) => Verdict::Accepted,
+            Err(_) => {
+                self.viewport = previous;
+                Verdict::AppRefused
+            }
+        }
     }
 
     pub(super) fn resize_at_recorded_key(

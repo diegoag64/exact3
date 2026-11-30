@@ -829,7 +829,7 @@ fn emit_checked(
     ) {
         attrs.push_str(&format!(" data-exact-layout=\"{marker}\""));
     }
-    if *live && crate::control::readonly(plan, site.0 as usize, &plan.node(site)) {
+    if crate::control::readonly(plan, site.0 as usize, &plan.node(site)) {
         attrs.push_str(" readonly");
     }
     let stepped_range = props::stepped_range(plan, site.0 as usize);
@@ -901,11 +901,13 @@ fn emit_checked(
                     if covered {
                         page.covered = true;
                         collect_links = false;
-                        if node.props.bool(PropId::Inert) != Some(true)
-                            && (list.is_none()
-                                || crate::routes::split::cold_modal(plan, &node, runner))
-                        {
-                            attrs.push_str(" inert");
+                        if list.is_none() || crate::routes::split::cold_modal(plan, &node, runner) {
+                            if !*split && list.is_none() {
+                                attrs.push_str(" data-route-pane");
+                            }
+                            if node.props.bool(PropId::Inert) != Some(true) {
+                                attrs.push_str(" inert");
+                            }
                         }
                     }
                 }
@@ -931,6 +933,9 @@ fn emit_checked(
                             .into());
                     }
                     let raw = value.as_str().unwrap_or("");
+                    props::href_url(raw).map_err(|why| {
+                        unsupported(format!("Unreachable link {raw}: {why}")).range(range.clone())
+                    })?;
                     let href = crate::routes::href(plan, raw).map_err(|why| {
                         unsupported(format!("Unreachable link {raw}: {why}")).range(range.clone())
                     })?;

@@ -11,28 +11,16 @@ mod between;
 mod replies;
 #[path = "selection.rs"]
 mod selection;
+use crate::abandoned::{Abandoned, AbandonedStore};
 use between::Between;
 use exact_engine_api::{
     Answered, Arrival, CallFailure, CapabilityInfo, Cause, Engine, Event, Question, Reply, Ticket,
     Turn, Verdict, Viewport, Work,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-/// Work as a carrier records it. An app call is kept as work whose method is [`CALL`] and
-/// whose URL is its source, its body its arguments, so that it is ticketed, waited on,
-/// recorded and replayed as a request is; it is listed apart, and only the session's carrier
-/// is asked it.
 type Seen = Work<CapabilityInfo>;
 pub(crate) const CALL: &str = "call";
-struct Abandoned {
-    capability: CapabilityInfo,
-    why: api::Requested,
-}
-#[derive(Default)]
-struct AbandonedReleases {
-    newest: u64,
-    by_generation: HashMap<u64, Abandoned>,
-}
 /// The release's answer route survives verification of the same release on reopen.
 pub(crate) struct Asked {
     pub epoch: u64,
@@ -157,6 +145,15 @@ impl<C: Clone> Books<C> {
         work.map(seen).collect()
     }
 }
+#[derive(Clone)]
+enum TrackedFile {
+    /// Bytes before the session's first edit and after its last edit.
+    UnchangedOutside { opened: Vec<u8>, written: Vec<u8> },
+    /// Modified outside the session after a session edit; rolling back to the
+    /// opening bytes would erase external edits.
+    ExternallyChanged,
+}
+
 pub(crate) struct State<E: Engine> {
     pub(super) board: Option<exact_studio::Board>,
     pub(super) board_generation: std::cell::Cell<u64>,
@@ -172,12 +169,12 @@ pub(crate) struct State<E: Engine> {
     pub(super) design: Option<PathBuf>,
     /// The design file's bytes before the session's first edit and after its last.
     pub(super) kept: Option<(Vec<u8>, Vec<u8>)>,
-    /// The app's directory, whose source typed edits write; and that source's bytes before
-    /// the session's first typed edit and after its last.
+    /// The app's directory, whose source typed edits write; and that source's tracked bytes
+    /// across typed edits.
     pub(super) app: Option<PathBuf>,
-    source: Option<(Vec<u8>, Vec<u8>)>,
+    source: Option<TrackedFile>,
     selection: selection::History,
-    authored: Option<Result<crate::authored::Sources, String>>,
+    pub(super) authored: Option<Result<crate::authored::Sources, String>>,
     source_shifts: Vec<(usize, crate::authored::Shift)>,
     edit_serial: u64,
     #[cfg(test)]
@@ -191,7 +188,7 @@ pub(crate) struct State<E: Engine> {
     books: Books<E::Capability>,
     #[cfg(test)]
     restore_generation: Option<u64>,
-    abandoned: HashMap<Ticket, AbandonedReleases>,
+    abandoned: AbandonedStore,
     legacy_reoffered: BTreeSet<Ticket>,
     legacy_offers: BTreeSet<Ticket>,
     #[cfg(test)]
@@ -253,7 +250,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             books,
             #[cfg(test)]
             restore_generation: None,
-            abandoned: HashMap::new(),
+            abandoned: AbandonedStore::default(),
             legacy_reoffered: BTreeSet::new(),
             legacy_offers: BTreeSet::new(),
             #[cfg(test)]
@@ -362,6 +359,8 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                     ));
                 }
             }
+            self.check_saved_design()
+                .map_err(|error| Refused::new(Code::EditRefused, error))?;
             self.design
                 .as_ref()
                 .map(|path| {
@@ -585,18 +584,22 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let archived_ticket = || {
             #[cfg(test)]
             self.count_authorization(AuthorizationStep::Archive);
-            self.abandoned.get(&claimed.ticket)
+            self.abandoned.has_ram_ticket(claimed.ticket)
         };
         #[cfg(test)]
         if self.generation_seed == Some(tests::GenerationSeed::LookupArchiveTwice) {
             std::hint::black_box(archived_ticket());
         }
-        let abandoned = archived_ticket().and_then(|releases| {
+        let abandoned = if archived_ticket() {
             #[cfg(test)]
             self.count_authorization(AuthorizationStep::ArchivedGeneration);
-            releases.by_generation.get(&claimed.generation)
-        });
-        if abandoned.is_some_and(|release| same_holder(&release.capability)) {
+            self.abandoned.get_ram(claimed.ticket, claimed.generation)
+        } else {
+            None
+        };
+        if abandoned.is_some_and(|release| same_holder(&release.capability))
+            || self.abandoned.is_evicted_holder(claimed)
+        {
             return Err(Verdict::StaleGeneration);
         }
         let verdict = match held {
@@ -838,7 +841,13 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let outside = "the session's edits changed its app, and a session outside the app's `.exact` directory keeps no copy of it";
         let source = self.app.as_ref().map(|app| app.join("app.contract"));
         let kinds = [
-            (false, self.design.clone(), self.kept.clone()),
+            (
+                false,
+                self.design.clone(),
+                self.kept
+                    .clone()
+                    .map(|(opened, written)| TrackedFile::UnchangedOutside { opened, written }),
+            ),
             (true, source, self.source.clone()),
         ];
         // Each file an edit wrote: as opened, as last written, and as the replay starts.
@@ -864,8 +873,16 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             {
                 continue;
             }
-            let (Some(path), Some((opened, written))) = (path, kept) else {
+            let Some(path) = path else {
                 return Err(not(outside.into()));
+            };
+            let (opened, written) = match kept {
+                None => return Err(not(outside.into())),
+                Some(TrackedFile::ExternallyChanged) => {
+                    let since = "changed outside the session since its last edit";
+                    return Err(not(format!("{} {since}", path.display())));
+                }
+                Some(TrackedFile::UnchangedOutside { opened, written }) => (opened, written),
             };
             if std::fs::read(&path).ok().as_ref() != Some(&written) {
                 let since = "changed outside the session since its last edit";
@@ -889,8 +906,15 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 write(&path, &written)?;
                 continue;
             }
-            let now = Some((opened, std::fs::read(&path).unwrap_or_default()));
-            *[&mut self.kept, &mut self.source][typed as usize] = now;
+            let now = std::fs::read(&path).unwrap_or_default();
+            if typed {
+                self.source = Some(TrackedFile::UnchangedOutside {
+                    opened,
+                    written: now,
+                });
+            } else {
+                self.kept = Some((opened, now));
+            }
         }
         rebuilt
     }
@@ -923,7 +947,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         }
         Ok(text.into_bytes())
     }
-    fn check_saved_design(&self) -> Result<(), String> {
+    pub(super) fn check_saved_design(&self) -> Result<(), String> {
         if let Some((path, (_, written))) = self.design.as_ref().zip(self.kept.as_ref()) {
             if std::fs::read(path).ok().as_ref() != Some(written) {
                 return Err(format!(
@@ -1022,11 +1046,21 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         if let Err(error) = replayed {
             return compile(error.message);
         }
-        let opened = self
-            .source
-            .take()
-            .map_or_else(|| edit.before.into_bytes(), |(opened, _)| opened);
-        self.source = Some((opened, edit.after.into_bytes()));
+        self.source = Some(match self.source.take() {
+            None => TrackedFile::UnchangedOutside {
+                opened: edit.before.into_bytes(),
+                written: edit.after.into_bytes(),
+            },
+            Some(TrackedFile::UnchangedOutside { opened, written })
+                if edit.before.as_bytes() == written.as_slice() =>
+            {
+                TrackedFile::UnchangedOutside {
+                    opened,
+                    written: edit.after.into_bytes(),
+                }
+            }
+            Some(_) => TrackedFile::ExternallyChanged,
+        });
         self.journal_call_at(op, selected.map(|site| site.place));
         self.source_shifts.push((self.between.len(), shift));
         Ok(api::EditedStyle {
@@ -1115,9 +1149,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         }
         if let Some(checkpoint) = restore {
             for release in self.abandoned_requests(&books, n, suffix, checkpoint) {
-                let releases = self.abandoned.entry(release.capability.ticket).or_default();
-                releases.newest = release.capability.generation;
-                releases.by_generation.insert(releases.newest, release);
+                self.abandoned.insert(release);
             }
             #[cfg(test)]
             if self.generation_seed == Some(tests::GenerationSeed::KeepStamp) {
@@ -1331,25 +1363,39 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 return crate::condition::evaluate(until, self.read_state(read));
             }
             Until::Presented(wanted) => {
-                while let Some(revision) = self
-                    .engine
-                    .take_revision()
-                    .map_err(|e| format!("presentation: {e}"))?
-                {
-                    let h = revision.header;
-                    let ack =
-                        exact_engine_api::Acknowledgement::new(h.session, h.revision, h.generation);
-                    if self.engine.acknowledge(ack) != Verdict::Accepted {
-                        return Err("presentation acknowledgement refused".into());
+                if self.seen.presented == self.seen.engine {
+                    while let Some(revision) = self
+                        .engine
+                        .take_revision()
+                        .map_err(|e| format!("presentation: {e}"))?
+                    {
+                        let h = revision.header;
+                        let ack = exact_engine_api::Acknowledgement::new(
+                            h.session,
+                            h.revision,
+                            h.generation,
+                        );
+                        self.seen.engine = h.revision;
+                        let between = |op| Between::Call {
+                            op,
+                            edit: None,
+                            selected: None,
+                        };
+                        self.between
+                            .push((self.journal.len(), between(Op::TakeRevision)));
+                        if self.engine.acknowledge(ack) != Verdict::Accepted {
+                            return Err("presentation acknowledgement refused".into());
+                        }
+                        self.seen.presented = h.revision;
+                        self.between
+                            .push((self.journal.len(), between(Op::Acknowledge(ack))));
                     }
-                    self.seen.engine = h.revision;
                 }
-                let revision = self.seen.engine;
                 return crate::condition::presented(
-                    revision,
-                    revision,
-                    revision,
-                    wanted.unwrap_or(revision),
+                    self.seen.engine,
+                    self.seen.engine,
+                    self.seen.presented,
+                    wanted.unwrap_or(self.seen.engine),
                     true,
                 );
             }

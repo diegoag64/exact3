@@ -373,7 +373,7 @@ pub fn parse(
             }
         }
     }
-    let needs_host = !op.hosts.is_empty() && !op.engine;
+    let needs_host = !op.hosts.is_empty() && !op.engine && !op.host_optional;
     if host.is_none() && needs_host && errors.is_empty() && !asked_help {
         let d = refusal(
             ids::CLI_MISSING_ARGUMENT,
@@ -604,6 +604,7 @@ mod tests {
             handler: nothing,
             hosts,
             engine: false,
+            host_optional: false,
             target,
             flags: &[],
             args: &[],

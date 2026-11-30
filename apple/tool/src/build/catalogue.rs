@@ -9,6 +9,10 @@ use audit::check_compiler_inputs;
 #[path = "catalogue_inputs.rs"]
 mod inputs;
 
+pub(super) fn declared_build_environment(name: &str) -> bool {
+    inputs::declared_build_environment(name)
+}
+
 #[path = "catalogue_store.rs"]
 mod store;
 

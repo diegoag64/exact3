@@ -8,17 +8,17 @@ use exact_kernel::Kernel;
 /// acknowledgement arrives. A revision published and not taken is replaced by the next.
 #[derive(Debug)]
 pub struct Producer {
-    session: u64,
-    receipts: Option<Box<crate::receipts::Receipts>>,
+    pub(crate) session: u64,
+    pub(crate) receipts: Option<Box<crate::receipts::Receipts>>,
     /// The revision [`Producer::walked`] took last.
-    walked: Snapshot,
-    generation: u32,
-    revision: u64,
-    acknowledged: Option<(u64, Tables)>,
+    pub(crate) walked: Snapshot,
+    pub(crate) generation: u32,
+    pub(crate) revision: u64,
+    pub(crate) acknowledged: Option<(u64, Tables)>,
     /// The revision published since, with the revision itself until it is taken.
     pub(crate) out: Option<(u64, Tables, Option<Revision>)>,
     /// The newest walk while a revision is in flight.
-    pending: Option<Tables>,
+    pub(crate) pending: Option<Tables>,
 }
 
 impl Producer {

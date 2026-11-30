@@ -213,6 +213,18 @@ pub fn observe(
     router: &str,
     scrollable: Vec<u32>,
 ) -> Result<Observed, String> {
+    observe_with_provider(url, shown, writes, work, None, router, scrollable)
+}
+
+pub fn observe_with_provider(
+    url: String,
+    shown: Result<Snapshot, String>,
+    writes: impl Iterator<Item = (String, String)>,
+    work: Work,
+    provider: Option<&[u8]>,
+    router: &str,
+    scrollable: Vec<u32>,
+) -> Result<Observed, String> {
     let mut text = format!("url {url}\n");
     let append_state = |text: &mut String| {
         // The router's value names visits by id, which the key does not depend on: the entries
@@ -227,6 +239,9 @@ pub fn observe(
         work.sort();
         for (method, url, target, body) in work {
             *text += &format!("work {method} {url} for {target} {body:?}\n");
+        }
+        if let Some(provider) = provider {
+            *text += &format!("provider {provider:?}\n");
         }
     };
     let (surface, unread) = match shown {

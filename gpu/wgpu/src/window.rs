@@ -110,12 +110,66 @@ fn give_back<T>(
     }
 }
 
+/// Arms a window's next present for readback, configuring `COPY_SRC` first when
+/// absent and dropping any `held` texture before configuring. A refused configure
+/// leaves `setup` and `read` unchanged so retries re-attempt configuration and
+/// subsequent presents do not arm a readback.
+fn arm_read<T>(
+    setup: &mut Setup,
+    held: &mut Option<T>,
+    read: &mut Option<ReadbackId>,
+    into: ReadbackId,
+    configure: impl FnOnce(Setup) -> Result<(), String>,
+) -> Result<(), String> {
+    if !setup.usage.contains(wgpu::TextureUsages::COPY_SRC) {
+        let mut candidate = *setup;
+        candidate.usage |= wgpu::TextureUsages::COPY_SRC;
+        *held = None;
+        configure(candidate)?;
+        *setup = candidate;
+    }
+    *read = Some(into);
+    Ok(())
+}
+
+/// Configures a window surface in its mode and at the latency asked.
+fn configure_surface(
+    raw: &wgpu::Device,
+    surface: &wgpu::Surface<'static>,
+    setup: Setup,
+    size: Size,
+) -> Result<(), String> {
+    let scope = raw.push_error_scope(wgpu::ErrorFilter::Validation);
+    surface.configure(
+        raw,
+        &wgpu::SurfaceConfiguration {
+            usage: setup.usage,
+            format: setup.format,
+            width: size.width,
+            height: size.height,
+            present_mode: setup.mode,
+            desired_maximum_frame_latency: LATENCY,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            view_formats: vec![],
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        },
+    );
+    let mut error = Box::pin(scope.pop());
+    match error.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(None) => Ok(()),
+        Poll::Ready(Some(e)) => Err(format!(
+            "window configuration refused: {e}; fix: use a size within device limits"
+        )),
+        Poll::Pending => Err("window configuration pending; fix: run natively".into()),
+    }
+}
+
 /// The frame latency asked of every window: one frame queued behind the one on
 /// screen. The surface clamps it to the least it allows.
 const LATENCY: u32 = 1;
 
 /// How a window's surface is configured.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Setup {
     format: wgpu::TextureFormat,
     mode: wgpu::PresentMode,
@@ -259,12 +313,16 @@ impl WgpuDevice {
                 "this platform's window texture allows {allowed:?}, not COPY_SRC; fix: compare the target instead"
             ));
         }
-        window.read = Some(into);
-        if !window.setup.usage.contains(wgpu::TextureUsages::COPY_SRC) {
-            window.setup.usage |= wgpu::TextureUsages::COPY_SRC;
-            self.configure_window(id, self.surfaces[&id].1)?;
-        }
-        Ok(())
+        let size = self.surfaces[&id].1;
+        let raw = &self.raw;
+        let surface = &window.surface;
+        arm_read(
+            &mut window.setup,
+            &mut window.held,
+            &mut window.read,
+            into,
+            |candidate| configure_surface(raw, surface, candidate, size),
+        )
     }
 
     /// A seeded fault: the blit reads the target transposed.
@@ -366,29 +424,7 @@ impl WgpuDevice {
         setup: Setup,
         size: Size,
     ) -> Result<(), String> {
-        let scope = self.raw.push_error_scope(wgpu::ErrorFilter::Validation);
-        surface.configure(
-            &self.raw,
-            &wgpu::SurfaceConfiguration {
-                usage: setup.usage,
-                format: setup.format,
-                width: size.width,
-                height: size.height,
-                present_mode: setup.mode,
-                desired_maximum_frame_latency: LATENCY,
-                alpha_mode: wgpu::CompositeAlphaMode::Auto,
-                view_formats: vec![],
-                color_space: wgpu::SurfaceColorSpace::Auto,
-            },
-        );
-        let mut error = Box::pin(scope.pop());
-        match error.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(None) => Ok(()),
-            Poll::Ready(Some(e)) => Err(format!(
-                "window configuration refused: {e}; fix: use a size within device limits"
-            )),
-            Poll::Pending => Err("window configuration pending; fix: run natively".into()),
-        }
+        configure_surface(&self.raw, surface, setup, size)
     }
 
     /// Configures window `id` at `size`, giving back a texture it holds first.
@@ -632,6 +668,106 @@ mod tests {
         let error = check(first).expect_err("the seeded failure was not refused");
         assert!(
             error.contains("picked Rgba16Float"),
+            "refused for another reason: {error}"
+        );
+    }
+
+    type ArmRead = fn(
+        &mut super::Setup,
+        &mut Option<Rc<()>>,
+        &mut Option<super::ReadbackId>,
+        super::ReadbackId,
+        &mut dyn FnMut(super::Setup) -> Result<(), String>,
+    ) -> Result<(), String>;
+
+    /// A failed configure in `arm_read` leaves both `setup.usage` and `read` unchanged
+    /// so a retry re-attempts configuration and a subsequent present does not arm a
+    /// readback; once configured, later calls reuse `COPY_SRC` without reconfiguring.
+    fn arms_read(arm: ArmRead) -> Result<(), String> {
+        let swapchain = Rc::new(());
+        let mut setup = super::Setup {
+            format: F::Bgra8Unorm,
+            mode: wgpu::PresentMode::Fifo,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        };
+        let mut held = Some(swapchain.clone());
+        let mut read = None;
+        let configures = Cell::new(0);
+        let fail_first = Cell::new(true);
+        let mut configure = |candidate: super::Setup| {
+            if Rc::strong_count(&swapchain) > 1 {
+                return Err("configure refused: an output texture is alive".to_string());
+            }
+            if !candidate.usage.contains(wgpu::TextureUsages::COPY_SRC) {
+                return Err("configure missing COPY_SRC".to_string());
+            }
+            configures.set(configures.get() + 1);
+            if fail_first.replace(false) {
+                return Err("window configuration refused: transient".to_string());
+            }
+            Ok(())
+        };
+        if arm(&mut setup, &mut held, &mut read, 7, &mut configure).is_ok() {
+            return Err("first configure refusal returned Ok".to_string());
+        }
+        if setup.usage.contains(wgpu::TextureUsages::COPY_SRC) {
+            return Err("COPY_SRC committed despite configure refusal".to_string());
+        }
+        if read.is_some() {
+            return Err(format!(
+                "read committed despite configure refusal: {read:?}"
+            ));
+        }
+        if configures.get() != 1 {
+            return Err(format!("expected 1 configure, got {}", configures.get()));
+        }
+        arm(&mut setup, &mut held, &mut read, 7, &mut configure)?;
+        if configures.get() != 2 {
+            return Err(format!(
+                "retry skipped configure: {} configures",
+                configures.get()
+            ));
+        }
+        if !setup.usage.contains(wgpu::TextureUsages::COPY_SRC) || read != Some(7) {
+            return Err(format!(
+                "retry did not commit state: usage={:?}, read={read:?}",
+                setup.usage
+            ));
+        }
+        held = Some(swapchain.clone());
+        arm(&mut setup, &mut held, &mut read, 9, &mut configure)?;
+        if configures.get() != 2 || read != Some(9) || Rc::strong_count(&swapchain) != 2 {
+            return Err(format!(
+                "configured window reconfigured or dropped held: configures={}, read={read:?}, live={}",
+                configures.get(),
+                Rc::strong_count(&swapchain) - 1
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_read_window_configure_leaves_setup_and_read_unchanged() {
+        arms_read(|setup, held, read, into, configure| {
+            super::arm_read(setup, held, read, into, configure)
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn seeded_read_window_committing_before_configure_is_refused() {
+        let seeded: ArmRead = |setup, held, read, into, configure| {
+            *read = Some(into);
+            if !setup.usage.contains(wgpu::TextureUsages::COPY_SRC) {
+                setup.usage |= wgpu::TextureUsages::COPY_SRC;
+                *held = None;
+                configure(*setup)?;
+            }
+            Ok(())
+        };
+        let error = arms_read(seeded).expect_err("the seeded failure was not refused");
+        assert!(
+            error.contains("COPY_SRC committed despite configure refusal"),
             "refused for another reason: {error}"
         );
     }

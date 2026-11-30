@@ -505,18 +505,26 @@ impl At {
         match node {
             Node::Element { tag, .. } if self == Self::Section && self.row(tag) => {
                 Cow::Owned(grouped(node, &|n, swiped| {
-                    crate::grouped::row(n, false, swiped, &|attrs| {
-                        crate::class::rows(
-                            attrs,
-                            &|name| {
-                                styles
-                                    .iter()
-                                    .find(|s| s.name == name)
-                                    .map(|s| s.attrs.as_slice())
+                    crate::grouped::row(
+                        n,
+                        false,
+                        swiped,
+                        crate::grouped::ClassRows {
+                            rows: &|attrs| {
+                                crate::class::rows(
+                                    attrs,
+                                    &|name| {
+                                        styles
+                                            .iter()
+                                            .find(|s| s.name == name)
+                                            .map(|s| s.attrs.as_slice())
+                                    },
+                                    &[],
+                                )
                             },
-                            &[],
-                        )
-                    })
+                            without_inherited: &|_| None,
+                        },
+                    )
                 }))
             }
             Node::Element { attrs, .. }

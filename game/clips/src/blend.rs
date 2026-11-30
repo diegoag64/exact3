@@ -336,7 +336,7 @@ impl Blending {
             let same = clip.id() == mix.clips[winner].id();
             let wins = i == winner || (seeded!(seeded, EveryWinner) && same);
             let crossed = if wins { Some(&mut *crossed) } else { None };
-            moved += travel(clip, &mut run, t, (ahead, mode), crossed, seeded) * weight;
+            moved += travel(clip, &mut run, t as u128, (ahead, mode), crossed, seeded) * weight;
             rooted = rooted.or(clip.root().map(|_| clip.name()));
         }
         let end = mix.cycle();
@@ -372,7 +372,7 @@ impl Blending {
             let clip = mix.clips[i];
             let t = mix.place(clip.end(), s1) - mix.place(clip.end(), s0);
             let mut pos = self.run_of(&mix, clip, s0, seeded);
-            pos = pos.after(clip.end(), self.mode, self.rate >= 0, t);
+            pos = pos.after(clip.end(), self.mode, self.rate >= 0, t as u128);
             if seeded!(seeded, BlendByTime) {
                 let f = fold(s1.max(1), mix.cycle(), self.mode).0 as f64 / mix.cycle() as f64;
                 let time = f * mix.den as f64 / mix.sum as f64 * 65536.0;

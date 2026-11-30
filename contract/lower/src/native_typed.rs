@@ -178,7 +178,7 @@ impl Lowerer<'_> {
             return None;
         }
         Some(match ty {
-            Ty::String | Ty::Enum(_) | Ty::Number | Ty::Bool => json!(0),
+            Ty::String | Ty::Enum(_) | Ty::Id(..) | Ty::Number | Ty::Bool => json!(0),
             Ty::Option(t) => json!({ "o": self.prop_schema(t, depth + 1)? }),
             Ty::List(t) | Ty::BoundedList(t, _) => json!({ "l": self.prop_schema(t, depth + 1)? }),
             Ty::Record(name) => {

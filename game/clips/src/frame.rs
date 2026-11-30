@@ -130,7 +130,10 @@ impl FrameClips {
                 }
                 None => (part * u64::from(c.rate.unsigned_abs())) >> 16,
             };
-            e.position = c.run.after(end, c.mode, c.rate >= 0, distance).pos;
+            e.position = c
+                .run
+                .after(end, c.mode, c.rate >= 0, u128::from(distance))
+                .pos;
             if let Some(f) = self.fade {
                 e.weight = f.weights_at(phase)[i];
             }

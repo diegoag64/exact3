@@ -432,9 +432,9 @@ only from person and email categories, under `vendor/` or in files named
 counted by directory as unchecked; an unknown file containing NUL is a finding.
 
 `loop/tables/revision.toml` declares P15 generators by name, argv and outputs;
-each runs in a private snapshot and its output is compared with HEAD. The list
-is empty. Ownership coverage is checked for every file when `owners.toml` is
-present.
+each runs in a private snapshot and its output is compared with that working-tree
+snapshot. The list is empty. Ownership coverage is checked for every file when
+`owners.toml` is present.
 
 ## Queue
 

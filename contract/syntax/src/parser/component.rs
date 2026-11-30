@@ -60,6 +60,8 @@ impl Parser<'_> {
             tasks: Vec::new(),
             sequences: Vec::new(),
             tools: Vec::new(),
+            requires: Vec::new(),
+            properties: Vec::new(),
             view: Vec::new(),
             params: Default::default(),
             anatomy: Default::default(),
@@ -191,6 +193,12 @@ impl Parser<'_> {
                             c.view = self.view_block()?;
                             // `part=` is the anatomy's, never a node's (LLP 1139 D2).
                             c.anatomy.marks = crate::anatomy::take_marks(&mut c.view);
+                        }
+                        "always" | "after" | "never" => {
+                            c.properties.push(self.property_decl()?);
+                        }
+                        "requires" => {
+                            c.requires.push(self.requires_clause()?);
                         }
                         "state" | "derive" | "resource" | "mutation" | "action" | "task"
                         | "sequence" | "tool" => {

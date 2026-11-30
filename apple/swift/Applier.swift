@@ -94,6 +94,9 @@ final class SessionView: UIView {
   #if CLOCK
     let wake = Wake()
   #endif
+  #if TRANSPORT
+    var transport: TransportOwner?
+  #endif
   #if ACCEPTANCE
     var acceptanceSuites: [AnyObject] = []
     func acceptanceSuite<T: AnyObject>(_: T.Type) -> T? {
@@ -242,16 +245,23 @@ final class SessionView: UIView {
         #if RESIDENT
           let identity = UInt64.random(in: 1...UInt64.max)
         #endif
-        session = bytes.withUnsafeBytes { b in
-          createAppSession(
-            b.bindMemory(to: UInt8.self).baseAddress,
-            b.count,
-            identity,
-            Float(viewport.width),
-            Float(viewport.height),
-            font
-          )
+        guard
+          let raw = bytes.withUnsafeBytes({ b in
+            createAppSession(
+              b.bindMemory(to: UInt8.self).baseAddress,
+              b.count,
+              identity,
+              Float(viewport.width),
+              Float(viewport.height),
+              font
+            )
+          })
+        else {
+          throw NSError(domain: "session creation refused; inspect the app log", code: 1)
         }
+        var committed = false
+        defer { if !committed { exact_session_free(raw) } }
+        func rawError() -> String { stringBytes { exact_session_error(raw, $0) } }
         #if DEVELOPMENT
           guard let table = Bundle.main.url(forResource: "hello", withExtension: "sites") else {
             throw NSError(
@@ -262,41 +272,41 @@ final class SessionView: UIView {
           let sites = try Data(contentsOf: table)
           if !sites.withUnsafeBytes({
             exact_session_development_sites(
-              session!,
+              raw,
               $0.bindMemory(to: UInt8.self).baseAddress,
               $0.count
             )
           }) {
-            throw NSError(domain: sessionError(), code: 1)
+            throw NSError(domain: rawError(), code: 1)
           }
         #endif
         #if NOTES && !RESIDENT
           if !CommandLine.arguments.contains("--notes-suite") {
-            let fixtures = try Data(
-              contentsOf: Bundle.main.url(forResource: "fixtures", withExtension: "json")!
-            )
+            guard let url = Bundle.main.url(forResource: "fixtures", withExtension: "json") else {
+              throw NSError(domain: "embed fixtures.json; rebuild the bundle", code: 1)
+            }
+            let fixtures = try Data(contentsOf: url)
             let ok = fixtures.withUnsafeBytes { b in
               exact_session_fixtures(
-                session!,
+                raw,
                 b.bindMemory(to: UInt8.self).baseAddress,
                 b.count
               )
             }
-            if !ok { throw NSError(domain: sessionError(), code: 1) }
+            if !ok { throw NSError(domain: rawError(), code: 1) }
           }
         #endif
-        guard session != nil else {
-          throw NSError(domain: "session creation refused; inspect the app log", code: 1)
-        }
         #if FIELD_POLICY || FIELD_KEYS || HOVER
-          guard installAppInputs(session!) else { throw NSError(domain: sessionError(), code: 1) }
+          guard installAppInputs(raw) else { throw NSError(domain: rawError(), code: 1) }
         #endif
         #if CLOCK && !RESIDENT && !CANVAS
-          if !exact_session_live_clock(session!, { hostNow() }) {
-            throw NSError(domain: sessionError(), code: 1)
+          if !exact_session_live_clock(raw, { hostNow() }) {
+            throw NSError(domain: rawError(), code: 1)
           }
           wake.live = true
         #endif
+        session = raw
+        committed = true
         #if !VIEWPORT
           take()
         #endif
@@ -308,14 +318,18 @@ final class SessionView: UIView {
     override func didMoveToWindow() {
       super.didMoveToWindow()
       #if CANVAS
-        if window != nil, session == nil {
+        if window != nil, session == nil, failure == nil {
           do {
-            session = try makeMountedCanvasSession()
+            let raw = try makeMountedCanvasSession()
+            var committed = false
+            defer { if !committed { exact_session_free(raw) } }
             #if FIELD_POLICY || FIELD_KEYS || HOVER
-              guard installAppInputs(session!) else {
-                throw NSError(domain: sessionError(), code: 1)
+              guard installAppInputs(raw) else {
+                throw NSError(domain: stringBytes { exact_session_error(raw, $0) }, code: 1)
               }
             #endif
+            session = raw
+            committed = true
             #if !VIEWPORT
               take()
             #endif
@@ -544,6 +558,14 @@ final class SessionView: UIView {
     #endif
     #if REPORTS
       reports.cancel()
+    #endif
+    #if TRANSPORT
+      transport?.close()
+      transport = nil
+    #endif
+    #if RESIDENT
+      nextOpenFrame?.finish(.refused("session closed; recreate it"))
+      nextOpenFrame = nil
     #endif
     #if IMAGES
       for view in views.values { (view as? SceneImageView)?.cancelImage() }

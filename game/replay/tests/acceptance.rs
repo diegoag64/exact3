@@ -1091,3 +1091,72 @@ fn starting_arguments_must_match_the_header() {
         assert_eq!(refused, fault == Fault::None);
     }
 }
+
+#[test]
+fn refused_rollback_receive_and_advance_leave_driver_unchanged() {
+    let presses = |prefix: &str, count: usize| -> Vec<InputKind> {
+        (0..count)
+            .map(|i| InputKind::Pressed(format!("{prefix}{i}")))
+            .collect()
+    };
+
+    // Case 1: Rollback::receive triggers PressLimit on a later buffered tick during catch_up.
+    let mut driver = Rollback::new(ordered());
+    driver.advance([]).unwrap();
+    driver.advance([player(1, 0, presses("a", 128))]).unwrap();
+    assert_eq!(driver.sim().tick(), Tick(2));
+    let before_hash = driver.sim().hash();
+    let before_retained = driver.retained();
+    let before_holding = driver.sim().holding();
+    assert!(driver.receive(player(0, 0, presses("b", 129))).is_err());
+    assert_eq!(driver.sim().tick(), Tick(2));
+    assert_eq!(driver.sim().hash(), before_hash);
+    assert_eq!(driver.retained(), before_retained);
+    assert_eq!(driver.sim().holding(), before_holding);
+    driver.advance([]).unwrap();
+    driver.advance([]).unwrap();
+    assert_eq!(driver.sim().tick(), Tick(4));
+
+    // Case 2: Rollback::advance failing inside catch_up restores frontier, frames, and sim.
+    #[derive(Clone, Copy, Default, Data)]
+    struct PauseArgs {
+        paused: bool,
+    }
+    struct PauseGame;
+    impl Game for PauseGame {
+        type Args = PauseArgs;
+        fn registration() -> Registration {
+            Registration::new().pause("paused")
+        }
+        fn setup(_: &mut World, _: &PauseArgs) {}
+        fn tick(_: &mut World, _: &Input, _: &PauseArgs) {}
+    }
+    let sim = Sim::new::<PauseGame>(PauseArgs::default(), 7, Identity::default()).unwrap();
+    let mut stalled = Rollback::new(sim);
+    let pause_frame = |tick: u64, ordinal: u64, paused: bool| Frame::Arguments {
+        tick: Tick(tick),
+        ordinal,
+        events: vec![event(
+            tick,
+            0,
+            InputKind::Arguments(core::data::encode(&PauseArgs { paused })),
+        )],
+    };
+    stalled.advance([pause_frame(0, 21, true)]).unwrap();
+    assert_eq!(stalled.sim().tick(), Tick(0));
+    assert!(stalled.sim().is_paused());
+    let before_hash = stalled.sim().hash();
+    let before_retained = stalled.retained();
+    let before_holding = stalled.sim().holding();
+    stalled.fault = Fault::SpinOnPause;
+    assert!(stalled.advance([player(1, 0, presses("q", 4))]).is_err());
+    stalled.fault = Fault::None;
+    assert_eq!(stalled.sim().tick(), Tick(0));
+    assert_eq!(stalled.sim().hash(), before_hash);
+    assert_eq!(stalled.retained(), before_retained);
+    assert_eq!(stalled.sim().holding(), before_holding);
+    // Frontier stayed at Tick(1), so advancing Tick(1) again and unpausing Tick(0) succeeds.
+    stalled.advance([player(1, 0, presses("q", 4))]).unwrap();
+    stalled.receive(pause_frame(0, 22, false)).unwrap();
+    assert_eq!(stalled.sim().tick(), Tick(2));
+}

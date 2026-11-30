@@ -372,24 +372,8 @@
     "fixture": "composition",
     "edits": [
       {
-        "to": "",
-        "from": "if(e.isComposing||node.composing)return;"
-      }
-    ]
-  },
-  {
-    "name": "composition-reply",
-    "fixture": "composition",
-    "edits": [
-      {
-        "from": "if(!node.composing&&node.value!==node.model)node.value=node.model;",
-        "to": "if(node.value!==node.model)node.value=node.model;",
-        "count": 1
-      },
-      {
-        "from": "old=bindingCache.get(identity);if(old&&",
-        "to": "old=bindingCache.get(identity);if(false&&old&&",
-        "count": 1
+        "to": "return;",
+        "from": "if(n._heard===p.value)return;n._heard=p.value;"
       }
     ]
   },
@@ -399,7 +383,7 @@
     "edits": [
       {
         "to": "",
-        "from": "if(node.ending){node.ending=false;return;}"
+        "from": "if(n.value===end)return"
       }
     ]
   },
@@ -408,8 +392,8 @@
     "fixture": "composition-cancel",
     "edits": [
       {
-        "to": "if(true)",
-        "from": "if(e.data!==''||node._press&&edited)",
+        "to": "",
+        "from": "if(n._input&&n._heard!==value)controlRun(n,e,n._input,{value});",
         "count": 1
       }
     ]

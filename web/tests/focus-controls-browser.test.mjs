@@ -832,14 +832,16 @@ test('publication selects only the requested helpers and records their bytes', a
 test('publications without focus helpers match the base publisher digests', async () => {
   const digest = html => createHash('sha256').update(html).digest('hex');
   const fixtures = [
+    // The development surface reads own properties and cleared styles.
     ['apps/hello', [
       '1b505d8423e461b2cda5ff2b4399579b8d153c9f496e790a19f3391fc96c6070',
-      '3df5e3a3ea37697f4294bf2ca29086014b8492475e09a822c95ec39432bd75f9',
+      'facf9004af5e292eafede43cb903089dd5738eff3ae581535e1dd7a7287ee7d5',
     ]],
     // Staging the checked division before the write adds 14 bytes in each mode.
+    // The command opens before the commit and settles focus after it (LLP 1194 S2).
     ['apps/web-fixture/dialog-command', [
-      '168b9b8b470714e3be38c5a06f4fded40e109cfd1b2a4081bac9d9f2f3b2e61e',
-      '0e33b4b7fc3107263d4260036b38ef5addc4bf551d721aec5371499cfef8317d',
+      '2555c6251c128e80e5aa2dab1cec5876a2b897618f069b48a3601083907b3cc0',
+      'b3cee4465fb753453e92a4ad677c2290124ce0c1661df52f94075c3407aa810e',
     ]],
   ];
   for (const [fixture, expected] of fixtures) {

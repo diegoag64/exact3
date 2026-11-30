@@ -125,3 +125,136 @@ where
         "the seed keeps the consumed ticket in the scan"
     );
 }
+
+#[test]
+fn captured_app_sources_emit_no_phantom_write_on_refused_or_rolled_back_delivery() {
+    let answer = |n: f64| Reply::Called(Ok(Value::record(vec![Value::Number(n)]).to_bytes()));
+    let compile = |source: &str| {
+        let mut plan = contract::compile(source).unwrap();
+        plan.fetches.clear();
+        let bytes = plan.encode();
+        let links = Interim::required_links(&bytes).unwrap();
+        let mut engine = Calling::<CapturedAppSources<false, false>>::new(
+            &bytes,
+            7,
+            Box::new(Measure),
+            DEFAULT_VIEWPORT,
+            links,
+        )
+        .unwrap();
+        engine.open("/").unwrap();
+        engine
+    };
+
+    // Case 1: commit refused in both fulfill_inner and release_failed_as_asked.
+    {
+        let mut engine = compile(
+            r#"shape Boxed
+  n: number
+source fetchBox(k: number) as shape Boxed
+  url "https://calls.example/{k}"
+component App
+  state k = 1
+  resource r = fetchBox(k) as shape Boxed else empty(n=1)
+  action bump
+    k = k + 1
+  view
+    column
+      button "Bump" press=bump testId="bump"
+      for i in range(10 / r.n) key=i
+        text `${i}`
+      if failed(r)
+        for j in range(1 / (r.n - 1)) key=j
+          text `${j}`
+"#,
+        );
+        let [call] = engine.take_calls().try_into().unwrap();
+        let from = engine.turns(0).len() as u64;
+        assert_eq!(
+            engine.deliver(&call.capability, answer(0.)),
+            Verdict::CommitRefused
+        );
+        assert!(engine.turns(from)[0].writes.is_empty());
+
+        // Subsequent valid delivery records only its own write and leaks no prior target.
+        let Ok(Answered::Node(Some(bump))) = engine.sync(Question::Find {
+            test_id: "bump".into(),
+        }) else {
+            panic!("bump button");
+        };
+        assert_eq!(engine.post(Event::Press { node: bump }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        let [next] = engine.take_calls().try_into().unwrap();
+        let from = engine.turns(0).len() as u64;
+        assert_eq!(
+            engine.deliver(&next.capability, answer(5.)),
+            Verdict::Accepted
+        );
+        let writes = &engine.turns(from)[0].writes;
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].slot, "r");
+        assert_eq!(writes[0].value, "[5]");
+    }
+
+    // Case 2: trapped reply rolled back to placeholder or prior accepted value via release_failed_as_asked.
+    {
+        let mut engine = compile(
+            r#"shape Boxed
+  n: number
+source fetchBox(k: number) as shape Boxed
+  url "https://calls.example/{k}"
+component App
+  state k = 1
+  resource r = fetchBox(k) as shape Boxed else empty(n=1)
+  action bump
+    k = k + 1
+  view
+    column
+      button "Bump" press=bump testId="bump"
+      for i in range(10 / r.n) key=i
+        text `${i}`
+"#,
+        );
+        let [first] = engine.take_calls().try_into().unwrap();
+        let from = engine.turns(0).len() as u64;
+        assert_eq!(
+            engine.deliver(&first.capability, answer(0.)),
+            Verdict::Accepted
+        );
+        assert!(
+            engine.turns(from)[0].writes.is_empty(),
+            "rolled-back placeholder emitted phantom write: {:?}",
+            engine.turns(from)[0].writes
+        );
+
+        let Ok(Answered::Node(Some(bump))) = engine.sync(Question::Find {
+            test_id: "bump".into(),
+        }) else {
+            panic!("bump button");
+        };
+        assert_eq!(engine.post(Event::Press { node: bump }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        let [second] = engine.take_calls().try_into().unwrap();
+        let from = engine.turns(0).len() as u64;
+        assert_eq!(
+            engine.deliver(&second.capability, answer(5.)),
+            Verdict::Accepted
+        );
+        assert_eq!(engine.turns(from)[0].writes.len(), 1);
+        assert_eq!(engine.turns(from)[0].writes[0].value, "[5]");
+
+        assert_eq!(engine.post(Event::Press { node: bump }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        let [third] = engine.take_calls().try_into().unwrap();
+        let from = engine.turns(0).len() as u64;
+        assert_eq!(
+            engine.deliver(&third.capability, answer(0.)),
+            Verdict::Accepted
+        );
+        assert!(
+            engine.turns(from)[0].writes.is_empty(),
+            "rolled-back refresh emitted phantom write: {:?}",
+            engine.turns(from)[0].writes
+        );
+    }
+}

@@ -300,6 +300,9 @@ impl Resolving<'_> {
 
     fn part(&mut self, part: &Part) -> Result<ResolvedPart, Fragment> {
         let types = self.types;
+        if !part.prefab && part.params != 0 {
+            return Err(no::malformed("a scene takes no parameters"));
+        }
         let probe = match part.params {
             0 => None,
             id => {

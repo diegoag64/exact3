@@ -39,26 +39,66 @@ impl<D: DataSource> Runner<D> {
         self.begin_resource_inspection();
     }
 
-    /// [`Runner::measure`] as a host holding its baked `compat.json` decides
-    /// it: on unless the bake's trust is production (none: a development run).
+    /// Production default entry point: fails closed to `BuildAuthority::PRODUCTION`
+    /// independently of `compat` metadata (LLP 1193 D3). Development link units must
+    /// call [`Runner::measure_with_authority`] with linked development authority.
     pub fn measure_unless_production(&mut self, compat: Option<&str>, moves: bool) {
-        self.measure(!compat.is_some_and(crate::delivery::production), moves);
+        self.measure_with_authority(compat, crate::delivery::BuildAuthority::PRODUCTION, moves);
     }
 
-    /// Measure from the host's first ask ([`Runner::measure_from_now`])
-    /// rather than from boot, unless the bake's trust is production: until
-    /// then a `perf` read says so, not that this build measures nothing.
+    /// [`Runner::measure`] gated on both explicit development link authority
+    /// and complete development trust metadata (LLP 1193 D3).
+    pub fn measure_with_authority(
+        &mut self,
+        compat: Option<&str>,
+        authority: crate::delivery::BuildAuthority,
+        moves: bool,
+    ) {
+        self.measure(
+            crate::delivery::development_admitted(compat, authority),
+            moves,
+        );
+    }
+
+    /// Production default entry point: fails closed to `BuildAuthority::PRODUCTION`
+    /// independently of `compat` metadata (LLP 1193 D3).
     pub fn measure_later(&mut self, compat: Option<&str>) {
-        self.ids.work.later = !compat.is_some_and(crate::delivery::production);
+        self.measure_later_with_authority(compat, crate::delivery::BuildAuthority::PRODUCTION);
     }
 
-    /// [`Runner::measure_unless_production`] begun after boot, at a host's
+    /// Measure from the host's first ask ([`Runner::measure_from_now_with_authority`])
+    /// only when BOTH linked development authority and complete development metadata
+    /// are present (LLP 1193 D3).
+    pub fn measure_later_with_authority(
+        &mut self,
+        compat: Option<&str>,
+        authority: crate::delivery::BuildAuthority,
+    ) {
+        self.ids.work.later = crate::delivery::development_admitted(compat, authority);
+    }
+
+    /// Production default entry point: fails closed to `BuildAuthority::PRODUCTION`
+    /// independently of `compat` metadata (LLP 1193 D3).
+    pub fn measure_from_now(&mut self, compat: Option<&str>, moves: bool) {
+        self.measure_from_now_with_authority(
+            compat,
+            crate::delivery::BuildAuthority::PRODUCTION,
+            moves,
+        );
+    }
+
+    /// [`Runner::measure_with_authority`] begun after boot, at a host's
     /// first ask for `perf`: the transactions before it were not measured,
     /// so the next batch trailer's `seq` ([`Runner::seq_range`]) starts after
     /// them. Once measuring, a call changes nothing.
-    pub fn measure_from_now(&mut self, compat: Option<&str>, moves: bool) {
+    pub fn measure_from_now_with_authority(
+        &mut self,
+        compat: Option<&str>,
+        authority: crate::delivery::BuildAuthority,
+        moves: bool,
+    ) {
         let began = self.ids.work.sites.is_empty();
-        self.measure_unless_production(compat, moves);
+        self.measure_with_authority(compat, authority, moves);
         if began && !self.ids.work.sites.is_empty() {
             self.ids.work.reported.set(self.batch);
         }

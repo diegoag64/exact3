@@ -36,7 +36,20 @@ final class TypographyLabel: UILabel {
     label.textColor = textColor.resolvedColor(with: traitCollection)
     return label
   }
-  override func drawText(in rect: CGRect) { projection.drawText(in: bounds) }
+  override func didMoveToSuperview() {
+    super.didMoveToSuperview()
+    setNeedsDisplay()
+  }
+  override func drawText(in rect: CGRect) {
+    #if BUTTON || FIELD
+      var at = superview
+      while let view = at {
+        if drawsItsOwnText(view) { return }
+        at = view.superview
+      }
+    #endif
+    projection.drawText(in: bounds)
+  }
   var lineHeight: CGFloat? {
     guard let text = attributedText, text.length > 0,
       let p = text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle,

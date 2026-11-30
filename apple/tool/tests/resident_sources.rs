@@ -135,5 +135,40 @@ fn resident_names_app_owned_swift_before_building() {
     std::fs::remove_dir_all(out).unwrap();
 }
 
+#[test]
+#[ignore = "stamps and launches the resident iOS host in interactive mode on an available simulator"]
+fn resident_interactive_launches_and_presents() {
+    use exact_apple_tool::{build, interactive, simulator};
+    build::prebuild_resident().unwrap();
+    let out = root().join(format!(
+        "target/prebuilt-interactive-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&out);
+    let publication =
+        Resident::launch("dev-interactive", &out, &root().join("apps/hello")).unwrap();
+    let sims = interactive::list_available().unwrap();
+    let empty = std::collections::BTreeSet::new();
+    let sim = match interactive::select_simulator(&sims, None, &empty, None) {
+        interactive::Selection::Chosen { device, .. } => device,
+        interactive::Selection::Ambiguous(mut list) => list.remove(0),
+        interactive::Selection::NotFound(msg) => panic!("no simulator available: {msg}"),
+    };
+    std::env::set_var("EXACT_SHOW_SIMULATOR", "0");
+    interactive::boot_and_raise(&sim).unwrap();
+    let pid = interactive::launch_interactive(&sim, &publication, "exact3:///")
+        .unwrap()
+        .expect("simctl launch returned a PID");
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    let alive = std::process::Command::new("/bin/kill")
+        .args(["-0", &pid.to_string()])
+        .status()
+        .is_ok_and(|s| s.success());
+    let _ = simulator::simctl(&["terminate", &sim.udid, &publication.identifier]);
+    drop(publication);
+    let _ = std::fs::remove_dir_all(&out);
+    assert!(alive, "interactive resident process {pid} exited early");
+}
+
 #[path = "resident/stages.rs"]
 mod stages;

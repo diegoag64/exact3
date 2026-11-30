@@ -23,7 +23,8 @@
 //! # What makes this sound
 //!
 //! The engine's `unsafe` is in this crate; outside it there is only the call by
-//! which a simulation passes on a seeded fault. It rests on nine invariants. No
+//! which a simulation passes on a seeded fault and the binding of `WorldPose` to
+//! its layout-identical `Transform` fallback. It rests on ten invariants. No
 //! sequence of safe calls breaks one: each is upheld by a type or by a check that
 //! refuses, and `tests/sound.rs` and `tests/poison.rs` try each, under Miri
 //! (`scripts/miri`).
@@ -96,6 +97,13 @@
 //!    reads pages that are allocated, with every row dropped once or never. A
 //!    guard taken before reads its row still, in a page that a poisoned store
 //!    never releases; its first write to a page is refused.
+//! 10. **A derived fallback column shares layout, validity, and read holds with
+//!     its source.** [`Store::set_fallback`] is `unsafe` and checks that the two
+//!     types have the same size and alignment, that the target is derived, and
+//!     that fallback depth is at most one. Every shared read of the target
+//!     ([`Store::get`], [`Store::pages`], [`Store::query`]) also takes a shared
+//!     hold on the source, so writing the source conflicts with reading the target.
+//!     Writes to the target never touch the source.
 //!
 //! What a caller cannot write: a term of its own, and a kind taken apart.
 //!
@@ -223,6 +231,7 @@ bundle!(A, B, C, D, E, F, G, H);
 /// every page with the store it was taken from.
 pub struct Capture {
     tables: Vec<Table>,
+    fallbacks: Vec<Option<usize>>,
     bases: Vec<(ListId, u32)>,
     generations: Table,
     alive: Table,
@@ -334,8 +343,12 @@ impl Store {
     pub fn open(capture: &Capture) -> Store {
         let shared = Rc::new(Shared::default());
         let adopt = |table: &Table| Column::adopt(table.clone(), shared.clone());
+        let mut columns: Vec<Column> = capture.tables.iter().map(adopt).collect();
+        for (column, &fallback) in columns.iter_mut().zip(&capture.fallbacks) {
+            column.fallback = fallback;
+        }
         Store {
-            columns: capture.tables.iter().map(adopt).collect(),
+            columns,
             bases: capture.bases.clone(),
             generations: adopt(&capture.generations),
             alive: adopt(&capture.alive),
@@ -345,6 +358,72 @@ impl Store {
             lowest: 0,
             shared,
         }
+    }
+
+    /// Binds derived column `D` to read from `S` for any entity with no row in
+    /// `D`. Reading `D` checks `D` first and falls back to `S`; writing `D`
+    /// reaches only `D`.
+    ///
+    /// # Safety
+    /// `S` and `D` must have identical memory layout and validity: every
+    /// initialized `S` must be a valid `D` at the same address (for example,
+    /// two `#[repr(transparent)]` wrappers over one inner type).
+    pub unsafe fn set_fallback<S: Stored, D: Stored>(&mut self) {
+        self.shared.whole();
+        let (s, d) = (self.slot::<S>(), self.slot::<D>());
+        assert_ne!(s, d, "`{}` cannot fall back to itself", type_name::<D>());
+        assert_eq!(
+            (std::mem::size_of::<S>(), std::mem::align_of::<S>()),
+            (std::mem::size_of::<D>(), std::mem::align_of::<D>()),
+            "`{}` and `{}` differ in layout",
+            type_name::<S>(),
+            type_name::<D>()
+        );
+        assert!(
+            self.columns[d].kind().class() == Class::Derived,
+            "`{}` is not a derived column",
+            type_name::<D>()
+        );
+        assert!(
+            self.columns[s].fallback.is_none()
+                && self.columns.iter().all(|c| c.fallback != Some(d)),
+            "fallback chains are not allowed"
+        );
+        assert!(
+            self.columns[d].fallback.is_none() || self.columns[d].fallback == Some(s),
+            "`{}` already falls back to another column",
+            type_name::<D>()
+        );
+        self.columns[d].fallback = Some(s);
+    }
+
+    /// The fallback column slot of `slot`, if one is bound.
+    pub fn fallback(&self, slot: usize) -> Option<usize> {
+        self.shared.whole();
+        self.columns[slot].fallback
+    }
+
+    #[inline]
+    pub(crate) fn fallback_of(&self, column: &Column) -> Option<&Column> {
+        column.fallback.map(|slot| &self.columns[slot])
+    }
+
+    /// Whether an entity has a stored row in `C`'s own column (ignoring fallback).
+    #[track_caller]
+    pub fn own_has<C: Stored>(&self, entity: Entity) -> bool {
+        self.alive(entity) && self.column::<C>().has(entity.index)
+    }
+
+    /// Whether `index` has a stored row in the column at `slot` (ignoring fallback).
+    pub fn own_has_slot(&self, slot: usize, index: u32) -> bool {
+        self.shared.whole();
+        self.columns[slot].has(index)
+    }
+
+    /// How many page slots `C`'s own column currently holds (ignoring fallback).
+    pub fn own_pages<C: Stored>(&self) -> usize {
+        self.shared.whole();
+        self.column::<C>().pages()
     }
 
     /// What poisoned the store, if it is poisoned: what it was doing, and to which
@@ -540,7 +619,14 @@ impl Store {
     /// Whether an entity has a component.
     #[track_caller]
     pub fn has<C: Stored>(&self, entity: Entity) -> bool {
-        self.alive(entity) && self.column::<C>().has(entity.index)
+        if !self.alive(entity) {
+            return false;
+        }
+        let column = self.column::<C>();
+        column.has(entity.index)
+            || self
+                .fallback_of(column)
+                .is_some_and(|fb| fb.has(entity.index))
     }
 
     /// Refuses a write while the store is read-only.
@@ -609,8 +695,57 @@ impl Store {
     /// An entity's component, read. `None` when the entity is stale or lacks it.
     #[track_caller]
     pub fn get<C: Stored>(&self, entity: Entity) -> Option<Ref<'_, C>> {
-        let (column, hold) = self.hold(self.slot::<C>(), entity, false)?;
-        Some(Ref::new(column, entity.index, hold))
+        let (read, hold, extra) = self.read_hold(self.slot::<C>(), entity)?;
+        Some(Ref::new(read, entity.index, hold, extra))
+    }
+
+    /// Read holds on the entity's row of the column at `slot` and of its
+    /// fallback, where one is bound: the column the row is read from, its hold,
+    /// and the other column's. One body serves every component type.
+    #[track_caller]
+    fn read_hold(
+        &self,
+        slot: usize,
+        entity: Entity,
+    ) -> Option<(&Column, u32, Option<(&Column, u32)>)> {
+        let column = &self.columns[slot];
+        if !self.alive(entity) {
+            return None;
+        }
+        let own = column.has(entity.index);
+        let fb = self.fallback_of(column);
+        if !own && !fb.is_some_and(|f| f.has(entity.index)) {
+            return None;
+        }
+        let at = Location::caller();
+        let check = !self.shared.work.fault(Fault::NoHoldCheck);
+        self.shared.work.add(Count::HoldsTaken, 1);
+        let hold = match column
+            .holds
+            .acquire(entity.index, false, at, &Shape::ALL, check)
+        {
+            Ok(hold) => hold,
+            Err(conflict) => self.refuse(column, Some(entity), false, at, conflict),
+        };
+        let Some(fb) = fb else {
+            return Some((column, hold, None));
+        };
+        self.shared.work.add(Count::HoldsTaken, 1);
+        let fb_hold = match fb
+            .holds
+            .acquire(entity.index, false, at, &Shape::ALL, check)
+        {
+            Ok(fb_hold) => fb_hold,
+            Err(conflict) => {
+                column.release(hold);
+                self.refuse(fb, Some(entity), false, at, conflict);
+            }
+        };
+        Some(if own {
+            (column, hold, Some((fb, fb_hold)))
+        } else {
+            (fb, fb_hold, Some((column, hold)))
+        })
     }
 
     /// An entity's component, held for writing.
@@ -657,10 +792,13 @@ impl Store {
     #[track_caller]
     pub fn pages<C: Stored>(&self) -> Pages<'_, C> {
         self.shared.whole();
-        Pages::new(
-            self.column::<C>()
-                .reading(Location::caller(), "read by pages"),
-        )
+        let at = Location::caller();
+        let column = self.column::<C>();
+        let reading = column.reading(at, "read by pages");
+        let fallback = self
+            .fallback_of(column)
+            .map(|fb| fb.reading(at, "read by pages"));
+        Pages::new(reading, fallback)
     }
 
     /// A query over tuples of `&C`, `&mut C` and `Option<&C>`.
@@ -683,12 +821,63 @@ impl Store {
         Revision(self.shared.revision.get())
     }
 
+    /// Whether the column at `slot` (or its fallback) has a mark newer than `since`.
+    pub fn column_any_marked(&self, slot: usize, since: Revision) -> bool {
+        self.shared.whole();
+        let column = &self.columns[slot];
+        column.any_marked(since)
+            || self
+                .fallback_of(column)
+                .is_some_and(|fb| fb.any_marked(since))
+    }
+
+    /// Whether `index` in the column at `slot` (or its fallback) was marked after `since`.
+    pub fn column_row_marked(&self, slot: usize, index: u32, since: Revision) -> bool {
+        self.shared.whole();
+        let column = &self.columns[slot];
+        column.row_marked(index, since)
+            || self
+                .fallback_of(column)
+                .is_some_and(|fb| fb.row_marked(index, since))
+    }
+
+    /// Each row of the column at `slot` (or its fallback) marked after `since`,
+    /// in order, with whether it is effectively present.
+    pub fn column_marked(&self, slot: usize, since: u64) -> impl Iterator<Item = (u32, bool)> + '_ {
+        self.shared.whole();
+        let col = &self.columns[slot];
+        let fb = self.fallback_of(col);
+        MergeMarked {
+            col,
+            fb,
+            a: col.marked(since).peekable(),
+            b: fb.map(|f| f.marked(since).peekable()),
+        }
+    }
+
+    /// Each page of the column at `slot` (or its fallback) marked after `since`,
+    /// with its spanned marked rows.
+    pub fn column_marked_pages(
+        &self,
+        slot: usize,
+        since: u64,
+    ) -> impl Iterator<Item = (usize, Range<usize>)> + '_ {
+        self.shared.whole();
+        let col = &self.columns[slot];
+        MergePages {
+            a: col.marked_pages(since).peekable(),
+            b: self
+                .fallback_of(col)
+                .map(|f| f.marked_pages(since).peekable()),
+        }
+    }
+
     /// The entities whose `C` was marked after `since` and is still there, in
     /// entity order. Nothing is allocated.
     #[track_caller]
     pub fn changed<C: Stored>(&self, since: Revision) -> impl Iterator<Item = Entity> + '_ {
         self.shared.whole();
-        let marked = self.column::<C>().marked(since.0);
+        let marked = self.column_marked(self.slot::<C>(), since.0);
         marked.filter_map(|(index, present)| present.then(|| self.at(index)).flatten())
     }
 
@@ -697,7 +886,8 @@ impl Store {
     #[track_caller]
     pub fn marked<C: Stored>(&self, since: Revision) -> impl Iterator<Item = u32> + '_ {
         self.shared.whole();
-        self.column::<C>().marked(since.0).map(|(index, _)| index)
+        self.column_marked(self.slot::<C>(), since.0)
+            .map(|(index, _)| index)
     }
 
     /// Marked rows with their column's presence, including removals. Invariant 6
@@ -707,7 +897,7 @@ impl Store {
         since: Revision,
     ) -> impl Iterator<Item = (u32, bool)> + '_ {
         self.shared.whole();
-        self.column::<C>().marked(since.0)
+        self.column_marked(self.slot::<C>(), since.0)
     }
 
     /// Allocator indexes marked since a revision, with the current live identity.
@@ -739,7 +929,7 @@ impl Store {
         since: Revision,
     ) -> impl Iterator<Item = (usize, Range<usize>)> + '_ {
         self.shared.whole();
-        self.column::<C>().marked_pages(since.0)
+        self.column_marked_pages(self.slot::<C>(), since.0)
     }
 
     /// Advances the revision for a marking write outside the columns, and returns
@@ -776,6 +966,7 @@ impl Store {
         self.shared.whole();
         Capture {
             tables: self.columns.iter_mut().map(Column::capture).collect(),
+            fallbacks: self.columns.iter().map(|c| c.fallback).collect(),
             bases: self.bases.clone(),
             generations: self.generations.capture(),
             alive: self.alive.capture(),
@@ -815,6 +1006,11 @@ impl Store {
                     .iter()
                     .zip(&capture.tables)
                     .all(|(c, t)| same(c, t))
+                && self
+                    .columns
+                    .iter()
+                    .zip(&capture.fallbacks)
+                    .all(|(c, f)| c.fallback == *f)
                 && same(&self.generations, &capture.generations)
                 && same(&self.alive, &capture.alive),
             "the capture is of another store; restore a capture of this store, or `open` it"
@@ -904,6 +1100,7 @@ impl Store {
         let empty = |column: &Column| Table::new(column.table.kind.clone());
         Ok(Capture {
             tables: self.columns.iter().map(empty).collect(),
+            fallbacks: self.columns.iter().map(|c| c.fallback).collect(),
             bases: self.bases.clone(),
             free: len - alive.len() as u32,
             retired,
@@ -941,6 +1138,84 @@ impl Column {
     pub(crate) fn release(&self, hold: u32) {
         self.holds.release(hold);
         self.settle();
+    }
+}
+
+struct MergeMarked<'a, A: Iterator<Item = (u32, bool)>, B: Iterator<Item = (u32, bool)>> {
+    col: &'a Column,
+    fb: Option<&'a Column>,
+    a: std::iter::Peekable<A>,
+    b: Option<std::iter::Peekable<B>>,
+}
+
+impl<A, B> Iterator for MergeMarked<'_, A, B>
+where
+    A: Iterator<Item = (u32, bool)>,
+    B: Iterator<Item = (u32, bool)>,
+{
+    type Item = (u32, bool);
+    fn next(&mut self) -> Option<Self::Item> {
+        let Some(b) = &mut self.b else {
+            return self.a.next();
+        };
+        let fb = self.fb.unwrap();
+        match (self.a.peek(), b.peek()) {
+            (Some(&(ia, _)), Some(&(ib, _))) if ia < ib => {
+                let (i, pa) = self.a.next().unwrap();
+                Some((i, pa || fb.has(i)))
+            }
+            (Some(&(ia, _)), Some(&(ib, _))) if ib < ia => {
+                let (i, pb) = b.next().unwrap();
+                Some((i, pb || self.col.has(i)))
+            }
+            (Some(_), Some(_)) => {
+                let (i, pa) = self.a.next().unwrap();
+                let (_, pb) = b.next().unwrap();
+                Some((i, pa || pb))
+            }
+            (Some(_), None) => {
+                let (i, pa) = self.a.next().unwrap();
+                Some((i, pa || fb.has(i)))
+            }
+            (None, Some(_)) => {
+                let (i, pb) = b.next().unwrap();
+                Some((i, pb || self.col.has(i)))
+            }
+            (None, None) => None,
+        }
+    }
+}
+
+struct MergePages<
+    A: Iterator<Item = (usize, Range<usize>)>,
+    B: Iterator<Item = (usize, Range<usize>)>,
+> {
+    a: std::iter::Peekable<A>,
+    b: Option<std::iter::Peekable<B>>,
+}
+
+impl<A, B> Iterator for MergePages<A, B>
+where
+    A: Iterator<Item = (usize, Range<usize>)>,
+    B: Iterator<Item = (usize, Range<usize>)>,
+{
+    type Item = (usize, Range<usize>);
+    fn next(&mut self) -> Option<Self::Item> {
+        let Some(b) = &mut self.b else {
+            return self.a.next();
+        };
+        match (self.a.peek(), b.peek()) {
+            (Some(&(pa, _)), Some(&(pb, _))) if pa < pb => self.a.next(),
+            (Some(&(pa, _)), Some(&(pb, _))) if pb < pa => b.next(),
+            (Some(_), Some(_)) => {
+                let (p, ra) = self.a.next().unwrap();
+                let (_, rb) = b.next().unwrap();
+                Some((p, ra.start.min(rb.start)..ra.end.max(rb.end)))
+            }
+            (Some(_), None) => self.a.next(),
+            (None, Some(_)) => b.next(),
+            (None, None) => None,
+        }
     }
 }
 

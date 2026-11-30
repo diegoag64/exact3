@@ -128,7 +128,9 @@ fn without_box(
             _ => fallback.clone(),
         }
     }
-    let classed = class(attrs)
+    let attrs = class.own(attrs);
+    let classed = class
+        .expand(&attrs)
         .ok()
         .flatten()
         .map(|(_, rows)| rows)
@@ -136,7 +138,7 @@ fn without_box(
     // Resolve longhands before testing presence: an inline shorthand can
     // clear a class's corner, and a longhand can replace part of a shorthand.
     let mut seen = exact_kernel::StyleMask::default();
-    for a in classed.iter().chain(attrs).rev() {
+    for a in classed.iter().chain(attrs.iter()).rev() {
         let mut written = exact_kernel::StyleMask::default();
         for id in crate::tags::rows(a) {
             if !seen.has(id) && a.written {

@@ -319,3 +319,14 @@ impl crate::NodeRef<'_> {
         Some(rows)
     }
 }
+
+impl NodeArena {
+    /// Exact rollback snapshot preserving text revision domain and serial.
+    pub(crate) fn snapshot_for_rollback(&self) -> Self {
+        let mut copy = self.clone();
+        copy.text_revisions = self.text_revisions.clone();
+        copy.text_domain = self.text_domain.clone();
+        copy.text_serial = self.text_serial;
+        copy
+    }
+}

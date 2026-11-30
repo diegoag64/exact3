@@ -73,4 +73,6 @@
 # Measured list placement uses the same translated offsets for writes and reach checks (+40 lines).
 # Scroll capture writes the kept sample in its scroller walk and shares the retry key test.
 # Four source lines carry the selected measured-window ports into the route session.
-lines = 4277
+# An href that starts with a backslash is read as its path and a scheme-relative one is refused; an inert pane
+# marks its route pane only while covered; a split page omits the covering script (+45 lines).
+lines = 4322

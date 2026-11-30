@@ -533,8 +533,6 @@ fn build_at(
         }
         document_head |= crate::selection::native(&plan, "Head");
         landmarks |= crate::selection::landmarks(&plan);
-        status_announcements = crate::selection::status_announcements(&plan);
-        authored_inert = prebuilt::authored_inert(&plan);
         colour_scopes |= crate::selection::colour_scopes(&plan);
         scene_admission = canvas || document_head || landmarks || colour_scopes;
         if colour_scopes {
@@ -578,11 +576,17 @@ fn build_at(
                 |canvas| canvas.field_submit,
             );
         if let Some(canvas) = canvas_product {
+            accessibility_hidden = canvas.accessibility_hidden;
+            status_announcements = canvas.status_announcements;
+            authored_inert = canvas.authored_inert;
             prompt_fields = canvas.prompt_fields;
             field_change = canvas.field_change;
             field_keys = canvas.field_keys;
             hover = canvas.hover;
         } else {
+            accessibility_hidden = crate::selection::accessibility_hidden(&plan);
+            status_announcements = crate::selection::status_announcements(&plan);
+            authored_inert = prebuilt::authored_inert(&plan);
             prompt_fields = alerts && field && crate::selection::prompt_fields(&plan);
             field_change = resident.is_some()
                 || crate::selection::field_handles(&plan, exact_plan::EventKind::Change);
@@ -639,10 +643,6 @@ fn build_at(
         };
         reports = resident.is_some() || crate::selection::reports(&plan);
         scroll = resident.is_some() || crate::selection::native(&plan, "Scroll");
-        accessibility_hidden = canvas_product.map_or_else(
-            || crate::selection::accessibility_hidden(&plan),
-            |canvas| canvas.accessibility_hidden,
-        );
         clock = resident.is_some() || crate::selection::clock(&plan);
         image_reports = companion && resident.is_none() && reports;
         selected_inputs = if canvas {
@@ -1072,23 +1072,11 @@ fn build_at(
         }
     }
     if let Some((_, _, kind)) = resident.filter(|(_, _, kind)| kind.draws()) {
-        args.extend(prebuilt::Recipe::new(kind).swift_defines());
-        args.extend(strings(&["-D", "FIELD_POLICY", "-D", "FIELD_INPUT"]));
-        for (needed, flag) in [
-            (accessibility_hidden, "ACCESSIBILITY_HIDDEN"),
-            (status_announcements, "STATUS_ANNOUNCEMENTS"),
-            (authored_inert, "AUTHORED_INERT"),
-            (prompt_fields, "PROMPT_FIELDS"),
-            (field_keys, "FIELD_KEYS"),
-            (hover, "HOVER"),
-        ] {
-            if needed {
-                args.extend(strings(&["-D", flag]));
-            }
-        }
-        if canvas_images {
-            args.extend(strings(&["-D", "IMAGES", "-D", "IMAGE_CONTROL_HIT"]));
-        }
+        args.extend(
+            canvas_product
+                .expect("resident Canvas product")
+                .resident_swift_defines(kind),
+        );
     } else if ordinary_resident.is_none() {
         for (needed, flag) in [
             (scroll, "SCROLL"),

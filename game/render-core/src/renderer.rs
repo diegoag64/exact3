@@ -128,6 +128,38 @@ pub(crate) struct Seat {
     pub linear_scene: Option<bool>,
 }
 
+/// A view's seat while its read runs. It is put back when the read returns; when
+/// the read unwinds, it is put back as it was found, and its next read starts over.
+struct Seated<'r> {
+    renderer: &'r mut Renderer,
+    id: ViewId,
+    seat: Seat,
+    presentation: Option<Lifetime>,
+    had_seat: bool,
+    read: bool,
+}
+
+impl Drop for Seated<'_> {
+    fn drop(&mut self) {
+        let mut seat = std::mem::take(&mut self.seat);
+        // Only a build whose panics unwind reaches here with the read unfinished.
+        if cfg!(panic = "unwind") && !self.read {
+            seat.presentation = self.presentation.take();
+            if !(self.had_seat
+                || !seat.known.is_empty()
+                || !seat.schedule.is_empty()
+                || seat.serial.is_some())
+            {
+                return;
+            }
+            // The seat keeps what it was given, and its next read starts
+            // over: the view shown next may hold another store.
+            seat.serial = None;
+        }
+        self.renderer.seats.set(ViewKey(self.id), seat);
+    }
+}
+
 /// Turns one world's changed poses and looks into frames of device commands. It is
 /// not generic over a game: it reads a `Sim` through the core's public interface.
 pub struct Renderer {
@@ -743,22 +775,44 @@ impl Renderer {
     /// Reads one view's changed overlay, size and camera.
     fn read_view(&mut self, sim: &Sim, view: &View, over: bool) {
         let id = self.id(view);
-        let mut seat = self.seats.remove(ViewKey(id)).unwrap_or_default();
+        let existing = self.seats.remove(ViewKey(id));
+        let had_seat = existing.is_some();
+        let seat = existing.unwrap_or_default();
+        // A read that unwinds leaves the seat it found, not a half-read one.
+        let seated = &mut Seated {
+            presentation: seat.presentation.clone(),
+            renderer: self,
+            id,
+            seat,
+            had_seat,
+            read: false,
+        };
+        seated
+            .renderer
+            .read_seat(sim, view, over, id, &mut seated.seat);
+        seated.read = true;
+    }
+
+    /// Reads a view into its seat, taken out of the renderer while it is read.
+    fn read_seat(&mut self, sim: &Sim, view: &View, over: bool, id: ViewId, seat: &mut Seat) {
         let breaks = !self.fault(RenderFault::OverlayKeepsHistory)
             && (over || seat.presentation.as_ref() != view.presentation_generation());
         let before = self.counters;
         let (looks, whole) = (view.looks(), self.fault(RenderFault::OverlayReadWhole));
         let (reset, changed) = self.post.map_or((false, true), |(_, hooks)| {
-            (hooks.check)(self, sim, view, &mut seat)
+            (hooks.check)(self, sim, view, seat)
         });
         let reset = reset || breaks;
         seat.presentation = view.presentation_generation().cloned();
         let was = (seat.pixels, seat.camera, seat.before);
         seat.pixels = view.size_pixels();
-        let moved = self
-            .slots
-            .iter()
-            .any(|s| s.moved.binary_search_by_key(&Some(id), |m| m.0).is_ok());
+        let moved = self.slots.iter().any(|s| {
+            s.moved.binary_search_by_key(&Some(id), |m| m.0).is_ok()
+                || s.store
+                    .pending
+                    .get(ScopeKey(Some(id)))
+                    .is_some_and(|pending| !pending.is_empty())
+        });
         let restart = Some(crate::producer::WorldRestart {
             looks: sim.looks(),
             lifetime: sim.lifetime(),
@@ -789,90 +843,13 @@ impl Renderer {
             .map_or((None, None), |(now, before)| (Some(*now), before.copied()));
         seat.rig_moving = view.rig_moving();
         if let Some((_, hooks)) = self.post {
-            (hooks.schedule)(self, id, &mut seat);
+            (hooks.schedule)(self, id, seat);
         }
         if (self.counters != before && (changed || moved))
             || was != (seat.pixels, seat.camera, seat.before)
         {
             seat.epoch += 1;
         }
-        self.seats.set(ViewKey(id), seat);
-    }
-
-    /// Reads the rows of one look store that changed since `since`, or every row
-    /// when the store started over, and has each row's producer draw it. `known`
-    /// is the rows a producer was given: when the store started over, each is
-    /// given again, with its value now or as gone.
-    fn read_looks(
-        &mut self,
-        scope: Scope,
-        looks: &Looks,
-        since: Option<u64>,
-        known: &mut OrderedSet<(Owner, u64)>,
-        breaks: bool,
-        source: LookSource<'_>,
-    ) {
-        let LookSource {
-            world,
-            previous_tick,
-            restart,
-        } = source;
-        let tick = world.tick();
-        let over = since.is_none_or(|since| looks.starts_over(since));
-        let given = match over {
-            true => std::mem::take(known),
-            false => OrderedSet::new(),
-        };
-        let mut rows = Rows::new();
-        for (owner, look) in given.iter() {
-            rows.push(&self.producer_of, LookRow::Known(owner, *look));
-        }
-        for change in looks.changes(since.unwrap_or(0)) {
-            if change.look() != Place::ID && !self.producer_of.contains_key(change.look()) {
-                continue;
-            }
-            match change.change() {
-                Change::Added => drop(known.insert((change.owner().clone(), change.look()))),
-                Change::Removed => drop(known.remove(&(change.owner().clone(), change.look()))),
-                Change::Changed => {}
-            }
-            rows.push(&self.producer_of, LookRow::Changed(change));
-        }
-        if over {
-            for rows in &mut rows.by {
-                exact_game_core::data::shared_sort_by_with(rows, &mut self.sort, |a, b| {
-                    a.order().cmp(&b.order())
-                });
-                rows.dedup_by(|a, b| a.key() == b.key());
-            }
-        }
-        // With no changed look, a producer is still synced when one of its owners moved.
-        if rows.by.iter().all(Vec::is_empty)
-            && rows.placed.is_empty()
-            && self.slots.iter().all(|slot| {
-                slot.moved.is_empty() && !(scope.is_some() && slot.registered.post.is_some())
-            })
-            && !self.fault(RenderFault::ProbeEveryMover)
-        {
-            self.reorder_scope(scope);
-            return;
-        }
-        self.draw_looks(
-            scope,
-            looks,
-            rows,
-            breaks,
-            (
-                false,
-                over,
-                crate::producer::RestartRead {
-                    world: restart,
-                    since,
-                },
-            ),
-            (tick, previous_tick, Some(world)),
-        );
-        self.reorder_scope(scope);
     }
 
     fn reorder_scope(&mut self, scope: Scope) {
@@ -991,6 +968,7 @@ impl Renderer {
             }
             if rows.is_empty()
                 && moved.is_empty()
+                // A post producer hears a view's last sync too: it takes the view down there.
                 && !(scope.is_some() && slot.registered.post.is_some())
             {
                 continue;
@@ -1155,6 +1133,8 @@ impl Renderer {
         let Some(seat) = seat.filter(|_| !self.fault(RenderFault::ForgetKeeps)) else {
             return;
         };
+        // Before the producers take the view down: the hook gives back what
+        // the seat scheduled, and the last sync below frees what was shown.
         if let Some((_, hooks)) = self.post {
             (hooks.forget)(self, view, &seat);
         }

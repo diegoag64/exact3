@@ -630,13 +630,14 @@ async function draftSteps(page, select = () => true) {
         if(step.name==='counted action accepts repeated composed text') {
           await page.evaluate(`(()=>{const n=document.querySelector(${selector});n.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));n.value=${JSON.stringify(text)};n.dispatchEvent(new InputEvent('input',{bubbles:true,isComposing:true,data:${JSON.stringify(text)}}));n.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:${JSON.stringify(text)}}));n.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:${JSON.stringify(text)}}));})()`);
         } else if(step.name.includes('composed')) {
-          // Use Chrome's editor for marked text; Text is delivered only after commit.
+          // Chrome's editor marks the text. An input reader is told the marked text, the field keeps
+          // it, and the commit that repeats it tells nothing (LLP 1172.011.000 §4): one turn, as the engine's Text.
           await page.evaluate(`document.querySelector(${selector}).focus()`);
-          const before=await page.evaluate(`Array.from(document.querySelectorAll('[data-testid]')).filter(n=>n.tagName!=='INPUT').map(n=>n.textContent)`);
-          for(const marked of ['に','日本']) {
-            await page.call('Input.imeSetComposition',{text:marked,selectionStart:marked.length,selectionEnd:marked.length,replacementStart:0,replacementEnd:100});
-            expect(await page.evaluate(`Array.from(document.querySelectorAll('[data-testid]')).filter(n=>n.tagName!=='INPUT').map(n=>n.textContent)`),'composition keeps committed derive').toEqual(before);
-            expect(await page.evaluate(`document.querySelector(${selector}).value`),'platform owns marked value').toBe(marked);
+          await page.call('Input.imeSetComposition',{text,selectionStart:text.length,selectionEnd:text.length,replacementStart:0,replacementEnd:100});
+          expect(await page.evaluate(`document.querySelector(${selector}).value`),'platform owns marked value').toBe(text);
+          for(const [shown,texts] of Object.entries(step.shows)) {
+            const heard=await page.evaluate(`(()=>{const n=document.querySelector('[data-testid="${shown}"]');return n.tagName==='INPUT'?null:n.textContent})()`);
+            if(heard!==null) expect(heard,'an input reader hears marked text').toBe(texts.join(''));
           }
           await page.call('Input.insertText',{text});
         } else {
@@ -660,9 +661,10 @@ test('draft counted actions match the engine with and without composition',async
   const page=await tab();try{await draftSteps(page,step=>step.name.startsWith('counted'));}finally{await page.close();}
 });
 for(const [name,mutate,failure] of [
-  ['seeded_draft_writes_on_compositionupdate',s=>s.replace("'compositionend'", "'compositionupdate'"),'composition keeps committed derive'],
-  ['seeded_draft_double_composition',s=>s.replaceAll(/if\(!n\d+\.ending\)/g,'if(true)'),'counted action accepts repeated composed text'],
-  ['seeded_draft_skips_unchanged_assignment',s=>s.replace(/if\(!n(\d+)\.ending\)\{s(\d+)="fixed";/g,'if(!n$1.ending){if(s$2==="fixed")return;s$2="fixed";'),'constant assignment refuses typed text'],
+  ['seeded_draft_writes_on_compositionupdate',s=>s.replace("'compositionend'", "'compositionupdate'"),'platform owns marked value'],
+  ['seeded_draft_composition_is_not_heard',s=>s.replace('if(n.composing){if(n._heard===p.value)return;n._heard=p.value;}','if(n.composing)return;'),'an input reader hears marked text'],
+  ['seeded_draft_double_composition',s=>s.replace('if(n._heard===p.value)return;',''),'counted action accepts composed text'],
+  ['seeded_draft_keeps_refused_text',s=>s.replace('finally{n._reading=previous;if(r.contains(n))controlRepair(n);}','finally{n._reading=previous;}'),'constant assignment refuses typed text'],
   ['seeded_draft_wrong_parameter',s=>s.replaceAll('e.target.value','"wrong"'),'type a draft'],
   ['seeded_draft_derive_does_not_update',s=>s.replace(/n\d+\.firstChild\.data=(?!=)/g,'self.discarded='),'type a draft'],
 ]) test(name,async()=>{

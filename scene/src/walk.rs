@@ -17,7 +17,7 @@ mod native_effects;
 mod native_fields;
 #[cfg(exact_native)]
 #[path = "native_navigation.rs"]
-mod native_navigation;
+pub(crate) mod native_navigation;
 #[cfg(exact_vectors)]
 #[path = "vector.rs"]
 mod vector;
@@ -197,17 +197,44 @@ pub(crate) fn row<S: Sink, R: Side>(
 }
 
 /// Authored presence and nearest alignment, in one walk for all inherited text rows.
+/// Compiler-implied rows (`!written`) and native control/link boundaries stop inheritance
+/// from enclosing containers so platform controls keep their platform defaults.
 fn text_authors(kernel: &Kernel, n: &NodeRef<'_>) -> (StyleMask, TextAlign) {
-    let (mut mask, mut alignment) = (n.style.mask, n.style.text_align);
-    let mut at = n.parent;
-    while let Some(parent) = at.and_then(|id| kernel.node(id)) {
-        if !mask.has(StyleId::TextAlign) && parent.style.mask.has(StyleId::TextAlign) {
-            alignment = parent.style.text_align;
+    use exact_kernel::{Appearance, NodeType};
+    let control_rows = StyleMask::of(StyleId::TextColor)
+        .union(StyleMask::of(StyleId::FontSize))
+        .union(StyleMask::of(StyleId::FontWeight))
+        .union(StyleMask::of(StyleId::TextAlign));
+    let text_rows = control_rows.union(StyleMask::of(StyleId::Direction));
+    let (mut authored, mut decided, mut alignment) =
+        (StyleMask::EMPTY, StyleMask::EMPTY, TextAlign::Start);
+    let mut at = Some(*n);
+    while let Some(cur) = at {
+        let open = text_rows.minus(decided);
+        if open.is_empty() {
+            break;
         }
-        mask = mask.union(parent.style.mask);
-        at = parent.parent;
+        let present = cur.style.mask.intersect(open);
+        let written = present.intersect(cur.style.written);
+        if written.has(StyleId::TextAlign) {
+            alignment = cur.style.text_align;
+        }
+        authored = authored.union(written);
+        decided = decided.union(present);
+        let control = cur.node_type == NodeType::Control
+            || (cur.node_type == NodeType::TextInput && cur.style.appearance != Appearance::None);
+        if control {
+            decided = decided.union(control_rows.minus(cur.style.written));
+        }
+        if cur.node_type == NodeType::Text
+            && cur.props.link().is_some()
+            && !cur.style.written.has(StyleId::TextColor)
+        {
+            decided.set(StyleId::TextColor);
+        }
+        at = cur.parent.and_then(|id| kernel.node(id));
     }
-    (mask, alignment)
+    (authored, alignment)
 }
 pub(crate) fn record_node<S: Sink>(
     kernel: &Kernel,
@@ -322,19 +349,22 @@ pub(crate) fn record_node<S: Sink>(
         } else {
             alignment
         };
+        let own_weight = (n.style.mask.has(StyleId::FontWeight)
+            && n.style.written.has(StyleId::FontWeight))
+        .into();
         #[cfg(not(exact_typography))]
         let typography = TextStyle::new(
             node,
             if weight { text!(facts, n.text_style()).font_weight.into() } else { 0 },
             if aligns { alignment as u32 + 1 } else { 0 },
-            n.style.mask.has(StyleId::FontWeight).into(),
+            own_weight,
         );
         #[cfg(exact_typography)]
         let typography = TextStyle::new(
             node,
             if weight { text!(facts, n.text_style()).font_weight.into() } else { 0 },
             if aligns { alignment as u32 + 1 } else { 0 },
-            n.style.mask.has(StyleId::FontWeight).into(),
+            own_weight,
             text!(facts, n.text_style()).line_height.is_some().into(),
             text!(facts, n.text_style()).line_height.unwrap_or(0.),
             kernel.text_measurement(node).and_then(|m| m.first_baseline).unwrap_or(0.),
@@ -442,7 +472,7 @@ pub(crate) fn walk_into<S: Sink>(kernel: &Kernel, facts: &Facts, sink: &mut S) -
     )
 }
 #[cfg(exact_typography)]
-fn text_decoration(kernel: &Kernel, node: u32) -> u32 {
+pub(crate) fn text_decoration(kernel: &Kernel, node: u32) -> u32 {
     // Decoration propagates through ancestors even when the child specifies none.
     let mut at = Some(node);
     let mut lines = 0;

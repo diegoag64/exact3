@@ -15,7 +15,12 @@ import { WALK, random, step } from './walks.mjs';
 // what one control brings, from its own facts and whether any turn can run; a page ships the
 // union. A control: `{ kind, bound, constant, on: [...], form }`.
 const TEXT = (c) => (c.kind ?? 'text') === 'text';
-export function needs(c, turns) {
+const reads = (c) => (c.on ?? []).some((e) => e === 'input' || e === 'change');
+// A page links the writer when one of its controls writes: a reader, a bound text field where a turn can run, or a
+// bound or handled discrete control. An unread bound text field is readonly only there, or in a window, which
+// rebuilds its rows (the markup's own decision).
+export const controlled = (plan) => plan.controls.some((c) => TEXT(c) ? reads(c) || (c.bound === true && plan.turns) : c.bound === true || (c.on ?? []).some((e) => ['input', 'change', 'press'].includes(e)));
+export function needs(c, turns, writes = controlled({ controls: [c], turns })) {
   const on = new Set(c.on ?? []), reader = on.has('input') || on.has('change'), bound = c.bound === true;
   if (!(bound || on.size)) return [];                       // the platform's alone
   const out = [];
@@ -24,18 +29,20 @@ export function needs(c, turns) {
   if (TEXT(c) && turns && (reader || bound && c.editable)) out.push('composition');
   if (TEXT(c) && turns && reader) out.push('hold');
   if (reader) out.push('early');                            // activation's read
-  if (bound && !reader && !c.editable) out.push(TEXT(c) ? 'readonly' : 'unread'); // D5: markup, or the one delegated listener
+  if (bound && !reader && !c.editable && (!TEXT(c) || writes || c.windowed)) out.push(TEXT(c) ? 'readonly' : 'unread'); // D5: markup, or the one delegated listener
   if (on.has('change')) out.push('offer');                  // the offered value and the edit number
   if (!TEXT(c) && c.kind !== 'checkbox' && on.has('change')) out.push('cancel');
   if (c.form && bound) out.push('reset');                   // D6
   return out;
 }
-export const selects = (plan) => [...new Set(plan.controls.flatMap((c) => needs(c, plan.turns)))].sort();
+export const selects = (plan) => [...new Set(plan.controls.flatMap((c) => needs(c, plan.turns, controlled(plan))))].sort();
 const selections = [
   ['a page with no control ships nothing', { controls: [], turns: true }, []],
   ['a constant control with no handler ships nothing', { controls: [{ constant: true }, { kind: 'checkbox', constant: true }], turns: true }, []],
   ['a page whose every edit an input reader takes keeps no offer', { controls: [{ bound: true, on: ['input'] }, { kind: 'checkbox', bound: true, on: ['input'] }], turns: true }, ['composition', 'early', 'hold', 'settle', 'writer']],
-  ['a bound field on a route with no local turn ships no writer', { controls: [{ bound: true }], turns: false }, ['readonly']],
+  ['a bound field on a route with no local turn ships no writer and stays editable', { controls: [{ bound: true }], turns: false }, []],
+  ['an unread bound field in a window stays readonly with no turn', { controls: [{ bound: true, windowed: true }], turns: false }, ['readonly']],
+  ['an unread bound field beside a bound checkbox is readonly with no turn', { controls: [{ bound: true }, { kind: 'checkbox', bound: true }], turns: false }, ['readonly', 'unread']],
   ['a select only an input reader reads carries no cancellation', { controls: [{ kind: 'select', bound: true, on: ['input'] }], turns: true }, ['early', 'settle', 'writer']],
   ['an input-only select beside a change-only text field carries no cancellation', { controls: [{ kind: 'select', bound: true, on: ['input'] }, { bound: true, on: ['change'] }], turns: true }, ['composition', 'early', 'hold', 'offer', 'settle', 'writer']],
   ['an unread bound checkbox selects the one delegated listener', { controls: [{ kind: 'checkbox', bound: true }], turns: true }, ['unread', 'writer']],
@@ -77,6 +84,11 @@ export function unmet(expected, actual) {
 }
 
 if (import.meta.main) {
+  const rawWalks = process.env.EXACT_CONTROL_MODEL_WALKS;
+  if (rawWalks !== undefined && (!rawWalks.trim() || !Number.isSafeInteger(Number(rawWalks)) || Number(rawWalks) < 1)) {
+    throw new RangeError(`EXACT_CONTROL_MODEL_WALKS must be a positive integer, got ${JSON.stringify(rawWalks)}`);
+  }
+  const WALKS = rawWalks === undefined ? 20000 : Number(rawWalks);
   const ids = new Set();
   for (const q of sequences) {
     if (ids.has(q.id)) fail(q.id, 'the id names two sequences');
@@ -146,7 +158,6 @@ if (import.meta.main) {
     }
     return null;
   }
-  const WALKS = Number(process.env.EXACT_CONTROL_MODEL_WALKS ?? 20000);
   let walked = 0;
   for (let seed = 0; seed < WALKS; seed++) {
     walked++;

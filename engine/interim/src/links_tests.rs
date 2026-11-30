@@ -42,7 +42,7 @@ impl Answering for Background {
     fn land(&mut self, _: &Plan, _: Ticket, reply: Reply) -> Result<Outcome, String> {
         http(reply)
     }
-    fn wrote(_: &mut Runner<Self>, _: &mut Vec<Write>) {}
+    fn wrote(_: &mut Runner<Self>, _: Verdict, _: &mut Vec<Write>) {}
 }
 
 struct Fixed;

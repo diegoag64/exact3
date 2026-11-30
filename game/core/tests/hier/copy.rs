@@ -1,7 +1,8 @@
-//! A moved entity with no parent costs a copy (LLP 1183 §8): its transform written
-//! by the game and its world pose by the step, and nothing else; no membership
-//! written that does not change; no search among the roots; and a merge of the
-//! changed entities with the roots that compares at most both.
+//! A moved entity with no parent costs no pose-step copy (LLP 1183.005 P2): its
+//! transform is written by the game, `WorldPose` falls back to it, and the step
+//! writes nothing; no membership written that does not change; no search among
+//! the roots; and a merge of the changed entities with the roots that compares
+//! at most both.
 
 use super::*;
 
@@ -74,15 +75,14 @@ fn copied(seed: Option<Seed>) -> Check {
         let (c, h) = counted(field, seed)?;
         let what = format!("N = {n}, no parents");
         ensure!(
-            c.rows_written() == 2 * n as u64 && c.rows_marked() == c.rows_written(),
-            "{what}: {} rows written and {} marked; the law is two a moved entity, {}",
+            c.rows_written() == n as u64 && c.rows_marked() == c.rows_written(),
+            "{what}: {} rows written and {} marked; the law is one a moved entity, {n}",
             c.rows_written(),
             c.rows_marked(),
-            2 * n
         );
         ensure!(
-            c.rows_propagated() == n as u64,
-            "{what}: {} rows propagated, not {n}",
+            c.rows_propagated() == 0,
+            "{what}: {} rows propagated, not 0",
             c.rows_propagated()
         );
         ensure!(
@@ -96,8 +96,8 @@ fn copied(seed: Option<Seed>) -> Check {
             h.searches,
             h.merged
         );
-        // The root of one tree in ten turns: the merge compares at most the
-        // changed entities and the roots, here one of each a mover.
+        // The root of one tree in ten turns: 1 transform written + 9 parented
+        // world poses written; 10 rows walked; the merge compares at most both.
         let movers = n as u64 / 100;
         let field = Field {
             n,
@@ -107,11 +107,11 @@ fn copied(seed: Option<Seed>) -> Check {
         let (c, h) = counted(field, seed)?;
         let what = format!("N = {n}, trees of ten");
         ensure!(
-            c.rows_written() == 11 * movers && c.rows_propagated() == 10 * movers,
+            c.rows_written() == 10 * movers && c.rows_propagated() == 10 * movers,
             "{what}: {} rows written and {} propagated; the law is {} and {}",
             c.rows_written(),
             c.rows_propagated(),
-            11 * movers,
+            10 * movers,
             10 * movers
         );
         ensure!(
@@ -127,7 +127,7 @@ fn copied(seed: Option<Seed>) -> Check {
             2 * movers
         );
     }
-    // Ten of N move: the work is ten copies at either size.
+    // Ten of N move with no parents: only the ten transforms are written, zero propagated.
     for n in [1_000u32, 64_000] {
         let field = Field {
             n,
@@ -136,8 +136,8 @@ fn copied(seed: Option<Seed>) -> Check {
         };
         let (c, h) = counted(field, seed)?;
         ensure!(
-            c.rows_written() == 20 && c.rows_propagated() == 10 && h.placed == 0,
-            "N = {n}, ten moving: {} rows written and {} propagated; the law is 20 and 10",
+            c.rows_written() == 10 && c.rows_propagated() == 0 && h.placed == 0,
+            "N = {n}, ten moving: {} rows written and {} propagated; the law is 10 and 0",
             c.rows_written(),
             c.rows_propagated()
         );
@@ -146,7 +146,7 @@ fn copied(seed: Option<Seed>) -> Check {
 }
 
 #[test]
-fn a_moved_entity_with_no_parent_costs_two_rows_and_no_search() {
+fn a_moved_entity_with_no_parent_costs_one_row_and_no_propagation() {
     copied(None).unwrap();
 }
 
@@ -155,7 +155,7 @@ fn a_moved_entity_with_no_parent_costs_two_rows_and_no_search() {
 fn seeded_a_step_that_searches_among_the_roots_is_refused() {
     refused(
         copied(Some(Seed::Hier(HierFault::SearchRoots))),
-        "N = 1000, no parents: 1000 searches among the roots",
+        "N = 1000, no parents: 1000 rows propagated, not 0",
     );
 }
 
@@ -164,7 +164,7 @@ fn seeded_a_step_that_searches_among_the_roots_is_refused() {
 fn seeded_a_step_that_rewrites_membership_is_refused() {
     refused(
         copied(Some(Seed::Hier(HierFault::RewriteMembership))),
-        "N = 1000, no parents: 3000 rows written and 3000 marked",
+        "N = 1000, no parents: 2000 rows written and 2000 marked",
     );
 }
 
@@ -173,6 +173,6 @@ fn seeded_a_step_that_rewrites_membership_is_refused() {
 fn seeded_a_step_that_copies_every_pose_is_refused() {
     refused(
         copied(Some(Seed::Store(Fault::PropagateEveryPose))),
-        "N = 1000, trees of ten: 1010 rows written and 1000 propagated",
+        "N = 1000, no parents: 1000 rows propagated, not 0",
     );
 }

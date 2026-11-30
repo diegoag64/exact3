@@ -78,7 +78,7 @@ fn submit_uses_a_native_form_and_keeps_input_delivery() {
         .split_once("r.addEventListener('submit'")
         .unwrap()
         .1
-        .split_once("function input(")
+        .split_once("function patch(")
         .unwrap()
         .0;
     let hook="if(row.events){for(const event of row.events)attachEvent(node,event);node.onclick=null;node._press=null;}else ";

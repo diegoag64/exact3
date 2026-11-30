@@ -123,6 +123,9 @@ struct Moving {
 pub(super) struct TextAxes {
     engine: Option<Box<Engine>>,
     moving: BTreeMap<(ViewId, Row), Moving>,
+    /// Rows whose presentation commit was atomically rejected and must retry
+    /// on the next settle or frame (preserving target and inheritance cleanup).
+    pending: BTreeSet<(ViewId, Row)>,
     /// Nodes whose own `transition` or `animation` row names a font row.
     watched: BTreeSet<ViewId>,
     /// Per node, the axes its `font-variation-settings` keyframes name.
@@ -130,14 +133,23 @@ pub(super) struct TextAxes {
 }
 
 impl TextAxes {
-    /// Whether a font axis is moving.
+    /// Whether a font axis is moving or has a deferred presentation retry.
     pub(super) fn running(&self) -> bool {
-        self.engine.as_ref().is_some_and(|e| !e.quiescent())
+        !self.pending.is_empty() || self.engine.as_ref().is_some_and(|e| !e.quiescent())
     }
 
     /// When the last one ends, milliseconds.
     pub(super) fn settle_ms(&self) -> Option<f64> {
-        self.engine.as_ref()?.settle_time().map(|s| s * 1000.0)
+        let engine_ms = self
+            .engine
+            .as_ref()
+            .and_then(|e| e.settle_time())
+            .map(|s| s * 1000.0);
+        if !self.pending.is_empty() {
+            Some(engine_ms.unwrap_or(0.0))
+        } else {
+            engine_ms
+        }
     }
 }
 
@@ -282,7 +294,6 @@ impl<D: DataSource> Runner<D> {
         let Some(make) = self.links.text_axes else {
             return Ok(None);
         };
-        let mut dirty: BTreeSet<(ViewId, Row)> = BTreeSet::new();
         let before = before.unwrap_or(AxesBefore {
             rows: Vec::new(),
             own: BTreeSet::new(),
@@ -316,6 +327,7 @@ impl<D: DataSource> Runner<D> {
                 animated.push(view);
             }
         }
+        let mut dirty: BTreeSet<(ViewId, Row)> = BTreeSet::new();
         // Parents first: a child's after-change value is its parent's.
         let mut rows = before.rows;
         rows.sort_by_cached_key(|(view, row, _)| (self.depth(*view), *view, *row));
@@ -384,15 +396,30 @@ impl<D: DataSource> Runner<D> {
                 }
             }
         }
-        for view in animated {
+        for &view in &animated {
             self.animate_text_axes(view, make, &mut dirty);
         }
-        let ops = self.present_text_axes(dirty);
-        if ops.is_empty() {
-            return Ok(None);
+        self.commit_text_axes(dirty)
+    }
+
+    fn handle_text_axes_apply_error(
+        &mut self,
+        error: exact_kernel::KernelError,
+        retry_rows: BTreeSet<(ViewId, Row)>,
+    ) -> Result<Option<CommitReceipt>, RunnerError> {
+        if matches!(
+            error,
+            exact_kernel::KernelError::Apply(exact_kernel::ApplyError::Internal { .. })
+        ) {
+            // Partial arena mutation requires host reset; never swallow or arm a retry.
+            return Err(error.into());
         }
-        self.batch += 1;
-        Ok(Some(self.kernel.apply(0, self.batch, &ops)?))
+        // Retain target/inheritance bookkeeping and queue these rows for retry on
+        // the next settle or frame so inheriting children still clear stale
+        // overrides and cancelled transitions still snap to committed targets.
+        self.text_axes.pending.extend(retry_rows);
+        self.log(format!("text axes presentation skipped: {error}"));
+        Ok(None)
     }
 
     /// How many ancestors a view has.
@@ -438,6 +465,7 @@ impl<D: DataSource> Runner<D> {
         axes.watched.remove(&view);
         let mut tags = axes.keyframed.remove(&view).unwrap_or_default();
         for row in ROWS {
+            axes.pending.remove(&(view, row));
             if let Some(Moving {
                 target: Shown::Axes(list),
                 ..
@@ -629,5 +657,134 @@ mod tests {
             r.advance(400.).unwrap();
             assert!(!r.wants_frames());
         }
+    }
+
+    #[test]
+    fn failed_presentation_retries_inheritance_cleanup_and_propagates_internal() {
+        let plan = contract::compile(
+            r#"component App
+  view
+    column testId="parent" font-weight=300
+      text "Child" testId="child" transition="font-weight 400ms linear"
+"#,
+        )
+        .unwrap();
+        let mut r = Runner::boot(
+            plan,
+            NoData,
+            exact_kernel::Kernel::with_monospace(),
+            Default::default(),
+            "/",
+        )
+        .unwrap();
+        let parent_id = r
+            .kernel
+            .node_by_key(r.kernel.find_by_test_id("parent")[0])
+            .unwrap()
+            .id;
+        let child_id = r
+            .kernel
+            .node_by_key(r.kernel.find_by_test_id("child")[0])
+            .unwrap()
+            .id;
+        // Start an inherited transition on child (300 -> 700) and advance halfway so
+        // child holds an explicit presentation style override (~400).
+        let mut parent_patch = StyleProps::default();
+        write(&mut parent_patch, Row::Weight, &Shown::Number(700.));
+        r.apply(vec![Op::SetStyle {
+            id: parent_id,
+            patch: Box::new(parent_patch),
+        }])
+        .unwrap();
+        r.advance(100.).unwrap();
+        assert!(r.text_axes.running());
+        assert!(r
+            .kernel
+            .node(child_id)
+            .unwrap()
+            .style
+            .mask
+            .has(StyleId::FontWeight));
+        assert_ne!(
+            read(r.kernel.node(child_id).unwrap().style, Row::Weight),
+            Shown::Number(700.)
+        );
+
+        // Cancel child's font-weight transition via a non-covering transition
+        // declaration (CSS Transitions: switching to `opacity 1s` drops coverage
+        // of `font-weight`, requiring immediate `Op::ClearStyle` to restore
+        // inheritance), then force an atomic presentation refusal.
+        let mut cancel_patch = StyleProps::default();
+        cancel_patch
+            .set_dynamic(
+                StyleId::Transition,
+                &exact_kernel::StyleValue::Text("opacity 1s".into()),
+            )
+            .unwrap();
+        let cancel_ops = vec![Op::SetStyle {
+            id: child_id,
+            patch: Box::new(cancel_patch),
+        }];
+        let before = r.prepare_text_axes(&cancel_ops);
+        let author_batch = r.batch + 1;
+        let receipt = r.kernel.apply(0, author_batch, &cancel_ops).unwrap();
+        r.batch = author_batch;
+
+        r.kernel
+            .begin_document_commit(0, r.batch + 1, &[], None)
+            .unwrap();
+        let settled = r.settle_text_axes(before, &receipt).unwrap();
+        assert!(settled.is_none());
+        assert_eq!(
+            r.batch, author_batch,
+            "rejected settle presentation must not advance batch"
+        );
+        // A frame tick while presentation is still refused must likewise retain
+        // pending rows without advancing `batch`.
+        let tick_result = r.tick_text_axes().unwrap();
+        assert!(tick_result.is_none());
+        assert_eq!(
+            r.batch, author_batch,
+            "rejected frame presentation must not advance batch"
+        );
+        assert!(r.kernel.abort_document_commit());
+        assert!(
+            r.text_axes.running() && r.text_axes.pending.contains(&(child_id, Row::Weight)),
+            "deferred cleanup must remain queued until presentation commit succeeds"
+        );
+
+        // Next frame retries the deferred ClearStyle, restoring child inheritance cleanly.
+        r.advance(116.).unwrap();
+        assert!(
+            !r.kernel
+                .node(child_id)
+                .unwrap()
+                .style
+                .mask
+                .has(StyleId::FontWeight),
+            "retry must clear explicit presentation override so child inherits again"
+        );
+        assert_eq!(
+            r.target_of(child_id, Row::Weight, false),
+            Shown::Number(700.)
+        );
+        assert!(!r.text_axes.running());
+
+        // Non-atomic ApplyError::Internal must propagate as Err (never swallowed).
+        let err = r
+            .handle_text_axes_apply_error(
+                exact_kernel::KernelError::Apply(exact_kernel::ApplyError::Internal {
+                    op_index: 0,
+                    what: "partial mutation".into(),
+                }),
+                BTreeSet::from([(child_id, Row::Weight)]),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            RunnerError::Kernel(exact_kernel::KernelError::Apply(
+                exact_kernel::ApplyError::Internal { .. }
+            ))
+        ));
     }
 }

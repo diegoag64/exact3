@@ -29,12 +29,18 @@ pub unsafe trait Term: sealed::Term {
     const MUTABLE: bool;
     const REQUIRED: bool;
     /// # Safety
-    /// `page` is the page of `column` holding `index`, or null when the term is
-    /// not required and the page is absent; `row` is `index`'s place in it; the
-    /// row is present when the term is required; and the query's hold on `column`
-    /// is live for `'q`.
-    unsafe fn item<'q>(column: &'q Column, page: *mut u8, row: usize, index: u32)
-        -> Self::Item<'q>;
+    /// `page` is the page of `column` (or its fallback when the column's page is
+    /// absent) holding `index`, or null when the term is not required and neither
+    /// has a page; `alt` is the fallback's page when both exist, else null; `row`
+    /// is `index`'s place in it; the row is present when the term is required; and
+    /// the query's holds are live for `'q`.
+    unsafe fn item<'q>(
+        column: &'q Column,
+        page: *mut u8,
+        alt: *mut u8,
+        row: usize,
+        index: u32,
+    ) -> Self::Item<'q>;
 }
 
 /// The row at `row` of a page of `C`.
@@ -58,8 +64,13 @@ unsafe impl<C: Stored> Term for &C {
     const MUTABLE: bool = false;
     const REQUIRED: bool = true;
     #[inline]
-    unsafe fn item(_: &Column, page: *mut u8, row: usize, _: u32) -> &C {
-        at(page, row)
+    unsafe fn item(_: &Column, page: *mut u8, alt: *mut u8, row: usize, _: u32) -> &C {
+        let src = if !alt.is_null() && Kind::mask(page)[row / 64].get() >> (row % 64) & 1 == 0 {
+            alt
+        } else {
+            page
+        };
+        at(src, row)
     }
 }
 
@@ -70,7 +81,13 @@ unsafe impl<C: Stored> Term for &mut C {
     const MUTABLE: bool = true;
     const REQUIRED: bool = true;
     #[inline]
-    unsafe fn item<'q>(column: &'q Column, _: *mut u8, _: usize, index: u32) -> Mut<'q, C> {
+    unsafe fn item<'q>(
+        column: &'q Column,
+        _: *mut u8,
+        _: *mut u8,
+        _: usize,
+        index: u32,
+    ) -> Mut<'q, C> {
         let mut guard = Mut::<C>::new(column, index, COVERED);
         if column.shared.work.fault(Fault::MarkOnBorrow) {
             guard.mark();
@@ -86,19 +103,26 @@ unsafe impl<C: Stored> Term for Option<&C> {
     const MUTABLE: bool = false;
     const REQUIRED: bool = false;
     #[inline]
-    unsafe fn item(_: &Column, page: *mut u8, row: usize, _: u32) -> Option<&C> {
-        let present = !page.is_null() && Kind::mask(page)[row / 64].get() >> (row % 64) & 1 == 1;
-        present.then(|| at(page, row))
+    unsafe fn item(_: &Column, page: *mut u8, alt: *mut u8, row: usize, _: u32) -> Option<&C> {
+        if !page.is_null() && Kind::mask(page)[row / 64].get() >> (row % 64) & 1 == 1 {
+            return Some(at(page, row));
+        }
+        if !alt.is_null() && Kind::mask(alt)[row / 64].get() >> (row % 64) & 1 == 1 {
+            return Some(at(alt, row));
+        }
+        None
     }
 }
 
 /// The columns a query reads and the ones that only filter it.
 pub struct Plan {
     terms: [*const Column; TERMS],
+    fallbacks: [*const Column; TERMS],
     pub(crate) len: usize,
     pub(crate) mutable: u8,
     required: u8,
     filters: [*const Column; FILTERS],
+    filter_fallbacks: [*const Column; FILTERS],
     filtered: usize,
     excluded: u8,
 }
@@ -109,10 +133,12 @@ impl Plan {
     fn new(store: &Store, fill: fn(&Store, &mut Plan)) -> Self {
         let mut plan = Self {
             terms: [std::ptr::null(); TERMS],
+            fallbacks: [std::ptr::null(); TERMS],
             len: 0,
             mutable: 0,
             required: 0,
             filters: [std::ptr::null(); FILTERS],
+            filter_fallbacks: [std::ptr::null(); FILTERS],
             filtered: 0,
             excluded: 0,
         };
@@ -125,13 +151,21 @@ impl Plan {
     }
 
     fn term<T: Term>(&mut self, store: &Store) {
-        self.terms[self.len] = store.column::<T::Component>();
+        let column = store.column::<T::Component>();
+        self.terms[self.len] = column;
+        self.fallbacks[self.len] = if T::MUTABLE {
+            std::ptr::null()
+        } else {
+            store
+                .fallback_of(column)
+                .map_or(std::ptr::null(), |c| c as *const Column)
+        };
         self.mutable |= (T::MUTABLE as u8) << self.len;
         self.required |= (T::REQUIRED as u8) << self.len;
         self.len += 1;
     }
 
-    fn filter(&mut self, column: &Column, excluded: bool) {
+    fn filter(&mut self, store: &Store, column: &Column, excluded: bool) {
         assert!(
             self.filtered < FILTERS,
             "a query takes at most four `with` and `without` filters, and `{}` would be a \
@@ -139,34 +173,41 @@ impl Plan {
             column.kind().name
         );
         self.filters[self.filtered] = column;
+        self.filter_fallbacks[self.filtered] = store
+            .fallback_of(column)
+            .map_or(std::ptr::null(), |c| c as *const Column);
         self.excluded |= (excluded as u8) << self.filtered;
         self.filtered += 1;
     }
 
-    // SAFETY (both): a plan names columns of the store its query borrows.
+    // SAFETY (all): a plan names columns of the store its query borrows.
     pub(crate) fn column(&self, i: usize) -> &Column {
         unsafe { &*self.terms[i] }
+    }
+
+    fn fallback(&self, i: usize) -> Option<&Column> {
+        (!self.fallbacks[i].is_null()).then(|| unsafe { &*self.fallbacks[i] })
     }
 
     fn filter_column(&self, i: usize) -> &Column {
         unsafe { &*self.filters[i] }
     }
 
-    /// The column a hold is on: a term's, or past the terms a filter's.
-    fn held(&self, slot: usize) -> &Column {
-        match slot < TERMS {
-            true => self.column(slot),
-            false => self.filter_column(slot - TERMS),
-        }
+    fn filter_fallback(&self, i: usize) -> Option<&Column> {
+        (!self.filter_fallbacks[i].is_null()).then(|| unsafe { &*self.filter_fallbacks[i] })
     }
 
     fn shape(&self) -> Shape {
         let mut shape = Shape::ALL;
         for i in (0..self.len).filter(|i| self.required >> i & 1 == 1) {
-            shape.push(self.column(i), false);
+            shape.push(self.column(i), self.fallback(i), false);
         }
         for i in 0..self.filtered {
-            shape.push(self.filter_column(i), self.excluded >> i & 1 == 1);
+            shape.push(
+                self.filter_column(i),
+                self.filter_fallback(i),
+                self.excluded >> i & 1 == 1,
+            );
         }
         shape
     }
@@ -183,6 +224,7 @@ pub trait Fetch: sealed::Fetch {
     unsafe fn item<'q>(
         plan: &'q Plan,
         pages: &[*mut u8; TERMS],
+        alt_pages: &[*mut u8; TERMS],
         row: usize,
         index: u32,
     ) -> Self::Item<'q>;
@@ -209,10 +251,11 @@ impl<T: Term> Fetch for T {
     unsafe fn item<'q>(
         plan: &'q Plan,
         pages: &[*mut u8; TERMS],
+        alt_pages: &[*mut u8; TERMS],
         row: usize,
         index: u32,
     ) -> T::Item<'q> {
-        T::item(plan.column(0), pages[0], row, index)
+        T::item(plan.column(0), pages[0], alt_pages[0], row, index)
     }
 }
 
@@ -230,10 +273,11 @@ macro_rules! fetch {
             unsafe fn item<'q>(
                 plan: &'q Plan,
                 pages: &[*mut u8; TERMS],
+                alt_pages: &[*mut u8; TERMS],
                 row: usize,
                 index: u32,
             ) -> Self::Item<'q> {
-                ($($T::item(plan.column($i), pages[$i], row, index),)+)
+                ($($T::item(plan.column($i), pages[$i], alt_pages[$i], row, index),)+)
             }
         }
     };
@@ -284,7 +328,7 @@ impl<'w> QueryState<'w> {
             observer: None,
             at,
             holding: Holding {
-                holds: [(0, 0); TERMS + FILTERS],
+                holds: [(std::ptr::null(), 0); 2 * (TERMS + FILTERS)],
                 held: 0,
                 whole: false,
             },
@@ -318,14 +362,16 @@ impl<'w, Q: Fetch> Query<'w, Q> {
         self.refine();
         self.state
             .plan
-            .filter(self.state.store.column::<C>(), false);
+            .filter(self.state.store, self.state.store.column::<C>(), false);
         self
     }
 
     /// Keeps only entities that do not have `C`.
     pub fn without<C: Stored>(mut self) -> Self {
         self.refine();
-        self.state.plan.filter(self.state.store.column::<C>(), true);
+        self.state
+            .plan
+            .filter(self.state.store, self.state.store.column::<C>(), true);
         self
     }
 
@@ -339,7 +385,7 @@ impl<'w, Q: Fetch> Query<'w, Q> {
 
     /// Releases every hold the query has.
     fn release(&mut self) {
-        self.state.holding.release(&self.state.plan);
+        self.state.holding.release();
     }
 
     /// Takes the holds and starts a scan before the first page.
@@ -420,47 +466,54 @@ impl<'w, Q: Fetch> Query<'w, Q> {
     }
 }
 
-/// The holds a query has taken, each with the column it is on ([`Plan::held`]).
+/// The holds a query has taken, each with the column it is on.
 struct Holding {
-    holds: [(usize, u32); TERMS + FILTERS],
+    holds: [(*const Column, u32); 2 * (TERMS + FILTERS)],
     held: usize,
     /// Whether the holds on written columns are on the whole column.
     whole: bool,
 }
 
 impl Holding {
-    fn release(&mut self, plan: &Plan) {
+    fn release(&mut self) {
         let taken = self.holds[..std::mem::take(&mut self.held)].iter();
-        taken.for_each(|(slot, hold)| plan.held(*slot).release(*hold));
+        // SAFETY: every column pointer names a column of the store this query borrows.
+        taken.for_each(|(column, hold)| unsafe { (**column).release(*hold) });
     }
 
-    /// Takes a hold on every term's column and a shared one on every filter's
-    /// that no term holds, or none: a column that is refused releases the holds
-    /// taken before it, so a query whose refusal was caught is refused again and
-    /// never iterates under part of its holds. With `whole`, a written column is
-    /// held whole, as a dense traversal lends rows the query's shape does not name.
-    /// One body for every query's type: it reads nothing of the terms' types.
+    /// Takes a hold on every term's column, its fallback (for read terms) and a
+    /// shared one on every filter's column and fallback that no term holds, or
+    /// none: a column that is refused releases the holds taken before it, so a
+    /// query whose refusal was caught is refused again and never iterates under
+    /// part of its holds. With `whole`, a written column is held whole, as a
+    /// dense traversal lends rows the query's shape does not name. One body for
+    /// every query's type: it reads nothing of the terms' types.
     #[inline(never)]
     fn take(&mut self, store: &Store, plan: &Plan, at: At, whole: bool) {
         if self.held > 0 && (self.whole || !whole) {
             return;
         }
-        self.release(plan);
+        self.release();
         store.shared.whole();
         let whole = whole && !store.work().fault(Fault::DenseShapeHold);
         self.whole = whole;
         let (work, shape) = (store.work(), plan.shape());
-        let term = |i: usize| (i, plan.mutable >> i & 1 == 1);
+        let term = |i: usize| (plan.column(i), plan.mutable >> i & 1 == 1);
         (0..plan.len).for_each(|i| store.writable(plan.column(i), term(i).1));
         let a_term = |column: &Column| (0..plan.len).any(|i| std::ptr::eq(plan.column(i), column));
-        let filters = (TERMS..TERMS + plan.filtered)
-            .filter(|slot| !a_term(plan.held(*slot)) && !work.fault(Fault::NoFilterHold));
+        let a_read_term = |column: &Column| {
+            (0..plan.len)
+                .any(|i| plan.mutable >> i & 1 == 0 && std::ptr::eq(plan.column(i), column))
+        };
         let mut held = 0;
-        for (slot, mutable) in (0..plan.len)
-            .map(term)
-            .chain(filters.map(|slot| (slot, false)))
-        {
-            let column = plan.held(slot);
+        let mut shared_mask = 0u32;
+        let mut acquire = |column: &Column, mutable: bool, dedup_shared: bool| {
+            if dedup_shared
+                && (0..held)
+                    .any(|k| shared_mask >> k & 1 == 1 && std::ptr::eq(self.holds[k].0, column))
+            {
+                return;
+            }
             column.shared.work.add(Count::HoldsTaken, 1);
             let rows = if whole && mutable {
                 &Shape::ALL
@@ -468,18 +521,42 @@ impl Holding {
                 &shape
             };
             match column.holds.acquire(ROWS, mutable, at, rows, true) {
-                Ok(hold) => self.holds[held] = (slot, hold),
+                Ok(hold) => {
+                    self.holds[held] = (column, hold);
+                    shared_mask |= (!mutable as u32) << held;
+                    held += 1;
+                }
                 Err(conflict) => {
                     if work.fault(Fault::KeepPartialHolds) {
                         self.held = held;
                     } else {
                         let taken = self.holds[..held].iter().rev();
-                        taken.for_each(|(slot, hold)| plan.held(*slot).release(*hold));
+                        // SAFETY: every column pointer names a column of `store`.
+                        taken.for_each(|(col, hold)| unsafe { (**col).release(*hold) });
                     }
                     store.refuse(column, None, mutable, at, conflict)
                 }
             }
-            held += 1;
+        };
+        for i in 0..plan.len {
+            let (col, mutable) = term(i);
+            acquire(col, mutable, false);
+            if let Some(fb) = plan.fallback(i) {
+                acquire(fb, false, true);
+            }
+        }
+        if !work.fault(Fault::NoFilterHold) {
+            for i in 0..plan.filtered {
+                let col = plan.filter_column(i);
+                if !a_term(col) {
+                    acquire(col, false, false);
+                }
+                if let Some(fb) = plan.filter_fallback(i) {
+                    if !a_read_term(fb) {
+                        acquire(fb, false, true);
+                    }
+                }
+            }
         }
         self.held = held;
     }
@@ -506,7 +583,9 @@ pub(crate) struct Cursor<'q> {
     gens: &'q Column,
     pub(crate) work: &'q Work,
     pub(crate) pages: [*mut u8; TERMS],
+    pub(crate) alt_pages: [*mut u8; TERMS],
     filters: [*mut u8; FILTERS],
+    alt_filters: [*mut u8; FILTERS],
     gens_page: *mut u8,
     /// The index of the current page's first row.
     pub(crate) first: u32,
@@ -539,20 +618,28 @@ impl<'q> Cursor<'q> {
             }
         }
         holding.take(store, plan, at, whole);
+        // A term with a fallback matches a row either column holds, so its pages
+        // run from the lower of their first pages to the higher of their ends.
         let mut first_page = 0;
         let mut last = usize::MAX;
-        let mut require = |column: &Column| {
-            first_page = first_page.max(column.first_page);
-            last = last.min(column.pages());
+        let mut require = |column: &Column, fallback: Option<&Column>| {
+            let (first, pages) = fallback.map_or((column.first_page, column.pages()), |fb| {
+                (
+                    column.first_page.min(fb.first_page),
+                    column.pages().max(fb.pages()),
+                )
+            });
+            first_page = first_page.max(first);
+            last = last.min(pages);
         };
         for i in 0..plan.len {
             if plan.required >> i & 1 == 1 {
-                require(plan.column(i));
+                require(plan.column(i), plan.fallback(i));
             }
         }
         for i in 0..plan.filtered {
             if plan.excluded >> i & 1 == 0 {
-                require(plan.filter_column(i));
+                require(plan.filter_column(i), plan.filter_fallback(i));
             }
         }
         let gens = store.generations();
@@ -561,7 +648,9 @@ impl<'q> Cursor<'q> {
             gens,
             work: store.work(),
             pages: [std::ptr::null_mut(); TERMS],
+            alt_pages: [std::ptr::null_mut(); TERMS],
             filters: [std::ptr::null_mut(); FILTERS],
+            alt_filters: [std::ptr::null_mut(); FILTERS],
             gens_page: std::ptr::null_mut(),
             first: 0,
             first_page: if store.work().fault(Fault::QueryScanFromZero) {
@@ -604,13 +693,35 @@ impl<'q> Cursor<'q> {
             }
         }
         for i in 0..self.plan.len {
-            self.pages[i] = self.plan.column(i).page(page);
+            let primary = self.plan.column(i).page(page);
+            let fb = self
+                .plan
+                .fallback(i)
+                .map_or(std::ptr::null_mut(), |c| c.page(page));
+            if primary.is_null() {
+                self.pages[i] = fb;
+                self.alt_pages[i] = std::ptr::null_mut();
+            } else {
+                self.pages[i] = primary;
+                self.alt_pages[i] = fb;
+            }
             if self.pages[i].is_null() && self.plan.required >> i & 1 == 1 {
                 return false;
             }
         }
         for i in 0..self.plan.filtered {
-            self.filters[i] = self.plan.filter_column(i).page(page);
+            let primary = self.plan.filter_column(i).page(page);
+            let fb = self
+                .plan
+                .filter_fallback(i)
+                .map_or(std::ptr::null_mut(), |c| c.page(page));
+            if primary.is_null() {
+                self.filters[i] = fb;
+                self.alt_filters[i] = std::ptr::null_mut();
+            } else {
+                self.filters[i] = primary;
+                self.alt_filters[i] = fb;
+            }
             if self.filters[i].is_null() && self.plan.excluded >> i & 1 == 0 {
                 return false;
             }
@@ -629,12 +740,19 @@ impl<'q> Cursor<'q> {
         let read = |page: *mut u8| unsafe { Kind::mask(page)[word].get() };
         let (mut bits, mut words) = (!0, 0);
         for i in (0..self.plan.len).filter(|i| self.plan.required >> i & 1 == 1) {
-            bits &= read(self.pages[i]);
+            let mut has = read(self.pages[i]);
+            if !self.alt_pages[i].is_null() {
+                has |= read(self.alt_pages[i]);
+            }
+            bits &= has;
             words += 1;
         }
         for i in 0..self.plan.filtered {
             let present = !self.filters[i].is_null();
-            let has = if present { read(self.filters[i]) } else { 0 };
+            let mut has = if present { read(self.filters[i]) } else { 0 };
+            if !self.alt_filters[i].is_null() {
+                has |= read(self.alt_filters[i]);
+            }
             words += present as u64;
             bits &= if self.plan.excluded >> i & 1 == 1 {
                 !has
@@ -664,7 +782,13 @@ impl<'q> Cursor<'q> {
     /// accepted, and the query's holds are live for `'q`.
     #[inline(always)]
     unsafe fn item<Q: Fetch>(&self, row: usize) -> Q::Item<'q> {
-        Q::item(self.plan, &self.pages, row, self.first | row as u32)
+        Q::item(
+            self.plan,
+            &self.pages,
+            &self.alt_pages,
+            row,
+            self.first | row as u32,
+        )
     }
 
     /// # Safety

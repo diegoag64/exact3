@@ -42,6 +42,7 @@ struct World {
     missing_runtime: bool,
     containers: BTreeMap<String, PathBuf>,
     clipboards: BTreeMap<String, String>,
+    fail_delete: std::collections::BTreeSet<String>,
 }
 #[derive(Clone)]
 struct Fake(Rc<RefCell<World>>);
@@ -88,6 +89,9 @@ impl Simctl for Fake {
                     .ok_or("No such file or directory".into())
             }
             "delete" => {
+                if w.fail_delete.contains(a[1]) {
+                    return Err(format!("simctl delete {} refused", a[1]));
+                }
                 w.devices.remove(a[1]);
             }
             "boot" => {
@@ -654,8 +658,168 @@ fn a_test_creation_intent_without_an_id_cannot_adopt_a_same_name_device() {
     assert_eq!(f.effects("delete"), 1);
 }
 
+#[test]
+fn second_release_after_reap_failure_does_not_overwrite_next_holder() {
+    let f = Fixture::new("release-retry");
+    let (_keeper, _kc) = f.take("keeper", 1);
+    let (mut row, mut claim) = f.take("first", 2);
+    let record = f.pool.path(&row);
+    // Corrupt an unrelated sibling row so post-release inventory fails after claim.release().
+    let corrupt = f.pool.root.join("exact-sim-corrupt.json");
+    fs::write(&corrupt, "{not-json").unwrap();
+    let err = f.pool.release(&mut row, &mut claim, 3).unwrap_err();
+    assert!(!err.is_empty());
+    assert!(claim.is_released(), "claim must be marked released");
+    fs::remove_file(&corrupt).unwrap();
+
+    // A second holder claims the released simulator and records its own app.
+    let (next, _nc) = f
+        .pool
+        .take(
+            Holder::current("second", Path::new("fixture")).unwrap(),
+            "second.app",
+            4,
+            false,
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert_eq!(next.id, row.id);
+    let effects_before = f.pool.sim.0.borrow().effects.len();
+    let saved_before = fs::read(&record).unwrap();
+
+    // A second release with the stale row and already-released claim must be a no-op.
+    f.pool.release(&mut row, &mut claim, 5).unwrap();
+    assert_eq!(f.pool.sim.0.borrow().effects.len(), effects_before);
+    assert_eq!(fs::read(&record).unwrap(), saved_before);
+    let current: Row = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    assert_eq!(current.app.as_deref(), Some("second.app"));
+    assert_eq!(current.idle, 0);
+}
+
+#[test]
+fn device_delete_is_idempotent_after_lease_release() {
+    let f = Fixture::new("device-delete-idempotent");
+    let (_keeper, _kc) = f.take("keeper", 1);
+    let (row, claim) = f.take("first", 2);
+    let record = f.pool.path(&row);
+    let device_pool = Pool {
+        root: f.pool.root.clone(),
+        registry: f.pool.registry.clone(),
+        sim: f.pool.sim.clone(),
+    };
+    let mut device = Device::leased(device_pool, row.clone(), claim);
+
+    // Cause post-release inventory to fail after claim.release().
+    let corrupt = f.pool.root.join("exact-sim-corrupt.json");
+    fs::write(&corrupt, "{not-json").unwrap();
+    assert!(device.delete().is_err());
+    assert!(
+        device.is_closed(),
+        "device must be closed once its lease was released"
+    );
+    fs::remove_file(&corrupt).unwrap();
+
+    // A new holder claims the same simulator.
+    let (next, _nc) = f
+        .pool
+        .take(
+            Holder::current("second", Path::new("fixture")).unwrap(),
+            "second.app",
+            4,
+            false,
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert_eq!(next.id, row.id);
+    let effects_before = f.pool.sim.0.borrow().effects.len();
+    let saved_before = fs::read(&record).unwrap();
+
+    // Calling delete() again and dropping the device must do nothing.
+    device.delete().unwrap();
+    drop(device);
+    assert_eq!(f.pool.sim.0.borrow().effects.len(), effects_before);
+    assert_eq!(fs::read(&record).unwrap(), saved_before);
+
+    // Clean delete() followed by a second delete() is also a no-op.
+    drop(_nc);
+    let (row2, claim2) = f.take("third", 5);
+    let record2 = f.pool.path(&row2);
+    let device_pool2 = Pool {
+        root: f.pool.root.clone(),
+        registry: f.pool.registry.clone(),
+        sim: f.pool.sim.clone(),
+    };
+    let mut device2 = Device::leased(device_pool2, row2, claim2);
+    device2.delete().unwrap();
+    assert!(device2.is_closed());
+    let effects_after_first = f.pool.sim.0.borrow().effects.len();
+    let saved_after_first = fs::read(&record2).unwrap();
+    device2.delete().unwrap();
+    assert_eq!(f.pool.sim.0.borrow().effects.len(), effects_after_first);
+    assert_eq!(fs::read(&record2).unwrap(), saved_after_first);
+}
+
 #[path = "../../tests/support/shard_list.rs"]
 mod shard_list;
+
+#[test]
+fn reap_idle_continues_reaping_remaining_rows_after_a_row_error() {
+    for mode in ["delete-error", "ownership-mismatch"] {
+        let f = Fixture::new(&format!("reap-continue-{mode}"));
+        let (mut first, mut first_claim) = f.take("first", 1);
+        let (second, second_claim) = f.take("second", 2);
+        assert!(
+            first.name < second.name,
+            "first row must sort before second row"
+        );
+        // Release first while second is live so first remains idle in the pool.
+        f.pool.release(&mut first, &mut first_claim, 3).unwrap();
+        assert_eq!(f.pool.rows().unwrap().len(), 2);
+
+        match mode {
+            "delete-error" => {
+                f.pool
+                    .sim
+                    .0
+                    .borrow_mut()
+                    .fail_delete
+                    .insert(first.id.clone());
+            }
+            "ownership-mismatch" => {
+                f.pool
+                    .sim
+                    .0
+                    .borrow_mut()
+                    .devices
+                    .get_mut(&first.id)
+                    .unwrap()["name"] = json!("foreign-simulator");
+            }
+            _ => unreachable!(),
+        }
+
+        let device_pool = Pool {
+            root: f.pool.root.clone(),
+            registry: f.pool.registry.clone(),
+            sim: f.pool.sim.clone(),
+        };
+        let mut device = Device::leased(device_pool, second.clone(), second_claim);
+        let err = device.delete().unwrap_err();
+        assert!(!err.is_empty(), "{mode}: expected reap error");
+        assert!(device.is_closed(), "{mode}: device must be closed");
+
+        // The healthy second simulator must still be reaped despite the first row failing.
+        assert!(
+            !f.pool.sim.0.borrow().devices.contains_key(&second.id),
+            "{mode}: healthy second simulator was leaked"
+        );
+        let remaining: Vec<String> = f.pool.rows().unwrap().into_iter().map(|r| r.id).collect();
+        assert_eq!(
+            remaining,
+            vec![first.id],
+            "{mode}: only failing row remains"
+        );
+    }
+}
 
 #[test]
 fn ignored_ios_library_shards_cover_the_harness() {

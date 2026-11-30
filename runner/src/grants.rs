@@ -1,4 +1,4 @@
-//! Whole-set grant admission, sharing ibex2's pure grammar.
+//! Whole-set grant admission over `exact-grants`.
 //! @ref LLP 1016 D6 / LLP 1018 D3. Presenter and device grants remain
 //! with their owning executors, exactly as `io_grants` treats them.
 pub use exact_grants::{is_service_type, DEVELOPMENT, LOCAL_NETWORK};
@@ -75,7 +75,7 @@ pub fn validate(line: &str) -> Result<(), String> {
 }
 
 /// Parse `spec` whole: its grants, or every line that is not one, each as
-/// `line N: why` (ibex2's wording where the rule is ibex2's).
+/// `line N: why`.
 pub fn parse(spec: &str) -> Result<Grants<'_>, Vec<String>> {
     parse_with(spec, Some(validate))
 }

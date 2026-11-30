@@ -51,6 +51,7 @@ impl Sheet {
         use std::fmt::Write;
         self.nodes.insert(site);
         let selector = format!("[data-exact-pointer=\"{site}\"]");
+        let values = values.map(|value| value.replace('<', "\\3c "));
         // This is the authored value. The inline box and control defaults
         // still apply to properties outside this binding.
         write!(self.css, "{selector}{{{}!important}}", values[0]).unwrap();

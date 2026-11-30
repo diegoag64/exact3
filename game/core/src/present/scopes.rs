@@ -291,3 +291,34 @@ pub(crate) fn wake_due(
     scopes.count(|c| c.user_steps += users.comparisons() - before);
     None
 }
+
+/// Adds or removes one scope's reads from the per-column and per-kind counts.
+pub(super) fn change_reads(
+    columns: &mut [[u32; 3]],
+    kinds: &mut [u32],
+    reads: &Dependencies,
+    add: bool,
+) {
+    let change = |count: &mut u32| {
+        if add {
+            *count += 1;
+        } else {
+            *count -= 1;
+        }
+    };
+    for (word, mut bits) in reads.words().enumerate() {
+        while bits != 0 {
+            change(&mut columns[word * 64 + bits.trailing_zeros() as usize][0]);
+            bits &= bits - 1;
+        }
+    }
+    for dep in &reads.other {
+        if let Some(slot) = dep.column() {
+            change(&mut columns[slot][dep.kind() + 1]);
+        }
+        change(&mut kinds[dep.kind()]);
+        if let Dep::Resource(slot) = dep {
+            change(&mut kinds[9 + slot]);
+        }
+    }
+}

@@ -78,7 +78,7 @@ fn multiple_events_keep_separate_current_handlers() {
         .split_once("function attachEvent")
         .unwrap()
         .1
-        .split_once("function input(")
+        .split_once("function patch(")
         .unwrap()
         .0;
     let hook="if(row.events){for(const event of row.events)attachEvent(node,event);node.onclick=null;node._press=null;}else ";

@@ -39,7 +39,7 @@ warm_result = "24 passed"
 [[copy]]
 path = "grants"
 from = "exact2 9d95ed765:grants"
-oracle = "Crate tests and parity with the independent Ibex grant grammar."
+oracle = "Crate tests and cross-platform grant fixture suite."
 check = "cargo test -p exact-grants --no-fail-fast"
 gate = true
 budget_ms = 400
@@ -165,86 +165,6 @@ warm_wall_seconds = 9.849
 warm_exit_status = 1
 warm_result = "635 cases: 607 agree, 0 diverge, 2 compiler-refused, 26 outside the semantics; exit 1 because two module fixtures require absent @exact/geolocation"
 paths = ["semantics", "runner", "contract"]
-
-[[copy]]
-path = "vendor/ibex"
-from = "exact2 9d95ed765:vendor/ibex"
-oracle = "Vendored crate tests, URL Standard corpus baseline, native storage and authenticated bundle installation tests."
-check = "cargo test --manifest-path vendor/ibex/crates/ibex2/Cargo.toml --no-fail-fast"
-gate = false
-platform = "macos"
-requires = ['''if test "$(uname -s)" != Darwin; then exit 0; fi
-swift -suppress-warnings -e '
-import Foundation
-import Security
-func require(_ status: OSStatus, _ operation: String) {
-    if status != errSecSuccess {
-        print("Keychain prerequisite: \(operation) unavailable (OSStatus \(status)); use an unlocked login session")
-        exit(1)
-    }
-}
-require(SecKeychainSetUserInteractionAllowed(false), "disable prompts")
-var keychain: SecKeychain?
-require(SecKeychainCopyDefault(&keychain), "default keychain")
-var state: SecKeychainStatus = 0
-require(SecKeychainGetStatus(keychain, &state), "keychain status")
-if state & kSecUnlockStateStatus == 0 {
-    print("Keychain prerequisite: default keychain is locked; unlock it in a login session")
-    exit(1)
-}
-let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-    kSecAttrService as String: "exact3.loop.prerequisite", kSecAttrAccount as String: UUID().uuidString,
-    kSecUseKeychain as String: keychain!, kSecMatchSearchList as String: [keychain!]]
-var add = query
-add[kSecValueData as String] = Data("probe".utf8)
-require(SecItemAdd(add as CFDictionary, nil), "write without a prompt")
-var read = query
-read[kSecReturnData as String] = true
-var result: CFTypeRef?
-let status = SecItemCopyMatching(read as CFDictionary, &result)
-let removed = SecItemDelete(query as CFDictionary)
-require(status, "read without a prompt")
-require(removed, "delete probe item")
-if result as? Data != Data("probe".utf8) {
-    print("Keychain prerequisite: readback differs; repair the default keychain and retry")
-    exit(1)
-}
- ' ''']
-warm_wall_seconds = 7.339
-warm_exit_status = 101
-warm_result = "393 passed, 1 failed (Keychain interaction unavailable), 6 ignored"
-paths = ["vendor/ibex/crates/ibex2"]
-
-[[copy.verification]]
-name = "hermes"
-requires = ['''rustup target list --installed | rg -qx x86_64-apple-ios || { echo "requires x86_64-apple-ios; run rustup target add x86_64-apple-ios" >&2; exit 1; }''']
-reason = "The build-support consumer test needs the x86_64-apple-ios Rust standard library; run rustup target add x86_64-apple-ios."
-check = "cargo test --manifest-path vendor/ibex/crates/hermes-lean-sys/Cargo.toml --no-fail-fast"
-gate = false
-platform = "macos"
-warm_wall_seconds = 0.773
-warm_exit_status = 101
-warm_result = "45 passed, 1 failed: x86_64-apple-ios Rust standard library unavailable"
-paths = ["vendor/ibex/crates/hermes-lean-sys"]
-
-[[copy.verification]]
-name = "sqlite"
-check = "cargo test --manifest-path vendor/ibex/crates/ibex2-sqlite/Cargo.toml --no-fail-fast"
-gate = false
-paths = ["vendor/ibex/crates/ibex2-sqlite"]
-warm_wall_seconds = 5.580
-warm_exit_status = 0
-warm_result = "17 passed"
-reason = "The complete provider suite runs hourly, including busy classification after its production five-second timeout; the other sixteen tests block."
-
-[[copy.verification]]
-name = "installer"
-check = "cargo test --manifest-path vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml --no-fail-fast"
-gate = false
-warm_wall_seconds = 29.143
-warm_exit_status = 0
-warm_result = "24 passed; temporary offline consumer builds run inside the suite"
-paths = ["vendor/ibex/crates/hermes-lean-sys-installer"]
 
 [[copy]]
 path = "runner/src/runner/modules/processes.json"

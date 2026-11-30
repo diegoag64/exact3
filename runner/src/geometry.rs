@@ -25,6 +25,7 @@
 //! compiler requires `measure`'s id to be a literal, which is what lets the
 //! runner find them all first.
 
+mod data_words;
 #[cfg(test)]
 mod hit_slop_tests;
 #[cfg(test)]
@@ -37,6 +38,7 @@ mod modal_tests;
 mod placement_tests;
 #[cfg(test)]
 mod top_layer_tests;
+use data_words::{data_matches, data_selector};
 pub(crate) use intersection::{block_clip, intersection, Root as IntersectionRoot};
 use modal::{behind_modal, modal_dialog, modal_live};
 
@@ -164,6 +166,43 @@ pub struct Scrolled {
 }
 
 impl Scrolled {
+    /// Exhaustively destructure [`Scrolled`] without `..` for canonical state projection (LLP 1196 D1a).
+    pub(crate) fn canonical(
+        &self,
+        enc: &mut crate::canonical::CanonicalEncoder,
+        opaque: &mut Vec<&'static str>,
+    ) {
+        let Scrolled {
+            page,
+            boxes,
+            top_layer,
+            modal,
+            backdrop,
+            placed,
+            inline,
+        } = self;
+        enc.tag(b"SCRL");
+        enc.f64_bits(page.0);
+        enc.f64_bits(page.1);
+        enc.u64(boxes.len() as u64);
+        for (_, l, t) in boxes {
+            enc.items += 1;
+            enc.f64_bits(*l);
+            enc.f64_bits(*t);
+        }
+        enc.u64(top_layer.len() as u64);
+        enc.bool(modal.is_some());
+        if let Some(m) = modal {
+            enc.u64(*m as u64);
+        }
+        enc.bool(backdrop.is_some());
+        enc.u64(placed.len() as u64);
+        if inline.is_some() {
+            opaque.push("Scrolled.inline");
+        }
+        enc.bool(inline.is_some());
+    }
+
     /// `view`'s offset, or the page's for `None`. An id that names no live
     /// node, or a non-finite offset, is ignored; a node's entry goes with
     /// it, since its key is generation-checked.
@@ -996,60 +1035,6 @@ fn own_id(kernel: &Kernel, view: ViewId) -> Option<String> {
         .and_then(|key| arena.props(key.index).str(PropId::Id))
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
-}
-
-fn data_selector(selector: &str) -> Option<(&str, &str)> {
-    let rest = selector.strip_prefix("[data-")?;
-    let (word, value) = rest.split_once("~=\"")?;
-    let value = value.strip_suffix("\"]")?;
-    let valid = !word.is_empty()
-        && word.split('-').all(|part| {
-            let mut chars = part.chars();
-            chars.next().is_some_and(|c| c.is_ascii_lowercase())
-                && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        });
-    (valid && !value.is_empty() && !value.chars().any(|c| matches!(c, '"' | '\\' | '\n' | '\r')))
-        .then_some((word, value))
-}
-
-fn data_matches(
-    kernel: &Kernel,
-    scrolled: &Scrolled,
-    shown: fn(&Kernel, &Scrolled, ViewId, bool) -> bool,
-    word: &str,
-    value: &str,
-) -> Vec<String> {
-    let arena = kernel.arena();
-    let mut stack: Vec<u32> = arena.roots().iter().rev().copied().collect();
-    let mut out = Vec::new();
-    let mut first = true;
-    while let Some(slot) = stack.pop() {
-        let props = arena.props(slot);
-        let blocked =
-            arena.style(slot).display == Display::None || arena.flags(slot).has(NodeFlags::HIDDEN);
-        if blocked {
-            continue;
-        }
-        if let (Some(id), Some(dataset)) = (props.str(PropId::Id), props.str(PropId::Dataset)) {
-            if !id.is_empty()
-                && crate::agent::field_str(dataset, word)
-                    .is_some_and(|words| words.split_ascii_whitespace().any(|v| v == value))
-                && props.bool(PropId::Inert) != Some(true)
-                && inherited_hit_state(kernel, slot).is_some()
-                && shown(
-                    kernel,
-                    scrolled,
-                    arena.local_id(slot),
-                    std::mem::replace(&mut first, false),
-                )
-            {
-                out.push(id.to_owned());
-            }
-        }
-        // An inert ancestor can contain a modal dialog that escapes it.
-        stack.extend(arena.children(slot).iter().rev());
-    }
-    out
 }
 
 fn kernel_shown(kernel: &Kernel, scrolled: &Scrolled, view: ViewId, _: bool) -> bool {

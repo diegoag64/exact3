@@ -1,8 +1,8 @@
 //! The retained producer is judged by the whole-walk definition after every kernel turn.
-#[path = "../../engine/host/tests/support/receipt_reference.rs"]
-mod reference;
 #[path = "receipts/product.rs"]
 mod product;
+#[path = "../../engine/host/tests/support/receipt_reference.rs"]
+mod reference;
 use exact_kernel::{Kernel, NodeType, Offer, Op, PropId, StyleId, StyleProps, StyleValue};
 use exact_scene::*;
 
@@ -103,41 +103,33 @@ impl Differential {
 }
 fn mutation(op: usize) -> Vec<Op> {
     match op {
-                    0 => vec![text(4, "changed")],
-                    1 => vec![Op::SetChildren { id: 2, children: vec![5, 4] }],
-                    2 => vec![
-                        Op::SetChildren { id: 2, children: vec![5] },
-                        Op::SetChildren { id: 3, children: vec![6, 4, 7] },
-                    ],
-                    3 => vec![style(2, StyleId::Height, StyleValue::Number(95.))],
-                    4 => vec![style(4, StyleId::BackgroundColor, StyleValue::Text("red".into()))],
-                    5 => vec![Op::SetProp {
-                        id: 4,
-                        prop: PropId::AccessibilityLabel,
-                        value: "named".into(),
-                    }],
-                    6 => vec![Op::ClearProp { id: 4, prop: PropId::AccessibilityLabel }],
-                    7 => vec![Op::SetProp {
-                        id: 4,
-                        prop: PropId::TestId,
-                        value: "unpublished".into(),
-                    }],
-                    8 => vec![
-                        Op::CreateView { id: 8, node_type: NodeType::Text },
-                        text(8, "new"),
-                        Op::SetChildren { id: 3, children: vec![6, 7, 8] },
-                    ],
-                    9 => vec![Op::DestroyView { id: 3 }],
-                    10 => vec![Op::SetChildren { id: 1, children: vec![3, 2] }],
-                    12 => vec![Op::SetLooks { id: 4, looks: vec![] }],
-                    13 => vec![Op::ClearStyle {
-                        id: 2,
-                        mask: exact_kernel::StyleMask::of(StyleId::Height),
-                        written: false,
-                    }],
-                    14 => vec![style(4, StyleId::Opacity, StyleValue::Number(0.5))],
-                    _ => vec![Op::SetChildren { id: 1, children: vec![1] }],
-                }
+        0 => vec![text(4, "changed")],
+        1 => vec![Op::SetChildren { id: 2, children: vec![5, 4] }],
+        2 => vec![
+            Op::SetChildren { id: 2, children: vec![5] },
+            Op::SetChildren { id: 3, children: vec![6, 4, 7] },
+        ],
+        3 => vec![style(2, StyleId::Height, StyleValue::Number(95.))],
+        4 => vec![style(4, StyleId::BackgroundColor, StyleValue::Text("red".into()))],
+        5 => vec![Op::SetProp { id: 4, prop: PropId::AccessibilityLabel, value: "named".into() }],
+        6 => vec![Op::ClearProp { id: 4, prop: PropId::AccessibilityLabel }],
+        7 => vec![Op::SetProp { id: 4, prop: PropId::TestId, value: "unpublished".into() }],
+        8 => vec![
+            Op::CreateView { id: 8, node_type: NodeType::Text },
+            text(8, "new"),
+            Op::SetChildren { id: 3, children: vec![6, 7, 8] },
+        ],
+        9 => vec![Op::DestroyView { id: 3 }],
+        10 => vec![Op::SetChildren { id: 1, children: vec![3, 2] }],
+        12 => vec![Op::SetLooks { id: 4, looks: vec![] }],
+        13 => vec![Op::ClearStyle {
+            id: 2,
+            mask: exact_kernel::StyleMask::of(StyleId::Height),
+            written: false,
+        }],
+        14 => vec![style(4, StyleId::Opacity, StyleValue::Number(0.5))],
+        _ => vec![Op::SetChildren { id: 1, children: vec![1] }],
+    }
 }
 #[test]
 fn generated_kernel_product_equals_the_whole_walk() {
@@ -157,7 +149,9 @@ fn generated_kernel_product_equals_the_whole_walk() {
                 let _ = k.apply(0, d.turns as u64, &ops);
                 let _ = oracle.apply(0, d.turns as u64, &ops);
                 let offer = Offer::definite(300., 500.);
-                if k.needs_layout(1, offer).unwrap() { k.compute_layout(1, offer).unwrap(); }
+                if k.needs_layout(1, offer).unwrap() {
+                    k.compute_layout(1, offer).unwrap();
+                }
                 oracle.compute_layout(1, offer).unwrap();
                 d.turn_against(&k, &oracle, true);
                 d.turn_against(&k, &oracle, true);
@@ -197,7 +191,8 @@ fn seeded(seed: Seed) -> Result<(), String> {
     let mut k = fixture();
     let mut actual = Producer::new(1, 1)?;
     let mut reference = reference::Producer::new(1, 1)?;
-    let first = actual.publish(&k, &Facts::default()).expect("unmodified producer publishes").unwrap();
+    let first =
+        actual.publish(&k, &Facts::default()).expect("unmodified producer publishes").unwrap();
     reference.publish(&k, &Facts::default()).expect("unmodified reference publishes");
     actual.acknowledge(&ack(&first))?;
     reference.acknowledge(&ack(&first))?;
@@ -400,4 +395,338 @@ fn a_recreated_stacking_node_resends_its_side_rows() {
     .unwrap();
     k.compute_layout(1, Offer::definite(300., 500.)).unwrap();
     d.turn(&k, true);
+}
+
+#[cfg(exact_native)]
+#[test]
+fn native_cross_node_side_tables_stay_in_sync_with_walk() {
+    let publish_both = |d: &mut Differential, k: &Kernel, facts: &Facts| -> Option<Revision> {
+        let a = d.actual.publish(k, facts).unwrap();
+        let b = d.reference.publish(k, facts).unwrap();
+        assert_eq!(
+            bytes(&a),
+            bytes(&b),
+            "turn {}\nactual: {}\nreference: {}",
+            d.turns,
+            serde_json::to_string(&a).unwrap(),
+            serde_json::to_string(&b).unwrap(),
+        );
+        d.turns += 1;
+        if let Some(r) = &a {
+            d.actual.acknowledge(&ack(r)).unwrap();
+            d.reference.acknowledge(&ack(r)).unwrap();
+        }
+        a
+    };
+
+    // 1. DialogPart preservation on child edit/layout, Dialog.title update, and cleanup on dialog removal.
+    {
+        let mut k = Kernel::with_monospace();
+        k.apply(
+            0,
+            1,
+            &[
+                Op::CreateView { id: 1, node_type: NodeType::View },
+                Op::CreateView { id: 2, node_type: NodeType::View },
+                Op::CreateView { id: 3, node_type: NodeType::Text },
+                Op::CreateView { id: 4, node_type: NodeType::Control },
+                Op::AttachRoot { id: 1 },
+                Op::SetChildren { id: 1, children: vec![2] },
+                Op::SetChildren { id: 2, children: vec![3, 4] },
+                Op::SetProp { id: 2, prop: PropId::SemanticTag, value: "dialog".into() },
+                Op::SetProp { id: 2, prop: PropId::AccessibilityRole, value: "alertdialog".into() },
+                Op::SetProp { id: 2, prop: PropId::Id, value: "confirm".into() },
+                text(3, "Old title"),
+                Op::SetProp { id: 4, prop: PropId::Type, value: "button".into() },
+                Op::SetProp { id: 4, prop: PropId::Commandfor, value: "confirm".into() },
+                Op::SetProp { id: 4, prop: PropId::Command, value: "close".into() },
+            ],
+        )
+        .unwrap();
+        k.compute_layout(1, Offer::definite(390., 844.)).unwrap();
+        let mut d = Differential::new();
+        let facts = Facts::default();
+        publish_both(&mut d, &k, &facts).unwrap();
+        assert!(d.actual.snapshot().row::<DialogPart>(4).is_some());
+
+        // Toggle disabled on the dialog's child button: DialogPart must stay intact.
+        k.apply(0, 2, &[Op::SetProp { id: 4, prop: PropId::Disabled, value: true.into() }])
+            .unwrap();
+        let rev = publish_both(&mut d, &k, &facts).unwrap();
+        assert!(
+            !rev.removals.iter().any(|r| r.table == Table::DialogPart as u32),
+            "dialog child edit must not remove DialogPart: {:?}",
+            rev.removals
+        );
+        assert!(d.actual.snapshot().row::<DialogPart>(4).is_some());
+
+        // Layout-only change on child button must also preserve DialogPart.
+        k.apply(0, 3, &[style(4, StyleId::Height, StyleValue::Number(44.))]).unwrap();
+        k.compute_layout(1, Offer::definite(390., 844.)).unwrap();
+        publish_both(&mut d, &k, &facts);
+        assert!(d.actual.snapshot().row::<DialogPart>(4).is_some());
+
+        // Edit dialog text child: Dialog.title updates and text DialogPart remains.
+        k.apply(0, 4, &[text(3, "New title")]).unwrap();
+        publish_both(&mut d, &k, &facts).unwrap();
+        assert_eq!(d.actual.snapshot().row::<Dialog>(2).unwrap().1, "New title");
+        assert!(d.actual.snapshot().row::<DialogPart>(3).is_some());
+
+        // Clearing dialog status removes both Dialog and descendant DialogPart rows.
+        k.apply(
+            0,
+            5,
+            &[
+                Op::ClearProp { id: 2, prop: PropId::SemanticTag },
+                Op::ClearProp { id: 2, prop: PropId::AccessibilityRole },
+            ],
+        )
+        .unwrap();
+        publish_both(&mut d, &k, &facts).unwrap();
+        assert!(d.actual.snapshot().row::<Dialog>(2).is_none());
+        assert!(d.actual.snapshot().row::<DialogPart>(3).is_none());
+        assert!(d.actual.snapshot().row::<DialogPart>(4).is_none());
+    }
+
+    // 2. Chrome.title on header descendant edit and Chrome.bar on visits / presented changes.
+    {
+        let mut k = Kernel::with_monospace();
+        k.apply(
+            0,
+            1,
+            &[
+                Op::CreateView { id: 1, node_type: NodeType::View },
+                Op::CreateView { id: 2, node_type: NodeType::View },
+                Op::CreateView { id: 3, node_type: NodeType::View },
+                Op::CreateView { id: 4, node_type: NodeType::Text },
+                Op::AttachRoot { id: 1 },
+                Op::SetChildren { id: 1, children: vec![2] },
+                Op::SetChildren { id: 2, children: vec![3] },
+                Op::SetChildren { id: 3, children: vec![4] },
+                Op::SetProp { id: 2, prop: PropId::NavigationKey, value: "7".into() },
+                Op::SetProp { id: 3, prop: PropId::SemanticTag, value: "header".into() },
+                Op::SetProp { id: 4, prop: PropId::AccessibilityRole, value: "heading".into() },
+                text(4, "Old"),
+            ],
+        )
+        .unwrap();
+        k.compute_layout(1, Offer::definite(390., 844.)).unwrap();
+        let mut d = Differential::new();
+        let root_visits = [(7, "/detail".into())];
+        let pushed_visits = [(1, "/".into()), (7, "/detail".into())];
+        publish_both(&mut d, &k, &Facts { visits: &root_visits, ..Facts::default() }).unwrap();
+        assert_eq!(d.actual.snapshot().row::<Chrome>(2).unwrap().1, "Old");
+
+        // Heading text edit inside header updates Chrome.title without touching the route.
+        k.apply(0, 2, &[text(4, "New")]).unwrap();
+        publish_both(&mut d, &k, &Facts { visits: &root_visits, ..Facts::default() }).unwrap();
+        assert_eq!(d.actual.snapshot().row::<Chrome>(2).unwrap().1, "New");
+
+        // Changing facts.visits so route 2 becomes pushed updates Chrome.bar without any commit.
+        publish_both(&mut d, &k, &Facts { visits: &pushed_visits, ..Facts::default() }).unwrap();
+        let bar_pushed = d.actual.snapshot().row::<Chrome>(2).unwrap().0.bar;
+
+        // Changing facts.presented so visit 7 is a stack root flips Chrome.bar back.
+        let roots_set = std::collections::BTreeSet::from([7]);
+        let presented = PresentedStack { route: 1, visits: &[7], roots: &roots_set };
+        publish_both(
+            &mut d,
+            &k,
+            &Facts { visits: &pushed_visits, presented: Some(presented), ..Facts::default() },
+        );
+        let empty_roots = std::collections::BTreeSet::new();
+        let presented_pushed = PresentedStack { route: 1, visits: &[1, 7], roots: &empty_roots };
+        publish_both(
+            &mut d,
+            &k,
+            &Facts {
+                visits: &pushed_visits,
+                presented: Some(presented_pushed),
+                ..Facts::default()
+            },
+        );
+        assert_eq!(d.actual.snapshot().row::<Chrome>(2).unwrap().0.bar, bar_pushed);
+    }
+
+    // 3. SnapArea updates on SnapPort resize and scroll-snap-type changes.
+    {
+        let mut k = Kernel::with_monospace();
+        k.apply(
+            0,
+            1,
+            &[
+                Op::CreateView { id: 1, node_type: NodeType::ScrollView },
+                Op::CreateView { id: 2, node_type: NodeType::View },
+                Op::AttachRoot { id: 1 },
+                Op::SetChildren { id: 1, children: vec![2] },
+                style(1, StyleId::Width, StyleValue::Number(200.)),
+                style(1, StyleId::Height, StyleValue::Number(200.)),
+                style(1, StyleId::ScrollSnapType, StyleValue::Text("y mandatory".into())),
+                style(2, StyleId::Width, StyleValue::Number(100.)),
+                style(2, StyleId::Height, StyleValue::Number(50.)),
+                style(2, StyleId::ScrollSnapAlign, StyleValue::Text("center".into())),
+            ],
+        )
+        .unwrap();
+        k.compute_layout(1, Offer::definite(390., 844.)).unwrap();
+        let mut d = Differential::new();
+        let facts = Facts::default();
+        publish_both(&mut d, &k, &facts).unwrap();
+        assert_eq!(d.actual.snapshot().row::<SnapArea>(2).unwrap().0.y_from, -75.0);
+
+        // Resize SnapPort while fixed-size child's frame is unchanged.
+        k.apply(0, 2, &[style(1, StyleId::Height, StyleValue::Number(400.))]).unwrap();
+        k.compute_layout(1, Offer::definite(390., 844.)).unwrap();
+        publish_both(&mut d, &k, &facts).unwrap();
+        assert_eq!(d.actual.snapshot().row::<SnapArea>(2).unwrap().0.y_from, -175.0);
+
+        // Disable snapping on port: SnapArea must be removed.
+        k.apply(0, 3, &[style(1, StyleId::ScrollSnapType, StyleValue::Text("none".into()))])
+            .unwrap();
+        publish_both(&mut d, &k, &facts).unwrap();
+        assert!(d.actual.snapshot().row::<SnapArea>(2).is_none());
+
+        // Re-enable snapping on port: SnapArea must be restored.
+        k.apply(0, 4, &[style(1, StyleId::ScrollSnapType, StyleValue::Text("y mandatory".into()))])
+            .unwrap();
+        publish_both(&mut d, &k, &facts).unwrap();
+        assert_eq!(d.actual.snapshot().row::<SnapArea>(2).unwrap().0.y_from, -175.0);
+    }
+
+    // 4. Invocation target updates when target id moves or target popover role changes.
+    {
+        let mut k = Kernel::with_monospace();
+        k.apply(
+            0,
+            1,
+            &[
+                Op::CreateView { id: 1, node_type: NodeType::View },
+                Op::CreateView { id: 2, node_type: NodeType::Pressable },
+                Op::CreateView { id: 3, node_type: NodeType::View },
+                Op::CreateView { id: 4, node_type: NodeType::View },
+                Op::AttachRoot { id: 1 },
+                Op::SetChildren { id: 1, children: vec![2, 3, 4] },
+                Op::SetProp { id: 2, prop: PropId::Commandfor, value: "target".into() },
+                Op::SetProp { id: 2, prop: PropId::Command, value: "show-modal".into() },
+                Op::SetProp { id: 3, prop: PropId::SemanticTag, value: "dialog".into() },
+                Op::SetProp { id: 3, prop: PropId::Id, value: "target".into() },
+                Op::SetProp { id: 4, prop: PropId::SemanticTag, value: "dialog".into() },
+            ],
+        )
+        .unwrap();
+        k.compute_layout(1, Offer::definite(390., 844.)).unwrap();
+        let mut d = Differential::new();
+        let facts = Facts::default();
+        publish_both(&mut d, &k, &facts).unwrap();
+        assert_eq!(d.actual.snapshot().row::<Invocation>(2).unwrap().0.target, 3);
+
+        // Move id="target" from node 3 to node 4 without touching the invoker button.
+        k.apply(
+            0,
+            2,
+            &[
+                Op::ClearProp { id: 3, prop: PropId::Id },
+                Op::SetProp { id: 4, prop: PropId::Id, value: "target".into() },
+            ],
+        )
+        .unwrap();
+        publish_both(&mut d, &k, &facts).unwrap();
+        assert_eq!(d.actual.snapshot().row::<Invocation>(2).unwrap().0.target, 4);
+
+        // Alert popovertarget refusal propagates when target loses alertdialog role.
+        let mut kp = Kernel::with_monospace();
+        kp.apply(
+            0,
+            1,
+            &[
+                Op::CreateView { id: 1, node_type: NodeType::View },
+                Op::CreateView { id: 2, node_type: NodeType::Pressable },
+                Op::CreateView { id: 3, node_type: NodeType::View },
+                Op::AttachRoot { id: 1 },
+                Op::SetChildren { id: 1, children: vec![2, 3] },
+                Op::SetProp { id: 2, prop: PropId::Popovertarget, value: "pop".into() },
+                Op::SetProp { id: 2, prop: PropId::Popovertargetaction, value: "hide".into() },
+                Op::SetProp { id: 3, prop: PropId::Id, value: "pop".into() },
+                Op::SetProp { id: 3, prop: PropId::Popover, value: "auto".into() },
+                Op::SetProp { id: 3, prop: PropId::AccessibilityRole, value: "alertdialog".into() },
+            ],
+        )
+        .unwrap();
+        kp.compute_layout(1, Offer::definite(390., 844.)).unwrap();
+        let mut dp = Differential::new();
+        let pop_facts =
+            Facts { dialog_popovers: Some(exact_scene::read_dialog_popover), ..Facts::default() };
+        publish_both(&mut dp, &kp, &pop_facts).unwrap();
+        assert_eq!(dp.actual.snapshot().row::<Invocation>(2).unwrap().0.target, 3);
+        kp.apply(0, 2, &[Op::ClearProp { id: 3, prop: PropId::AccessibilityRole }]).unwrap();
+        assert!(dp.actual.publish(&kp, &pop_facts).is_err());
+        assert!(dp.reference.publish(&kp, &pop_facts).is_err());
+    }
+}
+
+#[cfg(exact_typography)]
+#[test]
+fn ancestor_text_decoration_line_updates_descendant_text_styles() {
+    let mut k = Kernel::with_monospace();
+    k.apply(
+        0,
+        1,
+        &[
+            Op::CreateView { id: 1, node_type: NodeType::View },
+            Op::CreateView { id: 2, node_type: NodeType::View },
+            Op::CreateView { id: 3, node_type: NodeType::Text },
+            Op::CreateView { id: 4, node_type: NodeType::TextInput },
+            Op::CreateView { id: 5, node_type: NodeType::View },
+            Op::CreateView { id: 6, node_type: NodeType::Text },
+            Op::AttachRoot { id: 1 },
+            Op::SetChildren { id: 1, children: vec![2, 5] },
+            Op::SetChildren { id: 2, children: vec![3, 4] },
+            Op::SetChildren { id: 5, children: vec![6] },
+            text(3, "hello"),
+            text(6, "moved"),
+        ],
+    )
+    .unwrap();
+    k.compute_layout(1, Offer::definite(300., 500.)).unwrap();
+    let mut d = Differential::new();
+    d.turn(&k, true).unwrap();
+    assert_eq!(d.actual.snapshot().row::<TextStyle>(3).unwrap().0.decoration, 0);
+    assert_eq!(d.actual.snapshot().row::<TextStyle>(4).unwrap().0.decoration, 0);
+
+    // Setting text-decoration-line on ancestor View(2) updates Text(3) and TextInput(4).
+    k.apply(0, 2, &[style(2, StyleId::TextDecorationLine, StyleValue::Text("underline".into()))])
+        .unwrap();
+    d.turn(&k, true).unwrap();
+    assert_eq!(d.actual.snapshot().row::<TextStyle>(3).unwrap().0.decoration, 1);
+    assert_eq!(d.actual.snapshot().row::<TextStyle>(4).unwrap().0.decoration, 1);
+
+    // Reparenting View(5) -> Text(6) under decorated View(2) propagates decoration to Text(6).
+    k.apply(
+        0,
+        3,
+        &[
+            Op::SetChildren { id: 1, children: vec![2] },
+            Op::SetChildren { id: 2, children: vec![3, 4, 5] },
+        ],
+    )
+    .unwrap();
+    k.compute_layout(1, Offer::definite(300., 500.)).unwrap();
+    d.turn(&k, true).unwrap();
+    assert_eq!(d.actual.snapshot().row::<TextStyle>(6).unwrap().0.decoration, 1);
+
+    // Clearing text-decoration-line on View(2) clears decoration on all descendants.
+    k.apply(
+        0,
+        4,
+        &[Op::ClearStyle {
+            id: 2,
+            mask: exact_kernel::StyleMask::of(StyleId::TextDecorationLine),
+            written: false,
+        }],
+    )
+    .unwrap();
+    d.turn(&k, true).unwrap();
+    assert_eq!(d.actual.snapshot().row::<TextStyle>(3).unwrap().0.decoration, 0);
+    assert_eq!(d.actual.snapshot().row::<TextStyle>(4).unwrap().0.decoration, 0);
+    assert_eq!(d.actual.snapshot().row::<TextStyle>(6).unwrap().0.decoration, 0);
 }

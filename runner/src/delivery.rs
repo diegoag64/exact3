@@ -36,16 +36,133 @@ pub fn refuse_analysis(json: &str) -> Result<(), &'static str> {
     }
 }
 
-/// Whether the binary was baked with `EXACT_UPDATE_TRUST=production`: its
-/// `compat.json`'s own `embedded.trust`, the build's resolved trust, which
-/// bake records beside the cohort id (an updater-free binary's
-/// `inputs.trust` is null, LLP 1030 D4). Such a build never enters agent
-/// mode (LLP 1069.007 D2): `EXACT_AGENT` is ignored there, so no
-/// clock, store, fact or request substitute is reachable in a shipped
-/// binary; nor does it take a development override (LLP 1024 D5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AuthorityKind {
+    Production,
+    #[cfg(any(test, feature = "dev-authority"))]
+    Development,
+}
+
+/// Unforgeable proof of whether the host binary links a development link unit (LLP 1193 D3).
+/// Production builds omit the `dev-authority` feature and cannot construct a development authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuildAuthority(AuthorityKind);
+
+impl BuildAuthority {
+    /// Production build authority: development features remain unconditionally disabled.
+    pub const PRODUCTION: Self = Self(AuthorityKind::Production);
+
+    /// Constructs development authority exclusively when the `dev-authority` link unit
+    /// (or unit test harness) is linked.
+    #[cfg(any(test, feature = "dev-authority"))]
+    pub const fn development_linked() -> Self {
+        Self(AuthorityKind::Development)
+    }
+
+    /// Returns `true` only when constructed by a linked development unit.
+    pub const fn is_development(self) -> bool {
+        match self.0 {
+            AuthorityKind::Production => false,
+            #[cfg(any(test, feature = "dev-authority"))]
+            AuthorityKind::Development => true,
+        }
+    }
+}
+
+/// Whether the binary is a production build (LLP 1193 D3, LLP 1172.014 E11).
+///
+/// Production is the fail-closed default: missing, null (updater-free binaries),
+/// unknown, duplicate-keyed, oversized, or malformed/truncated `compat.json` values
+/// all resolve to production (`true`). Only a strict RFC 8259 JSON object with no
+/// duplicate authority-bearing keys and explicit `embedded.trust == "development"`
+/// resolves to development (`false`).
 pub fn production(json: &str) -> bool {
-    member(json, "embedded").and_then(|embedded| member(embedded, "trust"))
-        == Some("\"production\"")
+    const MAX_COMPAT_JSON_BYTES: usize = 1024 * 1024;
+    if json.len() > MAX_COMPAT_JSON_BYTES {
+        return true;
+    }
+    match parse_embedded_trust_strict(json) {
+        Some(trust) => trust != "development",
+        None => true,
+    }
+}
+
+/// Centralized development-feature admission (LLP 1193 D3): requires BOTH
+/// explicit linked development authority AND complete, strict `compat.json` metadata
+/// explicitly declaring `embedded.trust == "development"`. Missing or malformed
+/// metadata always fails closed (`false`).
+pub fn development_admitted(compat: Option<&str>, authority: BuildAuthority) -> bool {
+    authority.is_development() && compat.is_some_and(|json| !production(json))
+}
+
+/// Strict bounded RFC 8259 JSON parser validating the entire document via `serde_json`,
+/// rejecting trailing tokens, malformed escapes/values, non-object roots, non-object
+/// `embedded`, non-string `trust`, and duplicate `embedded` or `trust` keys.
+fn parse_embedded_trust_strict(json: &str) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_str(json).ok()?;
+    let root_obj = parsed.as_object()?;
+    let embedded_obj = root_obj.get("embedded")?.as_object()?;
+    let trust = embedded_obj.get("trust")?.as_str()?;
+    // Now that RFC 8259 syntax is guaranteed by `serde_json::from_str`, reject duplicate
+    // authority-bearing keys at root (`embedded`) and inside `embedded` (`trust`).
+    if count_immediate_keys(json, "embedded") != Some(1) {
+        return None;
+    }
+    let embedded_raw = member(json, "embedded")?;
+    if count_immediate_keys(embedded_raw, "trust") != Some(1) {
+        return None;
+    }
+    Some(trust.to_string())
+}
+
+/// Counts occurrences of immediate object member `key` inside a valid JSON object.
+fn count_immediate_keys(json: &str, key: &str) -> Option<usize> {
+    let mut rest = json.trim().strip_prefix('{')?.trim_start();
+    if rest.starts_with('}') {
+        return Some(0);
+    }
+    let mut count = 0usize;
+    loop {
+        rest = rest.trim_start();
+        let (name, used) = string_at(rest)?;
+        if name == key {
+            count += 1;
+        }
+        rest = rest[used..].trim_start().strip_prefix(':')?.trim_start();
+        let mut depth = 0u32;
+        let mut quoted = false;
+        let mut escaped = false;
+        let mut end = rest.len();
+        for (i, byte) in rest.bytes().enumerate() {
+            if quoted {
+                if escaped {
+                    escaped = false;
+                } else if byte == b'\\' {
+                    escaped = true;
+                } else if byte == b'"' {
+                    quoted = false;
+                }
+                continue;
+            }
+            match byte {
+                b'"' => quoted = true,
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' if depth > 0 => depth -= 1,
+                b',' | b'}' if depth == 0 => {
+                    end = i;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if quoted || depth != 0 || end == rest.len() {
+            return None;
+        }
+        if rest.as_bytes()[end] == b'}' {
+            return Some(count);
+        }
+        rest = rest[end..].strip_prefix(',')?;
+    }
 }
 
 /// Every field the runner can fill, by the name a declared shape gives it.
@@ -294,25 +411,43 @@ mod tests {
     }
 
     #[test]
-    fn only_the_binarys_own_production_trust_is_production() {
+    fn production_is_the_fail_closed_default() {
         assert!(production(
             r#"{"id":"a","inputs":{"app":"x","trust":"production"},"embedded":{"trust":"production"}}"#
         ));
-        // An updater-free (L=0) production binary: no trust in its cohort.
-        assert!(production(
-            r#"{"id":"a","inputs":{"store":{"L":"0"},"trust":null},"embedded":{"seq":0,"trust":"production"}}"#
-        ));
+        // An updater-free (L=0) binary with null, absent, nested, or malformed trust
+        // fails closed to production (LLP 1193 D3).
         for json in [
-            r#"{"id":"a","inputs":{"trust":"production"}}"#,
-            r#"{"id":"a","inputs":{"trust":"production"},"embedded":{"trust":"development"}}"#,
+            r#"{"id":"a","inputs":{"store":{"L":"0"},"trust":null},"embedded":{"seq":0,"trust":"production"}}"#,
+            r#"{"id":"a","inputs":{"trust":"development"}}"#,
             r#"{"id":"a","embedded":{"trust":null}}"#,
-            r#"{"id":"a","trust":"production","embedded":{}}"#,
-            r#"{"id":"a","embedded":{"gpu":{"trust":"production"}}}"#,
+            r#"{"id":"a","trust":"development","embedded":{}}"#,
+            r#"{"id":"a","embedded":{"gpu":{"trust":"development"}}}"#,
+            r#"{"embedded":{"trust":"development"},"#,
+            r#"{"embedded":{"trust":"development"}} trailing"#,
+            r#"{"embedded":{"trust":"development"},"x":garbage}"#,
+            r#"{"embedded":{"trust":"production","trust":"development"}}"#,
+            r#"{"embedded":{"trust":"production"},"embedded":{"trust":"development"}}"#,
+            "{\"embedded\":{\"trust\":\"development\",\"x\":\"\n\"}}",
+            r#"{"embedded":{"trust":"development","x":"\q"}}"#,
             "",
             "{}",
+            "{not valid json",
         ] {
-            assert!(!production(json), "{json}");
+            assert!(production(json), "must fail closed to production: {json}");
         }
+        let dev =
+            r#"{"id":"a","inputs":{"trust":"production"},"embedded":{"trust":"development"}}"#;
+        assert!(!production(dev));
+        assert!(!development_admitted(
+            None,
+            BuildAuthority::development_linked()
+        ));
+        assert!(!development_admitted(Some(dev), BuildAuthority::PRODUCTION));
+        assert!(development_admitted(
+            Some(dev),
+            BuildAuthority::development_linked()
+        ));
     }
 
     /// A real `compat.json` line, shortened: the id first, then the sorted

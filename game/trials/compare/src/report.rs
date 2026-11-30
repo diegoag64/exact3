@@ -826,11 +826,18 @@ pub fn report(dir: &Path) -> Result<(String, Vec<Verdict>), String> {
         let bounded = rows
             .iter()
             .all(|r| r.3 <= FEED_WRITTEN && r.4 <= FEED_PROPAGATED);
+        let max_nan = |a: f64, b: f64| {
+            if a.is_nan() || b.is_nan() {
+                f64::NAN
+            } else {
+                a.max(b)
+            }
+        };
         let reading = format!(
             "rows written / propagated a tick, median by size: {}; largest {} / {} (bound {FEED_WRITTEN} / {FEED_PROPAGATED})",
             rows.iter().map(|r| format!("{} / {}", r.1, r.2)).collect::<Vec<_>>().join(", "),
-            rows.iter().map(|r| r.3).fold(0.0, f64::max),
-            rows.iter().map(|r| r.4).fold(0.0, f64::max),
+            rows.iter().map(|r| r.3).fold(0.0, max_nan),
+            rows.iter().map(|r| r.4).fold(0.0, max_nan),
         );
         verdicts.push(verdict(
             &format!("forest count law, {kind}, {} sizes", rows.len()),

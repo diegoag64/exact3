@@ -860,3 +860,133 @@ fn seeded_a_loop_ended_by_a_note_before_the_summary_is_refused() {
         "ended the loop before the world's summary",
     );
 }
+
+#[test]
+fn early_size_refusal_in_spawn_drops_surface_on_main_thread_before_window() {
+    let thread = std::thread::current().name().unwrap_or("?").to_string();
+    for size in [Some([0.1, 0.1]), Some([10_000.0, 10_000.0])] {
+        let log = Log::default();
+        let window = Mark("window", log.clone());
+        let surfaces = shared::<Mark>();
+        let (_events, rx) = mpsc::channel();
+        let renewal = Renewal {
+            ask: Box::new(|_| {}),
+            surfaces: surfaces.clone(),
+            seed: None,
+        };
+        let handed = renewal.hold(Mark("surface", log.clone()));
+        let display = move |_| {
+            let (_surface, _renewal) = handed.take();
+            Err("display must not run on invalid size".into())
+        };
+        let command = exact_game_native::Command {
+            held: true,
+            window: true,
+            size,
+            ..Default::default()
+        };
+        let spawned = exact_game_native::spawn(drift(STILL), &command, display, rx, None, |_| {});
+        assert!(spawned.is_err(), "size {size:?} should be refused");
+        drop(surfaces);
+        drop(window);
+        let got = log.lock().unwrap().clone();
+        let want = vec![
+            format!("surface on {thread}"),
+            format!("window on {thread}"),
+        ];
+        assert_eq!(got, want, "size {size:?} dropped in wrong order or thread");
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn early_world_thread_failure_before_display_retires_surface_to_main_thread() {
+    struct PanickingSetup;
+    impl Game for PanickingSetup {
+        type Args = ();
+        fn registration() -> exact_game_core::Registration {
+            exact_game_core::Registration::new()
+        }
+        fn setup(_: &mut exact_game_core::World, _: &()) {
+            panic!("early construction failure");
+        }
+        fn tick(_: &mut exact_game_core::World, _: &exact_game_core::Input, _: &()) {}
+    }
+
+    let thread = std::thread::current().name().unwrap_or("?").to_string();
+    let log = Log::default();
+    let window = Mark("window", log.clone());
+    let surfaces = shared::<Mark>();
+    let (events, rx) = mpsc::channel();
+    let (notes, note_rx) = mpsc::channel();
+    let renewal = Renewal {
+        ask: Box::new(|_| {}),
+        surfaces: surfaces.clone(),
+        seed: None,
+    };
+    let handed = renewal.hold(Mark("surface", log.clone()));
+    let display = move |_| {
+        let (_surface, _renewal) = handed.take();
+        Err("display should not run after early world failure".into())
+    };
+    let options = exact_game_native::Options {
+        title: "early failure",
+        start: exact_game_native::Start::<PanickingSetup>::new(
+            exact_game_core::Identity::default(),
+            (),
+        ),
+        bindings: None,
+        size: [64.0, 64.0],
+    };
+    let command = exact_game_native::Command {
+        held: true,
+        window: true,
+        seed: Some(Seed::HeldMakesTwice),
+        ..Default::default()
+    };
+    let world = exact_game_native::spawn(options, &command, display, rx, None, move |n| {
+        drop(notes.send(n));
+    })
+    .unwrap();
+    let side = Side::new(events, Some(world), surfaces, window);
+    let stopped = note_rx.recv().unwrap();
+    assert!(
+        matches!(stopped, Note::Stopped(_)),
+        "expected Stopped, got {stopped:?}"
+    );
+    drop(side);
+    let got = log.lock().unwrap().clone();
+    let want = vec![
+        format!("surface on {thread}"),
+        format!("window on {thread}"),
+    ];
+    assert_eq!(got, want, "surface dropped on world thread or after window");
+}
+
+#[test]
+fn suspension_forgets_held_buttons_like_focus_loss() {
+    let (events, rx) = mpsc::channel();
+    let mut side = Side::new(events, None, shared::<()>(), ());
+    let left = PointerButton::parse("MouseLeft").unwrap();
+    side.button(left, true, [5.0, 6.0]);
+    side.suspend(true);
+    side.suspend(false);
+    side.button(left, true, [7.0, 8.0]);
+    side.button(left, false, [9.0, 10.0]);
+    drop(side);
+    let got: Vec<Event> = rx.try_iter().collect();
+    let at = |x, y, phase| Event::Pointer([x, y], phase);
+    let button = |down| Event::Button(left, down);
+    let want = vec![
+        at(5.0, 6.0, PointerPhase::Down),
+        button(true),
+        Event::Suspend(true),
+        Event::Suspend(false),
+        at(7.0, 8.0, PointerPhase::Down),
+        button(true),
+        at(9.0, 10.0, PointerPhase::Up),
+        button(false),
+        Event::Close,
+    ];
+    assert_eq!(got, want);
+}

@@ -4,7 +4,7 @@
 //! one edit here. A pass that rebuilds a tree, or that treats a kind
 //! differently, keeps its own match.
 
-use crate::ast::{Attr, Expr, Node, TemplatePart};
+use crate::ast::{Attr, EnumMatchArm, Expr, Node, TemplatePart};
 
 /// The names a node or an expression binds over one list or operand under
 /// it: a `for`'s item and position over its body, a `match`'s `some(x)`
@@ -174,11 +174,12 @@ impl<'a> Iterator for Walk<'a> {
 }
 
 /// An expression's operands: up to three single ones with their binders, a
-/// list's or a call's items, and a template's parts.
+/// list's or a call's items, a template's parts, and enum match arms.
 type Operands<'a> = (
     [Option<(&'a Expr, Binds<'a>)>; 3],
     &'a [Expr],
     &'a [TemplatePart],
+    &'a [EnumMatchArm],
 );
 
 /// [`Operands`], mutably.
@@ -186,6 +187,7 @@ type OperandsMut<'a> = (
     [Option<(&'a mut Expr, Binds<'a>)>; 3],
     &'a mut [Expr],
     &'a mut [TemplatePart],
+    &'a mut [EnumMatchArm],
 );
 
 impl Expr {
@@ -202,19 +204,22 @@ impl Expr {
         fn free(e: &Expr) -> Option<(&Expr, Binds<'static>)> {
             Some((e, Binds::NONE))
         }
-        let (fixed, list, parts): Operands<'_> = match self {
+        let (fixed, list, parts, arms): Operands<'_> = match self {
             Expr::Number(..) | Expr::Str(..) | Expr::Bool(..) | Expr::None(_) | Expr::Ident(..) => {
-                ([None, None, None], &[], &[])
+                ([None, None, None], &[], &[], &[])
             }
-            Expr::Template(parts, _) => ([None, None, None], &[], parts),
-            Expr::List(items, _) | Expr::Call(_, items, _) => ([None, None, None], items, &[]),
+            Expr::Template(parts, _) => ([None, None, None], &[], parts, &[]),
+            Expr::List(items, _)
+            | Expr::Call(_, items, _)
+            | Expr::EnumVariant { args: items, .. } => ([None, None, None], items, &[], &[]),
             Expr::Some(a, _)
             | Expr::Member(a, _, _)
             | Expr::NamedArg(_, a, _)
             | Expr::Unary(_, a, _)
-            | Expr::Typed(a, _, _) => ([free(a), None, None], &[], &[]),
-            Expr::Binary(_, a, b, _) => ([free(a), free(b), None], &[], &[]),
-            Expr::Ternary(a, b, c, _) => ([free(a), free(b), free(c)], &[], &[]),
+            | Expr::Typed(a, _, _)
+            | Expr::ParseId { expr: a, .. } => ([free(a), None, None], &[], &[], &[]),
+            Expr::Binary(_, a, b, _) => ([free(a), free(b), None], &[], &[], &[]),
+            Expr::Ternary(a, b, c, _) => ([free(a), free(b), free(c)], &[], &[], &[]),
             Expr::Match {
                 subject,
                 var,
@@ -225,7 +230,9 @@ impl Expr {
                 [free(subject), Some((&**some, Binds::one(var))), free(none)],
                 &[],
                 &[],
+                &[],
             ),
+            Expr::EnumMatch { subject, arms, .. } => ([free(subject), None, None], &[], &[], arms),
             Expr::Arrow { params, body, .. } => (
                 [
                     Some((
@@ -240,11 +247,13 @@ impl Expr {
                 ],
                 &[],
                 &[],
+                &[],
             ),
             Expr::Let {
                 name, value, body, ..
             } => (
                 [free(value), Some((&**body, Binds::one(name))), None],
+                &[],
                 &[],
                 &[],
             ),
@@ -256,6 +265,15 @@ impl Expr {
             .chain(parts.iter().filter_map(|part| match part {
                 TemplatePart::Expr(e) => Some((e, Binds::NONE)),
                 TemplatePart::Text(_) => None,
+            }))
+            .chain(arms.iter().map(|arm| {
+                (
+                    &arm.body,
+                    Binds {
+                        names: &arm.bindings,
+                        index: None,
+                    },
+                )
             }))
     }
 
@@ -269,19 +287,24 @@ impl Expr {
         fn free(e: &mut Expr) -> Option<(&mut Expr, Binds<'static>)> {
             Some((e, Binds::NONE))
         }
-        let (fixed, list, parts): OperandsMut<'_> = match self {
+        let (fixed, list, parts, arms): OperandsMut<'_> = match self {
             Expr::Number(..) | Expr::Str(..) | Expr::Bool(..) | Expr::None(_) | Expr::Ident(..) => {
-                ([None, None, None], &mut [], &mut [])
+                ([None, None, None], &mut [], &mut [], &mut [])
             }
-            Expr::Template(parts, _) => ([None, None, None], &mut [], parts),
-            Expr::List(items, _) | Expr::Call(_, items, _) => ([None, None, None], items, &mut []),
+            Expr::Template(parts, _) => ([None, None, None], &mut [], parts, &mut []),
+            Expr::List(items, _)
+            | Expr::Call(_, items, _)
+            | Expr::EnumVariant { args: items, .. } => {
+                ([None, None, None], items, &mut [], &mut [])
+            }
             Expr::Some(a, _)
             | Expr::Member(a, _, _)
             | Expr::NamedArg(_, a, _)
             | Expr::Unary(_, a, _)
-            | Expr::Typed(a, _, _) => ([free(a), None, None], &mut [], &mut []),
-            Expr::Binary(_, a, b, _) => ([free(a), free(b), None], &mut [], &mut []),
-            Expr::Ternary(a, b, c, _) => ([free(a), free(b), free(c)], &mut [], &mut []),
+            | Expr::Typed(a, _, _)
+            | Expr::ParseId { expr: a, .. } => ([free(a), None, None], &mut [], &mut [], &mut []),
+            Expr::Binary(_, a, b, _) => ([free(a), free(b), None], &mut [], &mut [], &mut []),
+            Expr::Ternary(a, b, c, _) => ([free(a), free(b), free(c)], &mut [], &mut [], &mut []),
             Expr::Match {
                 subject,
                 var,
@@ -296,7 +319,11 @@ impl Expr {
                 ],
                 &mut [],
                 &mut [],
+                &mut [],
             ),
+            Expr::EnumMatch { subject, arms, .. } => {
+                ([free(subject), None, None], &mut [], &mut [], arms)
+            }
             Expr::Arrow { params, body, .. } => (
                 [
                     Some((
@@ -311,11 +338,13 @@ impl Expr {
                 ],
                 &mut [],
                 &mut [],
+                &mut [],
             ),
             Expr::Let {
                 name, value, body, ..
             } => (
                 [free(value), Some((&mut **body, Binds::one(name))), None],
+                &mut [],
                 &mut [],
                 &mut [],
             ),
@@ -327,6 +356,15 @@ impl Expr {
             .chain(parts.iter_mut().filter_map(|part| match part {
                 TemplatePart::Expr(e) => Some((e, Binds::NONE)),
                 TemplatePart::Text(_) => None,
+            }))
+            .chain(arms.iter_mut().map(|arm| {
+                (
+                    &mut arm.body,
+                    Binds {
+                        names: &arm.bindings,
+                        index: None,
+                    },
+                )
             }))
     }
 

@@ -6,7 +6,7 @@
 **Governs:** `game/`, `gpu/`
 **Related:**
 - **The set this document heads:** LLP 1183.000 (what the engine can do that exact2's cannot), LLP 1183.001 (the engine as agents work in it) and LLP 1183.003 (what is taken from the brainstorm LLP 1183.002). This document decides how the engine is built, and its §8 is the one order for all four.
-- **exact3:** LLP 1177 (exact2 as the oracle of behaviour; platform order web, iOS, macOS, Android, Linux, Windows, then the others; milestones M0 to M4); LLP 1177.002 (linking from prebuilt parts); LLP 1177.010 (how a piece is written).
+- **exact3:** LLP 1177 (exact2 as the oracle of behaviour; platform order web, iOS, macOS, Android, Windows, Linux, then the others; milestones M0 to M4); LLP 1177.002 (linking from prebuilt parts); LLP 1177.010 (how a piece is written); LLP 1197 (Windows DirectComposition island composition and non-GPU `wgpu` boundary).
 - **The record this replaces for exact3:** LLP 1172.022 (the incremental path on exact2's engine) and its research (.000 the Apple tick, .001 costs that grow with the world, .002 MSAA and tile memory, .003 the web and first launch, .004 what wgpu costs a frame, .005 features); LLP 1172.018 (canvas, GPU and games); LLP 1182 and 1182.000 (a voxel game's workload; jobs, budgets and runtime geometry).
 - **Beside it:** LLP 1149 and LLP 1172.023 (the painted hosts' renderer); LLP 1009 and LLP 1181 (GPU canvases and the shader canvas); LLP 1046.003 (exact2's engine as built); LLP 1046.013 (pose offsets); `game/bench/README.md` in exact2 (the receipts).
 

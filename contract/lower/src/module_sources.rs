@@ -79,6 +79,9 @@ impl Lowerer<'_> {
             }
         }
         let fetches = self.declared_sources(file, &mut sources)?;
+        for (name, (params, _)) in &sources {
+            self.source_params.insert(name.clone(), params.clone());
+        }
         for (name, (params, ty)) in &sources {
             let mut ids = Vec::with_capacity(params.len());
             for p in params {

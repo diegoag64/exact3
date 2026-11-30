@@ -14,6 +14,7 @@ mod color_profile;
 mod component;
 mod decls;
 mod decorations;
+mod enums;
 mod expr;
 mod keyframes;
 mod media_session;
@@ -560,6 +561,7 @@ impl Parser<'_> {
                     file.routes = Some(self.routes_decl()?);
                 }
                 TokenKind::Ident(w) if w == "shape" => file.shapes.push(self.shape()?),
+                TokenKind::Ident(w) if w == "enum" => file.enums.push(self.enum_decl()?),
                 TokenKind::Ident(w) if w == "style" => file.styles.push(self.style()?),
                 TokenKind::Ident(w) if w == "decoration" => {
                     file.decorations.push(self.decoration()?)
@@ -870,6 +872,7 @@ impl Parser<'_> {
         }
         let (name, span) = self.ident()?;
         let mut ty = match name.as_str() {
+            "Id" if self.at_punct("<") => self.id_type(span)?,
             "enum" => {
                 self.expect_punct("<")?;
                 let mut values = Vec::new();
@@ -980,10 +983,11 @@ impl Parser<'_> {
             );
         }
         self.newline()?;
-        let body = self.block(|p| p.stmt())?;
+        let (requires, body) = self.action_body()?;
         Ok(Action {
             name,
             params,
+            requires,
             body,
             span,
         })

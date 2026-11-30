@@ -123,6 +123,10 @@ pub(super) use super::enums::accepts_expr;
 pub(super) fn can_unify(a: &Ty, b: &Ty) -> bool {
     match (a, b) {
         (Ty::String, Ty::Enum(_)) => true,
+        (
+            Ty::Id(x, contract_syntax::IdCarrier::String),
+            Ty::Id(y, contract_syntax::IdCarrier::Number),
+        ) if x == y => true,
         (Ty::Enum(a), Ty::Enum(b)) => b.iter().all(|value| a.contains(value)),
         (Ty::Unknown, _) | (_, Ty::Unknown) => true,
         (Ty::Option(a), Ty::Option(b)) | (Ty::List(a), Ty::List(b) | Ty::BoundedList(b, _)) => {
@@ -1196,7 +1200,7 @@ pub(super) fn check_view(nodes: &[Node], scope: &Scope, shapes: &Shapes, sink: &
                 let mut inner = scope.clone();
                 inner.push_each(var, index.as_deref(), item);
                 match infer(key, &inner, shapes) {
-                    Ok(Ty::String | Ty::Enum(_) | Ty::Number | Ty::Bool) => {}
+                    Ok(Ty::String | Ty::Enum(_) | Ty::Id(..) | Ty::Number | Ty::Bool) => {}
                     Ok(kt) => sink.push(TypeError {
                         id: "type-each-key",
                         message: format!("a key must be a string, number, or bool, not `{kt}`"),

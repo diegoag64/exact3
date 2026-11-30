@@ -1,6 +1,7 @@
 //! Bounded keyed row realization, driven by actual nested-scrollport feedback.
 //! @ref LLP 1010 §6 / LLP 1041 §8. No historical instance or row-state cache.
 mod api;
+mod canonical;
 mod fork;
 mod index;
 mod inset;

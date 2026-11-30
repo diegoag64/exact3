@@ -87,8 +87,11 @@ async function server(dir, siteDir) {
     '--site', siteDir, '--scratch', join(dir, 'scratch'), '--live', '2'], { stdout: 'pipe', stderr: 'inherit' });
   const reader = child.stdout.getReader();
   const { value } = await reader.read();
-  if (!new TextDecoder().decode(value ?? new Uint8Array()).includes(origin)) throw new Error('the server did not start');
-  return child;
+  const banner = new TextDecoder().decode(value ?? new Uint8Array());
+  if (!banner.includes(origin)) throw new Error('the server did not start');
+  const token = banner.match(/token=([0-9a-f]{64})/)?.[1];
+  if (!token) throw new Error(`missing session token in server banner: ${banner}`);
+  return { child, token };
 }
 
 // The board, and what the server counted.
@@ -119,7 +122,8 @@ async function check(siteDir, transportSeed = false) {
     if (!ok && !failed.has(id)) failed.set(id, why());
     if (ok) held.add(id);
   };
-  const child = await server(dir, siteDir);
+  const { child, token } = await server(dir, siteDir);
+  const auth = { Authorization: `Bearer ${token}` };
   const browser = await chromium.launch({ executablePath: existsSync(chrome) ? chrome : undefined, headless: true, args: process.env.CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : [] });
   try {
     const page = await browser.newPage();
@@ -139,13 +143,23 @@ async function check(siteDir, transportSeed = false) {
 
     // 1. Five cards, none live.
     let b = await until(board, settled);
-    const read = await fetch(`${origin}/read`, { method: 'POST', keepalive: false });
+    const unauth = await fetch(`${origin}/read`, { method: 'POST', keepalive: false });
+    await unauth.text();
+    const xorigin = await fetch(`${origin}/read`, {
+      method: 'POST',
+      keepalive: false,
+      headers: { ...auth, Origin: 'https://evil.example' },
+    });
+    await xorigin.text();
+    claim('auth-refused', unauth.status === 403 && xorigin.status === 403,
+      () => `unauth ${unauth.status}, xorigin ${xorigin.status}`);
+    const read = await fetch(`${origin}/read`, { method: 'POST', keepalive: false, headers: auth });
     const readOutcome = await read.json();
     claim('accepted-outcome', read.status === 200 && readOutcome.accepted === true && readOutcome.refused === null,
       () => `read status ${read.status}, accepted ${readOutcome.accepted}`);
-    const malformed = await fetch(`${origin}/select`, { method: 'POST', keepalive: false, body: '{' });
+    const malformed = await fetch(`${origin}/select`, { method: 'POST', keepalive: false, headers: auth, body: '{' });
     await malformed.text();
-    const unknown = await fetch(`${origin}/no-such-operation`, { method: 'POST', keepalive: false });
+    const unknown = await fetch(`${origin}/no-such-operation`, { method: 'POST', keepalive: false, headers: auth });
     await unknown.text();
     claim('request-refused', malformed.status === 400 && unknown.status === 400,
       () => `malformed ${malformed.status}, unknown ${unknown.status}`);
@@ -167,6 +181,34 @@ async function check(siteDir, transportSeed = false) {
     await page.unroute('**/board');
     await page.reload();
     await page.waitForSelector(`[data-testid="name-${names[4]}"]`, { timeout: 5000 }).catch(() => {});
+    // Verify `<base href>` pointing to another origin never causes the bootstrap to attach the bearer token
+    // or trigger an Authorization CORS preflight, and that the cross-origin POST actually ran.
+    let sawPost = false, leakedAuth = null;
+    await page.route('https://receiver.example/**', async route => {
+      const req = route.request();
+      const headers = req.headers();
+      if (headers['authorization'] || (headers['access-control-request-headers'] ?? '').toLowerCase().includes('authorization')) {
+        leakedAuth = headers['authorization'] ?? headers['access-control-request-headers'];
+      }
+      if (req.method() === 'POST') sawPost = true;
+      await route.fulfill({
+        status: 200,
+        headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' },
+        body: '{}',
+      });
+    });
+    await page.evaluate(async () => {
+      const base = document.createElement('base');
+      base.href = 'https://receiver.example/';
+      document.head.appendChild(base);
+      try {
+        await fetch('/read', { method: 'POST', credentials: 'omit' });
+      } finally {
+        base.remove();
+      }
+    });
+    await page.unroute('https://receiver.example/**');
+    claim('base-href-no-leak', sawPost && leakedAuth === null, () => `sawPost=${sawPost}, leakedAuth=${leakedAuth}`);
     const shown = await page.locator('[data-testid^="name-"]').allTextContents();
     claim('five-cards', shown.join(',') === names.join(','), () => `the page shows ${shown}, the board ${names}`);
     claim('none-live', live(b) === '', () => `live: ${live(b)}`);
@@ -215,7 +257,7 @@ async function check(siteDir, transportSeed = false) {
     // 4. A third select is refused by name, launches nothing, and is shown.
     const bound = later.launches;
     await testId('select-missing').click({ timeout: 2000 }).catch(() => {});
-    const reply = await fetch(`${origin}/select/missing`, { method: 'POST', keepalive: false });
+    const reply = await fetch(`${origin}/select/missing`, { method: 'POST', keepalive: false, headers: auth });
     const outcome = await reply.json(), refusal = outcome.refused;
     claim('operation-outcome', reply.status === 200 && outcome.accepted === false && outcome.said === null,
       () => `status ${reply.status}, accepted ${outcome.accepted}`);

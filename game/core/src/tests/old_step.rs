@@ -34,10 +34,27 @@ pub(super) fn propagate(w: &mut World, since: Revision) {
     let rows = s.written.len() as u64;
     w.store.work().add(Count::RowsPropagated, rows);
     for (e, frame) in s.written.drain(..) {
-        write(w, e, frame);
+        old_write(w, e, frame);
     }
     place(w, &s.set, &s.found.roots);
     w.hier.scratch = s;
+}
+
+/// Pre-P2 write: writes every entity's world pose and matrix, parented or not.
+fn old_write(w: &mut World, e: Entity, frame: Option<Frame>) {
+    let Some(frame) = frame else {
+        if w.hier.fault(HierFault::PoseOutlivesTransform) {
+            return;
+        }
+        w.store.remove::<WorldPose>(e);
+        w.store.remove::<WorldMatrix>(e);
+        return;
+    };
+    w.store.insert(e, WorldPose(frame.pose));
+    match frame.matrix {
+        Some(m) => w.store.insert(e, WorldMatrix(m.columns())),
+        None => drop(w.store.remove::<WorldMatrix>(e)),
+    }
 }
 
 /// Marks each root of change, and each changed entity that comes into the
@@ -163,6 +180,9 @@ mod same {
     }
 
     /// Every row the two steps derive, compared; the number compared.
+    /// Parented entities match `old_step` bit-for-bit on `WorldPose` and
+    /// `WorldMatrix`; parentless entities read `Transform` directly with no
+    /// own `WorldPose` row, and `InHierarchy` tracks parented entities.
     fn compare(new: &Sim, old: &Sim, edit: usize) -> Result<u64, String> {
         let (a, b) = (&new.world, &old.world);
         let mut rows = 0;
@@ -188,16 +208,27 @@ mod same {
                     .get::<WorldMatrix>(e)
                     .map(|m| m.0.map(|c| c.map(f32::to_bits)))
             };
-            let placed = |w: &World| w.store.has::<InHierarchy>(e);
-            if pose(a) != pose(b) || matrix(a) != matrix(b) || placed(a) != placed(b) {
+            let parented = a.parent(e).is_some();
+            let want_pose = if parented {
+                pose(b)
+            } else {
+                bits(a.store.get::<Transform>(e).map(|t| t.0))
+            };
+            let want_matrix = if parented { matrix(b) } else { None };
+            let own_ok = if parented {
+                a.store.own_has::<WorldPose>(e) == a.store.has::<Transform>(e)
+            } else {
+                !a.store.own_has::<WorldPose>(e)
+            };
+            let placed_ok = a.store.has::<InHierarchy>(e) == parented;
+            if pose(a) != want_pose || matrix(a) != want_matrix || !own_ok || !placed_ok {
                 return Err(format!(
-                    "edit {edit}: entity {e} differs: {:?} {:?} {} against {:?} {:?} {}",
+                    "edit {edit}: entity {e} (parented={parented}) differs: {:?} {:?} own={own_ok} \
+                     placed={placed_ok} against {:?} {:?}",
                     pose(a),
                     matrix(a),
-                    placed(a),
-                    pose(b),
-                    matrix(b),
-                    placed(b)
+                    want_pose,
+                    want_matrix,
                 ));
             }
             rows += 3;
@@ -236,11 +267,17 @@ mod same {
     #[cfg(debug_assertions)]
     #[test]
     fn seeded_a_mismatch_at_the_highest_live_index_is_refused() {
-        let (new, old) = sparse::<Narrow>();
+        let (mut new, old) = sparse::<Narrow>();
         let e = new.world.store.at(599).unwrap();
-        new.world.store.require_mut::<WorldPose>(e).0.translation.x = 1.0;
+        new.world.store.insert(
+            e,
+            WorldPose(Pose {
+                translation: Vec3::new(1.0, 0.0, 0.0),
+                ..Pose::IDENTITY
+            }),
+        );
         let found = compare(&new, &old, 0).unwrap_err();
-        assert!(found.contains("599v0 differs"), "{found}");
+        assert!(found.contains("599v0"), "{found}");
         println!("{found}");
     }
 
@@ -257,7 +294,7 @@ mod same {
         edits: usize,
         fault: Option<HierFault>,
         seen: &mut Census,
-    ) -> Result<u64, String> {
+    ) -> Result<(u64, u64, u64), String> {
         let make = || Sim::new::<G>(0, 1, Identity::default()).unwrap();
         let (mut new, mut old) = (make(), make());
         old.world.hier.old = true;
@@ -266,6 +303,7 @@ mod same {
         #[cfg(not(debug_assertions))]
         let _ = fault;
         let (mut rows, mut a, mut b) = (0, Roll(0x005e_ed0f_ca11), Roll(0x005e_ed0f_ca11));
+        let (mut new_prop, mut old_prop) = (0u64, 0u64);
         for at in 0..edits {
             new.reset_counters();
             old.reset_counters();
@@ -273,95 +311,44 @@ mod same {
             old.edit(|w| edit(w, &mut b));
             rows += compare(&new, &old, at)?;
             census(&new.world, seen);
-            let propagated = |s: &Sim| s.counters().rows_propagated();
-            if propagated(&new) != propagated(&old) {
+            new_prop += new.counters().rows_propagated();
+            old_prop += old.counters().rows_propagated();
+            if new.counters().rows_propagated() > old.counters().rows_propagated() {
                 return Err(format!(
-                    "edit {at}: {} rows propagated against {}",
-                    propagated(&new),
-                    propagated(&old)
+                    "edit {at}: {} rows propagated exceeded {}",
+                    new.counters().rows_propagated(),
+                    old.counters().rows_propagated()
                 ));
             }
         }
-        Ok(rows)
+        Ok((rows, new_prop, old_prop))
     }
 
     #[test]
     fn the_step_derives_what_the_step_before_it_derived() {
         let (mut a, mut b) = ([0; 3], [0; 3]);
-        let wide = same::<Bare>(5_000, None, &mut a).unwrap();
-        let narrow = same::<Narrow>(5_000, None, &mut b).unwrap();
+        let (wide, new_w, old_w) = same::<Bare>(5_000, None, &mut a).unwrap();
+        let (narrow, new_n, old_n) = same::<Narrow>(5_000, None, &mut b).unwrap();
         println!(
-            "rows compared: {wide} in pages of 512, {narrow} in pages of 64; entities with a \
+            "rows compared: {wide} in pages of 512 (propagated {new_w} vs {old_w}), \
+             {narrow} in pages of 64 (propagated {new_n} vs {old_n}); entities with a \
              parent, with children, alone and posed, summed over the edits: {a:?}, {b:?}"
         );
         assert!(wide > 1_000_000 && narrow > 1_000_000, "{wide} {narrow}");
         assert!(a.iter().chain(&b).all(|n| *n > 100_000), "{a:?} {b:?}");
+        if exact_game_store::Counters::COUNTED {
+            assert!(
+                new_w < old_w && new_n < old_n,
+                "P2 should propagate fewer rows"
+            );
+        }
     }
 
     #[cfg(debug_assertions)]
     #[test]
-    fn seeded_a_copy_that_writes_the_transform_as_given_is_refused() {
-        let found = same::<Narrow>(3_000, Some(HierFault::CopyAsGiven), &mut [0; 3]);
+    fn seeded_a_step_that_leaves_pose_after_transform_removal_is_refused() {
+        let found = same::<Narrow>(3_000, Some(HierFault::PoseOutlivesTransform), &mut [0; 3]);
         let found = found.unwrap_err();
         assert!(found.contains("differs"), "{found}");
-    }
-
-    /// The copy's arithmetic against the composition it stands for, over
-    /// transforms with signed zeros, values below the smallest normal, infinities,
-    /// NaN and rotations off length one, bit for bit.
-    fn rooted_is_composed(fault: Option<HierFault>) -> Result<u64, String> {
-        let hier = super::Hier::default();
-        #[cfg(debug_assertions)]
-        fault.into_iter().for_each(|f| hier.inject(f));
-        #[cfg(not(debug_assertions))]
-        let _ = fault;
-        let special = [0.0, -0.0, 1.0, -0.5, 1e-40, 3.5, f32::INFINITY, f32::NAN];
-        let (mut roll, mut read) = (Roll(0x0dd_ba11), 0);
-        for n in 0..200_000u64 {
-            let mut v = [0.0f32; 10];
-            for x in &mut v {
-                *x = special[roll.below(special.len())];
-            }
-            if n % 4 != 3 {
-                let axis = Vec3::new(0.48, 0.6, 0.64);
-                let q = Quat::from_axis_angle(axis, 0.01 + roll.below(300) as f32 * 0.02);
-                let off = 0.25 * (n % 4 == 2) as u8 as f32;
-                [v[3], v[4], v[5], v[6]] = [q.x + off, q.y, q.z, q.w];
-            }
-            let local = Pose {
-                translation: Vec3::new(v[0], v[1], v[2]),
-                rotation: Quat {
-                    x: v[3],
-                    y: v[4],
-                    z: v[5],
-                    w: v[6],
-                },
-                scale: Vec3::new(v[7], v[8], v[9]),
-            };
-            let copied = super::copy::rooted(local, &hier);
-            let composed = super::ROOT.child(Some(local), &hier).pose;
-            if bits(Some(copied)) != bits(Some(composed)) {
-                return Err(format!(
-                    "{local:?} is copied as {copied:?}, composed as {composed:?}"
-                ));
-            }
-            read += (n % 4 < 2 && v.iter().all(|x| x.is_finite())) as u64;
-        }
-        if read < 10_000 {
-            return Err(format!("only {read} transforms could be read as they are"));
-        }
-        Ok(200_000)
-    }
-
-    #[test]
-    fn the_copy_is_the_composition_with_the_world_bit_for_bit() {
-        rooted_is_composed(None).unwrap();
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    fn seeded_a_copy_that_keeps_a_negative_zero_is_refused() {
-        let found = rooted_is_composed(Some(HierFault::CopyAsGiven)).unwrap_err();
-        assert!(found.contains("is copied as"), "{found}");
     }
 }

@@ -1025,8 +1025,12 @@ fn press_differs<S: DoorSubject>(
     }
     // Settling includes resume/reactivation; admission of a posted input that
     // met overload is retried after draining. Synchronous input is retained.
-    posted.step(Command::Resume);
-    sync.step(Command::Resume);
+    if posted.observe().suspended {
+        posted.step(Command::Resume);
+    }
+    if sync.observe().suspended {
+        sync.step(Command::Resume);
+    }
     for owner in posted
         .observe()
         .owners

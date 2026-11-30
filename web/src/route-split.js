@@ -1,4 +1,4 @@
-let routeSplitPane, routeSplitShown=false, routeSplitProject;
+let routeSplitPane, routeSplitShown=false, routeSplitProject, routeSplitAuthored=false;
 /*split-modal{*/const routeSplitModals=new Map();let routeSplitBlocked=false;
 function routeSplitModal(){
   const selected=new Set(nav.stack.slice(1).map(visit=>String(visit[0])));
@@ -25,11 +25,14 @@ function routeSplitRemember(node,row){
   if(row.split){
     routeSplitPane=node;
     routeSplitProject=row.splitProject;
+    routeSplitAuthored=row.attrs.inert==='';
   }else if(routeSplitPane===node){
     routeSplitPane=undefined;
+    routeSplitAuthored=false;
   }
 }
 function routeSplitInert(pane,next){
+  next=next||routeSplitAuthored;
   if(pane.inert===next)return;
   pane.inert=next;
   /*split-control{*/if(next)controlInside(pane,controlEnd);/*}else{*//*}split-control*/

@@ -625,7 +625,12 @@ fn stack(plan: &crate::plan::Plan, handle: usize) -> Option<String> {
                 let family = &plan.families[family.0 as usize];
                 family.faces.is_empty().then(|| {
                     let name = plan.str(family.name);
-                    format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+                    format!(
+                        "\"{}\"",
+                        name.replace('\\', "\\\\")
+                            .replace('"', "\\\"")
+                            .replace('<', "\\3c ")
+                    )
                 })
             }
             (K::Family, None) => None,

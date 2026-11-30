@@ -1,15 +1,14 @@
-//! Native adapter over the same Ibex capabilities used by Exact's TS storage.
+//! Native adapter over `exact-fs`, `exact-grants`, `exact-data::image::work`, and `exact-raw-sqlite`.
 use super::Directories;
-use exact_runner::{FailureKind, Outcome};
-use ibex2::{
-    grant::{Grant, GrantSet, PathPrefix},
-    stdlib::{
-        app_fs::{self, AppDirectories},
-        fs::{self, FsOp, FsResult},
-        fs_image::{self, ImageJob, ImageRequest, ImageService, ImageWork},
-        sqlite::{self, Location},
-    },
+use exact_data::image::work::{self as fs_image, ImageJob, ImageRequest, ImageService, ImageWork};
+use exact_fs::{
+    app_fs::{self, AppDirectories},
+    fs::{self, FsOp, FsResult},
+    FsError,
 };
+use exact_grants::{Grant, GrantSet, PathPrefix};
+use exact_raw_sqlite::{self as sqlite, Location};
+use exact_runner::{FailureKind, Outcome};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 fn error(e: impl std::fmt::Display) -> String {
@@ -130,12 +129,10 @@ fn execute(
             return Err("SQLite write transaction requires execute commands".into());
         }
         let path = app_fs::resolve_sqlite(grants, directories, path).map_err(error)?;
-        let db = sqlite::Database::new(
-            sqlite::linked()
-                .ok_or("Unlinked(\"sqlite\")")?
-                .open(Location { path })
-                .map_err(error)?,
-        );
+        let db = sqlite::linked()
+            .ok_or("Unlinked(\"sqlite\")")?
+            .open(Location { path })
+            .map_err(error)?;
         let result = (|| {
             if op == "sqlite.transaction" {
                 let result = db
@@ -216,10 +213,7 @@ fn operation<'a>(op: &str, args: &'a Value) -> Result<Operation<'a>, String> {
 }
 /// `fs.compressImage` (LLP 1069.002 A1) and `fs.transformImage` (LLP
 /// 1133.019 D14): the operations a TypeScript source's calls run, through
-/// ibex2's one executor and the same codec, so a grant and a failure mean the
-/// same in either language. The record is the TypeScript options beside
-/// `path` and `destination`; what the codec reads travels as one JSON value
-/// (D17), as the prelude sends it.
+/// Exact's shared image work executor and platform codec.
 fn image(
     transform: bool,
     grants: &GrantSet,
@@ -289,7 +283,7 @@ fn image(
         to,
         ImageRequest {
             max_dimension,
-            max_bytes,
+            max_bytes: Some(max_bytes),
             format: match format {
                 exact_data::image::Format::Jpeg => fs_image::ImageFormat::Jpeg,
                 exact_data::image::Format::Png => fs_image::ImageFormat::Png,
@@ -356,7 +350,7 @@ impl fs_image::ImageCodec for ImageCodec {
         bytes: &[u8],
         request: ImageRequest,
         control: &fs_image::WorkControl,
-    ) -> Result<fs_image::CompressedImage, ibex2::boundary::HostError> {
+    ) -> Result<fs_image::CompressedImage, FsError> {
         let call = request.call();
         exact_data::image::encode_request(
             bytes,
@@ -366,7 +360,10 @@ impl fs_image::ImageCodec for ImageCodec {
                 fs_image::ImageFormat::Jpeg => exact_data::image::Format::Jpeg,
                 fs_image::ImageFormat::Png => exact_data::image::Format::Png,
             },
-            (request.max_dimension, request.max_bytes),
+            (
+                request.max_dimension,
+                request.max_bytes.unwrap_or(image_limits().max_output_bytes),
+            ),
             exact_data::image::Deadline {
                 at: control.deadline(),
                 check: &|| {
@@ -388,7 +385,7 @@ impl fs_image::ImageCodec for ImageCodec {
             report: c.report,
             extension: c.extension,
         })
-        .map_err(ibex2::boundary::HostError::Failed)
+        .map_err(FsError::failed)
     }
 }
 fn fs_value(result: FsResult) -> Value {
@@ -410,8 +407,7 @@ fn fs_value(result: FsResult) -> Value {
     }
 }
 /// A `doc:` path (LLP 1069.010 D1): the file or folder the person chose,
-/// through ibex2's one executor for documents, the one a TypeScript
-/// source's `storage.fs` runs, so a grant means the same in either language.
+/// through `exact-fs`'s document executor, so a grant means the same in either language.
 /// `directories` are the app's, given only to a copy into them.
 fn document_request(
     grants: &GrantSet,
@@ -492,23 +488,23 @@ fn kept_request(spec: &str, op: &str, args: &Value, owner: u64) -> Option<Result
         }),
     })
 }
-/// [`exact_data::documents`] as ibex2's table.
-fn documents(path: &str, owner: u64) -> Result<fs::DocumentLease, fs::DocumentError> {
+/// [`exact_data::documents`] adapted as `exact-fs`'s document provider.
+fn documents(path: &str, owner: u64) -> Result<exact_fs::DocumentLease, exact_fs::DocumentError> {
     use exact_data::documents::{resolve, Resolved};
-    let resolved = resolve(path, owner).map_err(fs::DocumentError::from)?;
+    let resolved = resolve(path, owner).map_err(exact_fs::DocumentError::from)?;
     let guard = std::sync::Arc::new(());
     match resolved {
-        Resolved::Root(name) => fs::DocumentLease::root(name, guard),
+        Resolved::Root(name) => exact_fs::DocumentLease::root(name, guard),
         Resolved::Real {
             directory,
             path,
             selected_file: Some(name),
-        } => fs::DocumentLease::selected_file_named(directory, path, name, guard),
+        } => exact_fs::DocumentLease::selected_file_named(directory, path, name, guard),
         Resolved::Real {
             directory,
             path,
             selected_file: None,
-        } => fs::DocumentLease::directory(directory, path, guard),
+        } => exact_fs::DocumentLease::directory(directory, path, guard),
     }
 }
 /// A scripted drive's answer when it names no scratch store: the web's

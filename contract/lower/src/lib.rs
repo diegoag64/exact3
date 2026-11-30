@@ -93,6 +93,7 @@ mod svg;
 mod swipe_rows;
 mod symbols;
 mod tables;
+mod tagged_enums;
 pub mod tags;
 pub mod termination;
 mod theme;
@@ -113,7 +114,7 @@ pub use fields::Profile;
 pub use identity::compiler_identity;
 pub use lint::{lint, lint_unused};
 use lint::{unknown_attr, unknown_tag};
-pub use native::{is_module_tag, module_tags};
+pub use native::{is_module_tag, module_tags, names_tokens_outside_views};
 pub use native_typed::{DeclaredView, DeclaredViews, EVENT_MARKER};
 pub use selection::{AttributeArms, Selection};
 pub use sites::{ButtonSite, CaptureSites, Declared, NodeSite, Origin, Sites, Written};
@@ -241,13 +242,13 @@ pub(crate) struct Lowerer<'a> {
     pub mutation_slots: Vec<exact_plan::SlotsId>,
     /// The root's states (`Ok`) and mutations (`Err`) by name ([`root_names`]).
     pub(crate) slot_names: std::collections::HashMap<&'a str, Result<usize, usize>>,
-    /// The root's actions by name, to the first declaration's index.
     pub(crate) action_names: std::collections::HashMap<&'a str, usize>,
-    /// The root's mutations by name, to the first declaration's index.
     pub(crate) mutation_names: std::collections::HashMap<&'a str, usize>,
+    pub(crate) source_params: BTreeMap<String, Vec<Ty>>,
     pub actions: Vec<exact_plan::ActionsId>,
     /// The file's `style` declarations, by name (LLP 1017 P6).
     pub styles: BTreeMap<String, Vec<Attr>>,
+    omitted_styles: BTreeMap<String, Vec<Attr>>,
     /// Literal decoration rows and the aliases visible to each source file.
     pub decorations: BTreeMap<String, serde_json::Value>,
     pub decoration_scopes: BTreeMap<u32, Vec<(String, String)>>,
@@ -473,8 +474,10 @@ fn lower_with_sites(
         slot_names: root_names::slots(root),
         action_names: root_names::first(root.actions.iter().map(|a| a.name.as_str())),
         mutation_names: root_names::first(root.mutations.iter().map(|m| m.name.as_str())),
+        source_params: BTreeMap::new(),
         actions: Vec::new(),
         styles: BTreeMap::new(),
+        omitted_styles: BTreeMap::new(),
         decorations: BTreeMap::new(),
         decoration_scopes: file.decoration_scopes.clone(),
         atoms: BTreeMap::new(),
@@ -631,7 +634,17 @@ fn lower_body(
                 }
             }
         }
-        if l.styles.insert(s.name.clone(), s.attrs.clone()).is_some() {
+        let capture = l
+            .sites
+            .as_ref()
+            .is_some_and(|sites| sites.capture_omissions);
+        let (kept, omitted) = l.partition_inherited(&s.attrs, capture);
+        if omitted.is_empty() {
+            l.omitted_styles.remove(&s.name);
+        } else {
+            l.omitted_styles.insert(s.name.clone(), omitted);
+        }
+        if l.styles.insert(s.name.clone(), kept).is_some() {
             l.errors.push(LowerError {
                 id: "lower-style-duplicate",
                 message: format!("`style {}` is declared twice", s.name),
@@ -908,6 +921,9 @@ impl<'a> Lowerer<'a> {
             Ty::Number => self.b.primitive(TypeKind::Number),
             Ty::String => self.b.primitive(TypeKind::String),
             Ty::Enum(values) => self.b.string_enum(values),
+            Ty::Id(_, contract_syntax::IdCarrier::Number) => self.b.primitive(TypeKind::Number),
+            Ty::Id(_, contract_syntax::IdCarrier::String) => self.b.primitive(TypeKind::String),
+            Ty::TaggedEnum(name) => tagged_enums::enum_ty_id(self, name)?,
             Ty::Bool => self.b.primitive(TypeKind::Bool),
             Ty::Unit => self.b.primitive(TypeKind::Unit),
             Ty::Option(inner) => {
@@ -1464,22 +1480,6 @@ impl<'a> Lowerer<'a> {
         }
         Ok(())
     }
-}
-/// @ref LLP 1121 D7, D12 — whether an app can name a design token outside its
-/// views, so its plan keeps every token (or its design's `exports`) for the
-/// bindings: the one test for "an app with generated bindings". It has a
-/// data module (an `app.ts` or a Rust data crate beside it, or a source of
-/// the seam it reads, not one the runner answers) or a native module (a
-/// custom element its views show, or modules or hatches its `app.json`
-/// declares). The driver finds what is on disk (`DesignSource::bindable`).
-pub fn names_tokens_outside_views(file: &File, root: &contract_types::ComponentTypes) -> bool {
-    file.design.as_ref().is_some_and(|d| d.bindable)
-        || file.package_designs.iter().any(|d| d.bindable)
-        || root
-            .sources
-            .keys()
-            .any(|s| !exact_plan::runner_owned_source(s))
-        || !native::module_tags(file).is_empty()
 }
 /// The isolated defaults preparation; absent from ordinary builds.
 #[cfg(exact_layout_trial)]

@@ -517,4 +517,91 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    #[ignore = "async lane: needs the Lean toolchain"]
+    fn seeded_swapped_same_typed_operands_diverge_under_distinguishing_valuations() {
+        leanrun::build().unwrap();
+        let good_src = "component App\n  state out = 0\n  action sub(a: number, b: number)\n    out = a - b\n  view\n    text `${out}`\ntest \"sub\"\n  expect state out == 0\n";
+        let swapped_src = "component App\n  state out = 0\n  action sub(a: number, b: number)\n    out = b - a\n  view\n    text `${out}`\ntest \"sub\"\n  expect state out == 0\n";
+        let good_case = script::scripted("lowering-sub-good", good_src, None)
+            .unwrap()
+            .remove(0)
+            .case;
+        let swapped_case = script::scripted("lowering-sub-swap", swapped_src, None)
+            .unwrap()
+            .remove(0)
+            .case;
+        let good_plan = compile(&good_case).unwrap();
+        let swapped_plan = compile(&swapped_case).unwrap();
+        // Compare the Lean semantics of `a - b` against both good bytecode (`a - b`)
+        // and swapped bytecode (`b - a`). Distinguishing valuations MUST catch the swap!
+        let cases = [&good_plan, &swapped_plan]
+            .iter()
+            .enumerate()
+            .map(|(i, p)| Ready {
+                lean: prepare(&good_case, i).unwrap().lean,
+                plan: plan_info(p, &[]),
+            })
+            .collect::<Vec<_>>();
+        let (head, reports) = run_batch(&cases, &work_dir(), "lowering-swap-test").unwrap();
+        assert!(head.is_empty(), "{head:?}");
+        assert_eq!(
+            reports[0].sum[2], 0,
+            "good plan diverged: {:?}",
+            reports[0].lines
+        );
+        assert!(
+            reports[1].sum[2] > 0,
+            "swapped same-typed operands MUST diverge under distinguishing valuations: {:?}",
+            reports[1].lines
+        );
+    }
+
+    #[test]
+    #[ignore = "async lane: needs the Lean toolchain"]
+    fn payload_enum_and_id_match_between_lean_and_vm() {
+        leanrun::build().unwrap();
+        let src = r#"
+shape Note
+  id: Id<Note, number>
+  title: string
+enum Draft
+  Clean
+  Editing(noteId: Id<Note, string>, text: string)
+component App
+  state n = Note(id=parseId<Note, number>(1), title="Alpha")
+  state draft = Draft.Clean
+  state openId = parseId<Note, string>("1")
+  derive matched = n.id == openId
+  derive label = match draft { case Clean => "clean", case Editing(nid, txt) => nid == openId ? txt : "other" }
+  action begin(txt: string)
+    draft = Draft.Editing(openId, txt)
+  action reset
+    draft = Draft.Clean
+  view
+    text label
+test "enum-id"
+  expect state matched == true
+  expect state label == "clean"
+"#;
+        let case = script::scripted("lowering-enum-id", src, None)
+            .unwrap()
+            .remove(0)
+            .case;
+        let plan = compile(&case).unwrap();
+        let ready = Ready {
+            lean: prepare(&case, 0).unwrap().lean,
+            plan: plan_info(&plan, &[]),
+        };
+        let (head, reports) = run_batch(&[ready], &work_dir(), "lowering-enum-id-test").unwrap();
+        assert!(head.is_empty(), "{head:?}");
+        assert!(!reports[0].boot_refused, "{:?}", reports[0].lines);
+        assert!(reports[0].sum[0] > 0, "{:?}", reports[0].lines);
+        assert_eq!(
+            reports[0].sum[2], 0,
+            "payload enum + Id<T> diverged between Lean semantics and VM: {:?}",
+            reports[0].lines
+        );
+    }
 }

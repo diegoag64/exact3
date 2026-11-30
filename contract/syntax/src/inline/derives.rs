@@ -13,7 +13,7 @@
 //! resolves in linear size, not exponential.
 
 use super::{err, renamed_locals};
-use crate::ast::{BinOp, Binding, Component, Expr, Node, Stmt, TemplatePart};
+use crate::ast::{BinOp, Binding, Component, EnumMatchArm, Expr, Node, Stmt, TemplatePart};
 use crate::parser::SyntaxError;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -217,6 +217,12 @@ fn summarize(e: &Expr, indices: &BTreeMap<&str, usize>, summaries: &[Summary]) -
             out.add(&part(subject));
             branches(&mut out, &part(some), &part(none));
         }
+        Expr::EnumMatch { subject, arms, .. } => {
+            out.add(&part(subject));
+            for arm in arms {
+                out.add_sometimes(&part(&arm.body));
+            }
+        }
         // A callback runs once per item, perhaps never (LLP 1017.003).
         Expr::Arrow { body, .. } => out.add_sometimes(&part(body)),
         _ => e.operands().for_each(|child| out.add(&part(child))),
@@ -298,6 +304,24 @@ impl Cx<'_> {
                 none: Box::new(self.place(none, bound, true)),
                 span: *span,
             },
+            Expr::EnumMatch {
+                subject,
+                arms,
+                span,
+            } => Expr::EnumMatch {
+                subject: Box::new(self.place(subject, bound, false)),
+                arms: arms
+                    .iter()
+                    .map(|arm| EnumMatchArm {
+                        qualifier: arm.qualifier.clone(),
+                        variant: arm.variant.clone(),
+                        bindings: arm.bindings.clone(),
+                        body: self.place(&arm.body, bound, true),
+                        span: arm.span,
+                    })
+                    .collect(),
+                span: *span,
+            },
             // Evaluated once per item, perhaps never: a part of its own.
             Expr::Arrow { params, body, span } => Expr::Arrow {
                 params: params.clone(),
@@ -343,6 +367,42 @@ fn freshen(e: &Expr, fresh: &mut u32) -> Expr {
                 span: *span,
             }
         }
+        Expr::EnumMatch {
+            subject,
+            arms,
+            span,
+        } => Expr::EnumMatch {
+            subject: Box::new(freshen(subject, fresh)),
+            arms: arms
+                .iter()
+                .map(|arm| {
+                    let mut renamed = BTreeMap::new();
+                    let bindings = arm
+                        .bindings
+                        .iter()
+                        .map(|b| {
+                            if b == "_" {
+                                b.clone()
+                            } else {
+                                *fresh += 1;
+                                let name = format!("{b}@b{fresh}");
+                                renamed.insert(b.clone(), name.clone());
+                                name
+                            }
+                        })
+                        .collect();
+                    let body = freshen(&arm.body, fresh);
+                    EnumMatchArm {
+                        qualifier: arm.qualifier.clone(),
+                        variant: arm.variant.clone(),
+                        bindings,
+                        body: renamed_locals(&body, &renamed),
+                        span: arm.span,
+                    }
+                })
+                .collect(),
+            span: *span,
+        },
         Expr::Arrow { params, body, span } => {
             let mut renamed = BTreeMap::new();
             let params = params
@@ -444,6 +504,46 @@ fn map_children(e: &Expr, f: &mut dyn FnMut(&Expr) -> Expr) -> Expr {
         Expr::Member(x, field, s) => Expr::Member(Box::new(f(x)), field.clone(), *s),
         Expr::NamedArg(n, x, s) => Expr::NamedArg(n.clone(), Box::new(f(x)), *s),
         Expr::Typed(x, t, s) => Expr::Typed(Box::new(f(x)), t.clone(), *s),
+        Expr::ParseId {
+            entity,
+            carrier,
+            expr,
+            span,
+        } => Expr::ParseId {
+            entity: entity.clone(),
+            carrier: *carrier,
+            expr: Box::new(f(expr)),
+            span: *span,
+        },
+        Expr::EnumVariant {
+            enum_name,
+            variant,
+            args,
+            span,
+        } => Expr::EnumVariant {
+            enum_name: enum_name.clone(),
+            variant: variant.clone(),
+            args: args.iter().map(&mut *f).collect(),
+            span: *span,
+        },
+        Expr::EnumMatch {
+            subject,
+            arms,
+            span,
+        } => Expr::EnumMatch {
+            subject: Box::new(f(subject)),
+            arms: arms
+                .iter()
+                .map(|arm| EnumMatchArm {
+                    qualifier: arm.qualifier.clone(),
+                    variant: arm.variant.clone(),
+                    bindings: arm.bindings.clone(),
+                    body: f(&arm.body),
+                    span: arm.span,
+                })
+                .collect(),
+            span: *span,
+        },
         Expr::Binary(op, x, y, s) => {
             let x = Box::new(f(x));
             Expr::Binary(*op, x, Box::new(f(y)), *s)

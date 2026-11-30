@@ -350,7 +350,7 @@ export function coldEntryTests(test, run, deadline) {
   }
   test('cold entry detects an unneeded href wrapper seed', async () => {
     const seed = html => {
-      const base = "function routeHref(raw){return raw.startsWith('/')&&!raw.startsWith('//')?routeURL(raw).url:raw;}";
+      const base = readFileSync(new URL('../../src/route-href.js', import.meta.url), 'utf8').trim();
       const parts = html.split(base);
       assert.equal(parts.length, 2, `href wrapper seed needs one ${base}`);
       return parts.join(base.replace('routeHref(', 'routeHrefBase(') +

@@ -320,12 +320,12 @@ impl Engine for Seeded {
                 .turns(0)
                 .iter()
                 .flat_map(|t| &t.writes)
-                .find(|w| w.slot == "draftOf")
+                .find(|w| w.slot == "nav" && w.source.is_some())
                 .and_then(|w| w.source);
             for w in turns
                 .iter_mut()
                 .flat_map(|t| &mut t.writes)
-                .filter(|w| w.value == "\"Ideas, sort\"")
+                .filter(|w| w.value == r#"["Editing","2","Ideas, sort"]"#)
             {
                 w.source = other;
             }

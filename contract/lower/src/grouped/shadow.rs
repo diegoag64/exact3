@@ -21,8 +21,12 @@ pub(super) fn mark(card: bool, span: contract_syntax::Span) -> Attr {
     super::s(if card { CARD } else { SECTION }, "", span)
 }
 
+pub(crate) fn keeps(a: &Attr, card: bool) -> bool {
+    a.name == "transition" || moves_to_card(a) == card
+}
+
 pub(crate) fn class_rows(rows: &mut Vec<Attr>, card: bool) {
-    rows.retain(|a| a.name == "transition" || moves_to_card(a) == card);
+    rows.retain(|a| keeps(a, card));
     for a in rows.iter_mut().filter(|a| a.name == "transition") {
         *a = transition(a, card);
     }

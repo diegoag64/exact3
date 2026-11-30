@@ -175,11 +175,16 @@ impl<D: DataSource> Runner<D> {
         }
     }
 
-    /// The ops that present `rows` now; a row at rest shows its target, or
-    /// inherits again, and the engine forgets it.
-    pub(super) fn present_text_axes(&mut self, rows: BTreeSet<(ViewId, Row)>) -> Vec<Op> {
+    /// Build the ops that present `rows` now alongside any rows that reached
+    /// rest; callers commit `ops` first and retire `settled` only after the
+    /// kernel accepts the batch.
+    fn build_text_axes_ops(
+        &self,
+        rows: &BTreeSet<(ViewId, Row)>,
+    ) -> (Vec<Op>, Vec<(ViewId, Row, Shown)>) {
         let mut ops: Vec<Op> = Vec::new();
-        for (view, row) in rows {
+        let mut settled: Vec<(ViewId, Row, Shown)> = Vec::new();
+        for &(view, row) in rows {
             let Some(node) = self.kernel.node(view) else {
                 continue;
             };
@@ -188,8 +193,8 @@ impl<D: DataSource> Runner<D> {
             };
             let holds = node.style.mask.has(row.id()).then(|| read(node.style, row));
             if rest {
-                let moving = self.text_axes.moving.remove(&(view, row)).expect("moving");
-                self.rest_text_axis(view, row, &moving.target);
+                let moving = self.text_axes.moving.get(&(view, row)).expect("moving");
+                settled.push((view, row, moving.target.clone()));
                 if moving.inherited {
                     if holds.is_some() {
                         ops.push(Op::ClearStyle {
@@ -217,7 +222,39 @@ impl<D: DataSource> Runner<D> {
                 write(patch, row, &shown);
             }
         }
-        ops
+        (ops, settled)
+    }
+
+    /// Commit presentation ops for `rows` (merged with any deferred retries)
+    /// and retire settled rows only once the kernel accepts the batch.
+    pub(super) fn commit_text_axes(
+        &mut self,
+        mut rows: BTreeSet<(ViewId, Row)>,
+    ) -> Result<Option<CommitReceipt>, RunnerError> {
+        rows.extend(std::mem::take(&mut self.text_axes.pending));
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let (ops, settled) = self.build_text_axes_ops(&rows);
+        let retire = |runner: &mut Self, settled: Vec<(ViewId, Row, Shown)>| {
+            for (view, row, target) in settled {
+                runner.text_axes.moving.remove(&(view, row));
+                runner.rest_text_axis(view, row, &target);
+            }
+        };
+        if ops.is_empty() {
+            retire(self, settled);
+            return Ok(None);
+        }
+        let next = self.batch + 1;
+        match self.kernel.apply(0, next, &ops) {
+            Ok(tail) => {
+                self.batch = next;
+                retire(self, settled);
+                Ok(Some(tail))
+            }
+            Err(error) => self.handle_text_axes_apply_error(error, rows),
+        }
     }
 
     /// Forget a row's engine values once it rests.
@@ -248,29 +285,23 @@ impl<D: DataSource> Runner<D> {
     pub(in crate::runner) fn tick_text_axes(
         &mut self,
     ) -> Result<Option<CommitReceipt>, RunnerError> {
-        let Some(engine) = self.text_axes.engine.as_mut() else {
-            return Ok(None);
-        };
-        let now = (self.now_ms / 1000.0).max(engine.now());
-        let _ = engine.advance(now);
         let mut rows = BTreeSet::new();
-        for shown in engine.frame() {
-            let view = shown.node as u32;
-            let row = match (shown.node >> 32, Row::of(shown.property)) {
-                (0, Some(row)) => row,
-                (_, Some(Row::Axes)) => Row::Axes,
-                _ => continue,
-            };
-            if self.text_axes.moving.contains_key(&(view, row)) {
-                rows.insert((view, row));
+        if let Some(engine) = self.text_axes.engine.as_mut() {
+            let now = (self.now_ms / 1000.0).max(engine.now());
+            let _ = engine.advance(now);
+            for shown in engine.frame() {
+                let view = shown.node as u32;
+                let row = match (shown.node >> 32, Row::of(shown.property)) {
+                    (0, Some(row)) => row,
+                    (_, Some(Row::Axes)) => Row::Axes,
+                    _ => continue,
+                };
+                if self.text_axes.moving.contains_key(&(view, row)) {
+                    rows.insert((view, row));
+                }
             }
         }
-        let ops = self.present_text_axes(rows);
-        if ops.is_empty() {
-            return Ok(None);
-        }
-        self.batch += 1;
-        Ok(Some(self.kernel.apply(0, self.batch, &ops)?))
+        self.commit_text_axes(rows)
     }
 }
 

@@ -1,4 +1,4 @@
-# Scalar activation includes the node query and guarded src writes in each reached handler.
+# Scalar activation includes the node query and guarded src writes (including scheme-relative/backslash refusal and raster data:image/*;base64, allow-list) in each reached handler.
 [wprops_image_state]
-raw = 422
-brotli = 168
+raw = 466
+brotli = 201

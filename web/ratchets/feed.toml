@@ -4,7 +4,9 @@
 # Pages without live resources retain their ceilings and exact output bytes.
 # Standalone resource replies require a connected mount.
 [feed]
-raw = 7732
-brotli = 2205
-script = 6591
-script_brotli = 1969
+# A decoded record is checked to be a plain object with its own fields: document and script
+# +207 raw, +70 / +50 Brotli. The page has no control and links no control writer.
+raw = 7939
+brotli = 2275
+script = 6798
+script_brotli = 2019

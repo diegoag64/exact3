@@ -13,6 +13,7 @@ exact-location = { path = "../location" }
 contract = { path = "../contract/cli" }
 contract-lower = { path = "../contract/lower" }
 contract-syntax = { path = "../contract/syntax" }
+contract-types = { path = "../contract/types" }
 exact-forma = { path = "../forma" }
 exact-diag = { path = "../diag" }
 exact-op = { path = "../cli/op" }

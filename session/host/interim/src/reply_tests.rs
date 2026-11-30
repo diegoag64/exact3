@@ -129,7 +129,7 @@ fn a_typed_edit_replays_delivered_work_and_remints_outstanding_work() {
         host.send(Record::Press("a".into())).result.unwrap();
         let a = take(host);
         assert!(matches!(
-            host.send(answer(a.capability, 31)).result,
+            host.send(answer(a.capability.clone(), 31)).result,
             Ok(Answered::Replied(Verdict::Accepted))
         ));
         host.send(Record::Press("b".into())).result.unwrap();
@@ -207,4 +207,56 @@ fn spent_commit_refusal_is_journaled_once() {
             assert_eq!(host.journal.len(), before);
         },
     );
+}
+
+#[test]
+fn failed_styled_replay_leaves_live_engine_and_copy_untouched() {
+    with_host("style-rollback", |host| {
+        let answer = |capability, value| Record::Reply {
+            capability,
+            reply: Reply::Response {
+                status: 200,
+                headers: vec![],
+                body: format!(r#"{{"value":{value}}}"#).into_bytes(),
+            },
+        };
+        host.send(Record::Open("/".into())).result.unwrap();
+        host.send(Record::Press("a".into())).result.unwrap();
+        let a = take(host);
+        assert!(matches!(
+            host.send(answer(a.capability.clone(), 31)).result,
+            Ok(Answered::Replied(Verdict::Accepted))
+        ));
+        let before_copy = std::fs::read_to_string(host.copy.join("app.contract")).unwrap();
+        let before_at = host.send(Record::Revisions).at;
+        // Inject a recorded reply whose request ticket is never released on replay.
+        let missing = exact_session_host::CapabilityInfo {
+            ticket: 999,
+            ..a.capability.clone()
+        };
+        host.journal
+            .push((answer(missing, 77), Some(Verdict::Accepted)));
+        let refused = host
+            .send(Record::SetStyle {
+                test_id: "root".into(),
+                property: "gap".into(),
+                value: "9".into(),
+            })
+            .result
+            .unwrap_err();
+        assert!(
+            refused.message.contains("did not release request 999"),
+            "{refused:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(host.copy.join("app.contract")).unwrap(),
+            before_copy,
+            "failed styled replay must not overwrite copy/app.contract"
+        );
+        assert_eq!(host.send(Record::Revisions).at, before_at);
+        assert!(
+            matches!(host.send(Record::Texts("answer".into())).result, Ok(Answered::Texts(text)) if text == ["31"]),
+            "failed styled replay must leave the live engine scene intact"
+        );
+    });
 }

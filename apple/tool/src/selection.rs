@@ -589,6 +589,28 @@ pub fn reports(plan: &exact_plan::Plan) -> bool {
 pub fn clock(plan: &exact_plan::Plan) -> bool {
     !exact_engine_interim::never_wakes(plan)
 }
+fn ancestor_nodes(
+    plan: &exact_plan::Plan,
+    start: Option<exact_plan::NodesId>,
+    start_arm: Option<exact_plan::ArmsId>,
+) -> impl Iterator<Item = exact_plan::NodesId> + '_ {
+    let mut next = (start, start_arm);
+    std::iter::from_fn(move || loop {
+        match next {
+            (Some(id), _) => {
+                let node = plan.node(id);
+                next = (node.parent, node.arm);
+                return Some(id);
+            }
+            (None, Some(arm)) => {
+                let region = plan.region(plan.arm(arm).region);
+                next = (region.parent, region.arm);
+            }
+            (None, None) => return None,
+        }
+    })
+}
+
 /// An image below a pressable control must pass the hit to that control.
 pub(crate) fn image_control_hit(plan: &exact_plan::Plan) -> bool {
     use exact_kernel::NodeType;
@@ -596,7 +618,7 @@ pub(crate) fn image_control_hit(plan: &exact_plan::Plan) -> bool {
         .iter()
         .filter(|node| node.node_type == NodeType::Image as u8)
         .any(|image| {
-            std::iter::successors(image.parent, |parent| plan.node(*parent).parent).any(|parent| {
+            ancestor_nodes(plan, image.parent, image.arm).any(|parent| {
                 let node_type = plan.node(parent).node_type;
                 node_type == NodeType::Control as u8 || node_type == NodeType::Pressable as u8
             })
@@ -765,28 +787,18 @@ pub(crate) fn prompt_fields(plan: &exact_plan::Plan) -> bool {
 
     let alert_role = ["alertdialog".into()];
     plan.nodes.iter().enumerate().any(|(index, field)| {
-        if field.node_type != NodeType::TextInput as u8 {
-            return false;
-        }
-        let (mut parent, mut arm) = (Some(NodesId(index as u32)), None);
-        loop {
-            if let Some(id) = parent {
-                let node = plan.node(id);
-                if node.bindings.iter().map(|id| plan.binding(id)).any(|row| {
-                    row.kind == BindingKind::Prop
-                        && row.id == PropId::AccessibilityRole as u16
-                        && names_role(plan, row.expr, &alert_role)
-                }) {
-                    return true;
-                }
-                (parent, arm) = (node.parent, node.arm);
-            } else if let Some(id) = arm {
-                let region = plan.region(plan.arm(id).region);
-                (parent, arm) = (region.parent, region.arm);
-            } else {
-                return false;
-            }
-        }
+        field.node_type == NodeType::TextInput as u8
+            && ancestor_nodes(plan, Some(NodesId(index as u32)), None).any(|id| {
+                plan.node(id)
+                    .bindings
+                    .iter()
+                    .map(|id| plan.binding(id))
+                    .any(|row| {
+                        row.kind == BindingKind::Prop
+                            && row.id == PropId::AccessibilityRole as u16
+                            && names_role(plan, row.expr, &alert_role)
+                    })
+            })
     })
 }
 

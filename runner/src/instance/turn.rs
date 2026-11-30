@@ -506,6 +506,91 @@ impl Tree {
         }
         turn.clear();
     }
+
+    /// Record the collection owning `target` (either directly or as an ancestor
+    /// of an inner collection) in `turn` before mutating it outside `Update`.
+    pub(crate) fn record_collection_in_turn(&mut self, turn: &mut Turn, target: ViewId) -> bool {
+        if self.scroll_collection(target, None).is_none() {
+            return false;
+        }
+        fn walk(children: &mut [Child], turn: &mut Turn, target: ViewId) -> bool {
+            for child in children {
+                match child {
+                    Child::Node(node) => {
+                        let parent = turn.at;
+                        let mark = turn.log.len();
+                        turn.log
+                            .push((parent, Entry::Step(Step::Node(node.view, None))));
+                        turn.at = mark;
+                        let found = if let Some(collection) =
+                            crate::instance::rare::list_mut(&mut node.rare)
+                        {
+                            if collection.owns_view(target) {
+                                turn.lists = true;
+                                turn.log.push((turn.at, Entry::List(collection.saved())));
+                                true
+                            } else {
+                                walk(&mut node.children, turn, target)
+                            }
+                        } else {
+                            walk(&mut node.children, turn, target)
+                        };
+                        turn.at = parent;
+                        if found {
+                            return true;
+                        }
+                        turn.log.truncate(mark);
+                    }
+                    Child::Region(region) => {
+                        let parent = turn.at;
+                        let mark = turn.log.len();
+                        turn.log
+                            .push((parent, Entry::Step(Step::Region(region.region))));
+                        turn.at = mark;
+                        let found = match &mut region.active {
+                            Active::Arm { roots, .. } => {
+                                let arm_parent = turn.at;
+                                let arm_mark = turn.log.len();
+                                turn.log.push((arm_parent, Entry::Step(Step::Arm)));
+                                turn.at = arm_mark;
+                                let hit = walk(roots, turn, target);
+                                turn.at = arm_parent;
+                                if !hit {
+                                    turn.log.truncate(arm_mark);
+                                }
+                                hit
+                            }
+                            Active::Rows { rows, .. } => {
+                                let mut hit = false;
+                                for row in rows {
+                                    let row_parent = turn.at;
+                                    let row_mark = turn.log.len();
+                                    let step = Step::Row(row.frame.index, row.key.clone(), row.dup);
+                                    turn.log.push((row_parent, Entry::Step(step)));
+                                    turn.at = row_mark;
+                                    if walk(&mut row.roots, turn, target) {
+                                        turn.at = row_parent;
+                                        hit = true;
+                                        break;
+                                    }
+                                    turn.at = row_parent;
+                                    turn.log.truncate(row_mark);
+                                }
+                                hit
+                            }
+                        };
+                        turn.at = parent;
+                        if found {
+                            return true;
+                        }
+                        turn.log.truncate(mark);
+                    }
+                }
+            }
+            false
+        }
+        walk(&mut self.children, turn, target)
+    }
 }
 
 fn restore(place: Place<'_>, entry: Entry) {

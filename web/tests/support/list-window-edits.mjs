@@ -214,7 +214,7 @@ export function registerWindowEdits(options) {
       };
       await check();
       expect(await rejectionMessage(check(html => once(html,
-        'changed=!row.windowDraft||model!==(node.model??node.defaultValue)', 'changed=true'))))
+        'node.model!==value', 'true'))))
         .toMatch('an equal bound value preserves the draft and caret');
     });
     test(`${mode} unread text in a nested list takes the window default`, async () => {

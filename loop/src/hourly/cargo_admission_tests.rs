@@ -278,16 +278,6 @@ fn cargo_output_selectors_used_by_hourly_rows_are_admitted() {
             0,
         ),
         (
-            &["ibex-sqlite"],
-            "cargo test --help --manifest-path vendor/ibex/crates/ibex2-sqlite/Cargo.toml --target-dir target/ibex2-sqlite",
-            0,
-        ),
-        (
-            &["copied/runner.toml#copy[6].verification[2]"],
-            r#"CARGO_TARGET_DIR="$fixture/install-target" cargo build --help --manifest-path "$fixture/Cargo.toml""#,
-            0,
-        ),
-        (
             &["copied/runner.toml#copy[5].verification[1]", "copied/semantics.toml#copy[0]", "copied/semantics.toml#check[1]"],
             r#"CARGO_TARGET_DIR="$PWD/target/vm-extract.fixture/target" cargo build --help"#,
             0,

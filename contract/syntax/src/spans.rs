@@ -26,6 +26,7 @@ impl<T: VisitSpans> VisitSpans for Vec<T> {
         }
     }
 }
+
 impl<T: VisitSpans> VisitSpans for Option<T> {
     fn visit_spans(&mut self, visit: &mut impl FnMut(&mut Span)) {
         if let Some(item) = self {
@@ -33,6 +34,7 @@ impl<T: VisitSpans> VisitSpans for Option<T> {
         }
     }
 }
+
 impl<T: VisitSpans> VisitSpans for Box<T> {
     fn visit_spans(&mut self, visit: &mut impl FnMut(&mut Span)) {
         (**self).visit_spans(visit);
@@ -81,13 +83,13 @@ leaves!(
     u32,
     usize,
     BinOp,
+    IdCarrier,
     StateComparison,
     UnOp,
     TaskKind,
     MutationMode,
     TapForm,
     PropertyKind,
-    PropertyForm,
     ParamValue,
     ModuleKind,
     Consequence,
@@ -107,7 +109,7 @@ macro_rules! structs {
 }
 structs! {
     NameSpans { extents, names, sources, expressions }
-    File { names, routes, uses, fonts, sounds, shapes, styles, decorations, decoration_scopes, atoms, atom_scopes, keyframes, timelines, color_profiles, theme, design, package_designs, library, library_packages, fns, sources, modules, tests, properties, launch, components, members, deferred }
+    File { names, routes, uses, fonts, sounds, shapes, enums, styles, decorations, decoration_scopes, atoms, atom_scopes, keyframes, timelines, color_profiles, theme, design, package_designs, library, library_packages, fns, sources, modules, tests, properties, launch, components, members, deferred }
     KeyframesDecl { name, frames, span }
     TimelineDecl { name, span }
     ColorProfileDecl { name, attrs, span }
@@ -131,9 +133,13 @@ structs! {
     UseName { name, alias, span }
     StyleDecl { name, attrs, span }
     ShapeDecl { name, fields, span }
+    EnumDecl { name, variants, span }
+    VariantDecl { name, fields, span }
+    EnumMatchArm { qualifier, variant, bindings, body, span }
     Field { name, ty, span }
     Component { name, props, injects, provides, slot, states, persist, derives, resources,
-        mutations, actions, tools, tasks, sequences, view, params, anatomy, members, span }
+        mutations, actions, tools, requires, properties, tasks, sequences, view, params, anatomy, members, span }
+    RequiresClause { expr, span }
     Tool { name, consequence, additive, idempotent, closed, description, action, returns, fails,
         available, span }
     Members { lines, props, outer }
@@ -154,7 +160,7 @@ structs! {
     Placeholder { source, args, span }
     MutationDecl { name, shape, mode, refreshes, then, span }
     Param { name, ty, span }
-    Action { name, params, body, span }
+    Action { name, params, requires, body, span }
     Task { name, kind, gate, key, timer, options, span }
     Attr { name, value, span, written }
 }
@@ -232,7 +238,7 @@ record_variants! {
 impl VisitSpans for TypeExpr {
     fn visit_spans(&mut self, visit: &mut impl FnMut(&mut Span)) {
         match self {
-            Self::Enum(_, span) | Self::Named(_, span) => visit(span),
+            Self::Enum(_, span) | Self::Id(_, _, span) | Self::Named(_, span) => visit(span),
             Self::Option(inner, span)
             | Self::List(inner, span)
             | Self::BoundedList(inner, _, span) => {
@@ -242,6 +248,7 @@ impl VisitSpans for TypeExpr {
         }
     }
 }
+
 impl VisitSpans for TemplatePart {
     fn visit_spans(&mut self, visit: &mut impl FnMut(&mut Span)) {
         match self {
@@ -250,6 +257,7 @@ impl VisitSpans for TemplatePart {
         }
     }
 }
+
 impl VisitSpans for Expr {
     fn visit_spans(&mut self, visit: &mut impl FnMut(&mut Span)) {
         match self {
@@ -270,11 +278,16 @@ impl VisitSpans for Expr {
             Self::NamedArg(_, inner, span)
             | Self::Some(inner, span)
             | Self::Member(inner, _, span)
-            | Self::Unary(_, inner, span) => {
+            | Self::Unary(_, inner, span)
+            | Self::ParseId {
+                expr: inner, span, ..
+            } => {
                 inner.visit_spans(visit);
                 visit(span);
             }
-            Self::Call(_, args, span) | Self::List(args, span) => {
+            Self::Call(_, args, span)
+            | Self::List(args, span)
+            | Self::EnumVariant { args, span, .. } => {
                 args.visit_spans(visit);
                 visit(span);
             }
@@ -299,6 +312,15 @@ impl VisitSpans for Expr {
                 subject.visit_spans(visit);
                 some.visit_spans(visit);
                 none.visit_spans(visit);
+                visit(span);
+            }
+            Self::EnumMatch {
+                subject,
+                arms,
+                span,
+            } => {
+                subject.visit_spans(visit);
+                arms.visit_spans(visit);
                 visit(span);
             }
             Self::Let {
@@ -369,6 +391,14 @@ impl Step {
             | Step::ExpectRequest { span, .. }
             | Step::ExpectNoRequests { span }
             | Step::ExpectNoFailures { span } => *span,
+        }
+    }
+}
+
+impl VisitSpans for PropertyForm {
+    fn visit_spans(&mut self, visit: &mut impl FnMut(&mut Span)) {
+        if let PropertyForm::Expr(expr) = self {
+            expr.visit_spans(visit);
         }
     }
 }

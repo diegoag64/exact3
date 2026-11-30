@@ -16,10 +16,13 @@
 # Omit route instance and frame code that the plan cannot reach.
 # The continuation carries timer deadlines and waits for each template before committing the entry.
 # The shared continuation adds cancelled composition settlement for the contact form.
-"@continuation" = { raw = 30315, brotli = 9384 }
+# S2 unifies control writing on /form and the continuation.
+# The form route has a control that writes, so the continuation carries the single control
+# writer in place of the row text writer: +3246 raw, +951 Brotli.
+"@continuation" = { raw = 33561, brotli = 10335 }
 "counter" = { raw = 8531, brotli = 1673 }
 "docs" = { raw = 49320, brotli = 11262 }
-"form" = { raw = 9344, brotli = 1884 }
+"form" = { raw = 9354, brotli = 1890 }
 "live" = { raw = 9341, brotli = 1830 }
 "marketing" = { raw = 9015, brotli = 1795 }
 "notfound" = { raw = 8470, brotli = 1634 }

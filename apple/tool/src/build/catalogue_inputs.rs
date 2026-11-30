@@ -38,7 +38,7 @@ fn declared_sources(package: &str) -> &'static [&'static str] {
             "contract/reference/docs/recipes",
             "contract/reference/operations.txt",
             "kernel/tables/schema.json",
-            "vendor/ibex/crates/ibex2/src/bindings/storage.d.ts",
+            "data/storage.d.ts",
         ],
         _ => &[],
     }

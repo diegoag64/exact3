@@ -348,7 +348,9 @@ impl<F: FileLayer> Reader<'_, F> {
             let key = u16::from_le_bytes([header[0], header[1]]) as usize;
             let value = u32_at(&header, 2).filter(|&length| length != u32::MAX);
             let value = value.map(|length| length as usize);
-            let size = key + value.unwrap_or(0);
+            let Some(size) = key.checked_add(value.unwrap_or(0)) else {
+                return Ok(false);
+            };
             left -= ENTRY_HEADER;
             if size > left {
                 return Ok(false);

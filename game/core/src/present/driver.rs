@@ -34,8 +34,8 @@ pub(crate) fn present(
         .find(|(n, dep)| {
             scopes.count(|c| c.visited += 1);
             match *dep {
-                Dep::Row(c, i) => w.store.columns()[c].row_marked(i, scopes.since),
-                Dep::Column(c) => w.store.columns()[c].any_marked(scopes.since),
+                Dep::Row(c, i) => w.store.column_row_marked(c, i, scopes.since),
+                Dep::Column(c) => w.store.column_any_marked(c, scopes.since),
                 Dep::Resource(c) => w.resources.marked(c, scopes.since),
                 #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
                 Dep::Look(row, key) => scopes.look_changed.contains(&(row, key)),
@@ -122,8 +122,12 @@ pub(crate) fn present(
     };
     if !all && p.scopes.fault(PresentFault::GatherUnscoped) {
         let mut targets = Vec::new();
-        for column in w.store.columns() {
-            targets.extend(column.marked(p.scopes.since.0).map(|(i, _)| i));
+        for slot in 0..w.store.columns().len() {
+            targets.extend(
+                w.store
+                    .column_marked(slot, p.scopes.since.0)
+                    .map(|(i, _)| i),
+            );
         }
         p.order(&mut targets);
         p.scopes.count(|c| c.gathered += targets.len() as u64);

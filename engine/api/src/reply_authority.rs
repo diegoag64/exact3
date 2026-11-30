@@ -1,6 +1,6 @@
 //! Authority for one-shot work issued by a running engine (LLP 1172.005 E11).
 use crate::Construction;
-use exact_model::{CapabilityInfo, Kind, Ticket, Verdict};
+use exact_model::{CapabilityInfo, Class, Kind, Recovery, Ticket, Verdict};
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,6 +33,28 @@ impl ReplyEpoch {
         ticket: Ticket,
         owner: u64,
     ) -> (CapabilityInfo, ReplyStamp) {
+        self.issue_kind(session, ticket, owner, Kind::OneShot)
+    }
+
+    /// Mint a durable capability for an owner supplied by an allocator that never reuses
+    /// its leases (LLP 1177 §5, LLP 1172.008 E9).
+    pub fn issue_durable(
+        &mut self,
+        session: u64,
+        ticket: Ticket,
+        owner: u64,
+        recovery: Recovery,
+    ) -> (CapabilityInfo, ReplyStamp) {
+        self.issue_kind(session, ticket, owner, Kind::Durable(recovery))
+    }
+
+    fn issue_kind(
+        &mut self,
+        session: u64,
+        ticket: Ticket,
+        owner: u64,
+        kind: Kind,
+    ) -> (CapabilityInfo, ReplyStamp) {
         let construction = self.construction(session);
         (
             CapabilityInfo {
@@ -40,7 +62,7 @@ impl ReplyEpoch {
                 session,
                 generation: construction.generation,
                 owner,
-                kind: Kind::OneShot,
+                kind,
             },
             construction.stamp,
         )
@@ -93,6 +115,21 @@ impl ReplyEpoch {
             Some((_, status)) => status,
             None => Verdict::UnknownCapability,
         }
+    }
+
+    /// Admit a durable completion. Refuses non-durable capabilities before touching the
+    /// ticket table, then enforces `(session, generation, stamp, owner)` authority.
+    pub fn admit_durable(
+        &self,
+        session: u64,
+        info: &CapabilityInfo,
+        stamp: &ReplyStamp,
+        issued: impl FnOnce(Ticket) -> Option<(u64, Verdict)>,
+    ) -> Verdict {
+        if info.class() != Class::Durable {
+            return Verdict::CommitRefused;
+        }
+        self.admit(session, info, stamp, issued)
     }
 
     #[doc(hidden)]

@@ -8,6 +8,9 @@ private func cssPolicy(_ view: UIView) -> (SessionView, UInt32)? {
     var host = v as? SessionView
     if let box = v as? SceneBox { host = box.host }
     if let scroll = v as? SceneScroll { host = scroll.host }
+    #if NAVIGATION || ALERTS
+      if let content = v as? SceneContent { host = content.host }
+    #endif
     #if BUTTON
       if let button = v as? SceneButton { host = button.host }
     #endif

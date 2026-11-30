@@ -1,0 +1,10 @@
+[package]
+name = "exact-hermes-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+links = "exact_hermes_thin"
+publish = false
+
+[build-dependencies]
+cc = "1"

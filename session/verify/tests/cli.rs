@@ -208,9 +208,13 @@ fn seeded_lost_clear_replays_each_edit_and_reports_the_missing_patch() {
     let app = Copy::of("../../apps/notes", "lost-clear");
     let good = run(&app.0, &["verify"]);
     assert_eq!(
-        good["result"]["verdict"], "verified (hostless): 8 held, 0 false, 2 unknown",
+        good["result"]["verdict"], "incomplete (hostless): 8 held, 0 false, 2 unknown",
         "{good:#}"
     );
+    assert_eq!(good["result"]["execution"], "zero-defects");
+    assert_eq!(good["result"]["coverage"], "incomplete");
+    assert_eq!(good["exit_code"], 1);
+    assert_eq!(good["findings"][0]["id"], "verify.incomplete");
 
     let bounded = run(&app.0, &["verify", "--depth", "2"]);
     let bounded = &bounded["result"]["properties"];
@@ -220,7 +224,7 @@ fn seeded_lost_clear_replays_each_edit_and_reports_the_missing_patch() {
 
     let source = app.0.join("app.contract");
     let good = std::fs::read_to_string(&source).unwrap();
-    let guard = "if openId != \"\" and (draftOf == openId or loaded)";
+    let guard = "if isOpen and (hasDraft or loaded)";
     assert!(good.contains(guard));
     std::fs::write(source, good.replace(guard, &format!("{guard} and title != \"\""))).unwrap();
     let envelope = run(&app.0, &["verify"]);

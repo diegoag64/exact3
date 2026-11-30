@@ -128,7 +128,7 @@
 "linker-synthesized" = 40411 # why: Sibling ordering stops at each node that owns a view, so a view inside a mounted child is not re-added when the container orders its children.
 "resource:Info.plist" = 1312
 "resource:fixtures.json" = 2
-"resource:hello.plan" = 4669 # The save guard checks resource status, note identity and draft ownership before sending a rename.
+"resource:hello.plan" = 4969 # enum Draft and Id<Note> replace the split draft/draftOf shadow slots while preserving the save guard.
 "rust-unnamed-data" = 560224 # why: A session forgets the turn records behind the newest unless a reader holds them, and a written value is encoded only when a record is exported.
 "rust:___rust" = 472
 "rust:addr2line" = 10620

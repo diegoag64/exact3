@@ -5,12 +5,12 @@ use exact_engine_interim::{Calling, DEFAULT_VIEWPORT, Lifecycle, Links};
 use exact_explore_runner::{HostPolicy, Prepared};
 use exact_model::{PressMode, fixtures::Fixture};
 
-use crate::Subject;
+use crate::{Boundary, Subject};
 
 type ClockOnly = Calling<CapturedAppSources<true, true>>;
 pub type Shipping = Lifecycle<ClockOnly>;
 
-pub(crate) fn open(plan: &[u8], session: u64) -> Shipping {
+pub fn open(plan: &[u8], session: u64) -> Shipping {
     Lifecycle::select(open_clock(plan, session))
 }
 
@@ -127,5 +127,13 @@ impl Harness {
 
     pub fn clock_subject(&self, mode: PressMode) -> Subject<'_, ClockOnly> {
         Subject::open(self, mode, open_clock, None)
+    }
+
+    pub fn subject_with<E: Boundary>(
+        &self,
+        mode: PressMode,
+        build: fn(&[u8], u64) -> E,
+    ) -> Subject<'_, E> {
+        Subject::open(self, mode, build, None)
     }
 }

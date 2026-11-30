@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// A face's colour that is no colour (LLP 1045.000 D2), as written; `then`
+/// says what is drawn instead.
+pub(crate) fn invalid_face(view: ViewId, text: String, then: &str) -> String {
+    let shown = serde_json::Value::String(text);
+    format!("view {view}: invalid atomFaces colour {shown}; {then}")
+}
+
 /// The journal line for a value a row refused.
 pub(super) fn invalid(view: ViewId, row: &str, value: &Value) -> String {
     use exact_kernel::svg::length::{AttributeLength, ATTRIBUTE_LENGTH_DIAGNOSTIC};

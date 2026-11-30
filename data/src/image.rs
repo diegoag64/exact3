@@ -18,6 +18,8 @@ use std::time::Instant;
 mod apple;
 pub mod edit;
 pub mod platform;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod work;
 pub use edit::{Edit, Metadata, Transform};
 
 /// Whether this process has an image codec: Apple's, or one a host installed.

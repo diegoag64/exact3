@@ -19,6 +19,8 @@ export class Node {
   insertBefore(n,cursor){n.remove();n.parentElement=this;const i=this.children.indexOf(cursor);if(i<0)this.children.push(n);else this.children.splice(i,0,n);}
   remove(){if(this.parentElement){const a=this.parentElement.children;a.splice(a.indexOf(this),1);this.parentElement=null;}}
   contains(n){return n===this||this.children.some(c=>c.contains(n));}
+  // No node of this carrier is disabled or inert, which is all the control door asks.
+  matches(){return false;}
   querySelectorAll(selector){const rows=[];const visit=n=>{if(selector==='[data-k]'?n.dataset.k!==undefined:selector.includes('^=')?n.dataset.testid?.startsWith('row-'):n.dataset.testid===selector.match(/=(?:"|')?([^\]"']+)/)?.[1])rows.push(n);n.children.forEach(visit);};this.children.forEach(visit);return rows;}
   querySelector(selector){return this.querySelectorAll(selector)[0]??null;}
   focus(){this.document.activeElement=this;}
@@ -33,7 +35,7 @@ export async function compare(payload,mutate=s=>s){
   const original=payload.html,html=mutate(original);assert.ok(html,'mutation publication is awaiting');
   if(mutate.seed)assert.notEqual(html,original,`${mutate.seed}: artifact must change`);
   const document={createElement(tag){return new Node(tag,this)},activeElement:null};
-  const root=document.body=new Node('body',document);document.currentScript={parentElement:root};
+  const root=document.body=new Node('body',document);document.currentScript={parentElement:root,remove(){}};
   document.querySelector=s=>root.querySelector(s);document.querySelectorAll=s=>root.querySelectorAll(s);
   const events=new Map(),tasks=new Map(),fetches=[],hooks=[];let taskId=0,clock=0;
   const context=vm.createContext({document,console,crypto,AbortController,DOMException,structuredClone,

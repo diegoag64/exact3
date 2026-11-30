@@ -109,12 +109,17 @@ impl Devices {
                     cancel.phase = Phase::Cancel;
                     K::Pointer(cancel)
                 }
+                K::Pointer(p) if to[0] != 0.0 => {
+                    self.hub.let_go_contact(player, p.view);
+                    continue;
+                }
                 _ => continue,
             };
             self.out.push(InputEvent { at, player, kind });
         }
-        let hub = &self.hub;
-        self.held.retain(|held| held.kept(hub));
+        let (hub, as_read) = (&self.hub, self.seeded(Seed::ContactResumedAsRead));
+        self.held
+            .retain(|held| held.kept(hub) || (as_read && matches!(held, Held::Contact(_))));
     }
 
     fn connect(&mut self, id: ConnectionId, device: Device, player: Player, at: Tick) {
@@ -168,7 +173,13 @@ impl Devices {
             return;
         };
         self.read(*pointer);
-        let at = self.held.iter().position(|h| matches!(h, Held::Contact(_)));
+        // A contact belongs to its view; the seed that lets another view's
+        // event through lets it reach the contact too.
+        let any = self.seeded(Seed::ForeignContact);
+        let at = self
+            .held
+            .iter()
+            .position(|h| matches!(h, Held::Contact(c) if any || c.view == pointer.view));
         let pressed = self.seeded(Seed::ContactKeepsPress);
         match (at, pointer.phase) {
             (None, Phase::Down) => self.held.push(Held::Contact(*pointer)),
@@ -495,9 +506,10 @@ impl Session {
             }
             let other = matches!(held.first(), Some(Held::Bindings(d)) if *d != rules.digest);
             if other && !rules.seeded(Seed::ResumeIgnoresBindings) {
-                let contact = held.iter().find(|h| matches!(h, Held::Contact(_)));
-                if let Some(Held::Contact(pointer)) = contact {
-                    rules.read(*pointer);
+                for held in &held {
+                    if let Held::Contact(pointer) = held {
+                        rules.read(*pointer);
+                    }
                 }
                 rules.restart(at, rules.pads(), false);
             } else {

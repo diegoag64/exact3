@@ -421,17 +421,24 @@ component App
     }
     assert_eq!(r.seq_range(), None, "nothing is reported while unmeasured");
     let perf = |r: &Runner<Rows>| exact_runner::agent::handle(r, r#"{"op":"perf"}"#);
-    r.measure_later(None);
+    let dev = Some(r#"{"embedded":{"trust":"development"}}"#);
+    let dev_auth = exact_runner::delivery::BuildAuthority::development_linked();
+    // Production default refuses even when compat claims development trust.
+    r.measure_later(dev);
+    assert!(perf(&r).contains("production trust"), "{}", perf(&r));
+    r.measure_later_with_authority(dev, dev_auth);
     assert!(
         perf(&r).contains("not measured until first asked"),
         "{}",
         perf(&r)
     );
-    r.measure_later(Some(r#"{"embedded":{"trust":"production"}}"#));
+    r.measure_later_with_authority(None, dev_auth);
     assert!(perf(&r).contains("production trust"), "{}", perf(&r));
-    r.measure_later(None);
+    r.measure_later_with_authority(Some(r#"{"embedded":{"trust":"production"}}"#), dev_auth);
+    assert!(perf(&r).contains("production trust"), "{}", perf(&r));
+    r.measure_later_with_authority(dev, dev_auth);
     let asked = r.seq();
-    r.measure_from_now(None, false);
+    r.measure_from_now_with_authority(dev, dev_auth, false);
     assert_eq!(
         r.seq_range(),
         None,
@@ -442,7 +449,7 @@ component App
     assert!(perf(&r).contains("\"sites\""), "{}", perf(&r));
     r.act("step", vec![]).unwrap();
     let reported = r.seq() - 1;
-    r.measure_from_now(None, false);
+    r.measure_from_now_with_authority(dev, dev_auth, false);
     assert_eq!(
         r.seq_range(),
         Some((reported + 1, r.seq())),
@@ -451,7 +458,7 @@ component App
 }
 
 /// LLP 1133.003 §9: `perf streams` is a development build's read, refused
-/// under production trust as `perf` is, and answered otherwise.
+/// under production trust (or absent compat metadata) as `perf` is, and answered otherwise.
 #[test]
 fn perf_streams_is_refused_under_production_trust() {
     let mut r = boot("component App\n  view\n    text \"x\"\n");
@@ -462,7 +469,17 @@ fn perf_streams_is_refused_under_production_trust() {
         ))
         .unwrap()
     };
-    r.measure_later(Some(r#"{"embedded":{"trust":"production"}}"#));
+    let dev_auth = exact_runner::delivery::BuildAuthority::development_linked();
+    r.measure_later(Some(r#"{"embedded":{"trust":"development"}}"#));
+    let prod_refused = streams(&r);
+    assert!(
+        prod_refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("production trust"),
+        "{prod_refused}"
+    );
+    r.measure_later_with_authority(Some(r#"{"embedded":{"trust":"production"}}"#), dev_auth);
     let refused = streams(&r);
     assert!(
         refused["error"]
@@ -471,7 +488,7 @@ fn perf_streams_is_refused_under_production_trust() {
             .contains("production trust"),
         "{refused}"
     );
-    r.measure_later(None);
+    r.measure_later_with_authority(Some(r#"{"embedded":{"trust":"development"}}"#), dev_auth);
     let answered = streams(&r);
     assert_eq!(answered["streamTiming"]["measuring"], true, "{answered}");
 }

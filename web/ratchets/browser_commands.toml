@@ -1,4 +1,4 @@
-# Dialog effect validation and release are linked only by a reached command.
+# Dialog effect validation, pre-commit open, popover-stack/focus rollback, and post-commit focus reconcile are linked only by a reached command (LLP 1194 S2).
 [browser_commands]
-raw = 354
-brotli = 197
+raw = 2518
+brotli = 899

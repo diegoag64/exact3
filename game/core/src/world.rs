@@ -45,7 +45,8 @@ pub struct World {
 }
 
 impl World {
-    pub(crate) fn new(schema: Rc<Schema>, store: Store, seed: u64) -> World {
+    pub(crate) fn new(schema: Rc<Schema>, mut store: Store, seed: u64) -> World {
+        crate::pose::bind_fallback(&mut store);
         World {
             scratch: Default::default(),
             resources: Resources::new(&schema),

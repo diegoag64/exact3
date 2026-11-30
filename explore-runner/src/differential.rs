@@ -137,8 +137,14 @@ pub fn replay<S: Observed>(p: &Prepared, schedule: &Schedule, report: &mut Repor
                 return;
             }
         };
-        let mut left = shell.actual_subject().unwrap().snapshot(p.plan());
-        let mut right = runner.actual_subject().unwrap().snapshot(p.plan());
+        let mut left = shell.actual_subject().map_or_else(
+            || Snapshot::from([("ended".into(), "true".into())]),
+            |s| s.snapshot(p.plan()),
+        );
+        let mut right = runner.actual_subject().map_or_else(
+            || Snapshot::from([("ended".into(), "true".into())]),
+            |s| s.snapshot(p.plan()),
+        );
         let cancelled_a = shell.take_cancelled();
         let cancelled_b = runner.take_cancelled();
         for (out, verdict, released, cancelled) in [

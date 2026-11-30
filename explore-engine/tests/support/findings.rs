@@ -3,7 +3,7 @@
 pub mod press;
 
 use exact_explore::{Failure, Law, replay};
-use exact_explore_engine::{Harness, Subject};
+use exact_explore_engine::{Boundary, Harness, Shipping, Subject};
 use exact_explore_runner::CannotTake;
 use exact_model::{
     Answer, Call, Command, Completion, DoorSubject, Life, Model, Observation, OwnerKind, PressMode,
@@ -338,7 +338,14 @@ pub fn presses(command: &Command) -> bool {
 /// The shared laws also run a press schedule under a posted-press host, where
 /// the press queues. They replay it when that host takes every step.
 pub fn replayed(harness: &Harness, commands: &[Command]) -> bool {
-    let mut posted = harness.subject(PressMode::Posted);
+    replayed_on(&|mode| harness.subject(mode), commands)
+}
+
+pub fn replayed_on<'a, E: Boundary>(
+    open: &impl Fn(PressMode) -> Subject<'a, E>,
+    commands: &[Command],
+) -> bool {
+    let mut posted = open(PressMode::Posted);
     !commands.iter().any(presses)
         || commands
             .iter()
@@ -355,13 +362,31 @@ pub fn checked_subject<'a>(
     inspect_subject(harness, schedule, |_, _, _, _| {})
 }
 
+/// `checked_subject` over any engine behind the boundary: `open` builds the subject for a press mode.
+#[allow(dead_code)]
+pub fn checked_subject_on<'a, E: Boundary>(
+    open: &impl Fn(PressMode) -> Subject<'a, E>,
+    schedule: &Schedule,
+) -> Result<(Option<Failure>, Subject<'a, E>), (usize, CannotTake)> {
+    inspect_subject_on(open, schedule, |_, _, _, _| {})
+}
+
 #[allow(dead_code)] // The search inspects the actual verdict before shared law replay.
 pub fn inspect_subject<'a>(
     harness: &'a Harness,
     schedule: &Schedule,
-    mut inspect: impl FnMut(usize, &Observation, &Subject<'a>, Verdict),
+    inspect: impl FnMut(usize, &Observation, &Subject<'a>, Verdict),
 ) -> Result<(Option<Failure>, Subject<'a>), (usize, CannotTake)> {
-    let mut subject = harness.subject(PressMode::Synchronous);
+    inspect_subject_on(&|mode| harness.subject(mode), schedule, inspect)
+}
+
+#[allow(dead_code)]
+pub fn inspect_subject_on<'a, E: Boundary>(
+    open: &impl Fn(PressMode) -> Subject<'a, E>,
+    schedule: &Schedule,
+    mut inspect: impl FnMut(usize, &Observation, &Subject<'a, E>, Verdict),
+) -> Result<(Option<Failure>, Subject<'a, E>), (usize, CannotTake)> {
+    let mut subject = open(PressMode::Synchronous);
     let mut failure = None;
     for (index, command) in schedule.commands.iter().enumerate() {
         let before = subject.observe();
@@ -395,17 +420,17 @@ pub fn inspect_subject<'a>(
             });
         }
     }
-    if failure.is_none() && replayed(harness, &schedule.commands) {
-        failure = replay(&|mode| Laws(harness.subject(mode), vec![]), schedule);
+    if failure.is_none() && replayed_on(open, &schedule.commands) {
+        failure = replay(&|mode| Laws(open(mode), vec![]), schedule);
     }
     Ok((failure, subject))
 }
 
 // The shared transport law uses Dropped for a successful withdrawal. Only an observed
 // cancellation or disarmed wake provides that evidence; callers see the control's verdict.
-struct Laws<'a>(Subject<'a>, Vec<exact_model::Record>);
+struct Laws<'a, E: Boundary = Shipping>(Subject<'a, E>, Vec<exact_model::Record>);
 
-impl DoorSubject for Laws<'_> {
+impl<E: Boundary> DoorSubject for Laws<'_, E> {
     fn step(&mut self, command: Command) -> exact_model::Response {
         let mut response = self.0.step(command);
         if self.0.cancelled_work() {

@@ -106,6 +106,19 @@ impl Snapshot {
         self.authored_inert != 0
     }
 
+    /// Whether this revision carries any platform-covered side rows.
+    #[inline]
+    pub fn has_covered(&self) -> bool {
+        #[cfg(exact_native)]
+        {
+            !Covered::of(&self.sides).is_empty()
+        }
+        #[cfg(not(exact_native))]
+        {
+            false
+        }
+    }
+
     pub(crate) fn put_item(&mut self, item: Item) {
         let inert = item.node.flags & flag::AUTHOREDINERT != 0;
         let previous = self.items.insert(item.node.node, item);

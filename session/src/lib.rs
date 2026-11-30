@@ -19,6 +19,7 @@ macro_rules! pick {
     }};
 }
 
+mod abandoned;
 #[doc(hidden)]
 pub mod authored;
 mod board;
@@ -47,7 +48,8 @@ pub use hosts::Hosts;
 /// states, the receipt as a handle's verdict. It
 /// is given nothing of the session's own state, so a walk cannot move its checkpoint.
 /// `exact-session` links the walk; a session started without one refuses `verify` by name.
-pub type Verifier = Arc<dyn Fn(&Path, Option<u32>, Option<u64>) -> api::OpenVerdict + Send + Sync>;
+pub type Verifier =
+    Arc<dyn Fn(&Path, Option<u32>, Option<u64>, Option<String>) -> api::OpenVerdict + Send + Sync>;
 
 /// A carrier bound to one app; `Hosts::carrier` uses the shared host launch type.
 pub type Launch = Box<dyn Fn(&Path) -> Result<Box<dyn exact_session_host::Host>, String> + Send>;
@@ -938,13 +940,22 @@ fn serve<E: Carries + Resolved + Provenance>(
             Ok(Msg::Verified(handle, verdict, finished)) => {
                 handles.finish(&handle, verdict, finished)
             }
-            Ok(Msg::Call(seq, Ok(Op::StartVerify { depth, states }), tell)) => {
+            Ok(Msg::Call(
+                seq,
+                Ok(Op::StartVerify {
+                    depth,
+                    states,
+                    merge,
+                }),
+                tell,
+            )) => {
                 let app = state.app.as_deref();
                 let verify = handles::Verify {
                     app,
                     dir: hosts.dir(),
                     depth,
                     states,
+                    merge,
                 };
                 let result = handles.verify(verifier.as_ref(), verify, hosts.owner());
                 let _ = tell.send(reply(
@@ -1130,21 +1141,34 @@ fn serve<E: Carries + Resolved + Provenance>(
             let moved = current != observed;
             let now = Instant::now();
             waiting.retain_mut(|w| {
+                if let Some(host) = w.host.as_deref() {
+                    if let Some(busy) = handles.blocked_host(host) {
+                        if w.by > now {
+                            return true;
+                        }
+                        let _ = w.tell.send(reply(hosts.checkpoint(host), w.seq, Err(busy)));
+                        return false;
+                    }
+                }
                 if w.asked && !moved && w.by > now {
                     return true;
                 }
                 w.asked = true;
                 let held = match &w.host {
-                    None => state.holds(&w.until),
+                    None => match state.holds(&w.until) {
+                        Ok(seen) => hosts::Hold::Met(seen),
+                        Err(last) => hosts::Hold::Pending(last),
+                    },
                     Some(host) => hosts.holds(host, &w.until),
                 };
                 let answer = match held {
-                    Ok(seen) => Ok(api::Answer::Held(seen)),
-                    Err(last) if w.by <= now => {
+                    hosts::Hold::Met(seen) => Ok(api::Answer::Held(seen)),
+                    hosts::Hold::Refused(refused) => Err(refused),
+                    hosts::Hold::Pending(last) if w.by <= now => {
                         let message = format!("not within the bound; last seen: {last}");
                         Err(Refused::new(Code::Missed, message))
                     }
-                    Err(_) => return true,
+                    hosts::Hold::Pending(_) => return true,
                 };
                 let checkpoint =
                     (w.host.as_deref()).map_or_else(|| state.checkpoint(), |h| hosts.checkpoint(h));
@@ -1278,13 +1302,31 @@ pub fn interim_for(app: &Path, dir: &Path) -> impl Fn() -> Result<Interim, Strin
     interim_for_with(app, dir, None)
 }
 
+/// Mint a non-zero session identity for a host capture directory, kept across candidate
+/// rebuilds of that host so old capabilities remain distinguishable as stale generations.
+pub fn session_identity(dir: &Path) -> u64 {
+    let dir = digest(0, dir.as_os_str().as_encoded_bytes());
+    let now = format!("{:?}", (std::process::id(), SystemTime::now()));
+    (digest(dir, now.as_bytes()) >> 1) | 1
+}
+
 /// An engine maker whose compile and checkpoint replay run on a private capture.
 pub fn interim_for_capture(
     app: &Path,
     dir: &Path,
     host: &'static str,
 ) -> impl Fn() -> Result<Interim, String> + Send {
-    interim_for_with(app, dir, Some(host))
+    interim_for_session(app, session_identity(dir), Some(host))
+}
+
+/// [`interim_for_capture`] reusing an existing capture's session identity across candidate
+/// launches.
+pub fn interim_for_capture_session(
+    app: &Path,
+    session: u64,
+    host: &'static str,
+) -> impl Fn() -> Result<Interim, String> + Send {
+    interim_for_session(app, session, Some(host))
 }
 
 fn interim_for_with(
@@ -1292,9 +1334,14 @@ fn interim_for_with(
     dir: &Path,
     host: Option<&'static str>,
 ) -> impl Fn() -> Result<Interim, String> + Send {
-    let dir = digest(0, dir.as_os_str().as_encoded_bytes());
-    let now = format!("{:?}", (std::process::id(), SystemTime::now()));
-    let session = (digest(dir, now.as_bytes()) >> 1) | 1;
+    interim_for_session(app, session_identity(dir), host)
+}
+
+fn interim_for_session(
+    app: &Path,
+    session: u64,
+    host: Option<&'static str>,
+) -> impl Fn() -> Result<Interim, String> + Send {
     let app = app.join("app.contract");
     move || {
         let compiled = exact_engine_interim::Compiled::with_refusal(&app, |error| {

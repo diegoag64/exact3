@@ -58,6 +58,20 @@ pub(crate) fn extended(plan: &Plan) -> bool {
         || plan.mutations.iter().any(|m| rich(plan, m.ty))
         || plan.fetches.iter().any(|f| !plan.str(f.pointer).is_empty())
 }
+pub(crate) fn has_record(plan: &Plan) -> bool {
+    fn contains(plan: &Plan, ty: TypesId, depth: usize) -> bool {
+        if depth > 64 {
+            return false;
+        }
+        let row = plan.type_(ty);
+        match form(row.kind) {
+            Form::Record => true,
+            Form::Option | Form::List => row.elem.is_some_and(|e| contains(plan, e, depth + 1)),
+            _ => false,
+        }
+    }
+    plan.resources.iter().any(|r| contains(plan, r.ty, 0))
+}
 pub(crate) fn decode(plan: &Plan, ty: TypesId, value: &str, path: Option<&str>) -> Checked<String> {
     fn at(
         plan: &Plan,
@@ -104,6 +118,14 @@ pub(crate) fn decode(plan: &Plan, ty: TypesId, value: &str, path: Option<&str>) 
                 )
             }
             Form::Record => {
+                let structured = transactional(plan) || plan.facts.development;
+                if !strict && row.fields.is_empty() {
+                    return Ok(if structured {
+                        format!("(v=>{{if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+(Array.isArray(v)?'an array':v===null?'null':typeof v));return []}})({value})")
+                    } else {
+                        format!("record({value},[])")
+                    });
+                }
                 let fields = row
                     .fields
                     .iter()
@@ -118,21 +140,26 @@ pub(crate) fn decode(plan: &Plan, ty: TypesId, value: &str, path: Option<&str>) 
                                 child(f.ty, "v", field.as_deref())?,
                                 plan.type_(f.ty).kind == TypeKind::Option
                             ))
-                        } else if transactional(plan) {
+                        } else if structured {
                             Ok(format!(
                                 "field({value},{name},v=>{})",
                                 child(f.ty, "v", field.as_deref())?
                             ))
                         } else {
-                            child(f.ty, &format!("{value}[{name}]"), field.as_deref())
+                            Ok(format!(
+                                "[{name},v=>{}]",
+                                child(f.ty, "v", field.as_deref())?
+                            ))
                         }
                     })
                     .collect::<Checked<Vec<_>>>()?
                     .join(",");
                 if strict {
                     format!("$record({value},[{fields}])")
-                } else {
+                } else if structured {
                     format!("[{fields}]")
+                } else {
+                    format!("record({value},[{fields}])")
                 }
             }
             Form::Refused(why) => return Err(why.into()),
@@ -328,6 +355,7 @@ pub(crate) fn wire(
     }
     runtime = crate::active::events::replace_once(&runtime, GATES_END, "")?;
     runtime = platform_wire(plan, runtime)?;
+    runtime = crate::mutation::guard_gates(plan, runtime, keyed(plan))?;
     let operations = graphql(plan).map(quote).collect::<Vec<_>>();
     if !operations.is_empty() {
         // A GraphQL service reports a failed operation in the reply's `errors`, often with

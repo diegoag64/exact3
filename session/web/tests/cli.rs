@@ -393,7 +393,7 @@ fn state_wait_rows_web() {
         words.extend(["--state", expression, "--within", "0"]);
         exact(&app, &words).unwrap()
     };
-    let held = wait(Some("web"), "draft == \"\"");
+    let held = wait(Some("web"), "draft == Draft.Clean");
     eprintln!("Chrome state hold: {held}");
     assert_eq!(held["verdict"], "pass", "{held}");
     for expression in ["draft", "undeclaredName == true", "title == \"\""] {
@@ -405,19 +405,26 @@ fn state_wait_rows_web() {
         exact(&app, &["type", "web", "title", "--text", "ready"]).unwrap()["verdict"],
         "pass"
     );
-    let host = wait(Some("web"), "draft == \"ready\"");
+    // The page holds `draft` and not the route, so the wait names the note and not `openId`.
+    let ready = r#"draft == Draft.Editing(parseId<Note, string>("1"), "ready")"#;
+    let host = wait(Some("web"), ready);
     assert_eq!(host["verdict"], "pass", "the page's state: {host}");
-    let engine = wait(None, "draft == \"ready\"");
+    let engine = wait(None, ready);
     assert_eq!(
         engine["findings"][0]["id"], "session.wait-missed",
         "{engine}"
     );
-    let miss = wait(Some("web"), "draft == \"other\"");
+    let miss = wait(
+        Some("web"),
+        r#"draft == Draft.Editing(parseId<Note, string>("1"), "other")"#,
+    );
     eprintln!("Chrome state miss: {miss}");
     assert_eq!(miss["findings"][0]["id"], "session.wait-missed", "{miss}");
     let last = miss["findings"][0]["message"].as_str().unwrap();
     assert!(
-        last.contains("= false; left = \"ready\"; right = \"other\""),
+        last.contains(
+            r#"= false; left = ["Editing","1","ready"]; right = ["Editing","1","other"]"#
+        ),
         "a miss names both sides' last values: {last}"
     );
 }

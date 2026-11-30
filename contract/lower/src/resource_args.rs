@@ -42,9 +42,16 @@ impl Lowerer<'_> {
                 let key = self.expr_code(each.key.as_ref().unwrap_or(&element), &inner, 0)?;
                 self.b.set_resource_each(self.resources[i], list, key);
             }
+            let declared_params = self.source_params.get(r.source.as_str()).cloned();
             let mut args = Vec::new();
-            for a in &r.args {
-                args.push(self.expr_code(a, &inner, 0)?);
+            for (ai, a) in r.args.iter().enumerate() {
+                let mut asm = exact_plan::asm::Asm::new();
+                let mut locals = 0u16;
+                let have = crate::expr::compile(self, &mut asm, a, &inner, &mut locals)?;
+                if let Some(want) = declared_params.as_ref().and_then(|ps| ps.get(ai)) {
+                    crate::tagged_enums::coerce_id(&mut asm, &have, want);
+                }
+                args.push(self.b.code(asm));
             }
             let range = self.b.args(&args);
             self.b.set_resource_args(self.resources[i], range);

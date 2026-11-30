@@ -200,10 +200,15 @@ impl<'w> Marks<'w> {
         use crate::{Fault, Marked};
         let (world, work) = (self.world, self.world.store.work());
         let mut marked = Vec::new();
-        let columns = world.store.columns().iter().zip(&world.schema.columns);
-        for (column, entry) in columns.filter(|_| !work.fault(Fault::AwakeSkipsMarks)) {
+        for (slot, entry) in world
+            .schema
+            .columns
+            .iter()
+            .enumerate()
+            .filter(|_| !work.fault(Fault::AwakeSkipsMarks))
+        {
             let (mut rows, mut entities) = (0, Vec::new());
-            for (index, _) in column.marked(since.0) {
+            for (index, _) in world.store.column_marked(slot, since.0) {
                 rows += 1;
                 if entities.len() < 8 {
                     entities.extend(world.store.at(index));

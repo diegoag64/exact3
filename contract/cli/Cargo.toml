@@ -42,3 +42,4 @@ toml = "1"
 # A Rust source's crypto, baked (LLP 1069.005 D5).
 exact-data = { path = "../../data" }
 exact-motion = { path = "../../motion" }
+exact-runner = { path = "../../runner", features = ["dev-authority"] }

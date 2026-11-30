@@ -194,6 +194,21 @@ fn delivery_refusals_encode_complete_code_and_argument_values() {
         },
     )
     .unwrap();
+    let ball =
+        collide::Placed::new(&Shape::Sphere { radius: 1.0 }, Vec3::ZERO, &Pose::IDENTITY).unwrap();
+    check(
+        || {
+            let _ = collide::sweep(&ball, Vec3::new(f32::NAN, 1.0, 0.0), &ball);
+        },
+        Refusal {
+            code: "E0306",
+            arguments: vec![
+                Argument::Float(f32::NAN.to_bits()),
+                Argument::Float(1.0f32.to_bits()),
+                Argument::Float(0.0f32.to_bits()),
+            ],
+        },
+    );
 }
 
 /// A development build's audit refuses a heightfield whose heights changed

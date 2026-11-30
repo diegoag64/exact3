@@ -355,6 +355,18 @@ impl SwiftHooks {
                 ""
             }
         );
+        if self.typography && (self.button || self.field) {
+            // A native control draws its own title; a label it holds draws nothing.
+            let owners: Vec<_> = [(self.button, "UIButton"), (self.field, "UITextField")]
+                .into_iter()
+                .filter_map(|(selected, class)| selected.then(|| format!("view is {class}")))
+                .collect();
+            let _ = writeln!(
+                out,
+                "@inline(__always) func drawsItsOwnText(_ view: UIView) -> Bool {{ {} }}",
+                owners.join(" || ")
+            );
+        }
         out.push_str("extension ScreenController {\n");
         if self.tabs_acceptance {
             out.push_str("  @inline(__always) func shouldAttachTransport() -> Bool { false }\n");
@@ -590,6 +602,42 @@ mod tests {
         let created = |resident| super::create_app_session("create", "measure", resident);
         assert!(created(false).contains("keepTurnRecords(made)"));
         assert!(!created(true).contains("keepTurnRecords"));
+    }
+
+    #[test]
+    fn a_label_defers_only_to_the_controls_a_product_selects() {
+        let hook = |hooks: SwiftHooks| {
+            let mut out = String::new();
+            hooks.emit_host_hooks(&mut out);
+            out.lines()
+                .find(|line| line.contains("func drawsItsOwnText"))
+                .map(str::to_owned)
+        };
+        let typography = || SwiftHooks {
+            typography: true,
+            ..SwiftHooks::default()
+        };
+        assert_eq!(hook(typography()), None);
+        assert_eq!(
+            hook(SwiftHooks {
+                button: true,
+                ..SwiftHooks::default()
+            }),
+            None
+        );
+        let button = hook(SwiftHooks {
+            button: true,
+            ..typography()
+        })
+        .unwrap();
+        assert!(button.contains("view is UIButton") && !button.contains("UITextField"));
+        let both = hook(SwiftHooks {
+            button: true,
+            field: true,
+            ..typography()
+        })
+        .unwrap();
+        assert!(both.contains("view is UIButton || view is UITextField"));
     }
 
     #[test]

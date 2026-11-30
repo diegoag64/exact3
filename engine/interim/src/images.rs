@@ -393,12 +393,12 @@ impl ImageScene {
         Ok(Some(revision))
     }
 
-    fn acknowledge_scene(&mut self, a: Acknowledgement) -> Verdict {
+    fn check_identity(&self, a: Acknowledgement) -> Result<(), Verdict> {
         if a.session != self.session() {
-            return Verdict::WrongSession;
+            return Err(Verdict::WrongSession);
         }
         let generation = match &self.dialogs {
-            Some(scope) if scope.retired() => return Verdict::StaleGeneration,
+            Some(scope) if scope.retired() => return Err(Verdict::StaleGeneration),
             Some(scope) => scope.generation(),
             #[cfg(exact_native)]
             None => self.producer.inner.generation(),
@@ -406,7 +406,14 @@ impl ImageScene {
             None => 1,
         };
         if a.generation != generation {
-            return Verdict::StaleGeneration;
+            return Err(Verdict::StaleGeneration);
+        }
+        Ok(())
+    }
+
+    fn acknowledge_scene(&mut self, a: Acknowledgement) -> Verdict {
+        if let Err(verdict) = self.check_identity(a) {
+            return verdict;
         }
         let ack = scene::Acknowledgement::new(a.session, a.revision, a.generation);
         if self.producer.inner.acknowledge(&ack).is_err() {
@@ -467,16 +474,10 @@ impl ImageScene {
     }
 
     pub fn refuse(&mut self, a: Acknowledgement) -> Verdict {
-        if let Some(scope) = &self.dialogs {
-            if a.session != self.session() {
-                return Verdict::WrongSession;
-            }
-            if scope.retired() || a.generation != scope.generation() {
-                return Verdict::StaleGeneration;
-            }
+        if let Err(verdict) = self.check_identity(a) {
+            return verdict;
         }
         if !self.producer.flight.taken()
-            || a.session != self.session()
             || a.generation != self.producer.snapshot().header.generation
             || a.revision != self.producer.snapshot().header.revision
         {
@@ -590,17 +591,27 @@ impl ImageScene {
                         stale = true;
                         continue;
                     };
-                    let row = held.row::<scene::ImageSource>(size.node);
-                    let current = node.props.str(exact_kernel::PropId::ImageSource);
-                    let current = current.map(|s| {
-                        s.strip_prefix("symbol:")
-                            .map_or(s, exact_kernel::apple_symbol_name)
-                    });
+                    let row = held
+                        .row::<scene::ImageSource>(size.node)
+                        .map(|(r, s)| (r.kind, s.as_str()));
+                    let current = node
+                        .props
+                        .str(exact_kernel::PropId::ImageSource)
+                        .map(|raw| {
+                            if let Some(symbol) = raw.strip_prefix("symbol:") {
+                                (2, exact_kernel::apple_symbol_name(symbol))
+                            } else if raw.starts_with("https://") || raw.starts_with("http://") {
+                                (0, raw)
+                            } else {
+                                (1, raw)
+                            }
+                        });
                     let shown = if present {
-                        row.is_some_and(|(_, s)| *s == size.source)
-                            && current == Some(size.source.as_str())
+                        row.is_some_and(|(_, s)| s == size.source) && current == row
                     } else {
-                        row.is_none_or(|(_, s)| s.is_empty()) && current.is_none_or(str::is_empty)
+                        row.is_none_or(|(_, s)| s.is_empty())
+                            && current.is_none_or(|(_, s)| s.is_empty())
+                            && current == row
                     };
                     if node.node_type != exact_kernel::NodeType::Image
                         || node.key.generation != size.generation

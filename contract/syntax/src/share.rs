@@ -59,7 +59,9 @@ fn strict_calls(e: &Expr, is_fn: &dyn Fn(&str) -> bool, out: &mut Vec<Expr>) {
                 strict_calls(a, is_fn, out);
             }
         }
-        Expr::List(items, _) => items.iter().for_each(|a| strict_calls(a, is_fn, out)),
+        Expr::List(items, _) | Expr::EnumVariant { args: items, .. } => {
+            items.iter().for_each(|a| strict_calls(a, is_fn, out))
+        }
         Expr::Binary(BinOp::And | BinOp::Or, a, _, _) => strict_calls(a, is_fn, out),
         Expr::Binary(_, a, b, _) => {
             strict_calls(a, is_fn, out);
@@ -69,7 +71,8 @@ fn strict_calls(e: &Expr, is_fn: &dyn Fn(&str) -> bool, out: &mut Vec<Expr>) {
         | Expr::NamedArg(_, x, _)
         | Expr::Typed(x, _, _)
         | Expr::Some(x, _)
-        | Expr::Unary(_, x, _) => strict_calls(x, is_fn, out),
+        | Expr::Unary(_, x, _)
+        | Expr::ParseId { expr: x, .. } => strict_calls(x, is_fn, out),
         // A call both branches make is made on every path.
         Expr::Ternary(c, a, b, _) => {
             strict_calls(c, is_fn, out);
@@ -84,6 +87,9 @@ fn strict_calls(e: &Expr, is_fn: &dyn Fn(&str) -> bool, out: &mut Vec<Expr>) {
         } => {
             strict_calls(subject, is_fn, out);
             both(some, none, std::slice::from_ref(var), is_fn, out);
+        }
+        Expr::EnumMatch { subject, .. } => {
+            strict_calls(subject, is_fn, out);
         }
         // A bound value is always evaluated; its body's calls may read the
         // bound name, so they stay where they are.

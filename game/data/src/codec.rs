@@ -325,7 +325,15 @@ impl<'a> Reader<'a> {
 
     /// A count of items, each at least one byte, with the same bound as [`Reader::len`].
     pub fn count(&mut self) -> Result<usize, DecodeError> {
-        self.u32().map(|n| n as usize)
+        let at = self.at;
+        let n = self.u32()? as usize;
+        if n > self.bytes.len() - self.at {
+            return Err(DecodeError::Invalid {
+                at,
+                what: "a count within the bytes",
+            });
+        }
+        Ok(n)
     }
 
     pub fn bytes(&mut self) -> Result<&'a [u8], DecodeError> {

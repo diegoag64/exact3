@@ -33,6 +33,7 @@ mod frame_commands;
 mod frames;
 mod geometry;
 mod held;
+mod ids;
 mod injects;
 mod list_maximum;
 mod lists;
@@ -44,22 +45,28 @@ mod persist;
 /// Router declaration checking and compile-time path expansion (LLP 1038 D2/D3).
 pub mod placeholder;
 mod posts;
+mod properties;
 pub mod records;
 pub mod routes;
 mod selection;
 mod shadows;
 mod surface_arguments;
 use surface_arguments::SurfaceArguments;
+mod tagged_enums;
 mod tasks;
 pub use bounds::MAX_TYPE_DEPTH;
 pub use payload::{handler_arity_message, handler_parameters, handler_signature};
 pub use selection::event_record;
 /// The strings call and the tables it is checked against (LLP 1060).
 pub mod strings;
+/// Cross-host URL-scheme admission table (LLP 1191 D2.4).
+pub mod url;
 mod uses;
 
 use checks::check_shape_cycles;
-use contract_syntax::{BinOp, Component, Expr, File, Span, TemplatePart, TypeExpr, UnOp};
+use contract_syntax::{
+    BinOp, Component, Expr, File, IdCarrier, Span, TemplatePart, TypeExpr, UnOp,
+};
 use exact_plan::Stdlib;
 use frame::Frame;
 use injects::check_injects;
@@ -70,6 +77,10 @@ use std::{collections::BTreeMap, sync::Arc};
 pub enum Ty {
     /// A finite vocabulary of strings.
     Enum(Vec<String>),
+    /// An opaque nominal identifier with an explicit wire carrier (`Id<T[, string|number]>`).
+    Id(String, IdCarrier),
+    /// A declared payload-bearing tagged enum (`enum Name`).
+    TaggedEnum(String),
     /// `number`
     Number,
     /// `string`
@@ -95,34 +106,7 @@ pub enum Ty {
 
 impl std::fmt::Display for Ty {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Ty::Number => write!(f, "number"),
-            Ty::String => write!(f, "string"),
-            Ty::Enum(values) => write!(
-                f,
-                "enum<{}>",
-                values
-                    .iter()
-                    .map(|s| format!("{s:?}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            Ty::Bool => write!(f, "bool"),
-            Ty::Unit => write!(f, "unit"),
-            Ty::Option(t) => write!(f, "option<{t}>"),
-            Ty::List(t) => write!(f, "{t}[]"),
-            Ty::BoundedList(t, max) => write!(f, "{t}[{max}]"),
-            Ty::Record(n) => write!(f, "{n}"),
-            Ty::Action(ps) => write!(
-                f,
-                "action({})",
-                ps.iter()
-                    .map(|p| p.to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            Ty::Unknown => write!(f, "?"),
-        }
+        ids::fmt_ty(self, f)
     }
 }
 
@@ -146,73 +130,15 @@ impl Ty {
     }
     /// The most specific type both agree on, or `None` when they conflict.
     pub fn unify(&self, other: &Ty) -> Option<Ty> {
-        match (self, other) {
-            (Ty::String, Ty::Enum(_)) | (Ty::Enum(_), Ty::String) => Some(Ty::String),
-            (Ty::Enum(a), Ty::Enum(b)) => {
-                let mut values = a.clone();
-                for value in b {
-                    if !values.contains(value) {
-                        values.push(value.clone());
-                    }
-                }
-                Some(Ty::Enum(values))
-            }
-            (Ty::Unknown, t) | (t, Ty::Unknown) => Some(t.clone()),
-            (Ty::Option(a), Ty::Option(b)) => a.unify(b).map(|t| Ty::Option(Box::new(t))),
-            (Ty::BoundedList(a, n), Ty::BoundedList(b, m)) => a
-                .unify(b)
-                .map(|t| Ty::BoundedList(Box::new(t), (*n).max(*m))),
-            (Ty::List(a), Ty::List(b) | Ty::BoundedList(b, _))
-            | (Ty::BoundedList(a, _), Ty::List(b)) => a.unify(b).map(|t| Ty::List(Box::new(t))),
-            // A bare `action` prop (no parameter list) accepts an action of any arity.
-            (Ty::Action(a), Ty::Action(b)) if a.is_empty() => Some(Ty::Action(b.clone())),
-            (Ty::Action(a), Ty::Action(b)) if b.is_empty() => Some(Ty::Action(a.clone())),
-            (Ty::Action(a), Ty::Action(b)) if a.len() == b.len() => a
-                .iter()
-                .zip(b)
-                .map(|(x, y)| x.unify(y))
-                .collect::<Option<Vec<_>>>()
-                .map(Ty::Action),
-            (a, b) if a == b => Some(a.clone()),
-            _ => None,
-        }
+        ids::unify_ty(self, other)
     }
     /// Whether a value of this type may be passed where the roster spells `spec`.
     pub fn matches_roster(&self, spec: &str) -> bool {
-        match spec {
-            "number" => *self == Ty::Number,
-            "number | string" => matches!(self, Ty::Number | Ty::String | Ty::Enum(_)),
-            "string" => matches!(self, Ty::String | Ty::Enum(_)),
-            "bool" => *self == Ty::Bool,
-            "any" => matches!(
-                self,
-                Ty::Number
-                    | Ty::String
-                    | Ty::Enum(_)
-                    | Ty::Bool
-                    | Ty::List(_)
-                    | Ty::BoundedList(_, _)
-            ),
-            "list<number>" => {
-                matches!(self, Ty::List(t) | Ty::BoundedList(t, _) if matches!(**t, Ty::Number | Ty::Unknown))
-            }
-            _ => *self == Self::from_roster(spec) && *self != Ty::Unknown,
-        }
+        ids::matches_roster_ty(self, spec)
     }
     /// The roster's return spelling as a type.
     pub fn from_roster(spec: &str) -> Ty {
-        match spec {
-            "number" => Ty::Number,
-            "string" => Ty::String,
-            "bool" => Ty::Bool,
-            "Router" | "Entry" | "Geometry" | "SharedFiles" => Ty::Record(spec.into()),
-            "list<Entry>" => Ty::List(Box::new(Ty::Record("Entry".into()))),
-            "list<string>" => Ty::List(Box::new(Ty::String)),
-            "list<number>" => Ty::List(Box::new(Ty::Number)),
-            "option<string>" => Ty::Option(Box::new(Ty::String)),
-            "option<number>" => Ty::Option(Box::new(Ty::Number)),
-            _ => Ty::Unknown,
-        }
+        ids::from_roster_ty(spec)
     }
 }
 
@@ -299,6 +225,8 @@ pub struct Shapes {
     pub routes: Option<exact_route::Table>,
     /// Shape name → fields in order.
     pub map: BTreeMap<String, Vec<(String, Ty)>>,
+    /// Declared payload-bearing `enum`s: name → variants `(variant, [(field, ty)])`.
+    pub tagged_enums: BTreeMap<String, Vec<(String, Vec<(String, Ty)>)>>,
     /// The shapes the app declares, which `Shape(field=…)` builds
     /// (LLP 1035.005.000 D3); the compiler's own are left out.
     pub declared: std::collections::BTreeSet<String>,
@@ -329,6 +257,8 @@ pub struct Shapes {
     pub effects: std::collections::BTreeSet<String>,
     /// Where `x.length` reads a record's field (`lists::LengthReads`).
     pub(crate) lengths: Arc<std::sync::Mutex<lists::LengthReads>>,
+    /// Expression spans where a number-carried `Id<T, number>` widens to string.
+    pub(crate) id_prints: Arc<std::sync::Mutex<std::collections::BTreeSet<Span>>>,
     track_list_maxima: bool,
 }
 
@@ -349,6 +279,7 @@ impl Shapes {
     fn resolve_unbounded(&self, t: &TypeExpr) -> Result<Ty, TypeError> {
         Ok(match t {
             TypeExpr::Enum(values, _) => Ty::Enum(values.clone()),
+            TypeExpr::Id(entity, carrier, _) => Ty::Id(entity.clone(), *carrier),
             TypeExpr::Named(n, span) => match n.as_str() {
                 "number" => Ty::Number,
                 "string" => Ty::String,
@@ -357,6 +288,8 @@ impl Shapes {
                 other => {
                     if self.map.contains_key(other) {
                         Ty::Record(other.to_string())
+                    } else if self.tagged_enums.contains_key(other) {
+                        Ty::TaggedEnum(other.to_string())
                     } else if other == "action" {
                         // Bare `action` is an action prop of inferred arity
                         // (LLP 1006 §2). Near-prefix names are ordinary
@@ -764,9 +697,14 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
                 if let TemplatePart::Expr(x) = p {
                     let t = infer(x, scope, shapes)?;
                     if !matches!(t, Ty::Number | Ty::String | Ty::Enum(_) | Ty::Bool) {
+                        let hint = if matches!(t, Ty::Id(..)) {
+                            ": format an opaque `Id<T>` explicitly with `formatId(...)`"
+                        } else {
+                            ""
+                        };
                         return err(
                             "type-template-part",
-                            format!("a template part must be a number, string, or bool, not `{t}`"),
+                            format!("a template part must be a number, string, or bool, not `{t}`{hint}"),
                             x.span(),
                         );
                     }
@@ -907,6 +845,9 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
                         )
                     }
                     _ => {
+                        if let Some(e) = ids::refuse_op("`+`", &ta, &tb, *span) {
+                            return Err(e);
+                        }
                         return err(
                             "type-operand",
                             format!(
@@ -917,6 +858,9 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
                     }
                 },
                 BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                    if let Some(e) = ids::refuse_op("arithmetic", &ta, &tb, *span) {
+                        return Err(e);
+                    }
                     if ta != Ty::Number || tb != Ty::Number {
                         return err(
                             "type-operand",
@@ -929,6 +873,9 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
                 // Two strings compare as JavaScript's `IsLessThan` does: in
                 // UTF-16 code-unit order (LLP 1088 D1).
                 BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                    if let Some(e) = ids::refuse_op("ordering", &ta, &tb, *span) {
+                        return Err(e);
+                    }
                     if !(ta == Ty::Number && tb == Ty::Number || ta.is_string() && tb.is_string()) {
                         return err(
                             "type-operand",
@@ -941,6 +888,7 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
                     Ty::Bool
                 }
                 BinOp::Eq | BinOp::Ne => {
+                    ids::check_eq(&ta, &tb, a.span(), b.span(), *span, shapes)?;
                     if ta.unify(&tb).is_none() {
                         return err(
                             "type-operand",
@@ -966,6 +914,23 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
             let (ta, tb) = arms(e, scope, shapes, infer)?;
             ta.unify(&tb).ok_or_else(|| disagree(e, &ta, &tb))?
         }
+        Expr::ParseId {
+            entity,
+            carrier,
+            expr,
+            ..
+        } => ids::infer_parse_id(entity, *carrier, expr, scope, shapes)?,
+        Expr::EnumVariant {
+            enum_name,
+            variant,
+            args,
+            span,
+        } => tagged_enums::infer_variant(enum_name, variant, args, *span, scope, shapes)?,
+        Expr::EnumMatch {
+            subject,
+            arms,
+            span,
+        } => tagged_enums::infer_match(e, subject, arms, *span, scope, shapes)?,
         Expr::Let {
             name, value, body, ..
         } => {
@@ -1099,6 +1064,7 @@ pub fn check_declarations(
         shapes.declared.insert(s.name.clone());
     }
     check_shape_cycles(file, &shapes)?;
+    tagged_enums::declare(file, &mut shapes)?;
     for s in &file.shapes {
         let mut fields = Vec::new();
         for f in &s.fields {
@@ -1110,6 +1076,9 @@ pub fn check_declarations(
     shapes.measure_shapes();
     for s in &file.shapes {
         shapes.bounded(&Ty::Record(s.name.clone()), s.span)?;
+    }
+    for decl in &file.enums {
+        shapes.bounded(&Ty::TaggedEnum(decl.name.clone()), decl.span)?;
     }
     // `fn`s (LLP 1017 P5): signatures first, then each body in a scope of
     // its parameters only — pure by construction — against the declared

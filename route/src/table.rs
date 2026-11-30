@@ -404,7 +404,10 @@ fn first<T: PartialEq>(seen: &mut Vec<T>, item: T) -> bool {
 }
 
 fn valid_pattern(pattern: &str) -> bool {
-    if !pattern.starts_with('/') || pattern.starts_with("//") {
+    if !pattern.starts_with('/')
+        || pattern.starts_with("//")
+        || pattern.ends_with(|c: char| c <= ' ')
+    {
         return false;
     }
     let mut names = Vec::new();

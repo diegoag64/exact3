@@ -378,12 +378,12 @@ pub(crate) fn contains_region(plan: &Plan, id: usize) -> bool {
     contains(plan, region.parent, region.arm, true, true)
 }
 
-pub(crate) fn contains_node(plan: &Plan, node: &NodesRow) -> bool {
-    contains(plan, node.parent, node.arm, false, false)
-}
-
 pub(crate) fn owns_intersection(plan: &Plan, node: &NodesRow) -> bool {
     contains(plan, node.parent, node.arm, true, false)
+}
+
+pub(crate) fn contains_node(plan: &Plan, node: &NodesRow) -> bool {
+    contains(plan, node.parent, node.arm, false, false)
 }
 
 fn contains(

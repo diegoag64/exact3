@@ -127,6 +127,9 @@ fn closed_reply(reply: exact_engine_api::Reply) {
         Reply::Called(result) => {
             let _ = result;
         }
+        Reply::Durable(completion) => {
+            let _ = completion;
+        }
         #[cfg(exact_canvas_draw)]
         Reply::Drawn(result) => {
             let _ = result;
@@ -159,6 +162,7 @@ fn completion_matrix() {
         // remain separate: a possible browser carrier is not a carried browser host.
         let (group, compares) = match row.kind.as_str() {
             "executor reply" if row.id == "x-draw" => ("draws", [true, true, true]),
+            "durable receiver" => ("durable", [true, true, true]),
             "one-shot reply" | "executor reply" | "browser reply" => {
                 ("replies", [true, true, true])
             }
@@ -223,6 +227,10 @@ fn completion_matrix() {
                     replies::draws_cannot_answer_http();
                     replies::draw_identity_matrix();
                 }
+                "durable" => {
+                    replies::durable_cannot_answer_one_shot();
+                    replies::durable_identity_and_recovery_matrix();
+                }
                 "replies" => { replies::reply_identity_matrix(); replies::reply_boot_aliases_are_refused(); replies::issuing_exposes_work_and_never_runs_a_reply_inline(); }
                 "clock" => { clock::completion_deadlines_use_both_seek_and_platform_monotonic_clocks(); clock::completion_captured_clock_checks_session_and_keeps_the_current_arm(); clock::completion_explorer_restored_timer_instance_alias(); clock::completion_shell_names_clock_and_scroll_as_unimplemented_and_stays_usable(); }
                 "images" => images::completion_image_observations_compare_identity_and_keep_the_session_usable(),
@@ -259,7 +267,7 @@ fn completion_matrix() {
     }
     assert_eq!(
         tested.len(),
-        7 + 5 * usize::from(cfg!(exact_native)) + usize::from(cfg!(exact_canvas_draw)),
+        8 + 5 * usize::from(cfg!(exact_native)) + usize::from(cfg!(exact_canvas_draw)),
     );
 }
 

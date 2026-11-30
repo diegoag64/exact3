@@ -22,9 +22,26 @@ final class AlertChecks {
   func id(_ label: String) -> UInt32? {
     host?.views.first(where: { $0.value is UIControl && $0.value.accessibilityLabel == label })?.key
   }
+  private func enclosingControl(_ view: UIView?) -> UIControl? {
+    var cur = view
+    while let v = cur {
+      if let control = v as? UIControl { return control }
+      cur = v.superview
+    }
+    return nil
+  }
   func press(_ label: String) {
-    guard let host = host, let id = id(label), let control = host.views[id] as? UIControl else {
+    guard let host = host, let id = id(label), let control = host.views[id] as? UIControl,
+      let window = control.window
+    else {
       check(false, "missing \(label)")
+      return
+    }
+    window.layoutIfNeeded()
+    let frame = control.convert(control.bounds, to: window)
+    let hit = window.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil)
+    guard control.isEnabled && enclosingControl(hit) === control else {
+      check(false, "hittable \(label)")
       return
     }
     control.sendActions(for: .touchUpInside)

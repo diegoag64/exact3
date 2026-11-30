@@ -1,13 +1,18 @@
-//! Publication of control reads and writes (LLP 1172.011.000).
+//! Publication of control reads and writes (LLP 1172.011.000, LLP 1191 S2).
 use crate::control_emission::{owned, parts, RowHooks};
 use crate::plan::Plan;
 use crate::projection::{
-    nodes::{bound_value, needs_control, reads_control, textarea},
+    nodes::{bound_value, managed_text, needs_control, reads_control, textarea},
     props,
 };
 use exact_kernel::{NodeType, PropId};
 use exact_plan::EventKind::{Change, Input, Press};
 use std::{collections::BTreeSet, path::Path};
+
+/// A page the session opens cold runs no first turn, so nothing is delivered:
+/// each adopted control takes the published value as its model, and a later
+/// repair writes that instead of nothing.
+pub(crate) const COLD_MODELS: &str = "for(const [n,v]of controlEarly)n.model=v;controlEarly=null;";
 
 pub(crate) fn textarea_markup(html: &mut String, value: Option<&str>) {
     if let Some(value) = value {
@@ -83,13 +88,12 @@ fn editable(plan: &Plan, site: usize) -> bool {
 
 /// Model parts selected by each managed control and their per-document union.
 pub(crate) fn needs(plan: &Plan) -> Needs {
-    let turns = !plan.handlers.is_empty()
-        || !plan.resources.is_empty()
-        || !plan.timers.is_empty()
-        || !plan.mutations.is_empty()
-        || (crate::routes::enabled(plan) && crate::routes::stateful(plan));
+    let turns = crate::projection::nodes::turns(plan);
     let mut needs = Needs::default();
     for (site, node) in plan.nodes.iter().enumerate() {
+        if !crate::regions::included(plan, node.parent, node.arm) {
+            continue;
+        }
         let text = node.node_type == NodeType::TextInput as u8;
         let kind = (node.node_type == NodeType::Control as u8)
             .then(|| props::literal(plan, site, PropId::Type))
@@ -112,7 +116,7 @@ pub(crate) fn needs(plan: &Plan) -> Needs {
             ("early", reader),
             ("hold", text && reader && turns),
             ("offer", change),
-            ("readonly", bound && text && !reader && !props::has_prop(plan, site, PropId::Editable)),
+            ("readonly", readonly(plan, site, &node)),
             ("settle", !node.handlers.is_empty()),
             ("unread", bound && discrete && !reader),
             ("writer", bound && turns),
@@ -129,10 +133,7 @@ pub(crate) fn row_kind(plan: &Plan, site: usize, node: &exact_plan::NodesRow) ->
     if needs_control(plan, site, node) {
         return 1;
     }
-    let text = node.node_type == NodeType::TextInput as u8
-        && (bound_value(plan, node) || !node.handlers.is_empty())
-        && crate::projection::nodes::controlled(plan);
-    2 * u8::from(text)
+    2 * u8::from(managed_text(plan, node))
 }
 
 pub(crate) fn readonly(plan: &Plan, site: usize, node: &exact_plan::NodesRow) -> bool {
@@ -142,14 +143,6 @@ pub(crate) fn readonly(plan: &Plan, site: usize, node: &exact_plan::NodesRow) ->
         && !props::has_prop(plan, site, PropId::Editable)
         && (crate::projection::nodes::controlled(plan)
             || crate::list_window::contains_node(plan, node))
-}
-
-pub(crate) fn window_draft(plan: &Plan, site: usize, node: &exact_plan::NodesRow) -> bool {
-    node.node_type == NodeType::TextInput as u8
-        && !crate::projection::nodes::controlled(plan)
-        && bound_value(plan, node)
-        && editable(plan, site)
-        && crate::list_window::contains_node(plan, node)
 }
 
 #[derive(Default)]
@@ -201,6 +194,9 @@ impl Hooks {
             ..Self::default()
         };
         for (site, node) in plan.view_nodes() {
+            if !crate::regions::included(plan, node.parent, node.arm) {
+                continue;
+            }
             let textarea = textarea(plan, &node);
             hooks.textarea |= textarea;
             let kind = row_kind(plan, site, &node);
@@ -248,11 +244,21 @@ impl Hooks {
             .then(|| self.readers && !self.text_reader_only())
     }
 
-    fn text_reader_only(&self) -> bool {
-        self.text && !self.general_events && !self.checked && !self.range
+    /// Whether startup emits the read-first pre-activation scan & delivery (`D1`, `D11`, `D12`, `C14`).
+    pub(crate) fn activates_early(&self) -> bool {
+        self.selected && self.text
     }
 
-    fn activation(&self) -> Result<String, String> {
+    fn text_reader_only(&self) -> bool {
+        self.text
+            && !self.general_events
+            && !self.checked
+            && !self.range
+            && !self.select
+            && !self.editable
+    }
+
+    pub(crate) fn activation(&self) -> Result<String, String> {
         if !self.selected {
             return Ok(String::new());
         }
@@ -264,11 +270,19 @@ impl Hooks {
         let text_only = self.text_reader_only();
         let restore = self.input || self.change;
         let text_offer = self.text && self.change;
+        let hold = self.activates_early();
         #[rustfmt::skip]
-        let postpone = if text_offer || self.editable { "if(n.composing){if(write)n._owed=true;return}" } else { pick(self.text || self.editable, "if(n.composing)return;") };
+        let postpone = if hold {
+            "if(n.composing||n._hold){if(write)n._owed=true;return}"
+        } else if text_offer || self.editable {
+            "if(n.composing){if(write)n._owed=true;return}"
+        } else {
+            pick(self.text || self.editable, "if(n.composing)return;")
+        };
         let click = pick(self.click, "if(n._click)return;");
         let range = pick(self.range, "if(n.type==='range')n._painted=n.value;");
         let record = pick(self.range, "n._painted=value;");
+        let clear_owed = pick(hold || text_offer || self.editable, "n._owed=false;");
         let invalidate = pick(self.range, "n._painted=undefined;");
         #[rustfmt::skip]
         let checked = pick(self.checked, "if(n.type==='checkbox'){if(write||n.checked!==n.model){n.checked=n.model;n._shown=null;}return}");
@@ -291,10 +305,10 @@ impl Hooks {
             String::new()
         };
         #[rustfmt::skip]
-        let supersede = pick(self.text && self.change, "if(n._control===2&&n._offer&&n._reading===undefined&&!n.composing)controlRetire(n);");
+        let supersede = pick(self.text && self.change, "if(n._control===2&&n._offer&&n._reading===undefined&&!n.composing&&!n._hold)controlRetire(n);");
         let writer = format!(
             "function controlRepair(n,write=false){{{postpone}{click}{select}{checked}{paint}}}\
-             function controlPublish(n,value,shape){{{work}n.model=value;{supersede}if(n._reading===value&&!shape){{{record}return}}{invalidate}controlRepair(n,true);}}"
+             function controlPublish(n,value,shape){{{work}n.model=value;{supersede}if(n._reading===value&&!shape){{{clear_owed}{record}return}}{invalidate}controlRepair(n,true);}}"
         );
         let offer = pick(self.change, "function controlOffer(n,p){n._offer=p;if(p)controlOffers.add(n);else controlOffers.delete(n);}function controlRetire(n){if(n._offer){n._ended=n._edit;controlOffer(n,null);}}");
         let retire = pick(self.change, "controlRetire(n);");
@@ -303,20 +317,31 @@ impl Hooks {
         } else {
             String::new()
         };
+        let lone = if text_offer {
+            "if(input&&n._control===2&&!n._input&&n._change&&document.activeElement!==n){controlOffer(n,null);const edit=n._edit,out=controlRun(n,{type:'change',stopPropagation(){}},n._change,p);n._ended=edit;queueMicrotask(()=>{if(n._ended===edit)n._ended=undefined;});return out;}"
+        } else {
+            ""
+        };
+        let hold_in_run = if hold {
+            "if(n._hold&&!e._early){if(e.isComposing){n.composing=true;n._hold=false;}else{n._hold=false;if(e.type==='change')n._owed=false;}}"
+        } else {
+            ""
+        };
         #[rustfmt::skip]
         let events = self.readers.then(|| compact_parts(include_str!("control/events.js"), &[
                 ("retire", &format!("{offer}{end}")),
                 ("argument", if restore { ",run,snapshot" } else { pick(!text_only, ",run") }),
-                ("live", pick(self.retired_events, "if(n._retired)return 'Dropped';")),
+                ("live", "if(n._retired)return 'Dropped';"),
                 ("door", if text_only { "if(!n.isConnected||!r.contains(n))return 'Dropped';if(n.matches(':disabled,[inert],[inert] *'))return controlRepair(n),'Dropped';" } else { "if(!n._control)return run(e);if(!r.isConnected||!r.contains(n))return 'Dropped';if(n.matches(':disabled')||n.closest('[inert]'))return controlEnd(n),'Dropped';" }),
                 ("checked", pick(self.checked, "n.type==='checkbox'?{checked:n.checked}:")),
                 ("bounds", pick(self.range, ",step:n.step,min:n.min,max:n.max")),
-                ("input", if text_only { "" } else if self.text { "const input=e.type==='input'||e.type==='compositionend';" } else { "const input=e.type==='input';" }),
+                ("input", &format!("{hold_in_run}{}", if text_only { "" } else if self.text { "const input=e.type==='input'||e.type==='compositionend';" } else { "const input=e.type==='input';" })),
                 ("payload", if text_only { "const p=snapshot??controlRead(n);" } else if self.change {
                     "const change=e.type==='change';if(change&&n._ended!==undefined&&n._ended===n._edit){if(n._cancel!==n._edit)controlRepair(n);return 'Dropped'}const p=input||change?snapshot??(n._offer&&change?n._offer:controlRead(n)):null;"
                 } else if restore { "const p=input?(snapshot??controlRead(n)):null;" } else { "const p=input?controlRead(n):null;" }),
                 ("compose", if text_only { "if(n.composing){if(n._heard===p.value)return;n._heard=p.value;}" } else { pick(self.text, "if(input&&n.composing){if(n._heard===p.value)return;n._heard=p.value;}") }),
                 ("edit", pick(self.change || self.click, "if(input)n._edit=(n._edit||0)+1;")),
+                ("lone", lone),
                 ("offer", if text_only { "" } else if self.change { include_str!("control/offer.js") } else { "n._shown=p;" }),
                 ("click-start", pick(self.click, "const click=e.type==='click'&&n._reader,edit=n._edit;n._click=click;")),
                 ("reading", if text_only { "p.value" } else { "p===n._shown?p?.checked??p?.value:undefined" }),
@@ -332,55 +357,133 @@ impl Hooks {
         ])).transpose()?.unwrap_or_default();
         let reader = pick(self.editable, "if(!n._input&&!n._change)return;");
         let editor_input = if self.text {
-            format!("n.onbeforeinput=()=>{{n._ending=false;}};n.oninput=e=>{{{reader}if(n._ending){{n._ending=false;return}}return controlRun(n,e,n._input);}};")
+            format!("n.onbeforeinput=()=>{{n._ending=false;}};n.oninput=e=>{{{reader}if(typeof n._ending==='string'){{const end=n._ending;n._ending=false;if(n.value===end)return}}return controlRun(n,e,n._input);}};")
         } else {
             String::new()
         };
         let prior = pick(text_offer, "n._before=n.value;n._prior=n._offer;");
+        let clear_prior = pick(text_offer, "n._prior=null;");
         let change_payload = pick(
             text_offer,
             "||n._change&&!n._input&&value!==n._before&&n._offer?.value!==value",
         );
         let restore_prior = pick(
             text_offer,
-            "if(n._change&&!n._input&&value===n._before)controlOffer(n,n._prior);n._prior=null;",
+            "if(n._change&&!n._input&&value===n._before&&!n._retired&&r.contains(n))controlOffer(n,n._prior);n._prior=null;",
         );
         let commit = if self.text {
-            format!("const value=n.value;if(n._input&&n._heard!==value{change_payload})controlRun(n,e,n._input,{{value}});{restore_prior}n._ending=true;")
+            format!("const value=n.value;if(n._input&&n._heard!==value{change_payload})controlRun(n,e,n._input,{{value}});{restore_prior}")
         } else {
             String::new()
         };
         let retire = pick(text_offer, "if(value!==n.model)controlRetire(n);");
-        let debt = if text_offer || self.editable {
-            format!("if(n._owed){{n._owed=false;{retire}controlRepair(n);return;}}")
+        let has_debt = hold || text_offer || self.editable;
+        let debt = if has_debt {
+            if self.text {
+                format!("if(n._owed){{n._owed=false;{retire}controlRepair(n);}}else{{")
+            } else {
+                format!("if(n._owed){{n._owed=false;{retire}controlRepair(n);}}")
+            }
         } else {
             String::new()
         };
         let read = pick(self.editable, "if(n._input||n._change)");
         let awaited = pick(text_offer, "if(!n._offer||n._input)");
         let settle = if self.text {
-            format!("{read}{awaited}controlRepair(n);")
+            if has_debt {
+                format!("{read}{awaited}controlRepair(n);}}")
+            } else {
+                format!("{read}{awaited}controlRepair(n);")
+            }
+        } else {
+            String::new()
+        };
+        let end_mark = pick(self.text, "n._ending=n.value;");
+        let hold_clear = pick(hold, "n._hold=false;");
+        let hold_events = if hold {
+            "n.addEventListener('keyup',e=>{if(!e.isComposing)controlRelease(n);});n.addEventListener('blur',()=>controlRelease(n));"
+        } else {
+            ""
+        };
+        let release_retire = pick(
+            text_offer,
+            "if(n._offer&&n._offer.value!==n.model)controlRetire(n);",
+        );
+        let hold_helper = if hold {
+            format!(
+                "function controlRelease(n){{if(!n._hold||n._retired||!r.contains(n))return;n._hold=false;if(n._owed){{n._owed=false;{release_retire}controlRepair(n);}}else {awaited}controlRepair(n);}}"
+            )
         } else {
             String::new()
         };
         #[rustfmt::skip]
         let editor = (self.text || self.editable).then(|| compact_parts(include_str!("control/editor.js"), &[
             ("editor-input", &editor_input),
+            ("hold-start", hold_clear),
+            ("clear-prior", clear_prior),
+            ("hold-end", hold_clear),
             ("prior", &format!("{}{prior}", pick(self.text, "n._ending=false;n._heard=undefined;"))),
             ("commit", &commit),
             ("debt", &debt),
             ("settle", &settle),
-            ("blur", pick(text_offer, "n.addEventListener('focus',controlNextEdit);n.addEventListener('blur',()=>{if(n._offer){controlRetire(n);controlRepair(n);}});")),
+            ("end-mark", end_mark),
+            ("hold-events", hold_events),
+            ("blur", pick(text_offer, "n.addEventListener('focus',controlNextEdit);n.addEventListener('blur',()=>{if(n._retired||!r.contains(n))return;if(n._offer){controlRetire(n);controlRepair(n);}});")),
         ])).transpose()?.unwrap_or_default();
+        let early_activate = if hold {
+            let run_input = pick(
+                self.input,
+                "if(in_)controlRun(n,{type:'input',_early:true,stopPropagation(){}},n._input,p);",
+            );
+            let run_change = pick(
+                self.change,
+                "if(ch)controlRun(n,{type:'change',_early:true,stopPropagation(){}},n._change,p);",
+            );
+            let hold_offer = pick(
+                text_offer,
+                "else if(n._change){n._edit=(n._edit||0)+1;p.edit=n._edit;controlOffer(n,p);}",
+            );
+            let bound_val = pick(self.unbound_text, "value!==undefined&&");
+            let discrete = pick(
+                self.checked || self.range || self.select,
+                "if(n._control!==2){controlPublish(n,value,shape);continue;}",
+            );
+            let editable_guard = pick(
+                self.editable,
+                "if(!n._input&&!n._change&&!n.readOnly)continue;",
+            );
+            format!(
+                "let controlEarly=[];\
+                 function controlActivate(){{\
+                   const items=controlEarly;controlEarly=null;if(!items?.length)return;\
+                   const active=document.activeElement,reads=items.map(([n,v,s])=>[n,v,s,controlRead(n)]),deliveries=[];let last;\
+                   for(const [n,value,shape,p]of reads){{\
+                     {discrete}\
+                     n.model=value;const cur=p.value,cold=n.defaultValue;\
+                     if(cur===cold){{if({bound_val}cur!==value)controlRepair(n,true);continue;}}\
+                     {editable_guard}\
+                     if(!n._input&&!n._change){{if({bound_val}cur!==value)controlRepair(n,true);continue;}}\
+                     if(n===active){{n._hold=true;if(cur!==value){{if(n._input)last=[n,true,false,p];{hold_offer}}}continue;}}\
+                     if(cur===value)continue;\
+                     deliveries.push([n,!!n._input,!!n._change,p]);\
+                   }}\
+                   if(last)deliveries.push(last);\
+                   for(const [n,in_,ch,p]of deliveries){{{run_input}{run_change}}}\
+                 }}"
+            )
+        } else {
+            String::new()
+        };
         #[rustfmt::skip]
         let script = [
             pick(self.range_reader, include_str!("range-number.js")),
             pick(self.textarea_writer, include_str!("control/textarea.js")),
             &choices,
             &editor,
+            &hold_helper,
             pick(self.range_cancel || self.text && self.change, "function controlNextEdit(){this._edit=(this._edit||0)+1;this._cancel=undefined;}"),
             pick(self.range_cancel || self.select_change, include_str!("control/gesture.js")),
-            &writer, &events,
+            &writer, &events, &early_activate,
         ].concat();
         Ok(owned(&script).into_owned())
     }
@@ -452,7 +555,7 @@ impl Hooks {
 
     #[rustfmt::skip]
     pub(crate) fn rows(&self, retire: &str, conditional: bool) -> RowHooks {
-        let retire = format!("{}{retire}", pick(self.change, "controlDrop(node);"));
+        let retire = format!("{}{retire}", pick(self.selected, "controlDrop(node);"));
         let mut hooks = RowHooks { retire, retired_events: self.retired_events, control_dispatch: self.event_dispatch(), ..RowHooks::default() };
         let textarea = pick(self.textarea, "if(name==='value'&&row.tag==='textarea'){if(fresh)node.defaultValue=value;continue;}");
         if !self.selected {
@@ -477,10 +580,21 @@ impl Hooks {
         let listen = pick(self.readers || self.editable, "controlListen(node,row);");
         let clear_bounds = pick(self.range || self.select, "node._bounds=false;");
         let bound = pick(self.unbound_text, "(row.control===1||row.attrs.value!==undefined)&&");
+        let early_branch = if self.activates_early() {
+            let early_val = if self.unbound_text {
+                "row.control===2&&row.attrs.value===undefined?undefined:value"
+            } else {
+                "value"
+            };
+            format!("if(controlEarly&&!fresh){{node._control=row.control;{listen}controlEarly.push([node,{early_val},{shape}]);}}else{{")
+        } else {
+            String::new()
+        };
+        let early_close = pick(self.activates_early(), "}");
         let record = if self.select && !self.checked && !self.range && !self.text_rows {
             format!("if(row.control){{const shape=node._options!==row.children;if(shape){{node._options=row.children;node._choices=null;}}const value=row.attrs.value;if(node.model!==value||shape)controlPublish(node,value,shape);node._control=row.control;{listen}}}")
         } else {
-            format!("if(row.control){{{choices}const value={value};if({bound}(node.model!==value||{shape}))controlPublish(node,value,{shape});node._control=row.control;{listen}{clear_bounds}}}")
+            format!("if(row.control){{{choices}const value={value};{early_branch}if({bound}(node.model!==value||{shape}))controlPublish(node,value,{shape});node._control=row.control;{listen}{early_close}{clear_bounds}}}")
         };
         let disabled = pick(self.change, "if(name==='disabled'&&value!==null&&!node.disabled&&node._offer)controlEnd(node);");
         let bounds = pick(self.range, "if(node.type==='range'&&(name==='min'||name==='max'||name==='step')&&node.getAttribute(name)!==String(value))node._bounds=true;");
@@ -504,10 +618,27 @@ impl Hooks {
         } else if self.editable {
             hooks.listeners.push_str(&format!("function controlListen(n,row){{{editable}}}"));
         }
-        if self.change {
-            hooks.listeners.push_str("function controlDrop(n){controlInside(n,c=>controlOffer(c,null));}function controlInside(n,run){if(n._offer)run(n);for(const c of n.querySelectorAll(");
-            hooks.listeners.push_str(if self.textarea { "'input,select,textarea'" } else { "'input,select'" });
-            hooks.listeners.push_str("))if(c._offer)run(c);}");
+        let targets = if self.textarea {
+            "'input,select,textarea'"
+        } else {
+            "'input,select'"
+        };
+        let drop_composing = pick(self.text || self.editable, "c.composing=false;");
+        let drop_offer = pick(self.change, "controlOffer(c,null);");
+        let drop_prior = pick(self.text && self.change, "c._prior=null;");
+        let drop_hold = pick(self.activates_early(), "c._hold=false;");
+        let drop_owed = pick(
+            self.activates_early() || self.text && self.change || self.editable,
+            "c._owed=false;",
+        );
+        let clear_node = format!(
+            "c._retired=true;{drop_composing}{drop_hold}{drop_owed}{drop_prior}{drop_offer}"
+        );
+        hooks.listeners.push_str(&format!(
+            "function controlDrop(n){{for(const c of n._control?[n]:n.firstElementChild?n.querySelectorAll({targets}):[])if(c._control){{{clear_node}}}}}"
+        ));
+        if self.change && self.routed {
+            hooks.listeners.push_str(&format!("function controlInside(n,run){{if(n._offer)run(n);for(const c of n.querySelectorAll({targets}))if(c._offer)run(c);}}"));
         }
         hooks
     }

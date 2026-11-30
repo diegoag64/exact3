@@ -436,11 +436,15 @@ pub fn expand_path(
             let arg = values.next().expect("arity checked");
             let value = match infer(arg, scope, shapes)? {
                 ty if ty.is_string() => arg.clone(),
+                Ty::Id(_, contract_syntax::IdCarrier::String) => arg.clone(),
+                Ty::Id(_, contract_syntax::IdCarrier::Number) => {
+                    Expr::Call("formatId".into(), vec![arg.clone()], arg.span())
+                }
                 Ty::Number => Expr::Call("toString".into(), vec![arg.clone()], arg.span()),
                 ty => {
                     return err(
                         "type-argument",
-                        format!("`path()` expects a string or number, given `{ty}`"),
+                        format!("`path()` expects a string, number, or `Id<T>`, given `{ty}`"),
                         arg.span(),
                     )
                 }

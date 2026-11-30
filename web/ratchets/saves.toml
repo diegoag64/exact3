@@ -15,7 +15,9 @@
 # Resource and mutation recovery restore the prepared state on refusal.
 # The match stages checked values before write validation. The input door delivers native selection edits.
 # Failure settlement returns the reply's original verdict.
-raw = 31120
-brotli = 7207
-script = 28019
-script_brotli = 6768
+# The title field is bound and read, so the page links the single control writer in place of
+# the row text writer (LLP 1172.011.000 §7): document and script +3038 raw, +840 / +872 Brotli.
+raw = 34158
+brotli = 8047
+script = 31057
+script_brotli = 7640

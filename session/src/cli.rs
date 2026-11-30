@@ -1165,7 +1165,12 @@ pub fn verify(request: &Request) -> Outcome {
     acted(app(request).and_then(|app| start(&app)), |client| {
         let depth = request.integer("depth").map(|d| d as u32);
         let states = request.integer("states").map(|n| n as u64);
-        let op = Op::StartVerify { depth, states };
+        let merge = request.string("merge").map(String::from);
+        let op = Op::StartVerify {
+            depth,
+            states,
+            merge,
+        };
         let info = ask(client, op, pick!(Answer::Handle, h => h))?;
         let at_once = request.flags.get("handle").copied().unwrap_or(false);
         let within_ms = if at_once { 0 } else { VERIFY_WAIT_MS };

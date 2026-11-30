@@ -354,12 +354,27 @@ pub struct Excluded {
     pub reads: Vec<Stated>,
 }
 
+/// Returned by `why <ticket>[@<gen>]` when an abandoned ticket's provenance
+/// rotated past the bounded on-disk ring cap (LLP 1194 D3.2).
+/// `uncertain` is `true` when membership came from a fixed-size Bloom filter
+/// after disk rotation rather than an exact retained tombstone on disk.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProvenanceExpired {
+    pub ticket: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    pub cap_bytes: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncertain: bool,
+}
+
 /// `why`'s answer, from the record and the session's restore history.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Why {
     Build(exact_session_host::BuildRecord),
     Request(Requested),
+    ProvenanceExpired(ProvenanceExpired),
     State(Stated),
     Node(Noded),
     Absent(Absent),
@@ -369,6 +384,28 @@ impl Display for Why {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         match self {
             Why::Build(b) => Display::fmt(b, f),
+            Why::ProvenanceExpired(e) => {
+                let status = if e.uncertain {
+                    "provenance unavailable under the {} byte bounded-retention cap (may have rotated out, or never existed); stale capability refusal remains enforced"
+                } else {
+                    "provenance expired under the {} byte bounded-retention cap (exceeded segment limit); stale capability refusal remains enforced"
+                };
+                match e.generation {
+                    Some(gen) => writeln!(
+                        f,
+                        "request {}@{}: {}",
+                        e.ticket,
+                        gen,
+                        status.replace("{}", &e.cap_bytes.to_string())
+                    ),
+                    None => writeln!(
+                        f,
+                        "request {}: {}",
+                        e.ticket,
+                        status.replace("{}", &e.cap_bytes.to_string())
+                    ),
+                }
+            }
             Why::Request(r) => {
                 writeln!(f, "request {}\n  issued by {}", r.ticket, r.issued)?;
                 writeln!(f, "  handler {}; asked from {}", r.handler, absent(&r.from))?;

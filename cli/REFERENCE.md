@@ -50,8 +50,9 @@ Verbs:
   leases           List machine leases across sessions and worktrees.
   handles          List this session's long work and its verdicts.
   test             Run authored Contract tests in fresh hostless sessions.
-  verify           Check the facts every app gets, hostless, and print a receipt of their evidence.
+  verify           Check hostless app facts and print a receipt.
   update           Move the app's toolchain pin to the qualified release.
+  dev              Serve the app locally with live reload and interactive platform launch keys.
 
 Hosts: web, ios, macos, android, linux, windows, watchos, tvos. Each verb's help names the hosts it runs on.
 
@@ -3461,20 +3462,14 @@ Its result, when it passes:
 ## `verify`
 
 ```text
-exact verify: Check the facts every app gets, hostless, and print a receipt of their evidence.
+exact verify: Check hostless app facts and print a receipt.
 
 Usage: exact verify [--depth <integer>] [--states <integer>] [--handle]
 
-A bounded walk checks errors, controls, reachability, cold URLs, and failure
-and reply order for HTTP and app calls. The receipt names evidence and gaps.
-Exhaustive walks merge and cut no paths within their depth.
-In app.test.contract, use `at`, `before data`, and taps or text inputs.
-After the final tap, `expect no requests` checks for zero releases.
-`expect request PATCH "https://example.org/notes/1" {"title":""}` checks
-for one release matching the method, full URL and JSON. Each test has its
-own bounds and verdict. A fresh session replays a counterexample and
-records its inputs and checkpoint. A long walk
-returns a handle for exact wait.
+Bounded walk checks errors, controls, reachability, URLs, and reply order.
+Exhaustive walks merge and cut no paths. Authored tests in app.test.contract
+use `at`, `before data`, inputs, `expect no requests`, and `expect request`.
+Fresh sessions replay counterexamples. Long walks return a wait handle.
 
 Hosts: none; it takes no host.
 Target: none.
@@ -3486,7 +3481,7 @@ Flags:
 Global flags: --json, --strict, --help.
 Side effects: writes-files, spawns.
 Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.refused, verify.false, and the parser's.
+Refusals: session.no-app, session.refused, verify.false, verify.incomplete, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -3638,6 +3633,8 @@ Its result, when it passes:
       "required": [
         "app",
         "scope",
+        "execution",
+        "coverage",
         "verdict",
         "world",
         "claims"
@@ -3665,6 +3662,20 @@ Its result, when it passes:
       },
       "type": "array"
     },
+    "coverage": {
+      "description": "Whether every in-scope claim has evidence.",
+      "enum": [
+        "complete",
+        "incomplete"
+      ]
+    },
+    "execution": {
+      "description": "Whether any claim was falsified.",
+      "enum": [
+        "zero-defects",
+        "failed"
+      ]
+    },
     "handle": {
       "type": "object"
     },
@@ -3680,7 +3691,7 @@ Its result, when it passes:
       ]
     },
     "verdict": {
-      "description": "`verified (hostless)` unless a claim is false, with the counts.",
+      "description": "`verified (hostless)` only when execution is zero-defects and coverage is complete; otherwise `incomplete` or `not verified`, with the counts.",
       "type": "string"
     },
     "world": {
@@ -3759,6 +3770,104 @@ Its result, when it passes:
     "head_age_seconds",
     "head_future_seconds",
     "head_age_warning"
+  ],
+  "type": "object"
+}
+```
+
+## `dev`
+
+```text
+exact dev: Serve the app locally with live reload and interactive platform launch keys.
+
+Usage: exact dev [host] [--port <integer>] [--sim <string>] [--pick] [--no-interactive] [--once]
+
+Watches the app in the current directory, serves its development web build on
+loopback HTTP with live reload, and offers single-key interactive shortcuts on
+a TTY (w web, i iOS Simulator, Shift+I pick simulator, r rebuild, l logs,
+q quit). Pass `web` or `ios` to launch immediately, or `--once` to build once
+and return.
+
+Hosts: web, ios; optional (with none, serves the app interactively).
+Target: none.
+Arguments:
+  --port <integer>  optional. Loopback HTTP port (0 selects an ephemeral port; omitted scans 8765..=8864).
+  --sim <string>  optional. iOS Simulator UDID, exact name, or unambiguous iOS substring.
+Flags:
+  --pick            Open an interactive iOS Simulator picker before launching iOS.
+  --no-interactive  Disable TTY single-key controls and interactive pickers.
+  --once            Build once (and resolve the target simulator if `ios`), return the envelope, and exit.
+Global flags: --json, --strict, --help.
+Side effects: writes-files, network, spawns, device.
+Progress: events. Cancellation: instant.
+Refusals: dev.no-app, dev.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "host": {
+      "description": "Requested immediate launch host, or null.",
+      "enum": [
+        "web",
+        "ios",
+        null
+      ]
+    },
+    "interactive": {
+      "description": "Whether interactive TTY controls were enabled.",
+      "type": "boolean"
+    },
+    "rebuilds": {
+      "description": "Number of web builds completed.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "simulator": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "runtime": {
+              "type": "string"
+            },
+            "udid": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "udid",
+            "name",
+            "runtime"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "url": {
+      "description": "Loopback URL served by `exact dev`, or null under `--once`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "url",
+    "host",
+    "rebuilds",
+    "simulator",
+    "interactive"
   ],
   "type": "object"
 }

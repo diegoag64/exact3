@@ -14,7 +14,7 @@ use exact_plan::Value;
 
 /// The app's `setRootFontSize` and the host's size beneath it, which the
 /// host keeps setting while the app's stands and which `"medium"` restores.
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct RootFont {
     app: Option<AppSize>,
     host: f64,
@@ -25,7 +25,7 @@ pub(crate) struct RootFont {
 
 /// The app's size: px, which stands over the host's, or a percentage of
 /// the host's (`"125%"`, CSS's percentage of `medium`), which follows it.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum AppSize {
     Px(f64),
     Of(f64),

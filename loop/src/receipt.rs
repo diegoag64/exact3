@@ -11,8 +11,8 @@ pub(crate) mod history;
 
 // Bump when a passing receipt could mean something different under the new
 // input projection or execution rules. Revision checks use their own cache.
-const GATE_VERSION: &str = "unit-inputs-v12";
-// Receipt compatibility unit-inputs-v12 d1cd221c9ce3a9ec94a07b9a9a268794a9c6e8652037362cb3f2e58d69318650
+const GATE_VERSION: &str = "unit-inputs-v13";
+// Receipt compatibility unit-inputs-v13 749c27603004599b7961be6144a167b76d1b93759bee8db5ee9841715518e3e0
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Key {
@@ -367,6 +367,87 @@ pub(crate) fn partial(path: &str) -> bool {
     CONTROL_PATHS.contains(&path) || path.starts_with("copied/") && path.ends_with(".toml")
 }
 
+/// Package names from `-p`/`--package` options of Cargo subcommands in a shell command.
+fn cargo_packages(command: &str) -> Vec<&str> {
+    let bytes = command.as_bytes();
+    let mut i = 0;
+    let mut segments: Vec<Vec<&str>> = vec![vec![]];
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i..].starts_with(b"&&") || bytes[i..].starts_with(b"||") {
+            segments.push(vec![]);
+            i += 2;
+            continue;
+        }
+        if matches!(bytes[i], b';' | b'|') {
+            segments.push(vec![]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut quote = 0u8;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if quote == 0 {
+                if b.is_ascii_whitespace()
+                    || b == b';'
+                    || b == b'|'
+                    || bytes[i..].starts_with(b"&&")
+                {
+                    break;
+                }
+                if b == b'\'' || b == b'"' {
+                    quote = b;
+                    i += 1;
+                } else if b == b'\\' && i + 1 < bytes.len() {
+                    i += 1 + command[i + 1..].chars().next().map_or(0, char::len_utf8);
+                } else {
+                    i += 1;
+                }
+            } else if b == quote {
+                quote = 0;
+                i += 1;
+            } else if quote == b'"' && b == b'\\' && i + 1 < bytes.len() {
+                i += 1 + command[i + 1..].chars().next().map_or(0, char::len_utf8);
+            } else {
+                i += 1;
+            }
+        }
+        segments.last_mut().unwrap().push(&command[start..i]);
+    }
+    let mut packages = Vec::new();
+    for words in segments {
+        let mut rest = words.as_slice();
+        while let Some((&first, tail)) = rest.split_first() {
+            if first == "env" || first.contains('=') {
+                rest = tail;
+            } else {
+                break;
+            }
+        }
+        let Some(&program) = rest.first() else {
+            continue;
+        };
+        if program != "cargo" && !program.ends_with("/cargo") {
+            continue;
+        }
+        let sep = rest.iter().position(|w| *w == "--").unwrap_or(rest.len());
+        let cargo_args = &rest[1..sep];
+        for pkg in crate::hourly::artifacts::option_values(cargo_args, "--package", "-p") {
+            let name = pkg.trim_matches(['\'', '"']);
+            if let Some(name) = name.split('@').next().filter(|n| !n.is_empty()) {
+                packages.push(name);
+            }
+        }
+    }
+    packages
+}
+
 impl Units {
     pub(crate) fn receipt_paths<'a>(&'a self, unit: &'a Unit) -> impl Iterator<Item = &'a String> {
         unit.paths
@@ -376,8 +457,17 @@ impl Units {
 
     pub(crate) fn command_packages<'a>(&'a self, unit: &'a Unit) -> BTreeSet<&'a str> {
         let mut packages: BTreeSet<_> = unit.package.as_deref().into_iter().collect();
-        let words: Vec<_> = unit.check.split_whitespace().collect();
-        packages.extend(crate::hourly::artifacts::option_values(&words, "--package", "-p"));
+        for command in [
+            Some(unit.check.as_str()),
+            unit.prepare.as_deref(),
+            unit.build_prepare.as_deref(),
+            unit.tool_build.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            packages.extend(cargo_packages(command));
+        }
         packages.extend(unit.paths.iter().filter_map(|p| self.owner(p)));
         packages
     }

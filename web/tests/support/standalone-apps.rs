@@ -34,7 +34,11 @@ impl Gesture {
                 json!({"kind":"longEdit","length":LARGE}),
             ),
             Self::Compose => (Some(Event::Input("候".into())), json!({"kind":"compose"})),
-            Self::Cancel => (None, json!({"kind":"cancel","edits":[word]})),
+            // An `input` reader hears the marked text and then what the cancel left.
+            Self::Cancel => (
+                None,
+                json!({"kind":"cancel","edits":[word],"heard":["候",""]}),
+            ),
             Self::Activate => match door {
                 Door::Submit => (Some(Event::Submit), json!({"kind":"submit"})),
                 Door::Press => (Some(Event::Press), json!({"kind":"press"})),
@@ -464,13 +468,6 @@ fn standalone_action_generated_apps_match_the_runner() {
             json!(["", "0", "Infinity", ""]),
         ),
         (
-            "field-2",
-            "cancel-delivery-seed",
-            "e.type==='compositionend'&&e.data===''",
-            "e.type==='compositionend'&&e.data==='unreachable'",
-            json!(["", "1", "1", ""]),
-        ),
-        (
             "derive-21",
             "unchecked-range-seed",
             "validateRanges();prepared=view()",
@@ -672,9 +669,9 @@ component App
         }
         records.push(record);
     }
-    for (name, initial, selection, marked) in [
-        ("timer-composition-cancellation", "A", [1, 1], "A候"),
-        ("timer-selection-cancellation", "ABCD", [1, 3], "A候D"),
+    for (name, initial, selection, marked, left) in [
+        ("timer-composition-cancellation", "A", [1, 1], "A候", "A"),
+        ("timer-selection-cancellation", "ABCD", [1, 3], "A候D", "AD"),
     ] {
         let source = format!(
             r#"component App
@@ -698,7 +695,7 @@ component App
             control: "run",
             event: None,
             plan: None,
-            browser_event: json!({"kind":"cancel","selection":selection,"marked":marked,"timer":1000,
+            browser_event: json!({"kind":"cancel","selection":selection,"marked":marked,"heard":[marked,left],"timer":1000,"timerShows":"B",
             "settledSelection":[1,1,"forward"],"checkPresentation":true}),
             reads: &["run", "out"],
         }));
@@ -728,17 +725,19 @@ fn standalone_action_reader_refusal_order() {
             "derived(0,k,[d1('')],",
             r#"turn ["refusals",[{"name":"first","reason":"RangeCount"}],[{"name":"second","reason":"IterationLimit"}]]"#,
         ),
+        // A reader that is deaf while composing misses the marked text and what the cancel
+        // left, so the timer's postponed write lands instead.
         (
             "timer-composition-cancellation",
-            "node.model===model&&node.value!==before",
-            "node.value!==node.model",
-            r#"turn ["out","B","A"]"#,
+            "if(n.composing){if(n._heard===p.value)return;n._heard=p.value;}",
+            "if(n.composing)return;",
+            r#"turn ["out","A","B"]"#,
         ),
         (
             "timer-selection-cancellation",
-            "node.model===model&&node.value!==before",
-            "node.value!==before",
-            r#"turn ["out","B","AD"]"#,
+            "if(n.composing){if(n._heard===p.value)return;n._heard=p.value;}",
+            "if(n.composing)return;",
+            r#"turn ["out","AD","B"]"#,
         ),
     ] {
         let mut seed = records.iter().find(|r| r["name"] == name).unwrap().clone();

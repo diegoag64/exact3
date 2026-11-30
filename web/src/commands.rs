@@ -5,7 +5,7 @@ use exact_plan::{Code, Opcode};
 use std::{cell::Cell, rc::Rc};
 
 const ROWS: &[(&str, &str)] = &[("showModal", "dialog")];
-const HELPER: &str = "let dialogCommands=[],dialogEffects=[];function prepareDialogs(){dialogEffects=dialogCommands.map(id=>{const e=[...r.querySelectorAll('[id]')].find(e=>e.id===id);if(!e||typeof e.showModal!=='function')throw Error('showModal target '+id+' needs a live dialog');return e;});}function releaseDialogs(){for(const e of dialogEffects)if(!e.open)e.showModal();}";
+const HELPER: &str = "let dialogCommands=[],dialogBusy=0;const pStack=new Map();document.addEventListener('beforetoggle',e=>{const t=e.target;if(t?.popover&&t.popover!=='manual'){pStack.delete(t);if(e.newState==='open'){pStack.set(t,e.source??null);queueMicrotask(()=>{if(!t.isConnected||!t.matches(':popover-open'))pStack.delete(t);});}}},true);function prepareDialogs(o,p){const list=dialogCommands.splice(0).map(id=>{const e=[...r.querySelectorAll('[id]')].find(e=>e.id===id);if(!e||typeof e.showModal!=='function')throw Error('showModal target '+id+' needs a live dialog');return e;});for(const e of list)if(!e.matches(':modal')){if(!o.length&&globalThis.CSS?.supports?.('selector(:popover-open)')){const seen=new Set();for(const [q,s]of [...pStack])if(!q.isConnected||!q.matches(':popover-open'))pStack.delete(q);else if(q.popover!=='manual'){seen.add(q);p.push([q,s]);}for(const q of document.querySelectorAll('[popover]:popover-open'))if(q.popover!=='manual'&&!seen.has(q))p.push([q,undefined]);}const w=e.open;if(!w)o.push(e);e.showModal();}}function reconcileDialogs(o){const e=[...o].reverse().find(d=>d?.open);if(!e)return;if(e.hasAttribute('autofocus')){if(document.activeElement!==e)try{e.focus({preventScroll:true});}catch{}if(document.activeElement===e)return;}const ok=c=>{const x=c.closest('[inert]');return !x||!e.contains(x);};const seq=[...e.querySelectorAll(':is(input:not([type=hidden]),button,select,textarea,a[href],area[href],iframe,audio[controls],video[controls],summary,[contenteditable]:not([contenteditable=\"false\"]),[tabindex]):not(:disabled)')].filter(c=>{const ti=c.getAttribute('tabindex');return ti===null||!(parseInt(ti,10)<0);});for(const c of [...e.querySelectorAll('[autofocus]:not(:disabled)'),...seq]){if(!ok(c))continue;if(document.activeElement===c)return;try{c.focus({preventScroll:true});}catch{}if(document.activeElement===c)return;}if(document.activeElement!==e)try{e.focus({preventScroll:true});}catch{}}function closeDialogs(o){for(let i=o.length;i--;)if(o[i].open)try{o[i].close();}catch{}}function restoreDialogs(f,p){p.sort((a,b)=>(a[0].popover==='hint')-(b[0].popover==='hint'));let prev=null;for(const [q,s]of p)try{if(q.isConnected&&!q.matches(':popover-open')){if(s===null)q.showPopover();else if(s?.isConnected)q.showPopover({source:s});else if(prev?.isConnected)q.showPopover({source:prev});else q.showPopover();}if(q.isConnected&&q.matches(':popover-open')&&q.popover!=='hint')prev=q;}catch{}if(f?.isConnected&&document.activeElement!==f)try{f.focus({preventScroll:true});}catch{}}";
 
 #[derive(Default)]
 pub(crate) struct Selection {
@@ -258,27 +258,46 @@ pub(crate) fn share_dialog_copies(plan: &Plan, authored: Option<&Plan>) -> Resul
 
 pub(crate) fn turn_template(plan: &Plan, template: &str) -> Result<String, String> {
     let selection = selected(plan);
-    let (begin, prepare, effects) = match (
-        selection.dialog,
-        selection.ordered() || plan.facts.scoped_dialog.get(),
-    ) {
-        (true, true) => ("", "prepareBrowserDialogs();", ""),
-        (true, false) => (
-            "dialogCommands=[];",
-            "prepareDialogs();",
-            "releaseDialogs();",
-        ),
-        (false, _) => ("", "", ""),
+    // An unordered dialog opens inside its turn; a refused turn closes it and restores what it hid.
+    let hooks = match (selection.dialog, transactional(plan)) {
+        (true, false) => ["", "prepareBrowserDialogs();", "", "", "", ""],
+        (true, true) => [
+            "const _dc=dialogCommands,_d=[],_po=[];dialogCommands=[];let _df;",
+            "if(dialogCommands.length){const _dp=prepared;_df=document.activeElement;dialogBusy=1;try{prepareDialogs(_d,_po);}finally{prepared=_dp;}}",
+            "if(_d.length)try{reconcileDialogs(_d);}catch{}",
+            "_d.length=0;_po.length=0;_df=null;dialogCommands=_dc;dialogBusy=0;",
+            "try{if(_d.length){dialogBusy=1;try{closeDialogs(_d);}catch{}}",
+            "}finally{if(_d.length){try{restoreDialogs(_df,_po);}catch{}_d.length=0;_po.length=0;}_df=null;dialogBusy=0;dialogCommands=_dc;}",
+        ],
+        (false, _) => [""; 6],
     };
     let mut template = template.to_owned();
-    for (marker, code) in [
-        ("/*turn.command-begin*/", begin),
-        ("/*turn.commands*/", prepare),
-        ("/*turn.effects*/", effects),
-    ] {
+    for (marker, code) in TURN_MARKERS.into_iter().zip(hooks) {
         template = crate::active::events::replace_once(&template, marker, code)?;
     }
+    if transactional(plan) {
+        template = crate::active::events::replace_once(
+            &template,
+            "function turn(body){",
+            "function turn(body){if(dialogBusy){queueMicrotask(()=>turn(body));return;}",
+        )?;
+    }
     Ok(template)
+}
+
+const TURN_MARKERS: [&str; 6] = [
+    "/*turn.command-begin*/",
+    "/*turn.commands*/",
+    "/*turn.effects*/",
+    "/*turn.commit*/",
+    "/*turn.rollback*/",
+    "/*turn.abort*/",
+];
+
+/// Whether the page's dialogs take the turn's transaction rather than the ordered command queue.
+fn transactional(plan: &Plan) -> bool {
+    let selection = selected(plan);
+    selection.dialog && !(selection.ordered() || plan.facts.scoped_dialog.get())
 }
 
 pub(crate) fn wire(plan: &Plan, runtime: String, development: bool) -> Result<String, String> {
@@ -319,6 +338,28 @@ pub(crate) fn wire(plan: &Plan, runtime: String, development: bool) -> Result<St
         script.push_str(include_str!("focus-turn.js"));
     }
     script.push_str(&runtime);
+    // A reply or a landing that arrives while a dialog turn is open waits for it whole, so
+    // recovery branches and delivery logs still read the turn's synchronous verdict.
+    if transactional(plan) {
+        for (from, to) in [
+            (
+                "function complete(capability,reply){",
+                "function complete(capability,reply){if(dialogBusy){queueMicrotask(()=>complete(capability,reply));return 'Queued';}",
+            ),
+            (
+                "function deliver(capability,reply){",
+                "function deliver(capability,reply){if(dialogBusy){queueMicrotask(()=>deliver(capability,reply));return 'Queued';}",
+            ),
+            (
+                "function land(){",
+                "function land(){if(dialogBusy){queueMicrotask(land);return 'Queued';}",
+            ),
+        ] {
+            if script.contains(from) {
+                script = crate::active::events::replace_once(&script, from, to)?;
+            }
+        }
+    }
     Ok(script)
 }
 
@@ -358,7 +399,7 @@ pub(crate) fn scheme_path(plan: &Plan) -> Result<Option<String>, String> {
 
 pub(crate) fn scheme_head(cookie: Option<&SchemeCookie>) -> String {
     cookie.map_or_else(String::new, |cookie| {
-        let name = &cookie.name;
+        let name = crate::sanitize::escape_inline_script(&cookie.name);
         format!(
             "<style>html{{color-scheme:light dark}}</style><script>(()=>{{try{{const v=document.cookie.match(/(?:^|; ){name}=(light|dark|system)(?:;|$)/)?.[1];if(v&&v!=='system')document.documentElement.style.colorScheme=v;}}catch(error){{console.error('Cannot read the kept scheme',error);}}}})();</script>"
         )
@@ -416,12 +457,28 @@ mod tests {
         let plan=contract::compile("component App\n  action reveal\n    showModal(\"confirm\")\n  view\n    button press=reveal\n      text \"Reveal\"\n").unwrap();
         let plan = crate::plan::Plan::new(&plan);
         let runtime = include_str!("mutation.js");
-        assert!(turn_template(&plan, runtime).is_ok());
-        for from in [
-            "/*turn.command-begin*/",
-            "/*turn.commands*/",
-            "/*turn.effects*/",
-        ] {
+        let template = turn_template(&plan, runtime).unwrap();
+        let wired = wire(&plan, template, false).unwrap();
+        assert!(wired.contains("queueMicrotask(()=>complete(capability,reply))"));
+        assert!(wired.contains("queueMicrotask(()=>deliver(capability,reply))"));
+        assert!(wired.contains("queueMicrotask(land)"));
+        let turn_body = &wired[wired.find("function turn(body)").expect("turn body")..];
+        let close_pos = turn_body
+            .find("closeDialogs(_d)")
+            .expect("closeDialogs hook");
+        let put_back_pos = turn_body.find("putBack(saved)").expect("putBack call");
+        let restore_pos = turn_body
+            .find("restoreDialogs(_df,_po)")
+            .expect("restoreDialogs hook");
+        let busy_clear_pos = turn_body[restore_pos..]
+            .find("dialogBusy=0")
+            .map(|o| restore_pos + o)
+            .expect("dialogBusy clear after restoreDialogs");
+        assert!(
+            close_pos < put_back_pos && put_back_pos < restore_pos && restore_pos < busy_clear_pos,
+            "closeDialogs must run before DOM rollback and restoreDialogs after DOM rollback before clearing dialogBusy"
+        );
+        for from in TURN_MARKERS.into_iter().chain(["function turn(body){"]) {
             for changed in [
                 runtime.replace(from, ""),
                 runtime.replace(from, &from.repeat(2)),

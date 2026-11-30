@@ -835,7 +835,7 @@ fn emitted_seeds(site: &std::path::Path, root: &std::path::Path, subject: &str) 
     rows.extend([
         ("entry-on-load", "function routeCommit(){", "function routeCommit(){if(!published)history.pushState(null,'','/');"),
         ("body-on-back", "node?.focus({preventScroll:true});", "void node;"),
-        if subject==generate::NOTES {("painted-inactive","[inert]{visibility:hidden}","[inert]{visibility:visible}")}else{("painted-inactive","function routeCommit(){","function routeCommit(){r.insertAdjacentHTML('beforeend','<div inert>Inactive route</div>');")},
+        if subject==generate::NOTES {("painted-inactive","[data-route-pane][inert]{visibility:hidden}","[data-route-pane][inert]{visibility:visible}")}else{("painted-inactive","function routeCommit(){","function routeCommit(){r.insertAdjacentHTML('beforeend','<div inert>Inactive route</div>');")},
     ]);
     if subject == generate::FIXTURE {
         rows.extend(

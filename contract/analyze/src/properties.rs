@@ -16,6 +16,7 @@ pub fn check_properties(
         for line in &property.lines {
             let names: Vec<&str> = match &line.form {
                 PropertyForm::Hold { name, .. } => vec![name],
+                PropertyForm::Expr(_) => Vec::new(),
                 PropertyForm::OnlyWrites(names) => names.iter().map(String::as_str).collect(),
                 PropertyForm::Command { .. } => Vec::new(),
             };

@@ -193,13 +193,43 @@ impl<D: DataSource> Runner<D> {
         requests: &[IntoView],
         settled: bool,
     ) -> Result<CommitReceipt, RunnerError> {
+        let local_turn = self.turn.is_none();
+        if local_turn {
+            self.turn = Some(self.spare_turn.take().unwrap_or_default());
+        }
         let prior_batch = self.batch;
+        let saved_reorder = self.reorder_ops.clone();
+        let saved_reorder_owner = self.reorder_owner;
+        let saved_reorder_session = self.reorder_session.clone();
+        let saved_shown = self.shown.clone();
+        let saved_renewed = self.renewed.clone();
+        let saved_held = self.held_edges.clone();
+        let saved_deferred = self.deferred_edges.clone();
+        let saved_notes = self.notes.clone();
+        let saved_last_work = self.tree.as_ref().map(|t| t.last_work);
         let mut live_undos = Vec::new();
         let result = self.apply_into_views(requests, settled, &mut live_undos);
-        if result.is_err() && self.batch == prior_batch {
+        let committed = self.batch != prior_batch;
+        if result.is_err() && !committed {
+            self.kernel.abort_document_commit();
             for undo in live_undos.into_iter().rev() {
                 undo.restore(&mut self.live_times);
             }
+            self.restore_reorder_ops(saved_reorder);
+            self.reorder_owner = saved_reorder_owner;
+            self.reorder_session = saved_reorder_session;
+            self.shown = saved_shown;
+            self.renewed = saved_renewed;
+            self.held_edges = saved_held;
+            self.deferred_edges = saved_deferred;
+            self.notes = saved_notes;
+            if let (Some(tree), Some(last_work)) = (self.tree.as_mut(), saved_last_work) {
+                tree.last_work = last_work;
+            }
+        }
+        if local_turn {
+            let turn = self.turn.take().expect("opened");
+            self.end_turn(turn, result.is_ok() || committed);
         }
         result
     }
@@ -285,6 +315,9 @@ impl<D: DataSource> Runner<D> {
             self.kernel.continue_document_commit(&cleanup)?;
             ops.extend(cleanup);
         }
+        if settled && !self.held_edges.is_empty() {
+            self.release_held_edges()?;
+        }
         let mut receipt = self.kernel.finish_document_commit()?;
         self.batch = batch;
         let arena = self.kernel.arena();
@@ -304,10 +337,6 @@ impl<D: DataSource> Runner<D> {
         for note in notes {
             self.log(note);
         }
-        // The font rows' presented values (LLP 1019 §13 D10).
-        if let Some(tail) = self.settle_text_axes(axes, &receipt)? {
-            super::apply::take_tail(&mut receipt, tail);
-        }
         if !self.kernel.is_detached() && self.ids.remembered() > 2 * self.kernel.live_count() + 256
         {
             let kernel = &self.kernel;
@@ -316,11 +345,12 @@ impl<D: DataSource> Runner<D> {
         self.commit_router(change);
         self.retire_holds();
         self.publish_surfaces(surfaces);
-        if settled && !self.held_edges.is_empty() {
-            self.release_held_edges()?;
-        }
         for (request, status) in requests.iter().zip(statuses) {
             self.record_into_view(request, Some(status));
+        }
+        // The font rows' presented values (LLP 1019 §13 D10).
+        if let Some(tail) = self.settle_text_axes(axes, &receipt)? {
+            super::apply::take_tail(&mut receipt, tail);
         }
         Ok(receipt)
     }
@@ -347,4 +377,121 @@ fn created_views(ops: &[exact_kernel::Op]) -> std::collections::BTreeSet<ViewId>
             _ => None,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::instance::collection::{CollectionFeedback, RowMeasurement};
+
+    struct NoData;
+    impl DataSource for NoData {
+        fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
+            Err(DataError::UnknownSource(source.into()))
+        }
+    }
+
+    const LIST_SOURCE: &str = r#"component App
+  action seek
+    scrollIntoView("feed", 80)
+  view
+    list id="feed" virtualized=true height=60 estimated-item-height=20
+      for j in range(100) key=j
+        text `${j}`
+"#;
+
+    fn booted_list() -> (Runner<NoData>, ViewId) {
+        let plan = contract::compile(LIST_SOURCE).expect("compile");
+        let mut runner = Runner::boot(
+            plan,
+            NoData,
+            Kernel::with_monospace(),
+            Default::default(),
+            "/",
+        )
+        .expect("boot");
+        let list = runner.collections()[0].clone();
+        let measurements = list
+            .rows
+            .iter()
+            .map(|row| RowMeasurement {
+                view: row.view,
+                epoch: row.epoch,
+                size: 20.0,
+            })
+            .collect();
+        runner
+            .collection_feedback(CollectionFeedback {
+                view: list.view,
+                revision: list.revision,
+                scroll_sequence: 1,
+                offset: 0.0,
+                port_main: 60.0,
+                port_cross: 200.0,
+                cross: 200.0,
+                padding: [0.0, 0.0],
+                measurements,
+                focus_view: None,
+                interaction_view: None,
+            })
+            .expect("measure");
+        (runner, list.view)
+    }
+
+    #[test]
+    fn reveal_collection_index_refusal_rolls_back_and_retries() {
+        for point in ["list_window", "create", "apply"] {
+            let (mut runner, list_view) = booted_list();
+            // Arm an active scrollIntoView target so reveal_collection_index must cancel it
+            // and mutate the list before the fault fires.
+            runner.act("seek", vec![]).expect("seek");
+            let before_batch = runner.batch;
+            let before_live = runner.kernel.live_count();
+            let before_snap = runner.collection(list_view).expect("list");
+            let before_into_view = runner.into_view_json();
+
+            let fault = std::rc::Rc::new(std::cell::RefCell::new(crate::instance::RefusalFault {
+                point,
+                skip: 0,
+                hits: 0,
+                operations: Vec::new(),
+            }));
+            runner.refusal_fault = Some(fault.clone());
+
+            let err = runner
+                .reveal_collection_index(list_view, 40)
+                .expect_err(point);
+            assert!(format!("{err:?}").contains(point), "{point}: {err:?}");
+            assert!(fault.borrow().hits >= 1, "{point} was not reached");
+
+            assert_eq!(runner.batch, before_batch, "{point}: batch advanced");
+            assert_eq!(
+                runner.kernel.live_count(),
+                before_live,
+                "{point}: leaked views"
+            );
+            assert_eq!(
+                runner.collection(list_view).expect("list"),
+                before_snap,
+                "{point}: collection state leaked after refusal"
+            );
+            assert_eq!(
+                runner.into_view_json(),
+                before_into_view,
+                "{point}: into_view status leaked after refusal"
+            );
+
+            runner.refusal_fault = None;
+            let receipt = runner
+                .reveal_collection_index(list_view, 40)
+                .expect("retry succeeds")
+                .expect("index exists");
+            assert_eq!(receipt.batch, before_batch + 1);
+            let after = runner.collection(list_view).expect("list");
+            assert!(
+                after.rows.iter().any(|row| row.index == 40),
+                "{point}: row 40 mounted on retry"
+            );
+        }
+    }
 }

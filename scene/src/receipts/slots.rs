@@ -5,7 +5,7 @@ use exact_kernel::NodeKey;
 pub(super) type Paint = (po::Own, bool, bool, usize);
 
 #[derive(Debug)]
-pub(super) struct Slot {
+pub(crate) struct Slot {
     pub id: u32,
     key: NodeKey,
     pub parent: Option<u32>,
@@ -17,7 +17,7 @@ pub(super) struct Slot {
 /// Held allocations, including paint-only nodes, resolve in either direction.
 /// A receipt for a freed allocation must still find that published generation.
 #[derive(Debug, Default)]
-pub(super) struct Slots {
+pub(crate) struct Slots {
     by_index: IdMap<u32, u32>,
     rows: IdMap<u32, Slot>,
 }
@@ -26,6 +26,12 @@ impl Slots {
     #[cfg(test)]
     pub(super) fn storage(&self) -> (usize, usize, usize) {
         (self.rows.len(), self.rows.capacity(), std::mem::size_of::<(u32, Slot)>())
+    }
+
+    /// The number of held rows, for the canonical projection.
+    #[allow(dead_code)]
+    pub fn len(&self) -> usize {
+        self.rows.len()
     }
 
     pub fn by_key(&self, key: NodeKey) -> Option<&Slot> {

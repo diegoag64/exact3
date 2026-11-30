@@ -1004,7 +1004,6 @@ pub(crate) fn dom(
     placement: &str,
 ) -> Result<String, String> {
     let mut source = source.to_owned();
-    let has_input = source.contains("input(node);");
     let guard = if sheet { "if(n!==modeSheet)" } else { "" };
     let (open, close) = if scans {
         ("{$work.domScans++;", "}")
@@ -1020,24 +1019,6 @@ pub(crate) fn dom(
         ("node._press=row.press;",&format!("{pins}node._row=row;node._press=row.press;")),
         ("if(row.text!==undefined){if(node.textContent!==String(row.text))node.textContent=String(row.text);}","if(row.text!==undefined){const value=String(row.text);node._text??=node.firstChild;if(node._text){if(node._text.data!==value)node._text.data=value;}else if(node.textContent!==value){node.textContent=value;node._text=node.firstChild;}}"),
     ] {source=crate::active::events::replace_once(&source,from,to)?;}
-    if has_input {
-        source = crate::active::events::replace_once(&source,
-            "node._door=e=>r.contains(node)&&node._press?node._press(e):'Dropped';",
-            "node._door=e=>{const result=r.contains(node)&&node._press?node._press(e):'Dropped';if(result!=='Dropped')repair(node);return result;};")?;
-        if source.contains("function attachEvent(") {
-            let call = if source.contains("const id=row.event.join(':');") {
-                "n._events[id](e)"
-            } else {
-                "n._eventRun(e)"
-            };
-            source = crate::active::events::replace_once(
-                &source,
-                call,
-                &format!("({call}!=='Dropped'&&repair(n))"),
-            )?;
-        }
-        source = format!("{}{source}", crate::control_emission::event_ended());
-    }
     Ok(source)
 }
 #[cfg(test)]
@@ -1213,24 +1194,12 @@ for(n of [8,64]){{bindingCache.clear();regionCache.clear();covered=false;s0=0;vi
         }
     }
     #[test]
-    fn event_repair_requires_its_dispatch_anchor_once() {
-        let source = "function attachEvent(n,row){n._eventRun(e)}";
-        let source = format!("{source}{}", crate::control_emission::row_runtime());
-        let placement = crate::control_emission::ROW_PLACEMENT;
-        assert!(dom(&source, false, "", false, placement).is_ok());
-        for replacement in ["", "n._eventRun(e);n._eventRun(e)"] {
-            let seeded = source.replace("n._eventRun(e)", replacement);
-            assert!(dom(&seeded, false, "", false, placement).is_err());
-        }
-    }
-    #[test]
     fn seeded_binding_hooks_require_each_anchor_once() {
         let source = crate::control_emission::row_runtime();
         let pins = "if(row.pins)pinChildren(node,row);";
         let placement = crate::control_emission::ROW_PLACEMENT;
         assert!(dom(&source, true, pins, true, placement).is_ok());
         for from in [
-            "node._door=e=>r.contains(node)&&node._press?node._press(e):'Dropped';",
             "const old=new Map(Array.from(parent.children,n=>[n.dataset.k,n]));",
             "function patch(parent,rows){",
             "for(const row of rows){let node=",

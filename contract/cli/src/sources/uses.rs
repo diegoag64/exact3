@@ -744,6 +744,9 @@ fn local_names(names: &HashMap<(Kind, String), String>) -> ByLocal {
             .or_default()
             .push((*kind, to.clone()));
     }
+    for meanings in local.values_mut() {
+        meanings.sort();
+    }
     local
 }
 
@@ -829,5 +832,86 @@ mod tests {
             ),
             "\u{feff}use Card, Icon from \"./ui.contract\" // note\ncomponent App\n"
         );
+    }
+
+    #[test]
+    fn local_names_preserves_namespace_order() {
+        let all = [
+            Kind::Timeline,
+            Kind::Keyframes,
+            Kind::Atom,
+            Kind::Decoration,
+            Kind::Style,
+            Kind::Call,
+            Kind::Component,
+        ];
+        let expected: Vec<(Kind, String)> = [
+            Kind::Component,
+            Kind::Call,
+            Kind::Style,
+            Kind::Decoration,
+            Kind::Atom,
+            Kind::Keyframes,
+            Kind::Timeline,
+        ]
+        .into_iter()
+        .map(|k| (k, format!("Card__{k:?}")))
+        .collect();
+        for shift in 0..all.len() {
+            let mut names = HashMap::new();
+            for i in 0..all.len() {
+                let kind = all[(i + shift) % all.len()];
+                names.insert((kind, "Card".to_string()), format!("Card__{kind:?}"));
+            }
+            assert_eq!(local_names(&names).get("Card"), Some(&expected));
+        }
+    }
+
+    #[test]
+    fn symbols_and_use_collisions_follow_namespace_order() {
+        let root =
+            std::env::temp_dir().join(format!("exact-use-namespace-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("card.contract"),
+            "style Card\n  padding=8\ncomponent Card\n  view\n    text \"Card\"\n",
+        )
+        .unwrap();
+        let app = root.join("app.contract");
+        std::fs::write(
+            &app,
+            "use Card from \"./card.contract\"\ncomponent App\n  view\n    column class=Card\n      Card()\n",
+        )
+        .unwrap();
+        for _ in 0..8 {
+            let json: serde_json::Value =
+                serde_json::from_str(&crate::symbols_json(&app, None).unwrap()).unwrap();
+            let line1_kinds: Vec<&str> = json["references"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["line"] == 1 && r["name"] == "Card")
+                .map(|r| r["kind"].as_str().unwrap())
+                .collect();
+            assert_eq!(line1_kinds, ["component", "style"]);
+        }
+
+        std::fs::write(
+            root.join("other.contract"),
+            "component Card\n  view\n    text \"Other\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &app,
+            "use Card from \"./other.contract\"\nuse Card from \"./card.contract\"\nstyle Card\n  padding=4\ncomponent App\n  view\n    Card()\n",
+        )
+        .unwrap();
+        for _ in 0..8 {
+            let err = crate::compile_path(&app).unwrap_err();
+            assert_eq!(err.id, "contract-use-duplicate", "{err:?}");
+            assert!(err.message.contains("component"), "{err:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

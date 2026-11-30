@@ -17,16 +17,35 @@ fn explained(id: Id, message: impl Into<String>) -> Diagnostic {
 /// The [`exact_session::Verifier`] `exact-session` links.
 /// Where a panic ends the process (a release build), the walk runs in a child
 /// `exact-session`, so that a panic in it is a false claim and this session answers on.
-pub fn served(app: &Path, depth: Option<u32>, states: Option<u64>) -> OpenVerdict {
+pub fn served(
+    app: &Path,
+    depth: Option<u32>,
+    states: Option<u64>,
+    merge: Option<String>,
+) -> OpenVerdict {
     if cfg!(panic = "abort") && std::env::var_os(crate::child::JOURNAL).is_none() {
-        return match crate::child::served(app, depth, states) {
+        return match crate::child::served(app, depth, states, merge) {
             Ok(verdict) => verdict,
             Err(why) => receipt(Err(Refusal::Failed(why))),
         };
     }
+    let merge = match merge.as_deref() {
+        None | Some("key") => crate::api::Merge::Key,
+        Some("exact-state") => crate::api::Merge::ExactState,
+        Some("path") => crate::api::Merge::Path,
+        Some(other) => {
+            return receipt(Err(Refusal::Failed(format!(
+                "unknown --merge mode `{other}`; use key, exact-state, or path"
+            ))));
+        }
+    };
+    let strict_lowering = std::env::var("EXACT_VERIFY_STRICT_LOWERING")
+        .is_ok_and(|v| matches!(v.as_str(), "1" | "true"));
     let options = Options {
         depth: depth.unwrap_or(DEPTH),
         budget: states.unwrap_or(BUDGET),
+        merge,
+        strict_lowering,
         seed: seeded(),
         ..Options::default()
     };
@@ -86,10 +105,10 @@ pub fn receipt(made: Result<crate::api::Receipt, Refusal>) -> OpenVerdict {
         }
     };
     let result = serde_json::to_value(&receipt).unwrap_or(Value::Null);
-    let claims = ["claims", "properties"]
+    let all_claims = |key| result[key].as_array().into_iter().flatten();
+    let mut findings: Vec<Diagnostic> = ["claims", "properties"]
         .into_iter()
-        .flat_map(|k| result[k].as_array().into_iter().flatten());
-    let findings = claims
+        .flat_map(all_claims)
         .filter(|c| c["verdict"] == "false")
         .map(|claim| {
             let (fact, detail) = (claim["fact"].as_str(), claim["detail"].as_str());
@@ -104,5 +123,25 @@ pub fn receipt(made: Result<crate::api::Receipt, Refusal>) -> OpenVerdict {
                 .actual(at)
         })
         .collect();
+    if !receipt.exit_ok() && receipt.coverage() == crate::api::CoverageOutcome::Incomplete {
+        let open: Vec<String> = ["claims", "properties"]
+            .into_iter()
+            .flat_map(all_claims)
+            .filter(|c| c["verdict"] == "unknown")
+            .map(|claim| {
+                let fact = claim["fact"].as_str().unwrap_or_default();
+                let ob = claim["obligation"].as_str().unwrap_or("open obligation");
+                format!("{fact}: {ob}")
+            })
+            .collect();
+        findings.push(
+            explained(
+                ids::VERIFY_INCOMPLETE,
+                format!("verification coverage is incomplete ({} unknown)", open.len()),
+            )
+            .lost("The app is not verified until all open obligations are decided.")
+            .actual(open.join("; ")),
+        );
+    }
     OpenVerdict { text: receipt.to_string(), result, findings }
 }

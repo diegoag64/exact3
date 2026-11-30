@@ -84,8 +84,14 @@ impl Shell {
         }
         for root in self.kernel.roots() {
             let offer = exact_kernel::Offer::definite(self.viewport.width, self.viewport.height);
-            if self.kernel.needs_layout(root, offer).map_err(|e| e.to_string())? {
-                self.kernel.compute_layout(root, offer).map_err(|e| e.to_string())?;
+            if self
+                .kernel
+                .needs_layout(root, offer)
+                .map_err(|e| e.to_string())?
+            {
+                self.kernel
+                    .compute_layout(root, offer)
+                    .map_err(|e| e.to_string())?;
             }
         }
         Ok(())
@@ -139,9 +145,16 @@ impl Shell {
         if !host::valid(viewport) {
             return Verdict::AppRefused;
         }
+        let previous = self.viewport;
         self.viewport = viewport;
-        self.layout()
-            .map_or(Verdict::AppRefused, |_| Verdict::Accepted)
+        match self.layout() {
+            Ok(()) => Verdict::Accepted,
+            Err(_) => {
+                self.viewport = previous;
+                let _ = self.kernel.set_root_font_size(previous.font);
+                Verdict::AppRefused
+            }
+        }
     }
     pub(crate) fn revision(&mut self) -> Result<Option<Revision>, String> {
         if self.tree.is_none() || self.host.in_flight() {

@@ -73,6 +73,7 @@ impl Compared {
                 message,
             },
             Reply::Called(_) => unreachable!("the shell issues no app calls"),
+            Reply::Durable(_) => unreachable!("the shell issues no durable work"),
             #[cfg(exact_canvas_draw)]
             Reply::Drawn(_) => unreachable!("the shell issues no canvas draws"),
         };

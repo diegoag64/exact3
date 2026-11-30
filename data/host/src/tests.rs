@@ -14,7 +14,7 @@ const GRANTS: &str = "fs.read app:/data\nfs.write app:/data\nsqlite.open app:/da
 struct Paths(PathBuf);
 impl Paths {
     fn new() -> Self {
-        ibex2_sqlite::link();
+        exact_raw_sqlite::link();
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -378,22 +378,16 @@ fn sqlite_preserves_int64_and_blobs_shares_backing_data_and_rolls_back_transacti
         {"kind":"execute","sql":"INSERT INTO items VALUES(9007199254740993,NULL,'duplicate')","params":[]}
     ])).is_err());
 
-    // A separate host binding is the same capability TS uses; it sees this file
+    // A separate direct capability call over exact-fs + exact-raw-sqlite sees this file
     // immediately and its writes are visible on the next portable request.
     let dirs = paths.directories();
-    let bindings = ibex2::host::Host::new()
-        .with_app_directories(
-            ibex2::stdlib::app_fs::AppDirectories::new(&dirs.data, &dirs.cache, &dirs.temporary)
-                .unwrap(),
-        )
-        .with_sqlite_provider(std::sync::Arc::new(ibex2_sqlite::SqliteProvider))
-        .endow(ibex2::grant::GrantSet::parse(GRANTS).unwrap());
-    let database = bindings.sqlite.open("app:/data/test.db").unwrap();
+    let app_dirs = exact_fs::AppDirectories::new(&dirs.data, &dirs.cache, &dirs.temporary).unwrap();
+    let grant_set = exact_grants::GrantSet::parse(GRANTS).unwrap();
+    let db_path =
+        exact_fs::resolve_sqlite(&grant_set, Some(&app_dirs), "app:/data/test.db").unwrap();
+    let database = exact_raw_sqlite::Database::open(db_path).unwrap();
     let count = database.query("SELECT COUNT(*) FROM items", &[]).unwrap();
-    assert_eq!(
-        count.rows,
-        vec![vec![ibex2::stdlib::sqlite::Value::Integer(1)]]
-    );
+    assert_eq!(count.rows, vec![vec![exact_raw_sqlite::Value::Integer(1)]]);
     database
         .execute("INSERT INTO items VALUES(3,NULL,'from host')", &[])
         .unwrap();
@@ -1167,8 +1161,8 @@ fn storage_forwards_source_console_lines_once() {
 }
 
 /// A Rust source's `fs.compressImage` (LLP 1069.002 A1.1): the operation a
-/// TypeScript source's `storage.fs.compressImage` runs, through ibex2's
-/// executor and the platform codec. On Apple the fixture comes back upright
+/// TypeScript source's `storage.fs.compressImage` runs, through Exact's shared
+/// image work executor and the platform codec. On Apple the fixture comes back upright
 /// as a JPEG; elsewhere the call is refused as `unsupported`.
 #[test]
 fn compress_image_answers_a_rust_source_as_typescripts() {
@@ -1372,7 +1366,8 @@ fn a_rust_sources_body_from_passes_to_the_host_as_its_path() {
 /// output only after the pinned-parent publication returns its real result.
 #[test]
 fn image_cancellation_orders_publication_and_the_consumer_reads_only_success() {
-    use ibex2::stdlib::{app_fs::AppDirectories, fs_image::*};
+    use exact_data::image::work::*;
+    use exact_fs::{AppDirectories, FsError};
     use std::sync::{mpsc, Arc};
     let paths = Paths::new();
     let roots = paths.directories();
@@ -1383,7 +1378,7 @@ fn image_cancellation_orders_publication_and_the_consumer_reads_only_success() {
     std::fs::write(roots.data.join("out.jpg"), b"old").unwrap();
     let directories =
         Arc::new(AppDirectories::new(&roots.data, &roots.cache, &roots.temporary).unwrap());
-    let grants = Arc::new(ibex2::grant::GrantSet::parse(GRANTS).unwrap());
+    let grants = Arc::new(exact_grants::GrantSet::parse(GRANTS).unwrap());
     struct Codec;
     impl ImageCodec for Codec {
         fn limits(&self) -> CodecLimits {
@@ -1397,7 +1392,7 @@ fn image_cancellation_orders_publication_and_the_consumer_reads_only_success() {
             source: &[u8],
             _: ImageRequest,
             control: &WorkControl,
-        ) -> Result<CompressedImage, ibex2::boundary::HostError> {
+        ) -> Result<CompressedImage, FsError> {
             control.check()?;
             assert_eq!(source, b"source");
             Ok(CompressedImage {
@@ -1421,7 +1416,7 @@ fn image_cancellation_orders_publication_and_the_consumer_reads_only_success() {
             "app:/data/out.jpg",
             ImageRequest {
                 max_dimension: 1,
-                max_bytes: 100,
+                max_bytes: Some(100),
                 ..Default::default()
             },
         )

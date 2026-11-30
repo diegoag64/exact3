@@ -179,8 +179,75 @@ fn a_save_cut_at_a_section_boundary_or_holding_a_malformed_section_is_refused() 
         matches!(refused, data::DecodeError::Invalid { what: found, .. } if found == what),
         "{refused}"
     );
+    // An allocator claiming u32::MAX entities in 20 bytes is refused before slot allocation.
+    let mut huge = data::Writer::new();
+    for word in [u32::MAX, 1, u32::MAX - 1, 1, 0] {
+        huge.u32(word);
+    }
+    let refused = decode(&splice(&sections[1], huge.as_bytes()));
+    assert!(
+        matches!(refused, data::DecodeError::Invalid { what: found, .. } if found == what),
+        "{refused}"
+    );
     // The save those were made from loads, and is the simulation it was taken of.
     assert_eq!(Sim::load::<Drift>(&bytes).unwrap().hash(), sim.hash());
+}
+
+#[test]
+fn first_difference_bounds_zero_width_sequences_and_runs() {
+    let empty_record = data::Shape::Record(data::Record {
+        id: 1,
+        name: "",
+        fields: vec![],
+    });
+    let seq_empty = data::Shape::Seq(Box::new(empty_record.clone()), data::Cap::NONE);
+    let sample = start(Args::default()).save();
+    let header_prefix = &sample[..8 + 4 + 16 + 4 + 8];
+    let make_save = |args_shape: &data::Shape, args: &[u8], alive: &[(u32, u32)]| {
+        let mut w = data::Writer::new();
+        w.raw(header_prefix);
+        args_shape.encode(&mut w);
+        w.len(0); // columns
+        w.len(0); // resources
+        w.u64(0); // tick
+        w.u64(0); // seed
+        w.section(|w| w.raw(args));
+        w.section(|w| {
+            w.u32(0); // allocator len
+            w.len(0); // generations runs
+            w.len(alive.len());
+            for &(start, len) in alive {
+                w.u32(start);
+                w.u32(len);
+            }
+        });
+        w.section(|_| {}); // input
+        w.section(|w| w.len(0)); // messages
+        w.section(|w| w.len(0)); // cues
+        w.u64(0); // emitted digest
+        w.len(0); // capabilities
+        w.into_bytes()
+    };
+    let a = make_save(&seq_empty, &[0xFF, 0xFF, 0xFF, 0xFF, 0], &[]);
+    let b = make_save(&seq_empty, &[0xFF, 0xFF, 0xFF, 0xFF, 1], &[]);
+    assert!(first_difference(&a, &b).is_err());
+
+    let arr_empty = data::Shape::Array(Box::new(empty_record), u32::MAX);
+    let a = make_save(&arr_empty, &[0], &[]);
+    let b = make_save(&arr_empty, &[1], &[]);
+    assert!(first_difference(&a, &b).is_err());
+
+    let a = make_save(&<()>::shape(), &[], &[(0, u32::MAX)]);
+    let b = make_save(&<()>::shape(), &[], &[(0, u32::MAX - 1)]);
+    let diff = first_difference(&a, &b).unwrap().unwrap();
+    assert_eq!(diff.section, Section::Allocator);
+    assert_eq!(
+        diff.entity,
+        Some(Entity {
+            index: u32::MAX - 1,
+            generation: 0
+        })
+    );
 }
 
 #[test]

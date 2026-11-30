@@ -18,7 +18,13 @@ const INPUTS: &[(&str, &[&str])] = &[
     ),
     ("Question", &["Find", "SetToken", "Site", "Sources", "Text"]),
     ("SessionActivity", &["Running", "Suspended"]),
-    ("Reply", &["Called", "Drawn", "Failed", "Response"]),
+    // No engine issues durable work, so no capability the explorer holds admits
+    // Reply::Durable: both engines refuse it on the work they issue, which the
+    // completion matrix's durable row tests (engine/api/tables/completions.toml).
+    (
+        "Reply",
+        &["Called", "Drawn", "Durable", "Failed", "Response"],
+    ),
 ];
 
 fn enum_items(file: &syn::File, name: &str) -> BTreeSet<String> {
@@ -231,6 +237,12 @@ const MAPPING: &[(&str, Coverage)] = &[
         Awaited("the lifecycle conformance suite posts and presents both viewport samples"),
     ),
     ("Calls::take_calls", Step(TakeCalls)),
+    (
+        "Durable::take_durable",
+        Awaited(
+            "no engine implements the durable class: it is typed at the door and its carriers come with packages after M2 (LLP 1177 §8)",
+        ),
+    ),
     (
         "DialogCommands::acknowledge_dialogs",
         Awaited("the explorer applies no dialog commands"),

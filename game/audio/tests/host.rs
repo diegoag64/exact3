@@ -258,3 +258,78 @@ fn seeded_unnamed_command_is_refused() {
         "the refused command is named",
     );
 }
+
+#[test]
+fn negative_shift_keeps_command_order_and_split_render_equal() {
+    let at_offset = |tick: u64, offset: u32, n: u32| {
+        let mut cmd = shot(tick);
+        cmd.offset = offset;
+        if let AudioKind::Play { key, .. } = &mut cmd.kind {
+            key.n = n;
+        }
+        cmd
+    };
+
+    // Case 1: shift(-700) with A=(Tick(0), 400) and B=(Tick(1), 0).
+    let make = || {
+        let mut stream = Stream::begin(1, Tick(0), RATE, HZ);
+        let mut mixer = Mixer::new(RATE, &sounds());
+        let batch = stream.batch([at_offset(0, 400, 0), at_offset(1, 0, 1)]);
+        mixer.push(&batch).unwrap();
+        mixer.shift(-700).unwrap();
+        mixer
+    };
+    let mut single_mixer = make();
+    let mut single = Rendered::default();
+    single_mixer
+        .render(Tick(0)..Tick(2), HZ, &mut single)
+        .unwrap();
+
+    let mut split_mixer = make();
+    let (mut r0, mut r1) = (Rendered::default(), Rendered::default());
+    split_mixer.render(Tick(0)..Tick(1), HZ, &mut r0).unwrap();
+    split_mixer.render(Tick(1)..Tick(2), HZ, &mut r1).unwrap();
+
+    let mut split_samples = r0.samples.clone();
+    split_samples.extend_from_slice(&r1.samples);
+    assert_eq!(single.samples.len(), split_samples.len());
+    assert!(
+        single
+            .samples
+            .iter()
+            .zip(&split_samples)
+            .all(|(a, b)| a.to_bits() == b.to_bits()),
+        "single and split renders produced different bits"
+    );
+    assert!(single.late.is_empty(), "single late: {:?}", single.late);
+    assert!(r0.late.is_empty(), "split tick 0 late: {:?}", r0.late);
+    assert!(r1.late.is_empty(), "split tick 1 late: {:?}", r1.late);
+    let onsets: Vec<u64> = single.sounds.iter().map(|s| s.onset).collect();
+    assert_eq!(onsets, [0, 100]);
+
+    // Case 2: shift(-1) with A=(Tick(0), 799).
+    let make_edge = || {
+        let mut stream = Stream::begin(1, Tick(0), RATE, HZ);
+        let mut mixer = Mixer::new(RATE, &sounds());
+        mixer.push(&stream.batch([at_offset(0, 799, 0)])).unwrap();
+        mixer.shift(-1).unwrap();
+        mixer
+    };
+    let mut single_edge = make_edge();
+    let mut one = Rendered::default();
+    single_edge.render(Tick(0)..Tick(2), HZ, &mut one).unwrap();
+
+    let mut split_edge = make_edge();
+    let (mut p0, mut p1) = (Rendered::default(), Rendered::default());
+    split_edge.render(Tick(0)..Tick(1), HZ, &mut p0).unwrap();
+    split_edge.render(Tick(1)..Tick(2), HZ, &mut p1).unwrap();
+
+    assert!(one.late.is_empty());
+    assert!(p0.late.is_empty());
+    assert!(p1.late.is_empty());
+    assert_eq!(
+        one.sounds.iter().map(|s| s.onset).collect::<Vec<_>>(),
+        [798]
+    );
+    assert_eq!(p0.sounds.iter().map(|s| s.onset).collect::<Vec<_>>(), [798]);
+}

@@ -333,12 +333,12 @@ fn seeded_a_dense_run_that_skips_watches_is_refused() {
     assert!(why.contains("by runs []"), "{why}");
 }
 
-// 10. The pose step's page copy.
+// 10. Parentless world poses (LLP 1183.005 P2).
 
-/// `pages` pages of entities with no parent whose transforms read as given; with
-/// `odd`, each page from the second has one row that does not, in turn: under a
-/// parent, absent, a negative zero, a rotation off unit length, a value that is
-/// not finite, a rotation with a zero component.
+/// `pages` pages of entities with no parent; with `odd`, each page from the
+/// second exercises a boundary case in turn: a parented child on a mixed page,
+/// an absent row, a negative zero, a rotation off unit length, a non-finite
+/// value, and a rotation with a zero component.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Data)]
 struct Field {
     pages: u32,
@@ -384,87 +384,127 @@ impl Game for Poses {
     }
 }
 
-/// Every entity's world pose, as bits.
+/// Every entity's world pose, as bits, via both query and page-run reads.
 fn poses(sim: &Sim) -> Vec<(u32, [u32; 10])> {
     let w = sim.world();
-    let mut all = w.query::<&WorldPose>();
     let bits = |p: &Pose| {
         let (t, r, s) = (p.translation, p.rotation, p.scale);
         [t.x, t.y, t.z, r.x, r.y, r.z, r.w, s.x, s.y, s.z].map(f32::to_bits)
     };
-    all.iter().map(|(e, p)| (e.index, bits(&p.0))).collect()
+    let by_query: Vec<_> = w
+        .query::<&WorldPose>()
+        .iter()
+        .map(|(e, p)| (e.index, bits(&p.0)))
+        .collect();
+    let pages = w.pages::<WorldPose>();
+    let mut by_pages = Vec::with_capacity(by_query.len());
+    for page in 0..pages.len() {
+        if let Some(p) = pages.page(page) {
+            p.for_each_run(0..pages.rows(), |start, slice| {
+                for (k, pose) in slice.iter().enumerate() {
+                    by_pages.push(((page * pages.rows() + start + k) as u32, bits(&pose.0)));
+                }
+            });
+        }
+    }
+    assert_eq!(by_query, by_pages, "query and page-run reads differ");
+    by_query
 }
 
-/// Each tick's world poses, against the step that walks every changed entity
-/// and composes it under the world's, a row at a time.
-fn copied_as_composed(fault: Option<Fault>) -> Check {
-    // Under Miri, a whole page, one under a parent and one with a row absent.
+/// Parentless entities read `Transform` bit-for-bit across pure and mixed pages;
+/// parented entities match full composition bit-for-bit.
+fn fallback_matches_composition() -> Check {
+    // Under Miri, a whole page, a mixed page with a parented child, and one with a hole.
     let pages = if cfg!(miri) { 3 } else { 8 };
     let field = Field { pages, odd: true };
-    let mut copied = Sim::new::<Poses>(field, 1, Identity::default()).map_err(|e| e.to_string())?;
+    let mut sim = Sim::new::<Poses>(field, 1, Identity::default()).map_err(|e| e.to_string())?;
     let mut walked = Sim::new::<Poses>(field, 1, Identity::default()).map_err(|e| e.to_string())?;
-    inject(&copied, fault);
     #[cfg(debug_assertions)]
     walked.inject_hier(HierFault::SearchRoots);
     for tick in 0..if cfg!(miri) { 2 } else { 4 } {
-        let (by_pages, by_rows) = (poses(&copied), poses(&walked));
-        if by_pages != by_rows {
-            let first = by_pages.iter().zip(&by_rows).find(|(a, b)| a != b);
+        let (got, want) = (poses(&sim), poses(&walked));
+        if got != want {
+            let first = got.iter().zip(&want).find(|(a, b)| a != b);
             return Err(format!(
-                "tick {tick}: the first that differs, copied and walked: {first:?}"
+                "tick {tick}: first difference between fallback and walked: {first:?}"
             ));
         }
-        copied.step(1);
+        let w = sim.world();
+        for (e, (t, p)) in w.query::<(&Transform, &WorldPose)>().iter() {
+            if w.parent(e).is_none() {
+                let tb = [
+                    t.0.translation.x,
+                    t.0.translation.y,
+                    t.0.translation.z,
+                    t.0.rotation.x,
+                    t.0.rotation.y,
+                    t.0.rotation.z,
+                    t.0.rotation.w,
+                    t.0.scale.x,
+                    t.0.scale.y,
+                    t.0.scale.z,
+                ]
+                .map(f32::to_bits);
+                let pb = [
+                    p.0.translation.x,
+                    p.0.translation.y,
+                    p.0.translation.z,
+                    p.0.rotation.x,
+                    p.0.rotation.y,
+                    p.0.rotation.z,
+                    p.0.rotation.w,
+                    p.0.scale.x,
+                    p.0.scale.y,
+                    p.0.scale.z,
+                ]
+                .map(f32::to_bits);
+                if tb != pb {
+                    return Err(format!(
+                        "tick {tick}: parentless {e} world pose != transform"
+                    ));
+                }
+            }
+        }
+        sim.step(1);
         walked.step(1);
     }
     Ok(())
 }
 
 #[test]
-fn a_page_is_copied_whole_only_where_every_row_reads_as_given() {
-    copied_as_composed(None).unwrap();
-}
-
-#[test]
-#[cfg(debug_assertions)]
-#[cfg_attr(miri, ignore = "a check of the check: run natively")]
-fn seeded_a_page_copied_with_a_row_that_does_not_read_as_given_is_refused() {
-    let why = copied_as_composed(Some(Fault::DerivePageUnchecked)).unwrap_err();
-    assert!(why.contains("the first that differs"), "{why}");
+fn parentless_world_poses_read_transform_and_parented_compose() {
+    fallback_matches_composition().unwrap();
 }
 
 /// Stated before the run: a tick that writes every transform of `pages` whole
-/// pages of entities with no parent marks each transform, and the step derives
-/// each page of world poses by one copy and one floor, with no mark a row: it
-/// writes each pose's bytes, and no presence word, each of which already reads
-/// as it should.
+/// pages of entities with no parent prepares and copies only `Transform` pages;
+/// the pose step propagates zero rows and writes zero derived bytes.
 #[cfg(debug_assertions)]
-fn page_copy_cost(fault: Option<HierFault>, store: Option<Fault>) -> Check {
+fn fallback_pose_cost(fault: Option<HierFault>) -> Check {
     for pages in [8u32, 64] {
         let field = Field { pages, odd: false };
         let mut sim =
             Sim::new::<Poses>(field, 1, Identity::default()).map_err(|e| e.to_string())?;
         fault.into_iter().for_each(|f| sim.inject_hier(f));
-        inject(&sim, store);
         sim.step(2);
+        let _held = sim.checkpoint();
         sim.reset_counters();
         sim.step(1);
         let (c, n) = (sim.counters(), pages as u64 * 512);
-        let bytes = n * std::mem::size_of::<WorldPose>() as u64;
-        let law = c.floors_set() == pages as u64
-            && c.rows_marked() == n
-            && c.rows_propagated() == n
-            && c.pages_prepared() == 2 * pages as u64
-            && c.derived_bytes_written() == bytes
+        let law = c.rows_marked() == n
+            && c.rows_propagated() == 0
+            && c.pages_prepared() == pages as u64
+            && c.pages_copied() == pages as u64
+            && c.derived_bytes_written() == 0
             && c.derived_presence_writes() == 0;
         if !law {
             return Err(format!(
-                "{pages} pages: {} floors, {} rows marked, {} propagated, \
-                 {} pages prepared, {} bytes derived, {} presence words written",
-                c.floors_set(),
+                "{pages} pages: {} rows marked, {} propagated, {} pages prepared, \
+                 {} pages copied, {} bytes derived, {} presence words written",
                 c.rows_marked(),
                 c.rows_propagated(),
                 c.pages_prepared(),
+                c.pages_copied(),
                 c.derived_bytes_written(),
                 c.derived_presence_writes()
             ));
@@ -476,22 +516,14 @@ fn page_copy_cost(fault: Option<HierFault>, store: Option<Fault>) -> Check {
 #[test]
 #[cfg(debug_assertions)]
 #[cfg_attr(miri, ignore = "64 pages of entities")]
-fn a_whole_page_of_poses_costs_one_copy_and_one_floor() {
-    page_copy_cost(None, None).unwrap();
+fn parentless_poses_cost_zero_propagation_and_zero_derived_bytes() {
+    fallback_pose_cost(None).unwrap();
 }
 
 #[test]
 #[cfg(debug_assertions)]
 #[cfg_attr(miri, ignore = "64 pages of entities")]
-fn seeded_a_row_at_a_time_is_refused_by_the_page_copys_count() {
-    let why = page_copy_cost(Some(HierFault::SearchRoots), None).unwrap_err();
-    assert!(why.contains(" 0 floors"), "{why}");
-}
-
-#[test]
-#[cfg(debug_assertions)]
-#[cfg_attr(miri, ignore = "64 pages of entities")]
-fn seeded_presence_rewritten_where_it_reads_as_it_should_is_refused() {
-    let why = page_copy_cost(None, Some(Fault::RewriteDerivedPresence)).unwrap_err();
-    assert!(why.ends_with(" 64 presence words written"), "{why}");
+fn seeded_walking_parentless_poses_is_refused() {
+    let why = fallback_pose_cost(Some(HierFault::SearchRoots)).unwrap_err();
+    assert!(why.contains("4096 propagated"), "{why}");
 }

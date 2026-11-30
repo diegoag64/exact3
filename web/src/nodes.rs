@@ -242,15 +242,58 @@ pub(crate) fn bound_value(plan: &crate::plan::Plan, node: &NodesRow) -> bool {
     })
 }
 
+/// A text field the control writer owns: one with a bound value or a handler,
+/// on a page that links the writer.
+pub(crate) fn managed_text(plan: &crate::plan::Plan, node: &exact_plan::NodesRow) -> bool {
+    node.node_type == NodeType::TextInput as u8
+        && (bound_value(plan, node) || !node.handlers.is_empty())
+        && controlled(plan)
+}
+
+/// Whether any turn can run on the page.
+pub(crate) fn turns(plan: &crate::plan::Plan) -> bool {
+    !plan.handlers.is_empty()
+        || !plan.resources.is_empty()
+        || !plan.timers.is_empty()
+        || !plan.mutations.is_empty()
+        || (crate::routes::enabled(plan) && crate::routes::stateful(plan))
+}
+
+/// A text field that writes: a reader receives its edits, or a turn can change
+/// the value the app gives it (LLP 1172.011.000 §7). A field with only a
+/// press, key, focus or blur handler, or bound on a page where no turn runs, is
+/// the platform's alone and selects no writer.
+pub(crate) fn written_text(plan: &crate::plan::Plan, node: &exact_plan::NodesRow) -> bool {
+    node.node_type == NodeType::TextInput as u8
+        && (reads_control(plan, node) || bound_value(plan, node) && turns(plan))
+}
+
+/// Whether the page has a control that only the turn runtime can write.
+pub(crate) fn discrete_control(plan: &crate::plan::Plan) -> bool {
+    plan.view_nodes().any(|(site, node)| {
+        crate::regions::included(plan, node.parent, node.arm)
+            && (needs_control(plan, site, &node) || turned_textarea(plan, &node))
+    })
+}
+
+/// A multiline field whose value, readers or membership can change after the page opens.
+fn turned_textarea(plan: &crate::plan::Plan, node: &NodesRow) -> bool {
+    textarea(plan, node)
+        && (bound_value(plan, node)
+            || reads_control(plan, node)
+            || !plan.resources.is_empty()
+            || changing_control_membership(plan, node.parent, node.arm))
+}
+
+/// Whether the page links the control writer: it has a control that writes.
+/// The writer is then the only code that assigns a control's value.
 pub(crate) fn controlled(plan: &crate::plan::Plan) -> bool {
     *plan.facts.controlled.get_or_init(|| {
         plan.view_nodes().any(|(site, node)| {
-            needs_control(plan, site, &node)
-                || textarea(plan, &node)
-                    && (bound_value(plan, &node)
-                        || reads_control(plan, &node)
-                        || !plan.resources.is_empty()
-                        || changing_control_membership(plan, node.parent, node.arm))
+            crate::regions::included(plan, node.parent, node.arm)
+                && (needs_control(plan, site, &node)
+                    || written_text(plan, &node)
+                    || turned_textarea(plan, &node))
         })
     })
 }
@@ -297,6 +340,12 @@ pub(crate) fn runtime(
             && !crate::expr::lower(plan, b.expr, &Default::default())
                 .is_ok_and(|v| serde_json::from_str::<String>(&v).is_ok())
     });
+    let href_values = plan.bindings.iter().any(|b| {
+        b.kind == exact_plan::BindingKind::Prop
+            && b.id == PropId::Href as u16
+            && !crate::expr::lower(plan, b.expr, &Default::default())
+                .is_ok_and(|v| serde_json::from_str::<String>(&v).is_ok())
+    });
     if plan.view_nodes().any(|(i, n)| {
         (n.node_type == NodeType::Control as u8
             && plan_element(plan, &n).is_ok_and(|(tag, _)| tag == "input"))
@@ -314,17 +363,23 @@ pub(crate) fn runtime(
             "if(fresh&&row.tag==='input'&&node.selectionStart!==null)node.setSelectionRange",
         )?;
     }
+    let mut helpers = String::new();
     if image_values && html.contains("$image(") {
+        helpers.push_str(&super::props::image_runtime());
+    }
+    if href_values && html.contains("$href(") {
+        helpers.push_str(&super::props::href_runtime());
+    }
+    if !helpers.is_empty() {
         let anchor = "<script>(()=>{";
-        let helper = super::props::image_runtime();
         if html
             .strip_prefix(anchor)
             .is_none_or(|body| body.starts_with(anchor))
         {
-            return Err("Restore one standalone activation wrapper for images".into());
+            return Err("Restore one standalone activation wrapper for URL helpers".into());
         }
-        html.insert_str(anchor.len(), &helper);
-        prefix = helper.len();
+        html.insert_str(anchor.len(), &helpers);
+        prefix = helpers.len();
     }
     if html.contains("'data-symbol':") {
         hook(
@@ -351,11 +406,11 @@ pub(crate) fn runtime(
     let presence = plan.view_bindings().any(|b| {
         b.kind == exact_plan::BindingKind::Prop
             && PropId::from_wire(b.id).is_some_and(super::props::is_presence)
-            && !exact_runner::vm::instructions(plan.code(b.expr)).all(|i| {
+            && (!exact_runner::vm::instructions(plan.code(b.expr)).all(|i| {
                 i.is_ok_and(|i| {
                     matches!(i.op, exact_plan::Opcode::Bool | exact_plan::Opcode::Return)
                 })
-            })
+            }) || b.id == PropId::Inert as u16 && crate::routes::joined(plan))
     });
     if presence {
         let from = "if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);";

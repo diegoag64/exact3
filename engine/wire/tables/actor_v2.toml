@@ -1,0 +1,61 @@
+# LLP 1192 S1 / D1: Version 2 stateful data-actor wire declaration.
+[protocol]
+policy_status = "1192/S1: v2 stateful data-actor framing and passthrough door rules."
+version = 2
+max_payload = 16777216
+max_text = 4096
+max_alloc_bytes = 16777216
+max_items = 67108864
+max_depth = 64
+encoding = "Little-endian integers; text and bytes have a u32 byte length checked against remaining input before allocation; exact frame, no padding."
+version_disagreement = "Refuse the mismatched frame with VersionDisagreement; never retire a live carrier on an unauthenticated version byte."
+
+[envelope]
+fields = [
+    "version:u16",
+    "correlation:u64",
+    "grant_id:u64",
+    "stream_id:u64",
+    "seq:u64",
+    "account_partition_epoch:u64",
+    "shape_id:u32",
+    "ordering_key:text",
+    "payload:bytes",
+]
+
+[enum]
+OwnerLife = ["Active", "HiddenKept", "HiddenPaused", "Inactive", "Retired"]
+DeliveryVerdict = ["Accepted", "DuplicateDropped", "HeldPaused", "DroppedOwnerEnded"]
+EffectClass = ["ReadOnly", "RelaxedWrite", "StrictDurable"]
+StrictState = [
+    "AcceptedIntent",
+    "StrictCommitted",
+    "ExternalAuthorized",
+    "RevertedDefiniteRefusal",
+    "Unknown",
+    "Settled",
+]
+
+[message.StreamDelta]
+id = 1
+fields = [
+    "seq:u64",
+    "ordering_key:text",
+    "shape_id:u32",
+    "account_partition_epoch:u64",
+    "payload:bytes",
+]
+direction = "actor carrier to engine door"
+rule = "1192/D1.4"
+
+[message.GrantCredit]
+id = 2
+fields = ["stream_id:u64", "add_items:u32", "add_bytes:u32"]
+direction = "engine door to actor carrier"
+rule = "1192/D1.4"
+
+[message.RetireCarrier]
+id = 3
+fields = ["carrier_generation:u64"]
+direction = "engine door to actor carrier"
+rule = "1192/D1.5"

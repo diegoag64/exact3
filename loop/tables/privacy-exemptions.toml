@@ -30,12 +30,6 @@ line_pattern = 'portable filename'
 reason = "The address-shaped text is an image filename example."
 
 [[exemption]]
-path = "vendor/ibex/third_party/wpt/urltestdata.json"
-category = "email"
-line_pattern = '^\s*"(?:input|base|href|pathname|search|hash)":'
-reason = "URL Standard fixtures include invented mail addresses and path segments."
-
-[[exemption]]
 path = "apple"
 category = "internal-host"
 line_pattern = 'cli[.]internal'
@@ -94,18 +88,6 @@ path = "runner"
 category = "internal-host"
 line_pattern = '(?:play[.]local|purpose[.]lan|10[.]0[.]0[.]1|192[.]168[.]1[.]40|wled-a1b2c3[.]local)'
 reason = "Animation clocks and purpose tokens are identifiers; network fixtures exercise grant boundaries."
-
-[[exemption]]
-path = "vendor/ibex/crates/ibex2"
-category = "internal-host"
-line_pattern = '(?:secret[.]internal|laptop[.]tailnet[.]ts[.]net|proxy[.]corp|exact[.]local)'
-reason = "Synthetic origins exercise denial, proxy and URL handling."
-
-[[exemption]]
-path = "vendor/ibex/third_party/wpt/urltestdata.json"
-category = "internal-host"
-line_pattern = '(?:192[.]168[.]|10[.])'
-reason = "URL Standard fixtures include synthetic private addresses."
 
 [[exemption]]
 path = "loop/src/checks/tests.rs"

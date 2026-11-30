@@ -13,6 +13,7 @@ pub(crate) mod assets;
 pub(crate) mod bindings;
 pub mod build_record;
 pub(crate) mod census;
+pub mod chunk_api;
 pub(crate) mod commands;
 mod control;
 #[path = "control/emission.rs"]
@@ -52,6 +53,7 @@ pub(crate) mod regions;
 pub(crate) mod resource;
 mod route_scroll;
 pub(crate) mod routes;
+pub mod sanitize;
 mod shapes;
 pub(crate) mod snapshot;
 mod tab_keys;
@@ -62,6 +64,7 @@ pub(crate) mod viewport_list;
 mod viewport_pointer;
 mod visit_writes;
 mod window_mode;
+pub mod witness;
 
 use std::{
     collections::BTreeMap,
@@ -116,6 +119,7 @@ pub(crate) struct Prepared {
     control_needs: BTreeMap<String, control::Needs>,
     warnings: Vec<Diagnostic>,
     receipt: Option<build_record::Receipt>,
+    lowering_witness: Option<witness::LoweringWitness>,
 }
 
 /// Run publication preparation, collecting its refusals without writing output.
@@ -206,6 +210,9 @@ fn build_for(
                     }
                     if let Some(regions) = prepared.regions {
                         outcome.result["regions"] = regions;
+                    }
+                    if let Some(witness) = prepared.lowering_witness {
+                        outcome.result["lowering_witness"] = json!(witness);
                     }
                     (
                         outcome,
@@ -1122,7 +1129,7 @@ fn prepare_inner(
                 },
             );
         }
-        let covering = if page.covered {
+        let covering = if page.covered && page.split_style.is_empty() {
             output::COVERING_CSS
         } else {
             ""
@@ -1163,10 +1170,10 @@ fn prepare_inner(
                     .unwrap_or_default();
                 const SHEET: &str = " data-exact-mode-sheet";
                 let sheet = if mode_css.is_empty() { "" } else { SHEET };
-                format!(
-                    "<style{sheet}>@scope (#{root}){{:scope{{font:1rem system-ui,sans-serif{scheme}}}{layout_css}}}</style>{}",
-                    page.html
-                )
+                let style_body = crate::sanitize::escape_inline_style(&format!(
+                    "@scope (#{root}){{:scope{{font:1rem system-ui,sans-serif{scheme}}}{layout_css}}}"
+                ));
+                format!("<style{sheet}>{style_body}</style>{}", page.html)
             }
         };
 
@@ -1299,6 +1306,11 @@ fn prepare_inner(
     if census.emitted_live && (options.development || routes::enabled(&plan)) {
         warnings.extend(routes::kept_values_note(&plan, map, &app));
     }
+    let lowering_witness = Some(witness::build_witness(
+        &compiled,
+        &witness::canonical_artifact_bytes(&files),
+        &hash,
+    ));
     Ok(Prepared {
         regions: census.regions.clone(),
         closure: json!(census.emitted),
@@ -1309,6 +1321,7 @@ fn prepare_inner(
         inputs_sha256: hash,
         receipt,
         app_data_wasm_sha256,
+        lowering_witness,
     })
 }
 

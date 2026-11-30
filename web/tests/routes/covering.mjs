@@ -15,7 +15,7 @@ import { summarize } from '../bar-driver.mjs';
 import { scriptText, seedPublication, withoutDevelopmentHost } from './declared-split-bytes.mjs';
 
 const entry = '/detail/a/more';
-const marker = '[inert]{visibility:hidden}';
+const marker = '[data-route-pane][inert]{visibility:hidden}';
 const baselineFile = new URL('./covering-main.json', import.meta.url);
 const digest = value => createHash('sha256').update(value).digest('hex');
 const node = id => `document.querySelector('[data-testid="${id}"]')`;
@@ -387,7 +387,7 @@ ${rowPane}`)});
     const matches = html.match(/<[^<>]+data-testid="visit-home"[^<>]*>/g);
     assert.equal(matches?.length,1,'one Home pane to seed');
     const [tag] = matches;
-    return once(once(html,tag,tag.slice(0,-1)+' inert>'),'</head>',`<style>${marker}</style></head>`);
+    return once(once(html,tag,tag.slice(0,-1)+' data-route-pane inert>'),'</head>',`<style>${marker}</style></head>`);
   }
   for (const fixture of ['empty','scalar']) test(`covering split first paint agrees (${fixture})`,async()=>{
     const read = (mode, mutate) => observe(fixture,mode,'/detail',{cold:true,check:readCold,mutate});
@@ -417,8 +417,8 @@ ${rowPane}`)});
       await step('navigation.back().finished','/other',other[0],other.slice(0,1),'Back to Other root');
     };
     await observe('stack-2',mode,entry,{check:walk});
-    const noLift = html => once(html,'node.inert=!!row.inert;',
-      "if(!node.dataset.testid?.startsWith('visit-other')||row.inert||!node.inert)node.inert=!!row.inert;");
+    const noLift = html => once(html,'node.inert=inert;',
+      "if(!node.dataset.testid?.startsWith('visit-other')||inert||!node.inert)node.inert=inert;");
     await assertSeed(()=>observe('stack-2',mode,entry,{check:walk,mutate:noLift}),'first Other selection visible pane');
   },180_000);
 
@@ -750,7 +750,7 @@ ${rowPane}`)});
           if (tags.length !== 1) throw Error(`cold visible pane seed needs one ${anchor}, found ${tags.length}`);
           const [tag] = tags[0];
           html = once(html,tag,id === 'visit-home' ? once(tag,/ inert(?=[ >])/,'')
-            : tag.includes(' inert') ? tag : tag.slice(0,-1)+' inert>');
+            : tag.includes(' inert') ? tag : tag.slice(0,-1)+' data-route-pane inert>');
         }
         return html;
       };
@@ -784,7 +784,7 @@ ${rowPane}`)});
         }
       };
       await observe(fixture,mode,'/',{check:walk});
-      const noLift = html => once(html,'node.inert=!!row.inert;','if(row.inert||!node.inert)node.inert=!!row.inert;');
+      const noLift = html => once(html,'node.inert=inert;','if(inert||!node.inert)node.inert=inert;');
       await assertSeed(()=>observe(fixture,mode,'/',{check:walk,mutate:noLift}),'Back /detail/a visible pane');
     },180_000);
   }
@@ -927,10 +927,9 @@ ${rowPane}`)});
     const panelReason = 'awaiting a cold projection of the tab panel itself';
     assert.throws(()=>assert.equal(cold.styles['panel-other'].visibility,main.active.styles['panel-other'].visibility,panelReason),
       error=>error.code==='ERR_ASSERTION' && error.message.startsWith(panelReason));
-    const previewReason = 'awaiting a pane-specific covering selector for authored inert content';
-    const preview = [cold.inert,cold.styles['authored-inert'].visibility];
-    assert.deepEqual(preview,[true,'hidden'],previewReason);
-    assert.throws(()=>assert.deepEqual(preview,[true,'visible'],previewReason),
-      error=>error.code==='ERR_ASSERTION' && error.message.startsWith(previewReason));
+    assert.deepEqual([cold.inert,cold.styles['authored-inert'].visibility],[true,'visible'],
+      'cold authored inert content stays inert and visibly painted');
+    assert.deepEqual([active.inert,active.styles['authored-inert'].visibility],[true,'visible'],
+      'active authored inert content stays inert and visibly painted');
   },180_000);
 }

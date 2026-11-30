@@ -4,7 +4,10 @@
 pub mod reply_authority;
 
 pub use exact_location::Refusal;
-pub use exact_model::{CapabilityInfo, Source, Ticket, Verdict};
+pub use exact_model::{
+    CapabilityInfo, Class, InstanceKey, Kind, Life, Owner, OwnerId, OwnerKind, Recovery, Source,
+    Ticket, Verdict,
+};
 pub use exact_scene::text::{Measurement, StyledPlatform};
 pub use exact_scene::{Acknowledgement, Metrics, Observation, Revision};
 use serde::{Deserialize, Serialize};
@@ -266,6 +269,9 @@ pub enum Reply {
     /// gave none. The engine checks the value against the source row's type; a value of another
     /// type, or this reply to other work, is a refused commit that spends the capability.
     Called(Result<Vec<u8>, CallFailure>),
+    /// The terminal answer to a [`DurableWork`] item, delivered to a `Kind::Durable(Recovery)`
+    /// capability. Delivering this reply to one-shot HTTP or app-call work is a refused commit.
+    Durable(DurableCompletion),
     /// A Canvas 2D result, delivered to the capability released with its draw request.
     #[cfg(exact_canvas_draw)]
     Drawn(Result<DrawList, DrawFailure>),
@@ -295,6 +301,41 @@ pub enum CallFailureKind {
 pub struct CallFailure {
     pub kind: CallFailureKind,
     pub message: String,
+}
+/// A durable capability's logical work item (LLP 1177 §5, LLP 1172.008 E9).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DurableWork<C> {
+    pub capability: C,
+    /// The logical operation id, distinct from any single transport attempt.
+    pub operation: u64,
+    /// The attempt sequence issued for this logical operation.
+    pub attempt: u64,
+    /// Crash-recovery contract (`Idempotent` or `Unknown`, LLP 1172.009 E15).
+    pub recovery: Recovery,
+    pub target: String,
+    pub source: String,
+    pub payload: Vec<u8>,
+}
+/// Why durable work failed to complete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DurableFailureKind {
+    Unavailable,
+    Refused,
+    Aborted,
+    RecoveryRequired,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DurableFailure {
+    pub kind: DurableFailureKind,
+    pub message: String,
+}
+/// The terminal completion of a [`DurableWork`] item, delivered through [`Engine::deliver`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DurableCompletion {
+    pub operation: u64,
+    pub attempt: u64,
+    pub recovery: Recovery,
+    pub outcome: Result<Vec<u8>, DurableFailure>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Cause<F = Box<ClockFiring>> {
@@ -629,6 +670,14 @@ pub trait Deadlines: Engine {
 pub trait Calls: Engine {
     /// Drain released calls, in order. Each has its own capability, even for equal arguments.
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>>;
+}
+/// An engine whose plan issues durable work outliving a single UI owner or restart
+/// (LLP 1177 §5, LLP 1172.008 E9). A host whose plan has none names this trait nowhere
+/// and links no durable carrier.
+pub trait Durable: Engine {
+    /// Drain released durable work in issue order. Each capability carries
+    /// `Kind::Durable(Recovery)` and `(session, generation, owner)` authority.
+    fn take_durable(&mut self) -> Vec<DurableWork<Self::Capability>>;
 }
 
 pub use exact_scene::DialogAction;

@@ -6,6 +6,7 @@ function controlRun(n,e/*control.argument*/){
   /*control.payload*/
   /*control.compose*/
   /*control.edit*/
+  /*control.lone*/
   /*control.offer*/
   /*control.click-start*/
   const previous=n._reading;

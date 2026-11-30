@@ -376,18 +376,43 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
         }
         let ticket =
             requested.and_then(|(ticket, generation)| generation.is_none().then_some(ticket));
+        let mut expired_fallback = None;
+        let mut spill_unreadable = false;
         if let Some((ticket, generation)) = requested {
-            if let Some(releases) = self.abandoned.get(&ticket) {
-                let release = match generation {
-                    Some(generation) => releases.by_generation.get(&generation),
-                    None => releases.by_generation.get(&releases.newest),
-                };
-                if let Some(release) = release {
-                    return Ok(Why::Request(release.why.clone()));
+            match self.abandoned.lookup_why(ticket, generation) {
+                crate::abandoned::AbandonedLookup::Found(why) => return Ok(Why::Request(*why)),
+                crate::abandoned::AbandonedLookup::SpillUnreadable => {
+                    spill_unreadable = true;
                 }
+                crate::abandoned::AbandonedLookup::Expired(expired) => {
+                    expired_fallback = Some(expired);
+                }
+                crate::abandoned::AbandonedLookup::NotFound => {}
             }
         }
         let all = self.record(&Range::Since(None)).map_err(|r| r.message)?;
+        // Qualified `<ticket>@<gen>` subjects address abandoned generations only
+        // (`record()` holds only the current generation, where every issued ticket
+        // is retained in `books.held`). Suppress a Bloom false-positive or spill
+        // error if `books.held` proves `(t, gen)` is a current-generation request;
+        // otherwise surface the spill error or expired provenance notice.
+        if let Some((t, Some(gen))) = requested {
+            let current_matches = self
+                .books
+                .held
+                .get(&t)
+                .is_some_and(|(_, seen)| seen.capability.generation == gen);
+            if !current_matches {
+                if spill_unreadable {
+                    return Err(format!(
+                        "abandoned provenance spill for request {reference} is unreadable"
+                    ));
+                }
+                if let Some(expired) = expired_fallback {
+                    return Ok(Why::ProvenanceExpired(expired));
+                }
+            }
+        }
         let node = subject
             .strip_prefix("node ")
             .and_then(|n| n.parse::<u32>().ok());
@@ -396,7 +421,16 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
                 .iter()
                 .any(|t| t.writes.iter().any(|w| w.path == subject));
         match (ticket, node) {
-            (Some(t), _) => request(&all, t, |target| self.declared_target(target)),
+            (Some(t), _) => match request(&all, t, |target| self.declared_target(target)) {
+                Ok(found) => Ok(found),
+                Err(_) if spill_unreadable && !self.books.held.contains_key(&t) => Err(format!(
+                    "abandoned provenance spill for request {reference} is unreadable"
+                )),
+                Err(_) if expired_fallback.is_some() && !self.books.held.contains_key(&t) => {
+                    Ok(Why::ProvenanceExpired(expired_fallback.unwrap()))
+                }
+                Err(err) => Err(err),
+            },
             (None, Some(node)) => {
                 let shown = self
                     .engine
@@ -425,10 +459,17 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
         ticket: u64,
         generation: u64,
     ) -> Option<String> {
-        self.abandoned
-            .get(&ticket)?
-            .by_generation
-            .get(&generation)?;
+        if self
+            .books
+            .held
+            .get(&ticket)
+            .is_some_and(|(_, seen)| seen.capability.generation == generation)
+        {
+            return None;
+        }
+        if !self.abandoned.has_reference(ticket, generation) {
+            return None;
+        }
         let mut reference = format!("{}/{ticket}@{generation}", self.name);
         if shown_node(scene, &reference).is_some() {
             let mounted: HashSet<_> = scene

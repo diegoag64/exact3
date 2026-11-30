@@ -18,6 +18,8 @@ crate-type = ["rlib"]
 [features]
 observe = ["state-schema"]
 state-schema = []
+# Linked ONLY by development binaries and test suites; production binaries omit this feature (LLP 1193 D3).
+dev-authority = []
 
 [dependencies]
 exact-grants = { path = "../grants" }

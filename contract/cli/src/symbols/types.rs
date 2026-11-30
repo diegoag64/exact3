@@ -69,9 +69,16 @@ impl Table for Checked<'_> {
     type Id = Ty;
     fn node<'a>(&'a self, ty: &'a Ty) -> Option<Node<'a, Ty>> {
         Some(match ty {
-            Ty::Number => Node::Number,
-            Ty::String => Node::String(Vec::new()),
+            Ty::Number | Ty::Id(_, contract_syntax::IdCarrier::Number) => Node::Number,
+            Ty::String | Ty::Id(_, contract_syntax::IdCarrier::String) => Node::String(Vec::new()),
             Ty::Enum(values) => Node::String(values.iter().map(String::as_str).collect()),
+            Ty::TaggedEnum(name) => {
+                let fields = self.shapes.enum_record_fields(name)?;
+                Node::Record(
+                    self.aliases.get(name).map_or(name.as_str(), String::as_str),
+                    fields.into_iter().map(|(_, t)| ("", t)).collect(),
+                )
+            }
             Ty::Bool => Node::Bool,
             Ty::Unit => Node::Unit,
             Ty::Option(t) => Node::Option((**t).clone()),

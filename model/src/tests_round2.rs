@@ -276,3 +276,244 @@ fn latest_issue_link_survives_terminal_checkpoint_adoption() {
     }
     assert_eq!(restored.observe(), replayed.observe());
 }
+
+#[test]
+fn s0_instance_key_recursive_components_lifetimes_and_aliasing() {
+    // 1. Recursive Visit -> Component -> Component -> Argument creation + distinct slot-fill keys.
+    let mut model = Fixture::Timer.model();
+    assert_eq!(
+        model
+            .step(Command::Create {
+                parent: 0,
+                kind: OwnerKind::Visit,
+                key: 1,
+            })
+            .verdict,
+        Verdict::Accepted
+    );
+    let visit_id = model.observe().owners.last().unwrap().id;
+
+    let parent_a = InstanceKey::new(visit_id, 10, vec!["row-a".into()], 1);
+    let parent_b = InstanceKey::new(visit_id, 10, vec!["row-b".into()], 1);
+    assert_ne!(parent_a.owner_key(), parent_b.owner_key());
+
+    // Prefix-framing prevents ["a", "bc"] vs ["ab", "c"] aliasing.
+    let path_1 = InstanceKey::new(visit_id, 10, vec!["a".into(), "bc".into()], 1);
+    let path_2 = InstanceKey::new(visit_id, 10, vec!["ab".into(), "c".into()], 1);
+    assert_ne!(path_1.owner_key(), path_2.owner_key());
+
+    // Remount incarnation produces a distinct key while structural identity stays reload-compatible
+    // only when declared local-slot types also match.
+    let remount_a = InstanceKey::new(visit_id, 10, vec!["row-a".into()], 2);
+    assert_ne!(parent_a.owner_key(), remount_a.owner_key());
+    assert!(parent_a.reload_compatible(&remount_a));
+    assert!(parent_a.reload_compatible_with_slots(
+        &remount_a,
+        &["string", "number"],
+        &["string", "number"]
+    ));
+    assert!(!parent_a.reload_compatible_with_slots(&remount_a, &["string"], &["number"]));
+    assert!(!parent_a.reload_compatible(&parent_b));
+
+    assert_eq!(
+        model.step(parent_a.create_command()).verdict,
+        Verdict::Accepted
+    );
+    let comp_a = model.observe().owners.last().unwrap().id;
+    assert_eq!(
+        model.step(parent_b.create_command()).verdict,
+        Verdict::Accepted
+    );
+    let comp_b = model.observe().owners.last().unwrap().id;
+    assert_ne!(comp_a, comp_b);
+
+    // Repeated slot-fill placements under comp_a produce distinct nested Component owners.
+    let slot_row_1 = parent_a.child(comp_a, 21, Some("item-1".into()), 1);
+    let slot_row_2 = parent_a.child(comp_a, 21, Some("item-2".into()), 1);
+    let unkeyed_a = parent_a.child(comp_a, 22, None, 1);
+    let unkeyed_b = parent_a.child(comp_a, 23, None, 1);
+    assert_eq!(unkeyed_a.keyed_row_path, parent_a.keyed_row_path);
+    assert_ne!(unkeyed_a.owner_key(), unkeyed_b.owner_key());
+    assert_ne!(slot_row_1.owner_key(), slot_row_2.owner_key());
+    assert_eq!(
+        model.step(slot_row_1.create_command()).verdict,
+        Verdict::Accepted
+    );
+    let child_1 = model.observe().owners.last().unwrap().id;
+    assert_eq!(
+        model.step(slot_row_2.create_command()).verdict,
+        Verdict::Accepted
+    );
+    let child_2 = model.observe().owners.last().unwrap().id;
+    assert_ne!(child_1, child_2);
+
+    // Attach Argument owner under nested Component and issue a UI subscription capability.
+    assert_eq!(
+        model
+            .step(Command::Create {
+                parent: child_1,
+                kind: OwnerKind::Argument,
+                key: 1,
+            })
+            .verdict,
+        Verdict::Accepted
+    );
+    let arg_1 = model.observe().owners.last().unwrap().id;
+    // Argument still cannot parent any child.
+    assert_eq!(
+        model
+            .step(Command::Create {
+                parent: arg_1,
+                kind: OwnerKind::Component,
+                key: 1,
+            })
+            .verdict,
+        Verdict::InvalidOwner
+    );
+    assert_eq!(
+        model
+            .step(Command::Call {
+                call: Call::Posted,
+                owner: arg_1,
+                action: 0,
+            })
+            .verdict,
+        Verdict::Queued
+    );
+    assert_eq!(model.step(Command::Drain).verdict, Verdict::Accepted);
+    let ticket = model.observe().outbox.last().unwrap().identity.ticket;
+
+    // 2. HiddenPaused on ancestor component holds completion unconsumed (`OwnerPaused`),
+    // and resuming to Active delivers the exact original ticket (`Accepted`).
+    assert_eq!(
+        model
+            .step(Command::Life {
+                owner: comp_a,
+                life: Life::HiddenPaused,
+            })
+            .verdict,
+        Verdict::Accepted
+    );
+    assert_eq!(model.step(reply(ticket)).verdict, Verdict::OwnerPaused);
+    assert_eq!(
+        model
+            .step(Command::Life {
+                owner: comp_a,
+                life: Life::Active,
+            })
+            .verdict,
+        Verdict::Accepted
+    );
+    assert_eq!(model.step(reply(ticket)).verdict, Verdict::Accepted);
+
+    // 3. Inactive on a nested component cancels pending UI completions (`OwnerInactive` while
+    // inactive, `Cancelled` even after owner reactivation), while a fresh call after reactivation
+    // succeeds; Retired permanently ends the mount incarnation (`OwnerGone`, owner cannot revive).
+    let inactive_call = Command::Call {
+        call: Call::Posted,
+        owner: child_2,
+        action: 0,
+    };
+    assert_eq!(model.step(inactive_call.clone()).verdict, Verdict::Queued);
+    assert_eq!(model.step(Command::Drain).verdict, Verdict::Accepted);
+    let inactive_ticket = model.observe().outbox.last().unwrap().identity.ticket;
+    assert_eq!(
+        model
+            .step(Command::Life {
+                owner: child_2,
+                life: Life::Inactive,
+            })
+            .verdict,
+        Verdict::Accepted
+    );
+    assert_eq!(
+        model.step(reply(inactive_ticket)).verdict,
+        Verdict::OwnerInactive
+    );
+    assert_eq!(
+        model
+            .step(Command::Life {
+                owner: child_2,
+                life: Life::Active,
+            })
+            .verdict,
+        Verdict::Accepted
+    );
+    assert_eq!(
+        model.step(reply(inactive_ticket)).verdict,
+        Verdict::Cancelled
+    );
+    assert_eq!(model.step(inactive_call).verdict, Verdict::Queued);
+    assert_eq!(model.step(Command::Drain).verdict, Verdict::Accepted);
+    let reactivated_ticket = model.observe().outbox.last().unwrap().identity.ticket;
+    assert_eq!(
+        model.step(reply(reactivated_ticket)).verdict,
+        Verdict::Accepted
+    );
+
+    let next_delivery = Command::Deliver {
+        ticket,
+        completion: Completion {
+            sequence: 1,
+            answer: Answer::Value(2),
+        },
+    };
+    assert_eq!(
+        model.step(Command::Retire(child_1)).verdict,
+        Verdict::Accepted
+    );
+    assert_eq!(
+        model.step(next_delivery.clone()).verdict,
+        Verdict::OwnerGone
+    );
+    assert_eq!(
+        model
+            .step(Command::Life {
+                owner: child_1,
+                life: Life::Active,
+            })
+            .verdict,
+        Verdict::OwnerGone
+    );
+    assert_eq!(
+        model
+            .step(Command::Life {
+                owner: comp_a,
+                life: Life::Active,
+            })
+            .verdict,
+        Verdict::Accepted
+    );
+    assert_eq!(model.step(next_delivery).verdict, Verdict::OwnerGone);
+
+    // 4. Durable work issued from a nested component is owned by session 0 and survives retirement.
+    let mut durable = setup(Fixture::Durable);
+    let nested = InstanceKey::new(2, 99, vec!["durable-child".into()], 1);
+    assert_eq!(
+        durable.step(nested.create_command()).verdict,
+        Verdict::Accepted
+    );
+    let nested_id = durable.observe().owners.last().unwrap().id;
+    let before_outbox = durable.observe().outbox.len();
+    assert_eq!(
+        durable
+            .step(Command::Call {
+                call: Call::Posted,
+                owner: nested_id,
+                action: 0,
+            })
+            .verdict,
+        Verdict::Queued
+    );
+    assert_eq!(durable.step(Command::Drain).verdict, Verdict::Accepted);
+    let issued = durable.observe().outbox[before_outbox].clone();
+    assert_eq!(issued.identity.owner, 0);
+    assert_eq!(
+        durable.step(Command::Retire(nested_id)).verdict,
+        Verdict::Accepted
+    );
+    assert_eq!(
+        durable.step(reply(issued.identity.ticket)).verdict,
+        Verdict::Accepted
+    );
+}

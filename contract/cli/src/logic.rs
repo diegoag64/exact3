@@ -109,17 +109,19 @@ pub fn native_storage_constructor(
         }
     }
     Ok(if linked {
-        format!("{{ #[cfg(not(target_arch = \"wasm32\"))] ibex2_sqlite::link(); {constructor} }}")
+        format!(
+            "{{ #[cfg(not(target_arch = \"wasm32\"))] exact_raw_sqlite::link(); {constructor} }}"
+        )
     } else {
         constructor.to_owned()
     })
 }
 
-/// The build script's own crate, when the entry it generates calls `ibex2_sqlite::link()` and
-/// the crate depends on a native host but names no `ibex2-sqlite`: an app crate written
+/// The build script's own crate, when the entry it generates calls `exact_raw_sqlite::link()` and
+/// the crate depends on a native host but names no `exact-raw-sqlite`: an app crate written
 /// before native apps selected SQLite declares only its host. rustc would refuse the entry
 /// with E0433 and Cargo's hint to `cargo add` a crates.io crate, where the fix is the SDK's
-/// vendored one. Only from a build script (`CARGO_CFG_TARGET_ARCH` is
+/// workspace crate. Only from a build script (`CARGO_CFG_TARGET_ARCH` is
 /// a build script's) for a native target. A crate without a host (a render crate) writes the
 /// entry but never compiles it, so it is left alone. A host is found where `exact.mjs update`
 /// looks for one (`game/update-manifests.mjs`, `nativeHosts`), so the update the message
@@ -135,7 +137,7 @@ fn shell_without_sqlite() -> Option<String> {
     lacks_sqlite(&text).then(|| sqlite_refusal(&manifest))
 }
 
-/// The host crates `exact.mjs update` adds `ibex2-sqlite` beside (`game/update-manifests.mjs`).
+/// The host crates `exact.mjs update` adds `exact-raw-sqlite` beside (`game/update-manifests.mjs`).
 const NATIVE_HOSTS: [&str; 6] = [
     "exact-apple",
     "exact-apple-update",
@@ -145,9 +147,9 @@ const NATIVE_HOSTS: [&str; 6] = [
     "exact-windows",
 ];
 
-/// Whether a manifest declares a native host as a dependency and names no `ibex2-sqlite`. A host counts only as a
+/// Whether a manifest declares a native host as a dependency and names no `exact-raw-sqlite`. A host counts only as a
 /// key or `package` in `[dependencies]` or a `[target.….dependencies]` table, the tables `exact.mjs update` edits.
-/// SQLite counts anywhere outside a comment, as `ibex2-sqlite` or as the `ibex2_sqlite` the entry names (a renamed or
+/// SQLite counts anywhere outside a comment, as `exact-raw-sqlite` or as the `exact_raw_sqlite` the entry names (a renamed or
 /// inherited key), so a crate that may have it is left to Cargo. The scan reads one line at a time, so a manifest
 /// with a multi-line string, whose lines it cannot tell from declarations, or an escape (`\\`), which may spell a key
 /// it does not decode, is left to Cargo too.
@@ -161,7 +163,7 @@ fn lacks_sqlite(manifest: &str) -> bool {
     for line in manifest.lines().map(uncommented) {
         sqlite |= line
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-            .any(|w| w.replace('-', "_") == "ibex2_sqlite");
+            .any(|w| w.replace('-', "_") == "exact_raw_sqlite");
         if let Some(header) = line.strip_prefix('[') {
             let header = header.trim_matches(|c| c == '[' || c == ']' || c == ' ');
             let (path, name) = match header.rsplit_once("dependencies") {
@@ -222,15 +224,14 @@ fn uncommented(line: &str) -> &str {
 }
 
 fn sqlite_refusal(manifest: &std::path::Path) -> String {
-    let vendored = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../vendor/ibex/crates/ibex2-sqlite");
-    let vendored = vendored.canonicalize().unwrap_or(vendored);
+    let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../store/raw-sqlite");
+    let crate_dir = crate_dir.canonicalize().unwrap_or(crate_dir);
     format!(
-        "{}: this native app crate's entry links SQLite storage (ibex2_sqlite::link) but the crate does not depend on ibex2-sqlite. \
+        "{}: this native app crate's entry links SQLite storage (exact_raw_sqlite::link) but the crate does not depend on exact-raw-sqlite. \
          Run `bun exact.mjs update` in the app, which adds it beside the host crate, or add under [dependencies]: \
-         ibex2-sqlite = {{ path = '{}' }}. Not `cargo add`: the crate is Exact's vendored copy.",
+         exact-raw-sqlite = {{ path = '{}' }}. Not `cargo add`: the crate is part of the Exact workspace.",
         manifest.display(),
-        vendored.display()
+        crate_dir.display()
     )
 }
 
@@ -543,17 +544,17 @@ mod tests {
         eprintln!("entry generation: {refused}");
         inputs["linked"] = serde_json::json!(["io", "sqlite"]);
         let entry = super::rust_entry("Data", "data()", "off", &inputs).unwrap();
-        assert!(entry.contains("ibex2_sqlite::link();"), "{entry}");
+        assert!(entry.contains("exact_raw_sqlite::link();"), "{entry}");
         inputs.as_object_mut().unwrap().remove("linked");
         assert!(super::rust_entry("Data", "data()", "off", &inputs)
             .unwrap()
-            .contains("ibex2_sqlite::link();"));
+            .contains("exact_raw_sqlite::link();"));
     }
 
     #[test]
-    fn a_native_crate_without_ibex2_sqlite_is_named_with_the_fix() {
+    fn a_native_crate_without_exact_raw_sqlite_is_named_with_the_fix() {
         // an outside app's apple crate from before SQLite was selected.
-        let before = "[package]\nname = \"notes-apple\"\n\n[dependencies]\n# ibex2-sqlite comes later\nexact-apple = { path = \"../exact3/host/apple\" }\n";
+        let before = "[package]\nname = \"notes-apple\"\n\n[dependencies]\n# exact-raw-sqlite comes later\nexact-apple = { path = \"../exact3/host/apple\" }\n";
         assert!(super::lacks_sqlite(before));
         // A render crate writes a native entry it never compiles (apps/expose/linux), and a renamed host still counts.
         let render = "[dependencies]\nexact-js = { path = \"../../../js\" }\nexact-render = { path = \"../../../host/render\" }\n";
@@ -570,8 +571,8 @@ mod tests {
             "[dev-dependencies]\nexact-apple = { path = \"x\" }\n",
             "[build-dependencies]\nexact-linux = { path = \"x\" }\n",
             "[package.metadata]\nexample = \"\"\"\n[dependencies.exact-apple]\n\"\"\"\n",
-            // TOML decodes this key to `ibex2-sqlite`.
-            "[dependencies]\nexact-apple = { path = \"x\" }\n\"ibex2\\u002dsqlite\".workspace = true\n",
+            // TOML decodes this key to `exact-raw-sqlite`.
+            "[dependencies]\nexact-apple = { path = \"x\" }\n\"exact\\u002draw-sqlite\".workspace = true\n",
         ] {
             assert!(!super::lacks_sqlite(not_host), "{not_host}");
         }
@@ -583,12 +584,12 @@ mod tests {
             assert!(super::lacks_sqlite(host), "{host}");
         }
         for named in [
-            "ibex2-sqlite = { path = \"../exact3/vendor/ibex/crates/ibex2-sqlite\" }",
-            "ibex2-sqlite.workspace = true",
-            "[dependencies.ibex2-sqlite]",
-            "sql = { package = \"ibex2-sqlite\", path = \"x\" }",
+            "exact-raw-sqlite = { path = \"../exact3/store/raw-sqlite\" }",
+            "exact-raw-sqlite.workspace = true",
+            "[dependencies.exact-raw-sqlite]",
+            "sql = { package = \"exact-raw-sqlite\", path = \"x\" }",
             // The workspace root renames it to the name the entry uses.
-            "ibex2_sqlite.workspace = true",
+            "exact_raw_sqlite.workspace = true",
         ] {
             assert!(
                 !super::lacks_sqlite(&format!("{before}{named}\n")),
@@ -598,8 +599,7 @@ mod tests {
         let refused = super::sqlite_refusal(std::path::Path::new("/app/apple/Cargo.toml"));
         assert!(refused.starts_with("/app/apple/Cargo.toml: "), "{refused}");
         assert!(
-            refused.contains("bun exact.mjs update")
-                && refused.contains("vendor/ibex/crates/ibex2-sqlite'"),
+            refused.contains("bun exact.mjs update") && refused.contains("store/raw-sqlite'"),
             "{refused}"
         );
         // A test is no build script: the entry is unchanged there.

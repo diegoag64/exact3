@@ -1,6 +1,7 @@
 //! SDK build operations for the walking skeleton (LLP 1177 §5).
 pub mod build;
 pub mod failure;
+pub mod interactive;
 pub mod ledger;
 pub mod ratchets;
 pub mod selection;

@@ -1,3 +1,4 @@
+# Scheme, scheme-relative/backslash, leading/trailing ASCII-space trim, backslash path normalization, and control-character validation on dynamic hrefs.
 [routed_href]
-raw = 98
-brotli = 85
+raw = 266
+brotli = 190

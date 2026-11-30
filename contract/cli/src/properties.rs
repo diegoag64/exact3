@@ -37,6 +37,13 @@ pub fn check_suggestions_path(
     ))
 }
 
+/// Load a multi-file Contract program (resolving `use` imports) and expand its root component.
+pub fn load_program(
+    path: &Path,
+) -> Result<(contract_syntax::File, contract_syntax::Expanded), Vec<CompileError>> {
+    property_program(path)
+}
+
 fn property_program(
     path: &Path,
 ) -> Result<(contract_syntax::File, contract_syntax::Expanded), Vec<CompileError>> {

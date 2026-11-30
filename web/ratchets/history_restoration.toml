@@ -19,8 +19,10 @@
 # A guarded corrective receipt carries pending arrival work through one shared entry. +209 raw bytes.
 # A failed request prepares its recovery view through the turn without repeating its schedule.
 # Shared task and frame placement changes the document by +114 raw and +27 Brotli bytes.
-raw = 68384
+# The fixture's field is bound and read, so the page links the single control writer in place of
+# the row text writer (LLP 1172.011.000 §7): +2893 raw, +826 Brotli.
+raw = 71277
 # The entry writer removes retired value fields on departure. The shorter script adds 3 Brotli bytes.
 # The route templates omit helpers and branches the plan cannot use.
 # The selected editor settles against its starting binding and path refusals carry their code.
-brotli = 14280
+brotli = 15106

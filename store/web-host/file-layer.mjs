@@ -61,7 +61,7 @@ async function namesOf(directory, pool) {
   const found = new Map();
   for await (const [name, file] of directory.entries()) {
     const index = name[0] === 'p' ? Number(name.slice(1)) + 2 : Number(name);
-    if (file.kind !== 'file' || !(index < 2 + await pool) || fixed(index) !== name) refuse('NotAByteStore');
+    if (file.kind !== 'file' || index >>> 0 !== index || !(index < 2 + await pool) || fixed(index) !== name) refuse('NotAByteStore');
     found.set(index, file);
   }
   return found;

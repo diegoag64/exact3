@@ -1417,11 +1417,6 @@ exception = "vendored"
 reason = "Third-party sources retain their licences and project tests."
 
 [[piece]]
-path = "vendor/ibex"
-exception = "copied"
-reason = "Changed in place against its oracle (copied/runner.toml)."
-
-[[piece]]
 path = "vendor/taffy"
 exception = "copied"
 reason = "Changed in place against its oracle (copied/kernel.toml)."
@@ -3031,3 +3026,842 @@ grow = [
   [400, "Count whole-row inputs, timestamp store calls across replies, read reopened windows, and meter a page sync through rest."],
   [143, "Count the store calls and keys a read asks for, meter a hole and its reclaim, and select the body's layout, inline or apart."],
 ]
+
+[[piece]]
+path = "js/api"
+check = "cargo test -p exact-js-api"
+seeded = "cargo test -p exact-js-api seeded_"
+interface = "js/api/src/lib.rs"
+ceiling = 400
+grow = []
+
+[[piece]]
+path = "js/prelude"
+check = "cargo test -p exact-js-prelude"
+seeded = "cargo test -p exact-js-prelude seeded_"
+interface = "js/prelude/src/lib.rs"
+ceiling = 1500
+grow = []
+
+[[piece]]
+path = "js/runtime"
+check = "cargo test -p exact-js-runtime"
+seeded = "cargo test -p exact-js-runtime seeded_"
+interface = "js/api/src/lib.rs"
+ceiling = 1500
+grow = []
+
+[[piece]]
+path = "js/hermes-sys"
+check = "cargo test -p exact-hermes-sys"
+seeded = "cargo test -p exact-hermes-sys seeded_"
+interface = "js/hermes-sys/src/lib.rs"
+ceiling = 1500
+grow = []
+
+[[piece]]
+path = "js/hermes"
+check = "cargo test -p exact-js-hermes"
+seeded = "cargo test -p exact-js-hermes seeded_"
+interface = "js/api/src/lib.rs"
+ceiling = 1500
+grow = []
+
+[[piece]]
+path = "js/intl"
+check = "cargo test -p exact-js-intl-catalogue"
+seeded = "cargo test -p exact-js-intl-catalogue seeded_"
+interface = "js/intl/src/lib.rs"
+ceiling = 2500
+grow = []
+
+[[piece]]
+path = "js/intl-collator"
+check = "cargo test -p exact-js-intl-collator"
+seeded = "cargo test -p exact-js-intl-collator seeded_"
+interface = "js/intl-collator/src/lib.rs"
+ceiling = 400
+grow = []
+
+[[piece]]
+path = "js/intl-pack"
+check = "cargo test -p exact-js-intl-pack"
+seeded = "cargo test -p exact-js-intl-pack seeded_"
+interface = "js/intl-pack/src/lib.rs"
+ceiling = 800
+grow = []
+
+[[piece]]
+path = "store/raw-sqlite"
+check = "cargo test -p exact-raw-sqlite"
+seeded = "cargo test -p exact-raw-sqlite seeded_"
+interface = "store/raw-sqlite/src/lib.rs"
+ceiling = 1000
+grow = []
+
+[[piece]]
+path = "secrets"
+check = "cargo test -p exact-secrets"
+seeded = "cargo test -p exact-secrets seeded_"
+interface = "secrets/src/lib.rs"
+ceiling = 1500
+grow = []
+
+[[piece]]
+path = "process"
+check = "cargo test -p exact-process"
+seeded = "cargo test -p exact-process seeded_"
+interface = "process/src/lib.rs"
+ceiling = 1700
+grow = []
+
+[[piece]]
+path = "fs"
+check = "cargo test -p exact-fs"
+seeded = "cargo test -p exact-fs seeded_"
+interface = "fs/src/lib.rs"
+ceiling = 6000
+grow = []
+
+[[piece]]
+path = "trust"
+check = "cargo test -p exact-trust"
+seeded = "cargo test -p exact-trust seeded_"
+interface = "trust/src/lib.rs"
+# Zero-IO TUF-derived metadata verifier shared by toolchain publishing and M3 app delivery (LLP 1193).
+ceiling = 1350
+grow = []
+
+[[piece]]
+path = "data/actor-api"
+check = "cargo test -p exact-data-actor-api"
+seeded = "cargo test -p exact-data-actor-api seeded_"
+interface = "data/actor-api/src/lib.rs"
+# Version 2 stateful data-actor contract, door-backed passthrough grants, and two-stage strict issuance (LLP 1192).
+ceiling = 850
+grow = []
+
+[[piece]]
+path = "js/admit"
+check = "cargo test -p exact-js-admit"
+seeded = "cargo test -p exact-js-admit seeded_"
+interface = "js/admit/src/lib.rs"
+# Total guarded-global JS/TS static admission pass (LLP 1192 D3.1, LLP 1172.005 E17).
+ceiling = 2300
+grow = []
+
+[[piece]]
+path = "issues"
+exception = "record"
+reason = "Filesystem issue records track verified defects and their resolutions."
+
+[[piece]]
+path = "modules"
+check = "cargo test -p exact-module-vertical-slice"
+seeded = "cargo test -p exact-module-vertical-slice seeded_"
+interface = "modules/schema/src/lib.rs"
+# The container holds no source. Each crate has its own ceiling.
+ceiling = 0
+grow = []
+
+[[piece]]
+path = "modules/schema"
+check = "cargo test -p exact-module-schema"
+seeded = "cargo test -p exact-module-schema seeded_"
+interface = "modules/schema/src/lib.rs"
+# Contract-typed module schema IR, deterministic digests, pure host-support table, closure solver, and codegen (LLP 1172.008 E1-E14).
+ceiling = 3050
+grow = []
+
+[[piece]]
+path = "modules/door"
+check = "cargo test -p exact-module-door"
+seeded = "cargo test -p exact-module-door seeded_"
+interface = "modules/door/src/lib.rs"
+# Common runtime door: ordered leases, subset reentrancy, three stream contracts, two-gate views, handles, and teardown (LLP 1172.008 E2, E4, E9, E11, E12).
+ceiling = 2300
+grow = []
+
+[[piece]]
+path = "modules/doubles"
+check = "cargo test -p exact-module-doubles"
+seeded = "cargo test -p exact-module-doubles seeded_"
+interface = "modules/doubles/src/lib.rs"
+# Package-owned L0/L1 test doubles, unified explorer/verifier snapshot, purity checker, and trace parity (LLP 1172.008 E12).
+ceiling = 820
+grow = []
+
+[[piece]]
+path = "modules/receipts"
+check = "cargo test -p exact-module-receipts"
+seeded = "cargo test -p exact-module-receipts seeded_"
+interface = "modules/receipts/src/lib.rs"
+# Per-slice qualification receipts, B1 single-signer promotion check, and release link-map scanner (LLP 1172.008 E7, E12).
+ceiling = 300
+grow = []
+
+[[piece]]
+path = "modules/apple-runtime"
+check = "cargo test -p exact-module-vertical-slice seeded_swift6"
+seeded = "cargo test -p exact-module-vertical-slice seeded_swift6"
+interface = "modules/apple-runtime/ExactModules.swift"
+# ABI-stable Swift 6 library-evolution runtime-type boundary for native modules (LLP 1172.008 E1, E8, E13).
+ceiling = 200
+grow = []
+
+[[piece]]
+path = "modules/vertical-slice"
+check = "cargo test -p exact-module-vertical-slice"
+seeded = "cargo test -p exact-module-vertical-slice seeded_"
+interface = "modules/vertical-slice/src/lib.rs"
+# Wave 1A stateful vertical slice verifying double, fixture, real, session/verify, and Swift 6 compilation (LLP 1172.008.000).
+ceiling = 920
+grow = []
+
+[[piece]]
+path = "modules/subtle-crypto"
+check = "cargo test -p exact-subtle-crypto"
+seeded = "cargo test -p exact-subtle-crypto seeded_"
+interface = "modules/subtle-crypto/src/lib.rs"
+# Removable W3C SubtleCrypto link unit (AES-GCM, HMAC, HKDF, PBKDF2, Ed25519, ECDSA P-256 verify, RSA verify; LLP 1172.008.000).
+ceiling = 560
+grow = []
+
+[[piece]]
+path = "modules/desktop-secrets"
+check = "cargo test -p exact-desktop-secrets"
+seeded = "cargo test -p exact-desktop-secrets seeded_"
+interface = "modules/desktop-secrets/src/lib.rs"
+# Desktop secret.keep parity (LLP 1172.009 E5) with typed locked Unavailable, journaled 0600 Linux fallback, and drive/App Group scoping.
+ceiling = 720
+grow = []
+
+[[piece]]
+path = "modules/packages"
+check = "cargo test -p exact-pkg-local-server -p exact-pkg-clipboard -p exact-pkg-background -p exact-pkg-device"
+seeded = "cargo test -p exact-pkg-local-server -p exact-pkg-clipboard -p exact-pkg-background -p exact-pkg-device seeded_"
+interface = "modules/schema/src/lib.rs"
+# Container for first-party @exact/* native module packages; each package carries its own ceiling.
+ceiling = 0
+grow = []
+
+[[piece]]
+path = "modules/packages/local-server"
+check = "cargo test -p exact-pkg-local-server"
+seeded = "cargo test -p exact-pkg-local-server seeded_"
+interface = "modules/packages/local-server/src/lib.rs"
+# @exact/local-server loopback HTTP/WebSocket, Unix domain socket, and Windows named-pipe core (LLP 1172.008.000).
+ceiling = 760
+grow = []
+
+[[piece]]
+path = "modules/packages/clipboard"
+check = "cargo test -p exact-pkg-clipboard"
+seeded = "cargo test -p exact-pkg-clipboard seeded_"
+interface = "modules/packages/clipboard/src/lib.rs"
+# @exact/clipboard W3C Async Clipboard with shared Rust HTML and PNG/APNG sanitizer and TTL cleanup (LLP 1172.008.000).
+ceiling = 580
+grow = []
+
+[[piece]]
+path = "modules/packages/background"
+check = "cargo test -p exact-pkg-background"
+seeded = "cargo test -p exact-pkg-background seeded_"
+interface = "modules/packages/background/src/lib.rs"
+# @exact/background unified scheduled sync and Durable transfers with redirect grant checks (LLP 1172.008.000).
+ceiling = 620
+grow = []
+
+[[piece]]
+path = "modules/packages/device"
+check = "cargo test -p exact-pkg-device"
+seeded = "cargo test -p exact-pkg-device seeded_"
+interface = "modules/packages/device/src/lib.rs"
+# @exact/device 7-platform coalescing device, battery, and network monitor (LLP 1172.008.000).
+ceiling = 500
+grow = []
+
+[[piece]]
+path = "modules/packages/auth-session"
+check = "cargo test -p exact-pkg-auth-session"
+seeded = "cargo test -p exact-pkg-auth-session seeded_"
+interface = "modules/packages/auth-session/src/lib.rs"
+# @exact/auth-session system browser auth sessions layered on @exact/local-server loopback (LLP 1172.008.000).
+ceiling = 720
+grow = []
+
+[[piece]]
+path = "modules/packages/oauth"
+check = "cargo test -p exact-pkg-oauth"
+seeded = "cargo test -p exact-pkg-oauth seeded_"
+interface = "modules/packages/oauth/src/lib.rs"
+# @exact/oauth instance-scoped PKCE S256, RFC 9207 issuer check, explicit clock, and logout-after-revocation (LLP 1172.008.000).
+ceiling = 800
+grow = []
+
+[[piece]]
+path = "modules/packages/sign-in"
+check = "cargo test -p exact-pkg-sign-in"
+seeded = "cargo test -p exact-pkg-sign-in seeded_"
+interface = "modules/packages/sign-in/src/lib.rs"
+# @exact/sign-in closure-scoped Sign in with Apple and Sign in with Google providers (LLP 1172.008.000).
+ceiling = 580
+grow = []
+
+[[piece]]
+path = "modules/packages/local-auth"
+check = "cargo test -p exact-pkg-local-auth"
+seeded = "cargo test -p exact-pkg-local-auth seeded_"
+interface = "modules/packages/local-auth/src/lib.rs"
+# @exact/local-auth immutable CallContext biometry aligned with Class-3 secret.keep pairing (LLP 1172.008.000).
+ceiling = 620
+grow = []
+
+[[piece]]
+path = "modules/packages/webview"
+check = "cargo test -p exact-pkg-webview"
+seeded = "cargo test -p exact-pkg-webview seeded_"
+interface = "modules/packages/webview/src/lib.rs"
+# @exact/webview stable (appId, partitionId) partition isolation, attach/admin grants, and isolated messaging (LLP 1172.008.000).
+ceiling = 900
+grow = []
+
+[[piece]]
+path = "modules/packages/notifications"
+check = "cargo test -p exact-pkg-notifications"
+seeded = "cargo test -p exact-pkg-notifications seeded_"
+interface = "modules/packages/notifications/src/lib.rs"
+# @exact/notifications and @exact/notifications/push unified local/push pipeline with cooperative delegates (LLP 1172.008.000).
+ceiling = 860
+grow = []
+
+[[piece]]
+path = "modules/packages/media"
+check = "cargo test -p exact-pkg-media"
+seeded = "cargo test -p exact-pkg-media seeded_"
+interface = "modules/packages/media/src/lib.rs"
+# @exact/media separate audio/camera slices, ms durations, fragmented MP4, and loss-tolerant PCM ring tap (LLP 1172.008.000).
+ceiling = 620
+grow = []
+
+[[piece]]
+path = "modules/packages/photos"
+check = "cargo test -p exact-pkg-photos"
+seeded = "cargo test -p exact-pkg-photos seeded_"
+interface = "modules/packages/photos/src/lib.rs"
+# @exact/photos permissionless Photo Picker and strict Android MediaStore URI validator (LLP 1172.008.000).
+ceiling = 520
+grow = []
+
+[[piece]]
+path = "modules/packages/location"
+check = "cargo test -p exact-pkg-location"
+seeded = "cargo test -p exact-pkg-location seeded_"
+interface = "modules/packages/location/src/lib.rs"
+# @exact/location merged geolocation and geofencing with shared host coordinator and multi-watcher merge (LLP 1172.008.000).
+ceiling = 660
+grow = []
+
+[[piece]]
+path = "modules/packages/purchases"
+check = "cargo test -p exact-pkg-purchases"
+seeded = "cargo test -p exact-pkg-purchases seeded_"
+interface = "modules/packages/purchases/src/lib.rs"
+# @exact/purchases single-flight StoreKit 2 and Play Billing state machine with tvOS support (LLP 1172.008.000).
+ceiling = 500
+grow = []
+
+[[piece]]
+path = "modules/packages/desktop-window"
+check = "cargo test -p exact-pkg-desktop-window"
+seeded = "cargo test -p exact-pkg-desktop-window seeded_"
+interface = "modules/packages/desktop-window/src/lib.rs"
+# @exact/desktop-window app-scoped desktop windows, displays, chrome, and privileged system query gate (LLP 1172.008.000).
+ceiling = 720
+grow = []
+
+[[piece]]
+path = "modules/packages/desktop-shell"
+check = "cargo test -p exact-pkg-desktop-shell"
+seeded = "cargo test -p exact-pkg-desktop-shell seeded_"
+interface = "modules/packages/desktop-shell/src/lib.rs"
+# @exact/desktop-shell tray/status items, Dock/taskbar progress, autostart, and single-instance relaunch (LLP 1172.008.000).
+ceiling = 640
+grow = []
+
+[[piece]]
+path = "modules/documents-parity"
+check = "cargo test -p exact-documents-parity"
+seeded = "cargo test -p exact-documents-parity seeded_"
+interface = "modules/documents-parity/src/lib.rs"
+# Built-in documents parity: Android SAF, Windows NTFS doc.keep, Linux XDG portal, and streaming FormData >64 MiB (LLP 1172.008.000).
+ceiling = 560
+grow = []
+
+[[piece]]
+path = "modules/builtins-parity"
+check = "cargo test -p exact-builtins-parity"
+seeded = "cargo test -p exact-builtins-parity seeded_"
+interface = "modules/builtins-parity/src/lib.rs"
+# Built-in openURL scheme enforcement, honest Android NoHandler, cross-desktop wakelock, and share validation (LLP 1172.008.000).
+ceiling = 280
+grow = []
+
+[[piece]]
+path = "modules/packages/maps"
+check = "cargo test -p exact-pkg-maps"
+seeded = "cargo test -p exact-pkg-maps seeded_"
+interface = "modules/packages/maps/src/lib.rs"
+# @exact/maps closure-scoped MapKit, MapLibre (mandatory styleUrl), and opt-in Android Google Maps alternate link roots (LLP 1172.008.000).
+ceiling = 720
+grow = []
+
+[[piece]]
+path = "modules/packages/desktop-update"
+check = "cargo test -p exact-pkg-desktop-update"
+seeded = "cargo test -p exact-pkg-desktop-update seeded_"
+interface = "modules/packages/desktop-update/src/lib.rs"
+# @exact/desktop-update direct-profile gate, outer Ed25519 E5 trust/freshness/anti-rollback verifier, and E4/D6 state-safe rollback (LLP 1172.008.000).
+ceiling = 680
+grow = []
+
+[[piece]]
+path = "modules/packages/bluetooth"
+check = "cargo test -p exact-pkg-bluetooth"
+seeded = "cargo test -p exact-pkg-bluetooth seeded_"
+interface = "modules/packages/bluetooth/src/lib.rs"
+# @exact/bluetooth cross-platform BLE GATT client with UUID normalization, MTU bounds, and lossless notifications (LLP 1172.008.000).
+ceiling = 580
+grow = []
+
+[[piece]]
+path = "modules/packages/passkeys"
+check = "cargo test -p exact-pkg-passkeys"
+seeded = "cargo test -p exact-pkg-passkeys seeded_"
+interface = "modules/packages/passkeys/src/lib.rs"
+# @exact/passkeys W3C WebAuthn decoupled from FedCM members with hardened CBOR COSE parser (LLP 1172.008.000).
+ceiling = 540
+grow = []
+
+[[piece]]
+path = "modules/packages/keyboard"
+check = "cargo test -p exact-pkg-keyboard"
+seeded = "cargo test -p exact-pkg-keyboard seeded_"
+interface = "modules/packages/keyboard/src/lib.rs"
+# @exact/keyboard software keyboard height, curve/duration, focused-field, and accessory toolbar (LLP 1172.008.000).
+ceiling = 380
+grow = []
+
+[[piece]]
+path = "modules/packages/in-app-browser"
+check = "cargo test -p exact-pkg-in-app-browser"
+seeded = "cargo test -p exact-pkg-in-app-browser seeded_"
+interface = "modules/packages/in-app-browser/src/lib.rs"
+# @exact/in-app-browser system browser sheet trust boundary with warmup/prelaunch and guarded present recovery (LLP 1172.008.000).
+ceiling = 440
+grow = []
+
+[[piece]]
+path = "modules/packages/convex"
+check = "cargo test -p exact-pkg-convex"
+seeded = "cargo test -p exact-pkg-convex seeded_"
+interface = "modules/packages/convex/src/lib.rs"
+# @exact/convex Tier-2 reactive sync client isolated with zero native permissions or runtime symbols (LLP 1172.008.000).
+ceiling = 360
+grow = []
+
+[[piece]]
+path = "modules/packages/reading"
+check = "cargo test -p exact-pkg-reading"
+seeded = "cargo test -p exact-pkg-reading seeded_"
+interface = "modules/packages/reading/src/lib.rs"
+# @exact/reading Tier-2 article readability extractor isolated with zero native permissions or runtime symbols (LLP 1172.008.000).
+ceiling = 340
+grow = []
+
+[[piece]]
+path = "modules/packages/vision"
+check = "cargo test -p exact-pkg-vision"
+seeded = "cargo test -p exact-pkg-vision seeded_"
+interface = "modules/packages/vision/src/lib.rs"
+# @exact/vision pluggable barcode/face/text slices with bounded downsampling and unified face pose (LLP 1172.008.000).
+ceiling = 480
+grow = []
+
+[[piece]]
+path = "modules/packages/speech-recognition"
+check = "cargo test -p exact-pkg-speech-recognition"
+seeded = "cargo test -p exact-pkg-speech-recognition seeded_"
+interface = "modules/packages/speech-recognition/src/lib.rs"
+# @exact/speech-recognition lossless push transcript stream and bounded audio ring (LLP 1172.008.000).
+ceiling = 480
+grow = []
+
+[[piece]]
+path = "modules/packages/speech-synthesis"
+check = "cargo test -p exact-pkg-speech-synthesis"
+seeded = "cargo test -p exact-pkg-speech-synthesis seeded_"
+interface = "modules/packages/speech-synthesis/src/lib.rs"
+# @exact/speech-synthesis text-to-speech with tvOS support, rate normalization, and safe slicing (LLP 1172.008.000).
+ceiling = 380
+grow = []
+
+[[piece]]
+path = "modules/packages/language-model"
+check = "cargo test -p exact-pkg-language-model"
+seeded = "cargo test -p exact-pkg-language-model seeded_"
+interface = "modules/packages/language-model/src/lib.rs"
+# @exact/language-model shared Rust LLM core with cyclic-$ref-safe JSON schema validation and lossless streaming (LLP 1172.008.000).
+ceiling = 480
+grow = []
+
+[[piece]]
+path = "modules/packages/translation"
+check = "cargo test -p exact-pkg-translation"
+seeded = "cargo test -p exact-pkg-translation seeded_"
+interface = "modules/packages/translation/src/lib.rs"
+# @exact/translation on-device translation with BCP-47 canonicalization and cancellable downloads (LLP 1172.008.000).
+ceiling = 360
+grow = []
+
+[[piece]]
+path = "modules/packages/shader"
+check = "cargo test -p exact-pkg-shader"
+seeded = "cargo test -p exact-pkg-shader seeded_"
+interface = "modules/packages/shader/src/lib.rs"
+# @exact/shader unified WGSL GPU surface over exact-gpu-device (LLP 1172.008.000, LLP 1185.004 D2).
+ceiling = 260
+grow = []
+
+[[piece]]
+path = "modules/packages/payments"
+check = "cargo test -p exact-pkg-payments"
+seeded = "cargo test -p exact-pkg-payments seeded_"
+interface = "modules/packages/payments/src/lib.rs"
+# @exact/payments Apple Pay, Google Pay, and Web Payment Request over E4 scoped bidirectional callbacks (LLP 1172.008.000).
+ceiling = 440
+grow = []
+
+[[piece]]
+path = "modules/packages/health"
+check = "cargo test -p exact-pkg-health"
+seeded = "cargo test -p exact-pkg-health seeded_"
+interface = "modules/packages/health/src/lib.rs"
+# @exact/health anchored read/write health records with wall-clock and unit validation (LLP 1172.008.000).
+ceiling = 420
+grow = []
+
+[[piece]]
+path = "modules/packages/calls"
+check = "cargo test -p exact-pkg-calls"
+seeded = "cargo test -p exact-pkg-calls seeded_"
+interface = "modules/packages/calls/src/lib.rs"
+# @exact/calls native-authoritative CallKit/PushKit and Android Telecom VoIP calls (LLP 1172.008.000).
+ceiling = 440
+grow = []
+
+[[piece]]
+path = "modules/packages/webview-automation"
+check = "cargo test -p exact-pkg-webview-automation"
+seeded = "cargo test -p exact-pkg-webview-automation seeded_"
+interface = "modules/packages/webview-automation/src/lib.rs"
+# @exact/webview-automation privilege-separated BiDi automation over typed @exact/webview trait (LLP 1172.008.000).
+ceiling = 360
+grow = []
+
+[[piece]]
+path = "modules/packages/geocoding"
+check = "cargo test -p exact-pkg-geocoding"
+seeded = "cargo test -p exact-pkg-geocoding seeded_"
+interface = "modules/packages/geocoding/src/lib.rs"
+# @exact/geocoding structured cross-platform Place forward/reverse geocoding (LLP 1172.008.000).
+ceiling = 360
+grow = []
+
+[[piece]]
+path = "modules/packages/sensors"
+check = "cargo test -p exact-pkg-sensors"
+seeded = "cargo test -p exact-pkg-sensors seeded_"
+interface = "modules/packages/sensors/src/lib.rs"
+# @exact/sensors merged IMU, pedometer, and thinned barometer/altimeter with hardware FIFO batching (LLP 1172.008.000).
+ceiling = 520
+grow = []
+
+[[piece]]
+path = "modules/packages/global-shortcuts"
+check = "cargo test -p exact-pkg-global-shortcuts"
+seeded = "cargo test -p exact-pkg-global-shortcuts seeded_"
+interface = "modules/packages/global-shortcuts/src/lib.rs"
+# @exact/global-shortcuts desktop shortcuts with bare F1-F20, punctuation VKs, push-to-talk, and bounded atoms (LLP 1172.008.000).
+ceiling = 440
+grow = []
+
+[[piece]]
+path = "modules/packages/process"
+check = "cargo test -p exact-pkg-process"
+seeded = "cargo test -p exact-pkg-process seeded_"
+interface = "modules/packages/process/src/lib.rs"
+# @exact/process desktop child processes and PTYs with minimal safe env and sandbox profiles (LLP 1172.008.000).
+ceiling = 440
+grow = []
+
+[[piece]]
+path = "modules/packages/screen-capture"
+check = "cargo test -p exact-pkg-screen-capture"
+seeded = "cargo test -p exact-pkg-screen-capture seeded_"
+interface = "modules/packages/screen-capture/src/lib.rs"
+# @exact/screen-capture still and live screen capture with loss-tolerant Gap frames (LLP 1172.008.000).
+ceiling = 340
+grow = []
+
+[[piece]]
+path = "modules/packages/print"
+check = "cargo test -p exact-pkg-print"
+seeded = "cargo test -p exact-pkg-print seeded_"
+interface = "modules/packages/print/src/lib.rs"
+# @exact/print OS print dialog and paginated PDF-1.4 document export (LLP 1172.008.000, LLP 1133.024).
+ceiling = 380
+grow = []
+
+[[piece]]
+path = "modules/packages/haptics"
+check = "cargo test -p exact-pkg-haptics"
+seeded = "cargo test -p exact-pkg-haptics seeded_"
+interface = "modules/packages/haptics/src/lib.rs"
+# @exact/haptics Core Haptics AHAP patterns and Android VibrationEffect waveform compiler (LLP 1172.008.000).
+ceiling = 340
+grow = []
+
+[[piece]]
+path = "modules/packages/calendar"
+check = "cargo test -p exact-pkg-calendar"
+seeded = "cargo test -p exact-pkg-calendar seeded_"
+interface = "modules/packages/calendar/src/lib.rs"
+# @exact/calendar recurrence rules, event writes, safe predicate validation, and observer teardown (LLP 1172.008.000).
+ceiling = 380
+grow = []
+
+[[piece]]
+path = "modules/packages/contacts"
+check = "cargo test -p exact-pkg-contacts"
+seeded = "cargo test -p exact-pkg-contacts seeded_"
+interface = "modules/packages/contacts/src/lib.rs"
+# @exact/contacts contact reads/writes, strict ContactsContract URI validation, and observer teardown (LLP 1172.008.000).
+ceiling = 360
+grow = []
+
+[[piece]]
+path = "modules/packages/alarms"
+check = "cargo test -p exact-pkg-alarms"
+seeded = "cargo test -p exact-pkg-alarms seeded_"
+interface = "modules/packages/alarms/src/lib.rs"
+# @exact/alarms exact alarm scheduling without double-boot re-arms or status mutation (LLP 1172.008.000).
+ceiling = 380
+grow = []
+
+[[piece]]
+path = "modules/packages/compose"
+check = "cargo test -p exact-pkg-compose"
+seeded = "cargo test -p exact-pkg-compose seeded_"
+interface = "modules/packages/compose/src/lib.rs"
+# @exact/compose native mail/SMS compose sheets with honest Windows refusal (LLP 1172.008.000).
+ceiling = 340
+grow = []
+
+[[piece]]
+path = "modules/packages/quick-actions"
+check = "cargo test -p exact-pkg-quick-actions"
+seeded = "cargo test -p exact-pkg-quick-actions seeded_"
+interface = "modules/packages/quick-actions/src/lib.rs"
+# @exact/quick-actions dynamic launcher shortcuts with safe Android apple_symbol omission (LLP 1172.008.000).
+ceiling = 340
+grow = []
+
+[[piece]]
+path = "modules/packages/search-index"
+check = "cargo test -p exact-pkg-search-index"
+seeded = "cargo test -p exact-pkg-search-index seeded_"
+interface = "modules/packages/search-index/src/lib.rs"
+# @exact/search-index CoreSpotlight, AppSearch, and SQLite FTS5 mirror indexing (LLP 1172.008.000).
+ceiling = 380
+grow = []
+
+[[piece]]
+path = "modules/packages/app-icon"
+check = "cargo test -p exact-pkg-app-icon"
+seeded = "cargo test -p exact-pkg-app-icon seeded_"
+interface = "modules/packages/app-icon/src/lib.rs"
+# @exact/app-icon alternate app icon validation and switching (LLP 1172.008.000).
+ceiling = 280
+grow = []
+
+[[piece]]
+path = "modules/packages/attestation"
+check = "cargo test -p exact-pkg-attestation"
+seeded = "cargo test -p exact-pkg-attestation seeded_"
+interface = "modules/packages/attestation/src/lib.rs"
+# @exact/attestation App Attest and Play Integrity nonce-bound assertions (LLP 1172.008.000).
+ceiling = 320
+grow = []
+
+[[piece]]
+path = "modules/packages/age-range"
+check = "cargo test -p exact-pkg-age-range"
+seeded = "cargo test -p exact-pkg-age-range seeded_"
+interface = "modules/packages/age-range/src/lib.rs"
+# @exact/age-range Declared Age Range and Play Age Signals bracket checks (LLP 1172.008.000).
+ceiling = 320
+grow = []
+
+[[piece]]
+path = "modules/packages/store-review"
+check = "cargo test -p exact-pkg-store-review"
+seeded = "cargo test -p exact-pkg-store-review seeded_"
+interface = "modules/packages/store-review/src/lib.rs"
+# @exact/store-review in-app store review prompt cooldown and annual quota checks (LLP 1172.008.000).
+ceiling = 300
+grow = []
+
+[[piece]]
+path = "modules/packages/store-update"
+check = "cargo test -p exact-pkg-store-update"
+seeded = "cargo test -p exact-pkg-store-update seeded_"
+interface = "modules/packages/store-update/src/lib.rs"
+# @exact/store-update AppTransaction.shared environment and Play In-App Updates (LLP 1172.008.000).
+ceiling = 320
+grow = []
+
+[[piece]]
+path = "modules/packages/tracking-consent"
+check = "cargo test -p exact-pkg-tracking-consent"
+seeded = "cargo test -p exact-pkg-tracking-consent seeded_"
+interface = "modules/packages/tracking-consent/src/lib.rs"
+# @exact/tracking-consent Apple ATT status/request and usage description enforcement (LLP 1172.008.000).
+ceiling = 320
+grow = []
+
+[[piece]]
+path = "modules/packages/audio"
+check = "cargo test -p exact-pkg-audio"
+seeded = "cargo test -p exact-pkg-audio seeded_"
+interface = "modules/packages/audio/src/lib.rs"
+# @exact/audio extracted multitrack preloaded sample sequencer over AudioSession (LLP 1172.008.000).
+ceiling = 420
+grow = []
+
+[[piece]]
+path = "modules/packages/midi"
+check = "cargo test -p exact-pkg-midi"
+seeded = "cargo test -p exact-pkg-midi seeded_"
+interface = "modules/packages/midi/src/lib.rs"
+# @exact/midi extracted MIDI 1.0/2.0 byte-stream codec and lossless stream router (LLP 1172.008.000).
+ceiling = 460
+grow = []
+
+[[piece]]
+path = "modules/packages/gamepad"
+check = "cargo test -p exact-pkg-gamepad"
+seeded = "cargo test -p exact-pkg-gamepad seeded_"
+interface = "modules/packages/gamepad/src/lib.rs"
+# @exact/gamepad cross-platform controllers beyond XInput with loss-tolerant streams (LLP 1172.008.000).
+ceiling = 320
+grow = []
+
+[[piece]]
+path = "modules/packages/local-network"
+check = "cargo test -p exact-pkg-local-network"
+seeded = "cargo test -p exact-pkg-local-network seeded_"
+interface = "modules/packages/local-network/src/lib.rs"
+# @exact/local-network RFC 6763 DNS-SD service discovery and grant scoping (LLP 1172.008.000).
+ceiling = 380
+grow = []
+
+[[piece]]
+path = "modules/packages/nfc"
+check = "cargo test -p exact-pkg-nfc"
+seeded = "cargo test -p exact-pkg-nfc seeded_"
+interface = "modules/packages/nfc/src/lib.rs"
+# @exact/nfc NDEF binary codec with immediate radio-off write refusal (LLP 1172.008.000).
+ceiling = 420
+grow = []
+
+[[piece]]
+path = "modules/packages/hid"
+check = "cargo test -p exact-pkg-hid"
+seeded = "cargo test -p exact-pkg-hid seeded_"
+interface = "modules/packages/hid/src/lib.rs"
+# @exact/hid owned-buffer USB/BT HID report streams closing dangling callback UB (LLP 1172.008.000).
+ceiling = 340
+grow = []
+
+[[piece]]
+path = "modules/packages/serial"
+check = "cargo test -p exact-pkg-serial"
+seeded = "cargo test -p exact-pkg-serial seeded_"
+interface = "modules/packages/serial/src/lib.rs"
+# @exact/serial POSIX/Win32 baud validator and Linux serial8250 phantom filter (LLP 1172.008.000).
+ceiling = 360
+grow = []
+
+[[piece]]
+path = "modules/packages/usb"
+check = "cargo test -p exact-pkg-usb"
+seeded = "cargo test -p exact-pkg-usb seeded_"
+interface = "modules/packages/usb/src/lib.rs"
+# @exact/usb USB bulk/interrupt transfers and macOS IOUSBHost parity (LLP 1172.008.000).
+ceiling = 360
+grow = []
+
+[[piece]]
+path = "modules/packages/model-viewer"
+check = "cargo test -p exact-pkg-model-viewer"
+seeded = "cargo test -p exact-pkg-model-viewer seeded_"
+interface = "modules/packages/model-viewer/src/lib.rs"
+# @exact/model-viewer pure-Rust glTF 2.0/GLB GPU surface over exact-gpu-device (LLP 1172.008.000).
+ceiling = 400
+grow = []
+
+[[piece]]
+path = "modules/registry"
+check = "cargo test -p exact-module-registry"
+seeded = "cargo test -p exact-module-registry seeded_"
+interface = "modules/registry/src/lib.rs"
+# Unified 62-package @exact/* roster registry and end-to-end E7-E14 verification suite (LLP 1172.008, LLP 1172.008.000).
+ceiling = 800
+grow = []
+
+[[piece]]
+path = "contract/certify"
+check = "cargo test -p exact-session-verify --test footprints_and_certify"
+seeded = "cargo test -p exact-session-verify --test footprints_and_certify binary64"
+interface = "contract/certify/src/lib.rs"
+# Sound binary64-safe linear and frame certifier outside the runtime chain (LLP 1196 D3b, W2).
+ceiling = 900
+grow = []
+
+[[piece]]
+path = "contract/certify-validator"
+check = "cargo test -p exact-session-verify --test footprints_and_certify"
+seeded = "cargo test -p exact-session-verify --test footprints_and_certify binary64_certifier_step_counter_and_negative_controls"
+interface = "contract/certify-validator/src/lib.rs"
+# Independent binary64-safe certificate validator strictly under 300 lines (LLP 1196 D3b, W2).
+ceiling = 300
+grow = []
+
+[[piece]]
+path = "contract/validate"
+check = "cargo test -p exact-session-verify --test s4_protocol_validate_scene"
+seeded = "cargo test -p exact-session-verify --test s4_protocol_validate_scene d5a_"
+interface = "contract/validate/src/lib.rs"
+# Stage 2 symbolic observation-DAG VM lowering validator (LLP 1196 D5a, W2).
+ceiling = 900
+grow = []
+
+[[piece]]
+path = "store/collection-slice"
+check = "cargo test -p exact-store-collection"
+seeded = "cargo test -p exact-store-collection seeded_"
+interface = "store/collection-slice/src/lib.rs"
+# Collection vertical slice over store/api::Store with outbox overlay, rekey, overflow, and indexes (LLP 1192).
+ceiling = 1650
+grow = []

@@ -36,7 +36,10 @@ fn booted(plan: Plan) -> Runner<NoData> {
         "/",
     )
     .unwrap();
-    r.admit_live(None);
+    r.admit_live_with_authority(
+        Some(r#"{"embedded":{"trust":"development"}}"#),
+        exact_runner::delivery::BuildAuthority::development_linked(),
+    );
     r
 }
 

@@ -14,19 +14,24 @@ pub fn bake(plan: &exact_plan::Plan) -> Result<Vec<u8>, String> {
             .collect::<Vec<_>>()
             .join("\n"));
     }
-    let mut bytes = (records.len() as u32).to_le_bytes().to_vec();
+    let count = u32::try_from(records.len())
+        .map_err(|_| "vector catalogue has more than u32::MAX records; split the app".to_owned())?;
+    let mut bytes = count.to_le_bytes().to_vec();
     let mut shared = std::collections::BTreeMap::new();
     for mut r in records {
         for row in &mut r.record.rows {
             row.site -= r.site;
         }
-        let record = record::encode(&r.record);
+        let record = record::try_encode(&r.record).map_err(|error| format!("svg plan node {}: {error}", r.site))?;
         bytes.extend(r.site.to_le_bytes());
         if let Some(site) = shared.get(&record) {
             bytes.extend(0u32.to_le_bytes());
             bytes.extend(u32::to_le_bytes(*site));
         } else {
-            bytes.extend((record.len() as u32).to_le_bytes());
+            let len = u32::try_from(record.len()).map_err(|_| {
+                format!("svg plan node {}: encoded record exceeds u32::MAX bytes; simplify the svg", r.site)
+            })?;
+            bytes.extend(len.to_le_bytes());
             bytes.extend(&record);
             shared.insert(record, r.site);
         }

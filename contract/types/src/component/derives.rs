@@ -182,7 +182,38 @@ fn untyped_literal_in(
         | Expr::Member(x, _, _)
         | Expr::NamedArg(_, x, _)
         | Expr::Typed(x, _, _)
-        | Expr::Unary(_, x, _) => part(x),
+        | Expr::Unary(_, x, _)
+        | Expr::ParseId { expr: x, .. } => part(x),
+        Expr::EnumVariant { args, .. } => args.iter().find_map(part),
+        Expr::EnumMatch { subject, arms, .. } => {
+            if let Some(found) = part(subject) {
+                return Some(found);
+            }
+            let Ty::TaggedEnum(enum_name) = infer(subject, scope, shapes).ok()? else {
+                return None;
+            };
+            let variants = shapes.tagged_enums.get(&enum_name)?;
+            for arm in arms {
+                let Some((_, fields)) = variants.iter().find(|(v, _)| v == &arm.variant) else {
+                    continue;
+                };
+                let mut inner = scope.clone();
+                let locals: Vec<(String, Ref, Ty)> = arm
+                    .bindings
+                    .iter()
+                    .zip(fields)
+                    .filter(|(b, _)| b.as_str() != "_")
+                    .map(|(b, (_, t))| (b.clone(), Ref::Local(0), t.clone()))
+                    .collect();
+                if !locals.is_empty() {
+                    inner.push(locals);
+                }
+                if let Some(found) = untyped_literal_in(&arm.body, &inner, shapes) {
+                    return Some(found);
+                }
+            }
+            None
+        }
         // A condition cannot supply the result's missing type.
         Expr::Ternary(_, a, b, _) => part(a).or_else(|| part(b)),
         Expr::Match {

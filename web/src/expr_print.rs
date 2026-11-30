@@ -105,7 +105,12 @@ pub(super) fn merge_entries(
 /// A constant as script, where it has one.
 pub(super) fn literal(v: &Value) -> Option<String> {
     match v {
-        Value::Number(n) if n.is_finite() => Some(n.to_string()),
+        // A negative constant keeps its sign apart from an operator before it.
+        Value::Number(n) if n.is_finite() => Some(if n.is_sign_negative() {
+            format!("({n})")
+        } else {
+            n.to_string()
+        }),
         Value::Bool(b) => Some(b.to_string()),
         Value::Option(None) => Some("null".into()),
         Value::Option(Some(v)) if !matches!(**v, Value::Option(_)) => literal(v),

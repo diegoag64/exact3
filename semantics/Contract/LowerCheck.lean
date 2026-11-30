@@ -122,19 +122,49 @@ def semEnv (p : Program) (c : Config) : Contract.Env :=
   { prog := p, slots := c.slots, derives := c.settled.derives,
     resources := c.settled.resources, now := c.now, idle := c.settled.idle }
 
-/-- An argument of each type, two ways. -/
-partial def sample (p : Program) (k : Nat) : Ty → Value
-  | .number => .num (if k == 0 then 0 else F64.ofBits 0x4004000000000000) -- 2.5
-  | .bool => .bool (k != 0)
-  | .string => .str (if k == 0 then "" else "ab")
+/-- Distinguishing valuations by round and parameter/slot index (LLP 1196 D5a):
+same-typed parameters receive distinct values so swapped operands diverge. -/
+partial def sampleAt (p : Program) (round : Nat) (pos : Nat) : Ty → Value
+  | .number =>
+    let v : F64 := match round with
+      | 0 => F64.ofBits (Float.ofNat (pos + 1)).toBits
+      | 1 => F64.ofBits (-(Float.ofNat (2 * pos + 3))).toBits
+      | _ => if pos == 0 then 0 else F64.ofBits (0x4004000000000000 + UInt64.ofNat ((pos % 8) * 0x0010000000000000))
+    .num v
+  | .bool =>
+    let b := match round with
+      | 0 => pos % 2 != 0
+      | 1 => pos % 2 == 0
+      | _ => pos == 0
+    .bool b
+  | .string => .str (if round == 0 && pos == 0 then "" else s!"p{round}_{pos}")
   | .unit => .unit
-  | .option t => if k == 0 then .none else .some (sample p k t)
-  | .list t => if k == 0 then .list [] else .list [sample p 0 t, sample p 1 t]
+  | .option t => if (round + pos) % 2 == 0 then .none else .some (sampleAt p round (pos + 1) t)
+  | .list t =>
+    if round == 0 && pos == 0 then .list []
+    else .list [sampleAt p round (pos + 1) t, sampleAt p (round + 1) (pos + 2) t]
   | .record s =>
     match p.shapes.find? (·.name == s) with
-    | .some sh => .record s (sh.fields.map fun f => sample p k f.ty)
+    | .some sh => .record s (sh.fields.zipIdx.map fun (f, fi) => sampleAt p round (pos * 7 + fi + 1) f.ty)
     | .none => .unit
   | .unknown => .unit
+
+/-- Match VM trap classes strictly against semantics refusal classes (LLP 1196 D5a). -/
+def refusalClassMatch : Trap → Err → Bool
+  | .pending, .pending => true
+  | .typeMismatch _, .type _ => true
+  | .unwrapNone, .refused _ | .unwrapNone, .type _ => true
+  | .badField, .type _ | .badField, .unbound _ => true
+  | .badScope, .unbound _ | .badParam, .unbound _ => true
+  | .arity, .type _ => true
+  | .writeNotDeclared, .refused _ => true
+  | .unsupported _, .unsupported _ => true
+  | .call (.type _), .type _ => true
+  | .call .pending, .pending => true
+  | .call (.unbound _), .unbound _ => true
+  | .call (.unsupported _), .unsupported _ => true
+  | .call (.refused _), .refused _ => true
+  | _, _ => false
 
 def showFx (fx : Vm.Effects) : String :=
   let vs (xs : List Value) := ",".intercalate (xs.map Observe.value)
@@ -180,7 +210,12 @@ def judge (what : String) (vm : Except Trap (Value × Vm.Effects))
   | .error e, .error e2 =>
     match e with
     | .outOfFuel => ({ t with diverge := t.diverge + 1 }, [s!"DIVERGE {what}: the vm ran out of fuel"])
-    | _ => ({ t with bothFail := t.bothFail + 1 }, [s!"BOTH {what}: vm traps {trapText e} / semantics fails: {Observe.why e2}"])
+    | _ =>
+      if refusalClassMatch e e2 then
+        ({ t with bothFail := t.bothFail + 1 }, [s!"BOTH {what}: vm traps {trapText e} / semantics fails: {Observe.why e2}"])
+      else
+        ({ t with diverge := t.diverge + 1 },
+          [s!"DIVERGE {what}: refusal class mismatch: vm traps {trapText e} / semantics fails: {Observe.why e2}"])
   | .ok (v, fx), .error e =>
     ({ t with diverge := t.diverge + 1 },
       [s!"DIVERGE {what}: vm {Observe.value v} {showFx fx} / semantics fails: {Observe.why e}"])
@@ -271,12 +306,12 @@ def check (p : Program) (o : Oracle) (events : List Observe.ScriptEvent) (pi : P
           match p.actions.find? (·.name == b.name) with
           | .none => pure ()
           | .some a =>
-            for s in [0, 1] do
-              let args := a.params.map fun (_, ty) => sample p s ty
+            for s in [0, 1, 2] do
+              let args := a.params.zipIdx.map fun ((_, ty), i) => sampleAt p s i ty
               -- An action runs in a row instance of every region: each
-              -- owned slot holds a value of its type, on both sides.
-              let rows := p.states.filterMap fun st =>
-                if st.owner.isSome then Option.some (st.name, sample p s st.ty) else Option.none
+              -- owned slot holds a distinct value of its type, on both sides.
+              let rows := p.states.zipIdx.filterMap fun (st, i) =>
+                if st.owner.isSome then Option.some (st.name, sampleAt p s (a.params.length + i) st.ty) else Option.none
               let venv := vmEnv p pi cfg args b.writes
               let slots := (pi.slots.zip venv.slots).map fun ((n, owned), v) =>
                 if owned then lookup n rows else v

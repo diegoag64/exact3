@@ -93,7 +93,12 @@ fn one_line(text: &str) -> String {
 }
 
 /// The walk for `app` in children of this process, in session mode.
-pub fn served(app: &Path, depth: Option<u32>, states: Option<u64>) -> Result<OpenVerdict, String> {
+pub fn served(
+    app: &Path,
+    depth: Option<u32>,
+    states: Option<u64>,
+    merge: Option<String>,
+) -> Result<OpenVerdict, String> {
     let exe = std::env::current_exe().map_err(|e| format!("this process's binary: {e}"))?;
     let dir = crate::replay::Dir(crate::replay::fresh()?);
     let journal = dir.0.join("journal");
@@ -117,7 +122,7 @@ pub fn served(app: &Path, depth: Option<u32>, states: Option<u64>) -> Result<Ope
         let stdout = child.stdout.take().ok_or("the child's output")?;
         let _ = BufReader::new(stdout).read_line(&mut ready);
         let answered = match ready.trim() {
-            "ready" => walked(&session, depth, states),
+            "ready" => walked(&session, depth, states, merge.clone()),
             other => Err(format!("the child session said `{other}`")),
         };
         if let Ok(verdict) = answered {
@@ -137,9 +142,14 @@ pub fn served(app: &Path, depth: Option<u32>, states: Option<u64>) -> Result<Ope
 }
 
 /// Ask the child to walk and wait for its receipt.
-fn walked(session: &Path, depth: Option<u32>, states: Option<u64>) -> Result<OpenVerdict, String> {
+fn walked(
+    session: &Path,
+    depth: Option<u32>,
+    states: Option<u64>,
+    merge: Option<String>,
+) -> Result<OpenVerdict, String> {
     let client = Client::connect(session).map_err(|e| e.to_string())?;
-    let handle = match client.call(Op::StartVerify { depth, states }) {
+    let handle = match client.call(Op::StartVerify { depth, states, merge }) {
         Ok(Answer::Handle(h)) => h.handle,
         other => return Err(format!("the child answered the walk with {other:?}")),
     };

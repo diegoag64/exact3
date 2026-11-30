@@ -835,3 +835,278 @@ fn seeded_a_refresh_that_leaves_its_copy_live() {
         "hosts open after the refreshes",
     );
 }
+
+struct MockHost {
+    about: About,
+    text: String,
+}
+
+impl Host for MockHost {
+    fn about(&self) -> &About {
+        &self.about
+    }
+
+    fn send(&mut self, record: Record) -> Answered_ {
+        let result = Ok(match record {
+            Record::Open(_) => Answered::Opened(Ok("/".into())),
+            Record::Requests => Answered::Requests(vec![]),
+            Record::Url => Answered::Url("/".into()),
+            Record::Texts(_) => Answered::Texts(vec![self.text.clone()]),
+            Record::Type { text, .. } => {
+                self.text = text;
+                Answered::Input {
+                    verdict: Verdict::Accepted,
+                    through: exact_session_host::Through::Engine("mock".into()),
+                }
+            }
+            Record::SetToken { .. } => Answered::TokenSet(Applied::Kept),
+            Record::Close => Answered::Closed,
+            other => panic!("unexpected mock record: {other:?}"),
+        });
+        Answered_ {
+            at: Default::default(),
+            result,
+        }
+    }
+}
+
+fn mock_scenario(name: &str) -> Scenario {
+    Scenario {
+        name: name.into(),
+        host: "mock".into(),
+        url: "/".into(),
+        prefix: vec![],
+        fixture: vec![],
+        reads: vec![Read::Texts("title".into())],
+        cached: None,
+    }
+}
+
+fn first_texts(card: &Card) -> &[String] {
+    match &card.preview.as_ref().expect("preview").preview.seen[0] {
+        Seen::Texts { texts, .. } => texts,
+        other => panic!("expected texts, got {other:?}"),
+    }
+}
+
+#[test]
+fn stale_refresh_failure_does_not_poison_newer_revision_or_live_card() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    let scratch = Scratch::new("refresh-failure-identity");
+    let app = scratch.0.join("app");
+    exact_session::copy_app(&notes(), &app).unwrap();
+
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let launches = Arc::new(AtomicUsize::new(0));
+    let launch_count = launches.clone();
+    let hosts = Hosts::default().carrier(
+        "mock",
+        Arc::new(move |app, _| {
+            let n = launch_count.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                started_tx.send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+                return Err("r1 transient failure".into());
+            }
+            let design = exact_session_host::revision(app)?;
+            Ok(Box::new(MockHost {
+                about: About {
+                    host: "mock".into(),
+                    design,
+                    platform: None,
+                    refuses: vec![],
+                },
+                text: "ok".into(),
+            }))
+        }),
+    );
+
+    let bounds = Bounds {
+        live: 2,
+        refreshes: 1,
+    };
+    let mut board = Board::new(&app, &scratch.0.join("b"), Arc::new(hosts), bounds).unwrap();
+    board.call(Op::Declare(vec![mock_scenario("s")])).unwrap();
+
+    // Start refresh at R1; wait until its worker has entered launch.
+    let Ok(Said::Ticked { started, .. }) = board.call(Op::Tick { wait_ms: 0 }) else {
+        panic!("expected ticked");
+    };
+    assert_eq!(started, ["s"]);
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    // Advance design revision to R2 while R1 refresh is in flight.
+    let Ok(Said::Edited { design: r2, .. }) = board.call(Op::Edit {
+        token: TOKEN.into(),
+        value: VALUE.into(),
+    }) else {
+        panic!("expected edited");
+    };
+
+    // Release the failing R1 refresh and drain it.
+    release_tx.send(()).unwrap();
+    let _ = board.call(Op::Tick { wait_ms: 5_000 }).unwrap();
+    let shown = board_of(board.call(Op::Read));
+    assert!(
+        shown.cards[0].refused.is_none(),
+        "R1 failure must not poison R2: {:?}",
+        shown.cards[0]
+    );
+
+    // Next tick retries R2 and succeeds.
+    let Ok(Said::Ticked { started, .. }) = board.call(Op::Tick { wait_ms: 5_000 }) else {
+        panic!("expected ticked");
+    };
+    assert_eq!(started, ["s"]);
+    let shown = board_of(board.call(Op::Read));
+    assert!(shown.cards[0].current, "{:?}", shown.cards[0]);
+    assert!(shown.cards[0].refused.is_none());
+    assert_eq!(shown.cards[0].preview.as_ref().unwrap().design, r2);
+    assert_eq!(launches.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn stale_refresh_does_not_overwrite_live_or_newer_preview() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    // Part 1: R1 refresh completes Ok after Edit(R2) + Select + Deselect.
+    {
+        let scratch = Scratch::new("refresh-stale-ok-edit");
+        let app = scratch.0.join("app");
+        exact_session::copy_app(&notes(), &app).unwrap();
+        let r1 = exact_session_host::revision(&app).unwrap();
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let launches = Arc::new(AtomicUsize::new(0));
+        let r1_for_launch = r1.clone();
+        let hosts = Hosts::default().carrier(
+            "mock",
+            Arc::new(move |app, _| {
+                let n = launches.fetch_add(1, Ordering::SeqCst);
+                let design = if n == 0 {
+                    started_tx.send(()).unwrap();
+                    release_rx.lock().unwrap().recv().unwrap();
+                    r1_for_launch.clone()
+                } else {
+                    exact_session_host::revision(app)?
+                };
+                Ok(Box::new(MockHost {
+                    about: About {
+                        host: "mock".into(),
+                        design,
+                        platform: None,
+                        refuses: vec![],
+                    },
+                    text: format!("launch-{n}"),
+                }))
+            }),
+        );
+
+        let bounds = Bounds {
+            live: 2,
+            refreshes: 2,
+        };
+        let mut board = Board::new(&app, &scratch.0.join("b"), Arc::new(hosts), bounds).unwrap();
+        board.call(Op::Declare(vec![mock_scenario("s")])).unwrap();
+        let _ = board.call(Op::Tick { wait_ms: 0 }).unwrap();
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let Ok(Said::Edited { design: r2, .. }) = board.call(Op::Edit {
+            token: TOKEN.into(),
+            value: VALUE.into(),
+        }) else {
+            panic!("expected edited");
+        };
+        assert_ne!(r1, r2);
+        board.call(Op::Select("s".into())).unwrap();
+        board.call(Op::Deselect("s".into())).unwrap();
+
+        release_tx.send(()).unwrap();
+        let _ = board.call(Op::Tick { wait_ms: 5_000 }).unwrap();
+        let shown = board_of(board.call(Op::Read));
+        assert!(shown.cards[0].current, "{:?}", shown.cards[0]);
+        assert_eq!(shown.cards[0].preview.as_ref().unwrap().design, r2);
+        assert_eq!(first_texts(&shown.cards[0]), ["launch-1"]);
+    }
+
+    // Part 2: Same-revision refresh completes Ok after Select + Input + Deselect,
+    // and live() clears any earlier refusal at the same revision.
+    {
+        let scratch = Scratch::new("refresh-stale-ok-input");
+        let app = scratch.0.join("app");
+        exact_session::copy_app(&notes(), &app).unwrap();
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let launches = Arc::new(AtomicUsize::new(0));
+        let hosts = Hosts::default().carrier(
+            "mock",
+            Arc::new(move |app, _| {
+                let n = launches.fetch_add(1, Ordering::SeqCst);
+                let design = exact_session_host::revision(app)?;
+                if n == 0 {
+                    started_tx.send(()).unwrap();
+                    release_rx.lock().unwrap().recv().unwrap();
+                } else if n == 2 {
+                    return Err("transient fail".into());
+                }
+                Ok(Box::new(MockHost {
+                    about: About {
+                        host: "mock".into(),
+                        design,
+                        platform: None,
+                        refuses: vec![],
+                    },
+                    text: "initial".into(),
+                }))
+            }),
+        );
+
+        let bounds = Bounds {
+            live: 2,
+            refreshes: 2,
+        };
+        let mut board = Board::new(&app, &scratch.0.join("b"), Arc::new(hosts), bounds).unwrap();
+        board.call(Op::Declare(vec![mock_scenario("s")])).unwrap();
+        let _ = board.call(Op::Tick { wait_ms: 0 }).unwrap();
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        board.call(Op::Select("s".into())).unwrap();
+        board
+            .call(Op::Input {
+                scenario: "s".into(),
+                input: Input::Type {
+                    test_id: "title".into(),
+                    text: "user-typed".into(),
+                },
+            })
+            .unwrap();
+        board.call(Op::Deselect("s".into())).unwrap();
+
+        release_tx.send(()).unwrap();
+        let _ = board.call(Op::Tick { wait_ms: 5_000 }).unwrap();
+        let shown = board_of(board.call(Op::Read));
+        assert_eq!(first_texts(&shown.cards[0]), ["user-typed"]);
+
+        // Edit to a new revision where refresh fails, then select succeeds and clears refused.
+        let _ = board
+            .call(Op::Edit {
+                token: TOKEN.into(),
+                value: VALUE.into(),
+            })
+            .unwrap();
+        let _ = board.call(Op::Tick { wait_ms: 5_000 }).unwrap();
+        let shown = board_of(board.call(Op::Read));
+        assert!(shown.cards[0].refused.is_some());
+        let shown = board_of(board.call(Op::Select("s".into())));
+        assert!(shown.cards[0].live && shown.cards[0].refused.is_none());
+    }
+}

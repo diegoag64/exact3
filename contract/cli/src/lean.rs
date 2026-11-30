@@ -198,14 +198,57 @@ pub fn string(s: &str) -> String {
 /// A type as a `Contract.Ty`.
 pub fn ty(t: &Ty) -> String {
     match t {
-        Ty::Number => ".number".into(),
-        Ty::String | Ty::Enum(_) => ".string".into(),
+        Ty::Number | Ty::Id(_, contract_syntax::IdCarrier::Number) => ".number".into(),
+        Ty::String | Ty::Enum(_) | Ty::Id(_, contract_syntax::IdCarrier::String) => {
+            ".string".into()
+        }
         Ty::Bool => ".bool".into(),
         Ty::Unit => ".unit".into(),
         Ty::Option(t) => format!("(.option {})", ty(t)),
         Ty::List(t) => format!("(.list {})", ty(t)),
-        Ty::Record(s) => format!("(.record {})", string(s)),
+        Ty::Record(s) | Ty::TaggedEnum(s) => format!("(.record {})", string(s)),
         Ty::BoundedList(..) | Ty::Action(_) | Ty::Unknown => ".unknown".into(),
+    }
+}
+
+/// Deterministic Lean zero expression for inactive payload enum fields.
+fn lean_zero(t: &Ty, shapes: &contract_types::Shapes) -> String {
+    match t {
+        Ty::Number | Ty::Id(_, contract_syntax::IdCarrier::Number) => {
+            "(.num 0x0000000000000000)".into()
+        }
+        Ty::String | Ty::Id(_, contract_syntax::IdCarrier::String) => "(.str \"\")".into(),
+        Ty::Enum(values) => format!(
+            "(.str {})",
+            string(values.first().map(String::as_str).unwrap_or(""))
+        ),
+        Ty::Bool => "(.bool false)".into(),
+        Ty::Option(_) => ".none".into(),
+        Ty::List(_) | Ty::BoundedList(_, _) => "(.list [])".into(),
+        Ty::Record(name) => {
+            let fields: Vec<String> = shapes
+                .map
+                .get(name)
+                .map(|fs| {
+                    fs.iter()
+                        .map(|(f, ft)| format!("({}, {})", string(f), lean_zero(ft, shapes)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            format!("(.record {} .none [{}])", string(name), fields.join(", "))
+        }
+        Ty::TaggedEnum(name) => {
+            let fields: Vec<String> = shapes
+                .enum_record_fields(name)
+                .map(|fs| {
+                    fs.iter()
+                        .map(|(f, ft)| format!("({}, {})", string(f), lean_zero(ft, shapes)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            format!("(.record {} .none [{}])", string(name), fields.join(", "))
+        }
+        Ty::Unit | Ty::Action(_) | Ty::Unknown => "(.str \"\")".into(),
     }
 }
 
@@ -224,7 +267,7 @@ fn quoted_after(text: &str, prefix: &str) -> Vec<String> {
 /// The shapes a type names.
 fn record_names(t: &Ty, out: &mut Vec<String>) {
     match t {
-        Ty::Record(s) => out.push(s.clone()),
+        Ty::Record(s) | Ty::TaggedEnum(s) => out.push(s.clone()),
         Ty::Option(t) | Ty::List(t) => record_names(t, out),
         Ty::Action(ts) => ts.iter().for_each(|t| record_names(t, out)),
         _ => {}
@@ -445,7 +488,14 @@ impl Emitter<'_> {
     /// compiler shape the program never reaches (an event's, say) would
     /// make every embedding stale when the compiler gains one.
     fn shapes_list(&self, body: &str) -> String {
-        let map = &self.checked.types.shapes.map;
+        let shapes = &self.checked.types.shapes;
+        let mut all_shapes: std::collections::BTreeMap<String, Vec<(String, Ty)>> =
+            shapes.map.clone();
+        for name in shapes.tagged_enums.keys() {
+            if let Some(fields) = shapes.enum_record_fields(name) {
+                all_shapes.insert(name.clone(), fields);
+            }
+        }
         let mut seen = std::collections::BTreeSet::new();
         let mut todo: Vec<String> = quoted_after(body, ".record \"");
         for name in quoted_after(body, ".call \"") {
@@ -463,7 +513,7 @@ impl Emitter<'_> {
             todo.extend(["Router", "Entry", "Tab", "Params"].map(String::from));
         }
         while let Some(s) = todo.pop() {
-            if let Some(fields) = map.get(&s) {
+            if let Some(fields) = all_shapes.get(&s) {
                 if seen.insert(s) {
                     for (_, t) in fields {
                         record_names(t, &mut todo);
@@ -471,7 +521,7 @@ impl Emitter<'_> {
                 }
             }
         }
-        let shape_rows: Vec<String> = map
+        let shape_rows: Vec<String> = all_shapes
             .iter()
             .filter(|(s, _)| seen.contains(*s))
             .map(|(s, fields)| {
@@ -737,6 +787,9 @@ impl Emitter<'_> {
             Expr::Member(obj, field, _) => {
                 format!("(.member {} {})", self.expr(obj)?, string(field))
             }
+            Expr::Call(name, args, _) if name == "formatId" && !shapes.fns.contains_key(name) => {
+                format!("(.call \"toString\" [{}])", self.expr(&args[0])?)
+            }
             Expr::Call(name, args, _) if contract_types::records::is_record_call(name, shapes) => {
                 let base = match contract_types::records::base(args) {
                     Some(b) => format!("(.some {})", self.expr(b)?),
@@ -854,7 +907,19 @@ impl Emitter<'_> {
                     BinOp::And => ".and",
                     BinOp::Or => ".or",
                 };
-                format!("(.binary {op} {} {})", self.expr(a)?, self.expr(b)?)
+                let lhs = self.expr(a)?;
+                let rhs = self.expr(b)?;
+                let lhs = if shapes.prints_id_to_string(a.span()) {
+                    format!("(.call \"toString\" [{lhs}])")
+                } else {
+                    lhs
+                };
+                let rhs = if shapes.prints_id_to_string(b.span()) {
+                    format!("(.call \"toString\" [{rhs}])")
+                } else {
+                    rhs
+                };
+                format!("(.binary {op} {lhs} {rhs})")
             }
             Expr::Ternary(c, a, b, _) => format!(
                 "(.ternary {} {} {})",
@@ -875,6 +940,75 @@ impl Emitter<'_> {
                 self.expr(some)?,
                 self.expr(none)?
             ),
+            Expr::ParseId { expr, .. } => self.expr(expr)?,
+            Expr::EnumVariant {
+                enum_name,
+                variant,
+                args,
+                ..
+            } => {
+                let mut fields = vec![format!("(\"$\", (.str {}))", string(variant))];
+                if let Some(variants) = shapes.tagged_enums.get(enum_name) {
+                    for (vname, vfields) in variants {
+                        if vname == variant {
+                            for (arg, (fname, _)) in args.iter().zip(vfields) {
+                                fields.push(format!(
+                                    "({}, {})",
+                                    string(&format!("{vname}__{fname}")),
+                                    self.expr(arg)?
+                                ));
+                            }
+                        } else {
+                            for (fname, fty) in vfields {
+                                fields.push(format!(
+                                    "({}, {})",
+                                    string(&format!("{vname}__{fname}")),
+                                    lean_zero(fty, shapes)
+                                ));
+                            }
+                        }
+                    }
+                }
+                format!(
+                    "(.record {} .none [{}])",
+                    string(enum_name),
+                    fields.join(", ")
+                )
+            }
+            Expr::EnumMatch { subject, arms, .. } => {
+                let subj = self.expr(subject)?;
+                let mut chain = String::new();
+                for (idx, arm) in arms.iter().enumerate().rev() {
+                    let mut body = self.expr(&arm.body)?;
+                    if let Some(variants) = shapes
+                        .tagged_enums
+                        .values()
+                        .find(|vs| vs.iter().any(|(v, _)| v == &arm.variant))
+                    {
+                        if let Some((_, vfields)) = variants.iter().find(|(v, _)| v == &arm.variant)
+                        {
+                            for (bname, (fname, _)) in arm.bindings.iter().zip(vfields).rev() {
+                                if bname != "_" {
+                                    body = format!(
+                                        "(.letE {} (.member (.var \"#enum\") {}) {body})",
+                                        string(bname),
+                                        string(&format!("{}__{fname}", arm.variant))
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if idx + 1 == arms.len() {
+                        chain = body;
+                    } else {
+                        chain = format!(
+                            "(.ternary (.binary .eq (.member (.var \"#enum\") \"$\") (.str {})) {body} {chain})",
+                            string(&arm.variant)
+                        );
+                    }
+                }
+                format!("(.letE \"#enum\" {subj} {chain})")
+            }
             Expr::Arrow { params, body, .. } => {
                 let ps: Vec<String> = params.iter().map(|p| string(p)).collect();
                 format!("(.arrow [{}] {})", ps.join(", "), self.expr(body)?)

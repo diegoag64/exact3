@@ -461,16 +461,15 @@ impl HostedCalls for Ios {
     }
 
     fn replay_point(&self) -> ReplayPoint {
-        let carrier = self.carrier.as_ref().expect("checkpoint carrier");
         #[cfg(test)]
         if let Some(probe) = self.checkpoint_probe() {
             probe.points.fetch_add(1, Relaxed);
         }
         ReplayPoint {
             events: self.journal.len(),
-            edits: carrier.edits.len(),
-            answer: carrier.answer,
-            pending_calls: carrier.pending(),
+            edits: self.edits.len(),
+            answer: self.carrier.as_ref().map_or(0, |carrier| carrier.answer),
+            pending_calls: self.carrier.as_ref().is_some_and(carrier::Carrier::pending),
         }
     }
 
@@ -484,8 +483,7 @@ impl HostedCalls for Ios {
     }
 
     fn reopen(&mut self, point: ReplayPoint, check: ReplayCheck<'_>) -> Result<Reopened, String> {
-        let carrier = self.carrier.as_mut().expect("checkpoint carrier");
-        if point.events > self.journal.len() || point.edits > carrier.edits.len() {
+        if point.events > self.journal.len() || point.edits > self.edits.len() {
             return Err("the iOS journal no longer holds this checkpoint".into());
         }
         if point.pending_calls {
@@ -494,7 +492,7 @@ impl HostedCalls for Ios {
             );
         }
         #[cfg(test)]
-        if let Some(probe) = &carrier.probe {
+        if let Some(probe) = self.checkpoint_probe() {
             if *probe.seed.lock().unwrap() == CheckpointSeed::Scan {
                 for entry in &self.journal {
                     std::hint::black_box(entry);
@@ -502,7 +500,7 @@ impl HostedCalls for Ios {
                 }
             }
         }
-        let mut edits = std::mem::take(&mut carrier.edits);
+        let mut edits = std::mem::take(&mut self.edits);
         let mut journal = std::mem::take(&mut self.journal);
         let result = self.reopen_prefix(
             point,
@@ -514,7 +512,7 @@ impl HostedCalls for Ios {
             edits.truncate(point.edits);
             journal.truncate(point.events);
         }
-        self.carrier.as_mut().expect("checkpoint carrier").edits = edits;
+        self.edits = edits;
         self.journal = journal;
         result.map_err(|error| error.message)
     }
@@ -533,6 +531,14 @@ impl Ios {
         journal: &[Entry],
         edits: &[CheckpointEdit],
     ) -> Result<Reopened, Box<Diagnostic>> {
+        let private_source = self.private_source();
+        let app = private_source.parent().expect("private app directory");
+        self.compiler_inputs.check(app).map_err(refused)?;
+        if self.product.manifest().declared && !app.join("app.json").is_file() {
+            return Err(refused(
+                "captured app.json is missing; restore it or close and reopen the iOS host",
+            ));
+        }
         let (mut source, mut design, mut input) = (None, None, None);
         let mut kept = edits;
         if let Some(index) = edits
@@ -552,7 +558,7 @@ impl Ios {
         }
         let product = self
             .replacement(
-                &self.private_source(),
+                &private_source,
                 source.map(String::as_str),
                 design.map(String::as_str),
                 input,
@@ -609,10 +615,11 @@ impl Ios {
             .cloned()
             .collect();
         self.restored_capabilities.clear();
-        let carrier = self.carrier.as_mut().expect("checkpoint carrier");
-        carrier.retire();
-        carrier.answer = point.answer;
-        carrier.arm();
+        if let Some(carrier) = self.carrier.as_mut() {
+            carrier.retire();
+            carrier.answer = point.answer;
+            carrier.arm();
+        }
         Ok(reopened)
     }
 }

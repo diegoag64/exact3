@@ -123,6 +123,7 @@ impl Held {
         match self {
             Held::Key(code) => hub.down(KEYS, &Control::Key(code.clone())),
             Held::Button(button) => hub.down(MOUSE, &Control::PointerButton(*button)),
+            Held::Contact(pointer) => hub.has_contact(MOUSE, pointer.view),
             Held::PadButton(i, button) => hub.down(pad(*i), &Control::GamepadButton(*button)),
             Held::PadAxis(i, axis, _) => hub.axis(pad(*i), *axis) != 0.0,
             _ => true,
@@ -147,7 +148,11 @@ pub(super) fn check(held: &[Held]) -> Result<(), Refusal> {
             (Held::PadAxis(i, a, _), _) if before.iter().any(|h| h.same(held_now)) => {
                 return Err(axis_twice(*i, a.as_str()))
             }
-            (Held::Contact(_), _) if before.iter().any(|h| matches!(h, Held::Contact(_))) => {
+            (Held::Contact(c), _)
+                if before
+                    .iter()
+                    .any(|h| matches!(h, Held::Contact(other) if other.view == c.view)) =>
+            {
                 return Err(contacts_two())
             }
             (Held::Bindings(_), _) if n > 0 => return Err(named_late()),

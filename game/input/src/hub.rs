@@ -411,6 +411,12 @@ impl Hub {
         let conn = self.conns.iter().find(|c| c.0 == id);
         conn.map_or(0.0, |c| c.4[axis as usize])
     }
+    /// Whether connection `id` holds an active contact in `view`.
+    pub fn has_contact(&self, id: ConnectionId, view: u32) -> bool {
+        self.contacts
+            .binary_search_by_key(&(id, view), |e| e.0)
+            .is_ok()
+    }
     /// What the hub holds, as the events that make it, stamped `at`: each player's
     /// actions down (`Pressed`) and axes away from zero (`Axis`), then each contact
     /// whose events it admits (`Pointer`, as last read).
@@ -453,6 +459,12 @@ impl Hub {
             conn.latch(|control| channels.contains(&control), discard);
         }
         drop(self.sync(player, self.last_tick.unwrap_or_default()));
+    }
+    /// Lets go of `player`'s active contact in `view` with no event. For a host
+    /// whose world does not hold what the hub does.
+    pub fn let_go_contact(&mut self, player: Player, view: u32) {
+        self.contacts
+            .retain(|((_, v), (p, _, _))| !(*p == player && *v == view));
     }
     /// Releases a lost connection once; panics on a stale tick before changing state.
     pub fn lost(&mut self, id: ConnectionId, at: Tick) -> Vec<InputEvent> {

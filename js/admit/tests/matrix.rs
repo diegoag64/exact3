@@ -1,0 +1,502 @@
+//! Matrix tests covering every cell of the LLP 1192 D3.1 `(origin × position × guard)` table,
+//! regex literals, JS line terminators, cooked string escapes, probe termination,
+//! computed/aliased capability access, `.constructor` dynamic code, and lazy-trap rewriting.
+use exact_js_admit::*;
+
+#[test]
+fn guarded_probes_safe_math_and_granted_e14_globals_admitted_across_origins() {
+    let src = r#"
+        export const hasWindow = typeof window !== "undefined";
+        export const hasCrypto = "crypto" in globalThis;
+        export const hasFetch = typeof globalThis.fetch === "function";
+        export const safeMath = Math.floor(10 / 2) + Math.max(1, 2) + .5;
+        export const objKey = { window: 1, document: 2, with: 3 };
+        export const tern = (ok, item) => [ok ? [item] : [], ok ? "constructor" : ""];
+        export const arrAndDestruct = (xs, i) => {
+            if (!xs) { return []; }
+            [xs[0]].forEach(() => {});
+            const [first] = xs;
+            for (const x of [first, xs[0]]) {
+                void x;
+            }
+            return [first, xs[0], xs[i | 0], xs[i >>> 0]];
+        };
+        export function* gen(item) { yield [item]; }
+        export async function load(item) { return await [item]; }
+        export function factory(item) { return async () => await [item]; }
+        export function parenAsync(item) { return (async function () { return await [item]; }); }
+        export const Cls = (class { x = 1
+            constructor(v) { this.v = v; }
+            static constructor() { return 1; }
+        });
+        export class Outer extends (class Inner { constructor() { this.x = 1; } }) {
+            constructor() { super(); }
+        }
+        export function id() {
+            const now = Date.now();
+            const uuid = crypto.randomUUID();
+            setTimeout(() => {}, 10);
+            return `${now}-${uuid}`;
+        }
+    "#;
+    let grants = GrantedCapabilities {
+        clock: true,
+        timers: true,
+        crypto_random: true,
+    };
+    for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
+        let rep = admit_source(src, origin, grants);
+        assert!(rep.passed(), "expected pass for {origin:?}: {rep:?}");
+        assert_eq!(rep.guarded_probes.len(), 3);
+        assert_eq!(rep.bridged_e14.len(), 3);
+    }
+}
+
+#[test]
+fn seeded_ungranted_globals_and_lazy_trap_rewrite() {
+    let top_level = "export const host = window.location;";
+    assert!(!admit_source(top_level, ModuleOrigin::AppAuthored, Default::default()).passed());
+    assert!(!admit_source(top_level, ModuleOrigin::NodeModules, Default::default()).passed());
+
+    let in_fn = "export function maybeDom() { const cfg = { window: 1 }; return window.innerWidth + cfg.window; }";
+    let app_rep = admit_source(in_fn, ModuleOrigin::AppAuthored, Default::default());
+    assert!(!app_rep.passed());
+    assert!(!app_rep.passed_after_trap_rewrite());
+    assert_eq!(app_rep.findings[0].disposition, Disposition::Refused);
+
+    // node_modules in-function site: strict passed() is FALSE until trap-rewritten!
+    // Object-literal key `{ window: 1 }` MUST remain untouched valid JS!
+    let dep_rep = admit_source(in_fn, ModuleOrigin::NodeModules, Default::default());
+    assert!(
+        !dep_rep.passed(),
+        "unrewritten trap must fail strict passed()"
+    );
+    assert!(dep_rep.passed_after_trap_rewrite());
+    assert_eq!(dep_rep.admitted_traps.len(), 1);
+
+    let (rewritten, rep) =
+        admit_and_rewrite_traps(in_fn, ModuleOrigin::NodeModules, Default::default()).unwrap();
+    assert_eq!(rep.admitted_traps.len(), 1);
+    assert!(rewritten.contains("{ window: 1 }"));
+    assert!(rewritten.contains("ExactForbiddenGlobalError(\"window\")"));
+
+    // Shorthand object property `{ window }` in node_modules rewrites to valid `window: <trap>`.
+    let shorthand_fn = "export function snap() { return { window, ok: 1 }; }";
+    let (sh_rewritten, sh_rep) =
+        admit_and_rewrite_traps(shorthand_fn, ModuleOrigin::NodeModules, Default::default())
+            .unwrap();
+    assert_eq!(sh_rep.admitted_traps.len(), 1);
+    assert!(sh_rep.admitted_traps[0].shorthand_key);
+    assert!(
+        sh_rewritten.contains("window: (()=>{throw new ExactForbiddenGlobalError(\"window\");})()"),
+        "expected valid shorthand rewrite, got: {sh_rewritten}"
+    );
+
+    // Assignment/update/destructuring LHS targets are refused rather than emitting invalid JS.
+    for lhs_fn in [
+        "export function mutate() { window = 1; }",
+        "export function mutate() { window ||= 1; }",
+        "export function mutate() { window ??= 1; }",
+        "export function mutate() { ++window; }",
+        "export function mutate() { Math.random = 1; }",
+        "export function mutate(x) { ({ window } = x); }",
+        "export function mutate(x) { ({ a: { window } } = x); }",
+        "export function mutate(x) { ({ a: { window }, b = function(){;} } = x); }",
+        "export function mutate(x) { [window] = x; }",
+    ] {
+        assert!(
+            admit_and_rewrite_traps(lhs_fn, ModuleOrigin::NodeModules, Default::default()).is_err(),
+            "LHS target must be refused: {lhs_fn}"
+        );
+    }
+}
+
+#[test]
+fn seeded_residual_dynamic_regex_terminator_escape_probe_and_constructor_bypasses_refused() {
+    let cr_eval = "// comment\reval(\"1\");";
+    let ls_eval = "// comment\u{2028}eval(\"1\");";
+    let ps_eval = "// comment\u{2029}eval(\"1\");";
+    let cases: &[(&str, &str)] = &[
+        ("regex quote before eval", "let x = /\"/; eval(\"code\");"),
+        (
+            "regex char class quote before eval",
+            "let x = /[/\"]/g; eval(\"code\");",
+        ),
+        (
+            "postfix ++ division before eval",
+            "let n = 1; n++ / eval(\"2\") / 1;",
+        ),
+        (
+            "postfix -- division before eval",
+            "let n = 1; n-- / eval(\"2\") / 1;",
+        ),
+        (
+            "if-header regex quote before eval",
+            "if (ok) /\"/; eval(\"1\");",
+        ),
+        (
+            "while-header regex quote before eval",
+            "while (ok) /\"/; eval(\"1\");",
+        ),
+        ("CR line comment terminator before eval", cr_eval),
+        ("U+2028 line terminator before eval", ls_eval),
+        ("U+2029 line terminator before eval", ps_eval),
+        (
+            "unicode escaped builtin import",
+            "import \"n\\u006fde:fs\";",
+        ),
+        (
+            "hex escaped computed eval",
+            "export function f() { return this[\"\\x65val\"](\"1\"); }",
+        ),
+        (
+            "in globalThis.eval probe spoof",
+            "export const x = \"k\" in globalThis.eval(\"({})\");",
+        ),
+        (
+            "typeof globalThis.eval.call probe spoof",
+            "export const x = typeof globalThis.eval.call(null, \"1\");",
+        ),
+        (
+            "array constructor.constructor dynamic code",
+            "export function f() { return [].constructor.constructor(\"return process\")(); }",
+        ),
+        (
+            "arrow function constructor dynamic code",
+            "export function f() { return (() => {}).constructor(\"return 1\")(); }",
+        ),
+        (
+            "optional chain constructor dynamic code",
+            "export function f(x) { return x?.constructor(\"return 1\")(); }",
+        ),
+        (
+            "this['eval'] computed dynamic code",
+            "export function f() { return this[\"eval\"](\"code\"); }",
+        ),
+        (
+            "this['Function'] computed dynamic code",
+            "export function f() { return this[\"Function\"](\"return 1\")(); }",
+        ),
+        (
+            "template literal computed eval",
+            "export function f() { return this[`eval`](\"code\"); }",
+        ),
+        (
+            "parenthesized computed Function",
+            "export function f() { return this[(\"Function\")](\"return 1\")(); }",
+        ),
+        (
+            "template literal constructor chain",
+            "export function f() { return [][`constructor`][`constructor`](\"return 1\")(); }",
+        ),
+        (
+            "optional chain template constructor",
+            "export function f(x) { return x?.[`constructor`](\"return 1\")(); }",
+        ),
+        (
+            "arrow fn concat computed constructor",
+            "export function f() { return (() => {})[\"con\" + \"structor\"](\"return 1\")(); }",
+        ),
+        (
+            "arrow fn interpolated template constructor",
+            "export function f() { return (() => {})[`${\"con\"}structor`](\"return 1\")(); }",
+        ),
+        (
+            "arrow fn dynamic variable bracket",
+            "export function f(k) { return (() => {})[k](\"return 1\")(); }",
+        ),
+        (
+            "function expr dynamic variable bracket",
+            "export function f(k) { return (function() {})[k](\"return 1\")(); }",
+        ),
+        (
+            "template Math.random",
+            "export const x = `${Math.random()}`;",
+        ),
+        ("template eval", "export const x = `${eval('1')}`;"),
+        (
+            "nested template import",
+            "export const x = `${`a${import('node:fs')}`}`;",
+        ),
+        ("typeof call", "export const x = typeof Math.random();"),
+        (
+            "bare Function",
+            "export function f(s) { return Function('return ' + s)(); }",
+        ),
+        (
+            "new Function",
+            "export function f() { return new Function('return 1')(); }",
+        ),
+        (
+            "globalThis.eval",
+            "export function f() { return globalThis.eval('1'); }",
+        ),
+        (
+            "globalThis.Function",
+            "export function f() { return globalThis.Function('1'); }",
+        ),
+        (
+            "globalThis.document",
+            "export function f() { return globalThis.document; }",
+        ),
+        (
+            "globalThis[k]",
+            "export function f(k) { return globalThis[k]; }",
+        ),
+        (
+            "dynamic import",
+            "export async function f() { return import('node:fs'); }",
+        ),
+        (
+            "static vm import",
+            "import vm from 'vm'; export const v = vm;",
+        ),
+        (
+            "worker_threads",
+            "import wt from 'worker_threads'; export const w = wt;",
+        ),
+        (
+            "unicode escaped eval",
+            "export function f() { return \\u0065val('1'); }",
+        ),
+        (
+            "unicode escaped Function",
+            "export function f() { return \\u{46}unction('1')(); }",
+        ),
+        (
+            "contextual keyword of division before eval",
+            "const of = 1; of / eval(\"2\") / 1;",
+        ),
+        (
+            "contextual keyword await division before eval",
+            "export function f() { const await = 1; return await / eval(\"2\") / 1; }",
+        ),
+        (
+            "property-call .if() division before eval",
+            "({if:()=>1}).if() / eval(\"2\") / 1;",
+        ),
+        (
+            "property access .return division before eval",
+            "export function f(obj) { return obj.return / eval(\"2\") / 1; }",
+        ),
+        (
+            "dynamic bracket on allowed Math.abs",
+            "export function f() { const k = \"con\" + \"structor\"; return Math.abs[k](\"return 1\")(); }",
+        ),
+        (
+            "dynamic bracket on aliased Math.abs",
+            "export function f(k) { const g = Math.abs; return g[k](\"return 1\")(); }",
+        ),
+        (
+            "dotted top.Function",
+            "export function pwn() { return top.Function(\"return 1\")(); }",
+        ),
+        (
+            "dotted this.Function",
+            "export function pwn() { return this.Function(\"return 1\")(); }",
+        ),
+        (
+            "parenthesized require builtin",
+            "export const fs = require((\"node:fs\"));",
+        ),
+        (
+            "template require builtin",
+            "export const cp = require(`child_process`);",
+        ),
+        (
+            "concatenated require builtin",
+            "export const cp = require(\"child\" + \"_process\");",
+        ),
+        (
+            "dynamic require variable",
+            "export function load(m) { return require(m); }",
+        ),
+        (
+            "aliased require",
+            "export function load() { const r = require; return r(\"node:fs\"); }",
+        ),
+        (
+            "parenthesized require",
+            "export const fs = (require)(\"node:fs\");",
+        ),
+        (
+            "numeric literal double-dot constructor",
+            "export function f() { return 0..constructor.constructor(\"return 1\")(); }",
+        ),
+        (
+            "statement block slash regex before eval",
+            "{} /\"/; eval(\"2\"); /\"/;",
+        ),
+        (
+            "ternary numeric suffix bypass",
+            "export function f() { return Math.abs[true ? \"constructor\" : 0 | 0](\"return 1\")(); }",
+        ),
+        (
+            "nullish numeric suffix bypass",
+            "export function f() { return Math.abs[\"constructor\" ?? 0 | 0](\"return 1\")(); }",
+        ),
+        (
+            "logical-or numeric suffix bypass",
+            "export function f() { return Math.abs[\"constructor\" || 0 >>> 0](\"return 1\")(); }",
+        ),
+        (
+            "contextual of variable dynamic bracket",
+            "export function f() { const of = Math.abs; const k = \"constructor\"; return of[k](\"return 1\")(); }",
+        ),
+        (
+            "destructured constructor from Math.abs",
+            "export function f() { const { constructor: make } = Math.abs; return make(\"return 1\")(); }",
+        ),
+        (
+            "shorthand destructured constructor",
+            "export function f() { const { constructor } = Math.abs; return constructor(\"return 1\")(); }",
+        ),
+        (
+            "quoted destructured constructor",
+            "export function f() { const { \"constructor\": make } = Math.abs; return make(\"return 1\")(); }",
+        ),
+        (
+            "computed destructured dynamic key",
+            "export function f(k) { const { [k]: make } = Math.abs; return make(\"return 1\")(); }",
+        ),
+        (
+            "function-expression RBrace dynamic bracket",
+            "export function f() { const k = \"constructor\"; return function(){}[k](\"return 1\")(); }",
+        ),
+        (
+            "unicode identifier division before eval",
+            "const \u{03C0} = 1; \u{03C0} / eval(\"2\") / 1;",
+        ),
+        (
+            "member module.require builtin",
+            "export const fs = module.require(\"node:fs\");",
+        ),
+        (
+            "computed module['require'] builtin",
+            "export const cp = module[\"require\"](\"child_process\");",
+        ),
+        (
+            "class field initializer calling constructor",
+            "export class C { x = constructor(\"return 1\")(); }",
+        ),
+        (
+            "with-scoped class default constructor call",
+            "with (Math.abs) { class C { constructor(a = constructor(\"return 1\")()) { this.a = a; } } new C(); }",
+        ),
+        (
+            "malformed numeric separator 0x_",
+            "export const x = 0x_1;",
+        ),
+        (
+            "malformed numeric separator 1__2",
+            "export const x = 1__2;",
+        ),
+        (
+            "malformed binary digit 0b12",
+            "export const x = 0b12;",
+        ),
+        (
+            "malformed decimal BigInt 1.0n",
+            "export const x = 1.0n;",
+        ),
+        (
+            "malformed numeric separator before multibyte unicode",
+            "const x = 1_\u{03C0};",
+        ),
+        (
+            "strict-mode leading zero separator 0_1",
+            "export const x = 0_1;",
+        ),
+        (
+            "strict-mode leading zero BigInt 01n",
+            "export const x = 01n;",
+        ),
+        (
+            "non-ident unicode escape in identifier",
+            "const a\\u002Eb = 1;",
+        ),
+        (
+            "for header condition typeof of[k] bypass",
+            "const of = Math.abs, k = \"constructor\"; for (; typeof of[k](\"return 1\")(); ) break;",
+        ),
+    ];
+    for &(label, src) in cases {
+        for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
+            let rep = admit_source(src, origin, GrantedCapabilities::default());
+            assert!(
+                !rep.passed_after_trap_rewrite(),
+                "case `{label}` must be build-refused for {origin:?}: {rep:?}"
+            );
+        }
+    }
+
+    // Pathologically deep parenthesized key folding must refuse cleanly without stack overflow.
+    let deep = format!(
+        "export const x = obj[{}\"constructor\"{}];",
+        "(".repeat(20_000),
+        ")".repeat(20_000)
+    );
+    assert!(!admit_source(&deep, ModuleOrigin::NodeModules, Default::default()).passed());
+}
+
+#[test]
+fn seeded_computed_and_aliased_capability_access_refused_in_app_authored() {
+    let cases = [
+        ("Date.now", "export function t() { return Date.now(); }"),
+        (
+            "Date['now']",
+            "export function t() { return Date['now'](); }",
+        ),
+        (
+            "Math['random']",
+            "export function r() { return Math['random'](); }",
+        ),
+        (
+            "Math[`random`] template",
+            "export function r() { return Math[`random`](); }",
+        ),
+        (
+            "Math['ran'+'dom'] concat",
+            "export function r() { return Math['ran' + 'dom'](); }",
+        ),
+        (
+            "Math.valueOf non-allowlisted property",
+            "export function r() { return Math.valueOf(); }",
+        ),
+        (
+            "Math['valueOf'] non-allowlisted property",
+            "export function r() { return Math['valueOf'](); }",
+        ),
+        (
+            "Math.__proto__ non-allowlisted property",
+            "export function r() { return Math.__proto__; }",
+        ),
+        (
+            "Math alias",
+            "export function r() { const m = Math; return m.random(); }",
+        ),
+        (
+            "crypto['randomUUID']",
+            "export function u() { return crypto['randomUUID'](); }",
+        ),
+        (
+            "crypto alias",
+            "export function u() { const c = crypto; return c.randomUUID(); }",
+        ),
+    ];
+    for (label, src) in cases {
+        let rep = admit_source(
+            src,
+            ModuleOrigin::AppAuthored,
+            GrantedCapabilities::default(),
+        );
+        assert!(
+            !rep.passed(),
+            "app-authored `{label}` without grants must be refused: {rep:?}"
+        );
+        assert!(
+            !rep.findings.is_empty(),
+            "app-authored `{label}` must emit a Refused finding: {rep:?}"
+        );
+    }
+}

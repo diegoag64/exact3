@@ -478,3 +478,127 @@ fn settlement_does_not_replace_an_unread_revision() {
         assert_eq!(held.tables(), expected.tables());
     }
 }
+
+#[test]
+fn repaired_revision_wakes_and_publishes_after_draining_an_earlier_error() {
+    let source = r#"component App
+  state phase = 0
+  action step
+    phase = phase + 1
+  view
+    column
+      button "Step" press=step testId="step"
+      if phase == 1
+        text "broken" role="doc-abstract"
+      if phase == 2
+        text "repaired"
+"#;
+    let plan = contract::compile(source).unwrap().encode();
+    struct Fixed;
+    impl Platform for Fixed {
+        fn measure(&self, text: &str, size: f32, _: f32) -> Metrics {
+            Metrics {
+                width: text.len() as f32 * size / 2.,
+                height: size,
+                baseline: size,
+            }
+        }
+    }
+    let (wake_tx, wakes) = channel();
+    let w = Worker::start(
+        8,
+        move || {
+            let mut e = Interim::from_plan(
+                &plan,
+                7,
+                Box::new(Fixed),
+                exact_engine_interim::DEFAULT_VIEWPORT,
+                exact_engine_interim::Links::ALL,
+            )
+            .unwrap();
+            e.open("/").unwrap();
+            e
+        },
+        move || {
+            let _ = wake_tx.send(());
+        },
+    )
+    .unwrap();
+    w.turns(0).unwrap();
+    let first = w.drain().revision.unwrap().unwrap();
+    w.acknowledge(shown(&first)).unwrap();
+    let step = match w
+        .sync(Question::Find {
+            test_id: "step".into(),
+        })
+        .unwrap()
+    {
+        Answered::Node(Some(n)) => n,
+        _ => panic!("step button"),
+    };
+    w.drain();
+    while wakes.try_recv().is_ok() {}
+
+    // Turn 1 produces a scene publication Err; do not drain yet.
+    let seq1 = w.post(Event::Press { node: step }).unwrap();
+    wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+    // Turn 2 repairs the scene while Err still occupies published.revision.
+    let seq2 = w.post(Event::Press { node: step }).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let done = {
+            let s = w.shared.state.lock().unwrap();
+            s.queue.is_empty()
+                && s.active.is_none()
+                && s.published.notifications.iter().any(|n| {
+                    matches!(
+                        n,
+                        Notification::Verdict {
+                            sequence,
+                            verdict: Verdict::Accepted
+                        } if *sequence == seq2
+                    )
+                })
+        };
+        if done {
+            break;
+        }
+        assert!(Instant::now() < deadline, "turn 2 did not finish");
+        std::thread::yield_now();
+    }
+    while wakes.try_recv().is_ok() {}
+
+    let drained = w.drain();
+    assert!(drained.revision.is_err(), "expected prior publication Err");
+    assert!(drained.notifications.iter().any(|n| matches!(
+        n,
+        Notification::Verdict {
+            sequence,
+            verdict: Verdict::Accepted
+        } if *sequence == seq1
+    )));
+    assert!(drained.notifications.iter().any(|n| matches!(
+        n,
+        Notification::Verdict {
+            sequence,
+            verdict: Verdict::Accepted
+        } if *sequence == seq2
+    )));
+
+    // Draining the occupied Err must wake the worker and publish Turn 2's repaired revision without any extra call.
+    wakes
+        .recv_timeout(Duration::from_secs(2))
+        .expect("repaired revision must wake after draining prior Err");
+    let repaired = w
+        .drain()
+        .revision
+        .unwrap()
+        .expect("repaired revision must publish");
+    assert!(
+        std::str::from_utf8(&repaired.utf8)
+            .unwrap()
+            .contains("repaired"),
+        "repaired revision text missing: {:?}",
+        String::from_utf8_lossy(&repaired.utf8)
+    );
+}

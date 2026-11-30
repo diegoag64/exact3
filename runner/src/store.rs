@@ -836,6 +836,122 @@ impl Store {
     pub(crate) fn writes(&self) -> &[StoreWrite] {
         &self.writes
     }
+
+    /// Bit-exact canonical projection of [`Store`] without `..` (LLP 1196 D1a).
+    pub(crate) fn canonical(
+        &self,
+        enc: &mut crate::canonical::CanonicalEncoder,
+        _opaque: &mut Vec<&'static str>,
+        boundary_violations: &mut Vec<&'static str>,
+    ) {
+        let Store {
+            granted,
+            scope_reader,
+            unparsed,
+            restricted,
+            values,
+            presence,
+            opened_with_secrets,
+            opened_locked,
+            locked_read,
+            writes,
+            revision,
+            reads,
+            entropy,
+            topics,
+            announced,
+            sockets,
+            answer_sockets,
+            socket_buffered,
+            socket_open,
+            socket_call,
+            socket_overload,
+            clock_ms,
+            undo,
+            copied,
+        } = self;
+
+        // `reads`, `entropy`, `copied`, `revision` are bookkeeping/diagnostic counters;
+        // `clock_ms` is overwritten before each call from `Runner.now_ms` (projected in Runner).
+        let _ = (revision, reads, entropy, clock_ms, copied);
+
+        enc.tag(b"STORE");
+        enc.items += 1;
+        enc.u64(granted.len() as u64);
+        for name in granted {
+            enc.str(name);
+        }
+        match scope_reader {
+            ScopeReader::Module => enc.u8(0),
+            ScopeReader::Strict(link) => {
+                enc.u8(1);
+                enc.bool(link.is_some());
+            }
+        }
+        enc.bool(unparsed.is_some());
+        if let Some(why) = unparsed {
+            enc.str(why);
+        }
+        enc.bool(*restricted);
+        enc.u64(values.len() as u64);
+        for (k, v) in values.iter() {
+            enc.items += 1;
+            enc.str(k);
+            enc.bytes(v);
+        }
+        enc.u64(presence.len() as u64);
+        for (name, policy) in presence {
+            enc.str(name);
+            enc.str(&format!("{policy:?}"));
+        }
+        enc.bool(*opened_with_secrets);
+        enc.bool(*opened_locked);
+        let lr = locked_read.borrow();
+        enc.bool(lr.is_some());
+        if let Some(name) = lr.as_deref() {
+            enc.str(name);
+        }
+        enc.u64(writes.len() as u64);
+        for w in writes {
+            enc.str(&w.name);
+            enc.bool(w.durable);
+            enc.bool(w.value.is_some());
+            if let Some(v) = &w.value {
+                enc.bytes(v);
+            }
+        }
+        let topics_ref = topics.borrow();
+        enc.u64(topics_ref.len() as u64);
+        for t in topics_ref.iter() {
+            enc.str(t);
+        }
+        let ann_ref = announced.borrow();
+        enc.u64(ann_ref.len() as u64);
+        for a in ann_ref.iter() {
+            enc.str(a);
+        }
+        if !sockets.is_empty() || !answer_sockets.is_empty() || !undo.is_empty() {
+            boundary_violations.push("Store.inflight_transaction");
+        }
+        enc.u64(sockets.len() as u64);
+        enc.u64(answer_sockets.len() as u64);
+        enc.u64(socket_buffered.len() as u64);
+        for &(r, n) in socket_buffered {
+            enc.u64(r as u64);
+            enc.u64(n);
+        }
+        enc.u64(socket_open.len() as u64);
+        for &(r, t) in socket_open {
+            enc.u64(r as u64);
+            enc.u64(t);
+        }
+        enc.str(&format!("{socket_call:?}"));
+        enc.bool(socket_overload.is_some());
+        if let Some(why) = socket_overload {
+            enc.str(why);
+        }
+        enc.u64(undo.len() as u64);
+    }
 }
 
 #[cfg(test)]

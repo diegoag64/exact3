@@ -1418,3 +1418,31 @@ fn seeded_a_retry_that_keeps_the_refused_places_is_refused() {
         "the refused batch's place was kept",
     );
 }
+
+#[test]
+fn large_tick_late_commands_and_max_tick_empty_renders_do_not_panic() {
+    let origin = 23_058_430_092_136_939u64;
+    let mut stream = Stream::begin(1, Tick(origin), RATE, HZ);
+    let mut mixer = Mixer::new(RATE, &sounds());
+    mixer.push(&stream.batch([])).unwrap();
+    let mut out = Rendered::default();
+    mixer
+        .render(Tick(origin)..Tick(origin + 1), HZ, &mut out)
+        .unwrap();
+    let late_cmd = at(origin, 0, start(1, voice(DRONE)));
+    mixer.push(&stream.batch([late_cmd])).unwrap();
+    mixer
+        .render(Tick(origin + 1)..Tick(origin + 2), HZ, &mut out)
+        .unwrap();
+    assert_eq!(out.late.len(), 1);
+    assert_eq!(out.late[0].by, TICK);
+
+    let mut max_stream = Stream::begin(1, Tick(u64::MAX), RATE, HZ);
+    let mut max_mixer = Mixer::new(RATE, &sounds());
+    max_mixer.push(&max_stream.batch([])).unwrap();
+    max_mixer.shift(10).unwrap();
+    max_mixer
+        .render(Tick(u64::MAX)..Tick(u64::MAX), HZ, &mut out)
+        .unwrap();
+    assert_eq!(out.samples.len(), 20);
+}

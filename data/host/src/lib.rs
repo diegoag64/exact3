@@ -61,6 +61,7 @@ pub struct Storage<D> {
 }
 impl<D> Storage<D> {
     /// Wrap a source without creating storage or starting any thread.
+    /// Production default is fail-closed (`agent: false`, LLP 1193 D3).
     pub fn new(source: D) -> Self {
         Self {
             source,
@@ -74,11 +75,18 @@ impl<D> Storage<D> {
             alive: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             #[cfg(not(target_arch = "wasm32"))]
             storage_changed: Default::default(),
-            agent: std::env::var("EXACT_AGENT").as_deref() == Ok("1"),
+            agent: false,
             logs: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             told_agent: false,
         }
+    }
+
+    /// Explicitly opt this host handle into deterministic agent scratch storage
+    /// for development/test drives rather than reading process environment globals.
+    pub fn with_agent_mode(mut self, enabled: bool) -> Self {
+        self.agent = enabled;
+        self
     }
 }
 impl<D: Default> Default for Storage<D> {

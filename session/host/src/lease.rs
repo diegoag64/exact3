@@ -170,6 +170,7 @@ impl Registry {
             registry: self.clone(),
             lease,
             reclaimed,
+            released: false,
         })
     }
 }
@@ -179,18 +180,27 @@ pub struct Claim {
     registry: Registry,
     lease: Stored,
     pub reclaimed: bool,
+    released: bool,
 }
 impl Claim {
     pub fn resource(&self) -> &str {
         &self.lease.lease.resource
     }
 
+    pub fn is_released(&self) -> bool {
+        self.released
+    }
+
     pub fn release(&mut self) -> Result<(), String> {
+        if self.released {
+            return Ok(());
+        }
         let _lock = self.registry.lock().map_err(|e| e.to_string())?;
         let path = self.registry.path(&self.lease.lease.resource);
         if path.exists() && Registry::read(&path)?.token == self.lease.token {
             fs::remove_file(path).map_err(|e| e.to_string())?;
         }
+        self.released = true;
         Ok(())
     }
 }

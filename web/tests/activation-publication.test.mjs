@@ -132,6 +132,53 @@ test('authored inert survives successful activation', async () => {
   }, request => new URL(request.url).pathname === '/' ? reply(plain.html) : asset(plain, request));
 });
 
+test('authored inert stays visibly painted and inert on a joined routed page', async () => {
+  const joinedInert = publicationFixture(build('routed-inert-', [
+    'routes nav',
+    '  tab home "/" render=build',
+    '    detail "/detail" render=build',
+    '  tab other "/other" render=build',
+    '  notfound render=build',
+    'component App',
+    '  state count = 0',
+    '  action add',
+    '    count = count + 1',
+    '  action follow(url: string)',
+    '    nav = go(nav, url)',
+    '  action openDetail',
+    '    nav = push(nav, "/detail")',
+    '  action goBack',
+    '    nav = back(nav)',
+    '  view',
+    '    main navigationKey=`${top(nav).id}` navigate=follow',
+    '      for entry in stack(nav) key=entry.id',
+    '        column navigationKey=`${entry.id}` testId=`pane-${entry.name}`',
+    '          button press=add inert=true testId=`locked-${entry.name}`',
+    '            text "Locked"',
+    '          button press=openDetail testId=`open-${entry.name}`',
+    '            text "Open"',
+    '          button press=goBack testId=`back-${entry.name}`',
+    '            text "Back"',
+    '      text `${count}` testId="count"', '',
+  ].join('\n'), true));
+  const detailHtml = readFileSync(join(joinedInert.out, 'detail/index.html'), 'utf8');
+  await browse(async (page, url) => {
+    await page.goto(url.href + 'detail');
+    const state = await page.getByTestId('locked-detail').evaluate(node => ({
+      inert: node.inert,
+      visibility: getComputedStyle(node).visibility,
+    }));
+    expect(state).toEqual({inert: true, visibility: 'visible'});
+    const covered = await page.getByTestId('pane-home').evaluate(node => ({
+      inert: node.inert,
+      visibility: getComputedStyle(node).visibility,
+    }));
+    expect(covered).toEqual({inert: true, visibility: 'hidden'});
+    await click(page, 'locked-detail');
+    expect(await page.getByTestId('count').textContent()).toBe('0');
+  }, request => new URL(request.url).pathname === '/detail' ? reply(detailHtml) : asset(joinedInert, request));
+});
+
 async function whileHeld(site, drive, {holdInline = false} = {}) {
   let release;
   const held = new Promise(resolve => { release = resolve; });

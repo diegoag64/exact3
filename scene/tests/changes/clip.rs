@@ -294,3 +294,35 @@ fn seeded_clip_readers_are_refused() {
         assert_eq!(failures.is_empty(), m == Mutant::None, "{name}: {failures:#?}");
     }
 }
+
+#[test]
+fn visible_scroll_without_clip_rect_hits_overflowing_child() {
+    use exact_kernel::{Kernel, Offer};
+    use exact_runner::Runner;
+
+    for (overflow, expected_hit) in [("visible", true), ("scroll", false)] {
+        let source = format!(
+            "component Open\n  action act\n    let x = 1\n  view\n    scroll width=100 height=50 overflow=\"{overflow}\" testId=\"scroller\"\n      button press=act width=200 height=100 flex-shrink=0 testId=\"wide\"\n        text \"Wide\"\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut runner =
+            Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
+        for root in runner.roots() {
+            runner.kernel_mut().compute_layout(root, Offer::definite(300., 300.)).unwrap();
+        }
+        let kernel = runner.kernel();
+        let scroller =
+            kernel.node_by_key(kernel.find_first_by_test_id("scroller").unwrap()).unwrap().id;
+        let button = kernel.node_by_key(kernel.find_first_by_test_id("wide").unwrap()).unwrap().id;
+        let rev = Producer::new(1, 1).unwrap().publish(kernel, &Facts::default()).unwrap().unwrap();
+        let mut snapshot = Snapshot::default();
+        snapshot.apply(&rev).unwrap();
+
+        assert_eq!(snapshot.row::<ClipRect>(scroller).is_none(), expected_hit);
+        assert_eq!(snapshot.scroll_clip(button).is_none(), expected_hit);
+        let want = expected_hit.then_some(button);
+        assert_eq!(snapshot.hit(150., 75., &|_| (0., 0.)), want);
+        let offset = |id| if id == scroller { (20., 10.) } else { (0., 0.) };
+        assert_eq!(snapshot.hit(130., 65., &offset), want);
+    }
+}

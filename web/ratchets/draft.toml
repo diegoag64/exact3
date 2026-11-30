@@ -1,10 +1,11 @@
-# Composition glue is shared by multiple inputs.
-# Finite write preflight across input and press buys atomic refusal: +156 raw/+37 Brotli document, +156/+39 script.
-# The beforeinput guard uses a block body to preserve the browser's edit.
+# Unified single control writer (LLP 1172.011.000 Slices 3, 5, 6: refusal settlement,
+# composition, D1/D11/D12 read-first activation hold/delivery, D2 history restore, D8 door, retired-node guards).
 [draft]
 # Input listeners recognise cancellation and repair the bound field after refusal.
 # Staged concat and finite checks refuse before any draft slot is written.
-raw = 4168
-brotli = 1065
-script = 3060
-script_brotli = 787
+# Every field is bound and read, so the small script links the single control writer in place
+# of its input glue (LLP 1172.011.000 §7): document and script +2432 raw, +782 / +776 Brotli.
+raw = 6600
+brotli = 1847
+script = 5492
+script_brotli = 1563

@@ -107,6 +107,7 @@ extension SessionView {
   }
   func clip(_ id: UInt32, _ view: UIView) {
     let r: ExactSceneClipRect? = snapshot?.row(id, .cliprect)
+    if view is SceneScroll { view.clipsToBounds = r != nil }
     guard let r = r else {
       view.layer.mask = nil
       return

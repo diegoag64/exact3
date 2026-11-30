@@ -11,7 +11,7 @@ export async function open(canvas, options = {}) {
   const pending = new Map(), held = new Set(), contacts = new Map(), abort = new AbortController();
   const buttons = BRIDGE && new Set();
   const sends = BRIDGE && new Map();
-  let sequence = 0, failed = false, facts, media, closing;
+  let sequence = 0, failed = false, suspended = false, facts, media, closing;
   const mountClose = EMBED && { ready: false };
   const report = reason => options.onError ? options.onError(reason) : console.error(reason);
   const request = (type, data = {}, transfer = []) => new Promise((resolve, reject) => {
@@ -54,10 +54,13 @@ export async function open(canvas, options = {}) {
   // The page reports a worker's error once, here: the browser's own report of it is prevented.
   worker.onerror = event => { event.preventDefault(); failure(`${event.message}; fix: reload the game`, undefined, true); };
   const listen = (target, name, fn) => target.addEventListener(name, fn, { signal: abort.signal });
+  // The worker is suspended while its caller suspends it or the page is hidden: each posts the union, not its own part.
+  const resting = () => suspended || document.hidden;
   // A game that sounds hears a gesture from here on, or the page's activation before: either opens the output once its
-  // context exists, and the gate's listeners end once it has served. `closed` and `heard` are the page's sound for `close`.
-  const gate = SOUND && { gestured: !!navigator.userActivation?.hasBeenActive, wake: null, closed: false, heard: null }, served = SOUND && new AbortController();
-  if (SOUND && !gate.gestured) for (const name of ['pointerdown', 'keydown']) window.addEventListener(name, () => (served.abort(), gate.gestured = true, gate.wake?.()), { signal: AbortSignal.any([abort.signal, served.signal]) });
+  // context exists. Escape and a touch's pointer-down do not activate a page; the listeners end once the output runs
+  // (`serve`), so a resume the browser refuses is tried again at the next gesture. `closed` and `heard` are for `close`.
+  const served = SOUND && new AbortController(), gate = SOUND && { gestured: !!navigator.userActivation?.hasBeenActive, wake: null, closed: false, heard: null, serve: () => served.abort() };
+  if (SOUND && !gate.gestured) for (const name of ['pointerdown', 'pointerup', 'keydown']) window.addEventListener(name, event => event.key === 'Escape' || (name === 'pointerdown' && event.pointerType === 'touch') || (gate.gestured = true, gate.wake?.()), { signal: AbortSignal.any([abort.signal, served.signal]) });
   if (EMBED) {
     const cancelled = () => {
       SOUND && (gate.closed = true); abort.abort();
@@ -95,15 +98,14 @@ export async function open(canvas, options = {}) {
     postInput({ name: 'Pointer', 0: pointer });
   });
   const size = () => { const box = canvas.getBoundingClientRect(); return { width: box.width, height: box.height, ratio: devicePixelRatio }; };
-  facts = size(); const offscreen = canvas.transferControlToOffscreen();
   const { onError: _, ...workerOptions } = options;
   if (BRIDGE) { delete workerOptions.onPublish; delete workerOptions.onMessage; delete workerOptions.keyTarget; workerOptions.bridge = [!!(options.onPublish || (EMBED && options.onPacket)), !!options.onMessage, !!(EMBED && options.onPacket)]; }
   if (EMBED) { delete workerOptions.onPacket; delete workerOptions.signal; delete workerOptions.keyTarget; }
   /* PAGE_STORE_OPTIONS */
-  const starting = request('start', { canvas: offscreen, facts, options: workerOptions }, [offscreen]);
+  // A start that fails, in the worker or at the canvas's transfer (thrown in its executor), ends its listeners and worker.
+  const starting = new Promise(start => { facts = size(); const offscreen = canvas.transferControlToOffscreen(); start(request('start', { canvas: offscreen, facts, options: workerOptions }, [offscreen])); });
   // An error before the page took the worker was kept by the script that started it.
   if (worker.failed) worker.onerror(worker.failed);
-  // A start that fails leaves nothing running: its listeners and its worker, with the device the worker holds, end.
   const started = await starting.catch(error => { abort.abort(); worker.terminate(); throw error; });
   if (EMBED && options.signal?.aborted) throw Error('mount cancelled');
   if (EMBED && !BRIDGE) options.onPacket?.([], () => {}, { history: 1, complete: true });
@@ -123,7 +125,7 @@ export async function open(canvas, options = {}) {
     media?.removeEventListener('change', ratioChanged); media = matchMedia(`(resolution: ${devicePixelRatio}dppx)`);
     media.addEventListener('change', ratioChanged); resized();
   }; ratioChanged(); EMBED && (mountClose.ready = true);
-  listen(document, 'visibilitychange', () => { if (document.hidden) release(); request('suspend', { value: document.hidden }).catch(failure); });
+  listen(document, 'visibilitychange', () => { if (document.hidden) release(); request('suspend', { value: resting() }).catch(failure); });
   if (document.hidden || workerOptions.hidden) await request('suspend', { value: document.hidden });
   const action = BRIDGE && ((name, down) => {
     if (closing) return Promise.reject(Error('session closed; fix: open a new game'));
@@ -151,7 +153,7 @@ export async function open(canvas, options = {}) {
     firstFrame: performance.now(),
     advance: n => request('advance', { n }), draw: phase => request('draw', { phase }),
     clock: value => { SOUND && sound?.then(s => s?.clock(value === 'held')); return request('clock', { value }); },
-    suspend: value => { if (value) release(); SOUND && sound?.then(s => s?.suspend(value)); return request('suspend', { value }); },
+    suspend: value => { suspended = !!value; if (value) release(); SOUND && sound?.then(s => s?.suspend(value)); return request('suspend', { value: resting() }); },
     state: () => request('state'), save: () => request('save')/* PAGE_SAVE */, load: bytes => request('load', { bytes }),
     /* PAGE_STORE_API */
     barrier: () => request('barrier'),

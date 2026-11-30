@@ -213,9 +213,11 @@ export function feedTests({test,expect,tab,site,connection}) {
     ['row-ordinal',{keys:1},s=>s.replace("return emit(v,id+':'+ordinal)","return emit(v,id)"),undefined],
     ['gate-fixed-point',{gate:1,gated:0},s=>s.replace('}while(changed);','}while(false);'),'frame 0'],
     ['combined-gate',{gate:3,word:2},s=>s.replace('(s0?(!resources[0].pending):s0)','false'),'work count'],
-    ['completion-gates',{gate:1},s=>s.replace("gates();render();return 'Accepted'","render();return 'Accepted'"),'work count'],
-    ['completion-failure-gates',{gate:2,word:1},s=>s.replace("gates();render();return 'Accepted'","render();return 'Accepted'"),'work count'],
+    // A gate that reads resource state is published with the guarded turn, which runs the gates after its body.
+    ['completion-gates',{gate:1},s=>s.replace('body();gates();','body();'),'work count'],
+    ['completion-failure-gates',{gate:2,word:1},s=>s.replace('body();gates();','body();'),'work count'],
     ['closed-gate',{word:6},s=>s.replace('if(!resource.gate())return;',''),'work count'],
+    ['closed-gate-refresh',{gate:4,word:6},s=>s.replace('if(!resource.gate())return;resource.pending=true;','resource.pending=true;'),'frame 1'],
     ['cache-reload',{word:8},s=>s.replace("cache:forced?'reload':'default'","cache:'default'"),'carrier abort/request count'],
     ['numeric-style',{},s=>s.replace('style:"width:100px;"','style:"width:100;"'),'computed style'],
     ['relative-style',{style:1},s=>s.replace('style:"font-size:1rem;"','style:"font-size:1rempx;"'),'computed style'],

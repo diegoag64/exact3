@@ -4,5 +4,9 @@
 # +39 raw, +5 Brotli: a resource reply whose update and failure are both refused settles failed.
 # Standalone resource replies require a connected mount.
 # The dataset resource preserves its original commit refusal after settlement.
-raw = 10819
-brotli = 3098
+# +189 raw, +45 Brotli: plain-object and own-property validation for non-transactional Record decoding.
+# The draft field is bound and read, so the page links the single control writer (LLP 1172.011.000 §7).
+# The resource script has no entry to the writer, so the page takes the row patcher and the
+# transactional turn with it (LLP 1191 D2 slice 4): +14354 raw, +3848 Brotli, of which the writer is 6930 raw.
+raw = 25173
+brotli = 6946

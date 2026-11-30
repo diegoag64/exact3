@@ -84,7 +84,7 @@ impl Node {
         format!(
             "{{tag:{},key:'m{site}-{n}'{suffix},attrs:{},{content}}}",
             quote(self.tag),
-            serde_json::to_string(&self.attrs).unwrap()
+            crate::sanitize::escape_inline_script(&serde_json::to_string(&self.attrs).unwrap())
         )
     }
 }

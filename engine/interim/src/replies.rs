@@ -48,8 +48,8 @@ pub(super) struct ReplyBook<C: ClockStorage> {
     pub(super) queue_seed: Option<super::input::QueueSeed>,
     #[cfg(test)]
     pub(super) queue_visits: usize,
-    last_owner: u64,
-    owners: BTreeMap<Ticket, u64>,
+    pub(super) last_owner: u64,
+    pub(super) owners: BTreeMap<Ticket, u64>,
 }
 
 impl<C: ClockStorage> Default for ReplyBook<C> {

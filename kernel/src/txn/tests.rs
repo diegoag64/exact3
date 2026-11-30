@@ -1207,3 +1207,80 @@ fn looks_take_the_look_rows_only_and_go_with_the_node() {
     k.apply(2, 3, &[Op::DestroyView { id: 1 }]).unwrap();
     assert!(k.node(1).is_none());
 }
+
+#[test]
+fn ancestor_accent_color_propagates_across_tint_role_accent_color() {
+    let mut ops = create(1..=10, NodeType::View);
+    ops.extend([
+        relative_style(1, &[(StyleId::AccentColor, "#a92d21")]),
+        relative_style(2, &[(StyleId::AccentColor, "AccentColor")]),
+        relative_style(
+            3,
+            &[
+                (StyleId::AccentColor, "AccentColor"),
+                (StyleId::TextColor, "AccentColor"),
+            ],
+        ),
+        relative_style(4, &[(StyleId::AccentColor, "#112233")]),
+        relative_style(6, &[(StyleId::AccentColor, "auto")]),
+        relative_style(8, &[(StyleId::AccentColor, "LinkText")]),
+        relative_style(10, &[(StyleId::AccentColor, "#22aa44")]),
+        children(1, &[2, 4, 6, 8]),
+        children(2, &[3]),
+        children(4, &[5]),
+        children(6, &[7]),
+        children(8, &[9]),
+        Op::AttachRoot { id: 1 },
+        Op::AttachRoot { id: 10 },
+    ]);
+    let mut k = kernel(&ops);
+
+    let receipt = k
+        .apply(
+            0,
+            2,
+            &[relative_style(1, &[(StyleId::AccentColor, "#0055ff")])],
+        )
+        .unwrap();
+    let touched: Vec<u32> = receipt
+        .touched
+        .iter()
+        .filter_map(|key| k.node_by_key(*key).map(|n| n.id))
+        .collect();
+    assert!(
+        touched.contains(&2),
+        "tint-role wrapper must be touched: {touched:?}"
+    );
+    assert!(
+        touched.contains(&3),
+        "canvas under tint-role wrapper must be touched: {touched:?}"
+    );
+    assert!(
+        touched.contains(&8),
+        "LinkText wrapper must be touched: {touched:?}"
+    );
+    assert!(
+        touched.contains(&9),
+        "leaf under LinkText wrapper must be touched: {touched:?}"
+    );
+    assert!(
+        !touched.contains(&4) && !touched.contains(&5),
+        "literal accent stops propagation: {touched:?}"
+    );
+    assert!(
+        !touched.contains(&6) && !touched.contains(&7),
+        "auto accent stops propagation: {touched:?}"
+    );
+
+    // Moving a tint-role wrapper under a container with another accent also touches its subtree.
+    let receipt = k.apply(0, 3, &[children(10, &[2])]).unwrap();
+    let touched: Vec<u32> = receipt
+        .touched
+        .iter()
+        .filter_map(|key| k.node_by_key(*key).map(|n| n.id))
+        .collect();
+    assert!(
+        touched.contains(&2) && touched.contains(&3),
+        "reparented tint-role subtree must be touched: {touched:?}"
+    );
+}

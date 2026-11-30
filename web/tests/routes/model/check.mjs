@@ -10,6 +10,13 @@ import { sequences, keptSequences, leakedValue, PRIVATE_VALUES, TABS, WORDS, TRI
 
 import { splitChecks } from './split.mjs';
 
+const blocking = process.argv.includes('--blocking');
+const rawLength = process.env.EXACT_ROUTE_MODEL_LENGTH;
+if (rawLength !== undefined && (!rawLength.trim() || !Number.isSafeInteger(Number(rawLength)) || Number(rawLength) < 1)) {
+  throw new RangeError(`EXACT_ROUTE_MODEL_LENGTH must be a positive integer, got ${JSON.stringify(rawLength)}`);
+}
+const length = rawLength === undefined ? (blocking ? 3 : 4) : Number(rawLength);
+
 splitChecks(TODAY);
 
 // A plan pays for a support only when a fact of the plan selects it (LLP 1172.007.000 §7).
@@ -200,8 +207,6 @@ function keptViolation(w, before, event, counts) {
 
 const keptCounts = () => ({ reads: 0, liveTraversals: 0, livePops: 0, settled: 0 });
 let words = 0;
-const blocking = process.argv.includes('--blocking');
-const length = Number(process.env.EXACT_ROUTE_MODEL_LENGTH ?? (blocking ? 3 : 4));
 const wordRuns = {};
 for (const [label, rules, options, alphabet, owned] of [
   ['today', current, { routes: WORDS }, ALPHABET, false],

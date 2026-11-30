@@ -524,8 +524,13 @@ impl Table {
         work: &Work,
     ) -> Result<Table, DecodeError> {
         let invalid = |at, what| Err(DecodeError::Invalid { at, what });
-        let (mut runs, mut next) = (Vec::new(), 0u32);
-        for _ in 0..r.count()? {
+        let run_count = r.count()?;
+        // Each run header consumes 8 bytes on the wire; refuse oversized counts before allocation.
+        if (run_count as u64).saturating_mul(8) > r.rest().len() as u64 {
+            return invalid(r.position(), "run count exceeds remaining input bytes");
+        }
+        let (mut runs, mut next, mut total_rows) = (Vec::with_capacity(run_count), 0u32, 0u64);
+        for _ in 0..run_count {
             let at = r.position();
             let (start, rows) = (r.u32()?, r.u32()?);
             let end = start.checked_add(rows).filter(|end| *end <= len);
@@ -536,13 +541,78 @@ impl Table {
             if let Some((_, what)) = within.filter(|(of, _)| !all(of)) {
                 return invalid(at, what);
             }
+            total_rows = total_rows.saturating_add(u64::from(rows));
             runs.push((start, end));
             next = end;
         }
         if each.is_some_and(|each| (len as usize).saturating_mul(each) > r.rest().len()) {
             return invalid(r.position(), "a generation for every entity ever made");
         }
+        // Pre-compute exact touched pages and combined slot + page allocation bytes
+        // BEFORE any allocation on BOTH `within.is_none()` and `within.is_some()` paths (LLP 1193 D3.3).
+        let mut max_pages = 0usize;
+        if next > 0 {
+            const MAX_TABLE_ALLOC_BYTES: usize = 16 * 1024 * 1024;
+            let remaining = r.rest().len();
+            if kind.size > 0 && total_rows > remaining as u64 {
+                return invalid(
+                    r.position(),
+                    "table row count exceeds remaining input bytes",
+                );
+            }
+            let mut touched_pages = 0usize;
+            let mut last_page: Option<usize> = None;
+            for &(start, end) in &runs {
+                let first_p = start as usize / kind.rows;
+                let last_p = (end - 1) as usize / kind.rows;
+                let overlap = usize::from(last_page == Some(first_p));
+                touched_pages = touched_pages.saturating_add(last_p - first_p + 1 - overlap);
+                last_page = Some(last_p);
+            }
+            max_pages = ((next - 1) as usize / kind.rows).saturating_add(1);
+            let slot_bytes = max_pages.saturating_mul(std::mem::size_of::<Cell<Slot>>());
+            let page_bytes = touched_pages.saturating_mul(kind.layout.size());
+            let total_alloc = slot_bytes.saturating_add(page_bytes);
+            // Include this table's already-consumed run headers and, when every row was
+            // validated against an already-decoded table (`within`), the allocator wire
+            // bytes that backed those slots; zero-sized tables such as `alive` and marker
+            // components leave `remaining == 0` after their run headers.
+            let run_bytes = runs.len().saturating_mul(8);
+            let within_backed = within.map_or(0, |(of, _)| {
+                if of.slots.is_empty() {
+                    0
+                } else {
+                    (of.slots.len() - 1)
+                        .saturating_mul(of.kind.rows)
+                        .saturating_add(1)
+                        .saturating_mul(4)
+                }
+            });
+            let budget_bytes = remaining
+                .saturating_add(run_bytes)
+                .saturating_add(within_backed);
+            let alloc_cap = budget_bytes.saturating_mul(64).min(MAX_TABLE_ALLOC_BYTES);
+            // Enforce the combined (slot_bytes + page_bytes) budget against `alloc_cap`
+            // for every multi-page table; a single-page table checks `slot_bytes` against
+            // its own 4-slot grace separately from the 1-page grace so a sparse high page
+            // index cannot hide behind a wide page layout.
+            let fits_budget = if touched_pages <= 1 {
+                let slot_cap = alloc_cap.max(std::mem::size_of::<Cell<Slot>>() * 4);
+                let page_cap = alloc_cap.max(kind.layout.size());
+                slot_bytes <= slot_cap && page_bytes <= page_cap
+            } else {
+                total_alloc <= alloc_cap
+            };
+            if !fits_budget || total_alloc > MAX_TABLE_ALLOC_BYTES {
+                return invalid(
+                    r.position(),
+                    "table allocation exceeds remaining input budget",
+                );
+            }
+        }
         let mut table = Table::new(kind.clone());
+        // Reserve the validated final slot capacity once so Vec growth never overshoots.
+        table.slots.reserve_exact(max_pages);
         for index in runs.into_iter().flat_map(|(start, end)| start..end) {
             let (page, row) = (index as usize / kind.rows, index as usize % kind.rows);
             if table.slot(page).ptr.is_null() {

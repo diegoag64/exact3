@@ -74,7 +74,25 @@ pub(super) fn script(
             handlers.push((site, action));
         }
     }
+    let reads_url = visible.iter().any(|&view| {
+        let site = runner.site_of(view).unwrap().0;
+        plan.node(site)
+            .bindings
+            .iter()
+            .any(|id| crate::url_inputs::reads(plan, plan.binding(id).expr, false).is_some())
+    }) || plan
+        .regions
+        .iter()
+        .filter(|r| included(plan, r.parent, r.arm))
+        .any(|r| {
+            [r.subject, r.key]
+                .into_iter()
+                .any(|code| crate::url_inputs::reads(plan, code, false).is_some())
+        });
     if handlers.is_empty() {
+        if reads_url && plan.query_params.is_empty() {
+            return Ok(None);
+        }
         return Ok(native_navigation(plan, runner)?.then(String::new));
     }
     if plan.derives.iter().any(|derive| {
@@ -95,10 +113,10 @@ pub(super) fn script(
         .iter()
         .filter(|r| included(plan, r.parent, r.arm))
     {
-        if [r.subject, r.key]
-            .into_iter()
-            .any(|code| !active::access(plan, code, Opcode::LoadSlot).is_disjoint(&written))
-        {
+        if [r.subject, r.key].into_iter().any(|code| {
+            !active::access(plan, code, Opcode::LoadSlot).is_disjoint(&written)
+                || crate::url_inputs::reads(plan, code, false).is_some()
+        }) {
             return Ok(None);
         }
     }
@@ -142,29 +160,30 @@ pub(super) fn script(
         let site = runner.site_of(view).unwrap().0;
         for id in plan.node(site).bindings.iter() {
             let binding = plan.binding(id);
-            if binding.kind == BindingKind::Prop
-                && binding.id == PropId::Href as u16
-                && crate::url_inputs::reads(plan, binding.expr, false).is_some()
-            {
-                let ops = active::walk(plan, vec![binding.expr]);
-                if !unique(site)
-                    || super::uses_router_value(plan, &ops)
-                    || ops.iter().any(|op| {
-                        reads_frame(op)
-                            || op.op == Opcode::LoadSlot
-                                && Some(SlotsId(op.args[0] as u32)) != plan.router
-                    })
-                {
-                    return Ok(None);
-                }
-                let Ok(value) = crate::expr::lower(plan, binding.expr, &scope) else {
-                    return Ok(None);
-                };
-                if crate::routes::fragment_link(plan, binding.expr) {
-                    plan.facts.fragment_href.set(true);
-                }
-                urls.push((site, value));
+            if crate::url_inputs::reads(plan, binding.expr, false).is_none() {
+                continue;
             }
+            if binding.kind != BindingKind::Prop || binding.id != PropId::Href as u16 {
+                return Ok(None);
+            }
+            let ops = active::walk(plan, vec![binding.expr]);
+            if !unique(site)
+                || super::uses_router_value(plan, &ops)
+                || ops.iter().any(|op| {
+                    reads_frame(op)
+                        || op.op == Opcode::LoadSlot
+                            && Some(SlotsId(op.args[0] as u32)) != plan.router
+                })
+            {
+                return Ok(None);
+            }
+            let Ok(value) = crate::expr::lower(plan, binding.expr, &scope) else {
+                return Ok(None);
+            };
+            if crate::routes::fragment_link(plan, binding.expr) {
+                plan.facts.fragment_href.set(true);
+            }
+            urls.push((site, value));
         }
     }
     let has_url_prelude = literal_build || !urls.is_empty();
@@ -175,8 +194,8 @@ pub(super) fn script(
         if literal_build {
             js.push_str("const d=coldAddress,routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];");
         } else {
-            js.push_str(&crate::routes::prelude(plan, true));
-            js.push_str("const d=routeURL(location.pathname+location.search,true),routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];");
+            js.push_str(&crate::routes::prelude(plan, true, false));
+            js.push_str("let d;try{d=routeURL(location.pathname+location.search,true);}catch(refusal){r.textContent=JSON.stringify(refusal);return;}const routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];");
         }
         js.push_str(&crate::routes::href_helper(plan)?);
         for (site, value) in urls {

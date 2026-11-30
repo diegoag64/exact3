@@ -29,17 +29,22 @@ extension SessionView {
     attachAcceptanceSuites()
     #if RESIDENT
       guard hostStarted else { return }
-      let opening = nextOpenFrame
-      nextOpenFrame = nil
+      // A closed session refuses the opening; a take held by an acknowledgement keeps it.
+      if acknowledgement == nil, session == nil {
+        nextOpenFrame?.finish(.refused(sessionError()))
+        nextOpenFrame = nil
+      }
     #endif
     #if CLOCK
       wake.rearm(self)
     #endif
     guard acknowledgement == nil, let session = session else { return }
-    fieldCompletionDidRun(session)
     #if RESIDENT
+      let opening = nextOpenFrame
+      nextOpenFrame = nil
       opening?.attempts += 1
     #endif
+    fieldCompletionDidRun(session)
     #if CANVAS
       let taken = exact_canvas_take(session)
     #else

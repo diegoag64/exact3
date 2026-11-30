@@ -65,6 +65,10 @@ pub enum Merge {
     /// Sequences that reach equal keys are one state. The key is not shown to determine the
     /// engine's state, so the walk is evidence only of the states it visited (V2).
     Key,
+    /// Sequences that reach bit-identical canonical engine states across the closed 5-crate
+    /// runtime are merged as one state (LLP 1196 D1a). Earns `Exhaustive` when uncut and
+    /// `exact_degraded` is empty.
+    ExactState,
 }
 
 /// What a walk did: its bound, what it reached, and what it held fixed.
@@ -83,6 +87,10 @@ pub struct Walked {
     /// States it found and did not visit because the budget ran out.
     pub cut: u64,
     pub merge: Merge,
+    /// Reasons an `ExactState` walk downgraded to `Tested` (opaque surfaces, non-quiescent
+    /// boundaries, or merge-falsification replay failures).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exact_degraded: Vec<String>,
     /// What it chose among in each state.
     pub varied: Vec<String>,
     /// What it never varied: the abstraction its evidence names.
@@ -111,6 +119,26 @@ impl Validation {
     pub fn termination() -> Self {
         Self { validator: "contract-termination" }
     }
+
+    /// Evidence from static `EffectFootprint` frame validation (LLP 1196 D3a).
+    pub fn frame() -> Self {
+        Self { validator: "contract-effect-footprint-frame" }
+    }
+
+    /// Evidence from the independent `<300`-line binary64 linear certificate validator (LLP 1196 D3b).
+    pub fn linear_cert() -> Self {
+        Self { validator: "contract-certify-validator" }
+    }
+
+    /// Evidence from symbolic VM lowering observation-DAG validation (LLP 1196 D5a).
+    pub fn vm_lowering() -> Self {
+        Self { validator: "contract-validate-vm-lowering" }
+    }
+
+    /// Name of the validator that issued this validation token.
+    pub fn validator(&self) -> &'static str {
+        self.validator
+    }
 }
 
 /// What a held or false verdict rests on (V13). The fifth kind, unknown, is a verdict of its
@@ -126,9 +154,11 @@ pub enum Evidence {
 
 impl Evidence {
     /// The strongest evidence a walk earns: exhaustive within its depth when it was not cut
-    /// and merged nothing, else tested on the states it visited.
+    /// and either merged nothing (`Merge::Path`) or merged only bit-identical closed canonical
+    /// states without degradation (`Merge::ExactState`), else tested on the states it visited.
     pub fn of(walked: Walked) -> Evidence {
-        match walked.cut == 0 && walked.merge == Merge::Path {
+        let exact_ok = walked.merge == Merge::ExactState && walked.exact_degraded.is_empty();
+        match walked.cut == 0 && (walked.merge == Merge::Path || exact_ok) {
             true => Evidence::Exhaustive(walked),
             false => Evidence::Tested(walked),
         }
@@ -244,12 +274,6 @@ impl Claim {
         Claim { fact, outcome: Outcome::Unknown { obligation }, detail, assumes: vec![] }
     }
 
-    /// Further limits of the observation used by this claim.
-    pub fn assuming(mut self, assumptions: &[String]) -> Self {
-        self.assumes.extend_from_slice(assumptions);
-        self
-    }
-
     pub fn fact(&self) -> Fact {
         self.fact
     }
@@ -262,8 +286,22 @@ impl Claim<String> {
 }
 
 impl<F> Claim<F> {
+    /// Further limits or scope assumptions used by this claim.
+    pub fn assuming(mut self, assumptions: &[String]) -> Self {
+        self.assumes.extend_from_slice(assumptions);
+        self
+    }
+
     pub fn outcome(&self) -> &Outcome {
         &self.outcome
+    }
+
+    pub fn assumes(&self) -> &[String] {
+        &self.assumes
+    }
+
+    pub fn detail(&self) -> &str {
+        &self.detail
     }
 
     pub fn verdict(&self) -> &'static str {
@@ -283,10 +321,29 @@ pub enum Scope {
     Hostless,
 }
 
+/// Orthogonal execution outcome over all checked claims (LLP 1194 D2.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExecutionOutcome {
+    ZeroDefects,
+    Failed,
+}
+
+/// Orthogonal coverage outcome over all declared in-scope claims (LLP 1194 D2.1).
+/// Complete means every in-scope obligation has V13 evidence (held or falsified).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CoverageOutcome {
+    Complete,
+    Incomplete,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Receipt {
     app: String,
     scope: Scope,
+    execution: ExecutionOutcome,
+    coverage: CoverageOutcome,
     verdict: String,
     /// The world every claim was checked in.
     world: Vec<String>,
@@ -323,10 +380,42 @@ impl Receipt {
                 .count()
         };
         let (held, falsified, unknown) = (count("held"), count("false"), count("unknown"));
-        let word = if falsified == 0 { "verified" } else { "not verified" };
+        let execution =
+            if falsified == 0 { ExecutionOutcome::ZeroDefects } else { ExecutionOutcome::Failed };
+        let coverage =
+            if unknown == 0 { CoverageOutcome::Complete } else { CoverageOutcome::Incomplete };
+        let word = match (execution, coverage) {
+            (ExecutionOutcome::ZeroDefects, CoverageOutcome::Complete) => "verified",
+            (ExecutionOutcome::ZeroDefects, CoverageOutcome::Incomplete) => "incomplete",
+            (ExecutionOutcome::Failed, CoverageOutcome::Complete) => "not verified",
+            (ExecutionOutcome::Failed, CoverageOutcome::Incomplete) => "not verified, incomplete",
+        };
         let verdict =
             format!("{word} (hostless): {held} held, {falsified} false, {unknown} unknown");
-        Ok(Receipt { app, scope: Scope::Hostless, verdict, world, claims, properties })
+        Ok(Receipt {
+            app,
+            scope: Scope::Hostless,
+            execution,
+            coverage,
+            verdict,
+            world,
+            claims,
+            properties,
+        })
+    }
+
+    pub fn execution(&self) -> ExecutionOutcome {
+        self.execution
+    }
+
+    pub fn coverage(&self) -> CoverageOutcome {
+        self.coverage
+    }
+
+    /// Exit 0 only when zero defects occurred and every in-scope claim held (LLP 1194 D2.1).
+    pub fn exit_ok(&self) -> bool {
+        self.execution == ExecutionOutcome::ZeroDefects
+            && self.coverage == CoverageOutcome::Complete
     }
 
     pub fn claims(&self) -> &[Claim] {
@@ -341,13 +430,32 @@ impl Receipt {
     pub fn verdict(&self) -> &str {
         &self.verdict
     }
+
+    pub fn world(&self) -> &[String] {
+        &self.world
+    }
+
+    pub fn properties(&self) -> &[Claim<String>] {
+        &self.properties
+    }
 }
 
 impl Display for Walked {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        let degraded_note;
         let merge = match self.merge {
             Merge::Path => "no two input sequences merged",
             Merge::Key => "states merged by key, a key not shown to determine the state",
+            Merge::ExactState if self.exact_degraded.is_empty() => {
+                "states merged by exact canonical state"
+            }
+            Merge::ExactState => {
+                degraded_note = format!(
+                    "states merged by exact canonical state (degraded: {})",
+                    self.exact_degraded.join(", ")
+                );
+                &degraded_note
+            }
         };
         write!(
             f,
@@ -422,5 +530,92 @@ impl Display for Receipt {
             writeln!(f, "{claim}")?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod receipt_quadrant_tests {
+    use super::*;
+
+    fn walked() -> Walked {
+        Walked {
+            states: 2,
+            budget: 100,
+            deepest: 1,
+            depth: 8,
+            events: 2,
+            cut: 0,
+            merge: Merge::Path,
+            exact_degraded: vec![],
+            elapsed_ms: 1,
+            roots: vec!["/".into()],
+            varied: vec![],
+            fixed: vec![],
+        }
+    }
+
+    fn all_held() -> Vec<Claim> {
+        Fact::ALL
+            .into_iter()
+            .map(|fact| Claim {
+                fact,
+                outcome: Outcome::Held { evidence: Evidence::Exhaustive(walked()) },
+                detail: "checked".into(),
+                assumes: vec![],
+            })
+            .collect()
+    }
+
+    #[test]
+    fn orthogonal_execution_by_coverage_quadrants_obey_honesty_and_exit_law() {
+        // 1. (ZeroDefects, Complete) -> verified, exit_ok == true
+        let r1 = Receipt::new("app".into(), vec!["hostless".into()], all_held()).unwrap();
+        assert_eq!(r1.execution(), ExecutionOutcome::ZeroDefects);
+        assert_eq!(r1.coverage(), CoverageOutcome::Complete);
+        assert!(r1.exit_ok());
+        assert!(r1.verdict().starts_with("verified "));
+
+        // 2. (ZeroDefects, Incomplete) -> incomplete (NEVER "verified"), exit_ok == false
+        let mut c2 = all_held();
+        c2[0].outcome = Outcome::Unknown { obligation: "fold runtime absent".into() };
+        let r2 = Receipt::new("app".into(), vec!["hostless".into()], c2).unwrap();
+        assert_eq!(r2.execution(), ExecutionOutcome::ZeroDefects);
+        assert_eq!(r2.coverage(), CoverageOutcome::Incomplete);
+        assert!(!r2.exit_ok());
+        assert!(!r2.verdict().contains("verified"));
+        assert!(r2.verdict().starts_with("incomplete "));
+
+        // 3. (Failed, Complete) -> not verified, exit_ok == false
+        let mut c3 = all_held();
+        c3[0].outcome = Outcome::False {
+            evidence: Evidence::Tested(walked()),
+            counterexample: Replayed {
+                inputs: vec!["press a".into()],
+                checkpoint: "cp1".into(),
+                test_contract: None,
+            },
+        };
+        let r3 = Receipt::new("app".into(), vec!["hostless".into()], c3).unwrap();
+        assert_eq!(r3.execution(), ExecutionOutcome::Failed);
+        assert_eq!(r3.coverage(), CoverageOutcome::Complete);
+        assert!(!r3.exit_ok());
+        assert!(r3.verdict().starts_with("not verified "));
+
+        // 4. (Failed, Incomplete) -> not verified, incomplete, exit_ok == false
+        let mut c4 = all_held();
+        c4[0].outcome = Outcome::False {
+            evidence: Evidence::Tested(walked()),
+            counterexample: Replayed {
+                inputs: vec!["press a".into()],
+                checkpoint: "cp1".into(),
+                test_contract: None,
+            },
+        };
+        c4[1].outcome = Outcome::Unknown { obligation: "unbounded loop".into() };
+        let r4 = Receipt::new("app".into(), vec!["hostless".into()], c4).unwrap();
+        assert_eq!(r4.execution(), ExecutionOutcome::Failed);
+        assert_eq!(r4.coverage(), CoverageOutcome::Incomplete);
+        assert!(!r4.exit_ok());
+        assert!(r4.verdict().starts_with("not verified, incomplete "));
     }
 }

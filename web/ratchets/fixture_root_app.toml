@@ -24,7 +24,11 @@
 # The continuation carries timer deadlines and waits for each template before committing the entry.
 # Eleven cold documents include the navigation and precommit capability guard.
 # The request door checks Navigation API presence. Composition settlement and its continuation address are counted.
-raw = 340281
-brotli = 92440
-script = 264631
-script_brotli = 73344
+# +73901 raw: six product documents take the dynamic cold script because their view reads the
+# category query (+66786); the form document, its region and the continuation link the single
+# control writer (+7110); two query shells admit addresses (+192); the live document drops the
+# text input writer (-187).
+raw = 414182
+brotli = 108849
+script = 338532
+script_brotli = 90853

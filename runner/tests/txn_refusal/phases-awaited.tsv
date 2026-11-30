@@ -1,7 +1,1 @@
 # Each entry must fail until its cause is repaired; a listed pass refuses acceptance.
-# Each needs the kernel to end a document after an applied phase and restore what the phase wrote.
-phase/nested	following_read
-phase/nested	kernel_bytes
-phase/nested	live_membership
-phase/outer	following_read
-phase/outer	kernel_bytes

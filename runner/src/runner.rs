@@ -17,6 +17,7 @@ pub use native_timers::NativeTimer;
 use native_timers::Timer;
 pub use retirement::{ModuleIdentity, ModuleInstance};
 mod background;
+mod canonical;
 mod commit;
 mod completion;
 mod console;
@@ -1478,7 +1479,6 @@ impl<D: DataSource> Runner<D> {
 mod held_tests;
 #[cfg(test)]
 mod stream_tests;
-
 #[cfg(test)]
 #[path = "../tests/txn_refusal/check.rs"]
 mod txn_refusal;

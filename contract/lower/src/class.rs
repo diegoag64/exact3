@@ -15,6 +15,11 @@ impl Lowerer<'_> {
         &self,
         attrs: &[Attr],
     ) -> Result<Option<(String, Vec<Attr>)>, LowerError> {
+        if !attrs.iter().any(|a| a.name == "class") {
+            return Ok(None);
+        }
+        let omitted = self.without_inherited(attrs);
+        let attrs = omitted.as_deref().unwrap_or(attrs);
         rows(attrs, &|name| self.styles.get(name).map(Vec::as_slice), &[])
     }
 }

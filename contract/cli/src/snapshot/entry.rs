@@ -805,6 +805,19 @@ fn preview(v: &Value, ty: &TypeExpr, file: &File, depth: usize) -> Result<Expr, 
                 Expr::Call(name.clone(), args, span)
             }
         },
+        TypeExpr::Id(entity, carrier, _) => Expr::ParseId {
+            entity: entity.clone(),
+            carrier: *carrier,
+            expr: Box::new(match carrier {
+                contract_syntax::IdCarrier::Number => {
+                    Expr::Number(v.as_f64().ok_or_else(bad)?, span)
+                }
+                contract_syntax::IdCarrier::String => {
+                    Expr::Str(v.as_str().ok_or_else(bad)?.into(), span)
+                }
+            }),
+            span,
+        },
         TypeExpr::Enum(values, _) => Expr::Str(
             v.as_str()
                 .filter(|s| values.iter().any(|v| v == s))

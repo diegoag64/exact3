@@ -3,8 +3,8 @@
 //! behaviour of the published change and must be refused here.
 use exact_engine_api::*;
 use exact_engine_interim::{Capability, Interim};
-use exact_scene::Node;
 use exact_scene::*;
+use exact_scene::{Kind, Node};
 use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

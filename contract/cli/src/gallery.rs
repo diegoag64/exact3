@@ -1139,6 +1139,12 @@ fn placeholder(
 ) -> Result<String, String> {
     Ok(match ty {
         TypeExpr::Enum(options, _) => literal(options.first().map(String::as_str).unwrap_or("")),
+        TypeExpr::Id(entity, carrier, _) => match carrier {
+            contract_syntax::IdCarrier::String => {
+                format!("parseId<{entity}, string>({})", literal(name))
+            }
+            contract_syntax::IdCarrier::Number => format!("parseId<{entity}, number>(0)"),
+        },
         TypeExpr::Option(..) => "none".into(),
         TypeExpr::List(..) | TypeExpr::BoundedList(..) => "[]".into(),
         TypeExpr::Named(t, _) => match t.as_str() {

@@ -49,6 +49,43 @@ pub(crate) struct Active {
     slots: BTreeMap<u32, Expr>,
     empty_text: BTreeSet<u32>,
     derive_guards: Option<Vec<DeriveGuard>>,
+    /// Managed text inputs, each with its literal starting value when it has one.
+    controls: BTreeMap<u32, Option<String>>,
+}
+
+/// Whether the small script can carry every turn of a plan whose text inputs the control writer owns.
+pub(crate) fn admits_text_plan(plan: &Plan) -> bool {
+    let form = form(plan);
+    if !(form || plan.regions.is_empty())
+        || !plan.timers.is_empty()
+        || !plan.resources.is_empty()
+        || plan.router.is_some()
+        || !plan.fetches.is_empty()
+        || !plan.mutations.is_empty()
+    {
+        return false;
+    }
+    let mut probe = Active::default();
+    let mut census = crate::census::Census::default();
+    for (site, node) in plan.nodes.iter().enumerate() {
+        if node.node_type == NodeType::TextInput as u8 {
+            if crate::projection::props::has_prop(plan, site, PropId::Editable) {
+                return false;
+            }
+            if node.handlers.iter().any(|id| {
+                let event = plan.handler(id).event;
+                !(matches!(event, EventKind::Input | EventKind::Change)
+                    || form && event == EventKind::Submit)
+            }) {
+                return false;
+            }
+        }
+        probe.node(plan, NodesId(site as u32), false, false, form, &mut census);
+        if !census.refusals.is_empty() {
+            return false;
+        }
+    }
+    true
 }
 
 pub(crate) fn numeric(plan: &Plan, ty: TypesId) -> bool {
@@ -126,6 +163,11 @@ impl Active {
         let node = plan.node(site);
         let owner = format!("node:{}", site.0);
         let mut marked = false;
+        let is_text_input = node.node_type == NodeType::TextInput as u8;
+        if is_text_input && crate::projection::nodes::managed_text(plan, &node) {
+            self.controls.insert(site.0, None);
+            marked = true;
+        }
         for id in node.bindings.iter() {
             let binding = plan.binding(id);
             if crate::projection::props::inert_binding(&binding)
@@ -135,7 +177,20 @@ impl Active {
                 census.record(format!("binding {}", id.0), "markup");
                 continue;
             }
+            let value_prop =
+                binding.kind == BindingKind::Prop && binding.id == PropId::Value as u16;
+            if is_text_input && value_prop {
+                if let (Some(slot), Ok(Expr::Text(literal))) = (
+                    self.controls.get_mut(&site.0),
+                    lower(plan, binding.expr).map(|body| body.value),
+                ) {
+                    *slot = Some(literal);
+                }
+            }
             match self.binding(plan, &binding) {
+                Ok(Some((PropId::Value, _))) if !is_text_input => {
+                    census.refuse(&owner, "active input value outside a text input");
+                }
                 Ok(Some((prop, value))) => {
                     if empty && prop == PropId::Text {
                         self.empty_text.insert(site.0);
@@ -374,7 +429,7 @@ impl Active {
         plan: &Plan,
         census: &mut crate::census::Census,
     ) -> Result<String, String> {
-        if self.handlers.is_empty() {
+        if self.handlers.is_empty() && self.controls.is_empty() {
             return Ok(String::new());
         }
         let guards = self.derive_guards.as_deref().unwrap_or_default();
@@ -384,29 +439,14 @@ impl Active {
             .flat_map(|handler| &handler.writes)
             .map(|(id, _)| *id)
             .collect();
-        let inputs: BTreeSet<_> = self
-            .handlers
-            .iter()
-            .filter_map(|((node, _), handler)| handler.input().then_some(*node))
-            .collect();
         let bindings: BTreeMap<_, _> = self
             .bindings
             .iter()
             .filter(|((node, prop), value)| {
                 let mut reads = BTreeSet::new();
                 value.slots(&mut reads);
-                !reads.is_disjoint(&written) || (*prop == PropId::Value && inputs.contains(node))
-            })
-            .collect();
-        let computed_changes: BTreeSet<_> = self
-            .handlers
-            .iter()
-            .filter_map(|((site, _), handler)| {
-                let value = bindings.get(&(*site, PropId::Value))?;
-                (handler.event == EventKind::Change
-                    && plan.node(NodesId(*site)).node_type == NodeType::TextInput as u8
-                    && !matches!(value, Expr::Slot(_)))
-                .then_some(*site)
+                !reads.is_disjoint(&written)
+                    || (*prop == PropId::Value && self.controls.contains_key(node))
             })
             .collect();
         let mut reached = BTreeSet::new();
@@ -436,6 +476,13 @@ impl Active {
         }
         let mut helpers = crate::expr::Helpers::default();
         let mut js = "const r=document.currentScript.parentElement;".to_string();
+        let control_hooks =
+            (!self.controls.is_empty()).then(|| crate::control::Hooks::for_plan(plan, false));
+        if let Some(hooks) = &control_hooks {
+            js.push_str("const hidden=false;");
+            js.push_str(&hooks.activation()?);
+            js.push_str(&hooks.bootstrap(false)?);
+        }
         if bindings
             .keys()
             .any(|(_, prop)| *prop == PropId::ImageSource)
@@ -451,6 +498,7 @@ impl Active {
             .keys()
             .map(|(node, _)| node)
             .chain(bindings.keys().map(|(node, _)| node))
+            .chain(self.controls.keys())
             .collect();
         for id in nodes {
             js.push_str(&format!(
@@ -460,29 +508,37 @@ impl Active {
             if self.empty_text.contains(id) {
                 js.push_str(&format!("n{id}.append(document.createTextNode(''));"));
             }
-            if computed_changes.contains(id) {
-                js.push_str(&format!("n{id}.model=n{id}.defaultValue;"));
-            }
         }
-        let shared_input = inputs.len() > 1;
         let compact_form = form(plan);
-        if shared_input {
-            js.push_str(&crate::control_emission::activate_direct(None));
-        }
+        // The control writer delivers a managed text input's own input and change.
+        let written_control = |node: &u32, event: EventKind| {
+            self.controls.contains_key(node)
+                && matches!(event, EventKind::Input | EventKind::Change)
+        };
         if compact_form {
             js.push_str(&events::direct_form_runtime());
-        } else {
+        } else if self.handlers.iter().any(|((node, _), handler)| {
+            !written_control(node, handler.event) && events::extended(handler.event)
+        }) {
             js.push_str(&events::runtime(plan, false));
         }
         for ((node, id), handler) in &self.handlers {
             let input = handler.input();
             let writes = &handler.writes;
-            let extended = events::extended(handler.event);
+            let control_node = written_control(node, handler.event);
+            let extended = !control_node && events::extended(handler.event);
             let key = format!("handler {id}");
             if census.drops(&key) {
                 continue;
             }
-            if extended {
+            if control_node {
+                let slot = if handler.event == EventKind::Change {
+                    "_change"
+                } else {
+                    "_input"
+                };
+                js.push_str(&format!("n{node}.{slot}=e=>{{e.stopPropagation();"));
+            } else if extended {
                 let row = events::admit(handler.event).expect("admitted event");
                 let callback = if row.carried == events::Carried::Key {
                     "raw=>{const e={target:{value:raw.key},stopPropagation:()=>raw.stopPropagation()};"
@@ -493,26 +549,8 @@ impl Active {
                     "attachEvent(n{node},{{{},press:{callback}e.stopPropagation();",
                     events::event_field(handler.event).trim_start_matches(',')
                 ));
-            } else if input && shared_input {
-                js.push_str(&format!("input(n{node},e=>{{"));
-            } else if input {
-                js.push_str(&crate::control_emission::activate_direct(Some(*node)));
             } else {
                 js.push_str(&format!("n{node}.onclick=e=>{{e.stopPropagation();"));
-            }
-            let repair = input
-                .then(|| bindings.get(&(*node, PropId::Value)))
-                .flatten()
-                .map(|value| crate::control_emission::binding_changed(*node, &value.js()));
-            if input {
-                let value = crate::control_emission::VALUE;
-                let repair = repair.as_deref().unwrap_or_default();
-                js.push_str(&format!(
-                    "if(e.type==='compositionend'&&e.data===''&&n{node}.{value}===n{node}.beforeComposition){{{repair}return;}}"
-                ));
-            }
-            if input {
-                js.push_str(&format!("if(!n{node}.ending){{"));
             }
             let derives = || handler.derives.iter().map(|id| &guards[*id]);
             let proposed = writes.iter().map(|(id, _)| *id).collect();
@@ -567,11 +605,8 @@ impl Active {
                 } else {
                     ""
                 };
-                if let Some(repair) = repair.as_ref() {
-                    format!("{{n{node}.ending=false;{repair}return{verdict};}}")
-                } else {
-                    format!("return{verdict};")
-                }
+                // A refused edit is settled by the control writer when its delivery ends.
+                format!("return{verdict};")
             };
             for check in &handler.checks {
                 check.helpers(&mut helpers);
@@ -657,29 +692,16 @@ impl Active {
                     refusal()
                 ));
             }
-            if input {
-                js.push_str(&format!("}}n{node}.ending=false;"));
-            }
-            let target = node;
             for ((node, prop), value) in &bindings {
                 let mut reads = BTreeSet::new();
                 value.slots(&mut reads);
-                if writes.iter().any(|(id, _)| reads.contains(id))
-                    || (input && *prop == PropId::Value && node == target)
-                {
+                if writes.iter().any(|(id, _)| reads.contains(id)) {
                     value.helpers(&mut helpers);
                     if *prop == PropId::Value {
-                        let value = value.js();
-                        let write = if computed_changes.contains(node) {
-                            crate::control_emission::computed_change_binding(
-                                *node,
-                                &value,
-                                node == target && handler.event == EventKind::Change,
-                            )
-                        } else {
-                            crate::control_emission::binding_changed(*node, &value)
-                        };
-                        js.push_str(&write);
+                        js.push_str(&format!(
+                            "{{const v=String({});if(n{node}.model!==v)controlPublish(n{node},v,false);}}",
+                            value.js()
+                        ));
                     } else if *prop == PropId::ImageSource {
                         js.push_str(&format!(
                             "if(n{node}.getAttribute('src')!=={})n{node}.setAttribute('src',$image({}));",
@@ -714,14 +736,45 @@ impl Active {
                     }
                 }
             }
-            js.push_str(if extended {
-                "}});"
-            } else if input && shared_input {
-                "});"
-            } else {
-                "};"
-            });
+            js.push_str(if extended { "}});" } else { "};" });
+            if control_node && handler.event == EventKind::Change {
+                js.push_str(&format!(
+                    "n{node}.onchange=e=>controlRun(n{node},e,n{node}._change);"
+                ));
+            }
             census.record(key, "script");
+        }
+        if let Some(hooks) = &control_hooks {
+            let early = hooks.activates_early();
+            for (node, literal) in &self.controls {
+                js.push_str(&format!("n{node}._control=2;"));
+                if self.handlers.iter().any(|((site, _), handler)| {
+                    site == node && written_control(site, handler.event)
+                }) {
+                    js.push_str(&format!("controlEditor(n{node});"));
+                }
+                let init = if let Some(value) = self.bindings.get(&(*node, PropId::Value)) {
+                    for id in plan.node(NodesId(*node)).bindings.iter() {
+                        let binding = plan.binding(id);
+                        if binding.kind == BindingKind::Prop && binding.id == PropId::Value as u16 {
+                            census.record(format!("binding {}", id.0), "script");
+                        }
+                    }
+                    value.helpers(&mut helpers);
+                    Some(format!("String({})", value.js()))
+                } else {
+                    literal.as_deref().map(crate::resource::quote)
+                };
+                if early {
+                    let value = init.as_deref().unwrap_or("undefined");
+                    js.push_str(&format!("controlEarly.push([n{node},{value},false]);"));
+                } else if let Some(value) = init {
+                    js.push_str(&format!("controlPublish(n{node},{value},false);"));
+                }
+            }
+            if early {
+                js.push_str("controlActivate();");
+            }
         }
         if census.development && crate::resource::guarded(plan, None) {
             js.push_str("r.exact={verdict:'Accepted',deliveries:[],work:[],cancelled:[]};");

@@ -65,7 +65,7 @@ let hostEditReceipt,hostOffer,hostEditLayouts;
 function hostPrepareOffer(styles,sites,apply,restore){
   const previous=Object.create(null),priorSites=hostSites;
   for(const [site,value] of Object.entries(styles))
-    if(hostStyles[site]!==value)previous[site]=hostStyles[site];
+    if(Object.hasOwn(hostStyles,site)&&hostStyles[site]!==value)previous[site]=hostStyles[site];
   const advance=hostAdvance;
   let cancelled=false,applied,presented;
   const offeredAdvance=()=>{
@@ -79,9 +79,14 @@ function hostPrepareOffer(styles,sites,apply,restore){
   };
   const preview=()=>{
     hostAdvance=offeredAdvance;
+    let wrote=false;
     try{
       hostSetEdit.call(r.sessionHost,styles,sites);
+      wrote=true;
       apply();
+    }catch(error){
+      if(wrote)try{undo();}catch{}
+      throw error;
     }finally{hostAdvance=advance;}
   };
   const undo=()=>{
@@ -144,12 +149,12 @@ r.sessionHost.setTokens=function(styles,sites,edit,css,dialSites){
     commit();
   }else{
     const {preview,undo}=hostPrepareOffer(styles,priorSites,apply,restore);
+    preview();
     if(hostEditReceipt===undefined)addEventListener('pageshow',event=>{
       if(event.persisted&&hostEditReceipt!=null)self.exactSessionRestore(String(hostEditReceipt));
     });
     hostEditReceipt=edit;
     hostOffer={undo,commit};
-    preview();
   }
 };
 function hostInspectRange({file,site}){

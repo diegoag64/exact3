@@ -29,7 +29,7 @@ mod world;
 
 #[cfg(feature = "wgpu")]
 pub use display::Wgpu;
-pub use display::{shared, Executor, Gpu, Presented, Renewal, Screen, Shared, Surfaces};
+pub use display::{shared, Executor, Gpu, Handed, Presented, Renewal, Screen, Shared, Surfaces};
 pub use durable::{DirectorySeed, DirectoryStore};
 pub use exact_game_input::Bindings;
 pub use exact_game_session::{Clock, Reader, Renderer, Session};
@@ -310,12 +310,14 @@ pub fn spawn_with<E: Executor, G: Game<Args: Send>>(
         command.scale.unwrap_or(1.0),
     );
     let (seed, timing, command) = (command.seed, command.seconds.is_some(), command.clone());
+    // The display's size is validated on the caller's thread before transferring
+    // any window surface onto the world thread.
+    let pixels = start::sized(seed).pixels(points, scale)?;
     let body = move || {
         let note = world::caught(|| {
             let twice = cfg!(debug_assertions) && seed == Some(Seed::HeldMakesTwice);
             let made = twice.then(|| options.start.session(seed)).transpose()?;
-            // The display's size is the session's rule, read without a world.
-            let display = display(start::sized(seed).pixels(points, scale)?)?;
+            let display = display(pixels)?;
             drop(made);
             if command.held {
                 let window = Some((display, &events));

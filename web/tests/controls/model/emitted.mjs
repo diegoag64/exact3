@@ -40,9 +40,18 @@ import { outcome, unmet } from './check.mjs';
 import { pageWalk } from './walks.mjs';
 
 const here = import.meta.dirname, repo = resolve(here, '../../../..');
+let walkCount;
+if (import.meta.main) {
+  const rawWalks = process.env.EXACT_CONTROL_WALKS;
+  if (rawWalks !== undefined && (!rawWalks.trim() || !Number.isSafeInteger(Number(rawWalks)) || Number(rawWalks) < 1)) {
+    throw new RangeError(`EXACT_CONTROL_WALKS must be a positive integer, got ${JSON.stringify(rawWalks)}`);
+  }
+  walkCount = rawWalks === undefined ? 4 : Number(rawWalks);
+}
 const exact = import.meta.main ? tool(repo, 'exact', ['-p', 'exact-cli', '--bin', 'exact']) : undefined;
 const candidate = process.env.EXACT_CONTROL_SUBJECT === 'candidate', tracing = !!process.env.EXACT_CONTROL_TRACE;
 const sliceTwo = process.argv.includes('--slice-2');
+const resourceReplies = process.argv.includes('--resource-replies');
 const workCases = sequences.filter(q => /^work-(unrelated|owed)-(8|512)$/.test(q.id));
 const sliceCases = /^(own|turn|ime|end)-/;
 const inputOnly = {...sequences.find(q => q.id === 'ime-held-input'), id: 'ime-input-only'};
@@ -53,7 +62,7 @@ const tokenSeed = process.argv.includes('--seed-control-token');
 const controlSeeds = [
   ['--seed-control-ime', 'ime-update-heard', 'if(input&&n.composing){', 'if(input&&n.composing){return;'],
   ['--seed-control-return', 'return-restored-no-reader', "if(hidden||e.persisted||performance", "if(true||e.persisted||performance"],
-  ['--seed-control-input-only', inputOnly.id, "if(n.composing){", "if(n.composing){if(n.composing)return;"],
+  ['--seed-control-input-only', inputOnly.id, "if(n.composing||n._hold){", "if(false){"],
 ];
 
 function once(source, anchor, replace) {
@@ -68,9 +77,20 @@ const TYPE = { text: 'string', checkbox: 'bool', range: 'number', select: 'strin
 // An event whose platform part no real control was seen to perform here.
 export const EMULATED = ['offer', 'escape', 'autofill', 'fill', 'drop', 'restore', 'freeze', 'thaw'];
 const PROP = { input: 'input', change: 'change', press: 'press', blur: 'blur', key: 'keyup' };
-export function contract(q, ballast = false) {
+function replySpec(q) {
+  const replies = q.events.filter(([kind, a]) => kind === 'reply' && a && typeof a === 'object');
+  if (!replies.length) return null;
+  const slots = new Set(replies.flatMap(([, a]) => Object.keys(a)));
+  if (slots.size !== 1) return null;
+  const [slot] = slots;
+  if (typeof q.world.slots[slot] !== 'string') return null;
+  return { slot, count: replies.length };
+}
+export function contract(q, ballast = false, replyUrl = null) {
   const { slots, controls } = q.world;
-  const state = { ...slots, zero: 0, boom: 1, kept: 0 }, actions = [], view = [], buttons = new Map(), counted = [];
+  const reply = replyUrl ? replySpec(q) : null;
+  const replySlot = reply?.slot ?? null;
+  const state = { ...slots, zero: 0, boom: 1, kept: 0, ...(reply ? { reply_seen: 0 } : {}) }, actions = [], view = [], buttons = new Map(), counted = [];
   const show = new Set(), lock = new Set(), max = new Set();
   for (const [name, c] of Object.entries(controls)) {
     if (c.absent) show.add(name);
@@ -85,16 +105,18 @@ export function contract(q, ballast = false) {
   for (const name of show) state['show_' + name] = !controls[name].absent;
   for (const name of lock) state['lock_' + name] = controls[name].disabled === true;
   for (const name of max) state['max_' + name] = controls[name].max;
+  const liveSlot = (s) => (replySlot === s ? `(reply_res.seq > reply_seen ? reply_res.value : ${s})` : s);
+  const markWritten = (body, target) => { if (replySlot && target === replySlot) body.push('reply_seen = reply_res.seq'); };
   for (const [name, c] of Object.entries(controls)) {
     const kind = c.kind ?? 'text', slot = c.unbound || c.literal !== undefined || c.derive ? null : c.bind ?? name, props = [];
     for (const [event, h] of Object.entries(c.on ?? {})) {
       const payload = event === 'input' || event === 'change', word = Array.isArray(h) ? h[0] : h, body = [];
-      const take = () => { if (payload && slot) body.push(`${slot} = v`); };
+      const take = () => { if (payload && slot) { markWritten(body, slot); body.push(`${slot} = v`); } };
       if (word === 'refuse' || word === 'throw') { take(); body.push('boom = 1 / zero'); } // the assignment shows the turn was refused, not kept
-      else if (word === 'set') body.push(`${slot} = ${lit(h[1])}`);
-      else if (word === 'store') body.push(`${h[1]} = v`);
-      else if (word === 'cap') body.push(`${slot} = v > ${h[1]} ? ${h[1]} : v`);
-      else if (word === 'also') { take(); body.push(`${h[1]} = ${lit(h[2])}`); }
+      else if (word === 'set') { markWritten(body, slot); body.push(`${slot} = ${lit(h[1])}`); }
+      else if (word === 'store') { markWritten(body, h[1]); body.push(`${h[1]} = v`); }
+      else if (word === 'cap') { markWritten(body, slot); body.push(`${slot} = v > ${h[1]} ? ${h[1]} : v`); }
+      else if (word === 'also') { take(); markWritten(body, h[1]); body.push(`${h[1]} = ${lit(h[2])}`); }
       else if (word === 'gone') { take(); body.push(`show_${name} = false`); }
       else if (word === 'lock') { take(); body.push(`lock_${name} = true`); }
       else if (word === 'accept') take();
@@ -111,7 +133,7 @@ export function contract(q, ballast = false) {
     if (c.editable) props.push("readonly=false");
     if (lock.has(name)) props.push(`disabled=lock_${name}`);
     props.push(`aria-label="${name}" testId="${name}"`);
-    const value = c.literal !== undefined ? lit(c.literal) : c.derive ? `\`\${${c.derive[1]} > ${c.derive[2]} ? ${c.derive[2]} : ${c.derive[1]}}\`` : slot;
+    const value = c.literal !== undefined ? lit(c.literal) : c.derive ? `\`\${${c.derive[1]} > ${c.derive[2]} ? ${c.derive[2]} : ${c.derive[1]}}\`` : liveSlot(slot);
     const pad = show.has(name) ? '        ' : '      ', lines = [];
     if (kind === 'text') lines.push(`input ${c.unbound ? '' : `value=${value} `}${props.join(' ')}`);
     else if (kind === 'checkbox') lines.push(`input type="checkbox" checked=${value} ${props.join(' ')}`);
@@ -122,8 +144,15 @@ export function contract(q, ballast = false) {
   }
   for (const event of q.events) {
     const [kind, a, b] = event, id = JSON.stringify(event);
+    if (reply && kind === 'reply') continue;
     let body = null;
-    if (['turn', 'timer', 'reply', 'route', 'other'].includes(kind)) body = a === 'refuse' ? ['boom = 1 / zero'] : Object.entries(a ?? {}).map(([k, v]) => `${k} = ${lit(v)}`);
+    if (['turn', 'timer', 'reply', 'route', 'other'].includes(kind)) {
+      if (a === 'refuse') body = ['boom = 1 / zero'];
+      else {
+        body = [];
+        for (const [k, v] of Object.entries(a ?? {})) { markWritten(body, k); body.push(`${k} = ${lit(v)}`); }
+      }
+    }
     else if (kind === 'remove' || kind === 'mount') body = [`show_${a} = ${kind === 'mount'}`];
     else if (kind === 'disable' || kind === 'enable') body = [`lock_${a} = ${kind === 'disable'}`];
     else if (kind === 'bounds') body = [`max_${a} = ${b.max}`];
@@ -132,6 +161,10 @@ export function contract(q, ballast = false) {
     buttons.set(id, name);
     actions.push(`  action ${name}`, ...(body.length ? body : ['kept = kept + 1']).map((l) => '    ' + l));
     view.push(`      button press=${name} testId="${name}"`, `        text "${name}"`);
+  }
+  if (reply && reply.count > 1) {
+    actions.push('  action reply_next', '    refresh reply_res');
+    view.push('      button press=reply_next testId="reply-next"', '        text "reply-next"');
   }
   // The direct writers publish no conditional, no boolean and no comparison; one handled checkbox
   // selects the writer that does.
@@ -143,10 +176,15 @@ export function contract(q, ballast = false) {
     actions.push('  action ballast_input(v: bool)', '    ballast = v');
     view.push('      input type="checkbox" checked=ballast input=ballast_input aria-label="ballast"');
   }
-  for (const slot of Object.keys(slots)) view.push(`      text \`\${${slot}}\` testId="slot-${slot}"`);
+  for (const slot of Object.keys(slots)) view.push(`      text \`\${${liveSlot(slot)}}\` testId="slot-${slot}"`);
   for (const slot of counted) view.push(`      text \`\${${slot}}\` testId="ran-${slot}"`);
-  const source = ['component App', ...Object.entries(state).map(([k, v]) => `  state ${k} = ${lit(v)}`), ...actions, '  view', '    column', ...view, ''].join('\n');
-  return { source, buttons };
+  const prelude = reply ? [
+    'shape ReplyAnswer', '  seq: number', '  value: string',
+    'source readReply() as shape ReplyAnswer', `  url ${lit(replyUrl)}`, '  method "GET"',
+  ] : [];
+  const resources = reply ? ['  resource reply_res = readReply() as shape ReplyAnswer else empty()'] : [];
+  const source = [...prelude, 'component App', ...Object.entries(state).map(([k, v]) => `  state ${k} = ${lit(v)}`), ...resources, ...actions, '  view', '    column', ...view, ''].join('\n');
+  return { source, buttons, reply };
 }
 
 const published = new Map();
@@ -195,10 +233,11 @@ const READ = `(() => { controlWork.own++; try { const out = { host: {}, slots: {
     else if (id.startsWith('ran-')) out.ran[id.slice(4)] = n.textContent;
     else if (n.matches('input,select')) out.host[id] = n.type === 'checkbox' ? n.checked : n.value; }
   return out; } finally { controlWork.own--; } })()`;
-async function drive(browser, server, q, development, ballast, walkModel) {
-  let { source, buttons } = contract(q, ballast), page = publish(source, development);
-  if (page.refused && !ballast) { ballast = true; ({ source, buttons } = contract(q, true)); page = publish(source, development); }
+async function drive(browser, server, q, development, ballast, walkModel, replyUrl = null) {
+  let { source, buttons, reply } = contract(q, ballast, replyUrl), page = publish(source, development);
+  if (page.refused && !ballast) { ballast = true; ({ source, buttons, reply } = contract(q, true, replyUrl)); page = publish(source, development); }
   if (page.refused) return { refused: page.refused };
+  server.resetReplies?.();
   // A page that ships no script has nothing to activate.
   const [cold, rest] = page.html.split('<script>');
   let [script, tail] = rest?.split('</script>') ?? ['', ''];
@@ -276,10 +315,16 @@ async function drive(browser, server, q, development, ballast, walkModel) {
     if (process.argv.includes('--seed') && q.id === 'own-accepted' && !development && !ballast) {
       await act(`${el('t')}.addEventListener('beforeinput', e => e.preventDefault())`);
     }
+    let replyIdx = 0;
     for (const event of q.events) {
       started = performance.now();
       const [kind, name, a, b] = event;
-      if (buttons.has(JSON.stringify(event))) {
+      if (reply && kind === 'reply') {
+        if (replyIdx > 0) await act(`document.querySelector('[data-testid="reply-next"]').click()`);
+        await server.releaseReply(replyIdx, { seq: replyIdx + 1, value: name[reply.slot] });
+        replyIdx++;
+        await evaluate('new Promise((done) => setTimeout(done, 25))');
+      } else if (buttons.has(JSON.stringify(event))) {
         if (kind === 'bounds') limits[name] = a.max;
         await act(`document.querySelector('[data-testid=${buttons.get(JSON.stringify(event))}]').click()`);
       } else if (kind === 'activate') { if (!self) await act(`(() => { const s = document.createElement('script'); s.textContent = ${JSON.stringify(script)}; document.body.appendChild(s); })()`); }
@@ -435,16 +480,46 @@ if (import.meta.main) {
   // the browser's defaults without offering a turn to the published app.
   const walkRule = words ? rule : rules({ reset: 'leave' });
   if (words && !candidate) throw Error('another answer to a decision is compared with a candidate only');
-  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: (r) => new Response(new URL(r.url).pathname === '/other' ? '<!doctype html><title>other</title>' : server.html, { headers: { 'content-type': 'text/html' } }) });
+  const replyWaiters = [], replyValues = [];
+  let replyServed = 0;
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch: (r) => {
+      const path = new URL(r.url).pathname;
+      if (path === '/other') return new Response('<!doctype html><title>other</title>', { headers: { 'content-type': 'text/html' } });
+      if (path === '/control-reply') {
+        const index = replyServed++;
+        const payload = replyValues[index];
+        if (payload) return Response.json(payload);
+        return new Promise((resolve) => { replyWaiters[index] = (v) => resolve(Response.json(v)); });
+      }
+      return new Response(server.html, { headers: { 'content-type': 'text/html' } });
+    },
+  });
+  server.resetReplies = () => {
+    for (const w of replyWaiters.splice(0)) w?.({ seq: 0, value: '' });
+    replyValues.length = 0;
+    replyServed = 0;
+  };
+  server.releaseReply = async (index, payload) => {
+    for (let i = 0; i < 200 && !replyWaiters[index]; i++) await new Promise((r) => setTimeout(r, 5));
+    if (replyWaiters[index]) { const sendReply = replyWaiters[index]; replyWaiters[index] = null; sendReply(payload); }
+    else replyValues[index] = payload;
+  };
+  const replyUrl = `${server.url.origin}/control-reply`;
   const browser = await cdpBrowser({ args: ['--disable-back-forward-cache'] });
   const ratchet = join(here, 'agree.json'), listed = new Set(existsSync(ratchet) ? JSON.parse(readFileSync(ratchet, 'utf8')).pairs : []);
   const record = [], failures = [], agreeing = [], driven = [];
-  const walks = only && !only.includes('walks')
+  const walks = resourceReplies ? [] : only && !only.includes('walks')
     ? only.filter(id => /^walk-\d+$/.test(id)).map(id => pageWalk(Number(id.slice(5))))
-    : Array.from({ length: Number(process.env.EXACT_CONTROL_WALKS ?? 4) }, (_, seed) => pageWalk(seed));
+    : Array.from({ length: walkCount }, (_, seed) => pageWalk(seed));
   let ran = 0, skipped = 0, cancelled = 0, pages = 0, emulated = 0, quiet = 0, touched = 0, walkPairs = 0, walkAgree = 0;
   try {
-    for (const q of [...sequences, ...(sliceTwo ? [inputOnly] : []), ...walks]) {
+    const queue = resourceReplies
+      ? sequences.filter((q) => !q.emitted && replySpec(q))
+      : [...sequences, ...(sliceTwo ? [inputOnly] : []), ...walks];
+    for (const q of queue) {
       const walk = q.id.startsWith('walk-');
       if (only && !only.includes(q.id) && !(walk && only.includes('walks'))) continue;
       const work = sliceTwo && workCases.includes(q);
@@ -453,8 +528,8 @@ if (import.meta.main) {
       const model = outcome(q, walk ? walkRule : rule, rule === RULE);
       const row = { id: q.id, name: q.name, model: pick(model), events: q.events };
       if (!walk) { ran++; if (q.events.some(([kind]) => EMULATED.includes(kind))) { emulated++; row.emulated = true; } }
-      for (const [page, development, ballast] of walk ? PAGES.slice(0, 2) : work || extra ? PAGES.slice(2) : PAGES) {
-        const seen = await drive(browser, server, q, development, q === inputOnly ? 'select' : ballast, walk ? model : undefined);
+      for (const [page, development, ballast] of resourceReplies || walk ? PAGES.slice(0, 2) : work || extra ? PAGES.slice(2) : PAGES) {
+        const seen = await drive(browser, server, q, development, q === inputOnly ? 'select' : ballast, walk ? model : undefined, resourceReplies ? replyUrl : null);
         row[page] = seen;
         pages++;
         if (seen.refused || seen.error || seen.errors?.length) { failures.push({ id: q.id, page, problem: seen.refused ?? seen.error ?? seen.errors[0] }); continue; }
@@ -490,7 +565,7 @@ if (import.meta.main) {
         if (miss) failures.push({ id: q.id, page, problem: `the published page: ${miss}` });
         else if (statement(q, page, hooks) === 'same' && verdict.miss) failures.push({ id: q.id, page, problem: `the sequence says the published page is the model: ${verdict.miss}` });
       }
-      if (!candidate && !walk && !sliceTwo && q.main !== 'same' && PAGES.every(([page]) => row[page].model === 'agrees')) failures.push({ id: q.id, page: 'every page', problem: 'the sequence states a difference and every page agrees with the model at every event' });
+      if (!candidate && !walk && !sliceTwo && !resourceReplies && q.main !== 'same' && PAGES.every(([page]) => row[page].model === 'agrees')) failures.push({ id: q.id, page: 'every page', problem: 'the sequence states a difference and every page agrees with the model at every event' });
       record.push(row);
     }
   } finally { await browser.close(); server.stop(true); }

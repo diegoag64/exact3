@@ -33,3 +33,40 @@ fn a_declared_look_ends_at_its_last_track_and_an_unending_one_stays_awake() {
         None
     );
 }
+
+#[test]
+fn track_deadline_and_ends_account_for_nonzero_phase_and_overflow() {
+    let half = Phase::from_bits(32_768);
+    let retargeted = Track::constant(0.0).retarget(Tick(10), half, 1.0, 5);
+    assert_eq!(retargeted.ends(), Tick(16));
+    assert_eq!(retargeted.deadline(), Some(Tick(16)));
+    assert_eq!(retargeted.at(Tick(15), 0.0), 0.9);
+    assert_eq!(retargeted.at(Tick(15), 0.5), 1.0);
+    let timed = Timed {
+        alpha: retargeted,
+        scale: Track::constant(1.0),
+    };
+    assert_eq!(timed.until(), Some(Tick(16)));
+
+    let zero_ticks = Track {
+        value: 0.0,
+        target: 1.0,
+        start: Tick(10),
+        phase: half,
+        ticks: 0,
+        curve: Curve::Linear,
+    };
+    assert_eq!(zero_ticks.ends(), Tick(11));
+    assert_eq!(zero_ticks.deadline(), Some(Tick(11)));
+
+    let edge = Track {
+        value: 0.0,
+        target: 1.0,
+        start: Tick(u64::MAX - 1),
+        phase: Phase::from_bits(1),
+        ticks: 1,
+        curve: Curve::Linear,
+    };
+    assert_eq!(edge.deadline(), None);
+    assert_eq!(edge.ends(), Tick(u64::MAX));
+}

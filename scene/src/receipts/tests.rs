@@ -33,7 +33,7 @@ impl PartialEq for OrdinalKey {
 impl Eq for OrdinalKey {}
 
 #[derive(Debug, Default)]
-pub(super) struct OrdinalProbe {
+pub(crate) struct OrdinalProbe {
     legacy: Option<BTreeMap<OrdinalKey, usize>>,
     pub paint_entered: usize,
     pub discard_inline_paint: bool,

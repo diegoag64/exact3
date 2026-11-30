@@ -1,5 +1,7 @@
 //! The host seam over the kernel (LLP 1172.023.000 R13, R14).
 #![forbid(unsafe_code)]
+mod canonical;
+pub use canonical::CanonicalHost;
 mod web_entry;
 use exact_engine_api::*;
 use exact_kernel::{AxisOffer, Kernel, TextMeasureRequest, TextMeasurer, TextMetrics};
@@ -113,8 +115,9 @@ impl Admission {
     fn retain(&mut self, kernel: &Kernel, facts: &Facts, check: AdmissionCheck) {
         let mounted = matches!(check, AdmissionCheck::Mounted);
         let first = matches!(check, AdmissionCheck::Published { .. });
+        let kernel_since = self.kernel_epoch(kernel);
         let since = if mounted || first {
-            self.kernel_epoch(kernel)
+            kernel_since
         } else {
             self.since(kernel)
         };
@@ -131,13 +134,13 @@ impl Admission {
         if let Some(bindings) = &mut self.bindings {
             let publishable = if !refresh {
                 None
-            } else if mounted {
-                bindings.retain(kernel, &facts, since, AdmissionCheck::Mounted);
+            } else if mounted || self.mounted_only {
+                if kernel_since != Some(epoch) {
+                    bindings.retain(kernel, &facts, kernel_since, AdmissionCheck::Mounted);
+                }
                 None
-            } else if !self.mounted_only {
-                Some(bindings.retain(kernel, &facts, since, check))
             } else {
-                None
+                Some(bindings.retain(kernel, &facts, since, check))
             };
             bindings.retain_scroll_coverage(&facts);
             if let Some(publishable) = publishable {
@@ -242,7 +245,9 @@ impl Host {
     /// A later phase can refuse after changing the kernel without a receipt.
     #[doc(hidden)]
     pub fn forget_input_stamp(&mut self) {
-        self.input.get_mut().published_epoch = None;
+        let admission = self.input.get_mut();
+        admission.stamp = None;
+        admission.published_epoch = None;
     }
 
     fn stale(&self, state: &Admission, kernel: &Kernel, _facts: &Facts) -> bool {
@@ -261,6 +266,8 @@ impl Host {
 
     #[cold]
     fn current(&self, kernel: &Kernel, facts: &Facts, refresh: bool) -> Result<Producer, String> {
+        #[cfg(exact_native)]
+        let facts = &self.dialog_facts(*facts);
         let mut current = Producer::new(self.session, 1)?;
         #[cfg(debug_assertions)]
         let previous = self.input.borrow().authored_inert;
@@ -302,12 +309,18 @@ impl Host {
         self.count_walk();
         let mut tables = exact_scene::walk(kernel, facts)?;
         for (&node, (generation, _, text)) in &self.composing {
-            if kernel
-                .node(node)
-                .is_some_and(|n| n.key.generation == *generation)
+            if tables
+                .items
+                .iter()
+                .any(|item| item.node.node == node && item.node.generation == *generation)
             {
-                if let Some((_, value)) = tables.sides.texts.get_mut(&u64::from(node)) {
-                    value.clone_from(text);
+                if text.is_empty() {
+                    tables.sides.texts.remove(&u64::from(node));
+                } else {
+                    tables.sides.texts.insert(
+                        u64::from(node),
+                        (exact_scene::Text::new(node), text.clone()),
+                    );
                 }
             }
         }
@@ -412,6 +425,17 @@ impl Host {
     /// Admit a posted scroll against the mounted input target.
     pub fn scroll_input(&self, node: Node, kernel: &Kernel, facts: &Facts) -> bool {
         self.scroll_projection.is_none_or(|project| {
+            if self.input.borrow().kernel_epoch(kernel) != Some(kernel.epoch()) {
+                #[cfg(exact_native)]
+                let refresh_facts = self.dialog_facts(*facts);
+                #[cfg(exact_native)]
+                let refresh_facts = &refresh_facts;
+                #[cfg(not(exact_native))]
+                let refresh_facts = facts;
+                self.input
+                    .borrow_mut()
+                    .retain(kernel, refresh_facts, AdmissionCheck::Mounted);
+            }
             project(
                 &self.input.borrow(),
                 self.scene.snapshot(),
@@ -482,9 +506,6 @@ impl Host {
         let state = self.input.borrow();
         let authored = state.authored_inert;
         let reader = self.scene.snapshot().admission(kernel, facts, authored);
-        if o.revision != reader.revision() {
-            return Err(Verdict::Dropped);
-        }
         let (Some(kind), Some(phase)) = (Observed::of(o.kind), Phase::of(o.phase)) else {
             return Err(Verdict::Dropped);
         };
@@ -500,6 +521,13 @@ impl Host {
                 });
         #[cfg(debug_assertions)]
         let retire = retire && facts.input_seed != Facts::KEEP_BLOCKED_COMPOSITION;
+        let held_revision = reader.revision();
+        if o.revision != held_revision {
+            if retire && o.revision != 0 && o.revision < held_revision {
+                self.composing.remove(&o.node);
+            }
+            return Err(Verdict::Dropped);
+        }
         let held = match kind {
             Observed::Composition | Observed::Value => reader.held_target(&target, Some(kind)),
             Observed::Scroll if phase != Phase::Cancelled => {
@@ -508,13 +536,7 @@ impl Host {
             _ => reader.held_generation(o.node) == Some(o.node_generation),
         };
         if !held {
-            if retire
-                && reader.held_generation(o.node) == Some(o.node_generation)
-                && self.scene.snapshot().inert(o.node)
-                && kernel
-                    .node(o.node)
-                    .is_some_and(|node| node.key.generation == o.node_generation)
-            {
+            if retire {
                 self.composing.remove(&o.node);
             }
             return Err(Verdict::Dropped);
@@ -522,6 +544,54 @@ impl Host {
         let moving = phase != Phase::Cancelled;
         let scrolling = kind == Observed::Scroll && moving;
         if let Some(project) = self.scroll_projection.filter(|_| scrolling) {
+            let state = if state.native_scroll_headers {
+                if state.since(kernel) == Some(kernel.epoch()) && !state.publishable {
+                    return Err(Verdict::Dropped);
+                }
+                if state.kernel_epoch(kernel) != Some(kernel.epoch()) {
+                    drop(state);
+                    #[cfg(exact_native)]
+                    let refresh_facts = self.dialog_facts(*facts);
+                    #[cfg(exact_native)]
+                    let refresh_facts = &refresh_facts;
+                    #[cfg(not(exact_native))]
+                    let refresh_facts = facts;
+                    self.input
+                        .borrow_mut()
+                        .retain(kernel, refresh_facts, AdmissionCheck::Mounted);
+                    self.input.borrow()
+                } else {
+                    state
+                }
+            } else {
+                let stale = self.stale(&state, kernel, facts);
+                let state = if stale {
+                    let live_bindings = state.live_bindings().is_some();
+                    drop(state);
+                    #[cfg(exact_native)]
+                    let refresh_facts = self.dialog_facts(*facts);
+                    #[cfg(exact_native)]
+                    let refresh_facts = &refresh_facts;
+                    #[cfg(not(exact_native))]
+                    let refresh_facts = facts;
+                    if live_bindings {
+                        self.input.borrow_mut().retain(
+                            kernel,
+                            refresh_facts,
+                            AdmissionCheck::Committed,
+                        );
+                    } else {
+                        let _ = self.current(kernel, refresh_facts, true);
+                    }
+                    self.input.borrow()
+                } else {
+                    state
+                };
+                if !state.publishable {
+                    return Err(Verdict::Dropped);
+                }
+                state
+            };
             if !project(
                 &state,
                 self.scene.snapshot(),
@@ -542,31 +612,24 @@ impl Host {
         let stale = self.stale(&state, kernel, facts);
         let walk = stale
             || (input != LiveInput::Observation
-                && state.bindings.is_none()
+                && state.live_bindings().is_none()
                 && !facts.visits.is_empty());
-        let (live, blocked) = if walk {
+        let live = if walk {
             drop(state);
-            self.current(kernel, facts, stale)
-                .map_or((false, false), |current| {
-                    let snapshot = current.snapshot();
-                    let attached = snapshot
-                        .item(o.node)
-                        .is_some_and(|item| item.node.generation == o.node_generation);
-                    let inert = (scrolling || (moving && edit && snapshot.has_authored_inert()))
-                        && snapshot.inert(o.node);
-                    (attached && !inert, attached && inert)
-                })
+            self.current(kernel, facts, stale).is_ok_and(|current| {
+                let snapshot = current.snapshot();
+                let attached = snapshot
+                    .item(o.node)
+                    .is_some_and(|item| item.node.generation == o.node_generation);
+                let inert = (scrolling || (moving && edit && snapshot.has_authored_inert()))
+                    && snapshot.inert(o.node);
+                attached && !inert
+            })
         } else {
-            let live =
-                state.publishable && live_target(&reader, target, input, state.live_bindings());
-            let blocked = retire
-                && !live
-                && state.publishable
-                && live_target(&reader, target, LiveInput::Observation, None);
-            (live, blocked)
+            state.publishable && live_target(&reader, target, input, state.live_bindings())
         };
         if !live {
-            if retire && blocked {
+            if retire {
                 self.composing.remove(&o.node);
             }
             return Err(Verdict::Dropped);
@@ -896,6 +959,7 @@ impl Host {
     pub fn republish_after_replay(&mut self) {
         self.scene.refused();
         self.flight = false;
+        self.composing.clear();
     }
 
     #[doc(hidden)]

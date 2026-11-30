@@ -233,7 +233,7 @@ async function rebuild(root, host, browser, fixtures, traces, answers) {
 }
 
 const traceKey = trace => JSON.stringify([trace.fixture,trace.mode,trace.seed]);
-function diagnosis(trace, answers) {
+export function diagnosis(trace, answers) {
   let reloaded = false;
   const parameterMarker = url => /\/(?:%3a|:)[a-z][a-z0-9_]*(?=$|[/?#])/i.test(url);
   const parameters = router => router?.tabs.flatMap(([,entries])=>entries.map(entry=>entry[4]));
@@ -244,6 +244,7 @@ function diagnosis(trace, answers) {
     const wrongParent = actual.router?.tabs.some(([,entries])=>entries.some(entry=>parameterMarker(entry[2])));
     const patternAtTop = parameterMarker(actual.url);
     const wrongParameters = !identical(parameters(answer.router),parameters(actual.router));
+    const ownChanged = !identical(answer.state?.own,actual.state?.own);
     return row => {
       if (row.cause.startsWith('before activation') || row.observation) return row;
       const cause = row.cause.replace('cold rebuild / ','');
@@ -252,7 +253,7 @@ function diagnosis(trace, answers) {
           || patternAtTop && ['url','visit bindings','router visit parameters','router visit identity'].includes(cause)) {
         reason = 'cold stack keeps a literal parameter marker';
       } else if (cause === 'router visit parameters'
-          || cause === 'visit bindings' && wrongParameters && !slots.includes('own') && actual.url === answer.url) {
+          || cause === 'visit bindings' && wrongParameters && !ownChanged && actual.url === answer.url) {
         reason = 'cold stack binds wrong visit parameters';
       } else if (cause === 'router visit identity' && rewoundIdentity) {
         reason = 'reload rewinds visit identity';

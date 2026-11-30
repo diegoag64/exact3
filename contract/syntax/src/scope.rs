@@ -255,6 +255,7 @@ fn walk(file: &mut File, scope: &Scope, seen: Option<&mut Seen>) -> Result<(), S
         fonts: _,
         sounds: _,
         shapes,
+        enums,
         styles,
         decorations,
         decoration_scopes: _,
@@ -275,7 +276,7 @@ fn walk(file: &mut File, scope: &Scope, seen: Option<&mut Seen>) -> Result<(), S
         sources,
         modules,
         tests,
-        properties: _,
+        properties,
         launch: _,
         components,
         members,
@@ -300,6 +301,14 @@ fn walk(file: &mut File, scope: &Scope, seen: Option<&mut Seen>) -> Result<(), S
         r.scope.rename(Kind::Call, &mut shape.name, shape.span)?;
         for field in &mut shape.fields {
             r.ty(&mut field.ty)?;
+        }
+    }
+    for decl in enums {
+        r.scope.rename(Kind::Call, &mut decl.name, decl.span)?;
+        for variant in &mut decl.variants {
+            for field in &mut variant.fields {
+                r.ty(&mut field.ty)?;
+            }
         }
     }
     for style in styles {
@@ -354,6 +363,9 @@ fn walk(file: &mut File, scope: &Scope, seen: Option<&mut Seen>) -> Result<(), S
             }
         }
     }
+    for prop in properties {
+        r.property(prop)?;
+    }
     for c in components {
         r.component(c, true)?;
     }
@@ -403,6 +415,8 @@ impl Rewriter<'_> {
             tasks,
             sequences,
             tools: _,
+            requires,
+            properties,
             view,
             params: _,
             anatomy: _,
@@ -467,11 +481,31 @@ impl Rewriter<'_> {
         for m in mutations {
             self.ty(&mut m.shape)?;
         }
-        for a in actions {
+        for a in &mut *actions {
             self.params(&mut a.params)?;
             let inner = self.bind(a.params.iter().map(|p| p.name.clone()));
+            for req in &mut a.requires {
+                self.expr(&mut req.expr)?;
+            }
             self.stmts(&mut a.body)?;
             self.unbind(inner);
+        }
+        for req in requires {
+            self.expr(&mut req.expr)?;
+        }
+        for prop in properties {
+            let inner = if let PropertyKind::After(act_name) = &prop.kind {
+                actions
+                    .iter()
+                    .find(|a| a.name == *act_name)
+                    .map(|a| self.bind(a.params.iter().map(|p| p.name.clone())))
+            } else {
+                None
+            };
+            self.property(prop)?;
+            if let Some(mark) = inner {
+                self.unbind(mark);
+            }
         }
         for t in tasks {
             self.expr(&mut t.timer.0)?;
@@ -493,6 +527,15 @@ impl Rewriter<'_> {
         }
         self.nodes(view)?;
         self.unbind(mark);
+        Ok(())
+    }
+
+    fn property(&mut self, prop: &mut PropertyDecl) -> R {
+        for line in &mut prop.lines {
+            if let PropertyForm::Expr(expr) = &mut line.form {
+                self.expr(expr)?;
+            }
+        }
         Ok(())
     }
 
@@ -587,6 +630,14 @@ impl Rewriter<'_> {
                 }
             },
             TypeExpr::Enum(..) => Ok(()),
+            TypeExpr::Id(entity, _, span) => {
+                if let Some(to) = self.scope.get(Kind::Call, entity) {
+                    if self.scope.shapes.contains(to) {
+                        self.scope.rename(Kind::Call, entity, *span)?;
+                    }
+                }
+                Ok(())
+            }
             TypeExpr::Option(inner, _)
             | TypeExpr::List(inner, _)
             | TypeExpr::BoundedList(inner, _, _) => self.ty(inner),
@@ -997,6 +1048,7 @@ impl Rewriter<'_> {
                 // program (this file's, renamed with it) or an action, prop or
                 // inject of the name is the innermost binding.
                 let intrinsic = routing
+                    || name == "formatId"
                     || STATUS_CALLS.contains(&name.as_str())
                     || (name == "t" && !declared && !self.callable_t());
                 if !intrinsic && (declared || !(self.local(name) || roster)) {
@@ -1007,6 +1059,45 @@ impl Rewriter<'_> {
             Expr::Typed(inner, ty, _) => {
                 self.expr(inner)?;
                 self.ty(ty)
+            }
+            Expr::ParseId {
+                entity, expr, span, ..
+            } => {
+                if let Some(to) = self.scope.get(Kind::Call, entity) {
+                    if self.scope.shapes.contains(to) {
+                        self.scope.rename(Kind::Call, entity, *span)?;
+                    }
+                }
+                self.expr(expr)
+            }
+            Expr::EnumVariant {
+                enum_name,
+                args,
+                span,
+                ..
+            } => {
+                if self
+                    .scope
+                    .names
+                    .contains_key(&(Kind::Call, enum_name.clone()))
+                {
+                    self.scope.rename(Kind::Call, enum_name, *span)?;
+                }
+                self.exprs(args)
+            }
+            Expr::EnumMatch { subject, arms, .. } => {
+                self.expr(subject)?;
+                for arm in arms {
+                    if let Some(q) = &mut arm.qualifier {
+                        if self.scope.names.contains_key(&(Kind::Call, q.clone())) {
+                            self.scope.rename(Kind::Call, q, arm.span)?;
+                        }
+                    }
+                    let mark = self.bind(arm.bindings.iter().cloned());
+                    self.expr(&mut arm.body)?;
+                    self.unbind(mark);
+                }
+                Ok(())
             }
             _ => {
                 for (child, binds) in e.scoped_operands_mut() {

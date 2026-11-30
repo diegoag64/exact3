@@ -9,39 +9,43 @@ routes nav
   notfound
 
 shape Note
-  id: number
+  id: Id<Note, number>
   title: string
+
+enum Draft
+  Clean
+  Editing(noteId: Id<Note, string>, text: string)
 
 source allNotes() as shape Note[]
   url "https://notes.example/notes"
 
-source oneNote(id: string) as shape Note
+source oneNote(id: Id<Note, string>) as shape Note
   url "https://notes.example/notes/{id}"
 
-source rename(id: string, title: string) as shape Note
+source rename(id: Id<Note, string>, title: string) as shape Note
   url "https://notes.example/notes/{id}"
   method "PATCH"
   body json
 
 component Notes
   // A draft belongs to the note it was typed into.
-  state draft = ""
-  state draftOf = ""
-  derive openId = top(nav).name == "note" ? top(nav).params.id : ""
-  derive title = draftOf == openId ? draft : detail.title
+  state draft = Draft.Clean
+  derive isOpen = top(nav).name == "note" and top(nav).params.id != ""
+  derive openId = parseId<Note, string>(top(nav).params.id)
+  derive title = match draft { case Clean => detail.title, case Editing(noteId, text) => noteId == openId ? text : detail.title }
   resource list = allNotes() as shape Note[] else empty()
-  resource detail = oneNote(openId) when openId != "" as shape Note else empty()
+  resource detail = oneNote(openId) when isOpen as shape Note else empty()
   mutation saved as shape Note refreshes list
   action home
     nav = go(nav, path("notes"))
-  action open(id: number)
-    nav = push(nav, path("note", `${id}`))
+  action open(id: Id<Note, number>)
+    nav = push(nav, path("note", id))
   action edit(v: string)
-    draft = v
-    draftOf = openId
+    draft = Draft.Editing(openId, v)
   action save
-    let loaded = not pending(detail) and not failed(detail) and `${detail.id}` == openId
-    if openId != "" and (draftOf == openId or loaded)
+    let hasDraft = match draft { case Clean => false, case Editing(noteId, _) => noteId == openId }
+    let loaded = not pending(detail) and not failed(detail) and detail.id == openId
+    if isOpen and (hasDraft or loaded)
       send saved = rename(openId, title)
   view
     main navigationKey=`${top(nav).id}` width="100%" height="100%"
@@ -49,8 +53,8 @@ component Notes
         if e.name == "notes"
           column navigationKey=`${e.id}` position="absolute" inset=0 testId="list"
             for n in list key=n.id
-              button press=open(n.id) appearance="none" testId=`row-${n.id}`
-                text n.title color="note.ink" testId=`title-${n.id}`
+              button press=open(n.id) appearance="none" testId=`row-${formatId(n.id)}`
+                text n.title color="note.ink" testId=`title-${formatId(n.id)}`
         if e.name == "note"
           column navigationKey=`${e.id}` position="absolute" inset=0 gap=8
             input value=title input=edit aria-label="Title" testId="title"

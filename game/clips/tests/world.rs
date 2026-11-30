@@ -311,3 +311,42 @@ fn a_cursor_crosses_the_markers_a_tick_run_crosses() {
     }
     assert!(crossed > 30, "the runs crossed {crossed} markers");
 }
+
+#[test]
+fn cursor_prestart_and_large_ticks_do_not_advance_or_wrap() {
+    use exact_game_clips::{Key, Kind};
+    let clip = Clip::build("ramp", 10)
+        .channel(
+            "x",
+            Kind::Number,
+            vec![Key::linear(0, 0.0f32), Key::linear(10, 100.0f32)],
+        )
+        .marker(0, "start")
+        .finish()
+        .unwrap();
+
+    let cursor = Cursor::new(Tick(10));
+    assert_eq!(
+        cursor.sample(&clip, Tick(5), 0.5).get::<f32>("x"),
+        Some(0.0)
+    );
+    let mut markers = Vec::new();
+    cursor.markers(&clip, (Tick(5), 0.0), (Tick(5), 0.5), &mut markers);
+    cursor.markers(&clip, (Tick(6), 0.0), (Tick(6), 0.5), &mut markers);
+    assert!(markers.is_empty(), "pre-start emitted {markers:?}");
+
+    let once = Cursor {
+        start: Tick(0),
+        rate: ONE,
+        mode: Mode::Once,
+    };
+    assert_eq!(
+        once.sample(&clip, Tick((1u64 << 48) - 1), 0.0)
+            .get::<f32>("x"),
+        Some(100.0)
+    );
+    assert_eq!(
+        once.sample(&clip, Tick(1u64 << 48), 0.0).get::<f32>("x"),
+        Some(100.0)
+    );
+}

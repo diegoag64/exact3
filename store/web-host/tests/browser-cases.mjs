@@ -492,13 +492,16 @@ async function rejections(name, store) {
   same((await store.send('open', {name, epoch: 1n})).refusal, {kind: 'NotAByteStore', duringRepair: false}, 'foreign file');
   same((await unknown.getFile()).size, 0, 'foreign file unchanged');
   await directory.removeEntry('foreign');
-  // A numbered name is the layout before the pool, which no release wrote. It is not read.
-  await directory.getFileHandle('2', {create: true});
-  same((await store.send('open', {name, epoch: 1n})).refusal, {kind: 'NotAByteStore', duringRepair: false}, 'a numbered name');
-  await directory.removeEntry('2');
-  await open(store, name);
-  await commit(store, [row(1)]);
-  await store.call('close');
+  // A numbered name is the layout before the pool, and negative/fractional names are foreign.
+  for (const [label, list] of [['alone', ['2', '-1', '0.5', '1.5', '-Infinity', 'p0.5']], ['alongside', ['-1', '0.5', '1.5', '-Infinity', 'p0.5']]]) {
+    for (const bad of list) {
+      await directory.getFileHandle(bad, {create: true});
+      same((await store.send('open', {name, epoch: 1n})).refusal, {kind: 'NotAByteStore', duringRepair: false}, `open ${label} ${bad}`);
+      same((await store.send('destroy', {name})).refusal, {kind: 'NotAByteStore'}, `destroy ${label} ${bad}`);
+      await directory.removeEntry(bad);
+    }
+    if (label === 'alone') { await open(store, name); await commit(store, [row(1)]); await store.call('close'); }
+  }
   await directory.removeEntry((await pool(name)).held.find(([number]) => number === 2)[2]);
   const result = await store.send('open', {name, epoch: 1n});
   same(result.refusal.kind, 'CannotRecover', 'missing live file refuses');

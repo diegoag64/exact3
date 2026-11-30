@@ -72,17 +72,77 @@ impl Resident {
     }
 }
 pub(super) fn copy(from: &Path, to: &Path) -> Result<()> {
+    copy_dir(from, to, true)
+}
+
+pub(super) fn copy_dir(from: &Path, to: &Path, skip_exact: bool) -> Result<()> {
+    let canonical_from = fs::canonicalize(from).map_err(|e| e.to_string())?;
+    let resolved_to = resolve_path(to)?;
+    if let Ok(rel) = resolved_to.strip_prefix(&canonical_from) {
+        let under_exact = skip_exact
+            && rel
+                .components()
+                .next()
+                .is_some_and(|component| component.as_os_str() == ".exact");
+        if !under_exact {
+            return Err(
+                "cannot copy a directory into itself; choose an output directory outside the source"
+                    .into(),
+            );
+        }
+    }
+    copy_entries(from, to, skip_exact)
+}
+
+fn resolve_path(path: &Path) -> Result<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| e.to_string())?
+            .join(path)
+    };
+    let mut resolved = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::Prefix(prefix) => resolved.push(prefix.as_os_str()),
+            std::path::Component::RootDir => resolved.push(component.as_os_str()),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if resolved.exists() {
+                    resolved = fs::canonicalize(&resolved).map_err(|e| e.to_string())?;
+                }
+                resolved.pop();
+            }
+            std::path::Component::Normal(part) => {
+                resolved.push(part);
+                if resolved.exists() {
+                    resolved = fs::canonicalize(&resolved).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+fn copy_entries(from: &Path, to: &Path, skip_exact: bool) -> Result<()> {
     fs::create_dir_all(to).map_err(|e| e.to_string())?;
     for entry in fs::read_dir(from).map_err(|e| e.to_string())? {
-        let path = entry.map_err(|e| e.to_string())?.path();
-        let target = to.join(path.file_name().ok_or("source has no file name")?);
-        if path.ends_with(".exact") {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let file_type = entry.file_type().map_err(|e| e.to_string())?;
+        if file_type.is_symlink() {
             continue;
         }
-        if path.is_dir() {
-            copy(&path, &target)?;
-        } else {
-            fs::copy(path, target).map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        if skip_exact && name == ".exact" {
+            continue;
+        }
+        let path = entry.path();
+        let target = to.join(&name);
+        if file_type.is_dir() {
+            copy_entries(&path, &target, skip_exact)?;
+        } else if file_type.is_file() {
+            fs::copy(&path, &target).map_err(|e| e.to_string())?;
         }
     }
     Ok(())

@@ -746,7 +746,7 @@ mod tests {
 }
 
 /// The kernel environment last published to viewport readers.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Geometry {
     pub insets: [f32; 4],
     pub segments: Vec<exact_kernel::Rect>,

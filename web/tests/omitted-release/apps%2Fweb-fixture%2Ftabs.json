@@ -2,32 +2,32 @@
   "apps/web-fixture/tabs": {
     "files": {
       "404.html": {
-        "raw": 43105,
-        "sha256": "23ad5711c882f0d931797b7ee1053a5c174feffe0cc2bdb6cf2aa069a430a4f2"
+        "raw": 46318,
+        "sha256": "e2396602878db9a3c926c93869cb1e1e0d9e2c2316325c338546a2ca156a9c94"
       },
       "cart/index.html": {
-        "raw": 42985,
-        "sha256": "fb33f9a7e442a1da583353fd0b5cdc6c059cf8908b160f731df757a4f6fec9a6"
+        "raw": 46182,
+        "sha256": "3df243671446d9642b76e5fd522cd895c07e5370c505dbd607efbb6c3756a128"
       },
       "index.html": {
-        "raw": 42985,
-        "sha256": "ce18f0c21857e35f8fa3a8c3afa4ed3f2df9041f73673bf1fba2b2624fca8216"
+        "raw": 46182,
+        "sha256": "fe29db74defdc544f875352bc201c2e68a1922f846e37a21f3d26b744f9c887a"
       },
       "routes.json": {
         "raw": 444,
         "sha256": "4ed027aa781314d9dab2610fb5f016de9ad1abf835978b24e120dbec1a56c7f2"
       },
       "routes/1.html": {
-        "raw": 43083,
-        "sha256": "d7e3aca05142bccff140dc71c102e29c88f295a45c9e4433aafcbfb0913056bf"
+        "raw": 46296,
+        "sha256": "498fab0fc426642dae6f55428cdf49cdc4e5a3a854b99272e75a21570def8d27"
       },
       "routes/2.html": {
-        "raw": 43147,
-        "sha256": "427d6a25bea6f914d101387d5bbe1fa8d82bebf08dd04ffae0d89bc52414e6ff"
+        "raw": 46360,
+        "sha256": "d024351689b4f4b45fc66999c24ab9be2c2c11170453d703bc86fb09d5faa5c6"
       },
       "search/index.html": {
-        "raw": 42987,
-        "sha256": "9123302f77c216a759a7b6443e7d0dd05ffed0b717e4a54faab0fe325212002f"
+        "raw": 46184,
+        "sha256": "69735bcfc7c1e4965154a1be942c86ccc8e7bb91b0f86b2a608f5e3a69bbfc76"
       }
     },
     "inputs_sha256": "f382be86159e93639690ee1799b6c680c87f581dcbc359028de36d00a3eeeccc"

@@ -109,15 +109,10 @@ for (const mode of ['release', 'development']) {
    test(`${mode} ${writer} accepts keys`, () => page(`typing-${writer}`, mode, typing, undefined, ready));
  }
 }
-for (const [count, node] of [['single', 'n\\d+'], ['shared', 'n']]) {
+for (const count of ['single', 'shared']) {
  test(`release typing-${count} refuses the cancellation seed`, async () => {
-   const pattern = new RegExp(`(${node})\\.onbeforeinput=\\(\\)=>\\{\\1\\.ending=false\\};`, 'g');
-   const cancel = html => {
-     const matches = [...html.matchAll(pattern)];
-     expect(matches).toHaveLength(1);
-     const [anchor, name] = matches[0];
-     return once(html, anchor, `${name}.onbeforeinput=()=>${name}.ending=false;`);
-   };
+   const anchor = 'n.onbeforeinput=()=>{n._ending=false;};';
+   const cancel = html => once(html, anchor, 'n.onbeforeinput=()=>n._ending=false;');
    await expect(page(`typing-${count}-alone`, 'release', typing, cancel))
      .rejects.toThrow('typed field and published value');
  });
@@ -133,7 +128,7 @@ async function closedChange(e,send){
  expect(await e(`document.querySelector('[data-testid=seen]').textContent`),'following change reader').toBe('none');
 }
 function delayedScript(s){const start=s.indexOf('<script>(()=>{'),end=s.indexOf('</script>',start);if(start<0||end<0)throw Error('activation script missing');activationCode=s.slice(start+8,end);return s.slice(0,start)+'<script async src="/activation.js"></script>'+s.slice(end+9)}
-for(const mode of ['release','development'])test(`${mode} early text edit follows main activation policy`,async()=>{let release;assetGate=new Promise(resolve=>release=resolve);try{const base=process.env.EXACT_MAIN_EARLY;await page('early-text',mode,async(e,send)=>{await e(`document.querySelector('input').focus()`);await send('Input.insertText',{text:'typed'});expect(await e(`document.querySelector('input').value`)).toContain('typed');release();await fixtureReady({evaluate:e},'activated text',`!!document.querySelector('input').oninput`);expect(await e(`({value:document.querySelector('input').value,model:document.querySelector('[data-testid=accepted]').textContent})`)).toEqual({value:mode==='release'?'typedInitial':'Initial',model:'Initial'})},delayedScript,`!!document.querySelector('input')`,base||temp)}finally{release();assetGate=undefined}});
+for(const mode of ['release','development'])test(`${mode} early text edit delivers at activation`,async()=>{let release;assetGate=new Promise(resolve=>release=resolve);try{const base=process.env.EXACT_MAIN_EARLY;await page('early-text',mode,async(e,send)=>{await e(`document.querySelector('input').focus()`);await send('Input.insertText',{text:'typed'});expect(await e(`document.querySelector('input').value`)).toContain('typed');release();await fixtureReady({evaluate:e},'activated text',`!!document.querySelector('input').oninput`);expect(await e(`({value:document.querySelector('input').value,model:document.querySelector('[data-testid=accepted]').textContent})`)).toEqual(base?{value:mode==='release'?'typedInitial':'Initial',model:'Initial'}:{value:'typedInitial',model:'typedInitial'})},delayedScript,`!!document.querySelector('input')`,base||temp)}finally{release();assetGate=undefined}});
 for(const mode of ['release','development']){
  for(const state of ['disabled','removed'])test(`${mode} ${state} control closes the following change reader`,()=>page('observation-'+state,mode,closedChange));
  test(`${mode} blur drops an observation before a change-only delivery`,()=>page('observation-lifetime',mode,async(e,send)=>{await e(`(()=>{const n=document.querySelector('select');n.focus();n.value='c';n.dispatchEvent(new Event('input'));n.blur();n.value='b';n.dispatchEvent(new Event('change'))})()`);expect(await e(`document.querySelector('[data-testid=seen]').textContent`)).toBe('b')}));

@@ -88,7 +88,7 @@ fn take_with_hourly_wait<T>(
     result
 }
 
-trait Simctl {
+pub(super) trait Simctl {
     fn run(&self, args: &[&str]) -> Result<String, String>;
 }
 fn bootstatus(
@@ -110,7 +110,7 @@ fn bootstatus(
     }
 }
 
-struct Platform;
+pub(super) struct Platform;
 impl Simctl for Platform {
     fn run(&self, args: &[&str]) -> Result<String, String> {
         if args[0] == "bootstatus" {
@@ -608,6 +608,9 @@ impl<B: Simctl> Pool<B> {
     }
 
     fn release(&self, row: &mut Row, claim: &mut Claim, now: u64) -> Result<(), String> {
+        if claim.is_released() {
+            return Ok(());
+        }
         if row.disposable {
             let list = self.devices()?;
             self.delete(row, self.device(row, &list)?)?;
@@ -617,36 +620,50 @@ impl<B: Simctl> Pool<B> {
             self.save(row)?;
         }
         claim.release()?;
+        self.reap_idle(now)
+    }
+
+    fn reap_idle(&self, now: u64) -> Result<(), String> {
         let (rows, list, leases) = self.inventory()?;
         let live = leases.iter().any(|l| {
             l.resource.starts_with("simulator:pool:")
                 && l.alive
                 && l.holder.session != "pool-cleanup"
         });
+        let mut errors = Vec::new();
         for row in rows {
             if !live || Self::expired(&row, now) {
                 if !leases
                     .iter()
                     .any(|l| l.resource == row.resource() && l.alive)
                 {
-                    self.reaping(&row, self.device(&row, &list)?)?;
+                    if let Err(error) = self
+                        .device(&row, &list)
+                        .and_then(|device| self.reaping(&row, device).map(drop))
+                    {
+                        errors.push(error);
+                    }
                 }
             }
         }
-        Ok(())
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
     }
 }
 
-pub(super) struct Device {
+pub(super) struct Device<S: Simctl = Platform> {
     pub id: String,
-    pool: Pool<Platform>,
+    pool: Pool<S>,
     row: Row,
     claim: Claim,
     pids: Vec<i32>,
     closed: bool,
     borrowed: bool,
 }
-impl Device {
+impl Device<Platform> {
     pub fn lease(
         holder: Holder,
         app: &str,
@@ -683,18 +700,6 @@ impl Device {
         };
         let (row, claim) = pool.take(holder, app, now_ms(), true, stage)?;
         Ok(Self::leased(pool, row, claim))
-    }
-
-    fn leased(pool: Pool<Platform>, row: Row, claim: Claim) -> Self {
-        Self {
-            id: row.id.clone(),
-            pool,
-            row,
-            claim,
-            pids: vec![],
-            closed: false,
-            borrowed: false,
-        }
     }
 
     #[cfg(test)]
@@ -736,6 +741,20 @@ impl Device {
             closed: false,
             borrowed: true,
         })
+    }
+}
+
+impl<S: Simctl> Device<S> {
+    fn leased(pool: Pool<S>, row: Row, claim: Claim) -> Self {
+        Self {
+            id: row.id.clone(),
+            pool,
+            row,
+            claim,
+            pids: vec![],
+            closed: false,
+            borrowed: false,
+        }
     }
 
     pub fn install(&mut self, product: &Product) -> Result<(), String> {
@@ -890,6 +909,9 @@ impl Device {
     }
     fn release_lease(&mut self) -> Result<(), String> {
         if self.borrowed {
+            if self.claim.is_released() {
+                return Ok(());
+            }
             for identifier in self
                 .row
                 .app
@@ -904,14 +926,23 @@ impl Device {
         self.pool.release(&mut self.row, &mut self.claim, now_ms())
     }
 
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
     pub fn delete(&mut self) -> Result<(), String> {
-        self.release_lease()?;
-        self.pids.clear(); // Uninstall ends the host; a future PID reuse carries no authority.
-        self.closed = true;
-        Ok(())
+        if self.closed {
+            return Ok(());
+        }
+        let result = self.release_lease();
+        if self.claim.is_released() {
+            self.pids.clear(); // Uninstall ends the host; a future PID reuse carries no authority.
+            self.closed = true;
+        }
+        result
     }
 }
-impl Drop for Device {
+impl<S: Simctl> Drop for Device<S> {
     fn drop(&mut self) {
         if !self.closed {
             let _ = self.delete();

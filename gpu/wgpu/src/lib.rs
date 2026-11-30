@@ -90,6 +90,8 @@ pub struct WgpuDevice {
     presented: Option<Handle<Texture>>,
     #[cfg(not(target_arch = "wasm32"))]
     windows: BTreeMap<SurfaceId, window::Window>,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    test_windows: std::collections::BTreeSet<SurfaceId>,
     #[cfg(debug_assertions)]
     uploaded: u64,
 }
@@ -188,6 +190,8 @@ impl WgpuDevice {
             presented: None,
             #[cfg(not(target_arch = "wasm32"))]
             windows: BTreeMap::new(),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            test_windows: std::collections::BTreeSet::new(),
             #[cfg(debug_assertions)]
             uploaded: 0,
         };

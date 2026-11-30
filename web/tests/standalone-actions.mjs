@@ -53,7 +53,7 @@ async function dispatch(record) {
     await send('Input.imeSetComposition', {text: '候', selectionStart: 1, selectionEnd: 1});
     if (await evaluate(`${control}.value`) !== (record.event.marked ?? '候')) throw new Error('Chrome did not mark the composition');
     if (record.event.timer) {
-      await fixtureReady({evaluate}, record.name, `${node('out')}.textContent===${JSON.stringify(record.after[1])}`);
+      await fixtureReady({evaluate}, record.name, `${node('out')}.textContent===${JSON.stringify(record.event.timerShows ?? record.after[1])}`);
       if (await evaluate(`${control}.value`) !== record.event.marked) throw new Error('Timer interrupted marked text');
     }
     if (record.event.kind === 'cancel') {

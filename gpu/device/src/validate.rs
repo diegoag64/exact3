@@ -7,7 +7,8 @@ enum Live {
     View(Handle<Texture>),
     Sampler,
     Shader,
-    Layout(Vec<BindingLayout>),
+    /// The kinds by binding number, and the entries as declared.
+    Layout(BTreeMap<u32, BindingKind>, Vec<BindingLayout>),
     Group(Handle<BindGroupLayout>, Vec<Binding>),
     PipelineLayout(Vec<Handle<BindGroupLayout>>),
     Pipeline(PipelineDesc),
@@ -324,6 +325,7 @@ fn validate_with<V: Validation>(
         table: view,
         frame,
         pass: None,
+        pass_reads: BTreeSet::new(),
         pipeline: None,
         groups: BTreeMap::new(),
         vertices: BTreeSet::new(),
@@ -367,6 +369,7 @@ struct Validator<'a> {
     table: TableView<'a>,
     frame: &'a Frame,
     pass: Option<PassDesc>,
+    pass_reads: BTreeSet<Handle<Texture>>,
     pipeline: Option<PipelineDesc>,
     groups: BTreeMap<u32, Handle<BindGroup>>,
     vertices: BTreeSet<u32>,
@@ -396,7 +399,7 @@ impl<'a> ValidationView<'a, '_> {
     }
     pub fn bindings(&self, h: &Handle<BindGroupLayout>) -> Result<&'a [BindingLayout], String> {
         match self.0.table.get(Kind::BindGroupLayout, h)? {
-            Live::Layout(layout) => Ok(layout),
+            Live::Layout(_, declared) => Ok(declared),
             _ => unreachable!(),
         }
     }
@@ -504,16 +507,22 @@ impl Validator<'_> {
                 self.table.add(Kind::ShaderModule, h, Live::Shader)?;
             }
             CreateBindGroupLayout(h, entries) => {
-                let keys: BTreeSet<_> = entries.iter().map(|e| e.binding).collect();
-                require(
-                    keys.len() == entries.len(),
-                    "duplicate binding; fix: use distinct binding numbers",
+                let mut layout = BTreeMap::new();
+                for e in entries {
+                    require(
+                        layout.insert(e.binding, e.kind).is_none(),
+                        "duplicate binding; fix: use distinct binding numbers",
+                    )?;
+                }
+                self.table.add(
+                    Kind::BindGroupLayout,
+                    h,
+                    Live::Layout(layout, entries.clone()),
                 )?;
-                self.table
-                    .add(Kind::BindGroupLayout, h, Live::Layout(entries.clone()))?;
             }
             CreateBindGroup(h, layout, entries) => {
-                let Live::Layout(expected) = self.table.get(Kind::BindGroupLayout, layout)? else {
+                let Live::Layout(expected, _) = self.table.get(Kind::BindGroupLayout, layout)?
+                else {
                     unreachable!()
                 };
                 require(
@@ -526,11 +535,9 @@ impl Validator<'_> {
                         seen.insert(e.binding),
                         "duplicate binding; fix: supply each binding once",
                     )?;
-                    let kind = &expected
-                        .iter()
-                        .find(|x| x.binding == e.binding)
-                        .ok_or("unknown binding; fix: match the layout")?
-                        .kind;
+                    let kind = expected
+                        .get(&e.binding)
+                        .ok_or("unknown binding; fix: match the layout")?;
                     match (&e.resource, kind) {
                         (
                             BindingResource::Buffer(b, o, s),
@@ -754,6 +761,7 @@ impl Validator<'_> {
                         )?;
                     }
                 }
+                let mut reads = BTreeSet::new();
                 for h in &p.reads {
                     let d = self.table.texture(h)?;
                     require(
@@ -764,6 +772,7 @@ impl Validator<'_> {
                         !writes.contains(&h.index),
                         "pass samples what it writes; fix: use separate input and attachment textures",
                     )?;
+                    reads.insert(*h);
                 }
                 for a in &p.colors {
                     if let ColorLoad::Clear(values) = a.load {
@@ -784,6 +793,7 @@ impl Validator<'_> {
                     )?;
                 }
                 self.pass = Some(p.clone());
+                self.pass_reads = reads;
                 self.constant = false;
                 self.pipeline = None;
                 self.groups.clear();
@@ -867,7 +877,10 @@ impl Validator<'_> {
                     "ungranted IndirectFirstInstance; fix: request capability for unchecked indirect arguments",
                 )?;
             }
-            EndRenderPass => self.pass = None,
+            EndRenderPass => {
+                self.pass = None;
+                self.pass_reads.clear();
+            }
             CopyTexture {
                 source,
                 region: r,
@@ -1043,7 +1056,7 @@ impl Validator<'_> {
                     BindingResource::Texture(v) => {
                         let t = self.table.view(v)?;
                         require(
-                            pass.reads.contains(&t),
+                            self.pass_reads.contains(&t),
                             "undeclared sampled texture; fix: add texture to pass reads",
                         )?;
                     }

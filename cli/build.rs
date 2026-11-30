@@ -66,6 +66,8 @@ struct Row {
     hosts: Vec<String>,
     #[serde(default)]
     engine: bool,
+    #[serde(default)]
+    host_optional: bool,
     target: Option<Target>,
     #[serde(default)]
     flags: Vec<Flag>,
@@ -117,7 +119,7 @@ fn main() {
         let _ = writeln!(
             ops,
             "    OpSpec {{\n        verb: {:?},\n        summary: {:?},\n        description: {:?},\n        \
-             handler: {},\n        hosts: &{:?},\n        engine: {},\n        target: {target},\n        flags: &[{}],\n        \
+             handler: {},\n        hosts: &{:?},\n        engine: {},\n        host_optional: {},\n        target: {target},\n        flags: &[{}],\n        \
              args: &[{}],\n        side_effects: &[{}],\n        progress: Progress::{},\n        cancellation: Cancellation::{},\n        \
              refusals: &[{}],\n        output: {:?},\n        refused: {:?},\n    }},",
             row.verb,
@@ -126,6 +128,7 @@ fn main() {
             row.handler,
             row.hosts,
             row.engine,
+            row.host_optional,
             flags(&row.flags),
             row.args.iter().map(|a| format!(
                 "ArgSpec {{ name: {:?}, kind: ArgKind::{}, required: {}, positional: {}, help: {:?}, range: {:?} }}",
@@ -209,6 +212,11 @@ fn check_row(
                 "{at}: host `{host}` is not in the table's `hosts`"
             ));
         }
+    }
+    if row.host_optional && (row.engine || row.hosts.is_empty()) {
+        fail(&format!(
+            "{at}: `host_optional` requires at least one host and cannot combine with `engine`"
+        ));
     }
     let mut own = BTreeSet::new();
     for flag in &row.flags {

@@ -668,8 +668,11 @@ pub(crate) fn split(
         }
         if let Some(code) = script {
             carries_timers |= !timers.is_empty();
-            // A dynamic URL prelude already installs the rule.
-            let needs_cover = joined && !document.covered && !dynamic_url;
+            // A dynamic URL prelude or split paint sheet already installs pane visibility rules.
+            let needs_cover = joined
+                && !document.covered
+                && !dynamic_url
+                && !(census.fragment.is_none() && crate::routes::split::selected(plan));
             cold_documents.push((file.clone(), activation, code, source, needs_cover));
         } else {
             files.insert(file.clone(), format!("{before}{after}").into_bytes());
@@ -1026,7 +1029,7 @@ fn false_gate_slots(
 const LOADER: &str = include_str!("region-loader.js");
 const PRESS_LOADER: &str = include_str!("region-press.js");
 fn quote_rows(rows: &[[serde_json::Value; 3]]) -> String {
-    serde_json::to_string(rows).unwrap().replace('<', "\\u003c")
+    crate::sanitize::escape_inline_script(&serde_json::to_string(rows).unwrap())
 }
 
 struct PressRows {
@@ -1067,9 +1070,7 @@ fn press_rows(plan: &Plan, templates: &BTreeMap<String, String>, redirects: bool
         rows.push([parts, address]);
     }
     let aliases = rows.len() > addresses.len();
-    let rows = serde_json::to_string(&rows)
-        .unwrap()
-        .replace('<', "\\u003c");
+    let rows = crate::sanitize::escape_inline_script(&serde_json::to_string(&rows).unwrap());
     PressRows {
         manifest: format!("{} rows={rows};", if redirects { "let" } else { "const" }),
         sources,
@@ -1197,27 +1198,8 @@ fn dynamic(
         .facts
         .authored_tab_keys
         .clone_from(&plan.facts.authored_tab_keys);
-    let mut prelude = if dynamic_url {
-        format!(
-            "{}const d=routeURL(location.pathname+location.search,true);const routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];let nav;",
-            crate::routes::prelude(plan, false)
-        )
-    } else {
-        let mut entry = String::new();
-        exact_runner::instance::value_json(&top(plan, runner)?, &mut entry);
-        let entry = entry.replace('<', "\\u003c");
-        let (opening, address) = if census.literal_regions {
-            (literal::opening(plan), "coldAddress.url")
-        } else {
-            (String::new(), "location.pathname+location.search")
-        };
-        format!(
-            "{opening}const routeEntry={entry};routeEntry[2]={address};const routeTop=()=>routeEntry;let nav;"
-        )
-    };
-    prelude.push_str(&crate::admission::clock::cold_origin(plan, timers));
     cold_plan.facts.cold_region = Some(crate::plan::ColdRegion {
-        prelude,
+        prelude: String::new(),
         has_url: dynamic_url || census.literal_regions,
         slots: Vec::new(),
     });
@@ -1231,13 +1213,44 @@ fn dynamic(
             }
         }
     }
+    let has_url = dynamic_url
+        || lowered
+            .iter()
+            .any(|&code| crate::url_inputs::reads(&cold_plan, code, false).is_some());
+    // A literal region reads its address from its own opening, as its entry.
+    let mut prelude = if dynamic_url || has_url && !census.literal_regions {
+        format!(
+            "{}let d;try{{d=routeURL(location.pathname+location.search,true);}}catch(refusal){{r.textContent=JSON.stringify(refusal);return;}}const routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];let nav;",
+            crate::routes::prelude(
+                plan,
+                false,
+                census.fragment.is_none() && crate::routes::split::selected(plan),
+            )
+        )
+    } else {
+        let mut entry = String::new();
+        exact_runner::instance::value_json(&top(plan, runner)?, &mut entry);
+        let entry = crate::sanitize::escape_inline_script(&entry);
+        if census.literal_regions {
+            format!(
+                "{}const routeEntry={entry};routeEntry[2]=coldAddress.url;const routeTop=()=>routeEntry;let nav;",
+                literal::opening(plan)
+            )
+        } else {
+            format!("const routeEntry={entry};const routeTop=()=>routeEntry;let nav;")
+        }
+    };
+    prelude.push_str(&crate::admission::clock::cold_origin(plan, timers));
     let reached = active::walk(&cold_plan, lowered)
         .into_iter()
         .filter(|i| matches!(i.op, Opcode::LoadSlot | Opcode::StoreSlot))
         .map(|i| i.args[0] as u32)
         .filter(|id| Some(exact_plan::SlotsId(*id)) != plan.router)
         .collect::<BTreeSet<_>>();
-    cold_plan.facts.cold_region.as_mut().unwrap().slots = reached.into_iter().collect();
+    let cold = cold_plan.facts.cold_region.as_mut().unwrap();
+    cold.prelude = prelude;
+    cold.has_url = has_url || census.literal_regions;
+    cold.slots = reached.into_iter().collect();
     let mut local = Census::default();
     local.length_stops = census.length_stops.clone();
     local.title.clone_from(&census.title);
@@ -1432,67 +1445,9 @@ fn seeded_region_loader_refuses_missing_and_duplicate_hooks() {
     }
 }
 
-#[test]
-fn seeded_final_continuation_checks_omitted_identifiers() {
-    let definition = "const view=()=>[]";
-    for (snippet, helper) in [
-        ("deliver?.();", Some("deliver")),
-        ("const f=deliver;f();", Some("deliver")),
-        ("const f=`before${deliver}after`;", Some("deliver")),
-        ("routeGates();", Some("routeGates")),
-        ("release();", Some("release")),
-        ("schedule();", Some("schedule")),
-        ("send();", Some("send")),
-        ("/* deliver(); */ // routeGates();\n", None),
-        ("const text='deliver(';const re=/deliver/;", None),
-        ("const f=carried.deliver;const g=carried?.deliver;", None),
-        ("function routePop(){const release=()=>{};release();}", None),
-        (
-            "function routePop(){const release=()=>{};release();}release();",
-            Some("release"),
-        ),
-    ] {
-        let start = crate::expr::SCRIPT_START.len();
-        let script = format!(
-            "{}{definition};{snippet}{}",
-            crate::expr::SCRIPT_START,
-            "})();</script>"
-        );
-        let document = Document {
-            shape_bytes: 0,
-            activation: 0..script.len(),
-            view: start + "const view=".len()..start + definition.len(),
-            edits: Vec::new(),
-            sites: BTreeMap::new(),
-            covered: false,
-            pattern_shell: false,
-        };
-        let result = continuation(
-            &script,
-            &document,
-            definition,
-            "",
-            Handoff {
-                literal_build: false,
-                redirects: false,
-                timers: false,
-                covering: false,
-                keep_covering: false,
-            },
-            true,
-        );
-        if let Some(helper) = helper {
-            let diagnostic = result.expect_err(snippet);
-            assert!(
-                diagnostic.contains(&format!("omitted {helper};")),
-                "{diagnostic}"
-            );
-            println!("final continuation refuses {snippet}");
-        } else {
-            assert!(result.is_ok(), "{snippet}: {result:?}");
-        }
-    }
-}
+#[cfg(test)]
+#[path = "regions_continuation_tests.rs"]
+mod continuation_tests;
 
 #[cfg(test)]
 #[path = "regions_tests.rs"]

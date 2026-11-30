@@ -4,7 +4,7 @@
 use crate::column::Column;
 use crate::component::Stored;
 use crate::holds::TERMS;
-use crate::page::offset_of;
+use crate::page::{offset_of, Kind};
 use crate::query::{Cursor, Fetch, Query, Term};
 use crate::work::Fault;
 
@@ -103,15 +103,18 @@ impl<Q: Dense> Query<'_, Q> {
     pub fn for_each_run(&mut self, mut each: impl FnMut(u32, Q::Slices<'_>)) {
         let store = self.store();
         let mut cursor = self.cursor(true);
+        cursor.written().for_each(Column::close_writes);
         let early = cursor.work.fault(Fault::DenseRevisionFirst);
         let mut publish = Publish {
             cursor: cursor.clone(),
             pages: 0,
+            all_full: true,
             revision: early.then(|| store.mark().0),
         };
         #[cfg(debug_assertions)]
         if let Some(seed) = cursor.work.permuted() {
             if !cursor.work.fault(Fault::DenseKeepsOrder) {
+                publish.all_full = false;
                 return cursor.lend_permuted::<Q>(seed, &mut publish.pages, &mut each);
             }
         }
@@ -120,14 +123,23 @@ impl<Q: Dense> Query<'_, Q> {
             if !(cursor.enter(page, false) && cursor.page_words(&mut words)) {
                 continue;
             }
+            if page != publish.pages || !words[..cursor.words].iter().all(|w| *w == !0) {
+                publish.all_full = false;
+            }
             publish.pages = page + 1;
             cursor.lend(page);
             // SAFETY: each run is of rows `matching` named in the page `enter`
             // accepted, so present in every term; the query's holds are live,
             // whole on each written column, and `lend` made its page this store's.
-            runs(&words[..cursor.words], |start, len| unsafe {
-                cursor.call::<Q>(start, len, &mut each)
-            });
+            if cursor.has_alt() {
+                runs(&words[..cursor.words], |start, len| unsafe {
+                    cursor.call_mixed::<Q>(start, len, &mut each)
+                });
+            } else {
+                runs(&words[..cursor.words], |start, len| unsafe {
+                    cursor.call::<Q>(&cursor.pages, start, len, &mut each)
+                });
+            }
             if cursor.work.fault(Fault::DenseHashAfter) {
                 cursor.written().for_each(|column| column.unhash(page));
             }
@@ -181,11 +193,17 @@ impl Cursor<'_> {
         }
     }
 
+    #[inline(always)]
+    fn has_alt(&self) -> bool {
+        (0..self.plan.len).any(|i| !self.alt_pages[i].is_null())
+    }
+
     /// # Safety
     /// As [`Dense::slices`].
     #[inline(always)]
     unsafe fn call<Q: Dense>(
         &self,
+        pages: &[*mut u8; TERMS],
         start: usize,
         len: usize,
         each: &mut impl FnMut(u32, Q::Slices<'_>),
@@ -197,7 +215,50 @@ impl Cursor<'_> {
         #[cfg(debug_assertions)]
         let _closing = Closing(self, first, len);
         if len > 0 {
-            each(first, Q::slices(&self.pages, start, len));
+            each(first, Q::slices(pages, start, len));
+        }
+    }
+
+    /// Splits a run on a mixed page where a fallback read term switches between
+    /// its own page and its fallback page.
+    ///
+    /// # Safety
+    /// As [`Dense::slices`], with at least one non-null entry in `self.alt_pages`.
+    #[cold]
+    unsafe fn call_mixed<Q: Dense>(
+        &self,
+        start: usize,
+        len: usize,
+        each: &mut impl FnMut(u32, Q::Slices<'_>),
+    ) {
+        let (mut at, end) = (start, start + len);
+        while at < end {
+            let mut pages = self.pages;
+            let mut primary_mask = 0u8;
+            for (i, page) in pages.iter_mut().enumerate().take(self.plan.len) {
+                if !self.alt_pages[i].is_null() {
+                    let primary = Kind::mask(self.pages[i])[at / 64].get() >> (at % 64) & 1 != 0;
+                    if primary {
+                        primary_mask |= 1 << i;
+                    } else {
+                        *page = self.alt_pages[i];
+                    }
+                }
+            }
+            let mut next = at + 1;
+            while next < end {
+                let same = (0..self.plan.len).all(|i| {
+                    self.alt_pages[i].is_null()
+                        || (Kind::mask(self.pages[i])[next / 64].get() >> (next % 64) & 1 != 0)
+                            == (primary_mask >> i & 1 != 0)
+                });
+                if !same {
+                    break;
+                }
+                next += 1;
+            }
+            self.call::<Q>(&pages, at, next - at, each);
+            at = next;
         }
     }
 
@@ -220,9 +281,14 @@ impl Cursor<'_> {
                 self.lend(page);
                 entered = page;
             }
+            let row = index as usize & ((1 << self.shift) - 1);
             // SAFETY: `shuffled` found the row in this page's presence words, and
             // the page of each written column was lent.
-            unsafe { self.call::<Q>(index as usize & ((1 << self.shift) - 1), 1, each) };
+            if self.has_alt() {
+                unsafe { self.call_mixed::<Q>(row, 1, each) };
+            } else {
+                unsafe { self.call::<Q>(&self.pages, row, 1, each) };
+            }
         }
     }
 }
@@ -245,6 +311,7 @@ impl Drop for Closing<'_, '_> {
 struct Publish<'q> {
     cursor: Cursor<'q>,
     pages: usize,
+    all_full: bool,
     revision: Option<u64>,
 }
 
@@ -258,6 +325,17 @@ impl Drop for Publish<'_> {
             None if self.pages > 0 => first.shared.advance(),
             None => return,
         };
+        let work = first.work();
+        if self.all_full
+            && !work.fault(Fault::DenseMarkEachRow)
+            && !work.fault(Fault::DenseSkipLastRow)
+            && !work.fault(Fault::MatchDropsRow)
+        {
+            self.cursor
+                .written()
+                .for_each(|column| column.publish_full(self.pages, revision));
+            return;
+        }
         let (cursor, mut words) = (&mut self.cursor, [0u64; 8]);
         for page in cursor.first_page..self.pages {
             if cursor.enter(page, false) && cursor.page_words(&mut words) {

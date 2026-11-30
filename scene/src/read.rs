@@ -400,7 +400,7 @@ impl Snapshot {
         let scrolls = n.flags & flag::SCROLLS != 0;
         // A ClipRect bounds descendants only, in the owner's box before its own offset (R16).
         let open = |(c, _): &(ClipRect, String)| within(ox + c.x, oy + c.y, c.width, c.height);
-        if self.row(id).is_none_or(open) && (!scrolls || within(ox, oy, n.width, n.height)) {
+        if self.row(id).is_none_or(open) {
             let (sx, sy) = if scrolls { offset(id) } else { (0., 0.) };
             let mut hits = self.ordered_children(id).into_iter().rev().filter_map(|c| {
                 self.hit_in(

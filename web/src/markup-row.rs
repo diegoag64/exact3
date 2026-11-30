@@ -420,7 +420,7 @@ pub(crate) fn tables(census: &mut Census) -> String {
     selected
         .into_iter()
         .map(|region| {
-            let rows = bake.subjects[&region].replace('<', "\\u003c");
+            let rows = crate::sanitize::escape_inline_script(&bake.subjects[&region]);
             format!("const rowMarkdown{region}={rows};")
         })
         .collect()

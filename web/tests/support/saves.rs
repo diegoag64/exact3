@@ -533,14 +533,24 @@ fn cases(t: &mut Trace, s: &Scenario) {
             t.frame("Dropped", None);
         }
         name if name.starts_with("composition") => {
+            // A composition postpones writes, not hearing: the `input` reader is
+            // told each change of the text and nothing twice (LLP 1172.011.000 §4).
+            fn hear(t: &mut Trace, text: &str) {
+                t.runner.act("edit", vec![Value::str(text)]).unwrap();
+                let key = t.runner.kernel().find_first_by_test_id("title").unwrap();
+                let bound = t.runner.kernel().node_by_key(key).unwrap();
+                t.input = bound.props.str(PropId::Value).unwrap().into();
+            }
             t.act("save");
             for repeat in 0..2 {
+                let before = t.input.clone();
                 for (event, value) in [
                     ("compositionstart", ""),
                     ("marked", "に"),
                     ("marked", "日本"),
                 ] {
                     if event == "marked" {
+                        hear(t, value);
                         t.marked = Some(value.into());
                         t.selection = json!([
                             value.encode_utf16().count(),
@@ -557,25 +567,14 @@ fn cases(t: &mut Trace, s: &Scenario) {
                     t.answer("PATCH", 200);
                     t.land();
                 }
+                // A cancellation leaves the text the composition began with, and that is an edit.
                 let cancelled = name == "composition-cancel";
                 let text = if cancelled {
-                    t.input.clone()
+                    before
                 } else {
                     "日本語".into()
                 };
-                if !cancelled {
-                    t.runner.act("edit", vec![Value::str(&text)]).unwrap();
-                }
-                let key = t.runner.kernel().find_first_by_test_id("title").unwrap();
-                t.input = t
-                    .runner
-                    .kernel()
-                    .node_by_key(key)
-                    .unwrap()
-                    .props
-                    .str(PropId::Value)
-                    .unwrap()
-                    .into();
+                hear(t, &text);
                 t.marked = None;
                 t.selection = json!([
                     t.input.encode_utf16().count(),

@@ -94,7 +94,7 @@ pub(crate) fn check_gate(
     }
     if let Some(key) = key {
         match infer(key, scope, shapes) {
-            Ok(Ty::String | Ty::Enum(_) | Ty::Number | Ty::Bool | Ty::Unknown) => {}
+            Ok(Ty::String | Ty::Enum(_) | Ty::Id(..) | Ty::Number | Ty::Bool | Ty::Unknown) => {}
             Ok(ty) => sink.push(TypeError {
                 id: "type-task-key",
                 message: format!(

@@ -124,7 +124,6 @@ fn indexes(runs: Vec<(u32, u32)>) -> impl Iterator<Item = u32> {
 /// Walks two saved columns row by row.
 fn rows(a: &[u8], b: &[u8], shape: &Shape) -> Result<Option<Row>, DecodeError> {
     let ((runs_a, mut ra), (runs_b, mut rb)) = (runs(a)?, runs(b)?);
-    let (mut ia, mut ib) = (indexes(runs_a).peekable(), indexes(runs_b).peekable());
     let only = |index: u32, in_a: bool| {
         let (here, there) = ("present".to_string(), "absent".to_string());
         match in_a {
@@ -132,6 +131,29 @@ fn rows(a: &[u8], b: &[u8], shape: &Shape) -> Result<Option<Row>, DecodeError> {
             false => Ok(Some((index, Vec::new(), there, here))),
         }
     };
+    if shape.least() == 0 {
+        let spans = |runs: Vec<(u32, u32)>| {
+            runs.into_iter()
+                .filter(|&(_, len)| len > 0)
+                .map(|(start, len)| (start, start.saturating_add(len)))
+        };
+        let (mut ia, mut ib) = (spans(runs_a), spans(runs_b));
+        let (mut cur_a, mut cur_b) = (ia.next(), ib.next());
+        loop {
+            match (cur_a, cur_b) {
+                (None, None) => return Ok(None),
+                (Some((sa, _)), None) => return only(sa, true),
+                (None, Some((sb, _))) => return only(sb, false),
+                (Some((sa, ea)), Some((sb, eb))) if sa == sb => {
+                    let end = ea.min(eb);
+                    cur_a = if end < ea { Some((end, ea)) } else { ia.next() };
+                    cur_b = if end < eb { Some((end, eb)) } else { ib.next() };
+                }
+                (Some((sa, _)), Some((sb, _))) => return only(sa.min(sb), sa < sb),
+            }
+        }
+    }
+    let (mut ia, mut ib) = (indexes(runs_a).peekable(), indexes(runs_b).peekable());
     loop {
         match (ia.peek().copied(), ib.peek().copied()) {
             (None, None) => return Ok(None),
@@ -154,8 +176,14 @@ fn rows(a: &[u8], b: &[u8], shape: &Shape) -> Result<Option<Row>, DecodeError> {
 fn allocator<'a>(r: &mut Reader<'a>) -> Result<(&'a [u8], &'a [u8]), DecodeError> {
     let (runs, rows) = runs(r.rest())?;
     let head = r.rest().len() - rows.rest().len();
-    let generations: usize = runs.iter().map(|run| run.1 as usize * 4).sum();
-    Ok((r.take(head + generations)?, r.rest()))
+    let total = runs.iter().try_fold(head, |acc, &(_, len)| {
+        usize::try_from(len)
+            .ok()
+            .and_then(|n| n.checked_mul(4))
+            .and_then(|bytes| acc.checked_add(bytes))
+            .ok_or(DecodeError::End { at: r.position() })
+    })?;
+    Ok((r.take(total)?, r.rest()))
 }
 
 /// The generation of an index, read from a save's allocator.
@@ -398,15 +426,35 @@ impl crate::Sim {
     }
 }
 
+fn charge(hollow: &mut u64, n: u64, at: usize) -> Result<(), DecodeError> {
+    *hollow = hollow.checked_sub(n).ok_or(DecodeError::Invalid {
+        at,
+        what: "a count the bytes that remain can hold",
+    })?;
+    Ok(())
+}
+
 fn resource_difference(
     shape: &Shape,
     a: &mut Reader,
     b: &mut Reader,
     path: &mut Vec<u32>,
 ) -> Result<Option<(String, String)>, DecodeError> {
+    let (mut hollow_a, mut hollow_b) = (a.rest().len() as u64, b.rest().len() as u64);
+    resource_difference_with(shape, a, b, path, &mut hollow_a, &mut hollow_b)
+}
+
+fn resource_difference_with(
+    shape: &Shape,
+    a: &mut Reader,
+    b: &mut Reader,
+    path: &mut Vec<u32>,
+    hollow_a: &mut u64,
+    hollow_b: &mut u64,
+) -> Result<Option<(String, String)>, DecodeError> {
     match shape {
         Shape::Option(item) => match (a.bool()?, b.bool()?) {
-            (true, true) => resource_difference(item, a, b, path),
+            (true, true) => resource_difference_with(item, a, b, path, hollow_a, hollow_b),
             (false, false) => Ok(None),
             (x, y) => Ok(Some((
                 if x { "some" } else { "none" }.into(),
@@ -414,13 +462,25 @@ fn resource_difference(
             ))),
         },
         Shape::Record(record) if record.id == crate::paged::MAP_ID => {
-            let Shape::Seq(item, _) = &record.fields[0].shape else {
-                unreachable!()
+            let Some(Shape::Seq(item, _)) = record.fields.first().map(|f| &f.shape) else {
+                return shape.first_difference(a, b, path);
             };
             let Shape::Record(entry) = &**item else {
-                unreachable!()
+                return shape.first_difference(a, b, path);
             };
+            if entry.fields.len() < 2 {
+                return shape.first_difference(a, b, path);
+            }
+            let (at_a, at_b) = (a.position(), b.position());
             let (n, m) = (a.count()?, b.count()?);
+            if item.least() == 0 {
+                if n > 0 {
+                    charge(hollow_a, n as u64, at_a)?;
+                }
+                if m > 0 {
+                    charge(hollow_b, m as u64, at_b)?;
+                }
+            }
             for i in 0..n.max(m) {
                 let key = |r: &mut Reader| -> Result<String, DecodeError> {
                     let mut text = String::new();
@@ -436,9 +496,14 @@ fn resource_difference(
                     )));
                 }
                 path.extend([0, i as u32, 1]);
-                if let Some((left, right)) =
-                    resource_difference(&entry.fields[1].shape, a, b, path)?
-                {
+                if let Some((left, right)) = resource_difference_with(
+                    &entry.fields[1].shape,
+                    a,
+                    b,
+                    path,
+                    hollow_a,
+                    hollow_b,
+                )? {
                     return Ok(Some((
                         format!("key {}: {left}", x.unwrap()),
                         format!("key {}: {right}", y.unwrap()),
@@ -449,7 +514,16 @@ fn resource_difference(
             Ok(None)
         }
         Shape::Seq(item, _) => {
+            let (at_a, at_b) = (a.position(), b.position());
             let (n, m) = (a.count()?, b.count()?);
+            if item.least() == 0 {
+                if n > 0 {
+                    charge(hollow_a, n as u64, at_a)?;
+                }
+                if m > 0 {
+                    charge(hollow_b, m as u64, at_b)?;
+                }
+            }
             for i in 0..n.max(m) {
                 path.push(i as u32);
                 if i >= n || i >= m {
@@ -458,7 +532,23 @@ fn resource_difference(
                         if i < m { "present" } else { "absent" }.into(),
                     )));
                 }
-                if let Some(found) = resource_difference(item, a, b, path)? {
+                if let Some(found) = resource_difference_with(item, a, b, path, hollow_a, hollow_b)?
+                {
+                    return Ok(Some(found));
+                }
+                path.pop();
+            }
+            Ok(None)
+        }
+        Shape::Array(item, n) => {
+            if *n > 0 && item.least() == 0 {
+                charge(hollow_a, u64::from(*n), a.position())?;
+                charge(hollow_b, u64::from(*n), b.position())?;
+            }
+            for i in 0..*n {
+                path.push(i);
+                if let Some(found) = resource_difference_with(item, a, b, path, hollow_a, hollow_b)?
+                {
                     return Ok(Some(found));
                 }
                 path.pop();
@@ -468,7 +558,9 @@ fn resource_difference(
         Shape::Record(record) => {
             for field in &record.fields {
                 path.push(field.tag);
-                if let Some(found) = resource_difference(&field.shape, a, b, path)? {
+                if let Some(found) =
+                    resource_difference_with(&field.shape, a, b, path, hollow_a, hollow_b)?
+                {
                     return Ok(Some(found));
                 }
                 path.pop();

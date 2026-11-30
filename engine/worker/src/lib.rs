@@ -57,6 +57,7 @@ struct State<C> {
     active: Option<Sequence>,
     stopping: bool,
     notified: bool,
+    pending_revision: bool,
     url: Option<String>,
     published: Published<C>,
     #[cfg(test)]
@@ -85,7 +86,12 @@ impl<C> Mailbox<C> {
         s.notified = false;
         #[cfg(test)]
         tests::after_drain(&mut s);
-        std::mem::take(&mut s.published)
+        let occupied = !matches!(s.published.revision, Ok(None));
+        let published = std::mem::take(&mut s.published);
+        if occupied && s.pending_revision && s.queue.is_empty() {
+            self.shared.ready.notify_one();
+        }
+        published
     }
     /// Last canonical URL; `None` means construction has not published yet.
     pub fn url(&self) -> Option<String> {
@@ -93,10 +99,12 @@ impl<C> Mailbox<C> {
     }
     /// Taking individual fields does not rearm the wake: finish each host turn with `drain`.
     pub fn take_revision(&self) -> Result<Option<Revision>, String> {
-        std::mem::replace(
-            &mut self.shared.state.lock().unwrap().published.revision,
-            Ok(None),
-        )
+        let mut s = self.shared.state.lock().unwrap();
+        let revision = std::mem::replace(&mut s.published.revision, Ok(None));
+        if !matches!(revision, Ok(None)) && s.pending_revision && s.queue.is_empty() {
+            self.shared.ready.notify_one();
+        }
+        revision
     }
     pub fn take_work(&self) -> Vec<Work<C>> {
         std::mem::take(&mut self.shared.state.lock().unwrap().published.work)
@@ -173,6 +181,7 @@ where
                 active: None,
                 stopping: false,
                 notified: false,
+                pending_revision: false,
                 url: None,
                 published: Published::default(),
                 #[cfg(test)]
@@ -188,18 +197,29 @@ where
                     let mut e = construct();
                     publish(&thread, &mut e, None, &wake);
                     loop {
-                        let (sequence, call) = {
+                        let next = {
                             let mut s = thread.state.lock().unwrap();
-                            while s.queue.is_empty() && !s.stopping {
+                            while s.queue.is_empty()
+                                && !(s.pending_revision && matches!(s.published.revision, Ok(None)))
+                                && !s.stopping
+                            {
                                 s = thread.ready.wait(s).unwrap();
                             }
                             if s.stopping {
                                 break;
                             }
-                            let item = s.queue.pop_front().unwrap();
-                            s.active = (item.0 != 0).then_some(item.0);
-                            thread.ready.notify_all();
-                            item
+                            if let Some(item) = s.queue.pop_front() {
+                                s.active = (item.0 != 0).then_some(item.0);
+                                thread.ready.notify_all();
+                                Some(item)
+                            } else {
+                                s.pending_revision = false;
+                                None
+                            }
+                        };
+                        let Some((sequence, call)) = next else {
+                            publish(&thread, &mut e, None, &wake);
+                            continue;
                         };
                         let verdict = match call {
                             Call::Post(event, arrival) => {
@@ -365,10 +385,21 @@ fn publish<E: Engine>(
     notification: Option<Notification>,
     wake: &impl Fn(),
 ) {
-    // Queued calls coalesce before a take; an unread handover keeps its slot.
+    // Queued calls coalesce before a take; an unread handover keeps its slot and
+    // marks pending_revision so draining the occupied slot wakes a deferred take.
     let take = {
-        let s = shared.state.lock().unwrap();
-        s.queue.is_empty() && matches!(s.published.revision, Ok(None))
+        let mut s = shared.state.lock().unwrap();
+        if s.queue.is_empty() {
+            if matches!(s.published.revision, Ok(None)) {
+                s.pending_revision = false;
+                true
+            } else {
+                s.pending_revision = true;
+                false
+            }
+        } else {
+            false
+        }
     };
     let revision = if take { e.take_revision() } else { Ok(None) };
     let work = e.take_work();

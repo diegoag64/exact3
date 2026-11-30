@@ -80,92 +80,23 @@ def bootstrap(s, url, *args):
     return command(BINS / "exact-bootstrap", s.app, url, s.cache, "--", *args, env=s.env)
 
 
-def refused_after_deadline(s, folder):
-    real = shutil.which("curl")
-    downloader, finished = (Path(folder) / name for name in ("curl", "curl-finished"))
-    downloader.write_text(f"#!{sys.executable}\n" + f"""
-import os, signal, subprocess, sys
-from pathlib import Path
-parent = os.getppid()
-status = subprocess.run([{real!r}, *sys.argv[1:]]).returncode
-if parent == 1 or os.getppid() != parent:
-    sys.exit(status)
-os.kill(parent, signal.SIGSTOP)
-marker = Path({str(finished)!r})
-staged = marker.with_suffix(".tmp")
-staged.write_text(f"{{os.getpid()}} {{status}}")
-staged.replace(marker)
-sys.exit(status)
-""")
-    downloader.chmod(0o700)
-    env = dict(s.env, PATH=folder + os.pathsep + s.env["PATH"], EXACT_TOOLCHAIN_FETCH_TIMEOUT_MS="1000")
-    argv = [BINS / "exact", "update", "--json"]
-    with subprocess.Popen(argv, cwd=s.app, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as client:
-        try:
-            until = time.monotonic() + 10
-            while not finished.exists():
-                assert client.poll() is None and time.monotonic() < until, "curl did not stop the client"
-                time.sleep(0.01)
-            pid, status = finished.read_text().split()
-            assert status == "7", f"curl reported {status} for the refused connection"
-            while subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip()[:1] not in ("", "Z"):
-                assert time.monotonic() < until, "curl did not exit"
-                time.sleep(0.01)
-            time.sleep(1)  # Let the operation deadline expire while its caller is stopped.
-        finally:
-            if client.poll() is None:
-                client.send_signal(signal.SIGCONT)
-            try:
-                stdout, stderr = client.communicate(timeout=10)
-            except subprocess.TimeoutExpired:
-                client.kill()
-                client.communicate()
-                raise
-    refused(subprocess.CompletedProcess(argv, client.returncode, stdout, stderr), "toolchain.origin-connection")
-
-
 class HttpsOrigin(unittest.TestCase):
-    def test_downloader_pins_http_version_and_redirect_protocol(self):
+    def test_embedded_client_ignores_path_curl_and_empty_path(self):
         with tempfile.TemporaryDirectory() as folder:
             s, _ = fresh(folder, (FIRST,))
             passed(s.publish(FIRST))
-            real = shutil.which("curl")
-            downloader, log = (Path(folder) / name for name in ("curl", "arguments"))
-            downloader.write_text(f"#!{sys.executable}\n" + f"""
-import json, os, sys
-with open({str(log)!r}, "w") as file:
-    json.dump(sys.argv[1:], file)
-os.execv({real!r}, [{real!r}, *sys.argv[1:]])
-""")
+            sentinel = Path(folder) / "curl-invoked"
+            downloader = Path(folder) / "curl"
+            downloader.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(sentinel)!r}).write_text('bad')\n")
             downloader.chmod(0o700)
             with hosted(s) as server:
                 s.env["PATH"] = folder + os.pathsep + s.env["PATH"]
                 passed(s.update("--check"))
                 assert server.requests == ["/stream/head.json"]
-                args = json.loads(log.read_text())
-                assert "--http1.1" in args, "the downloader did not pin HTTP/1.1"
-                assert "--proto-redir" in args, "the downloader omitted the redirect protocol restriction"
-                assert args[args.index("--proto-redir") + 1] == args[args.index("--proto") + 1] == "=https"
-
-    def test_process_bounds_a_stuck_lookup(self):
-        with tempfile.TemporaryDirectory() as folder:
-            s, _ = fresh(folder, (FIRST,))
-            passed(s.publish(FIRST))
-            with hosted(s) as server:
-                downloader = Path(folder) / "curl"
-                downloader.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(1)\n")
-                downloader.chmod(0o700)
-                before = snapshot(s.app), snapshot(s.cache)
-                path = s.env["PATH"]
-                s.env.update(PATH=folder, EXACT_TOOLCHAIN_FETCH_TIMEOUT_MS="250")
-                started = time.monotonic()
-                result = s.update()
-                assert time.monotonic() - started < 0.9, "the updater waited for a stuck downloader"
-                refused(result, "toolchain.origin-timeout")
-                assert server.requests == [] and before == (snapshot(s.app), snapshot(s.cache))
-                s.env.update(PATH=path, EXACT_TOOLCHAIN_FETCH_TIMEOUT_MS="1500")
+                assert not sentinel.exists(), "embedded HTTP/TLS client invoked external curl from PATH"
+                s.env["PATH"] = ""
                 passed(s.update("--check"))
-                assert server.requests == ["/stream/head.json"]
+                assert server.requests == ["/stream/head.json", "/stream/head.json"]
 
     def test_silent_and_dripping_tls_leave_the_app_unlocked(self):
         for drip in (False, True):
@@ -281,7 +212,6 @@ os.execv({real!r}, [{real!r}, *sys.argv[1:]])
                 s.env.pop("EXACT_TOOLCHAIN_FETCH_TIMEOUT_MS", None)
                 refused(s.update(), "toolchain.origin-connection")
                 refused(bootstrap(s, location, "update"), "toolchain.origin-connection")
-                refused_after_deadline(s, folder)
                 assert keep() == before
                 s.env["EXACT_TOOLCHAIN_ORIGIN"] = server.url
                 faults = (
@@ -319,11 +249,12 @@ os.execv({real!r}, [{real!r}, *sys.argv[1:]])
                 refused(command(BINS / "exact", "update", "--json", cwd=s.app, env=bad_tls),
                         "toolchain.origin-tls")
                 assert keep() == before
-                no_curl = dict(s.env, PATH="")
-                refused(command(BINS / "exact", "update", "--json", cwd=s.app, env=no_curl),
-                        "toolchain.origin-downloader")
-                assert keep() == before
-                assert update_result(s.update(), s.schema)["status"] == "updated"
+                # Embedded HTTP/TLS client works with empty PATH (no external curl dependency).
+                no_path = dict(s.env, PATH="")
+                assert update_result(
+                    command(BINS / "exact", "update", "--json", cwd=s.app, env=no_path),
+                    s.schema,
+                )["status"] == "updated"
 
     def test_timeout_is_for_the_whole_read(self):
         with tempfile.TemporaryDirectory() as folder:

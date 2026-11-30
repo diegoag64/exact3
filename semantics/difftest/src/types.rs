@@ -249,6 +249,14 @@ fn walk_expr(e: &mut Expr, role: Role, f: &mut dyn FnMut(&mut Expr, Role) -> boo
         Expr::Let { value, body, .. } => {
             walk_expr(value, Role::Plain, f) || walk_expr(body, Role::Plain, f)
         }
+        Expr::ParseId { expr, .. } => walk_expr(expr, Role::Plain, f),
+        Expr::EnumVariant { args, .. } => args.iter_mut().any(|a| walk_expr(a, Role::Plain, f)),
+        Expr::EnumMatch { subject, arms, .. } => {
+            walk_expr(subject, Role::Plain, f)
+                || arms
+                    .iter_mut()
+                    .any(|arm| walk_expr(&mut arm.body, Role::Plain, f))
+        }
     }
 }
 

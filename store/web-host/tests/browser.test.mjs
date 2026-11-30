@@ -714,3 +714,124 @@ test('the optional store fits its source and shipped byte ceilings, including se
   expect(() => mutant(text.replace(mutants[0][2], ''), 0)).toThrow('holds 0 times');
   expect(() => mutant(text + mutants[0][2], 0)).toThrow('holds 2 times');
 });
+
+test('namesOf refuses negative, fractional, and non-finite foreign filenames', async () => {
+  const {fileSystem} = await import('../file-layer.mjs');
+  const makeScope = initial => {
+    const entries = new Map(initial.map(name => [name, new Uint8Array(0)]));
+    let listCalls = 0;
+    const fileHandle = name => ({
+      kind: 'file',
+      async createSyncAccessHandle() {
+        return {
+          getSize: () => entries.get(name).byteLength,
+          read(out, {at}) { const b = entries.get(name); const n = Math.min(out.byteLength, Math.max(0, b.byteLength - at)); out.set(b.subarray(at, at + n)); return n; },
+          write(bytes, {at}) { const prev = entries.get(name); const next = new Uint8Array(Math.max(prev.byteLength, at + bytes.byteLength)); next.set(prev); next.set(bytes, at); entries.set(name, next); return bytes.byteLength; },
+          truncate(len) { entries.set(name, entries.get(name).slice(0, len)); },
+          flush() {}, close() {},
+        };
+      },
+    });
+    const dir = {
+      async *entries() { listCalls++; for (const name of entries.keys()) yield [name, fileHandle(name)]; },
+      async getFileHandle(name, opts) {
+        if (!entries.has(name)) {
+          if (!opts?.create) throw new DOMException('not found', 'NotFoundError');
+          entries.set(name, new Uint8Array(0));
+        }
+        return fileHandle(name);
+      },
+    };
+    const scope = {
+      FileSystemFileHandle: {prototype: {createSyncAccessHandle() {}}},
+      navigator: {storage: {getDirectory: async () => ({getDirectoryHandle: async () => dir}), persisted: async () => false, estimate: async () => ({quota: 1 << 24, usage: 0})}},
+    };
+    return {scope, entries, lists: () => listCalls};
+  };
+  const valid = ['0', '1', ...Array.from({length: 12}, (_, i) => `p${i}`)];
+  const invalid = ['-1', '0.5', '1.5', '-Infinity', 'p0.5', 'p11.5'];
+  for (const bad of invalid) {
+    // Alone in directory.
+    const alone = makeScope([bad]);
+    const filesAlone = await fileSystem(alone.scope)('store', Promise.resolve(12));
+    await expect(filesAlone.load(Promise.resolve(12))).rejects.toEqual({kind: 'NotAByteStore'});
+    // Alongside a complete set of valid store files.
+    const mixed = makeScope([...valid, bad]);
+    const filesMixed = await fileSystem(mixed.scope)('store', Promise.resolve(12));
+    await expect(filesMixed.load(Promise.resolve(12))).rejects.toEqual({kind: 'NotAByteStore'});
+    // Missing p11 alongside a bad name must be refused as NotAByteStore (not inflate found.size).
+    const partial = makeScope([...valid.slice(0, -1), bad]);
+    const filesPartial = await fileSystem(partial.scope)('store', Promise.resolve(12));
+    await expect(filesPartial.load(Promise.resolve(12))).rejects.toEqual({kind: 'NotAByteStore'});
+  }
+});
+
+test('store.wasm refuses overflowing 32-bit log entry length headers without trapping', async () => {
+  const {fileImports} = await import('../file-layer.mjs');
+  const crc32c = bytes => {
+    let crc = -1;
+    for (const byte of bytes) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (0x82f63b78 & -(crc & 1));
+    }
+    return ~crc >>> 0;
+  };
+  const makeHandles = () => {
+    const data = new Map(Array.from({length: 14}, (_, i) => [i, new Uint8Array(0)]));
+    const handles = new Map(Array.from({length: 14}, (_, i) => [i, {
+      getSize: () => data.get(i).byteLength,
+      read(out, {at}) { const b = data.get(i); const n = Math.min(out.byteLength, Math.max(0, b.byteLength - at)); out.set(b.subarray(at, at + n)); return n; },
+      write(bytes, {at}) { const prev = data.get(i); const next = new Uint8Array(Math.max(prev.byteLength, at + bytes.byteLength)); next.set(prev); next.set(bytes, at); data.set(i, next); return bytes.byteLength; },
+      truncate(len) { data.set(i, data.get(i).slice(0, len)); },
+      flush() {}, close() {},
+    }]));
+    return {data, files: {handles, first: [], info: {allowance: null}}};
+  };
+  const loadWasm = async (profile, getFiles) => {
+    const bytes = await Bun.file(product(profile)).arrayBuffer();
+    let wasm;
+    const view = (ptr, len) => new Uint8Array(wasm.memory.buffer, ptr >>> 0, len >>> 0);
+    const {instance} = await WebAssembly.instantiate(bytes, {
+      host: {...fileImports(getFiles, view), visit: () => 1},
+    });
+    wasm = instance.exports;
+    return wasm;
+  };
+  for (const profile of ['web', 'debug']) {
+    if (!await Bun.file(product(profile)).exists()) continue;
+    const {data, files} = makeHandles();
+    const wasm = await loadWasm(profile, () => files);
+    const s1 = wasm.session_new();
+    expect(wasm.open(s1, 1n)).toBe(0);
+    expect(wasm.close(s1)).toBe(0);
+    wasm.session_drop(s1);
+
+    // Append a valid-CRC record at log offset 4096 (pool file 2 offset 8192) with key=10, val=u32::MAX-1.
+    const p0 = data.get(2);
+    const firstUnit = p0.subarray(4096, 8192);
+    const previous = crc32c(firstUnit);
+    const record = new Uint8Array(28 + 14 + 4);
+    const dv = new DataView(record.buffer);
+    dv.setUint32(0, 14, true);
+    dv.setUint32(4, ~14 >>> 0, true);
+    dv.setBigUint64(8, 1n, true);
+    dv.setBigUint64(16, 0n, true);
+    dv.setUint32(24, previous, true);
+    dv.setUint16(28, 10, true);
+    dv.setUint32(30, 0xfffffffe, true);
+    record.fill(0x41, 34, 42);
+    dv.setUint32(42, crc32c(record.subarray(0, 42)), true);
+    const grown = new Uint8Array(8192 + record.byteLength);
+    grown.set(p0);
+    grown.set(record, 8192);
+    data.set(2, grown);
+
+    const s2 = wasm.session_new();
+    try {
+      // Tag 10 is CannotRecover; before the fix, wasm32 traps with RuntimeError: unreachable.
+      expect(wasm.open(s2, 1n)).toBe(10);
+    } finally {
+      wasm.session_drop(s2);
+    }
+  }
+});

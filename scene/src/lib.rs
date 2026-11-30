@@ -15,6 +15,8 @@ scene_headers!(C_HEADER, SWIFT, "");
 pub const ACCESSIBILITY_SWIFT: &str =
     include_str!(concat!(env!("OUT_DIR"), "/SceneAccessibility.swift"));
 pub mod access;
+mod canonical;
+pub use canonical::CanonicalProducer;
 #[cfg(all(not(exact_scene_colours), not(exact_canvas_images)))]
 mod paint;
 mod producer;

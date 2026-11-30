@@ -70,7 +70,7 @@ fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
         ("routed_href", include_str!("route-href.js").into()),
         (
             "fragment_href",
-            fragment_href(include_str!("route-href.js")).unwrap(),
+            crate::sanitize::fragment_href_runtime_js(&[]),
         ),
     ];
     let limits: toml::Value = crate::recorded::ratchets();

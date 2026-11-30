@@ -118,6 +118,77 @@ impl Answering for AppSources {
         });
         true
     }
+    fn canonical_source(
+        &self,
+        ticket_map: &BTreeMap<u64, u64>,
+        out: &mut Vec<u8>,
+        _opaque: &mut Vec<&'static str>,
+        boundary_violations: &mut Vec<&'static str>,
+    ) {
+        let AppSources {
+            token,
+            asked,
+            issued,
+            released,
+            landing,
+            landed,
+            refused,
+            finished,
+            #[cfg(exact_app_calls)]
+            keep_finished,
+            #[cfg(exact_app_calls)]
+            ticket_visits,
+        } = self;
+        let _ = (token, finished);
+        #[cfg(exact_app_calls)]
+        let _ = (keep_finished, ticket_visits);
+        if !asked.is_empty() || landing.is_some() || !landed.is_empty() {
+            boundary_violations.push("AppSources.inflight");
+        }
+        out.extend_from_slice(&(issued.len() as u64).to_le_bytes());
+        let mut live: Vec<(u64, &str, &str)> = issued
+            .iter()
+            .map(|(&t, (src, tgt))| {
+                (
+                    ticket_map.get(&t).copied().unwrap_or(t),
+                    src.as_str(),
+                    tgt.as_str(),
+                )
+            })
+            .collect();
+        live.sort_by_key(|(ct, _, _)| *ct);
+        for (ct, src, tgt) in live {
+            out.extend_from_slice(&ct.to_le_bytes());
+            out.extend_from_slice(&(src.len() as u64).to_le_bytes());
+            out.extend_from_slice(src.as_bytes());
+            out.extend_from_slice(&(tgt.len() as u64).to_le_bytes());
+            out.extend_from_slice(tgt.as_bytes());
+        }
+        out.extend_from_slice(&(released.len() as u64).to_le_bytes());
+        for call in released {
+            let raw_ticket = exact_engine_interim::Interim::info(&call.capability).ticket;
+            let ct = ticket_map.get(&raw_ticket).copied().unwrap_or(raw_ticket);
+            out.extend_from_slice(&ct.to_le_bytes());
+            out.extend_from_slice(&(call.target.len() as u64).to_le_bytes());
+            out.extend_from_slice(call.target.as_bytes());
+            out.extend_from_slice(&(call.source.len() as u64).to_le_bytes());
+            out.extend_from_slice(call.source.as_bytes());
+            out.extend_from_slice(&(call.args.len() as u64).to_le_bytes());
+            out.extend_from_slice(&call.args);
+        }
+        let mut live_refused: Vec<(u64, &str)> = refused
+            .iter()
+            .filter(|(t, _)| issued.contains_key(t))
+            .map(|(&t, why)| (ticket_map.get(&t).copied().unwrap_or(t), why.as_str()))
+            .collect();
+        live_refused.sort_by_key(|(ct, _)| *ct);
+        out.extend_from_slice(&(live_refused.len() as u64).to_le_bytes());
+        for (ct, why) in live_refused {
+            out.extend_from_slice(&ct.to_le_bytes());
+            out.extend_from_slice(&(why.len() as u64).to_le_bytes());
+            out.extend_from_slice(why.as_bytes());
+        }
+    }
     fn released(&mut self) -> Vec<Call<Capability>> {
         std::mem::take(&mut self.released)
     }
@@ -169,9 +240,10 @@ impl Answering for AppSources {
         self.landing = Some(landing);
         Ok(outcome)
     }
-    fn wrote(runner: &mut Runner<Self>, writes: &mut Vec<Write>) {
+    fn wrote(runner: &mut Runner<Self>, verdict: Verdict, writes: &mut Vec<Write>) {
+        runner.data().landing = None;
         let targets = std::mem::take(&mut runner.data().landed);
-        write_landed(runner, targets, writes);
+        write_landed(runner, verdict, targets, writes);
     }
 }
 
@@ -182,8 +254,20 @@ fn json(value: &Value) -> String {
 }
 
 #[inline(always)]
-fn write_landed<S: DataSource>(runner: &Runner<S>, targets: Vec<String>, writes: &mut Vec<Write>) {
+fn write_landed<S: DataSource>(
+    runner: &Runner<S>,
+    verdict: Verdict,
+    targets: Vec<String>,
+    writes: &mut Vec<Write>,
+) {
+    if verdict != Verdict::Accepted || targets.is_empty() {
+        return;
+    }
+    let failed = runner.failed_resources();
     for target in targets {
+        if failed.iter().any(|(name, _)| *name == target) {
+            continue;
+        }
         if let Some(value) = runner.resource(&target) {
             let value = json(value);
             writes.push(Write {

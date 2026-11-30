@@ -6,7 +6,7 @@ use exact_apple_session::{exact_session_run, Session};
 use exact_engine_api::ArmedDeadline;
 use exact_engine_api::Deadline;
 #[cfg(exact_apple_canvas)]
-use exact_engine_api::{Deadlines, Verdict};
+use exact_engine_api::{Deadlines, Engine, Verdict};
 #[cfg(any(not(target_os = "ios"), exact_apple_canvas))]
 use {
     exact_engine_api::Event,
@@ -144,6 +144,20 @@ pub unsafe extern "C" fn exact_canvas_deadline(
     true
 }
 
+#[cfg(exact_apple_canvas)]
+#[cfg(exact_canvas_seek)]
+fn run_canvas_turn(session: &mut Session) -> Result<(Verdict, bool), String> {
+    let settle = session.settler();
+    let loaded = session.engine()?;
+    let before = loaded.engine.next_turn_index();
+    let verdict = loaded.run();
+    let recorded = loaded.engine.next_turn_index() != before;
+    if recorded {
+        settle(loaded);
+    }
+    Ok((verdict, recorded))
+}
+
 /// # Safety
 /// Session is live and exclusive, the token is owned by the caller, and ran is writable.
 #[cfg(exact_apple_canvas)]
@@ -157,18 +171,44 @@ pub unsafe extern "C" fn exact_canvas_wake(
 ) -> bool {
     let session = &mut *raw.cast::<Session>();
     *ran = false;
-    match session
-        .engine()
-        .map(|e| e.engine.post_deadline(*token, now))
-    {
-        Ok(Verdict::Queued) => {
-            *ran = true;
-            exact_session_run(raw)
+    loop {
+        let (verdict, recorded) = match run_canvas_turn(session) {
+            Ok(step) => step,
+            Err(error) => return session.record(Err(error)),
+        };
+        *ran |= recorded;
+        match verdict {
+            Verdict::Idle => break,
+            Verdict::Accepted
+            | Verdict::Dropped
+            | Verdict::WrongSession
+            | Verdict::StaleGeneration
+            | Verdict::OwnerGone => {}
+            verdict => {
+                return session.record(Err(format!("turn {verdict:?}; inspect the engine record")));
+            }
         }
-        Ok(Verdict::WrongSession | Verdict::StaleGeneration | Verdict::OwnerGone) => true,
-        Ok(verdict) => session.record(Err(format!(
-            "wake {verdict:?}; inspect the clock input and queue"
-        ))),
+    }
+    let result = (|| {
+        let verdict = session.engine()?.engine.post_deadline(*token, now);
+        let verdict = if verdict == Verdict::Queued {
+            let (verdict, recorded) = run_canvas_turn(session)?;
+            *ran |= recorded;
+            verdict
+        } else {
+            verdict
+        };
+        match verdict {
+            Verdict::Accepted => Ok(true),
+            Verdict::WrongSession | Verdict::StaleGeneration | Verdict::OwnerGone => Ok(false),
+            verdict => Err(format!(
+                "wake {verdict:?}; inspect the clock input and queue"
+            )),
+        }
+    })();
+    match result {
+        Ok(false) => true,
+        Ok(true) => session.record(Ok(())),
         Err(error) => session.record(Err(error)),
     }
 }

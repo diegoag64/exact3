@@ -162,7 +162,7 @@ impl<C: ClockStorage> Answering for ReplyNow<C> {
     fn land(&mut self, _: &Plan, _: Ticket, _: Reply) -> Result<Outcome, String> {
         unreachable!("the fixture answers synchronously")
     }
-    fn wrote(_: &mut Runner<Self>, _: &mut Vec<Write>) {}
+    fn wrote(_: &mut Runner<Self>, _: Verdict, _: &mut Vec<Write>) {}
 }
 
 fn resume_held_press<C: ClockStorage>(development: bool, arrival: f64) {

@@ -1083,6 +1083,8 @@ fn face_counts(
                         *span,
                     );
                 }
+                let omitted = lower.without_inherited(attrs);
+                let attrs = omitted.as_deref().unwrap_or(attrs);
                 let class = lower.class_rows(attrs)?.map(|(_, rows)| rows).unwrap_or_default();
                 for a in class.iter().chain(attrs) {
                     if matches!(a.name.as_str(), "class" | "testId") { continue; }

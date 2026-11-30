@@ -3,7 +3,9 @@
 //! false claim's counterexample is replayed by a fresh session to the walk's state. Each
 //! check is a function; a `seeded_` test runs it on a seeded piece and must see it refuse.
 use exact_engine_api::Engine;
-use exact_session_verify::api::{Evidence, Fact, Merge, Outcome, Receipt, Walked};
+use exact_session_verify::api::{
+    CoverageOutcome, Evidence, ExecutionOutcome, Fact, Merge, Outcome, Receipt, Walked,
+};
 use exact_session_verify::{verify, Answers, Options, Seed};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -102,7 +104,10 @@ fn hello_holds_every_fact() {
 fn notes_reaches_each_route_and_names_each_control() {
     let r = receipt(&tree().join("apps/notes"), &Options::default());
     states_every_fact(&r).unwrap();
-    assert_eq!(r.verdict(), "verified (hostless): 8 held, 0 false, 2 unknown");
+    assert_eq!(r.execution(), ExecutionOutcome::ZeroDefects);
+    assert_eq!(r.coverage(), CoverageOutcome::Incomplete);
+    assert!(!r.exit_ok());
+    assert_eq!(r.verdict(), "incomplete (hostless): 8 held, 0 false, 2 unknown");
     let line = r.claim(Fact::Reachability).to_string();
     for route in [
         "notes by `open /`",
@@ -215,6 +220,22 @@ fn caltrain_claims(r: &Receipt) {
     assert!(requests.contains("needs a replayable failure-presentation test"), "{requests}");
     assert!(requests.contains("no active failure presentation"), "{requests}");
     assert!(!r.to_string().contains("unread scene"), "{r}");
+    assert!(!r.to_string().contains("vm-lowering: unknown"), "{r}");
+    for expected in ["chooseScheme writes only none", "the clock writes only nowMs"] {
+        let p = r
+            .properties()
+            .iter()
+            .find(|c| c.to_string().contains(expected))
+            .unwrap_or_else(|| panic!("missing caltrain frame property `{expected}`: {r}"));
+        assert!(
+            matches!(
+                p.outcome(),
+                Outcome::Held { evidence: Evidence::Checked(v) }
+                    if v.validator() == "contract-effect-footprint-frame"
+            ),
+            "caltrain frame property `{expected}` must earn Checked(frame): {p}"
+        );
+    }
 }
 
 /// A copy of Caltrain, whose `data` is the tree's data crate: building its carrier writes

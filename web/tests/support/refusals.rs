@@ -179,6 +179,7 @@ component App
 "#;
 
 /// The notes publication, whose opening press traps for note 1 after pushing its URL.
+/// A note's id is opaque, so the trap reads it as its text.
 fn routed() -> String {
     let notes = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes/app.contract");
     std::fs::read_to_string(notes)
@@ -186,12 +187,12 @@ fn routed() -> String {
         .replace("https://notes.example", "https://feed.example")
         .replace(" color=\"note.ink\"", "")
         .replace(
-            "  state draft = \"\"\n",
-            "  state draft = \"\"\n  state k = 0\n",
+            "  state draft = Draft.Clean\n",
+            "  state draft = Draft.Clean\n  state k = 0\n",
         )
         .replace(
-            "    nav = push(nav, path(\"note\", `${id}`))\n",
-            "    nav = push(nav, path(\"note\", `${id}`))\n    k = k + 1 / (id - 1)\n",
+            "    nav = push(nav, path(\"note\", id))\n",
+            "    nav = push(nav, path(\"note\", id))\n    k = k + 1 / (formatId(id) == \"1\" ? 0 : 1)\n",
         )
         .replace(
             "testId=\"list\"\n",

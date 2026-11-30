@@ -188,18 +188,26 @@ struct Clock {
 }
 
 impl Clock {
+    /// The signed sample a tick of the history starts at, before clamping.
+    fn start_signed(&self, rate: u32, tick: u128) -> i128 {
+        let at = |t: u128| crate::command::first_sample(t, rate, self.hz) as i128;
+        self.sample as i128 + at(tick) - at(self.origin as u128) + self.shift as i128
+    }
+
     /// The sample a tick of the history starts at.
     fn start(&self, rate: u32, tick: u64) -> u64 {
-        let at = |t: u64| crate::command::first_sample(t as u128, rate, self.hz) as i128;
-        let sample = self.sample as i128 + at(tick) - at(self.origin) + self.shift as i128;
-        sample.clamp(0, u64::MAX as i128) as u64
+        self.start_signed(rate, tick as u128)
+            .clamp(0, u64::MAX as i128) as u64
     }
 
     /// Frames from a command's instant to the end of the ticks rendered, at the
     /// history's tick lengths whatever shifts moved: how late one for a rendered tick is.
     fn behind(&self, rate: u32, command: &AudioCommand) -> u64 {
-        let at = |t: u64| crate::command::first_sample(t as u128, rate, self.hz) as u64;
-        (at(self.next) - at(command.at.0)).saturating_sub(command.offset as u64)
+        let at = |t: u64| crate::command::first_sample(t as u128, rate, self.hz);
+        at(self.next)
+            .saturating_sub(at(command.at.0))
+            .saturating_sub(command.offset as u128)
+            .min(u64::MAX as u128) as u64
     }
 }
 
@@ -462,7 +470,10 @@ impl Mixer {
         let mut moved = self.clock;
         moved.shift = moved.shift.saturating_add(frames);
         let checked = moved.history.is_some() || self.fault(Fault::ShiftUnchecked);
-        let end = |m: Clock| m.start(self.rate, m.next.saturating_add(1)) as i128;
+        let end = |m: Clock| {
+            m.start_signed(self.rate, m.next as u128 + 1)
+                .clamp(0, u64::MAX as i128)
+        };
         if !checked || end(moved) - (self.cursor as i128) < 1 {
             return Err(refusal::shift_short());
         }
@@ -486,8 +497,9 @@ impl Mixer {
         if command.at.0 < self.clock.next && !self.fault(Fault::LateFollowsShift) {
             return self.cursor;
         }
-        let start = self.clock.start(self.rate, command.at.0);
-        start.saturating_add(command.offset as u64)
+        let sample =
+            self.clock.start_signed(self.rate, command.at.0 as u128) + command.offset as i128;
+        sample.clamp(0, u64::MAX as i128) as u64
     }
 
     fn ramp(&self) -> u32 {
@@ -512,7 +524,9 @@ impl Mixer {
                     continue;
                 }
                 let by = if rendered && !shifted {
-                    self.clock.behind(self.rate, &command) + (at - instant)
+                    self.clock
+                        .behind(self.rate, &command)
+                        .saturating_add(at - instant)
                 } else {
                     at - instant
                 };
@@ -577,7 +591,10 @@ impl Mixer {
     /// restore abandoned; every other voice is released after this instant unless
     /// it is restated at it.
     fn rebuild(&mut self, tick: Tick, at: u64) {
-        let after = self.clock.start(self.rate, tick.0.saturating_add(1));
+        let after = self
+            .clock
+            .start_signed(self.rate, tick.0 as u128 + 1)
+            .clamp(0, u64::MAX as i128) as u64;
         let keep = self.fault(Fault::RebuildKeepsStarted);
         self.rebuilding = true;
         let mut i = 0;
@@ -748,11 +765,15 @@ impl Mixer {
             self.scratch[bus * stride..bus * stride + n * 2].fill(0.0);
         }
         let tick_start = self.clock.start(self.rate, tick);
+        let tick_end = self
+            .clock
+            .start_signed(self.rate, tick as u128 + 1)
+            .clamp(0, u64::MAX as i128) as u64;
         let segment = Segment {
             first: a,
             tick,
             tick_start,
-            tick_length: (self.clock.start(self.rate, tick + 1) - tick_start).max(1),
+            tick_length: tick_end.saturating_sub(tick_start).max(1),
             rate: self.rate,
             gain_per_tick: self.fault(Fault::GainPerTick),
             ramp_enveloped: self.fault(Fault::RampEnveloped),

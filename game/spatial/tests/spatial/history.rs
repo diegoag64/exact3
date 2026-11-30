@@ -137,9 +137,9 @@ pub fn survey(w: &mut World, d: &Drifting) -> Vec<u64> {
     out
 }
 
-/// Check 3: a tick that moves an entity and runs the pose step finds it at its
-/// new place and not at its old; one that has not run the step finds it where
-/// its last world pose put it.
+/// Check 3: a tick that moves a parentless entity sees its new world pose at
+/// once (LLP 1183.005 P2); one that moves a parented entity finds it at its
+/// last world pose until `propagate` runs, and at its new place afterwards.
 fn sees_its_write(seeds: &[Seed]) -> Check {
     let d = Drifting::new(200, false, true);
     let mut sim = Sim::new::<Asking>(d, 5, Identity::default()).map_err(text)?;
@@ -149,18 +149,46 @@ fn sees_its_write(seeds: &[Seed]) -> Check {
         let e = w.query::<&Mover>().iter().map(|r| r.0).next().unwrap();
         let old = w.require::<WorldPose>(e).0.translation;
         let new = old + Vec3::new(0.0, 40.0 * CELL, 0.0);
-        let there =
-            |w: &mut World, at: Vec3| spatial::of(w).within(at, 0.5, Filter::ALL).contains(&e);
-        ensure!(there(w, old), "{e} is not found at {old:?} before it moves");
+        let there = |w: &mut World, entity: Entity, at: Vec3| {
+            spatial::of(w).within(at, 0.5, Filter::ALL).contains(&entity)
+        };
+        ensure!(
+            there(w, e, old),
+            "{e} is not found at {old:?} before it moves"
+        );
         w.require_mut::<Transform>(e).0.translation = new;
         ensure!(
-            there(w, old) && !there(w, new),
-            "{e} moved before the pose step: it is found where its last world pose is not"
+            there(w, e, new) && !there(w, e, old),
+            "{e} moved without a parent, and it is not found at {new:?} and only there"
+        );
+        // Under a parent, WorldPose still follows the pose step.
+        let parent = w.spawn(Transform(Pose::IDENTITY));
+        let child_old = old + Vec3::new(10.0 * CELL, 0.0, 0.0);
+        let child_new = child_old + Vec3::new(0.0, 40.0 * CELL, 0.0);
+        let child = w.spawn((
+            Transform(Pose {
+                translation: child_old,
+                ..Pose::IDENTITY
+            }),
+            Extent {
+                half: Vec3::splat(0.25),
+            },
+        ));
+        w.set_parent(child, Some(parent)).map_err(text)?;
+        w.propagate();
+        ensure!(
+            there(w, child, child_old),
+            "{child} is not found at {child_old:?} before it moves"
+        );
+        w.require_mut::<Transform>(child).0.translation = child_new;
+        ensure!(
+            there(w, child, child_old) && !there(w, child, child_new),
+            "{child} moved before the pose step: it is found where its last world pose is not"
         );
         w.propagate();
         ensure!(
-            there(w, new) && !there(w, old),
-            "{e} moved and the pose step ran, and it is not found at {new:?} and only there"
+            there(w, child, child_new) && !there(w, child, child_old),
+            "{child} moved and the pose step ran, and it is not found at {child_new:?} and only there"
         );
         Ok(())
     })

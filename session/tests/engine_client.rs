@@ -188,6 +188,7 @@ fn why_spellings_leave_a_posted_press_for_run() {
                         Why::Node(_) => "node",
                         Why::State(_) => "state",
                         Why::Request(_) => "request",
+                        Why::ProvenanceExpired(_) => "provenance_expired",
                         Why::Absent(_) => "absent",
                         Why::Build(_) => "build",
                     };

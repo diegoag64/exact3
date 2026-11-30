@@ -373,6 +373,9 @@ impl Web {
             "slot": recovery.publication.as_ref().expect("published recovery").name(),
             "baseline": recovery.baseline
         });
+        if recovery.baseline {
+            details["source_revision"] = serde_json::json!(self.launched_sources.revision());
+        }
         if let Some(url) = &recovery.url {
             details["url"] = serde_json::json!(url);
         }

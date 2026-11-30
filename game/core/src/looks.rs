@@ -900,9 +900,14 @@ impl<T: Lerp> Track<T> {
         }
     }
 
-    /// The tick the track reaches its target at.
+    /// The tick the track reaches its target at, saturating at [`u64::MAX`].
     pub fn ends(&self) -> Tick {
-        Tick(self.start.0 + self.ticks as u64 + u64::from(self.phase != Phase::ZERO))
+        Tick(
+            self.start
+                .0
+                .saturating_add(u64::from(self.ticks))
+                .saturating_add(u64::from(self.phase != Phase::ZERO)),
+        )
     }
 
     /// [`Track::ends`], or None when it lies beyond the tick range.

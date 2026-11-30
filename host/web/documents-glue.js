@@ -260,7 +260,7 @@ async function gone(n, top, error) {
 const STAT_DIR = { size: 0, isFile: false, isDirectory: true, modifiedMs: 0 };
 
 /** One `storage.fs` operation on a `doc:` path under `scope` (the app's
- * grants), with the semantics of ibex2's `run_document`, which a native
+ * grants), matching `exact-fs`'s `run_document`, which a native
  * host runs for both languages: `readFile` an ArrayBuffer, `rm` one file
  * or empty folder, `mkdir` with its parents, `rename` and `realpath`
  * refused (a native desktop answers `realpath`), and `copyFile` refused
@@ -328,7 +328,7 @@ async function operate(op, path, bytes, scope, expect = null) {
   } catch (e) { throw await gone(found.n, found.top, failed(op, path, e, true)); }
 }
 
-/** `copyFile(from, to)` from a document into an app file (LLP 1069.010 D1), as ibex2's `copy_document`: `fs.read` on `from`, then
+/** `copyFile(from, to)` from a document into an app file (LLP 1069.010 D1), matching `exact-fs`'s `copy_document`: `fs.read` on `from`, then
  * `fs` (the app's storage-fs.js file system) admits `to` under `fs.write`
  * before the document is opened, and keeps its File as the app file, so
  * the bytes never pass through JavaScript. */

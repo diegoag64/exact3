@@ -282,6 +282,199 @@ fn fixture_controls_take_the_representable_families() {
 }
 
 #[test]
+fn press_mode_keeps_refusal_and_queue_in_lockstep() {
+    let app = Fixture::Counter;
+    let prepared = Prepared::compile(app).unwrap();
+    let harness = Harness::new(&prepared).unwrap();
+    let press = Command::Call {
+        call: Call::Sync(SyncCall::Press),
+        owner: 3,
+        action: 0,
+    };
+
+    // Posted mode queues Sync(Press) until Drain, consuming RefuseNext once.
+    let mut posted = harness.subject(PressMode::Posted);
+    for command in app.setup() {
+        posted.try_step(command).unwrap();
+    }
+    posted.try_step(Command::RefuseNext).unwrap();
+    let queued = posted.try_step(press.clone()).unwrap();
+    assert_eq!(queued.verdict, Verdict::Queued);
+    assert_eq!(queued.observation.queued, vec![(3, 0)]);
+    assert!(queued.observation.refuse_next);
+    let drained = posted.try_step(Command::Drain).unwrap();
+    assert_eq!(drained.verdict, Verdict::CommitRefused);
+    assert!(!drained.observation.refuse_next);
+    assert_eq!(drained.observation.state[&0], 0);
+    posted.try_step(post(3)).unwrap();
+    let next = posted.try_step(Command::Drain).unwrap();
+    assert_eq!(next.verdict, Verdict::Accepted);
+    assert_eq!(next.observation.state[&0], 1);
+
+    // Synchronous mode runs Sync(Press) immediately and consumes RefuseNext once.
+    let mut sync = harness.subject(PressMode::Synchronous);
+    for command in app.setup() {
+        sync.try_step(command).unwrap();
+    }
+    sync.try_step(Command::RefuseNext).unwrap();
+    let refused = sync.try_step(press.clone()).unwrap();
+    assert_eq!(refused.verdict, Verdict::CommitRefused);
+    assert!(!refused.observation.refuse_next);
+    assert!(refused.observation.queued.is_empty());
+    sync.try_step(post(3)).unwrap();
+    let next = sync.try_step(Command::Drain).unwrap();
+    assert_eq!(next.verdict, Verdict::Accepted);
+    assert_eq!(next.observation.state[&0], 1);
+
+    // Repeated synchronous presses leave no stale queued turns in the witness model.
+    let mut sync = harness.subject(PressMode::Synchronous);
+    for command in app.setup() {
+        sync.try_step(command).unwrap();
+    }
+    for expected in 1..=9 {
+        let step = sync.try_step(press.clone()).unwrap();
+        assert_eq!(step.verdict, Verdict::Accepted);
+        assert_eq!(step.observation.state[&0], expected);
+        assert!(step.observation.queued.is_empty());
+    }
+    let idle = sync.try_step(Command::Drain).unwrap();
+    assert_eq!(idle.verdict, Verdict::Idle);
+    assert!(idle.records[0].proposal.writes.is_empty());
+}
+
+#[test]
+fn checked_subject_enforces_model_laws_on_schedules_with_sync_press() {
+    use exact_engine_api::*;
+    use exact_explore::Law;
+    use exact_explore_engine::{Shipping, open};
+    use exact_model::Schedule;
+
+    struct RefusingRun(Shipping);
+
+    impl RefusingRun {
+        fn open(plan: &[u8], session: u64) -> Self {
+            Self(open(plan, session))
+        }
+    }
+
+    impl Engine for RefusingRun {
+        type Capability = <Shipping as Engine>::Capability;
+        fn info(capability: &Self::Capability) -> CapabilityInfo {
+            <Shipping as Engine>::info(capability)
+        }
+        fn post(&mut self, event: Event) -> Verdict {
+            self.0.post(event)
+        }
+        fn run(&mut self) -> Verdict {
+            let verdict = self.0.run();
+            if verdict == Verdict::Accepted {
+                Verdict::AppRefused
+            } else {
+                verdict
+            }
+        }
+        fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
+            self.0.sync(question)
+        }
+        fn deliver(&mut self, capability: &Self::Capability, reply: Reply) -> Verdict {
+            self.0.deliver(capability, reply)
+        }
+        fn take_work(&mut self) -> Vec<exact_engine_api::Work<Self::Capability>> {
+            self.0.take_work()
+        }
+        fn take_cancelled(&mut self) -> Vec<Ticket> {
+            self.0.take_cancelled()
+        }
+        fn resize(&mut self, viewport: Viewport) -> Verdict {
+            self.0.resize(viewport)
+        }
+        fn acknowledge(&mut self, shown: Acknowledgement) -> Verdict {
+            self.0.acknowledge(shown)
+        }
+        fn refuse(&mut self, shown: Acknowledgement) -> Verdict {
+            self.0.refuse(shown)
+        }
+        fn take_revision(&mut self) -> Result<Option<exact_scene::Revision>, String> {
+            self.0.take_revision()
+        }
+        fn open(&mut self, url: &str) -> Result<String, Refusal> {
+            self.0.open(url)
+        }
+        fn url(&self) -> String {
+            self.0.url()
+        }
+        fn turns(&self, from: u64) -> Vec<Turn> {
+            self.0.turns(from)
+        }
+    }
+
+    impl ShownInputs for RefusingRun {
+        fn shown_identity(&mut self) -> ShownIdentity {
+            self.0.shown_identity()
+        }
+        fn post_shown(
+            &mut self,
+            id: ShownIdentity,
+            revision: u64,
+            generation: u32,
+            input: impl Into<exact_engine_api::ShownInput>,
+        ) -> Verdict {
+            self.0.post_shown(id, revision, generation, input)
+        }
+    }
+
+    impl Calls for RefusingRun {
+        fn take_calls(&mut self) -> Vec<exact_engine_api::Call<Self::Capability>> {
+            self.0.take_calls()
+        }
+    }
+
+    impl Deadlines for RefusingRun {
+        fn live_clock(&mut self, now: Box<dyn FnMut() -> f64>) -> Verdict {
+            self.0.live_clock(now)
+        }
+        fn deadline(&self) -> Option<Deadline> {
+            self.0.deadline()
+        }
+        fn armed_deadline(&mut self) -> Option<ArmedDeadline> {
+            self.0.armed_deadline()
+        }
+        fn post_deadline(&mut self, arm: ArmedDeadline, now: f64) -> Verdict {
+            self.0.post_deadline(arm, now)
+        }
+    }
+
+    let app = Fixture::Counter;
+    let prepared = Prepared::compile(app).unwrap();
+    let harness = Harness::new(&prepared).unwrap();
+    let schedule = Schedule {
+        scenario: app as u16,
+        seed: 0,
+        commands: [
+            app.setup(),
+            vec![
+                Command::Call {
+                    call: exact_model::Call::Sync(SyncCall::Press),
+                    owner: 3,
+                    action: 0,
+                },
+                Command::Drain,
+            ],
+        ]
+        .concat(),
+    };
+    let (clean, _) = records::checked_subject(&harness, &schedule).unwrap();
+    assert_eq!(clean, None);
+    let (fault, _) = records::checked_subject_on(
+        &|mode| harness.subject_with(mode, RefusingRun::open),
+        &schedule,
+    )
+    .unwrap();
+    let failure = fault.expect("checked_subject must run model laws when Sync(Press) is present");
+    assert_eq!(failure.law, Law::CommitVerdict);
+}
+
+#[test]
 fn unsupported_lifecycle_and_stream_steps_leave_explorer_records_unchanged() {
     for (app, command, why) in [
         (

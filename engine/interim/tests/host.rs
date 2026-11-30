@@ -1076,3 +1076,273 @@ component App
         check(&mut engine, "reattach inline run", accepted);
     }
 }
+
+#[test]
+fn refused_resize_restores_previous_viewport_for_subsequent_publications() {
+    let plan = contract::compile(
+        r#"shape Window
+  width: number
+
+component App
+  state count = 0
+  resource viewport = exactViewport() as shape Window
+  action bump
+    count = count + 1
+  view
+    column
+      button press=bump testId="bump"
+        text `${count}`
+      for i in range(viewport.width == 500 ? -1 : 1) key=i
+        text `${viewport.width}`
+"#,
+    )
+    .unwrap();
+    let mut engine = Interim::from_plan(
+        &plan.encode(),
+        7,
+        Box::new(Measured(Rc::default())),
+        viewport(),
+        exact_engine_interim::Links::ALL,
+    )
+    .unwrap();
+    engine.open("/").unwrap();
+    let bump = find(&mut engine, "bump");
+    let rev1 = engine.take_revision().unwrap().unwrap();
+    assert_eq!(engine.acknowledge(ack(&rev1)), Verdict::Accepted);
+
+    let refused = Viewport {
+        width: 500.,
+        ..viewport()
+    };
+    assert_eq!(engine.resize(refused), Verdict::AppRefused);
+    assert!(engine.take_revision().unwrap().is_none());
+    #[cfg(exact_native)]
+    assert_eq!(
+        engine.resize_with_insets(refused, SafeAreaInsets::default()),
+        Verdict::AppRefused
+    );
+    assert_eq!(engine.post(Event::Press { node: bump }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    let rev2 = engine.take_revision().unwrap().unwrap();
+    assert_eq!(engine.acknowledge(ack(&rev2)), Verdict::Accepted);
+    assert_eq!(engine.state(&["count".into()]).unwrap(), ["1"]);
+}
+
+#[cfg(exact_native)]
+#[test]
+fn projected_scroll_drops_on_unpublishable_scene_and_refused_scroll_cover() {
+    use exact_scene::{Observed, Phase};
+
+    // (1a) Unpublishable sibling drops Observed::Scroll alongside Shown and Observed::Value.
+    {
+        let plan = contract::compile(
+            r#"routes nav
+  home "/"
+
+component App
+  state broken = false
+  state draft = ""
+  action toggle
+    broken = not broken
+  action edit(v: string)
+    draft = v
+  view
+    column navigationBack="back"
+      for visit in stack(nav) key=visit.id
+        column navigationKey=`${visit.id}`
+          button press=toggle testId="toggle"
+            text "Toggle"
+          input value=draft input=edit testId="field" aria-label="Draft"
+          scroll height=40 width=100 testId="feed"
+            for i in range(10) key=i
+              text `${i}` height=20
+          if broken
+            text "bad" role="doc-abstract"
+"#,
+        )
+        .unwrap();
+        let mut engine = Interim::from_plan(
+            &plan.encode(),
+            7,
+            Box::new(Measured(Rc::default())),
+            viewport(),
+            exact_engine_interim::Links::ALL,
+        )
+        .unwrap();
+        engine.open("/").unwrap();
+        let toggle = find(&mut engine, "toggle");
+        let field = find(&mut engine, "field");
+        let feed = find(&mut engine, "feed");
+        let rev1 = engine.take_revision().unwrap().unwrap();
+        assert_eq!(engine.acknowledge(ack(&rev1)), Verdict::Accepted);
+        assert_eq!(engine.post(Event::Press { node: toggle }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+
+        let mut scroll_record = Observation::new(
+            rev1.header.session,
+            rev1.header.revision,
+            rev1.header.generation,
+            feed,
+            scene_generation(&rev1, feed),
+            1,
+            Observed::Scroll as u32,
+            Phase::Changed as u32,
+        );
+        scroll_record.value_count = 2;
+        let obs_scroll = Event::Observed {
+            record: scroll_record,
+            value: b"10".to_vec(),
+        };
+        assert_eq!(engine.post(obs_scroll.clone()), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Dropped);
+        assert_eq!(engine.post(held_press(&rev1, toggle)), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Dropped);
+        assert_eq!(engine.post(held_edit(&rev1, field)), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Dropped);
+
+        assert_eq!(engine.post(Event::Press { node: toggle }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        assert_eq!(engine.post(obs_scroll), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+    }
+
+    // (1b) CommitRefused scrollIntoView covering a scroller drops both posted and observed scroll on the first call.
+    for observed_first in [false, true] {
+        let plan = contract::compile(
+            r#"routes nav
+  home "/"
+
+component App
+  state bar = "none"
+  state divisor = 1
+  action seek
+    bar = "auto"
+    divisor = 0
+    scrollIntoView("feed", 80)
+  view
+    column navigationBack="back"
+      for visit in stack(nav) key=visit.id
+        column navigationKey=`${visit.id}` navigationBar=bar
+          header
+            h1 "Title"
+            scroll height=40 width=100 testId="covered"
+              for row in range(6) key=row
+                text `${row}` height=20
+          button press=seek testId="seek"
+            text "Seek"
+          list id="feed" virtualized=true height=60 estimated-item-height=20
+            for j in range(100) key=j
+              column
+                text `${j}`
+                for probe in range(1 / (j == 80 ? divisor : 1)) key=probe
+                  text "probe"
+"#,
+        )
+        .unwrap();
+        let mut engine = Interim::from_plan(
+            &plan.encode(),
+            7,
+            Box::new(Measured(Rc::default())),
+            viewport(),
+            exact_engine_interim::Links::ALL,
+        )
+        .unwrap();
+        engine.open("/").unwrap();
+        let seek = find(&mut engine, "seek");
+        let covered = find(&mut engine, "covered");
+        let rev1 = engine.take_revision().unwrap().unwrap();
+        assert_eq!(engine.acknowledge(ack(&rev1)), Verdict::Accepted);
+        assert_eq!(engine.post(Event::Press { node: seek }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::CommitRefused);
+        let mut walk = exact_scene::Producer::new(7, 1).unwrap();
+        walk.walked(engine.walk().unwrap().unwrap()).unwrap();
+        assert!(walk.snapshot().inert(covered));
+        let event = if observed_first {
+            let mut record = Observation::new(
+                rev1.header.session,
+                rev1.header.revision,
+                rev1.header.generation,
+                covered,
+                scene_generation(&rev1, covered),
+                1,
+                Observed::Scroll as u32,
+                Phase::Changed as u32,
+            );
+            record.value_count = 2;
+            Event::Observed {
+                record,
+                value: b"10".to_vec(),
+            }
+        } else {
+            Event::Scroll {
+                node: covered,
+                motion: ScrollMotion::Offset(10.),
+                position: None,
+            }
+        };
+        assert_eq!(engine.post(event), Verdict::Queued);
+        assert_eq!(
+            engine.run(),
+            Verdict::Dropped,
+            "observed_first={observed_first}"
+        );
+    }
+
+    // (2) Router supplying only mounted_scroll_bindings still admits Observed::Value in an active modal sheet.
+    {
+        fn scroll_only_router(
+            selection: &exact_engine_interim::RouterSelection,
+        ) -> exact_engine_interim::SelectedRouter {
+            let mut router = exact_engine_interim::checked_router(selection);
+            router.input_bindings = None;
+            router
+        }
+        let plan = contract::compile(
+            r#"routes nav
+  home "/"
+    modal "/modal"
+
+component App
+  state draft = ""
+  action openModal
+    nav = push(nav, path("modal"))
+  action edit(v: string)
+    draft = v
+  view
+    column navigationBack="back" inert=true
+      for visit in stack(nav) key=visit.id
+        if visit.name == "home"
+          column navigationKey=`${visit.id}`
+            button press=openModal testId="open"
+              text "Open"
+            scroll height=40 width=100
+              text "Row"
+        if visit.name == "modal"
+          column navigationKey=`${visit.id}` navigationPresentation="modal"
+            input value=draft input=edit testId="field" aria-label="Draft"
+"#,
+        )
+        .unwrap();
+        let links = exact_engine_interim::Links {
+            router: Some(scroll_only_router),
+            ..exact_engine_interim::Links::ALL
+        };
+        let mut engine = Interim::from_plan(
+            &plan.encode(),
+            7,
+            Box::new(Measured(Rc::default())),
+            viewport(),
+            links,
+        )
+        .unwrap();
+        engine.open("/modal").unwrap();
+        let field = find(&mut engine, "field");
+        let rev1 = engine.take_revision().unwrap().unwrap();
+        assert_eq!(engine.acknowledge(ack(&rev1)), Verdict::Accepted);
+        let mut walk = exact_scene::Producer::new(7, 1).unwrap();
+        walk.walked(engine.walk().unwrap().unwrap()).unwrap();
+        assert!(!walk.snapshot().inert(field));
+        assert_eq!(engine.post(held_edit(&rev1, field)), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+    }
+}

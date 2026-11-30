@@ -89,7 +89,7 @@ function configure(sqlite, session) {
     [c.SQLITE_DROP_VTABLE, 'a virtual table: no virtual table modules are loaded'],
     [c.SQLITE_SAVEPOINT, `SAVEPOINT: ${together}`]]);
   // What is refused, and why, is the error's message (`validate`); the words
-  // are the native provider's (ibex2-sqlite).
+  // match the native raw SQLite provider (`store/raw-sqlite`).
   const refuse = why => { session.refused = why; return c.SQLITE_DENY; };
   db.checkRc(c.sqlite3_set_authorizer(db.pointer, (_unused, action, first, second) => {
     if (denied.has(action)) return refuse(denied.get(action));

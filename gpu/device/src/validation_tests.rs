@@ -717,3 +717,310 @@ fn malformed_texture_copies_are_refused_by_name() {
         refusal(&frame(partial), &table, 4, "depth copy region");
     }
 }
+#[test]
+fn zero_size_buffer_binding_is_refused() {
+    let table = ResourceTable::new(1, Capabilities::default());
+    let buffer = Handle::new(0, 1);
+    let layout = Handle::new(0, 1);
+    let group = Handle::new(0, 1);
+    for kind in [BindingKind::Uniform, BindingKind::StorageRead] {
+        let make = |offset, size| Frame {
+            commands: vec![
+                Command::CreateBuffer(
+                    buffer,
+                    BufferDesc {
+                        size: 1024,
+                        usage: BufferUsage::UNIFORM | BufferUsage::STORAGE,
+                    },
+                ),
+                Command::CreateBindGroupLayout(
+                    layout,
+                    vec![BindingLayout {
+                        binding: 0,
+                        visibility: Stages::Fragment,
+                        kind,
+                    }],
+                ),
+                Command::CreateBindGroup(
+                    group,
+                    layout,
+                    vec![Binding {
+                        binding: 0,
+                        resource: BindingResource::Buffer(buffer, offset, size),
+                    }],
+                ),
+            ],
+            bytes: vec![],
+        };
+        for offset in [0, 1024] {
+            let err = validate(&make(offset, 0), &table).unwrap_err();
+            assert_eq!(err.command_index, 2);
+            assert!(err.reason.contains("empty binding"), "{err:?}");
+            assert!(err.reason.contains("fix:"), "{err:?}");
+        }
+        assert!(validate(&make(0, 16), &table).is_ok());
+        assert!(validate(&make(1008, 16), &table).is_ok());
+    }
+}
+#[test]
+fn indexed_bind_group_layout_and_pass_reads_validate_large_inputs() {
+    let mut table = ResourceTable::new(1, Capabilities::default());
+    let n = 4_000u32;
+    let buffer = Handle::new(0, 1);
+    let layout = Handle::new(0, 1);
+    let group = Handle::new(0, 1);
+    let layout_entries: Vec<_> = (0..n)
+        .map(|binding| BindingLayout {
+            binding,
+            visibility: Stages::Fragment,
+            kind: BindingKind::Uniform,
+        })
+        .collect();
+    let group_entries: Vec<_> = (0..n)
+        .rev()
+        .map(|binding| Binding {
+            binding,
+            resource: BindingResource::Buffer(buffer, 0, 16),
+        })
+        .collect();
+    let bind_frame = Frame {
+        commands: vec![
+            Command::CreateBuffer(
+                buffer,
+                BufferDesc {
+                    size: 64,
+                    usage: BufferUsage::UNIFORM,
+                },
+            ),
+            Command::CreateBindGroupLayout(layout, layout_entries),
+            Command::CreateBindGroup(group, layout, group_entries),
+        ],
+        bytes: vec![],
+    };
+    let changes = validate(&bind_frame, &table).unwrap();
+    table.commit(changes);
+    let Some(Live::Layout(indexed, _)) = table.live.get(&(Kind::BindGroupLayout as u32, 0)) else {
+        panic!("expected indexed layout entry");
+    };
+    let indexed: &BTreeMap<u32, BindingKind> = indexed;
+    assert_eq!(indexed.len(), n as usize);
+    assert_eq!(indexed.get(&(n - 1)), Some(&BindingKind::Uniform));
+
+    let mut bad_layout = Frame {
+        commands: vec![Command::CreateBindGroupLayout(
+            Handle::new(1, 1),
+            vec![
+                BindingLayout {
+                    binding: 3,
+                    visibility: Stages::Fragment,
+                    kind: BindingKind::Uniform,
+                },
+                BindingLayout {
+                    binding: 3,
+                    visibility: Stages::Fragment,
+                    kind: BindingKind::Uniform,
+                },
+            ],
+        )],
+        bytes: vec![],
+    };
+    let err = validate(&bad_layout, &table).unwrap_err();
+    assert!(err.reason.contains("duplicate binding"), "{err:?}");
+    bad_layout.commands = vec![Command::CreateBindGroup(
+        Handle::new(1, 1),
+        layout,
+        (0..n)
+            .map(|i| Binding {
+                binding: if i == 0 { n } else { i },
+                resource: BindingResource::Buffer(buffer, 0, 16),
+            })
+            .collect(),
+    )];
+    let err = validate(&bad_layout, &table).unwrap_err();
+    assert!(err.reason.contains("unknown binding"), "{err:?}");
+
+    let target = Handle::new(0, 1);
+    let sampled = Handle::new(1, 1);
+    let filler = Handle::new(2, 1);
+    let target_view = Handle::new(0, 1);
+    let sampled_view = Handle::new(1, 1);
+    let tex_layout = Handle::new(2, 1);
+    let tex_group = Handle::new(2, 1);
+    let pipe_layout = Handle::new(0, 1);
+    let shader = Handle::new(0, 1);
+    let pipeline = Handle::new(0, 1);
+    let make_tex = |usage| TextureDesc {
+        size: Size {
+            width: 4,
+            height: 4,
+        },
+        format: Format::Rgba8Unorm,
+        usage,
+        samples: SampleCount::One,
+        layers: 0,
+    };
+    let mut reads = vec![filler; (n - 1) as usize];
+    reads.push(sampled);
+    let color = ColorAttachment {
+        view: target_view,
+        resolve: None,
+        load: ColorLoad::Clear([Scalar::new(0.); 4]),
+        store: Store::Store,
+    };
+    let mut commands = vec![
+        Command::CreateTexture(target, make_tex(TextureUsage::RENDER_ATTACHMENT)),
+        Command::CreateTexture(sampled, make_tex(TextureUsage::TEXTURE_BINDING)),
+        Command::CreateTexture(filler, make_tex(TextureUsage::TEXTURE_BINDING)),
+        Command::CreateTextureView(target_view, target),
+        Command::CreateTextureView(sampled_view, sampled),
+        Command::CreateBindGroupLayout(
+            tex_layout,
+            vec![BindingLayout {
+                binding: 0,
+                visibility: Stages::Fragment,
+                kind: BindingKind::Texture,
+            }],
+        ),
+        Command::CreateBindGroup(
+            tex_group,
+            tex_layout,
+            vec![Binding {
+                binding: 0,
+                resource: BindingResource::Texture(sampled_view),
+            }],
+        ),
+        Command::CreatePipelineLayout(pipe_layout, vec![tex_layout]),
+        Command::CreateShaderModule(
+            shader,
+            ByteRange {
+                offset: 0,
+                length: 2,
+            },
+            Capabilities::default(),
+        ),
+        Command::CreateRenderPipeline(
+            pipeline,
+            PipelineDesc {
+                layout: pipe_layout,
+                shader,
+                vertex_entry: ByteRange {
+                    offset: 0,
+                    length: 2,
+                },
+                fragment_entry: Some(ByteRange {
+                    offset: 0,
+                    length: 2,
+                }),
+                vertices: vec![],
+                targets: vec![ColorTarget {
+                    format: Format::Rgba8Unorm,
+                    blend: None,
+                    write_mask: 15,
+                }],
+                depth: None,
+                topology: Topology::TriangleList,
+                strip_index: None,
+                samples: SampleCount::One,
+                cull: Cull::None,
+                front: FrontFace::Ccw,
+            },
+        ),
+        Command::BeginRenderPass(PassDesc {
+            colors: vec![color.clone()],
+            depth: None,
+            reads,
+            pass: 0,
+        }),
+        Command::SetPipeline(pipeline),
+        Command::SetBindGroup(0, tex_group),
+    ];
+    for _ in 0..n {
+        commands.push(Command::Draw(
+            Span { start: 0, end: 3 },
+            Span { start: 0, end: 1 },
+        ));
+    }
+    commands.push(Command::EndRenderPass);
+    let mut draw_frame = Frame {
+        commands,
+        bytes: b"ok".to_vec(),
+    };
+    assert!(validate(&draw_frame, &table).is_ok());
+
+    // A second pass omitting `sampled` from `reads` must refuse the draw, confirming
+    // `pass_reads` is cleared on `EndRenderPass`.
+    let bad_draw_index = draw_frame.commands.len() as u32 + 3;
+    draw_frame.commands.extend([
+        Command::BeginRenderPass(PassDesc {
+            colors: vec![color],
+            depth: None,
+            reads: vec![],
+            pass: 1,
+        }),
+        Command::SetPipeline(pipeline),
+        Command::SetBindGroup(0, tex_group),
+        Command::Draw(Span { start: 0, end: 3 }, Span { start: 0, end: 1 }),
+        Command::EndRenderPass,
+    ]);
+    let err = validate(&draw_frame, &table).unwrap_err();
+    assert_eq!(err.command_index, bad_draw_index);
+    assert!(err.reason.contains("undeclared sampled texture"), "{err:?}");
+
+    // Verify `Validator::draw` consults the indexed `BTreeSet` (`pass_reads`)
+    // rather than scanning `pass.reads`.
+    let mut table_for_draw = table.clone();
+    let setup_only = Frame {
+        commands: draw_frame.commands[..10].to_vec(),
+        bytes: b"ok".to_vec(),
+    };
+    table_for_draw.commit(validate(&setup_only, &table_for_draw).unwrap());
+    let empty_frame = Frame {
+        commands: vec![],
+        bytes: vec![],
+    };
+    let Live::Pipeline(pipe_desc) = table_for_draw
+        .live
+        .get(&(Kind::RenderPipeline as u32, pipeline.index))
+        .unwrap()
+        .clone()
+    else {
+        unreachable!()
+    };
+    let mut v = Validator {
+        table: TableView {
+            base: &table_for_draw,
+            changes: ResourceChanges {
+                generation: 1,
+                entries: BTreeMap::new(),
+                #[cfg(debug_assertions)]
+                visited: std::cell::Cell::new(0),
+            },
+            skip_bounds: false,
+        },
+        frame: &empty_frame,
+        pass: Some(PassDesc {
+            colors: vec![ColorAttachment {
+                view: target_view,
+                resolve: None,
+                load: ColorLoad::Clear([Scalar::new(0.); 4]),
+                store: Store::Store,
+            }],
+            depth: None,
+            reads: vec![sampled],
+            pass: 0,
+        }),
+        pass_reads: BTreeSet::new(),
+        pipeline: Some(pipe_desc),
+        groups: BTreeMap::from([(0, tex_group)]),
+        vertices: BTreeSet::new(),
+        indexed: None,
+        constant: false,
+    };
+    assert!(
+        v.draw(false)
+            .unwrap_err()
+            .contains("undeclared sampled texture")
+    );
+    v.pass_reads.insert(sampled);
+    assert!(v.draw(false).is_ok());
+}

@@ -81,6 +81,12 @@ extension SessionView {
     #endif
     element.accessibilityIdentifier = identifier
     element.accessibilityLabel = ""
+    element.accessibilityTraits = []
+    element.accessibilityValue = nil
+    element.accessibilityContainerType = .none
+    element.accessibilityViewIsModal = false
+    element.accessibilityElements = nil
+    element.automationElements = nil
     element.isAccessibilityElement = true
     return [element] + children()
   }

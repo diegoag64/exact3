@@ -127,6 +127,8 @@ fn of(
 ) -> Result<Value, String> {
     Ok(match ty {
         TypeExpr::Enum(members, _) => json!({ "type": "string", "enum": members }),
+        TypeExpr::Id(_, contract_syntax::IdCarrier::String, _) => json!({ "type": "string" }),
+        TypeExpr::Id(_, contract_syntax::IdCarrier::Number, _) => json!({ "type": "number" }),
         TypeExpr::List(item, _) => json!({ "type": "array", "items": of(item, shapes, path)? }),
         TypeExpr::BoundedList(item, maximum, _) => {
             json!({ "type": "array", "items": of(item, shapes, path)?, "maxItems": maximum.get() })

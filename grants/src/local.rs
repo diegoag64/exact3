@@ -19,9 +19,9 @@ pub const DEVELOPMENT: &str = "development";
 /// (RFC 6762 §3), except the [`is_cloud_metadata`] addresses. With
 /// `loopback`, also 127.0.0.0/8, `[::1]` and `localhost`.
 ///
-/// `vendor/ibex`'s `ibex2::grant::is_local_network`, which native hosts admit
-/// by, and the web's `isLocalNetwork` (`host/web/navigation.js`) mirror it;
-/// `grants/tests/fixtures/grants.json` holds all three to the same answers.
+/// Native hosts admit through this crate directly and the web's
+/// `isLocalNetwork` (`host/web/navigation.js`) mirrors it;
+/// `grants/tests/fixtures/grants.json` holds both to the same answers.
 pub fn is_local_network(host: &str, loopback: bool) -> bool {
     let host = host.to_ascii_lowercase();
     if is_cloud_metadata(&host) {

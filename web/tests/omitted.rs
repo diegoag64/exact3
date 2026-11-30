@@ -988,3 +988,57 @@ fn omitted_radius_expansion_is_refused_by_name() {
         assert!(refusal.contains("dial-provenance.kind"), "{refusal}");
     }
 }
+
+#[test]
+fn publication_fixtures_explicit_clears() {
+    let temp = tempfile::tempdir().unwrap();
+    let export = std::env::var_os("EXACT_OMITTED_PUBLICATIONS").map(std::path::PathBuf::from);
+    let dest = export.as_deref().unwrap_or(temp.path());
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.json"),
+        include_str!("../../apps/hello/app.json"),
+    )
+    .unwrap();
+    fs::write(
+        app.path().join("app.contract"),
+        "component App\n  view\n    column\n      column color=\"#112233\" font-size=20 testId=\"outer\"\n        column color=\"inherit\" font-size=\"inherit\" testId=\"mid-inherit\"\n          text \"Leaf\" testId=\"leaf-inherit\"\n        column color=\"unset\" testId=\"mid-unset\"\n          text \"Leaf\" testId=\"leaf-unset\"\n        column color=\"currentColor\" testId=\"mid-current\"\n          text \"Leaf\" testId=\"leaf-current\"\n      column color=\"inherit\" testId=\"bare-inherit\"\n        text \"Bare\" testId=\"bare-leaf\"\n",
+    )
+    .unwrap();
+    let mut engine = Interim::new(&app.path().join("app.contract"), 1).unwrap();
+    engine.open("/").unwrap();
+    let mut expected = serde_json::Map::new();
+    for (id, prop) in [
+        ("mid-inherit", "text_color"),
+        ("leaf-inherit", "text_color"),
+        ("mid-inherit", "font_size"),
+        ("leaf-inherit", "font_size"),
+        ("mid-unset", "text_color"),
+        ("leaf-unset", "text_color"),
+        ("mid-current", "text_color"),
+        ("leaf-current", "text_color"),
+        ("bare-inherit", "text_color"),
+        ("bare-leaf", "text_color"),
+    ] {
+        let Answered::Node(Some(node)) =
+            engine.sync(Question::Find { test_id: id.into() }).unwrap()
+        else {
+            panic!("missing {id}");
+        };
+        let trace = serde_json::to_value(engine.style_trace(node, prop).unwrap()).unwrap();
+        expected.insert(format!("{id}:{prop}"), trace);
+    }
+    fs::create_dir_all(dest).unwrap();
+    fs::write(
+        dest.join("explicit-clears.json"),
+        serde_json::to_vec(&expected).unwrap(),
+    )
+    .unwrap();
+    let result = exact_static_web::build(&exact_static_web::Build {
+        app: app.path().into(),
+        out: dest.join("explicit-clears"),
+        development: true,
+        fragment: None,
+    });
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+}

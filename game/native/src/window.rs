@@ -108,6 +108,15 @@ impl<W, B> Side<W, B> {
         self.forward(Event::Focus(focused));
     }
 
+    /// Suspension; entering suspension forgets the buttons down, matching the
+    /// world's focus release on `Event::Suspend(true)`.
+    pub fn suspend(&mut self, suspended: bool) {
+        if suspended {
+            self.state.2 = 0;
+        }
+        self.forward(Event::Suspend(suspended));
+    }
+
     /// Asks the world to close. True when the loop may exit now, because the world
     /// has already stopped; otherwise it exits on the world's note.
     pub fn close(&mut self) -> bool {
@@ -245,7 +254,6 @@ impl<E: Executor, G: Game<Args: Send>> App<E, G> {
             el.create_window(attributes)
                 .map_err(|e| format!("no window: {e}; {fix}"))?,
         );
-        let surface = E::surface(&self.windows, window.clone())?;
         let (pixels, scale) = (window.inner_size(), window.scale_factor());
         let points = [pixels.width, pixels.height].map(|v| (v as f64 / scale) as f32);
         // A held run draws at the size and scale it was given, in a window or not.
@@ -253,6 +261,10 @@ impl<E: Executor, G: Game<Args: Send>> App<E, G> {
         if !command.held {
             (command.size, command.scale) = (Some(points), Some(scale as f32));
         }
+        let check_points = command.size.unwrap_or(options.size);
+        let check_scale = command.scale.unwrap_or(1.0);
+        crate::start::sized(command.seed).pixels(check_points, check_scale)?;
+        let surface = E::surface(&self.windows, window.clone())?;
         let ((events, rx), surfaces) = (mpsc::channel(), shared());
         let events = Arc::new(events);
         let (proxy, tell) = (self.proxy.clone(), self.proxy.clone());
@@ -261,8 +273,10 @@ impl<E: Executor, G: Game<Args: Send>> App<E, G> {
             surfaces: surfaces.clone(),
             seed: self.command.seed,
         };
+        let handed = renewal.hold(surface);
         let seed = command.seed;
         let display = move |pixels| {
+            let (surface, renewal) = handed.take();
             let made = E::for_window(surface, pixels, seed)?;
             Ok(Box::new(Gpu::window(made, renewal)?) as Box<dyn Display>)
         };
@@ -305,7 +319,7 @@ impl<E: Executor, G: Game<Args: Send>> ApplicationHandler<Note> for App<E, G> {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         let Some(options) = self.options.take() else {
             if let Some(side) = &mut self.side {
-                side.forward(Event::Suspend(false));
+                side.suspend(false);
             }
             return;
         };
@@ -317,7 +331,7 @@ impl<E: Executor, G: Game<Args: Send>> ApplicationHandler<Note> for App<E, G> {
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
         if let Some(side) = &mut self.side {
-            side.forward(Event::Suspend(true));
+            side.suspend(true);
         }
     }
 

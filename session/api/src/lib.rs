@@ -82,6 +82,8 @@ pub enum Op {
     StartVerify {
         depth: Option<u32>,
         states: Option<u64>,
+        #[serde(default)]
+        merge: Option<String>,
     },
     Url,
     Turns(u64),

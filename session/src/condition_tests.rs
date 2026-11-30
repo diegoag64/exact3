@@ -4,7 +4,7 @@ use super::*;
 fn seeded_non_boolean_admission_is_refused() {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes");
     let accepts = |boolean| match compile_checked(&app, "draft", boolean) {
-        Err(message) if message.contains("boolean") && message.contains("string") => Ok(()),
+        Err(message) if message.contains("boolean") && message.contains("record") => Ok(()),
         _ => Err("non-boolean admission"),
     };
     assert_eq!(accepts(true), Ok(()));

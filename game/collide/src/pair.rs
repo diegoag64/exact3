@@ -108,6 +108,15 @@ fn normal(n: &Near, a: &Core, b: &Core, tol: f64, seeds: u32) -> W {
     }
 }
 
+/// A sweep's motion in wide coordinates, after refusing one that is not finite.
+#[track_caller]
+pub(crate) fn check_motion(motion: Vec3) -> W {
+    if !(motion.x.is_finite() && motion.y.is_finite() && motion.z.is_finite()) {
+        crate::refusal::sweep_motion(motion.x, motion.y, motion.z);
+    }
+    W::of(motion)
+}
+
 /// How far `a` moves along `motion` before it touches `b`.
 ///
 /// A sweep that starts with the two inside each other reports distance zero, how
@@ -116,15 +125,20 @@ fn normal(n: &Near, a: &Core, b: &Core, tol: f64, seeds: u32) -> W {
 /// One that starts touching reports distance zero if the motion closes the gap,
 /// and nothing if it does not; so a motion of length zero reports a start
 /// inside, and nothing else.
+///
+/// # Panics
+/// When `motion` has a component that is not finite.
+#[track_caller]
 pub fn sweep(a: &Placed, motion: Vec3, b: &Placed) -> Option<Touch> {
-    swept(a, W::of(motion), b, STEPS).map(|f| f.touch())
+    swept(a, check_motion(motion), b, STEPS).map(|f| f.touch())
 }
 
 /// [`sweep`] with the search given `steps` at most, and whether it ran out of
 /// them, for a check of what it answers then.
+#[track_caller]
 #[doc(hidden)]
 pub fn sweep_traced(a: &Placed, motion: Vec3, b: &Placed, steps: u32) -> (Option<Touch>, bool) {
-    let found = search(a, W::of(motion), b, steps);
+    let found = search(a, check_motion(motion), b, steps);
     let out = found.is_some_and(|f| f.exhausted);
     (found.map(|f| f.touch()), out)
 }

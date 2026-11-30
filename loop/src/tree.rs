@@ -16,6 +16,9 @@ pub(crate) struct Input {
     pub(crate) link: Option<(PathBuf, String)>,
 }
 impl Input {
+    pub(crate) fn oid(&self) -> &str {
+        &self.oid
+    }
     pub(crate) fn visit(&self) {
         #[cfg(debug_assertions)]
         self.work.add(|c| c.revision_check_file_visits += 1);

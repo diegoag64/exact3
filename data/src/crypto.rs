@@ -7,8 +7,6 @@
 //! @ref LLP 1069.005 D2b — under the agent, randomness is a repeatable
 //! stream: ChaCha20 (RFC 8439 §2.3) keyed by the launch seed.
 
-use std::sync::{Mutex, OnceLock};
-
 mod ecdsa;
 pub use ecdsa::{
     base64url, generate_p256, keep_key, kept_key, sign_es256, unbase64url, EcKey, EcKeyPair, Jwk,
@@ -62,14 +60,10 @@ impl AgentStream {
         }
     }
 
-    /// The seed the agent flag names, or `None` outside the agent: the
-    /// process's `EXACT_AGENT=1` and `EXACT_AGENT_SEED` (default 1), which
-    /// every native host also reads for `exactTime().seed`. A seed that is
-    /// not an integer below 2^32 (LLP 1116.005 D5) is 1, as the Apple host
-    /// takes it.
+    /// Test-only helper reading agent seed env vars; never compiled into
+    /// production builds (LLP 1193 D3).
+    #[cfg(test)]
     pub fn agent_seed() -> Option<u64> {
-        // `EXACT_DEVICE=real` (LLP 1069.007 D8): a drive that reaches the
-        // real device reaches it with OS entropy (LLP 1069.006 D7).
         if std::env::var("EXACT_AGENT").as_deref() != Ok("1")
             || std::env::var("EXACT_DEVICE").as_deref() == Ok("real")
         {
@@ -154,9 +148,10 @@ pub const MAX_RANDOM_BYTES: usize = 65_536;
 /// Fill `out` with secure random bytes, and mark the answer being made as
 /// having drawn them (LLP 1069.005 D2, D5): a device read, so bake compiles
 /// no value that drew one and the device asks it, as for a TypeScript
-/// source's `crypto.getRandomValues`. The OS's entropy; under the agent the
-/// repeatable `rust` stream (D2b). More than [`MAX_RANDOM_BYTES`] refuses,
-/// with nothing written; an entropy failure clears `out` and refuses.
+/// source's `crypto.getRandomValues`. Unconditionally draws from OS/Web Crypto
+/// CSPRNG with zero environment-variable override (LLP 1193 D3). More than
+/// [`MAX_RANDOM_BYTES`] refuses with nothing written; an entropy failure clears
+/// `out` and refuses.
 pub fn random_bytes(store: &Store, out: &mut [u8]) -> Result<(), DataError> {
     if out.len() > MAX_RANDOM_BYTES {
         return Err(DataError::BadArguments(format!(
@@ -164,15 +159,10 @@ pub fn random_bytes(store: &Store, out: &mut [u8]) -> Result<(), DataError> {
             out.len()
         )));
     }
-    let agent = AGENT
-        .get_or_init(|| platform::agent_seed().map(|s| Mutex::new(AgentStream::new(s, "rust"))));
-    match agent {
-        Some(stream) => stream.lock().unwrap_or_else(|e| e.into_inner()).fill(out),
-        None => platform::fill(out).map_err(|error| {
-            out.fill(0);
-            DataError::Unavailable(format!("random_bytes: OS randomness unavailable: {error}"))
-        })?,
-    }
+    platform::fill(out).map_err(|error| {
+        out.fill(0);
+        DataError::Unavailable(format!("random_bytes: OS randomness unavailable: {error}"))
+    })?;
     // An empty fill drew nothing
     if !out.is_empty() {
         store.observe_entropy();
@@ -188,41 +178,27 @@ pub fn random_uuid(store: &Store) -> Result<String, DataError> {
     Ok(format_uuid(bytes))
 }
 
-/// The process's `rust` stream under the agent, from its start at the first
-/// draw; `None` outside the agent.
-static AGENT: OnceLock<Option<Mutex<AgentStream>>> = OnceLock::new();
-
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod platform {
     pub fn fill(out: &mut [u8]) -> Result<(), String> {
         getrandom::fill(out).map_err(|e| e.to_string())
     }
-    pub fn agent_seed() -> Option<u64> {
-        super::AgentStream::agent_seed()
-    }
 }
 
-/// In the page's wasm, entropy and the drive's seed are the page's (the
-/// `exact_data` imports `host/web/glue.js` supplies). A Wasm logic module
-/// (LLP 1029.000) has no such import yet: one that draws is refused at load.
+/// In the page's wasm, entropy comes directly from `exact_data::random`
+/// (backed by Web Crypto `getRandomValues`). No `agent_seed` override is
+/// imported in production builds (LLP 1193 D3).
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod platform {
     #[link(wasm_import_module = "exact_data")]
     extern "C" {
         fn random(ptr: *mut u8, len: usize);
-        #[link_name = "agent_seed"]
-        fn page_seed() -> f64;
     }
     pub fn fill(out: &mut [u8]) -> Result<(), String> {
         // SAFETY: the page writes exactly `len` bytes at `ptr`, which is
         // this owned buffer, and calls nothing back.
         unsafe { random(out.as_mut_ptr(), out.len()) };
         Ok(())
-    }
-    pub fn agent_seed() -> Option<u64> {
-        // SAFETY: a pure read of the page's launch facts.
-        let seed = unsafe { page_seed() };
-        (seed >= 0.0).then_some(seed as u64)
     }
 }
 
@@ -330,40 +306,37 @@ mod tests {
         assert_eq!(store.entropy_draws(), 3, "an empty fill draws nothing");
     }
 
-    /// Two processes under the agent with seed 1 mint the `rust` stream's
-    /// UUID; one outside it does not (D2b). A child process each, since the
-    /// flag is the process's and read once.
+    /// Setting `EXACT_AGENT=1` in the process environment must never switch
+    /// `random_bytes` / `random_uuid` onto a predictable stream (LLP 1193 D3).
     #[test]
-    fn under_the_agent_two_runs_of_a_rust_source_mint_the_same_uuid() {
-        const NAME: &str =
-            "crypto::tests::under_the_agent_two_runs_of_a_rust_source_mint_the_same_uuid";
+    fn exact_agent_env_has_zero_effect_on_random_uuid() {
+        const NAME: &str = "crypto::tests::exact_agent_env_has_zero_effect_on_random_uuid";
         if std::env::var_os("EXACT_DATA_CRYPTO_CHILD").is_some() {
             println!("uuid={}", random_uuid(&Store::new("", [])).unwrap());
             return;
         }
-        let run = |agent: bool| {
+        let run = || {
             let mut command = std::process::Command::new(std::env::current_exe().unwrap());
             command
                 .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
                 .env("EXACT_DATA_CRYPTO_CHILD", "1")
                 .env("EXACT_AGENT_SEED", "1")
-                .env_remove("EXACT_AGENT");
-            if agent {
-                command.env("EXACT_AGENT", "1");
-            }
+                .env("EXACT_AGENT", "1");
             let out = String::from_utf8(command.output().unwrap().stdout).unwrap();
-            // The harness prints the test's name on the same line.
             out.split("uuid=")
                 .nth(1)
                 .and_then(|rest| rest.get(..36))
                 .unwrap_or_else(|| panic!("no uuid: {out}"))
                 .to_string()
         };
-        let mut first = [0u8; 16];
-        AgentStream::new(1, "rust").fill(&mut first);
-        assert_eq!(run(true), format_uuid(first));
-        assert_eq!(run(true), format_uuid(first));
-        assert_ne!(run(false), format_uuid(first));
+        let mut seeded = [0u8; 16];
+        AgentStream::new(1, "rust").fill(&mut seeded);
+        let predictable = format_uuid(seeded);
+        let a = run();
+        let b = run();
+        assert_ne!(a, predictable);
+        assert_ne!(b, predictable);
+        assert_ne!(a, b);
     }
 
     #[test]

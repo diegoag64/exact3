@@ -53,7 +53,9 @@ mod surface;
 mod symbols;
 mod termination;
 pub use contract_analyze::SuggestionCheck;
-pub use properties::{check_properties_path, check_suggestions_path, properties, tests};
+pub use properties::{
+    check_properties_path, check_suggestions_path, load_program, properties, tests,
+};
 use termination::compile_file_warned;
 pub use termination::{
     check_app_termination, check_app_termination_omitting_bindings,

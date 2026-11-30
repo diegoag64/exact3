@@ -1301,4 +1301,98 @@ mod tests {
             "{text}"
         );
     }
+
+    #[test]
+    fn forgetting_a_view_leaves_no_zombie_view_state() {
+        use exact_game_core::{
+            Camera, Game, Identity, Input, Lens, Registration, Settings, Sim, Size, View, ViewId,
+            World,
+        };
+        use exact_game_render_core::Renderer;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct SharedPost(Rc<RefCell<Post>>);
+        impl Producer for SharedPost {
+            fn register(&mut self, r: &mut Registrar<'_>) {
+                self.0.borrow_mut().register(r);
+            }
+            fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
+                self.0.borrow_mut().sync(changes, out);
+            }
+            fn schedule(
+                &mut self,
+                view: ViewId,
+                pixels: [u32; 2],
+                reversed: bool,
+                skipped: bool,
+            ) -> Option<Vec<ScheduledPass>> {
+                self.0
+                    .borrow_mut()
+                    .schedule(view, pixels, reversed, skipped)
+            }
+            fn view_moving(&self, view: ViewId) -> bool {
+                self.0.borrow().view_moving(view)
+            }
+            fn forget_view(&mut self, view: ViewId) {
+                self.0.borrow_mut().forget_view(view);
+            }
+            fn draw(&self, role: Role, pass: &mut Pass<'_>) {
+                self.0.borrow().draw(role, pass);
+            }
+            fn report(&self, view: &ViewMath, out: &mut Reported<'_>) {
+                self.0.borrow().report(view, out);
+            }
+        }
+
+        struct TwoViews;
+        impl Game for TwoViews {
+            type Args = ();
+            fn registration() -> Registration {
+                Registration::new().list(list())
+            }
+            fn setup(_: &mut World, _: &()) {}
+            fn tick(_: &mut World, _: &Input, _: &()) {}
+            fn view(_: &exact_game_core::Read, v: &mut ViewTick) {
+                v.camera(Camera::new(
+                    exact_game_core::math::Pose::IDENTITY,
+                    Lens::orthographic(2.0),
+                ));
+                if v.anchor("effected").is_some() {
+                    v.post(Vignette {
+                        strength: 0.5,
+                        ..Vignette::default()
+                    });
+                }
+            }
+        }
+
+        let mut sim = Sim::new::<TwoViews>((), 1, Identity::default()).unwrap();
+        let post = Rc::new(RefCell::new(Post::builtins()));
+        let mut renderer = Renderer::new(Default::default(), 1, 1);
+        renderer.add(SharedPost(post.clone()));
+        let size = Size {
+            width: 64.0,
+            height: 64.0,
+        };
+        let mut effected =
+            View::new(ViewId(0), size, 1.0).with_anchor("effected", Default::default());
+        let mut plain = View::new(ViewId(1), size, 1.0);
+        renderer.advance(
+            &mut sim,
+            &mut [&mut effected, &mut plain],
+            2,
+            &Settings::default(),
+        );
+        assert_eq!(post.borrow().views.len(), 2);
+        renderer.forget(ViewId(0));
+        assert_eq!(post.borrow().views.len(), 1);
+        assert!(post.borrow().views.contains_key(ViewId(1).0));
+        renderer.forget(ViewId(1));
+        assert!(
+            post.borrow().views.is_empty(),
+            "zombie ViewState remained: {}",
+            post.borrow().views.len()
+        );
+    }
 }

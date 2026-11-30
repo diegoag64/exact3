@@ -84,11 +84,16 @@ impl Run {
 
     /// Where a run is after travelling `d` from here, in closed form: its travel
     /// unfolded into laps (a loop) or legs (a ping-pong) and folded back.
-    pub fn after(self, end: u64, mode: Mode, ahead: bool, d: u64) -> Run {
+    pub fn after(self, end: u64, mode: Mode, ahead: bool, d: u128) -> Run {
         if d == 0 || self.done(end, mode, ahead) {
             return self;
         }
-        let x0 = if ahead { self.pos } else { end - self.pos };
+        let end = end as u128;
+        let x0 = if ahead {
+            self.pos as u128
+        } else {
+            end - self.pos as u128
+        };
         let s = d + if self.back { 2 * end - x0 } else { x0 };
         let (x, back, crossed) = match mode {
             Mode::Once => (s.min(end), false, s >= end),
@@ -98,7 +103,7 @@ impl Run {
                 r => (2 * end - r, true, false),
             },
         };
-        let pos = if ahead { x } else { end - x };
+        let pos = if ahead { x } else { end - x } as u64;
         Run { pos, back, crossed }
     }
 }
@@ -137,7 +142,7 @@ fn emit(
 pub(crate) fn travel<'f>(
     clip: &Clip,
     run: &mut Run,
-    mut t: u64,
+    mut t: u128,
     (ahead, mode): (bool, Mode),
     mut crossed: Option<&mut (dyn FnMut(u32) + 'f)>,
     seeded: Seeded,
@@ -152,9 +157,9 @@ pub(crate) fn travel<'f>(
     while t > 0 {
         let up = ahead != run.back;
         let q = if up { run.pos } else { end - run.pos };
-        let room = end - q;
+        let room = (end - q) as u128;
         let reaches = t > room || (t == room && mode == Mode::Once);
-        let q_to = q + t.min(room);
+        let q_to = q + t.min(room) as u64;
         let to = if up { q_to } else { end - q_to };
         if let Some(out) = crossed.as_deref_mut() {
             emit(clip, out, run.pos, to, up, fresh, reaches);
@@ -291,7 +296,7 @@ impl Playing {
         let clip = library.clip(self.clip);
         let mut run = self.run(clip);
         let how = (self.rate >= 0, self.mode);
-        let speed = self.rate.unsigned_abs() as u64;
+        let speed = self.rate.unsigned_abs() as u128;
         let moved = travel(clip, &mut run, speed, how, Some(crossed), seeded);
         (self.phase, self.back, self.crossed) = (run.pos as u32, run.back, run.crossed);
         moved
@@ -299,7 +304,7 @@ impl Playing {
 
     /// Where the run is `phase` of the way to the next tick, in 16.16 fixed point.
     pub(crate) fn ahead(&self, clip: &Clip, phase: f32) -> u64 {
-        let d = (fraction(phase) * self.rate.unsigned_abs() as u64) >> 16;
+        let d = (fraction(phase) as u128 * self.rate.unsigned_abs() as u128) >> 16;
         let run = self.run(clip);
         run.after(clip.end(), self.mode, self.rate >= 0, d).pos
     }

@@ -325,9 +325,16 @@ async function walkSet(cases, factory, count, browser) {
 
 export async function delivery(make) {
   const started = performance.now();
-  const length = Number(process.env.EXACT_ROUTE_MODEL_LENGTH ?? 2);
-  const count = Number(process.env.EXACT_ROUTE_DELIVERY_COUNT ?? (length >= 3 ? 2000 : 24));
-  assert.ok(Number.isInteger(count) && count >= 24);
+  const rawLength = process.env.EXACT_ROUTE_MODEL_LENGTH;
+  if (rawLength !== undefined && (!rawLength.trim() || !Number.isSafeInteger(Number(rawLength)) || Number(rawLength) < 1)) {
+    throw new RangeError(`EXACT_ROUTE_MODEL_LENGTH must be a positive integer, got ${JSON.stringify(rawLength)}`);
+  }
+  const length = rawLength === undefined ? 2 : Number(rawLength);
+  const rawCount = process.env.EXACT_ROUTE_DELIVERY_COUNT;
+  if (rawCount !== undefined && (!rawCount.trim() || !Number.isSafeInteger(Number(rawCount)) || Number(rawCount) < 24)) {
+    throw new RangeError(`EXACT_ROUTE_DELIVERY_COUNT must be an integer >= 24, got ${JSON.stringify(rawCount)}`);
+  }
+  const count = rawCount === undefined ? (length >= 3 ? 2000 : 24) : Number(rawCount);
   const fixtures = new Map();
   function factory(id, profile, version, seed = '') {
     const key = JSON.stringify([id, profile, version, seed]);

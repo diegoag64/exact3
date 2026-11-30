@@ -1295,6 +1295,9 @@ fn shown_press_accepts_an_earlier_live_generation_and_refuses_future_without_a_t
 #[path = "state_tests/dialog_replay_tests.rs"]
 mod dialog_replay;
 
+#[path = "state_tests/audit_regressions.rs"]
+mod audit_regressions;
+
 #[test]
 fn a_dropped_shown_input_does_not_advance_the_checkpoint_floor() {
     use exact_engine_api::ShownInputs;

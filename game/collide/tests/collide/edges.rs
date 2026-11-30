@@ -693,3 +693,35 @@ fn a_degenerate_shape_in_a_world_answers_as_the_pure_test() {
         });
     }
 }
+
+#[test]
+fn sweep_and_sweep_traced_refuse_non_finite_motion() {
+    let origin = placed(Shape::Sphere { radius: 1.0 }, Pose::IDENTITY);
+    let separated = placed(Shape::Sphere { radius: 1.0 }, at(Vec3::new(10.0, 0.0, 0.0)));
+    let motions = [
+        Vec3::splat(f32::NAN),
+        Vec3::new(f32::NAN, 1.0, 0.0),
+        Vec3::new(f32::INFINITY, 0.0, 0.0),
+        Vec3::new(0.0, f32::NEG_INFINITY, 0.0),
+    ];
+    for target in [&origin, &separated] {
+        for motion in motions {
+            let unwinds = std::panic::AssertUnwindSafe(|| sweep(&origin, motion, target));
+            let err =
+                std::panic::catch_unwind(unwinds).expect_err("sweep accepted non-finite motion");
+            let msg = err
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| err.downcast_ref::<&str>().copied())
+                .unwrap_or("");
+            assert!(msg.contains("finite coordinates"), "{msg}");
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sweep_traced(
+                    &origin, motion, target, STEPS
+                )))
+                .is_err(),
+                "sweep_traced accepted non-finite motion {motion:?}"
+            );
+        }
+    }
+}

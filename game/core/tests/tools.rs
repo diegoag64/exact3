@@ -1305,3 +1305,36 @@ fn a_refused_restore_keeps_warning_streaks() {
     assert_eq!(sim.warnings().len(), 1);
     assert_eq!(sim.warnings()[0].count, 1);
 }
+
+#[test]
+fn retargeted_track_keeps_looks_running_and_why_awake_through_final_partial_tick() {
+    struct Retargeted;
+    impl Game for Retargeted {
+        type Args = ();
+        fn registration() -> Registration {
+            Registration::new().list(list())
+        }
+        fn setup(w: &mut World, _: &()) {
+            w.spawn(Gauge { level: 1, peak: 1 });
+        }
+        fn tick(_: &mut World, _: &Input, _: &()) {}
+        fn present(w: &Read, p: &mut Present, _: &Settings) {
+            let track = Track::constant(0.0).retarget(Tick(10), Phase::from_bits(32_768), 1.0, 5);
+            p.each::<Gauge>(w, |_, _, out| {
+                out.look(Glint(track));
+            });
+        }
+    }
+    let mut sim = Sim::new::<Retargeted>((), 1, Identity::default()).unwrap();
+    sim.advance(15, &Settings::default());
+    assert_eq!(sim.tick(), Tick(15));
+    assert_eq!(sim.looks_until(), Some(Tick(16)));
+    assert_eq!(sim.why_awake().tracks.len(), 1);
+    // A frame shows the tick before the one it is in, so the track is waited
+    // for through the tick after its end.
+    sim.advance(2, &Settings::default());
+    assert_eq!(sim.tick(), Tick(17));
+    assert_eq!(sim.why_awake().tracks.len(), 1);
+    sim.advance(1, &Settings::default());
+    assert!(sim.why_awake().tracks.is_empty());
+}

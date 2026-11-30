@@ -3,6 +3,8 @@ use super::*;
 #[cfg(exact_native)]
 #[path = "drawing_native_tests.rs"]
 mod native_callbacks;
+#[path = "drawing_resize_tests.rs"]
+mod resize;
 
 #[cfg(all(exact_native, exact_canvas_field_events))]
 #[test]
@@ -257,7 +259,7 @@ impl<const ADVERTISE: bool> Answering for Source<ADVERTISE> {
     fn land(&mut self, _: &Plan, _: Ticket, reply: Reply) -> Result<Outcome, String> {
         http(reply)
     }
-    fn wrote(_: &mut Runner<Self>, _: &mut Vec<Write>) {}
+    fn wrote(_: &mut Runner<Self>, _: Verdict, _: &mut Vec<Write>) {}
 }
 
 struct Fixed;
@@ -600,7 +602,9 @@ component App
         if premature == 0 && visits == 3 {
             Ok(())
         } else {
-            Err(format!("expected one final draw after 3 due-record visits, found {premature} premature draws and {visits} visits"))
+            Err(format!(
+                "expected one final draw after 3 due-record visits, found {premature} premature draws and {visits} visits"
+            ))
         }
     };
     for retained in [2, 16] {

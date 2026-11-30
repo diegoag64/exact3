@@ -19,6 +19,15 @@ pub fn zero(ty: &Ty, shapes: &Shapes) -> Option<Value> {
         Ty::Number => Value::Number(0.0),
         Ty::String => Value::str(""),
         Ty::Enum(values) => Value::str(values.first()?),
+        Ty::Id(_, contract_syntax::IdCarrier::Number) => Value::Number(0.0),
+        Ty::Id(_, contract_syntax::IdCarrier::String) => Value::str(""),
+        Ty::TaggedEnum(name) => Value::record(
+            shapes
+                .enum_record_fields(name)?
+                .iter()
+                .map(|(_, t)| zero(t, shapes))
+                .collect::<Option<Vec<_>>>()?,
+        ),
         Ty::Bool => Value::Bool(false),
         Ty::Unit => Value::Unit,
         Ty::Option(_) => Value::Option(None),

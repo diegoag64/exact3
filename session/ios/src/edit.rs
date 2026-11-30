@@ -173,9 +173,9 @@ impl Ios {
         self.stop()?;
         let answer = self.reinstall(None)?;
         if let Some(carrier) = &mut self.carrier {
-            carrier.edits.clear();
             carrier.answer = 0;
         }
+        self.edits.clear();
         self.journal.clear();
         self.source = None;
         self.design = None;
@@ -211,7 +211,7 @@ impl Ios {
             file: "app.contract".into(),
             range: Some([at.line, at.col, at.line, at.end_col]),
         });
-        let input = self.carrier.as_ref().and(change.as_ref()).cloned();
+        let input = change.clone();
         let product = self
             .replacement(&source, Some(&text), self.design.as_deref(), change)
             .map_err(|e| edit_refusal(ids::SESSION_REFUSED, e))?;
@@ -276,19 +276,17 @@ impl Ios {
                         input: input.clone(),
                         applied_revision: self.at.applied,
                     };
-                    if let Some(carrier) = &mut self.carrier {
-                        carrier.edits.push(replay::CheckpointEdit::Kept {
-                            publication: kept.clone(),
-                            design: text.clone(),
-                        });
-                    }
+                    self.edits.push(replay::CheckpointEdit::Kept {
+                        publication: kept.clone(),
+                        design: text.clone(),
+                    });
                     self.kept_publications.push(kept);
                 }
                 self.design = Some(text);
                 return Ok(answer);
             }
         }
-        let input = self.carrier.as_ref().and(change.as_ref()).cloned();
+        let input = change.clone();
         let product = self
             .replacement(&source, self.source.as_deref(), Some(&text), change)
             .map_err(|e| edit_refusal(ids::SESSION_REFUSED, e))?;
@@ -299,13 +297,11 @@ impl Ios {
     }
 
     fn remember_rebuild(&mut self, input: Option<BuildInput>) {
-        if let Some(carrier) = &mut self.carrier {
-            carrier.edits.push(replay::CheckpointEdit::Rebuilt {
-                source: self.source.clone(),
-                design: self.design.clone(),
-                input,
-            });
-        }
+        self.edits.push(replay::CheckpointEdit::Rebuilt {
+            source: self.source.clone(),
+            design: self.design.clone(),
+            input,
+        });
     }
 
     fn design_file(&self, source: &Path) -> PathBuf {

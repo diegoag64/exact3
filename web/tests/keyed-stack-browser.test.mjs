@@ -65,7 +65,7 @@ async function frame(page) {
       buttons: nodes('increment').map(node => [!!node.closest('[inert]'), !!node.onclick]),
       homeCount: shown('pane-home')?.querySelector('[data-testid=count]')?.textContent ?? null,
       sheets: [...document.head.querySelectorAll('style')].filter(node =>
-        node.textContent.includes('[inert]{visibility:hidden}')).length,
+        node.textContent.includes('[data-route-pane][inert]{visibility:hidden}')).length,
       rows: nodes('paint-row').filter(node => !node.closest('[inert],[hidden]')).length,
       panes: ['start', 'home', 'away'].flatMap(name => nodes('pane-' + name).map(node =>
         [name, !!node.closest('[inert]'), getComputedStyle(node).visibility])),
@@ -266,7 +266,7 @@ const seeds = [
   ['href-identity', '((routeTop()[2]+"#")+String(routeTop()[0]))', '((routeTop()[2]+"#")+String(0))',
     'visit identity link'],
   ['covering-css',
-    "if(verdict==='Accepted'&&regionState.needsCover)document.head.insertAdjacentHTML('beforeend','<style>[inert]{visibility:hidden}</style>');",
+    "if(verdict==='Accepted'&&regionState.needsCover)document.head.insertAdjacentHTML('beforeend','<style>[data-route-pane][inert]{visibility:hidden}</style>');",
     '', 'pane paint'],
 ];
 const coverInstall = seeds.at(-1)[1];

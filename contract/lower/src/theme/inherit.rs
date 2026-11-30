@@ -101,6 +101,27 @@ impl Lowerer<'_> {
             },
         )
     }
+    pub(crate) fn partition_inherited(
+        &self,
+        attrs: &[Attr],
+        keep_omitted: bool,
+    ) -> (Vec<Attr>, Vec<Attr>) {
+        if self.inherited_dials.is_empty() {
+            return (attrs.to_vec(), Vec::new());
+        }
+        let mut kept = Vec::with_capacity(attrs.len());
+        let mut omitted = Vec::new();
+        for a in attrs {
+            if self.inherited_attr(a) {
+                if keep_omitted {
+                    omitted.push(a.clone());
+                }
+            } else {
+                kept.push(a.clone());
+            }
+        }
+        (kept, omitted)
+    }
 }
 
 #[cfg(test)]
@@ -257,5 +278,260 @@ mod tests {
             }
         }
         plan_bytes
+    }
+
+    const STARTER_DESIGN: &str = "\
+forma starter
+
+dials
+  accent: color = inherit
+  roundness: length = inherit
+
+theme
+  control.accent = accent
+  control.radius = roundness
+";
+
+    fn lower_with_starter(source: &str, mapped: bool) -> (exact_plan::Plan, Option<crate::Sites>) {
+        let mut file = contract_syntax::parse(source).unwrap();
+        file.design = Some(contract_syntax::DesignSource {
+            path: "app.forma".into(),
+            home: "app.forma".into(),
+            text: STARTER_DESIGN.into(),
+            source_id: 1,
+            bindable: false,
+            package: None,
+            root: None,
+        });
+        let checked = contract_types::check_all(&file, mapped, crate::tags::style, None).unwrap();
+        let analysis = contract_analyze::check(&checked).unwrap();
+        crate::lower_all(&checked, &analysis, None, mapped, crate::Profile::Web, None).unwrap()
+    }
+
+    fn const_str<'a>(plan: &'a exact_plan::Plan, code: exact_plan::Code) -> Option<&'a str> {
+        let (bytes, _) = plan.read_code(plan.code(code));
+        if bytes.len() == 6
+            && bytes[0] == exact_plan::Opcode::Str as u8
+            && bytes[5] == exact_plan::Opcode::Return as u8
+        {
+            Some(plan.str(exact_plan::StrId(u32::from_le_bytes(
+                bytes[1..5].try_into().ok()?,
+            ))))
+        } else {
+            None
+        }
+    }
+
+    fn node_by_test_id(plan: &exact_plan::Plan, id: &str) -> usize {
+        plan.nodes
+            .iter()
+            .position(|node| {
+                node.bindings.iter().any(|bid| {
+                    let row = plan.bindings.get(bid.0 as usize).unwrap();
+                    row.kind == exact_plan::BindingKind::Prop
+                        && row.id == exact_kernel::PropId::TestId as u16
+                        && const_str(plan, row.expr) == Some(id)
+                })
+            })
+            .unwrap_or_else(|| panic!("missing node with testId={id:?}"))
+    }
+
+    fn has_style(plan: &exact_plan::Plan, node: usize, style: exact_kernel::StyleId) -> bool {
+        plan.nodes.get(node).unwrap().bindings.iter().any(|bid| {
+            let row = plan.bindings.get(bid.0 as usize).unwrap();
+            row.kind == exact_plan::BindingKind::Style && row.id == style as u16
+        })
+    }
+
+    fn has_prop(plan: &exact_plan::Plan, node: usize, prop: exact_kernel::PropId) -> bool {
+        plan.nodes.get(node).unwrap().bindings.iter().any(|bid| {
+            let row = plan.bindings.get(bid.0 as usize).unwrap();
+            row.kind == exact_plan::BindingKind::Prop && row.id == prop as u16
+        })
+    }
+
+    #[test]
+    fn conditional_class_omits_inherited_forma_dials() {
+        let source = "\
+style Primary
+  color=\"control.accent\"
+  border-radius=\"control.radius\"
+style Plain
+  padding=8
+style Tinted
+  color=\"#123456\"
+style Spaced
+  margin-top=8
+component App
+  state active = false
+  action go
+    active = !active
+  view
+    column
+      column testId=\"omit\" class=(active ? Primary : Plain)
+        text \"Hello\"
+      column testId=\"mixed\" class=(active ? Primary : Tinted)
+        text \"Hello\"
+      button testId=\"btn\" press=go buttonStyle=\"filled\" class=(active ? Primary : Spaced)
+        text \"Save\"
+      text testId=\"static\" class=Primary \"Static\"
+";
+        let (plan, sites) = lower_with_starter(source, true);
+        let sites = sites.unwrap();
+        let omit = node_by_test_id(&plan, "omit");
+        assert!(!has_style(&plan, omit, exact_kernel::StyleId::TextColor));
+        assert!(!has_style(
+            &plan,
+            omit,
+            exact_kernel::StyleId::BorderRadiusTopLeft
+        ));
+
+        let mixed = node_by_test_id(&plan, "mixed");
+        assert!(has_style(&plan, mixed, exact_kernel::StyleId::TextColor));
+        let key = ((mixed as u64) << 32) | exact_kernel::StyleId::TextColor as u64;
+        let selection = sites.selections.iter().find(|s| s.key == key).unwrap();
+        assert_eq!(selection.candidates.len(), 1);
+
+        let btn = node_by_test_id(&plan, "btn");
+        assert_eq!(
+            plan.nodes.get(btn).unwrap().node_type,
+            exact_kernel::NodeType::Control as u8
+        );
+        assert!(sites.nodes[btn].button.as_ref().unwrap().native);
+
+        // Static class omission provenance remains recorded.
+        let static_node = node_by_test_id(&plan, "static");
+        assert!(sites.nodes[static_node]
+            .omitted
+            .iter()
+            .any(|(row, _, name)| *row == exact_kernel::StyleId::TextColor
+                && name == "control.accent"));
+    }
+
+    #[test]
+    fn admission_popover_and_grouped_cells_omit_inherited_forma_dials() {
+        let source = "\
+style InheritedCard
+  background-color=\"control.accent\"
+  border-radius=\"control.radius\"
+style SolidCard
+  background-color=\"#ffffff\"
+style PlainStyle
+  margin-top=4
+component App
+  state active = false
+  action go
+    active = !active
+  view
+    column
+      column testId=\"rg-inline\" role=\"radiogroup\"
+        button role=\"radio\" press=go border-radius=\"control.radius\"
+          text \"A\"
+      column testId=\"rg-class\" role=\"radiogroup\"
+        button role=\"radio\" press=go class=(active ? InheritedCard : PlainStyle)
+          text \"A\"
+      column testId=\"rg-authored\" role=\"radiogroup\"
+        button role=\"radio\" press=go border-radius=8
+          text \"A\"
+      button testId=\"btn-img\" press=go buttonStyle=\"filled\" aria-label=\"Add\"
+        image \"symbol:add\" color=\"control.accent\"
+      button testId=\"btn-txt\" press=go buttonStyle=\"filled\"
+        text \"Start\" background-color=\"control.accent\"
+      button testId=\"btn-migrate\" press=go
+        text \"Start\" color=\"control.accent\"
+      button testId=\"btn-class\" press=go buttonStyle=\"filled\"
+        text \"Start\" class=InheritedCard
+      column testId=\"pop-class\" id=\"p1\" popover=\"auto\" class=InheritedCard
+        text \"Hi\"
+      column testId=\"pop-inline\" id=\"p2\" popover=\"auto\" background-color=\"control.accent\"
+        text \"Hi\"
+      column testId=\"pop-cond\" id=\"p3\" popover=\"auto\" class=(active ? InheritedCard : SolidCard)
+        text \"Hi\"
+      column testId=\"pop-solid\" id=\"p4\" popover=\"auto\" class=SolidCard
+        text \"Hi\"
+      list appearance=\"auto\"
+        section
+          row border-radius=\"control.radius\"
+            column testId=\"cell-inline\" background-color=\"control.accent\"
+              text \"Title\"
+              text \"Sub\"
+          row class=InheritedCard
+            column testId=\"cell-class\" class=InheritedCard
+              text \"Title\"
+              text \"Sub\"
+          row
+            column testId=\"cell-solid\" background-color=\"#ffffff\"
+              text \"Title\"
+              text \"Sub\"
+";
+        let (plan, sites) = lower_with_starter(source, true);
+        let sites = sites.unwrap();
+
+        // 1. Radio groups stay native when radios only set inherited dials.
+        assert!(!has_style(
+            &plan,
+            node_by_test_id(&plan, "rg-inline"),
+            exact_kernel::StyleId::Appearance
+        ));
+        assert!(!has_style(
+            &plan,
+            node_by_test_id(&plan, "rg-class"),
+            exact_kernel::StyleId::Appearance
+        ));
+        assert!(has_style(
+            &plan,
+            node_by_test_id(&plan, "rg-authored"),
+            exact_kernel::StyleId::Appearance
+        ));
+
+        // 2. Native buttons admit faces with inherited dials without marking migrate.
+        for id in ["btn-img", "btn-txt", "btn-migrate", "btn-class"] {
+            let idx = node_by_test_id(&plan, id);
+            assert_eq!(
+                plan.nodes.get(idx).unwrap().node_type,
+                exact_kernel::NodeType::Control as u8,
+                "{id}"
+            );
+            let btn = sites.nodes[idx].button.as_ref().unwrap();
+            assert!(btn.native, "{id}");
+            assert!(!btn.migrate, "{id}");
+        }
+
+        // 3. Popovers keep defaultSurface when their class only writes an inherited dial.
+        for id in ["pop-class", "pop-inline", "pop-cond"] {
+            assert!(
+                has_prop(
+                    &plan,
+                    node_by_test_id(&plan, id),
+                    exact_kernel::PropId::DefaultSurface
+                ),
+                "{id}"
+            );
+        }
+        assert!(!has_prop(
+            &plan,
+            node_by_test_id(&plan, "pop-solid"),
+            exact_kernel::PropId::DefaultSurface
+        ));
+
+        // 4. Grouped subtitle cells keep lines-padding-block when box rows are inherited dials.
+        for id in ["cell-inline", "cell-class"] {
+            let idx = node_by_test_id(&plan, id);
+            assert!(
+                has_style(&plan, idx, exact_kernel::StyleId::PaddingTop),
+                "{id}"
+            );
+            assert!(
+                has_style(&plan, idx, exact_kernel::StyleId::PaddingBottom),
+                "{id}"
+            );
+        }
+        let solid = node_by_test_id(&plan, "cell-solid");
+        assert!(!has_style(&plan, solid, exact_kernel::StyleId::PaddingTop));
+        assert!(!has_style(
+            &plan,
+            solid,
+            exact_kernel::StyleId::PaddingBottom
+        ));
     }
 }

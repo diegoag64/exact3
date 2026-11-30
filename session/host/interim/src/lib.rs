@@ -13,8 +13,8 @@ use exact_scene::Snapshot;
 use exact_session::api::{Answer as Said, Code, Op};
 use exact_session::client::Client;
 use exact_session_host::{
-    About, Answer, Answered, CapabilityInfo, Diagnostic, Host, JournalDisposition, JournalReceipt,
-    Record, Revisions, Verdict, Work,
+    About, Answer, Answered, CandidateStyle, CapabilityInfo, Diagnostic, Host, JournalDisposition,
+    JournalReceipt, Record, Revisions, StagedStyle, StyleAccepted, Verdict, Work,
 };
 use exact_session_host::{Applied, Through, ENGINE};
 use std::path::{Path, PathBuf};
@@ -35,14 +35,39 @@ pub struct Interim {
     launched: String,
     at: Revisions,
     scene: Snapshot,
-    /// The copy of the app it runs, and that copy's source as launched.
-    copy: std::path::PathBuf,
+    /// Host directory holding `app/` and any candidate copies, plus the active copy.
+    root: PathBuf,
+    copy: PathBuf,
     source: Vec<u8>,
+    launch_designs: Vec<(PathBuf, Vec<u8>)>,
     original_design: Option<(PathBuf, Vec<u8>)>,
     declared_manifest: bool,
+    session_id: u64,
+    candidate_seq: u64,
     /// Each record with an effect it took since launch, which a typed edit replays.
     journal: Vec<(Record, Option<exact_session_host::Verdict>)>,
     first_secure_type: Option<usize>,
+}
+
+fn collect_designs(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(PathBuf, Vec<u8>)>,
+) -> Result<(), String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for entry in entries {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.is_dir() {
+            if !path.ends_with(".exact") {
+                collect_designs(root, &path, out)?;
+            }
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("forma") {
+            let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            out.push((rel, bytes));
+        }
+    }
+    Ok(())
 }
 
 type Done<T> = Result<T, Box<Diagnostic>>;
@@ -58,9 +83,12 @@ impl Interim {
 
     fn start(copy: PathBuf) -> Result<Self, String> {
         let source = std::fs::read(copy.join("app.contract")).map_err(|e| e.to_string())?;
+        let mut launch_designs = vec![];
+        collect_designs(&copy, &copy, &mut launch_designs)?;
         let declared_manifest = copy.join("app.json").is_file();
         let session = &exact_session::default_dir(&copy).map_err(|e| e.to_string())?;
-        let build = exact_session::interim_for_capture(&copy, session, ENGINE);
+        let session_id = exact_session::session_identity(session);
+        let build = exact_session::interim_for_capture_session(&copy, session_id, ENGINE);
         let started = exact_session::embed(session, build)?;
         if !matches!(started, exact_session::Started::New(_)) {
             return Err(format!("a session already runs at {}", session.display()));
@@ -82,10 +110,14 @@ impl Interim {
             launched,
             at,
             scene,
+            root: copy.parent().unwrap_or(&copy).to_path_buf(),
             copy,
             source,
+            launch_designs,
             declared_manifest,
             original_design: None,
+            session_id,
+            candidate_seq: 0,
             journal,
             first_secure_type: None,
         })
@@ -331,7 +363,7 @@ impl Interim {
                 test_id,
                 property,
                 value,
-            } => self.styled(&test_id, &property, &value)?,
+            } => self.styled(&test_id, &property, &value, None, None)?.0,
             Record::Revisions => Answered::Revisions,
             Record::ReplayDrafts => {
                 return Err(explained(
@@ -378,38 +410,77 @@ impl Interim {
         std::fs::write(&path, source).map_err(failed)
     }
 
-    /// A typed edit, checked against its copy: a relaunch on the edited copy, then its
-    /// journal replayed through the same records, each presented as it ends. The copy's
-    /// source holds every typed edit, so the replay sends none again.
-    fn styled(
-        &mut self,
-        test_id: &str,
-        property: &str,
-        value: &exact_session_host::StyleChange,
-    ) -> Done<Answered> {
-        if let Some(index) = self.first_secure_type {
-            return Err(explained(
-                ids::SESSION_REFUSED,
+    fn spawn_candidate(&mut self, source: &[u8]) -> Result<(Interim, PathBuf), String> {
+        self.candidate_seq += 1;
+        let cand_app = self.root.join(format!("c{}", self.candidate_seq));
+        let created = (|| {
+            exact_session::copy_app(&self.copy, &cand_app).map_err(|e| {
                 format!(
-                    "event {index} is secure field input; reopen a checkpoint before it to edit"
-                ),
-            ));
+                    "copy {} to {}: {e}",
+                    self.copy.display(),
+                    cand_app.display()
+                )
+            })?;
+            for (rel, bytes) in &self.launch_designs {
+                let target = cand_app.join(rel);
+                if target.is_file() {
+                    std::fs::write(&target, bytes)
+                        .map_err(|e| format!("{}: {e}", target.display()))?;
+                }
+            }
+            std::fs::write(cand_app.join("app.contract"), source).map_err(|e| e.to_string())?;
+            let cand_session = exact_session::default_dir(&cand_app).map_err(|e| e.to_string())?;
+            let build =
+                exact_session::interim_for_capture_session(&cand_app, self.session_id, ENGINE);
+            let started = exact_session::embed(&cand_session, build)?;
+            if !matches!(started, exact_session::Started::New(_)) {
+                return Err(format!(
+                    "a session already runs at {}",
+                    cand_session.display()
+                ));
+            }
+            let client = Client::connect(&cand_session).map_err(|e| e.to_string())?;
+            client.call(Op::Url).map_err(|r| r.message)?;
+            let launched = client.checkpoint();
+            let about = About {
+                design: exact_session_host::revision(&cand_app)?,
+                host: ENGINE.into(),
+                platform: None,
+                refuses: vec![],
+            };
+            Ok(Interim {
+                about,
+                client,
+                launched,
+                at: Revisions::default(),
+                scene: Snapshot::default(),
+                root: self.root.clone(),
+                copy: cand_app.clone(),
+                source: self.source.clone(),
+                launch_designs: self.launch_designs.clone(),
+                declared_manifest: self.declared_manifest,
+                original_design: None,
+                session_id: self.session_id,
+                candidate_seq: self.candidate_seq,
+                journal: vec![],
+                first_secure_type: None,
+            })
+        })();
+        match created {
+            Ok(candidate) => Ok((candidate, cand_app)),
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&cand_app);
+                Err(error)
+            }
         }
-        let edit =
-            exact_session::edit::check_in_capture(&self.copy, ENGINE, test_id, property, value);
-        let edit = edit.map_err(|r| {
-            let target = matches!(r, exact_session::edit::Refusal::Target(_));
-            explained(
-                [ids::SESSION_REFUSED, ids::SESSION_NO_TARGET][target as usize],
-                r.message(),
-            )
-        })?;
-        self.write(edit.after.as_bytes())?;
-        if let Err(error) = self.relaunch() {
-            self.write(edit.before.as_bytes())?;
-            return Err(explained(ids::SESSION_REFUSED, error.message));
-        }
-        for (mut record, expected) in self.journal.clone() {
+    }
+
+    fn replay_journal(
+        &mut self,
+        journal: &[(Record, Option<exact_session_host::Verdict>)],
+    ) -> Done<(String, Vec<Work<CapabilityInfo>>)> {
+        for (record, expected) in journal {
+            let mut record = record.clone();
             match &mut record {
                 Record::SetStyle { .. } => continue,
                 Record::Reply { capability, .. } => {
@@ -432,7 +503,7 @@ impl Interim {
             }
             let answered = self.act(record, &mut JournalDisposition::Keep)?;
             if let Some(expected) = expected {
-                if answered.reply_verdict() != Some(expected) {
+                if answered.reply_verdict() != Some(*expected) {
                     return Err(explained(
                         ids::SESSION_REFUSED,
                         format!("the replayed reply answered {answered:?}, expected {expected:?}"),
@@ -441,11 +512,78 @@ impl Interim {
             }
             self.present()?;
         }
+        self.present()?;
         // The replay's cancellations were answered before the edit; the edit cancels none.
         self.call(Op::TakeCancelled)?;
         self.about.design = exact_session_host::revision(&self.copy)
             .map_err(|e| explained(ids::CLI_INTERNAL, e))?;
-        Ok(Answered::StyleSet(Applied::Replayed))
+        let url = said!(self, Op::Url, Said::Url);
+        let work = self.outstanding()?;
+        Ok((url, work))
+    }
+
+    /// A typed edit, validated on a fresh candidate copy before committing to disk or
+    /// mutating the live copy and engine. A failure leaves the live copy and engine untouched.
+    fn styled(
+        &mut self,
+        test_id: &str,
+        property: &str,
+        value: &exact_session_host::StyleChange,
+        source_digest: Option<&str>,
+        commit: Option<Box<dyn FnOnce() -> Result<(), String> + '_>>,
+    ) -> Done<(Answered, String, Vec<Work<CapabilityInfo>>)> {
+        if let Some(index) = self.first_secure_type {
+            return Err(explained(
+                ids::SESSION_REFUSED,
+                format!(
+                    "event {index} is secure field input; reopen a checkpoint before it to edit"
+                ),
+            ));
+        }
+        if let Some(wanted) = source_digest {
+            let source_path = self.copy.join("app.contract");
+            let before = std::fs::read(&source_path).map_err(|e| {
+                explained(
+                    ids::SESSION_REFUSED,
+                    format!("{}: {e}", source_path.display()),
+                )
+            })?;
+            let held = exact_session_host::revision_of(&[], &before);
+            if held != wanted {
+                return Err(explained(
+                    ids::SESSION_REFUSED,
+                    format!(
+                        "stale source preimage. The host built {held}, and the edit expects {wanted}. Close and open the host on the current source, then retry."
+                    ),
+                ));
+            }
+        }
+        let edit =
+            exact_session::edit::check_in_capture(&self.copy, ENGINE, test_id, property, value);
+        let edit = edit.map_err(|r| {
+            let target = matches!(r, exact_session::edit::Refusal::Target(_));
+            explained(
+                [ids::SESSION_REFUSED, ids::SESSION_NO_TARGET][target as usize],
+                r.message(),
+            )
+        })?;
+        let (mut candidate, cand_root) = self
+            .spawn_candidate(edit.after.as_bytes())
+            .map_err(|e| explained(ids::SESSION_REFUSED, e))?;
+        let journal = self.journal.clone();
+        let validated = candidate.replay_journal(&journal);
+        self.candidate_seq = candidate.candidate_seq;
+        let _ = candidate.client.call(Op::Close);
+        drop(candidate);
+        let _ = std::fs::remove_dir_all(&cand_root);
+        validated?;
+        if let Some(commit) = commit {
+            commit().map_err(|error| explained(ids::SESSION_REFUSED, error))?;
+        }
+        self.write(edit.after.as_bytes())?;
+        self.relaunch()?;
+        let (url, work) = self.replay_journal(&journal)?;
+        Ok((Answered::StyleSet(Applied::Replayed), url, work))
     }
 
     /// Apply and present every revision the engine has published.
@@ -476,6 +614,18 @@ impl Host for Interim {
     }
 
     fn replay_copy(&self, dir: &Path) -> Result<Option<Box<dyn Host>>, String> {
+        self.replay_start(dir)
+            .map(|host| Some(Box::new(host) as Box<dyn Host>))
+    }
+
+    fn send_journaled(&mut self, record: Record) -> JournalReceipt {
+        self.journaled(record)
+    }
+}
+
+impl Interim {
+    /// A fresh host in `dir` on a copy of this one's files as it launched them.
+    fn replay_start(&self, dir: &Path) -> Result<Interim, String> {
         if self.declared_manifest && !self.copy.join("app.json").is_file() {
             return Err(
                 "captured app.json is missing; restore it or close and reopen the engine host"
@@ -501,10 +651,10 @@ impl Host for Interim {
             }
             std::fs::write(copy.join(path), bytes).map_err(|e| e.to_string())?;
         }
-        Self::start(copy).map(|host| Some(Box::new(host) as Box<dyn Host>))
+        Self::start(copy)
     }
 
-    fn send_journaled(&mut self, record: Record) -> JournalReceipt {
+    fn journaled(&mut self, record: Record) -> JournalReceipt {
         let closing = record == Record::Close;
         let typing = matches!(record, Record::Type { .. });
         let effect = matches!(
@@ -544,6 +694,44 @@ impl Host for Interim {
             answer: Answer { at, result },
             disposition,
         }
+    }
+}
+
+impl StagedStyle for Interim {
+    fn staged_style(
+        &mut self,
+        record: Record,
+        source_digest: &str,
+        commit: Box<dyn FnOnce() -> Result<(), String> + '_>,
+    ) -> Result<StyleAccepted, (Revisions, Box<Diagnostic>)> {
+        let Record::SetStyle {
+            test_id,
+            property,
+            value,
+        } = &record
+        else {
+            unreachable!("only SetStyle enters staged_style")
+        };
+        let (answered, url, work) = self
+            .styled(test_id, property, value, Some(source_digest), Some(commit))
+            .map_err(|error| (self.at, error))?;
+        let Answered::StyleSet(applied) = answered else {
+            return Err((self.at, other()));
+        };
+        self.journal.push((record, None));
+        Ok(StyleAccepted {
+            at: self.at,
+            applied,
+            url,
+            work,
+        })
+    }
+}
+
+impl CandidateStyle for Interim {
+    fn replay_candidate(&self, dir: &Path) -> Result<Box<dyn CandidateStyle>, String> {
+        self.replay_start(dir)
+            .map(|host| Box::new(host) as Box<dyn CandidateStyle>)
     }
 }
 

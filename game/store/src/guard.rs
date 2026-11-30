@@ -13,17 +13,24 @@ pub struct Ref<'w, C> {
     column: &'w Column,
     index: u32,
     hold: u32,
+    extra: Option<(&'w Column, u32)>,
     _row: PhantomData<&'w C>,
 }
 
 impl<'w, C> Ref<'w, C> {
-    /// A guard over a present row of `C`'s column, under a hold already taken.
-    pub(crate) fn new(column: &'w Column, index: u32, hold: u32) -> Self {
+    /// A guard over a present row of `C`'s column (or its fallback), under holds already taken.
+    pub(crate) fn new(
+        column: &'w Column,
+        index: u32,
+        hold: u32,
+        extra: Option<(&'w Column, u32)>,
+    ) -> Self {
         column.shared.work.add(crate::Count::GuardsMade, 1);
         Ref {
             column,
             index,
             hold,
+            extra,
             _row: PhantomData,
         }
     }
@@ -33,15 +40,19 @@ impl<C> Deref for Ref<'_, C> {
     type Target = C;
     #[inline]
     fn deref(&self) -> &C {
-        // SAFETY: the row is present and of `C`, and this guard's hold keeps every
-        // writer away from it. The row is reached through the page table, so it is
-        // read where it is now; a page a write replaced stays alive while a hold is.
+        // SAFETY: the row is present and of `C` (or a layout-identical fallback),
+        // and this guard's hold keeps every writer away from it. The row is
+        // reached through the page table, so it is read where it is now; a page a
+        // write replaced stays alive while a hold is.
         unsafe { &*self.column.row_as::<C>(self.index) }
     }
 }
 
 impl<C> Drop for Ref<'_, C> {
     fn drop(&mut self) {
+        if let Some((column, hold)) = self.extra {
+            column.release(hold);
+        }
         self.column.release(self.hold);
     }
 }

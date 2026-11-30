@@ -47,8 +47,11 @@ fn decay(x: f64) -> f64 {
 /// fraction of a turn a tick makes to 2^-25.
 const TURNS: f64 = (1u64 << 28) as f64;
 
-/// `x` less its integer part below it: in `0..1`, exactly, for `|x|` below 2^62.
+/// `x` less its integer part below it: in `0..1`, exactly, for any finite `f64`.
 fn fract(x: f64) -> f64 {
+    if x.abs() >= (1u64 << 52) as f64 {
+        return 0.0;
+    }
     let f = x - (x as i64) as f64;
     if f < 0.0 {
         f + 1.0
@@ -168,16 +171,28 @@ impl Spring {
         if let Err(why) = self.check(hz) {
             why.raise();
         }
-        let (whole, part) = (
-            now.0.saturating_sub(self.start.0),
-            f64::from(phase) - f64::from(self.phase),
-        );
-        // At its anchor and before it the spring is its start: no arithmetic, which a
-        // target far from the value would cancel.
-        if now < self.start || (whole == 0 && part <= 0.0) {
+        if !phase.is_finite() {
+            let (k, c, m) = (self.stiffness, self.damping, self.mass);
+            ClipError(no::spring(k, c, m, hz, no::spring_finite())).raise();
+        }
+        if now < self.start {
             return (self.value, self.velocity);
         }
-        let t = (whole as f64 + part) / f64::from(hz);
+        let whole = now.0 - self.start.0;
+        let part = f64::from(phase) - f64::from(self.phase);
+        let elapsed = whole as f64 + part;
+        // At its anchor and before it the spring is its start: no arithmetic, which a
+        // target far from the value would cancel.
+        if elapsed <= 0.0 {
+            return (self.value, self.velocity);
+        }
+        let (whole, part) = if part.abs() > 1.0 && elapsed <= u64::MAX as f64 {
+            let whole = elapsed as u64;
+            (whole, elapsed - whole as f64)
+        } else {
+            (whole, part)
+        };
+        let t = elapsed / f64::from(hz);
         let (x0, v0) = (
             f64::from(self.value) - f64::from(self.target),
             f64::from(self.velocity),

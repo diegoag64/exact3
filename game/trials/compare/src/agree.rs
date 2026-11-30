@@ -121,11 +121,33 @@ pub struct Agreement {
 
 type Values = BTreeMap<String, Vec<f64>>;
 
+fn max_nan(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.max(b)
+    }
+}
+
+fn min_nan(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.min(b)
+    }
+}
+
 fn values(text: &str) -> Result<Values, String> {
     let mut out = Values::new();
     for line in text.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
-        let number = |s: &str| s.parse::<f64>().map_err(|e| format!("`{line}`: {e}"));
+        let number = |s: &str| {
+            let v = s.parse::<f64>().map_err(|e| format!("`{line}`: {e}"))?;
+            if !v.is_finite() {
+                return Err(format!("`{line}`: non-finite number `{s}`"));
+            }
+            Ok(v)
+        };
         match words.as_slice() {
             ["quat" | "pos", label, rest @ ..] => {
                 let key = format!("{} {label}", words[0]);
@@ -173,22 +195,22 @@ pub fn compare(exact2: &str, exact3: &str) -> Result<Agreement, String> {
                 x.iter()
                     .zip(y)
                     .map(|(p, q)| (p - sign * q).abs())
-                    .fold(0.0, f64::max)
+                    .fold(0.0, max_nan)
             };
-            let d = apart(1.0).min(apart(-1.0));
-            found.rotation = found.rotation.max(d);
+            let d = min_nan(apart(1.0), apart(-1.0));
+            found.rotation = max_nan(found.rotation, d);
             (d, ROTATION)
         } else if key.starts_with("pos") {
             let d = x
                 .iter()
                 .zip(y)
                 .map(|(p, q)| (p - q).abs())
-                .fold(0.0, f64::max);
-            found.position = found.position.max(d);
+                .fold(0.0, max_nan);
+            found.position = max_nan(found.position, d);
             (d, POSITION)
         } else {
             let d = (x[0] - y[0]).abs() / x[0].abs().max(1.0);
-            found.scalar = found.scalar.max(d);
+            found.scalar = max_nan(found.scalar, d);
             (d, SCALAR)
         };
         if difference > bound || difference.is_nan() {

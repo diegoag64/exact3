@@ -541,3 +541,27 @@ fn a_history_past_the_bound_counts_what_it_does_not_hold() {
     let (_, twice) = ledgers(&[cues.clone(), vec![cue(4, 999)]].concat(), &[], None);
     assert_eq!(twice.beyond(), 905);
 }
+
+#[test]
+fn live_startup_shrink_does_not_mark_tick_zero_command_late() {
+    let mut p = opened(false, 2);
+    let mut stream = Stream::begin(1, Tick(0), RATE, HZ);
+    let mut cmd = drone();
+    cmd.offset = 760;
+    push(&mut p, &stream.batch([cmd]), 4);
+    p.render(1600);
+    assert_eq!(p.counter(Count::Refusals), 0, "{}", p.sentence());
+    assert!(p.counter(Count::Shrunk) > 0);
+    assert_eq!(p.counter(Count::LateCommands), 0);
+}
+
+#[test]
+fn live_player_resync_at_large_tick_does_not_overflow() {
+    let mut p = opened(false, 2);
+    let origin = 400_000_000_000_000u64;
+    let mut stream = Stream::begin(1, Tick(origin), RATE, HZ);
+    push(&mut p, &stream.batch([]), origin + 2);
+    p.render(TICK as usize * 6);
+    assert_eq!(p.counter(Count::Refusals), 0, "{}", p.sentence());
+    assert!(p.counter(Count::Resyncs) > 0);
+}

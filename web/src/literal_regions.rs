@@ -397,7 +397,7 @@ pub(crate) fn admitted(
 
 /// A literal document carries the full session's address rules at cold entry.
 pub(super) fn opening(plan: &Plan) -> String {
-    crate::routes::prelude(plan, true)
+    crate::routes::prelude(plan, true, false)
         + concat!(
             "let coldAddress;try{coldAddress=routeURL(location.pathname+location.search,true);",
             "if(coldAddress.url!==location.pathname+location.search)",

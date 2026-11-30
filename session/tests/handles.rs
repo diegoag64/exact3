@@ -248,3 +248,219 @@ fn seeded_handle_failures_are_refused() {
         assert_eq!(acceptance(Some(seed)), [wanted]);
     }
 }
+
+#[test]
+fn pending_host_wait_does_not_resurrect_closed_host_or_duplicate_start_open() {
+    use exact_session::api::Until;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    struct Counted {
+        about: About,
+        url: String,
+        live: Arc<AtomicUsize>,
+        closes: Arc<AtomicUsize>,
+        gate: Option<Arc<Mutex<mpsc::Receiver<()>>>>,
+    }
+    impl Host for Counted {
+        fn about(&self) -> &About {
+            &self.about
+        }
+        fn send(&mut self, r: Record) -> HostAnswer {
+            let result = match r {
+                Record::Open(url) => {
+                    if let Some(gate) = &self.gate {
+                        if url == "/slow" {
+                            gate.lock().unwrap().recv().unwrap();
+                        }
+                    }
+                    self.url = url.clone();
+                    Answered::Opened(Ok(url))
+                }
+                Record::Url => Answered::Url(self.url.clone()),
+                Record::Requests => Answered::Requests(vec![]),
+                Record::Cancelled => Answered::Cancelled(vec![]),
+                Record::Close => {
+                    self.closes.fetch_add(1, SeqCst);
+                    self.live.fetch_sub(1, SeqCst);
+                    Answered::Closed
+                }
+                _ => Answered::Texts(vec!["initial".into()]),
+            };
+            HostAnswer {
+                at: Revisions::default(),
+                result: Ok(result),
+            }
+        }
+    }
+
+    // Scenario 1: Record::Close with a parked Op::Wait fails the wait and never relaunches.
+    let scratch = support::Scratch::new("wait-close");
+    let app = scratch.0.join("app");
+    support::copy_app(&app);
+    let dir = exact_session::default_dir(&app).unwrap();
+    let launches = Arc::new(AtomicUsize::new(0));
+    let closes = Arc::new(AtomicUsize::new(0));
+    let live = Arc::new(AtomicUsize::new(0));
+    let (l, c_count, lv) = (launches.clone(), closes.clone(), live.clone());
+    let hosts = Hosts::default().carrier(
+        "web",
+        Arc::new(move |_, _| {
+            l.fetch_add(1, SeqCst);
+            lv.fetch_add(1, SeqCst);
+            Ok(Box::new(Counted {
+                about: About {
+                    host: "web".into(),
+                    platform: Some("web".into()),
+                    refuses: vec![],
+                    design: "fixed".into(),
+                },
+                url: "/".into(),
+                live: lv.clone(),
+                closes: c_count.clone(),
+                gate: None,
+            }))
+        }),
+    );
+    let served = app.clone();
+    exact_session::start_with(&dir, move || exact_session::interim(&served), hosts).unwrap();
+    let c1 = Client::connect(&dir).unwrap();
+    let c2 = Client::connect(&dir).unwrap();
+    c1.call(Op::Host {
+        host: "web".into(),
+        record: json!({"open": "/"}),
+    })
+    .unwrap();
+    assert_eq!((launches.load(SeqCst), live.load(SeqCst)), (1, 1));
+    let waiter = std::thread::spawn(move || {
+        c1.call(Op::Wait {
+            host: Some("web".into()),
+            until: Until::Shows {
+                test_id: "title".into(),
+                text: "never".into(),
+            },
+            within_ms: 10_000,
+        })
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    let closed = c2
+        .call(Op::Host {
+            host: "web".into(),
+            record: json!(Record::Close),
+        })
+        .unwrap();
+    assert!(matches!(closed, Answer::Closed(_)), "{closed:?}");
+    let waited = waiter.join().unwrap().unwrap_err();
+    assert_eq!(waited.code, Code::NoHost, "{waited:?}");
+    assert_eq!(
+        (
+            launches.load(SeqCst),
+            closes.load(SeqCst),
+            live.load(SeqCst)
+        ),
+        (1, 1, 0),
+        "close with a parked wait must not resurrect the host"
+    );
+    // ReopenHost on a closed host must not relaunch it either.
+    let reopen = c2
+        .call(Op::ReopenHost {
+            host: "web".into(),
+            checkpoint: "0.0000000000000000".into(),
+        })
+        .unwrap_err();
+    assert_eq!(reopen.code, Code::UnknownCheckpoint, "{reopen:?}");
+    assert_eq!(launches.load(SeqCst), 1);
+    exact_session::close(&dir).unwrap();
+
+    // Scenario 2: StartOpen with a parked Op::Wait expiring mid-flight never spawns a duplicate.
+    let scratch = support::Scratch::new("wait-start-open");
+    let app = scratch.0.join("app");
+    support::copy_app(&app);
+    let dir = exact_session::default_dir(&app).unwrap();
+    let launches = Arc::new(AtomicUsize::new(0));
+    let closes = Arc::new(AtomicUsize::new(0));
+    let live = Arc::new(AtomicUsize::new(0));
+    let max_live = Arc::new(AtomicUsize::new(0));
+    let (release, gate) = mpsc::channel();
+    let gate = Arc::new(Mutex::new(gate));
+    let (l, c_count, lv, ml, g) = (
+        launches.clone(),
+        closes.clone(),
+        live.clone(),
+        max_live.clone(),
+        gate.clone(),
+    );
+    let hosts = Hosts::default().carrier(
+        "web",
+        Arc::new(move |_, _| {
+            l.fetch_add(1, SeqCst);
+            let now = lv.fetch_add(1, SeqCst) + 1;
+            ml.fetch_max(now, SeqCst);
+            Ok(Box::new(Counted {
+                about: About {
+                    host: "web".into(),
+                    platform: Some("web".into()),
+                    refuses: vec![],
+                    design: "fixed".into(),
+                },
+                url: "/".into(),
+                live: lv.clone(),
+                closes: c_count.clone(),
+                gate: Some(g.clone()),
+            }))
+        }),
+    );
+    let served = app.clone();
+    exact_session::start_with(&dir, move || exact_session::interim(&served), hosts).unwrap();
+    let c1 = Client::connect(&dir).unwrap();
+    let c2 = Client::connect(&dir).unwrap();
+    c1.call(Op::Host {
+        host: "web".into(),
+        record: json!({"open": "/"}),
+    })
+    .unwrap();
+    let waiter = std::thread::spawn(move || {
+        c1.call(Op::Wait {
+            host: Some("web".into()),
+            until: Until::Shows {
+                test_id: "title".into(),
+                text: "never".into(),
+            },
+            within_ms: 150,
+        })
+    });
+    std::thread::sleep(Duration::from_millis(40));
+    let Answer::Handle(handle) = c2
+        .call(Op::StartOpen {
+            host: "web".into(),
+            url: "/slow".into(),
+        })
+        .unwrap()
+    else {
+        panic!("expected open handle");
+    };
+    let waited = waiter.join().unwrap().unwrap_err();
+    assert_eq!(waited.code, Code::Busy, "{waited:?}");
+    assert_eq!(
+        (launches.load(SeqCst), max_live.load(SeqCst)),
+        (1, 1),
+        "wait expiry during StartOpen must not spawn a second host"
+    );
+    release.send(()).unwrap();
+    let done = c2
+        .call(Op::WaitHandle {
+            handle: handle.handle,
+            within_ms: 5000,
+        })
+        .unwrap();
+    assert!(matches!(done, Answer::OpenDone(_)), "{done:?}");
+    exact_session::close(&dir).unwrap();
+    assert_eq!(
+        (
+            launches.load(SeqCst),
+            closes.load(SeqCst),
+            live.load(SeqCst)
+        ),
+        (1, 1, 0),
+        "the single host must close cleanly without leaks"
+    );
+}

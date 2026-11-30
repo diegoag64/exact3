@@ -11,6 +11,7 @@ use pool::{Asked, Seed, FILES, PIECE, UNIT};
 use rig::{Rig, Served};
 use std::collections::BTreeSet;
 
+mod abandon;
 mod burst;
 #[allow(dead_code)]
 #[path = "../../../web/tests/checks/crash_schedules.rs"]
@@ -1387,4 +1388,106 @@ fn the_least_host_that_admits_a_put_holds_the_engines_figure_and_twelve_units() 
         (rig.trace.borrow().over, held),
         (0, 4_524 + 4 * UNIT as u64)
     );
+}
+
+/// When neither manifest slot is valid and a pool file holds a nonempty numbered file,
+/// `Pool::open` must refuse as `CannotRecover` without writing, truncating, or flushing any
+/// pool file (empty or stale). The same holds for a valid reservation manifest opened below
+/// its recorded epoch.
+#[test]
+fn damaged_manifestless_or_superseded_open_leaves_pool_files_untouched() {
+    // Case A: torn/empty manifests, p0 holds nonempty file 3, p1..p11 empty.
+    let mut disk = Files::default();
+    disk.create(0).unwrap();
+    disk.create(1).unwrap();
+    disk.create(2).unwrap();
+    disk.write(2, 0, &text_unit(1, 3)).unwrap();
+    disk.write(2, UNIT as u64, &[0x11; 16]).unwrap();
+    disk.flush(2).unwrap();
+    let image_a = disk.crash().resolve("-").unwrap();
+    let attempt = Rig::new(Files::from_image(image_a), PIECE, Seed::Sound);
+    let before = attempt.disk.crash();
+    let refused = attempt.open(1).err().expect("expected CannotRecover");
+    assert!(
+        matches!(refused.refusal, Refusal::CannotRecover(_)),
+        "{refused:?}"
+    );
+    assert_eq!(attempt.disk.crash(), before);
+    let calls = attempt.calls();
+    assert_eq!((calls.writes, calls.trims, calls.flushes), (0, 0, 0));
+
+    // Case B: p0..p10 hold nonempty files 3..13 and p11 holds stale bytes.
+    let mut disk = Files::default();
+    disk.create(0).unwrap();
+    disk.create(1).unwrap();
+    for slot in 0..FILES - 1 {
+        let raw = 2 + slot as u32;
+        disk.create(raw).unwrap();
+        disk.write(raw, 0, &text_unit(1, 3 + slot as u32)).unwrap();
+        disk.write(raw, UNIT as u64, &[0x22; 16]).unwrap();
+        disk.flush(raw).unwrap();
+    }
+    let stale_raw = 2 + (FILES - 1) as u32;
+    disk.create(stale_raw).unwrap();
+    disk.write(stale_raw, 0, &[0xAA; 100]).unwrap();
+    disk.flush(stale_raw).unwrap();
+    let image_b = disk.crash().resolve("-").unwrap();
+    let attempt = Rig::new(Files::from_image(image_b), PIECE, Seed::Sound);
+    let before = attempt.disk.crash();
+    let refused = attempt.open(1).err().expect("expected CannotRecover");
+    assert!(
+        matches!(refused.refusal, Refusal::CannotRecover(_)),
+        "{refused:?}"
+    );
+    assert_eq!(attempt.disk.crash(), before);
+    let calls = attempt.calls();
+    assert_eq!((calls.writes, calls.trims, calls.flushes), (0, 0, 0));
+
+    // Case C: valid reservation manifest (log = None, epoch = 5, next = 5) opened at epoch 2.
+    let mut slot = Vec::from(*b"ExBS\r\n\x1a\0\x01\0\x01\0");
+    let hdr_crc = crc32c(&slot);
+    slot.extend(hdr_crc.to_le_bytes());
+    slot.extend(1u64.to_le_bytes()); // generation
+    slot.extend(5u64.to_le_bytes()); // epoch
+    slot.extend(5u32.to_le_bytes()); // next (reserves file 4)
+    slot.extend(0u32.to_le_bytes()); // 0 runs
+    slot.extend(0u32.to_le_bytes()); // 0 logs (reservation)
+    slot.extend(1u64.to_le_bytes()); // first = 1 (not destroyed)
+    let body_crc = crc32c(&slot);
+    slot.extend(body_crc.to_le_bytes());
+    slot.resize(184, 0);
+    let mut disk = Files::default();
+    disk.create(0).unwrap();
+    disk.write(0, 0, &slot).unwrap();
+    disk.flush(0).unwrap();
+    disk.create(1).unwrap();
+    disk.create(2).unwrap();
+    disk.write(2, 0, &text_unit(1, 3)).unwrap();
+    disk.write(2, UNIT as u64, &[0x33; 16]).unwrap();
+    disk.flush(2).unwrap();
+    let image_c = disk.crash().resolve("-").unwrap();
+    let attempt = Rig::new(Files::from_image(image_c), PIECE, Seed::Sound);
+    let before = attempt.disk.crash();
+    let refused = attempt.open(2).err().expect("expected Superseded");
+    assert_eq!(
+        refused.refusal,
+        Refusal::Superseded {
+            requested: 2,
+            recorded: 5
+        }
+    );
+    assert_eq!(attempt.disk.crash(), before);
+    let calls = attempt.calls();
+    assert_eq!((calls.writes, calls.trims, calls.flushes), (0, 0, 0));
+}
+
+fn crc32c(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0x82f6_3b78 & (crc & 1).wrapping_neg());
+        }
+    }
+    !crc
 }

@@ -248,6 +248,34 @@ test('invalid tables and a real document reload leave the edit unapplied', async
   });
 }, 30000);
 
+test('throwing transactional setTokens leaves no wedged offer and allows a subsequent edit', async () => {
+  const { styles, sites } = tableFor(0);
+  await page(0, 'development', async evaluate => {
+    const result = await evaluate(`(() => {
+      const host = document.body.sessionHost, node = host.node('starter-primary');
+      const styles = ${JSON.stringify(styles)}, sites = ${JSON.stringify(sites)};
+      let restored = [];
+      self.exactSessionRestore = receipt => restored.push(receipt);
+      let firstError = null;
+      try { host.setTokens({ ...styles, invalid: false }, sites, 1); }
+      catch (error) { firstError = error.message; }
+      const finished = host.finishEdit(1, false);
+      const beforePageshow = restored.slice();
+      dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      const afterPageshow = restored.slice();
+      host.setTokens(styles, sites, 2);
+      const settled = host.finishEdit(2, true);
+      return { firstError, finished, beforePageshow, afterPageshow, settled, opacity: node.style.opacity };
+    })()`);
+    expect(result.firstError).toContain('Invalid development style table');
+    expect(result.finished).toBe('ignored');
+    expect(result.beforePageshow).toEqual([]);
+    expect(result.afterPageshow).toEqual([]);
+    expect(result.settled).toBe('settled');
+    expect(result.opacity).toBe('0.8');
+  });
+}, 30000);
+
 test('an added retained-row walk fails the edit cost law', async () => {
   const loop='for(const node of r.querySelectorAll(selector)){';
   const row = await apply(64,html=>once(html,loop,

@@ -399,15 +399,11 @@ impl Shapes {
         if self.groups.is_empty() {
             return String::new();
         }
-        format!(
-            "<script type=\"application/json\">{}</script>",
-            self.group_data()
-        )
+        let data = crate::sanitize::escape_inline_script(&self.group_data());
+        format!("<script type=\"application/json\">{data}</script>")
     }
     fn group_data(&self) -> String {
-        serde_json::to_string(&self.groups)
-            .unwrap()
-            .replace('<', "\\u003c")
+        serde_json::to_string(&self.groups).unwrap()
     }
     pub fn runtime(&self, slots: usize, inline: bool) -> String {
         if self.groups.is_empty() {
@@ -419,7 +415,10 @@ impl Shapes {
             .map(|i| format!("case {i}:return s{i};"))
             .collect::<String>();
         let mut js = if inline {
-            format!("const shapeSites={};", self.group_data())
+            format!(
+                "const shapeSites={};",
+                crate::sanitize::escape_inline_script(&self.group_data())
+            )
         } else {
             "const shapeData=document.currentScript.previousElementSibling,shapeSites=JSON.parse(shapeData.textContent);shapeData.remove();".into()
         };

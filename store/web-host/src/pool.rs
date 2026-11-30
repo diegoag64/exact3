@@ -68,8 +68,8 @@ struct State<F> {
 
 pub struct Pool<F>(Rc<RefCell<State<F>>>);
 
-/// A numbered file to take back, or to hand out in the pool file given.
-type Step = (FileNumber, Option<usize>);
+/// A pool file to take back (`None`), or to hand out a numbered file in (`Some(number)`).
+type Step = (Option<FileNumber>, usize);
 
 impl<F> Clone for Pool<F> {
     fn clone(&self) -> Self {
@@ -207,18 +207,28 @@ impl<F: FileLayer> State<F> {
         Ok(())
     }
 
-    /// The next step the store's requests ask for: a finished file to take back, or else a
-    /// needed file and the pool file to hand it out in. Busy when no pool file is free.
-    fn owed(&self, asked: &impl FileRequests) -> Result<Option<Step>, Refusal> {
-        let held = |number: &&FileNumber| self.slots.contains(&Slot::Holds(**number));
-        if let Some(&number) = asked.finished().iter().find(held) {
-            return Ok(Some((number, None)));
+    /// The next step the store's requests ask for: a finished file or abandoned hand-out
+    /// to take back, or else a needed file and the pool file to hand it out in. Busy when
+    /// no pool file is free.
+    fn owed(
+        &self,
+        finished: &[FileNumber],
+        needed: &[FileNumber],
+    ) -> Result<Option<Step>, Refusal> {
+        let take = |slot: &Slot| match *slot {
+            Slot::Holds(number) => finished.contains(&number),
+            Slot::Chosen(number) | Slot::Written(number) => !needed.contains(&number),
+            Slot::Empty | Slot::Stale => false,
+        };
+        if let Some(slot) = self.slots.iter().position(take) {
+            return Ok(Some((None, slot)));
         }
-        let Some(&number) = asked.needed().iter().find(|number| !held(number)) else {
+        let held = |number: &&FileNumber| self.slots.contains(&Slot::Holds(**number));
+        let Some(&number) = needed.iter().find(|number| !held(number)) else {
             return Ok(None);
         };
         let slot = self.choice(number).ok_or(Refusal::Busy)?;
-        Ok(Some((number, Some(slot))))
+        Ok(Some((Some(number), slot)))
     }
 
     /// Passes on how a write or a truncate of a pool file went. One that was refused
@@ -242,15 +252,8 @@ impl<F: FileLayer> State<F> {
         Ok(())
     }
 
-    /// Takes back a finished file: emptied and flushed, its pool file is free.
-    fn take_back(&mut self, number: FileNumber) -> Result<(), FileRefusal> {
-        let Some(slot) = self
-            .slots
-            .iter()
-            .position(|&slot| slot == Slot::Holds(number))
-        else {
-            return Ok(());
-        };
+    /// Takes back a pool file: emptied and flushed, it is free.
+    fn take_back(&mut self, slot: usize) -> Result<(), FileRefusal> {
         let file = FIRST + slot as FileNumber;
         if self.seeded(Seed::FreedByUnit) {
             self.raw.write(file, 0, &[0; UNIT])?;
@@ -325,19 +328,19 @@ impl<F: FileLayer> Pool<F> {
         if !accepted && !self.0.borrow().seeded(Seed::Unclaimed) {
             return Ok(false);
         }
-        let mut next = self.0.borrow().owed(store)?;
+        let mut next = self.0.borrow().owed(store.finished(), store.needed())?;
         if next.is_some() && !self.0.borrow().seeded(Seed::Unchecked) {
             claim(store)?;
         }
         for _ in 0..steps {
             let Some((number, slot)) = next else { break };
             let mut pool = self.0.borrow_mut();
-            match slot {
-                Some(slot) => pool.give(number, slot),
-                None => pool.take_back(number),
+            match number {
+                Some(number) => pool.give(number, slot),
+                None => pool.take_back(slot),
             }
             .map_err(failed)?;
-            next = pool.owed(store)?;
+            next = pool.owed(store.finished(), store.needed())?;
         }
         Ok(next.is_some())
     }
@@ -363,7 +366,22 @@ impl<F: FileLayer> Pool<F> {
         let fresh = read.first_log();
         let new = fresh.is_some()
             && (!self.0.borrow().seeded(Seed::NewByFiles) || self.present().len() == 2);
-        if let Some(first) = fresh {
+        // Do not alter any pool file before `open_read` can refuse a damaged manifestless
+        // store (`check_empty`) or a reservation manifest opened below its recorded epoch.
+        let ready = match read.epoch() {
+            Some(recorded) => epoch >= recorded,
+            None => {
+                let pool = self.0.borrow();
+                let mut empty = true;
+                for i in 0..pool.slots.len() {
+                    if matches!(pool.slots[i], Slot::Holds(_)) && pool.lengths[i] > UNIT as u64 {
+                        empty = false;
+                    }
+                }
+                empty
+            }
+        };
+        if let Some(first) = fresh.filter(|_| ready) {
             // A manifest that reserves a log above 2 is valid and names no file, so every
             // other numbered file is debris, taken back before the log is handed out. With
             // no manifest the reserved log is 2, and the store's open says what the files are.

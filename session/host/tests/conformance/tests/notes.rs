@@ -649,3 +649,99 @@ fn seeded_a_replayed_typed_edit_that_honours_the_old_capability() {
         &["old capability"],
     );
 }
+
+#[test]
+fn conform_refuses_a_platform_host_without_a_witness() {
+    struct PlatformHost(About);
+    impl Host for PlatformHost {
+        fn about(&self) -> &About {
+            &self.0
+        }
+        fn send(&mut self, _: Record) -> Answer {
+            unreachable!("conform must refuse platform hosts before sending any record")
+        }
+    }
+    let mut host = PlatformHost(About {
+        host: "seeded".into(),
+        design: String::new(),
+        platform: Some("seeded".into()),
+        refuses: vec![],
+    });
+    let scratch = Scratch::new("conform-platform");
+    let error = conform(&mut host, &app(), &scratch.0).unwrap_err();
+    assert!(
+        error.contains("seeded") && error.contains("conform_with"),
+        "{error}"
+    );
+}
+
+#[test]
+fn conform_fails_when_a_host_refuses_a_verb_by_name() {
+    struct RefusingHost {
+        about: About,
+        closed: bool,
+    }
+    impl Host for RefusingHost {
+        fn about(&self) -> &About {
+            &self.about
+        }
+        fn send(&mut self, record: Record) -> Answer {
+            let at = exact_session_host::Revisions::default();
+            if self.closed {
+                return Answer {
+                    at,
+                    result: Err(Box::new(self.about.refusal("closed"))),
+                };
+            }
+            if let Some(verb) = record.verb() {
+                if self.about.refuses.iter().any(|r| r == verb) {
+                    return Answer {
+                        at,
+                        result: Err(Box::new(self.about.refusal(verb))),
+                    };
+                }
+            }
+            let result = match record {
+                Record::Url => Ok(Answered::Url(String::new())),
+                Record::Requests => Ok(Answered::Requests(vec![])),
+                Record::Texts(_) => Ok(Answered::Texts(vec![])),
+                Record::Close => {
+                    self.closed = true;
+                    Ok(Answered::Closed)
+                }
+                other => Err(Box::new(
+                    self.about.refusal(other.verb().unwrap_or("record")),
+                )),
+            };
+            Answer { at, result }
+        }
+    }
+    let scratch = Scratch::new("conform-refuses-open");
+    let mut host = RefusingHost {
+        about: About {
+            host: "refusing".into(),
+            design: String::new(),
+            platform: None,
+            refuses: vec![
+                "open".into(),
+                "set-token".into(),
+                "set-style".into(),
+                "reopen".into(),
+            ],
+        },
+        closed: false,
+    };
+    let failures = conform(&mut host, &app(), &scratch.0).expect("the check runs");
+    assert!(
+        failures
+            .iter()
+            .any(|f| f.what == "refused" && f.host.contains("open")),
+        "{failures:?}"
+    );
+    assert!(
+        failures
+            .iter()
+            .any(|f| f.what == "unreached" && f.host.contains("open")),
+        "{failures:?}"
+    );
+}

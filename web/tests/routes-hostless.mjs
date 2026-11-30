@@ -47,11 +47,24 @@ export class RouteNode extends Node {
   }
   matches(selector) {
     if (selector === '[data-route-top=false]') return this.dataset.routeTop === 'false';
+    if (selector === ':disabled') return Boolean(this.disabled || this.getAttribute('disabled') !== null);
+    if (selector === ':disabled,[inert],[inert] *') {
+      return Boolean(this.disabled || this.getAttribute('disabled') !== null || this.closest('[inert]'));
+    }
     return matchesScroller(this, scrollerKeys(selector));
   }
-  closest(){for(let n=this;n;n=n.parentElement)if(n.inert||n.getAttribute('inert')!==null||n.getAttribute('hidden')!==null||n.getAttribute('aria-hidden')==='true')return n;return null;}
+  closest(selector){
+    if(selector==='[inert]'){for(let n=this;n;n=n.parentElement)if(n.inert||n.getAttribute('inert')!==null)return n;return null;}
+    for(let n=this;n;n=n.parentElement)if(n.inert||n.getAttribute('inert')!==null||n.getAttribute('hidden')!==null||n.getAttribute('aria-hidden')==='true')return n;return null;
+  }
   getClientRects(){return this.closest()?[]:[{}];}
   querySelectorAll(selector){
+    if (selector === 'input,select') {
+      const rows = [];
+      const visit = n => { const tag = String(n.tagName || '').toLowerCase(); if (tag === 'input' || tag === 'select') rows.push(n); n.children.forEach(visit); };
+      this.children.forEach(visit);
+      return rows;
+    }
     if (selector.startsWith(':is([data-k')) {
       const sections = /^:is\(([^)]*)\):not\((.*),:scope :is\(\2\) \*\)$/.exec(selector);
       assert.ok(sections, 'unsupported shown-scroller selector ' + selector);
@@ -92,7 +105,7 @@ export async function compareRoute(p,path){
   entries.push({id:++id,url:location.pathname+location.search});at=0;
   function boot(){events.clear();const row=documentFor(s.table,location.pathname+location.search),html=s.html(row.document);
   document={head:{insertAdjacentHTML(){}},title:html.match(/<title>(.*?)<\/title>/)?.[1],createElement(tag){return new RouteNode(tag,this)},activeElement:null};
-  root=document.body=new RouteNode('body',document);document.currentScript={parentElement:root};
+  root=document.body=new RouteNode('body',document);document.currentScript={parentElement:root,remove(){}};
   // A browser rejects an aborted fetch with AbortError; the reply itself is scheduled by the history.
   context=vm.createContext({document,location,history,navigation,Element:RouteNode,CSS:routeCSS,matchMedia:routeMedia,
     MutationObserver:class{observe(){}disconnect(){}takeRecords(){return [];}},

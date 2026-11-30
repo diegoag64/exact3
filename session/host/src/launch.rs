@@ -44,6 +44,12 @@ pub trait StagedStyle: Host {
     ) -> Result<StyleAccepted, (Revisions, Box<Diagnostic>)>;
 }
 
+/// A staged host that checks a typed edit on a fresh copy of itself before adopting it.
+pub trait CandidateStyle: StagedStyle {
+    /// [`Host::replay_copy`], kept as a candidate host so an adopted replay still stages.
+    fn replay_candidate(&self, dir: &Path) -> Result<Box<dyn CandidateStyle>, String>;
+}
+
 /// A staged carrier uses the authored place for a selected edit and its replay.
 pub trait StagedStyleAt: StagedStyle {
     fn staged_style_at(
@@ -197,18 +203,23 @@ pub struct StyleAccepted {
 type InPlaceLaunch =
     Arc<dyn Fn(&Path, &Path) -> Result<Box<dyn InPlaceStyle>, String> + Send + Sync>;
 
+type CandidateLaunch =
+    Arc<dyn Fn(&Path, &Path) -> Result<Box<dyn CandidateStyle>, String> + Send + Sync>;
+
 type StagedLaunch<T> = Arc<dyn Fn(&Path, &Path) -> Result<T, String> + Send + Sync>;
 
 #[derive(Clone)]
 enum Carrier {
     Plain(Launch),
     InPlace(InPlaceLaunch),
+    Candidate(CandidateLaunch),
     Staged(StagedLaunch<Launched>),
 }
 
 pub enum Launched {
     Plain(Copy),
     InPlace(Box<dyn InPlaceStyle>),
+    Candidate(Box<dyn CandidateStyle>),
     Staged(Box<dyn StagedStyle>),
     Scoped(Box<dyn ScopedStyle>),
     StagedAt(Box<dyn StagedStyleAt>),
@@ -231,13 +242,14 @@ impl Launched {
         match self {
             Self::Scoped(host) => Some(host.calls()),
             Self::StagedAt(host) => host.scoped_calls(),
-            Self::Plain(_) | Self::InPlace(_) | Self::Staged(_) => None,
+            Self::Plain(_) | Self::InPlace(_) | Self::Candidate(_) | Self::Staged(_) => None,
         }
     }
 
     pub fn staged(&mut self) -> Option<&mut dyn StagedStyle> {
         match self {
             Self::Plain(_) | Self::InPlace(_) => None,
+            Self::Candidate(host) => Some(host.as_mut()),
             Self::Staged(host) => Some(host.as_mut()),
             Self::Scoped(host) => Some(host.as_mut()),
             Self::StagedAt(host) => Some(host.as_mut()),
@@ -250,6 +262,16 @@ impl Launched {
             _ => None,
         }
     }
+
+    /// A fresh copy of this host for a replay, as the same kind of host; `None` when the
+    /// carrier launches its replay itself.
+    pub fn replay_candidate(&self, dir: &Path) -> Result<Option<Launched>, String> {
+        match self {
+            Self::Plain(host) => Ok(host.replay_copy(dir)?.map(Self::Plain)),
+            Self::Candidate(host) => host.replay_candidate(dir).map(Self::Candidate).map(Some),
+            Self::InPlace(_) | Self::Staged(_) | Self::Scoped(_) | Self::StagedAt(_) => Ok(None),
+        }
+    }
 }
 
 impl Host for Launched {
@@ -257,6 +279,7 @@ impl Host for Launched {
         match self {
             Self::Plain(host) => host.about(),
             Self::InPlace(host) => host.about(),
+            Self::Candidate(host) => host.about(),
             Self::Staged(host) => host.about(),
             Self::Scoped(host) => host.about(),
             Self::StagedAt(host) => host.about(),
@@ -267,6 +290,7 @@ impl Host for Launched {
         match self {
             Self::Plain(host) => host.send(record),
             Self::InPlace(host) => host.send(record),
+            Self::Candidate(host) => host.send(record),
             Self::Staged(host) => host.send(record),
             Self::Scoped(host) => host.send(record),
             Self::StagedAt(host) => host.send(record),
@@ -284,6 +308,7 @@ impl Host for Launched {
         match self {
             Self::Plain(host) => host.send_journaled(record),
             Self::InPlace(host) => host.send_journaled(record),
+            Self::Candidate(host) => host.send_journaled(record),
             Self::Staged(host) => host.send_journaled(record),
             Self::Scoped(host) => host.send_journaled(record),
             Self::StagedAt(host) => host.send_journaled(record),
@@ -300,6 +325,10 @@ impl Hosts {
     }
     pub fn carrier_with_in_place_style(mut self, name: &str, launch: InPlaceLaunch) -> Self {
         self.0.insert(name.into(), Carrier::InPlace(launch));
+        self
+    }
+    pub fn carrier_with_candidate_style(mut self, name: &str, launch: CandidateLaunch) -> Self {
+        self.0.insert(name.into(), Carrier::Candidate(launch));
         self
     }
     pub fn carrier_with_staged_style<T: Into<Launched> + 'static>(
@@ -330,6 +359,7 @@ impl Hosts {
         Ok(match self.launch_resident(host, app, dir)? {
             Launched::Plain(host) => host,
             Launched::InPlace(host) => host,
+            Launched::Candidate(host) => host,
             Launched::Staged(host) => host,
             Launched::Scoped(host) => host,
             Launched::StagedAt(host) => host,
@@ -343,6 +373,7 @@ impl Hosts {
         let copy = match launch {
             Carrier::Plain(launch) => Launched::Plain(launch(app, dir)?),
             Carrier::InPlace(launch) => Launched::InPlace(launch(app, dir)?),
+            Carrier::Candidate(launch) => Launched::Candidate(launch(app, dir)?),
             Carrier::Staged(launch) => launch(app, dir)?,
         };
         if copy.about().host != host {

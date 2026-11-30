@@ -373,8 +373,9 @@ fn real_table_policy_uses_one_discovery() {
             units.units.iter().filter(|u| u.builds.is_some()).count(),
             undeclared.len()
         );
-        let sqlite = units.units.iter().find(|u| u.check.contains("ibex2-sqlite")).unwrap();
-        assert_eq!(sqlite.paths, ["vendor/ibex/crates/ibex2-sqlite"]);
+        let sqlite =
+            units.units.iter().find(|u| u.package.as_deref() == Some("exact-raw-sqlite")).unwrap();
+        assert_eq!(sqlite.id, "store-raw-sqlite");
     }
     {
         // real table budget distribution.

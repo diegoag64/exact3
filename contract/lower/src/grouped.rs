@@ -225,9 +225,26 @@ pub(crate) fn list_rows(style: &'static str, span: Span) -> Vec<Attr> {
     .0
 }
 
-/// Finds the rows a node's `class` gives it (`Lowerer::class_rows`).
-pub(crate) type ClassRows<'a> =
-    &'a dyn Fn(&[Attr]) -> Result<Option<(String, Vec<Attr>)>, LowerError>;
+/// Finds the rows a node's `class` gives it (`Lowerer::class_rows`),
+/// and filters inherited dials before admission and cell checks.
+#[derive(Clone, Copy)]
+pub(crate) struct ClassRows<'a> {
+    pub(crate) rows: &'a dyn Fn(&[Attr]) -> Result<Option<(String, Vec<Attr>)>, LowerError>,
+    pub(crate) without_inherited: &'a dyn Fn(&[Attr]) -> Option<Vec<Attr>>,
+}
+
+impl ClassRows<'_> {
+    pub(crate) fn expand(&self, attrs: &[Attr]) -> Result<Option<(String, Vec<Attr>)>, LowerError> {
+        (self.rows)(attrs)
+    }
+
+    pub(crate) fn own<'a>(&self, attrs: &'a [Attr]) -> std::borrow::Cow<'a, [Attr]> {
+        match (self.without_inherited)(attrs) {
+            Some(kept) => std::borrow::Cow::Owned(kept),
+            None => std::borrow::Cow::Borrowed(attrs),
+        }
+    }
+}
 
 /// The list's children with the sheet written into them: each `section`'s
 /// header, footer and rows, its rows wrapped in one `column` (the rounded
@@ -474,8 +491,9 @@ fn section(
     // (UIKit's clear cell background). Only that literal: a coloured card or
     // a class's background would draw differently on iOS, which keeps the
     // system's card.
+    let own = class.own(attrs);
     let mut cardless = false;
-    for a in attrs.iter().filter(|a| a.name == "background-color") {
+    for a in own.iter().filter(|a| a.name == "background-color") {
         match &a.value {
             Expr::Str(v, _) if v == "transparent" => cardless = true,
             _ => {
@@ -488,7 +506,7 @@ fn section(
         }
     }
     if cardless {
-        if let Some(c) = attrs.iter().find(|a| a.name == "class") {
+        if let Some(c) = own.iter().find(|a| a.name == "class") {
             return err(
                 "lower-grouped-list",
                 "a section without its card takes no `class`: a class's background would show through",
@@ -501,8 +519,11 @@ fn section(
     // section laid out otherwise. What it draws of the section's own layout
     // is the space above and below it and whether it shows; its text styles
     // reach the rows as they do in any box.
-    let classed = class(attrs)?.map(|(_, rows)| rows).unwrap_or_default();
-    let authored: Vec<_> = classed.iter().chain(attrs).cloned().collect();
+    let classed = class
+        .expand(&own)?
+        .map(|(_, rows)| rows)
+        .unwrap_or_default();
+    let authored: Vec<_> = classed.iter().chain(own.iter()).cloned().collect();
     let shadows: Vec<_> = authored.iter().filter(|a| shadow::is_shadow(a)).collect();
     if cardless && !shadows.is_empty() {
         return err(
@@ -516,7 +537,7 @@ fn section(
         StyleId::Display => shown_or_hidden(&a.value),
         _ => !row.affects_layout() || row.affects_text() || row.inherited(),
     };
-    if let Some(a) = attrs
+    if let Some(a) = own
         .iter()
         .chain(&classed)
         .find(|a| !tags::rows(a).iter().all(|row| drawn(a, row)))

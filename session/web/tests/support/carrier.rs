@@ -716,3 +716,221 @@ fn reader_b3_trusted_input_survives_a_stopped_beforeinput() {
         String::from_utf8_lossy(&result.stderr)
     );
 }
+
+#[test]
+fn baseline_reload_restores_launch_revision_for_non_live_selection() {
+    use exact_session_host::selection::{PresentedNode, Target};
+    let scratch = tempfile::Builder::new()
+        .prefix("exws-r2-039-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let app = scratch.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"name":"Reopen","app":{"id":"test.reopen","name":"Reopen"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        "component App\n  state selected = true\n  view\n    text \"A\" testId=\"edit\" color=(selected ? \"note.ink\" : \"black\")\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.forma"),
+        include_str!("../../../../apps/notes/app.forma"),
+    )
+    .unwrap();
+    let transport = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/browser/launch.mjs")
+        .canonicalize()
+        .unwrap();
+    for mode in ["candidate-departed", "dispose-failed"] {
+        let mut source = include_str!("../../helper.mjs").replace(
+            "'../../tools/browser/launch.mjs'",
+            &json!(transport).to_string(),
+        );
+        source = source.replace(
+            "  if(op==='open'){",
+            "  if(op==='probe')return evaluate(value);\n  if(op==='open'){",
+        );
+        match mode {
+            "candidate-departed" => {
+                let anchor = "  if(replacement?.edit){";
+                assert_eq!(source.matches(anchor).count(), 1);
+                source = source.replacen(
+                    anchor,
+                    &format!(
+                        "{anchor}\n    if(accepted&&!decideEdit.departed){{decideEdit.departed=true;await evaluate('self.exactSessionDocument=\"departed\"');}}"
+                    ),
+                    1,
+                );
+            }
+            "dispose-failed" => {
+                let anchor = "      await cdp.send('Target.disposeBrowserContext',{browserContextId:before.context});";
+                assert_eq!(source.matches(anchor).count(), 1);
+                source = source.replacen(
+                    anchor,
+                    &format!(
+                        "      if(!decideReplacement.failedOnce){{decideReplacement.failedOnce=true;throw Error('fixture dispose failed');}}\n{anchor}"
+                    ),
+                    1,
+                );
+            }
+            _ => unreachable!(),
+        }
+        let helper = scratch.path().join(format!("helper-{mode}.mjs"));
+        std::fs::write(&helper, source).unwrap();
+        let mut host = Web::start(&app, scratch.path(), mode, &helper).unwrap();
+        let initial_revision = host.launched_sources.revision().to_owned();
+        assert!(matches!(
+            host.send(Record::Open("/".into())).result,
+            Ok(Answered::Opened(Ok(_)))
+        ));
+        let edited = host.send(Record::SetToken {
+            name: "note.ink".into(),
+            value: "#b91c1c".into(),
+            range: None,
+        });
+        assert!(
+            matches!(edited.result, Ok(Answered::TokenSet(_))),
+            "{mode}: {edited:?}"
+        );
+        let new_revision = host.launched_sources.revision().to_owned();
+        assert_ne!(new_revision, initial_revision);
+
+        // Simulate a non-live document (self.exactSessionDocument !== documentId),
+        // as occurs after cross-document navigation or history traversal.
+        writeln!(
+            host.input,
+            "{}",
+            json!({"probe": "self.exactSessionDocument='non-live-doc';true"})
+        )
+        .unwrap();
+        host.input.flush().unwrap();
+        let _ = host.read().unwrap();
+
+        let selected = host.send(Record::SelectNode(SelectionCandidate::Target(
+            Target::TestId("edit".into()),
+        )));
+        let Ok(Answered::SelectionRead(Ok(found))) = selected.result else {
+            panic!("{mode}: non-live SelectNode failed: {selected:?}");
+        };
+        assert_eq!(found.source_revision, new_revision, "{mode}");
+
+        let expected = PresentedNode {
+            node: found.node.node.unwrap(),
+            site: found.node.site,
+            keys: found.node.keys.clone().unwrap(),
+            presented: selected.at.presented,
+            source_revision: found.source_revision.clone(),
+        };
+        let style = host.send(Record::Selected {
+            expected,
+            property: Some("text_color".into()),
+        });
+        assert!(
+            matches!(style.result, Ok(Answered::StyleTrace(ref values)) if values.iter().any(|v| v.value == "#b91c1cff")),
+            "{mode}: non-live Selected failed: {style:?}"
+        );
+
+        let site = host.send(Record::PublishedSite("edit".into()));
+        let Ok(Answered::PublishedSite {
+            source_revision, ..
+        }) = site.result
+        else {
+            panic!("{mode}: non-live PublishedSite failed: {site:?}");
+        };
+        assert_eq!(source_revision, new_revision, "{mode}");
+
+        assert!(matches!(
+            host.send(Record::Close).result,
+            Ok(Answered::Closed)
+        ));
+    }
+}
+
+#[test]
+fn stop_closes_servers_on_quit_failure_and_allows_retry_or_drop() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let scratch = tempfile::Builder::new()
+        .prefix("exws-r2-061-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes");
+    let transport = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/browser/launch.mjs")
+        .canonicalize()
+        .unwrap();
+    let base = include_str!("../../helper.mjs").replace(
+        "'../../tools/browser/launch.mjs'",
+        &json!(transport).to_string(),
+    );
+
+    // Case 1: quitBrowser fails once (server still closes, closing stays false), then retry succeeds.
+    let retry_anchor =
+        "if(browser)await quitBrowser(browser,cdp,exited,{kill:()=>browser.kill('SIGKILL')});";
+    assert_eq!(base.matches(retry_anchor).count(), 1);
+    let retry_helper = scratch.path().join("helper-retry.mjs");
+    std::fs::write(
+        &retry_helper,
+        base.replacen(
+            retry_anchor,
+            &format!(
+                "if(browser&&!stop.failedOnce){{stop.failedOnce=true;throw Error('Chrome '+browser.pid+' did not exit');}}\n    {retry_anchor}"
+            ),
+            1,
+        ),
+    )
+    .unwrap();
+    let mut host = Web::start(&app, scratch.path(), "retry", &retry_helper).unwrap();
+    let resources: Value =
+        serde_json::from_slice(&std::fs::read(host.dir.join("resources.json")).unwrap()).unwrap();
+    let port = resources["port"].as_u64().unwrap() as u16;
+    let browser_pid = resources["browser"].as_u64().unwrap();
+    assert!(host.send(Record::Close).result.is_err());
+    assert!(
+        TcpListener::bind(("127.0.0.1", port)).is_ok(),
+        "HTTP server leaked after quitBrowser rejected"
+    );
+    assert!(
+        matches!(host.send(Record::Close).result, Ok(Answered::Closed)),
+        "retried close must succeed after transient quitBrowser failure"
+    );
+    assert!(!alive(browser_pid));
+
+    // Case 2: quitBrowser always fails -> Drop must not hang in child.wait().
+    let always_helper = scratch.path().join("helper-always.mjs");
+    std::fs::write(
+        &always_helper,
+        base.replacen(
+            retry_anchor,
+            "if(browser)throw Error('Chrome '+browser.pid+' did not exit');",
+            1,
+        ),
+    )
+    .unwrap();
+    let mut host = Web::start(&app, scratch.path(), "always", &always_helper).unwrap();
+    let resources: Value =
+        serde_json::from_slice(&std::fs::read(host.dir.join("resources.json")).unwrap()).unwrap();
+    let port = resources["port"].as_u64().unwrap() as u16;
+    let browser_pid = resources["browser"].as_u64().unwrap();
+    assert!(host.send(Record::Close).result.is_err());
+    assert!(
+        TcpListener::bind(("127.0.0.1", port)).is_ok(),
+        "HTTP server leaked after quitBrowser rejected"
+    );
+    let (done_tx, done_rx) = mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        drop(host);
+        let _ = done_tx.send(());
+    });
+    let dropped = done_rx.recv_timeout(Duration::from_secs(5)).is_ok();
+    // Terminate the test's own Chromium process whose quitBrowser was deliberately stubbed.
+    let _ = Command::new("kill")
+        .args(["-9", &browser_pid.to_string()])
+        .status();
+    assert!(dropped, "Drop for Web hung after quitBrowser failure");
+    handle.join().unwrap();
+}

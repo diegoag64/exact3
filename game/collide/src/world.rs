@@ -547,11 +547,8 @@ impl<'a> Colliders<'a> {
         s.motions.clear();
         s.boxes.clear();
         for c in casts {
-            let m = c.motion;
-            if !(m.x.is_finite() && m.y.is_finite() && m.z.is_finite()) {
-                refusal::sweep_motion(m.x, m.y, m.z);
-            }
-            let (shape, motion) = (request(&c.shape, &c.pose), W::of(m));
+            let motion = crate::pair::check_motion(c.motion);
+            let shape = request(&c.shape, &c.pose);
             s.boxes
                 .push(self.boxed(shape.swept_bounds(motion), &c.filter));
             s.shapes.push(shape);

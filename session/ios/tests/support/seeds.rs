@@ -135,11 +135,23 @@ fn qualify(seed: Seed) -> (Vec<String>, Vec<&'static str>) {
         Some(&mut witness),
     )
     .unwrap();
-    let failures = report
+    let mut failures: Vec<String> = report
         .failures
         .iter()
         .map(|f| format!("{}: {}: {}", f.step, f.what, f.host))
         .collect();
+    if seed == Seed::None {
+        for refusal in &report.refused {
+            failures.push(format!("{}: refused: {}", refusal.step, refusal.verb));
+        }
+        for unreached in &report.unreached {
+            failures.push(format!(
+                "{}: unreached: {}",
+                unreached.steps.join(", "),
+                unreached.verb
+            ));
+        }
+    }
     let faults = audited.faults.clone();
     let lease = audited.host.lease.clone();
     drop(audited);

@@ -154,13 +154,16 @@ impl<A: App> Model<A> {
         key: u64,
     ) -> Result<OwnerId, Verdict> {
         let parent_owner = self.owners.get(&parent).ok_or(Verdict::InvalidOwner)?;
-        let next = match parent_owner.kind {
-            OwnerKind::Session => OwnerKind::Visit,
-            OwnerKind::Visit => OwnerKind::Component,
-            OwnerKind::Component => OwnerKind::Argument,
-            OwnerKind::Argument => return Err(Verdict::InvalidOwner),
-        };
-        if self.ended || parent_owner.life != Life::Active || kind != next {
+        let valid_child = matches!(
+            (parent_owner.kind, kind),
+            (OwnerKind::Session, OwnerKind::Visit)
+                | (OwnerKind::Visit, OwnerKind::Component)
+                | (
+                    OwnerKind::Component,
+                    OwnerKind::Component | OwnerKind::Argument
+                )
+        );
+        if self.ended || parent_owner.life != Life::Active || !valid_child {
             return Err(Verdict::InvalidOwner);
         }
         if let Some(owner) = self.owners.values().find(|o| {

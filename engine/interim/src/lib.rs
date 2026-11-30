@@ -1,6 +1,8 @@
 //! Interim [`Engine`] over the copied runner, retired by the shell (README).
 #![forbid(unsafe_code)]
 mod build;
+mod canonical;
+pub use canonical::{CanonicalInterim, CanonicalInterimOptions};
 mod checked;
 mod links;
 pub use links::{
@@ -129,7 +131,19 @@ pub trait Answering: DataSource + Sized + TicketHistory {
     /// What the runner parses for `reply` to `ticket`, or why the reply does not fit its work.
     fn land(&mut self, plan: &Plan, ticket: Ticket, reply: Reply) -> Result<Outcome, String>;
     /// Append resource writes to an empty vector. They follow the plan's slot writes in the record.
-    fn wrote(runner: &mut Runner<Self>, writes: &mut Vec<Write>);
+    /// A turn that was not accepted records none.
+    fn wrote(runner: &mut Runner<Self>, verdict: Verdict, writes: &mut Vec<Write>);
+    /// Bit-exact projection of data-source state (LLP 1196 D1a); fail-closed by default.
+    #[doc(hidden)]
+    fn canonical_source(
+        &self,
+        _ticket_map: &BTreeMap<u64, u64>,
+        _out: &mut Vec<u8>,
+        opaque: &mut Vec<&'static str>,
+        _boundary_violations: &mut Vec<&'static str>,
+    ) {
+        opaque.push("Answering.source");
+    }
     /// An optional per-engine encoding counter for release-mode measurements.
     #[doc(hidden)]
     #[inline(always)]
@@ -155,7 +169,16 @@ impl Answering for Declared {
         http(reply)
     }
     #[inline(always)]
-    fn wrote(_: &mut Runner<Self>, _: &mut Vec<Write>) {}
+    fn wrote(_: &mut Runner<Self>, _: Verdict, _: &mut Vec<Write>) {}
+    #[inline(always)]
+    fn canonical_source(
+        &self,
+        _: &BTreeMap<u64, u64>,
+        _: &mut Vec<u8>,
+        _: &mut Vec<&'static str>,
+        _: &mut Vec<&'static str>,
+    ) {
+    }
 }
 pub fn http(reply: Reply) -> Result<Outcome, String> {
     let kind = |kind| match kind {
@@ -179,6 +202,9 @@ pub fn http(reply: Reply) -> Result<Outcome, String> {
             message,
         },
         Reply::Called(_) => return Err("an app call's answer was delivered to HTTP work".into()),
+        Reply::Durable(_) => {
+            return Err("a durable completion was delivered to HTTP work".into());
+        }
         #[cfg(exact_canvas_draw)]
         Reply::Drawn(_) => return Err("a canvas draw's answer was delivered to HTTP work".into()),
     })

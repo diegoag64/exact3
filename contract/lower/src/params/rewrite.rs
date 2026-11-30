@@ -303,13 +303,22 @@ fn walk(e: &mut Expr, value: bool, quoted: bool, f: &mut Visit<'_>) {
             walk(a, joined, quoted, f);
             walk(b, joined, quoted, f);
         }
-        Expr::List(items, _) => items.iter_mut().for_each(|a| walk(a, false, quoted, f)),
+        Expr::List(items, _) | Expr::EnumVariant { args: items, .. } => {
+            items.iter_mut().for_each(|a| walk(a, false, quoted, f))
+        }
         Expr::Call(_, args, _) => args.iter_mut().for_each(|a| walk(a, false, quoted, f)),
         Expr::Some(x, _)
         | Expr::Member(x, _, _)
         | Expr::NamedArg(_, x, _)
         | Expr::Typed(x, _, _)
-        | Expr::Unary(_, x, _) => walk(x, false, quoted, f),
+        | Expr::Unary(_, x, _)
+        | Expr::ParseId { expr: x, .. } => walk(x, false, quoted, f),
+        Expr::EnumMatch { subject, arms, .. } => {
+            walk(subject, false, quoted, f);
+            for arm in arms {
+                walk(&mut arm.body, value, quoted, f);
+            }
+        }
         Expr::Arrow { body, .. } => walk(body, false, quoted, f),
         Expr::Number(..) | Expr::Bool(..) | Expr::None(_) | Expr::Ident(..) => {}
     }

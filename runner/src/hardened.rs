@@ -6,8 +6,8 @@
 //! executable under `host.macos.resources`; the app's own executable is
 //! deferred until it has a consumer)
 //!
-//! Like `device.*`, this is an exact2 grant: `io_grants` strips it before
-//! `ibex2` parses the rest, and no runtime check reads it. The OS enforces
+//! Like `device.*`, this is a runner grant: `io_grants` strips it before
+//! `exact-grants` parses the rest, and no runtime check reads it. The OS enforces
 //! it: under the hardened runtime a process without the entitlement cannot
 //! map JIT or unsigned executable memory, or load a library signed by
 //! another team (Apple, "Hardened Runtime",

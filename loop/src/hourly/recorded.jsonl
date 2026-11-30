@@ -940,6 +940,98 @@
 {"command":"bun game/3d/tests/animation-mutations.mjs","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-3d --test sockets --test socket_changes --test socket_fallbacks --test socket_blended --test socket_work --test socket_bounds --test socket_mirrors -- --ignored --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"bun test game/web/tests/bundler-pin.test.mjs","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-js-api","seconds":0.130,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-js-prelude","seconds":0.125,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-js-runtime","seconds":0.252,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-raw-sqlite","seconds":0.128,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-secrets","seconds":0.155,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-process","seconds":0.157,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-fs","seconds":0.178,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-hermes-sys","seconds":0.173,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-js-hermes","seconds":1.049,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-js-intl-catalogue","seconds":0.327,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-js-intl-collator","seconds":0.317,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-js-intl-pack","seconds":1.028,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-trust","seconds":0.2,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-data-actor-api","seconds":0.1,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-store-collection","seconds":0.3,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-js-admit","seconds":0.1,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"prepare: cargo build -p exact-cli --bin exact\ncheck: cd apps/navigation-forms || exit; status=0; ../../target/debug/exact test --json || status=$?; out=$(../../target/debug/exact verify --json); rc=$?; python3 -c 'import json,sys; d=json.loads(sys.argv[1]); rc=int(sys.argv[2]); c={x[\"fact\"]:x[\"verdict\"] for x in d[\"result\"][\"claims\"]}; ok=(rc==1 and d[\"exit_code\"]==1 and d[\"result\"][\"execution\"]==\"zero-defects\" and d[\"result\"][\"coverage\"]==\"incomplete\" and [f[\"id\"] for f in d[\"findings\"]]==[\"verify.incomplete\"] and {k:v for k,v in c.items() if v!=\"held\"}=={\"termination\":\"unknown\",\"requests\":\"unknown\"}); sys.exit(0 if ok else 1)' \"$out\" \"$rc\" || status=$?; exit \"$status\"","seconds":0.094,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-module-door","seconds":0.371,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-module-doubles","seconds":0.304,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-module-receipts","seconds":0.223,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-module-schema","seconds":0.355,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-module-vertical-slice","seconds":3.129,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-desktop-secrets","seconds":0.285,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-subtle-crypto","seconds":0.238,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-local-server -p exact-pkg-clipboard -p exact-pkg-background -p exact-pkg-device","seconds":0.552,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-background","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-clipboard","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-device","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-auth-session -p exact-pkg-oauth -p exact-pkg-sign-in -p exact-pkg-local-auth -p exact-pkg-webview -p exact-pkg-notifications","seconds":0.906,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-media -p exact-pkg-photos -p exact-pkg-location -p exact-pkg-purchases -p exact-pkg-desktop-window -p exact-pkg-desktop-shell","seconds":0.878,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-oauth","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-sign-in","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-local-auth","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-webview","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-notifications","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-photos","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-location","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-purchases","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-desktop-window","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-desktop-shell","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-documents-parity -p exact-builtins-parity","seconds":0.254,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-maps -p exact-pkg-desktop-update -p exact-pkg-bluetooth -p exact-pkg-passkeys -p exact-pkg-keyboard -p exact-pkg-in-app-browser -p exact-pkg-convex -p exact-pkg-reading","seconds":0.937,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-builtins-parity","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-desktop-update","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-bluetooth","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-passkeys","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-keyboard","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-in-app-browser","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-convex","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-reading","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-vision -p exact-pkg-speech-recognition -p exact-pkg-speech-synthesis -p exact-pkg-language-model -p exact-pkg-translation -p exact-pkg-shader","seconds":0.416,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-payments -p exact-pkg-health -p exact-pkg-calls -p exact-pkg-webview-automation -p exact-pkg-geocoding -p exact-pkg-sensors","seconds":0.427,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-global-shortcuts -p exact-pkg-process -p exact-pkg-screen-capture -p exact-pkg-print -p exact-pkg-haptics -p exact-pkg-calendar -p exact-pkg-contacts","seconds":0.493,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-speech-recognition","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-speech-synthesis","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-language-model","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-translation","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-shader","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-health","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-calls","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-webview-automation","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-geocoding","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-sensors","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-process","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-screen-capture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-print","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-haptics","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-calendar","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-contacts","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-alarms -p exact-pkg-compose -p exact-pkg-quick-actions -p exact-pkg-search-index -p exact-pkg-app-icon -p exact-pkg-attestation -p exact-pkg-age-range -p exact-pkg-store-review -p exact-pkg-store-update -p exact-pkg-tracking-consent","seconds":0.732,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-audio -p exact-pkg-midi -p exact-pkg-gamepad -p exact-pkg-local-network -p exact-pkg-nfc -p exact-pkg-hid -p exact-pkg-serial -p exact-pkg-usb -p exact-pkg-model-viewer","seconds":0.604,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-compose","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-quick-actions","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-search-index","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-app-icon","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-attestation","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-age-range","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-store-review","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-store-update","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-tracking-consent","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-midi","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-gamepad","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-local-network","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-nfc","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-hid","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-serial","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-usb","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-pkg-model-viewer","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-module-registry","seconds":1.546,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p contract-certify","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p contract-certify-validator","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p contract-validate","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"prepare: cargo test --locked -p exact-layout-columns --test dispatch --test hostile --test intrinsic --no-run --message-format=json > target/layout-columns-tests.jsonl\ncheck: python3 - <<'TESTS'\nimport json\nimport subprocess\n\nwith open('target/layout-columns-tests.jsonl') as artifacts:\n    tests = [(r['target']['name'], r['executable']) for r in map(json.loads, artifacts)\n             if r.get('executable') and r['target']['kind'] == ['test']]\nif sorted(name for name, _ in tests) != ['dispatch', 'hostile', 'intrinsic']:\n    raise SystemExit('Build the dispatch, hostile and intrinsic column tests')\nfailed = [name for name, binary in tests if subprocess.run([binary]).returncode]\nif failed:\n    raise SystemExit('Failed column suites: ' + ', '.join(failed))\nTESTS","seconds":0.119722,"build_seconds":0.524624,"evidence":"measured"}
 {"command":"prepare: cargo test --locked -p exact-layout-unit -p exact-layout -p exact-layout-block -p exact-layout-flex -p exact-layout-grid -p exact-layout-shapes -p exact-text -p exact-text-tables -p exact-text-balance -p exact-layout-parity --lib --test jobs --test block_and_ifc --test end_to_end_reuse_and_receipts --test fast_path_equal --test flex_parity --test grid_solver --test parity --test exclusions --test arithmetic --test css_text_and_shaping --test unicode_conformance --no-run --message-format=json > target/layout-text-tests.jsonl\ncheck: python3 - <<'TESTS'\nimport json\nimport subprocess\n\nnames = '''\nconversion_and_saturation_edges\nexact_distribution_in_css_order\nstyle::tests::authored_lengths_resolve_with_one_rounding_rule\ninline_edges_atomic_baseline_and_async_advances\nmissing_nested_solver_refuses_and_keeps_the_accepted_root\nstable_order_and_reverse_wrap\nsized_tracks_fit_limits_and_stretch\nshape_margin_expands_the_circle\nline_break\nbidi_characters\ntests::version_and_table_budget\ntests::minimizes_squared_slack_at_fixed_count\ntests::resumes_inside_row_and_honors_limit\ncomparison_refuses_an_offset\ninverted_shaping_range_is_provisional_and_never_cached\nunordered_clusters_are_provisional_and_never_cached\ndirect_preparation_refuses_a_cluster_at_paragraph_end\ninfinite_percentage_with_zero_basis_refuses_in_flex_job\nnan_padding_refuses_in_fast_path_diagnostic\nlines::tests::paint_progress_refuses_a_deferred_traversal\nlines::tests::a_whole_joining_run_is_charged_even_when_only_one_glyph_paints\nno_process_state_and_interleaved_sessions\n'''.split()\npassed = set()\nfailures = []\nwith open('target/layout-text-tests.jsonl') as artifacts:\n    for row in map(json.loads, artifacts):\n        binary = row.get('executable')\n        if not binary or not row['profile']['test']:\n            continue\n        result = subprocess.run([binary, '--exact', *names], stdout=subprocess.PIPE, text=True)\n        if result.returncode:\n            failures.append(row['target']['name'])\n            print(result.stdout)\n        for line in result.stdout.splitlines():\n            if line.startswith('test ') and line.endswith(' ... ok'):\n                name = line.split()[1]\n                passed.add(name)\n                print(line)\nif failures:\n    raise SystemExit('Failed layout and text suites: ' + ', '.join(failures))\nif passed != set(names):\n    raise SystemExit('Missing tests: ' + ', '.join(sorted(set(names) - passed)))\nTESTS","seconds":0.27595,"build_seconds":0.258284,"evidence":"measured"}
 {"command":"prepare: cargo test --locked -p exact-layout-parity --test parity attribution_checks:: --no-run --message-format=json > target/layout-parity-evidence-tests.jsonl\ncheck: python3 - <<'TESTS'\nimport json\nimport os\n\nwith open('target/layout-parity-evidence-tests.jsonl') as artifacts:\n    tests = [r['executable'] for r in map(json.loads, artifacts)\n             if r.get('executable') and r['target']['name'] == 'parity'\n             and r['target']['kind'] == ['test']]\nif len(tests) != 1:\n    raise SystemExit('Build the parity integration tests')\nos.execv(tests[0], [tests[0], 'attribution_checks::', '--nocapture'])\nTESTS","seconds":0.13935,"build_seconds":0.290395,"evidence":"measured"}

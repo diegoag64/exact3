@@ -171,4 +171,10 @@ impl crate::walk::Inspect for Panics {
     ) -> Result<bool, String> {
         crate::requests::failure_read(&mut self.0, target, schema)
     }
+    fn canonical(
+        &self,
+        options: exact_engine_interim::CanonicalInterimOptions,
+    ) -> exact_engine_interim::CanonicalInterim {
+        self.0.canonical(options)
+    }
 }

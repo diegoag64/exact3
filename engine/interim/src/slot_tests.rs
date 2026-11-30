@@ -205,7 +205,7 @@ impl Answering for Restoring {
     fn land(&mut self, _: &Plan, _: Ticket, reply: Reply) -> Result<Outcome, String> {
         http(reply)
     }
-    fn wrote(runner: &mut Runner<Self>, writes: &mut Vec<Write>) {
+    fn wrote(runner: &mut Runner<Self>, _: Verdict, writes: &mut Vec<Write>) {
         assert!(
             writes.is_empty(),
             "the hook receives an empty resource-write vector"

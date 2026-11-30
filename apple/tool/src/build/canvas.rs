@@ -16,6 +16,8 @@ pub(super) struct CanvasProduct {
     pub field_keys: bool,
     pub hover: bool,
     pub accessibility_hidden: bool,
+    pub status_announcements: bool,
+    pub authored_inert: bool,
     pub prompt_fields: bool,
 }
 
@@ -38,6 +40,27 @@ impl CanvasProduct {
         .filter(|(selected, _)| *selected)
         .flat_map(|(_, flag)| strings(&["-D", flag]))
     }
+
+    pub(super) fn resident_swift_defines(&self, kind: ResidentKind) -> Vec<String> {
+        let mut args: Vec<String> = prebuilt::Recipe::new(kind).swift_defines().collect();
+        args.extend(strings(&["-D", "FIELD_POLICY", "-D", "FIELD_INPUT"]));
+        for (needed, flag) in [
+            (self.accessibility_hidden, "ACCESSIBILITY_HIDDEN"),
+            (self.status_announcements, "STATUS_ANNOUNCEMENTS"),
+            (self.authored_inert, "AUTHORED_INERT"),
+            (self.prompt_fields, "PROMPT_FIELDS"),
+            (self.field_keys, "FIELD_KEYS"),
+            (self.hover, "HOVER"),
+        ] {
+            if needed {
+                args.extend(strings(&["-D", flag]));
+            }
+        }
+        if self.images {
+            args.extend(strings(&["-D", "IMAGES", "-D", "IMAGE_CONTROL_HIT"]));
+        }
+        args
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +73,8 @@ struct Configuration {
     field_keys: bool,
     hover: bool,
     accessibility_hidden: bool,
+    status_announcements: bool,
+    authored_inert: bool,
     prompt_fields: bool,
     seek_clock: bool,
 }
@@ -77,6 +102,8 @@ impl Configuration {
             field_keys,
             hover,
             accessibility_hidden: crate::selection::accessibility_hidden(plan),
+            status_announcements: crate::selection::status_announcements(plan),
+            authored_inert: prebuilt::authored_inert(plan),
             prompt_fields: crate::selection::prompt_fields(plan),
             seek_clock: crate::selection::clock(plan),
         }
@@ -168,6 +195,8 @@ pub(super) fn prepare(
         field_keys: configuration.field_keys,
         hover: configuration.hover,
         accessibility_hidden: configuration.accessibility_hidden,
+        status_announcements: configuration.status_announcements,
+        authored_inert: configuration.authored_inert,
         prompt_fields: configuration.prompt_fields,
         fixture: contract::Manifest::read(app)?.id == "org.exact.resident-canvas",
     })

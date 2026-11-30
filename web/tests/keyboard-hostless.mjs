@@ -23,7 +23,9 @@ function activation(n){
   if(inert(n)||disabled(n))return 'none';
   if(n.tagName==='button')return 'native';
   if(n.tagName==='a'&&n.getAttribute('href')!==null)return 'link';
-  return n.onkeydown||n.onkeyup?'script':n.onclick?'pointer':'none';
+  // A text field's key listener releases the value its writer holds; a key there activates nothing.
+  const keys=!['input','textarea'].includes(n.tagName)&&(n.onkeydown||n.onkeyup);
+  return keys?'script':n.onclick?'pointer':'none';
 }
 export function order(root){
   const all=[];const visit=n=>{if(n!==root&&focusable(n))all.push(n);n.children.forEach(visit);};visit(root);
@@ -42,7 +44,7 @@ class Element extends Node{
 async function open(c,site){
   const html=readFileSync(join(site,documentOf(site,c.entry)),'utf8');
   const document={head:{insertAdjacentHTML(){}},title:'',createElement(tag){return new Element(tag,this)},activeElement:null};
-  const root=document.body=new Element('body',document);document.currentScript={parentElement:root};
+  const root=document.body=new Element('body',document);document.currentScript={parentElement:root,remove(){}};
   const location=new URL('https://keyboard.invalid'+c.entry),entries=[];let at=-1;
   const move=url=>{location.href=new URL(url,location).href;};
   const history={get state(){return entries[at]?.state},replaceState(state,_,url){move(url);entries[at<0?at=0:at]={state};},pushState(state,_,url){move(url);entries.length=++at;entries.push({state});},go(){}};

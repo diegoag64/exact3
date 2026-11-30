@@ -432,3 +432,62 @@ fn captured_wake_reaches_the_image_engine() {
     assert_eq!(images.engine.post_deadline(arm, 10.), Verdict::OwnerGone);
     assert_eq!(images.engine.turns(before).len(), 1);
 }
+
+#[test]
+fn image_reports_cannot_cross_source_kinds_with_the_same_display_name() {
+    for (initial, next, initial_kind, next_kind, scoped) in [
+        ("symbol:add", "plus", 2u32, 1u32, false),
+        ("plus", "symbol:add", 1u32, 2u32, true),
+    ] {
+        let source = format!(
+            "component App\n  state changed = false\n  action change\n    changed = true\n  view\n    column align-items=\"flex-start\"\n      button \"Change\" press=change testId=\"change\"\n      image (changed ? \"{next}\" : \"{initial}\") width=96 aria-label=\"Icon\"\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut base = Interim::from_plan(
+            &plan.encode(),
+            83,
+            Box::new(Fixed),
+            DEFAULT_VIEWPORT,
+            Links::ALL,
+        )
+        .unwrap();
+        base.open("/").unwrap();
+        let mut e = Imaged::new(base, 83).unwrap();
+        let mut s = Snapshot::default();
+        take(&mut e, &mut s).unwrap();
+        let scope = e.scene.size_scope();
+        let image = s
+            .tables()
+            .items
+            .iter()
+            .find(|i| s.row::<ImageSource>(i.node.node).is_some())
+            .unwrap()
+            .node;
+        let (row, name) = s.row::<ImageSource>(image.node).unwrap();
+        assert_eq!((row.kind, name.as_str()), (initial_kind, "plus"));
+
+        press(&mut e, "change");
+        let report = ImageSize {
+            session: s.header.session,
+            revision: s.header.revision,
+            node: image.node,
+            generation: image.generation,
+            source: "plus".into(),
+            width: 320.,
+            height: 120.,
+        };
+        let before = e.turns(0).len();
+        let verdict = if scoped {
+            e.image_sizes_scoped(&scope, &[report])
+        } else {
+            e.image_sizes(&[report])
+        };
+        assert_eq!(verdict, Verdict::Dropped, "{initial} -> {next}");
+        assert_eq!(e.turns(0).len(), before, "{initial} -> {next}");
+        assert_eq!(intrinsic(&e, image.node), None, "{initial} -> {next}");
+
+        take(&mut e, &mut s).unwrap();
+        let (row, name) = s.row::<ImageSource>(image.node).unwrap();
+        assert_eq!((row.kind, name.as_str()), (next_kind, "plus"));
+    }
+}

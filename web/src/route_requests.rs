@@ -434,6 +434,7 @@ pub(crate) fn startup_activation(
     development: bool,
     scroll: bool,
     restore_controls: bool,
+    early_controls: bool,
 ) {
     js.push_str(STARTUP_BOUNDARY);
     if scroll {
@@ -444,10 +445,17 @@ pub(crate) fn startup_activation(
         js.push_str("startupScroll=startupScroll?.();");
     }
     js.push_str("adopt(r,view());adoption=undefined;");
-    if development {
+    if development && early_controls {
+        js.push_str("if(globalThis.exactSessionCold){");
+        js.push_str(crate::control::COLD_MODELS);
+        js.push_str("return;}");
+    } else if development {
         js.push_str("if(globalThis.exactSessionCold)return;");
     }
     js.push_str("cold=startupBoundary();if(turn(()=>{})==='CommitRefused')throw turn.error;");
+    if early_controls {
+        js.push_str("controlActivate();");
+    }
     if restore_controls {
         js.push_str("if(controlRestored)controlSnapshot();");
     }

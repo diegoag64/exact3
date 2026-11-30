@@ -24,6 +24,7 @@ fn session(verb: &'static str, hosts: &'static [&'static str]) -> OpSpec {
         handler: nothing,
         hosts,
         engine: true,
+        host_optional: false,
         target: Some(target),
         flags: &[],
         args: &[],

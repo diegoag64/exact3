@@ -74,7 +74,7 @@ impl Column {
         lookup().or_else(|| work.fault(Fault::WatchEveryRow).then_some(0))
     }
 
-    fn bytes(&self, index: u32) -> Bytes {
+    pub(crate) fn bytes(&self, index: u32) -> Bytes {
         self.shared.whole();
         if !self.has(index) {
             return None;
@@ -174,6 +174,23 @@ impl crate::Store {
     /// Takes the watched operations in order since the last call.
     pub fn wrote(&self) -> Vec<Wrote> {
         std::mem::take(&mut *self.shared.wrote.borrow_mut())
+    }
+
+    /// Reads a watched row, falling back to the column's fallback when the own
+    /// row is absent. Refuses a conflicting write hold or a poisoned store.
+    pub fn column_encoded(&self, slot: usize, index: u32, at: At) -> Bytes {
+        let col = &self.columns[slot];
+        let _reading = col.reading(at, "read for a watch");
+        let _fb = self
+            .fallback_of(col)
+            .map(|fb| fb.reading(at, "read for a watch"));
+        if col.has(index) {
+            col.bytes(index)
+        } else if let Some(fb) = self.fallback_of(col) {
+            fb.bytes(index)
+        } else {
+            None
+        }
     }
 }
 

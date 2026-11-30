@@ -17,14 +17,14 @@ pub(super) type Scrolls = Option<Box<ScrollReports>>;
 
 #[derive(Default)]
 pub(super) struct ScrollReports {
-    offsets: exact_kernel::id::IdMap<Node, f64>,
+    pub(super) offsets: exact_kernel::id::IdMap<Node, f64>,
     #[cfg(exact_native)]
-    layout: ScrollLayout,
-    offsets_epoch: u64,
+    pub(super) layout: ScrollLayout,
+    pub(super) offsets_epoch: u64,
     #[cfg(test)]
-    retirement_visits: usize,
+    pub(super) retirement_visits: usize,
     #[cfg(test)]
-    force_retirement: bool,
+    pub(super) force_retirement: bool,
 }
 
 impl ScrollReports {
@@ -1361,7 +1361,7 @@ macro_rules! declared_answers {
         http(reply)
     }
     #[inline(always)]
-    fn wrote(_: &mut Runner<Self>, _: &mut Vec<Write>) {}
+    fn wrote(_: &mut Runner<Self>, _: Verdict, _: &mut Vec<Write>) {}
     } };
 }
 declared_answers!(ClockAndShown, true; impl Answering for CapturedInputs<true, true>);

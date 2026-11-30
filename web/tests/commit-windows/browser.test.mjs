@@ -207,6 +207,556 @@ add('releaseDialogs', 'interaction', async (page, url, mode) => {
   return {before, after, extra: {recovery: recovery.fromSavedCount}, detail: {verdict, recovery}};
 });
 
+add('two-command dialog rollback', 'interaction', async (page, url, mode) => {
+  await ready(page, url);
+  await page.evaluate(() => {
+    const second = probe.by('dialog2');
+    second.setAttribute('popover', 'manual');
+    second.showPopover();
+    if (!second.matches(':popover-open') || second.open) throw Error('Expected second dialog as live nonmodal popover');
+    const native = second.showModal;
+    second.showModal = function () {
+      try { return native.call(this); }
+      catch (error) { probe.faults.push(error.name); throw error; }
+    };
+  });
+  const before = await draft(page);
+  const verdict = await press(page, 'reveal-two');
+  developmentVerdict(mode, verdict, 'CommitRefused');
+  expect(await page.evaluate(() => probe.faults)).toEqual(['InvalidStateError']);
+  const firstOpen = await page.evaluate(() => probe.by('dialog').open);
+  expect(firstOpen).toBe(false);
+  const after = await page.evaluate(() => probe.snapshot());
+  const recovery1 = await recover(page, before);
+  const verdict2 = await press(page, 'advance');
+  await settled(page);
+  const after2 = await page.evaluate(() => probe.snapshot());
+  const recovery2 = after2.count === String(Number(before.count) + 2);
+  return {
+    before,
+    after,
+    extra: {
+      firstDialogClosed: !firstOpen,
+      recovery1: recovery1.fromSavedCount,
+      recovery2,
+    },
+    detail: {verdict, verdict2, firstOpen, recovery1, count2: after2.count},
+  };
+});
+
+add('releaseDialogs open then throw', 'interaction', async (page, url, mode) => {
+  await ready(page, url);
+  const before = await draft(page);
+  await page.evaluate(() => {
+    const pop = document.createElement('div');
+    pop.setAttribute('popover', 'auto');
+    pop.setAttribute('data-testid', 'auto-popover');
+    document.body.append(pop);
+    pop.showPopover();
+    if (!pop.matches(':popover-open')) throw Error('Expected open auto popover');
+    const dialog = probe.by('dialog');
+    const orig = dialog.showModal.bind(dialog);
+    dialog.showModal = function () {
+      orig();
+      probe.popoverDismissedByModal = !pop.matches(':popover-open');
+      const err = new DOMException('opened then threw', 'InvalidStateError');
+      probe.faults.push(err.name);
+      throw err;
+    };
+  });
+  const verdict = await press(page, 'reveal');
+  developmentVerdict(mode, verdict, 'CommitRefused');
+  expect(await page.evaluate(() => probe.faults)).toEqual(['InvalidStateError']);
+  expect(await page.evaluate(() => ({
+    dialogOpen: probe.by('dialog').open,
+    dismissed: probe.popoverDismissedByModal,
+    popoverRestored: probe.by('auto-popover').matches(':popover-open'),
+  }))).toEqual({dialogOpen: false, dismissed: true, popoverRestored: true});
+  const after = await page.evaluate(() => probe.snapshot());
+  const recovery = await recover(page, before);
+  return {before, after, extra: {recovery: recovery.fromSavedCount}, detail: {verdict, recovery}};
+});
+
+add('releaseDialogs post-commit autofocus reconcile', 'interaction', async (page, url, mode) => {
+  await ready(page, url);
+  const before = await draft(page);
+  // Simulate an inert autofocus subtree preceding a disabled autofocus control that becomes
+  // enabled synchronously during commitView() right after showModal().
+  await page.evaluate(() => {
+    const dialog = probe.by('dialog');
+    const inertWrap = document.createElement('div');
+    inertWrap.setAttribute('inert', '');
+    const inertAuto = document.createElement('input');
+    inertAuto.setAttribute('autofocus', '');
+    inertWrap.append(inertAuto);
+    inertWrap.remove = () => {};
+    dialog.append(inertWrap);
+    const input = document.createElement('input');
+    input.setAttribute('autofocus', '');
+    input.setAttribute('data-testid', 'dialog-autofocus');
+    input.disabled = true;
+    // When commitView() patches dialog children, keep this synthetic control attached
+    // and enable it synchronously during commitView() right before reconcileDialogs().
+    input.remove = () => {
+      input.disabled = false;
+    };
+    dialog.append(input);
+    const origShowModal = dialog.showModal.bind(dialog);
+    dialog.showModal = function () {
+      origShowModal();
+      // During showModal(), input is still disabled so it cannot be focused yet.
+      probe.beforeCommitFocused = document.activeElement === input;
+    };
+  });
+  const verdict = await press(page, 'reveal');
+  developmentVerdict(mode, verdict, 'Accepted');
+  await settled(page);
+  const state = await page.evaluate(() => ({
+    open: probe.by('dialog').open,
+    beforeCommitFocused: probe.beforeCommitFocused,
+    afterCommitFocused: document.activeElement === probe.by('dialog-autofocus'),
+  }));
+  expect(state).toEqual({open: true, beforeCommitFocused: false, afterCommitFocused: true});
+  const after = await page.evaluate(() => ({...probe.snapshot(), count: probe.by('count').textContent}));
+  const expected = {
+    ...before,
+    draftNode: false,
+    paneNode: false,
+    value: null,
+    selection: null,
+    focus: false,
+    scroll: null,
+    count: '1',
+  };
+  const recovery = await recover(page, expected);
+  return {before: expected, after, extra: {recovery: recovery.fromSavedCount}, detail: {verdict, state, recovery}};
+});
+
+add('releaseDialogs inert autofocus falls back to visible button', 'interaction', async (page, url, mode) => {
+  await ready(page, url);
+  const before = await draft(page);
+  await page.evaluate(() => {
+    const dialog = probe.by('dialog');
+    // Non-focusable [autofocus] element + inert [autofocus] subtree both precede a real button.
+    const nonFocus = document.createElement('div');
+    nonFocus.setAttribute('autofocus', '');
+    nonFocus.remove = () => {};
+    dialog.append(nonFocus);
+    const inertWrap = document.createElement('div');
+    inertWrap.setAttribute('inert', '');
+    const inertAuto = document.createElement('input');
+    inertAuto.setAttribute('autofocus', '');
+    inertWrap.append(inertAuto);
+    inertWrap.remove = () => {};
+    dialog.append(inertWrap);
+    const btn = document.createElement('button');
+    btn.setAttribute('data-testid', 'dialog-fallback-btn');
+    btn.disabled = true;
+    btn.remove = () => {
+      btn.disabled = false;
+    };
+    dialog.append(btn);
+  });
+  const verdict = await press(page, 'reveal');
+  developmentVerdict(mode, verdict, 'Accepted');
+  await settled(page);
+  const state = await page.evaluate(() => ({
+    open: probe.by('dialog').open,
+    focusedFallback: document.activeElement === probe.by('dialog-fallback-btn'),
+  }));
+  expect(state).toEqual({open: true, focusedFallback: true});
+  const after = await page.evaluate(() => ({...probe.snapshot(), count: probe.by('count').textContent}));
+  const expected = {
+    ...before,
+    draftNode: false,
+    paneNode: false,
+    value: null,
+    selection: null,
+    focus: false,
+    scroll: null,
+    count: '1',
+  };
+  const recovery = await recover(page, expected);
+  return {before: expected, after, extra: {recovery: recovery.fromSavedCount}, detail: {verdict, state, recovery}};
+});
+
+add('releaseDialogs autofocus dialog keeps self focus over ordinary buttons', 'interaction', async (page, url, mode) => {
+  await ready(page, url);
+  const before = await draft(page);
+  await page.evaluate(() => {
+    const dialog = probe.by('dialog');
+    dialog.setAttribute('autofocus', '');
+    dialog.setAttribute('tabindex', '-1');
+    // Keep synthetic autofocus/tabindex across commitView() attribute sync on this fixture dialog.
+    dialog.removeAttribute = () => {};
+    // Both a descendant [autofocus] and an ordinary button are present; dialog's own autofocus wins.
+    const childAuto = document.createElement('input');
+    childAuto.dataset.k = 'synth-auto';
+    childAuto.setAttribute('autofocus', '');
+    childAuto.remove = () => {};
+    const btn = document.createElement('button');
+    btn.dataset.k = 'synth-btn';
+    btn.textContent = 'Dismiss';
+    btn.disabled = true;
+    btn.remove = () => {
+      btn.disabled = false;
+    };
+    dialog.append(childAuto, btn);
+  });
+  const verdict = await press(page, 'reveal');
+  developmentVerdict(mode, verdict, 'Accepted');
+  await settled(page);
+  const state = await page.evaluate(() => ({
+    open: probe.by('dialog').open,
+    focusedDialog: document.activeElement === probe.by('dialog'),
+  }));
+  expect(state).toEqual({open: true, focusedDialog: true});
+  const after = await page.evaluate(() => ({...probe.snapshot(), count: probe.by('count').textContent}));
+  const expected = {
+    ...before,
+    draftNode: false,
+    paneNode: false,
+    value: null,
+    selection: null,
+    focus: false,
+    scroll: null,
+    count: '1',
+  };
+  const recovery = await recover(page, expected);
+  return {before: expected, after, extra: {recovery: recovery.fromSavedCount}, detail: {verdict, state, recovery}};
+});
+
+add('releaseDialogs nonmodal open dialog refuses showModal and stays open', 'interaction', async (page, url, mode) => {
+  await ready(page, url);
+  await page.evaluate(() => {
+    const dialog = probe.by('dialog');
+    dialog.show();
+    if (!dialog.open || dialog.matches(':modal')) throw Error('Expected open non-modal dialog');
+    const orig = dialog.showModal.bind(dialog);
+    dialog.showModal = function () {
+      try { return orig(); }
+      catch (err) { probe.faults.push(err.name); throw err; }
+    };
+  });
+  const before = await draft(page);
+  const verdict = await press(page, 'reveal');
+  developmentVerdict(mode, verdict, 'CommitRefused');
+  expect(await page.evaluate(() => probe.faults)).toEqual(['InvalidStateError']);
+  expect(await page.evaluate(() => ({
+    open: probe.by('dialog').open,
+    modal: probe.by('dialog').matches(':modal'),
+  }))).toEqual({open: true, modal: false});
+  const after = await page.evaluate(() => probe.snapshot());
+  const recovery = await recover(page, before);
+  return {before, after, extra: {recovery: recovery.fromSavedCount}, detail: {verdict, recovery}};
+});
+
+add('releaseDialogs skips negative tabindex button during sequential focus', 'interaction', async (page, url, mode) => {
+  await ready(page, url);
+  const before = await draft(page);
+  await page.evaluate(() => {
+    const dialog = probe.by('dialog');
+    const neg = document.createElement('button');
+    neg.dataset.k = 'synth-neg';
+    neg.setAttribute('tabindex', '-1');
+    neg.remove = () => {};
+    const ok = document.createElement('button');
+    ok.dataset.k = 'synth-ok';
+    ok.setAttribute('data-testid', 'dialog-seq-ok');
+    ok.disabled = true;
+    ok.remove = () => {
+      ok.disabled = false;
+    };
+    dialog.append(neg, ok);
+  });
+  const verdict = await press(page, 'reveal');
+  developmentVerdict(mode, verdict, 'Accepted');
+  await settled(page);
+  const state = await page.evaluate(() => ({
+    open: probe.by('dialog').open,
+    focusedSeqOk: document.activeElement === probe.by('dialog-seq-ok'),
+  }));
+  expect(state).toEqual({open: true, focusedSeqOk: true});
+  const after = await page.evaluate(() => ({...probe.snapshot(), count: probe.by('count').textContent}));
+  const expected = {
+    ...before,
+    draftNode: false,
+    paneNode: false,
+    value: null,
+    selection: null,
+    focus: false,
+    scroll: null,
+    count: '1',
+  };
+  const recovery = await recover(page, expected);
+  return {before: expected, after, extra: {recovery: recovery.fromSavedCount}, detail: {verdict, state, recovery}};
+});
+
+add('releaseDialogs re-entrant focus commit', 'interaction', async (page, url, mode) => {
+  await ready(page, url);
+  const before = await draft(page);
+  const {verdict, nested} = await page.evaluate(() => {
+    const dialog = probe.by('dialog');
+    dialog.tabIndex = -1;
+    const nested = [];
+    dialog.addEventListener('focus', () => {
+      const count = probe.by('count').textContent;
+      const v = probe.press('advance');
+      nested.push([count, probe.by('count').textContent, v]);
+    }, {once: true});
+    const verdict = probe.press('reveal');
+    return {verdict, nested};
+  });
+  expect(nested).toHaveLength(1);
+  developmentVerdict(mode, verdict, 'Accepted');
+  await settled(page);
+  expect(await page.evaluate(() => probe.by('dialog').open)).toBe(true);
+  // Outer reveal incremented count (0 -> 1) and hid editor; deferred advance incremented count (1 -> 2).
+  expect(await page.evaluate(() => probe.by('count').textContent)).toBe('2');
+  expect(await page.evaluate(() => probe.by('draft'))).toBeNull();
+  const after = await page.evaluate(() => ({...probe.snapshot(), count: probe.by('count').textContent}));
+  const expected = {
+    ...before,
+    draftNode: false,
+    paneNode: false,
+    value: null,
+    selection: null,
+    focus: false,
+    scroll: null,
+    count: '2',
+  };
+  const recovery = await recover(page, expected);
+  return {
+    before: expected,
+    after,
+    extra: {recovery: recovery.fromSavedCount, synchronousWrite: nested[0][0] === nested[0][1]},
+    detail: {verdict, nested, recovery},
+  };
+});
+
+add('releaseDialogs re-entrant focus throw', 'interaction', async (page, url, mode) => {
+  await ready(page, url);
+  const before = await draft(page);
+  const {verdict, nested} = await page.evaluate(() => {
+    const dialog = probe.by('dialog');
+    dialog.tabIndex = -1;
+    const nested = [];
+    dialog.addEventListener('focus', () => {
+      const count = probe.by('count').textContent;
+      const v = probe.press('advance');
+      nested.push([count, probe.by('count').textContent, v]);
+    }, {once: true});
+    const orig = dialog.showModal.bind(dialog);
+    dialog.showModal = function () {
+      orig();
+      const err = new DOMException('opened then threw', 'InvalidStateError');
+      probe.faults.push(err.name);
+      throw err;
+    };
+    const verdict = probe.press('reveal');
+    return {verdict, nested};
+  });
+  expect(nested).toHaveLength(1);
+  developmentVerdict(mode, verdict, 'CommitRefused');
+  expect(await page.evaluate(() => probe.faults)).toEqual(['InvalidStateError']);
+  await settled(page);
+  expect(await page.evaluate(() => probe.by('dialog').open)).toBe(false);
+  // Outer reveal rolled back completely (count back to 0, editor restored); deferred advance then ran cleanly (0 -> 1).
+  before.count = String(Number(before.count) + 1);
+  const after = await page.evaluate(() => probe.snapshot());
+  const recovery = await recover(page, before);
+  return {
+    before,
+    after,
+    extra: {recovery: recovery.fromSavedCount, synchronousWrite: nested[0][0] === nested[0][1]},
+    detail: {verdict, nested, recovery},
+  };
+});
+
+add('releaseDialogs modal open then patch throw restores auto popover', 'interaction', async (page, url, mode) => {
+  await ready(page, url);
+  const before = await draft(page);
+  await page.evaluate(() => {
+    // Two sibling auto popovers where p2 is opened via an invoker inside p1 (DOM order reversed: p2 before p1).
+    const p2 = document.createElement('div');
+    p2.id = 'sibling-pop-2';
+    p2.setAttribute('popover', 'auto');
+    p2.setAttribute('data-testid', 'auto-popover-patch-2');
+    p2.remove = () => {};
+    const p1 = document.createElement('div');
+    p1.id = 'sibling-pop-1';
+    p1.setAttribute('popover', 'auto');
+    p1.setAttribute('data-testid', 'auto-popover-patch');
+    p1.remove = () => {};
+    const trig = document.createElement('button');
+    trig.setAttribute('popovertarget', 'sibling-pop-2');
+    p1.append(trig);
+    document.body.append(p2, p1);
+    p1.showPopover();
+    p2.showPopover({source: trig});
+    if (!p1.matches(':popover-open') || !p2.matches(':popover-open')) {
+      throw Error('Expected nested sibling auto popovers open');
+    }
+    const dialog = probe.by('dialog');
+    const origShowModal = dialog.showModal.bind(dialog);
+    dialog.showModal = function () {
+      origShowModal();
+      probe.popoverDismissedByModal = !p1.matches(':popover-open') && !p2.matches(':popover-open');
+      // Cause the subsequent commitView() patch() call to throw on its first text mutation right after showModal() succeeded.
+      const desc = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
+      Object.defineProperty(Node.prototype, 'textContent', {
+        configurable: true,
+        get: desc.get,
+        set(v) {
+          Object.defineProperty(Node.prototype, 'textContent', desc);
+          const err = new DOMException('patch failed after showModal', 'InvalidStateError');
+          probe.faults.push(err.name);
+          throw err;
+        },
+      });
+    };
+  });
+  const verdict = await press(page, 'reveal');
+  developmentVerdict(mode, verdict, 'CommitRefused');
+  expect(await page.evaluate(() => probe.faults)).toEqual(['InvalidStateError']);
+  expect(await page.evaluate(() => ({
+    dialogOpen: probe.by('dialog').open,
+    dismissed: probe.popoverDismissedByModal,
+    popover1Restored: probe.by('auto-popover-patch').matches(':popover-open'),
+    popover2Restored: probe.by('auto-popover-patch-2').matches(':popover-open'),
+  }))).toEqual({dialogOpen: false, dismissed: true, popover1Restored: true, popover2Restored: true});
+  const after = await page.evaluate(() => probe.snapshot());
+  const recovery = await recover(page, before);
+  return {before, after, extra: {recovery: recovery.fromSavedCount}, detail: {verdict, recovery}};
+});
+
+add('releaseDialogs detached popover restored after dom rollback', 'interaction', async (page, url, mode) => {
+  await ready(page, url);
+  const before = await draft(page);
+  const {verdict, trace} = await page.evaluate(() => {
+    const pane = probe.by('pane');
+    // Real auto popover inside `pane` with NO `remove()` override; `reveal` sets
+    // `editor = false` so `patch()` genuinely detaches `pane` and `pop` from DOM.
+    const pop = document.createElement('div');
+    pop.id = 'detached-auto-pop';
+    pop.setAttribute('popover', 'auto');
+    pop.setAttribute('data-testid', 'detached-auto-pop');
+    pane.append(pop);
+    pop.showPopover();
+    if (!pop.matches(':popover-open')) throw Error('Expected popover open before reveal');
+
+    const trace = {};
+    const origRemove = Element.prototype.remove;
+    let savedParent = null, savedNext = null;
+    Element.prototype.remove = function () {
+      if (this === pane) {
+        Element.prototype.remove = origRemove;
+        savedParent = pane.parentNode;
+        savedNext = pane.nextSibling;
+        // Perform the real removal so `pop.isConnected` becomes false.
+        origRemove.call(pane);
+        trace.disconnectedDuringPatch = !pane.isConnected && !pop.isConnected;
+        // Hook `forced.clear()` inside `catch` (strictly after `turn.rollback` and
+        // strictly before `finally { turn.abort }`) to simulate synchronous DOM rollback.
+        const origClear = Set.prototype.clear;
+        Set.prototype.clear = function () {
+          Set.prototype.clear = origClear;
+          const res = origClear.call(this);
+          trace.dialogClosedBeforeDomRollback = !probe.by('dialog').open;
+          trace.popoverStillClosedBeforeDomRollback = !pop.matches(':popover-open');
+          // Press `advance` during rollback to confirm `dialogBusy` still defers reentrancy.
+          const countBefore = probe.by('count').textContent;
+          probe.press('advance');
+          trace.reentryDeferredDuringRollback = probe.by('count').textContent === countBefore;
+          savedParent.insertBefore(pane, savedNext);
+          trace.reconnectedInDomRollback = pane.isConnected && pop.isConnected;
+          return res;
+        };
+        const err = new DOMException('patch threw after detaching popover subtree', 'InvalidStateError');
+        probe.faults.push(err.name);
+        throw err;
+      }
+      return origRemove.call(this);
+    };
+    const verdict = probe.press('reveal');
+    trace.dialogOpenAfter = probe.by('dialog').open;
+    trace.popoverConnectedAfter = pop.isConnected;
+    trace.popoverOpenAfter = pop.matches(':popover-open');
+    return {verdict, trace};
+  });
+  developmentVerdict(mode, verdict, 'CommitRefused');
+  expect(await page.evaluate(() => probe.faults)).toEqual(['InvalidStateError']);
+  expect(trace).toEqual({
+    disconnectedDuringPatch: true,
+    dialogClosedBeforeDomRollback: true,
+    popoverStillClosedBeforeDomRollback: true,
+    reentryDeferredDuringRollback: true,
+    reconnectedInDomRollback: true,
+    dialogOpenAfter: false,
+    popoverConnectedAfter: true,
+    popoverOpenAfter: true,
+  });
+  await settled(page);
+  // The deferred `advance` queued during rollback should now have landed cleanly (0 -> 1).
+  expect(await page.evaluate(() => probe.by('count').textContent)).toBe('1');
+  const after = {
+    dialogOpen: trace.dialogOpenAfter,
+    popoverOpen: trace.popoverOpenAfter,
+    count: await page.evaluate(() => probe.by('count').textContent),
+  };
+  const expected = {dialogOpen: false, popoverOpen: true, count: '1'};
+  const recovery = await recover(page, {...before, count: '1'});
+  return {before: expected, after, extra: {recovery: recovery.fromSavedCount}, detail: {verdict, trace, recovery}};
+});
+
+add('releaseDialogs post-commit earlier enabled button moves focus forward', 'interaction', async (page, url, mode) => {
+  await ready(page, url);
+  const before = await draft(page);
+  await page.evaluate(() => {
+    const dialog = probe.by('dialog');
+    const first = document.createElement('button');
+    first.dataset.k = 'synth-first';
+    first.setAttribute('data-testid', 'dialog-first-btn');
+    first.disabled = true;
+    first.remove = () => {
+      first.disabled = false;
+    };
+    const second = document.createElement('button');
+    second.dataset.k = 'synth-second';
+    second.setAttribute('data-testid', 'dialog-second-btn');
+    second.remove = () => {};
+    dialog.append(first, second);
+    const origShowModal = dialog.showModal.bind(dialog);
+    dialog.showModal = function () {
+      origShowModal();
+      // During showModal(), first is disabled so browser focuses second.
+      probe.beforeCommitOnSecond = document.activeElement === second;
+    };
+  });
+  const verdict = await press(page, 'reveal');
+  developmentVerdict(mode, verdict, 'Accepted');
+  await settled(page);
+  const state = await page.evaluate(() => ({
+    open: probe.by('dialog').open,
+    beforeCommitOnSecond: probe.beforeCommitOnSecond,
+    afterCommitOnFirst: document.activeElement === probe.by('dialog-first-btn'),
+  }));
+  expect(state).toEqual({open: true, beforeCommitOnSecond: true, afterCommitOnFirst: true});
+  const after = await page.evaluate(() => ({...probe.snapshot(), count: probe.by('count').textContent}));
+  const expected = {
+    ...before,
+    draftNode: false,
+    paneNode: false,
+    value: null,
+    selection: null,
+    focus: false,
+    scroll: null,
+    count: '1',
+  };
+  const recovery = await recover(page, expected);
+  return {before: expected, after, extra: {recovery: recovery.fromSavedCount}, detail: {verdict, state, recovery}};
+});
+
 for (const fault of ['moved cursor', 'invalid attribute', 'invalid tag']) {
   add('patch ' + fault, 'interaction', async (page, url, mode) => {
     await ready(page, url);
@@ -297,6 +847,56 @@ add('tick clock release', 'interaction', async (page, url, mode) => {
   expect(retry.delays).toHaveLength(2);
   return {before, after, extra: {deadline: retry.delays[1] === 300, recovery: retry.count === '1'},
     detail: {verdict, retry}};
+});
+
+add('releaseDialogs clock throw after reconcileDialogs rolls back modal', 'interaction', async (page, url, mode) => {
+  await page.addInitScript(() => {
+    const original = setTimeout.bind(window);
+    globalThis.exactClock = {
+      now: () => globalThis.clockNow ?? performance.now(),
+      clear: handle => clearTimeout(handle),
+      set(callback, delay) {
+        if (globalThis.refuseClock) {
+          globalThis.refuseClock = false;
+          try { return original(Symbol('uncoercible handler'), delay); }
+          catch (error) { probe.faults.push(error.name); throw error; }
+        }
+        return original(callback, delay);
+      },
+    };
+  });
+  await ready(page, url);
+  await page.evaluate(() => { globalThis.clockNow = 0; });
+  developmentVerdict(mode, await press(page, 'arm'), 'Accepted');
+  const before = await draft(page);
+  await page.evaluate(() => {
+    const pop = document.createElement('div');
+    pop.setAttribute('popover', 'auto');
+    pop.setAttribute('data-testid', 'auto-popover-clock');
+    pop.remove = () => {};
+    document.body.append(pop);
+    pop.showPopover();
+    if (!pop.matches(':popover-open')) throw Error('Expected open auto popover');
+    // Force /*clock.release*/ (which runs AFTER commitView() and reconcileDialogs()) to throw.
+    globalThis.refuseClock = true;
+  });
+  const verdict = await press(page, 'reveal');
+  developmentVerdict(mode, verdict, 'CommitRefused');
+  expect(await page.evaluate(() => probe.faults)).toEqual(['TypeError']);
+  const rollback = await page.evaluate(() => ({
+    dialogOpen: probe.by('dialog').open,
+    popoverRestored: probe.by('auto-popover-clock').matches(':popover-open'),
+  }));
+  // Post-commitView clock throws leave DOM text at the pre-rollback render (tracked by
+  // `tick clock release` in awaited.json), so verify modal/popover rollback directly and
+  // verify JS slot rollback (`count` stayed 1 so recovery advances it to 2) via `recover`.
+  const recovery = await recover(page, before);
+  return {
+    before: {dialogOpen: false, popoverRestored: true},
+    after: rollback,
+    extra: {recovery: recovery.fromSavedCount},
+    detail: {verdict, rollback, recovery},
+  };
 });
 
 add('timer turn releaseDialogs', 'interaction', async (page, url, mode) => {

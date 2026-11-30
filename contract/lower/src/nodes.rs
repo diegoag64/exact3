@@ -130,20 +130,26 @@ impl Lowerer<'_> {
             .filter(|a| a.written)
             .map(|a| a.span)
             .collect();
-        if let Some(rows) = &mut expanded {
-            let mut shared_omissions = Vec::new();
-            rows.retain(|a| {
-                let omitted = self.inherited_attr(a);
-                if omitted && capture_omissions && a.written && !class_choices.contains_key(&a.name)
-                {
-                    shared_omissions.extend(omitted_style_rows(a));
+        if capture_omissions && !self.omitted_styles.is_empty() {
+            if let Some(Expr::Ident(name, _)) =
+                attrs.iter().find(|a| a.name == "class").map(|a| &a.value)
+            {
+                if let Some(rows) = self.omitted_styles.get(name) {
+                    let mut shared_omissions = Vec::new();
+                    for a in rows {
+                        if a.written
+                            && !attrs.iter().any(|o| o.name == a.name)
+                            && shadow_part.is_none_or(|card| grouped::shadow::keeps(a, card))
+                        {
+                            shared_omissions.extend(omitted_style_rows(a));
+                        }
+                    }
+                    if !shared_omissions.is_empty() {
+                        // The table visits shared rows before the element's own rows, which win.
+                        shared_omissions.append(&mut omitted_readers);
+                        omitted_readers = shared_omissions;
+                    }
                 }
-                !omitted
-            });
-            if !shared_omissions.is_empty() {
-                // The table visits shared rows before the element's own rows, which win.
-                shared_omissions.append(&mut omitted_readers);
-                omitted_readers = shared_omissions;
             }
         }
         let button = self.button_appearance(
@@ -344,7 +350,14 @@ impl Lowerer<'_> {
         let (expanded, children) = match grouped {
             Some(style) => {
                 listed = [grouped::list_rows(style, *span), expanded.to_vec()].concat();
-                sections = Some(grouped::sections(style, children, &|a| self.class_rows(a))?);
+                sections = Some(grouped::sections(
+                    style,
+                    children,
+                    grouped::ClassRows {
+                        rows: &|a| self.class_rows(a),
+                        without_inherited: &|a| self.without_inherited(a),
+                    },
+                )?);
                 (
                     listed.as_slice(),
                     sections.as_deref().expect("sections just set"),

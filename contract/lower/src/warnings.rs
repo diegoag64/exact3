@@ -495,9 +495,24 @@ impl Clock<'_> {
                 TemplatePart::Expr(e) => acc | (k(e) & TIME),
                 TemplatePart::Text(_) => acc,
             }),
-            Expr::List(items, _) => items.iter().fold(0, |acc, e| acc | k(e)),
-            Expr::Some(inner, _) | Expr::NamedArg(_, inner, _) | Expr::Typed(inner, _, _) => {
-                k(inner)
+            Expr::List(items, _) | Expr::EnumVariant { args: items, .. } => {
+                items.iter().fold(0, |acc, e| acc | k(e))
+            }
+            Expr::Some(inner, _)
+            | Expr::NamedArg(_, inner, _)
+            | Expr::Typed(inner, _, _)
+            | Expr::ParseId { expr: inner, .. } => k(inner),
+            Expr::EnumMatch { subject, arms, .. } => {
+                let subj = k(subject);
+                arms.iter().fold(0, |acc, arm| {
+                    let mut inner = locals.to_vec();
+                    for b in &arm.bindings {
+                        if b != "_" {
+                            inner.push((b.clone(), subj));
+                        }
+                    }
+                    acc | self.kinds(&arm.body, &inner, depth)
+                })
             }
             Expr::Arrow { body, .. } => k(body),
         }

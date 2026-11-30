@@ -1,5 +1,5 @@
 use super::{hex, io, refuse, unpack, Component, Files, Manifest, Refusal, Result, Target, LIMIT};
-use crate::local::{directory, regular};
+use crate::local::{directory, open_confined, regular};
 pub use exact_toolchain_api::{ReleaseHead, ReleaseReceipt};
 use ring::signature::{UnparsedPublicKey, ED25519};
 use rustix::fs::CWD;
@@ -71,7 +71,11 @@ fn read_object(
     } else {
         code
     };
-    let (file, metadata) = regular(parent, path, code, invalid)?;
+    let (file, metadata) = if path.is_absolute() {
+        regular(parent, path, code, invalid)?
+    } else {
+        open_confined(parent, path, code, invalid)?
+    };
     let size = metadata.len();
     if exact && size != limit {
         return Err(refuse(

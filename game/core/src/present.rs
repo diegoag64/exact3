@@ -17,7 +17,7 @@ pub(crate) use driver::present;
 pub(crate) type Wake = fn(&Scopes, &Read<'_>, Option<usize>, &mut Vec<u32>) -> Option<Dep>;
 #[cfg(test)]
 use scopes::ScopeTable;
-use scopes::{Declarations, Group, Scope};
+use scopes::{change_reads, Declarations, Group, Scope};
 
 /// One pending notification per index, replaced when that index is reused.
 #[derive(Default)]
@@ -704,7 +704,7 @@ impl Present<'_> {
             || self.scopes.fault(PresentFault::GatherBySort);
         let unrelated = self.scopes.fault(PresentFault::GatherUnrelated);
         let wrong = self.scopes.seeded(PresentSeed::WrongMembers);
-        for (slot, column) in w.world.store.columns().iter().enumerate() {
+        for slot in 0..w.world.store.columns().len() {
             let [own, cross, whole] = g.columns[slot];
             if own + cross + whole == 0
                 && member != Some(slot)
@@ -730,7 +730,11 @@ impl Present<'_> {
                 && member != Some(slot)
                 && !(old_rule || unrelated || self.scopes.seeded(PresentSeed::WalkEveryMark))
                 && pages * 4 < w.world.len().div_ceil(512)
-                && column.marked_pages(since.0).nth(pages).is_some()
+                && w.world
+                    .store
+                    .column_marked_pages(slot, since.0)
+                    .nth(pages)
+                    .is_some()
             {
                 for index in g
                     .scopes
@@ -740,14 +744,18 @@ impl Present<'_> {
                 {
                     if g.scopes.get(index).is_some_and(|s| s.reads.has(slot)) {
                         self.scopes.count(|c| c.visited += 1);
-                        if column.row_marked(index, since) {
+                        if w.world.store.column_row_marked(slot, index, since) {
                             targets.push(index + 10 * u32::from(wrong));
                         }
                     }
                 }
                 continue;
             }
-            let mut marked = column.marked(self.scopes.since.0).peekable();
+            let mut marked = w
+                .world
+                .store
+                .column_marked(slot, self.scopes.since.0)
+                .peekable();
             if whole > 0 && marked.peek().is_some() {
                 self.users(g, Dep::Column(slot), &mut targets);
             }
@@ -1237,31 +1245,6 @@ impl Scopes {
             if resolved.changed {
                 each(key, &**value);
             }
-        }
-    }
-}
-
-fn change_reads(columns: &mut [[u32; 3]], kinds: &mut [u32], reads: &Dependencies, add: bool) {
-    let change = |count: &mut u32| {
-        if add {
-            *count += 1;
-        } else {
-            *count -= 1;
-        }
-    };
-    for (word, mut bits) in reads.words().enumerate() {
-        while bits != 0 {
-            change(&mut columns[word * 64 + bits.trailing_zeros() as usize][0]);
-            bits &= bits - 1;
-        }
-    }
-    for dep in &reads.other {
-        if let Some(slot) = dep.column() {
-            change(&mut columns[slot][dep.kind() + 1]);
-        }
-        change(&mut kinds[dep.kind()]);
-        if let Dep::Resource(slot) = dep {
-            change(&mut kinds[9 + slot]);
         }
     }
 }

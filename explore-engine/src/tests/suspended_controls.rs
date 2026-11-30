@@ -103,7 +103,10 @@ impl<'a> Run<'a> {
         self.engine.dropped = false;
         self.engine.problems.clear();
         self.engine.host.as_mut().unwrap().effects = Effects::default();
-        let driven = self.engine.drive(&command, &before, &witness);
+        let driven = self
+            .engine
+            .drive(&command, &before, &witness)
+            .map(|driven| driven.verdict());
         if let Ok(verdict) = driven {
             witness.verdict = verdict;
         }
@@ -120,7 +123,7 @@ impl<'a> Run<'a> {
             }
         }
         self.collect();
-        self.engine.project_collected(&mut witness);
+        self.engine.project_collected(&mut witness, &before, None);
         let record = witness.records.last_mut().expect("witness record");
         record.verdict = witness.verdict;
         self.engine.records.push(record.clone());

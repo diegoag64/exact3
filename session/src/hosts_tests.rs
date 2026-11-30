@@ -763,3 +763,155 @@ fn engine_style_refuses_the_missing_private_design_without_moving_the_checkpoint
     );
     assert!(!error.message.contains(root.to_str().unwrap()), "{error:?}");
 }
+
+#[test]
+fn failed_plain_reopen_leaves_live_host_unrelaunched_and_intact() {
+    use std::sync::atomic::AtomicBool;
+
+    let root = std::env::temp_dir().join(format!("ex-plain-reopen-intact-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let diverge = Arc::new(AtomicBool::new(false));
+    let live_relaunches = Arc::new(AtomicUsize::new(0));
+    let launches = Arc::new(AtomicUsize::new(0));
+    let (d, r, l) = (diverge.clone(), live_relaunches.clone(), launches.clone());
+    let hosts = Hosts::default().carrier(
+        "staged",
+        Arc::new(move |_, _| {
+            let first = l.fetch_add(1, Relaxed) == 0;
+            let mut host = Staged::new();
+            if first {
+                host.relaunches = r.clone();
+            }
+            host.greeting = if d.load(Relaxed) {
+                "drifted".into()
+            } else {
+                "initial".into()
+            };
+            Ok(Box::new(host))
+        }),
+    );
+    let mut running = Running::new(hosts, &root, None, None);
+    record(&mut running, Record::Open("/".into()));
+    let shown = record(&mut running, Record::Texts("greeting".into()));
+    assert!(matches!(shown.result, Ok(Answered::Texts(t)) if t == ["initial"]));
+    let point = running.checkpoint("staged");
+
+    diverge.store(true, Relaxed);
+    let refused = running.reopen("staged", &point).unwrap_err();
+    assert_eq!(refused.code, Code::NotReproduced, "{refused:?}");
+    assert_eq!(
+        live_relaunches.load(Relaxed),
+        0,
+        "failed reopen must not send Record::Relaunch to the live host"
+    );
+    assert_eq!(running.checkpoint("staged"), point);
+    let after = record(&mut running, Record::Texts("greeting".into()));
+    assert!(matches!(after.result, Ok(Answered::Texts(t)) if t == ["initial"]));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn failed_style_commit_and_reopen_leave_plain_and_candidate_hosts_unchanged() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for candidate in [false, true] {
+        let label = if candidate { "cand" } else { "plain" };
+        let root =
+            std::env::temp_dir().join(format!("ex-style-commit-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = root.join("app");
+        let host_dir = root.join("hosts");
+        std::fs::create_dir_all(&app).unwrap();
+        let source = "component App\n  view\n    column gap=8 testId=\"sample\"\n      text \"Hello\" testId=\"greeting\"\n      text \"World\"\n";
+        std::fs::write(app.join("app.contract"), source).unwrap();
+        std::fs::write(
+            app.join("app.json"),
+            r#"{"app":{"id":"test.engine","name":"Engine"}}"#,
+        )
+        .unwrap();
+        let hosts = if candidate {
+            Hosts::default().carrier_with_candidate_style(
+                "engine",
+                Arc::new(|app, dir| {
+                    Ok(Box::new(exact_session_host_interim::Interim::launch(
+                        app, dir,
+                    )?))
+                }),
+            )
+        } else {
+            Hosts::default().carrier(
+                "engine",
+                Arc::new(|app, dir| {
+                    Ok(Box::new(exact_session_host_interim::Interim::launch(
+                        app, dir,
+                    )?))
+                }),
+            )
+        };
+        let mut running = Running::new(hosts, &host_dir, Some(&app), None);
+        let send = |running: &mut Running, item| {
+            running
+                .record("engine", serde_json::to_value(item).unwrap())
+                .unwrap()
+        };
+        send(&mut running, Record::Open("/".into()));
+        let before_point = running.checkpoint("engine");
+        let contract_path = app.join("app.contract");
+        let permissions = std::fs::metadata(&contract_path).unwrap().permissions();
+        std::fs::set_permissions(&contract_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+        let refused = send(
+            &mut running,
+            Record::SetStyle {
+                test_id: "sample".into(),
+                property: "gap".into(),
+                value: "16".into(),
+            },
+        );
+        std::fs::set_permissions(&contract_path, permissions).unwrap();
+        let Said::Host(answer) = refused else {
+            panic!("read-only app.contract must refuse SetStyle: {refused:?}");
+        };
+        let answer: Answer = serde_json::from_value(answer).unwrap();
+        assert!(answer.result.is_err(), "{answer:?}");
+        assert_eq!(running.checkpoint("engine"), before_point);
+        assert_eq!(std::fs::read_to_string(&contract_path).unwrap(), source);
+        let Said::Host(style_val) = send(
+            &mut running,
+            Record::Style {
+                test_id: "sample".into(),
+                property: "row_gap".into(),
+            },
+        ) else {
+            panic!("expected style answer");
+        };
+        let style_answer: Answer = serde_json::from_value(style_val).unwrap();
+        assert!(
+            matches!(style_answer.result, Ok(Answered::Style(Some(ref v))) if v == "8px" || v == "8"),
+            "live host style must remain 8px after failed commit: {style_answer:?}"
+        );
+
+        // Failed reopen on candidate Interim must preserve live host state.
+        if candidate {
+            let captured_manifest = host_dir.join("engine/app/app.json");
+            let saved = std::fs::read(&captured_manifest).unwrap();
+            std::fs::remove_file(&captured_manifest).unwrap();
+            let err = running.reopen("engine", &before_point).unwrap_err();
+            std::fs::write(&captured_manifest, saved).unwrap();
+            assert_eq!(err.code, Code::NotReproduced, "{err:?}");
+            assert_eq!(running.checkpoint("engine"), before_point);
+            let Said::Host(texts_val) = send(&mut running, Record::Texts("greeting".into())) else {
+                panic!("expected texts answer");
+            };
+            let texts_answer: Answer = serde_json::from_value(texts_val).unwrap();
+            assert!(
+                matches!(texts_answer.result, Ok(Answered::Texts(ref t)) if t == &["Hello"]),
+                "{texts_answer:?}"
+            );
+        }
+
+        send(&mut running, Record::Close);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

@@ -33,7 +33,6 @@ pub(super) struct Carrier {
     waiting: BTreeMap<Ticket, Call<CapabilityInfo>>,
     replies: VecDeque<(CapabilityInfo, Reply)>,
     failure: Option<String>,
-    pub(super) edits: Vec<replay::CheckpointEdit>,
     pub(super) answer: u64,
     next_answer: u64,
     #[cfg(test)]
@@ -49,7 +48,6 @@ impl Carrier {
             waiting: BTreeMap::new(),
             replies: VecDeque::new(),
             failure: None,
-            edits: Vec::new(),
             answer: 0,
             next_answer: 0,
             #[cfg(test)]
@@ -202,7 +200,9 @@ mod response_tests {
 
 impl Ios {
     pub(super) fn set_carrier_wake(&mut self, wake: Option<HostWake>) {
-        let carrier = self.carrier.as_mut().expect("hosted app carrier");
+        let Some(carrier) = self.carrier.as_mut() else {
+            return;
+        };
         #[cfg(test)]
         let wake = match (wake, &carrier.idle) {
             (Some(wake), Some(probe)) => {
@@ -226,6 +226,9 @@ impl Ios {
     }
 
     pub(super) fn carrier_notice(&mut self) -> Result<(), String> {
+        if self.carrier.is_none() {
+            return Ok(());
+        }
         #[cfg(test)]
         if let Some(probe) = self
             .carrier

@@ -1,0 +1,3 @@
+component Example
+  view
+    text "Hello"

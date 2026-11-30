@@ -479,6 +479,7 @@ pub fn refresh(w: &mut World) {
         return;
     }
     let me = w.capability_mut::<Collide>();
+    me.since = None;
     let (mut read, mut owners, scratch) = (
         std::mem::take(&mut me.read),
         std::mem::take(&mut me.owners),

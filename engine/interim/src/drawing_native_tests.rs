@@ -270,3 +270,215 @@ fn suspension_allows_native_canvas_dialog_acknowledgements() {
             .map_or_else(|verdict| verdict, |_| Verdict::Accepted)
     });
 }
+
+#[test]
+fn inset_resize_invalidates_layout_and_schedules_canvas_redraw() {
+    let source = r#"component App
+  view
+    column padding-top="env(safe-area-inset-top)" width="100%" height="100%"
+      canvas surface=rectangle() width="100%" height="100%"
+"#;
+    let plan = contract::compile(source).unwrap().encode();
+    let core =
+        Calling::<Declared>::new(&plan, 7, Box::new(Fixed), DEFAULT_VIEWPORT, Links::ALL).unwrap();
+    let mut engine = Drawing::new(core, DrawSession::new(7).advance(), &["rectangle"], 1.).unwrap();
+    engine.open("/").unwrap();
+
+    let [initial] = engine
+        .take_draws()
+        .unwrap()
+        .try_into()
+        .expect("initial mount draw");
+    let frame1 = engine.take_canvas_revision().unwrap().unwrap();
+    assert_eq!(
+        engine.acknowledge_canvas(&frame1.acknowledgement),
+        Verdict::Accepted
+    );
+
+    let next_viewport = Viewport {
+        width: 500.,
+        height: 600.,
+        font: 17.,
+    };
+    let next_insets = SafeAreaInsets {
+        top: 44.,
+        ..SafeAreaInsets::default()
+    };
+    assert_eq!(
+        engine.resize_with_insets(next_viewport, next_insets),
+        Verdict::Accepted
+    );
+
+    // (a) Parked pre-resize draw reply is stale against the resized/re-inset layout.
+    assert_eq!(
+        engine.deliver(
+            &initial.capability,
+            Reply::Drawn(Ok(DrawList {
+                lists: vec![vec![]],
+                wants_frame: false,
+            }))
+        ),
+        Verdict::StaleGeneration
+    );
+
+    // (b) take_draws schedules a Geometry redraw with the updated box.
+    let [resized_draw] = engine
+        .take_draws()
+        .unwrap()
+        .try_into()
+        .expect("geometry redraw after resize_with_insets");
+    assert_eq!(resized_draw.cause, DrawCause::Geometry);
+    assert_eq!(resized_draw.content.width, 500.);
+    assert_eq!(resized_draw.content.height, 600.);
+
+    // (c) Retirement and cleared reset drawing accompany the resized publication.
+    let retirements = engine.take_draw_retirements();
+    assert_eq!(retirements, [initial.recorder]);
+    let frame2 = engine.take_canvas_revision().unwrap().unwrap();
+    let canvas_node = frame2
+        .scene
+        .nodes
+        .iter()
+        .find(|n| n.node == resized_draw.identity.node)
+        .unwrap();
+    assert_eq!(
+        (canvas_node.y, canvas_node.width, canvas_node.height),
+        (44., 500., 600.)
+    );
+    assert_eq!(frame2.drawings.len(), 1);
+    assert!(frame2.drawings[0].reset);
+    assert_eq!(
+        engine.acknowledge_canvas(&frame2.acknowledgement),
+        Verdict::Accepted
+    );
+
+    // (d) resize_with_insets wakes take_canvas_revision after a refused whole revision.
+    let core =
+        Calling::<Declared>::new(&plan, 7, Box::new(Fixed), DEFAULT_VIEWPORT, Links::ALL).unwrap();
+    let mut refused_engine =
+        Drawing::new(core, DrawSession::new(7).advance(), &["rectangle"], 1.).unwrap();
+    refused_engine.open("/").unwrap();
+    let whole = refused_engine.take_canvas_revision().unwrap().unwrap();
+    assert_eq!(whole.scene.header.whole, 1);
+    assert_eq!(
+        refused_engine.refuse_canvas(&whole.acknowledgement),
+        Verdict::Accepted
+    );
+    assert!(refused_engine.take_canvas_revision().unwrap().is_none());
+    assert_eq!(
+        refused_engine.resize_with_insets(next_viewport, next_insets),
+        Verdict::Accepted
+    );
+    assert!(
+        refused_engine.take_canvas_revision().unwrap().is_some(),
+        "resize_with_insets must wake publication after whole-revision refusal"
+    );
+}
+
+#[test]
+fn alertdialog_popover_in_drawing_matches_interim_host_block_and_skips_plain_buttons() {
+    let alert_source = r#"component App
+  action show
+    showModal("alert")
+  view
+    column
+      button press=show testId="open"
+        text "Open"
+      canvas surface=rectangle() width=20 height=10
+      column id="alert" role="alertdialog" popover="manual" left=16 right=16 testId="alert"
+        h2 "Confirm"
+        text "Continue?"
+        button popovertarget="alert" popovertargetaction="hide"
+          text "OK"
+"#;
+    let plan = contract::compile(alert_source).unwrap().encode();
+    let mut interim =
+        Interim::from_plan(&plan, 7, Box::new(Fixed), DEFAULT_VIEWPORT, Links::ALL).unwrap();
+    interim.select_dialog_commands().unwrap();
+    interim.open("/").unwrap();
+    let Answered::Node(Some(interim_alert)) = interim
+        .sync(Question::Find {
+            test_id: "alert".into(),
+        })
+        .unwrap()
+    else {
+        panic!("interim alert");
+    };
+    let interim_rev = interim.take_revision().unwrap().unwrap();
+    let interim_box = interim_rev
+        .nodes
+        .iter()
+        .find(|n| n.node == interim_alert)
+        .unwrap();
+
+    let mut core =
+        Calling::<Declared>::new(&plan, 7, Box::new(Fixed), DEFAULT_VIEWPORT, Links::ALL).unwrap();
+    core.select_dialog_commands().unwrap();
+    let mut drawing =
+        Drawing::new(core, DrawSession::new(7).advance(), &["rectangle"], 1.).unwrap();
+    drawing.open("/").unwrap();
+    let Answered::Node(Some(drawing_alert)) = drawing
+        .sync(Question::Find {
+            test_id: "alert".into(),
+        })
+        .unwrap()
+    else {
+        panic!("drawing alert");
+    };
+    let drawing_rev = drawing.take_canvas_revision().unwrap().unwrap();
+    let drawing_box = drawing_rev
+        .scene
+        .nodes
+        .iter()
+        .find(|n| n.node == drawing_alert)
+        .unwrap();
+    assert_eq!(
+        (
+            drawing_box.x,
+            drawing_box.y,
+            drawing_box.width,
+            drawing_box.height
+        ),
+        (
+            interim_box.x,
+            interim_box.y,
+            interim_box.width,
+            interim_box.height
+        ),
+        "alertdialog popover frame must match Interim"
+    );
+    assert_eq!(drawing_box.x, 16.);
+    assert_eq!(drawing_box.width, 358.);
+
+    // A button-only canvas plan without popovers keeps native_blocks disabled (zero native layout visits).
+    let plain_source = r#"component App
+  state count = 0
+  action bump
+    count = count + 1
+  view
+    column
+      button press=bump
+        text `${count}`
+      canvas surface=rectangle() width=20 height=10
+"#;
+    let plain_plan = contract::compile(plain_source).unwrap().encode();
+    let plain_core = Calling::<Declared>::new(
+        &plain_plan,
+        7,
+        Box::new(Fixed),
+        DEFAULT_VIEWPORT,
+        Links::ALL,
+    )
+    .unwrap();
+    let mut plain = Drawing::new(
+        plain_core,
+        DrawSession::new(7).advance(),
+        &["rectangle"],
+        1.,
+    )
+    .unwrap();
+    plain.open("/").unwrap();
+    let _ = plain.take_canvas_revision().unwrap().unwrap();
+    #[cfg(debug_assertions)]
+    assert_eq!(plain.draw_visits()[3], 0);
+}

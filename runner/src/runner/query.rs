@@ -399,7 +399,8 @@ mod tests {
     #[test]
     fn a_resource_asked_again_and_again_with_new_arguments_is_said_once_in_development() {
         let mut r = runner();
-        r.admit_live(None);
+        let dev = crate::delivery::BuildAuthority::development_linked();
+        r.admit_live_with_authority(Some(r#"{"embedded":{"trust":"development"}}"#), dev);
         r.churn.answering = true;
         for n in 0..(2 * CHURN_ASKS) {
             r.query(0, &[Value::Number(f64::from(n) + 1.)]).unwrap();
@@ -417,7 +418,7 @@ mod tests {
         // clock frozen) are not churn; nor the same arguments again, or new
         // ones a second apart.
         let mut r = runner();
-        r.admit_live(None);
+        r.admit_live_with_authority(Some(r#"{"embedded":{"trust":"development"}}"#), dev);
         for n in 0..(2 * CHURN_ASKS) {
             r.query(0, &[Value::Number(f64::from(n) + 1.)]).unwrap();
         }
@@ -429,8 +430,9 @@ mod tests {
             r.query(0, &[Value::Number(f64::from(n) + 2.)]).unwrap();
         }
         assert!(said(&r).is_empty());
-        // A production build says nothing.
+        // A production build says nothing even if compat claims development.
         let mut r = runner();
+        r.admit_live(Some(r#"{"embedded":{"trust":"development"}}"#));
         r.churn.answering = true;
         for n in 0..(2 * CHURN_ASKS) {
             r.query(0, &[Value::Number(f64::from(n) + 1.)]).unwrap();
@@ -444,7 +446,10 @@ mod tests {
     fn asks_are_counted_for_perf_and_churn_is_an_alert_while_measuring() {
         let mut r = runner();
         r.measure(true, false);
-        r.admit_live(None);
+        r.admit_live_with_authority(
+            Some(r#"{"embedded":{"trust":"development"}}"#),
+            crate::delivery::BuildAuthority::development_linked(),
+        );
         r.churn.answering = true;
         for n in 0..=CHURN_ASKS {
             r.query(0, &[Value::Number(f64::from(n) + 1.)]).unwrap();

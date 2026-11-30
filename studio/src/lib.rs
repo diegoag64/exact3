@@ -28,13 +28,22 @@ struct Entry {
     scenario: Scenario,
     copy: Option<Copy>,
     made: Option<Made>,
-    refreshing: bool,
+    /// Monotonic identity for preview changes and background refreshes on this entry.
+    generation: u64,
+    /// Generation of the active background refresh when one matches the current state.
+    refreshing: Option<u64>,
     /// Why its last refresh failed, and at which revision; not retried at that revision.
     refused: Option<(Revision, String)>,
 }
 
-/// A refresh's end: the scenario, and its preview or why there is none.
-type Done = (String, Result<Made, String>, Option<Copy>);
+/// A refresh's end: the scenario, launch identity, and its preview or why there is none.
+struct Done {
+    name: String,
+    design: Revision,
+    generation: u64,
+    made: Result<Made, String>,
+    kept: Option<Copy>,
+}
 
 pub struct Board {
     /// The app's directory: `app.contract` beside `app.forma`.
@@ -106,7 +115,7 @@ impl Board {
             name: e.scenario.name.clone(),
             host: e.scenario.host.clone(),
             live: e.copy.is_some(),
-            refreshing: e.refreshing,
+            refreshing: e.refreshing.is_some(),
             current: e.made.as_ref().is_some_and(|m| m.design == design),
             preview: e.made.clone(),
             refused: (e.refused.as_ref())
@@ -143,15 +152,15 @@ impl Board {
         }
         let eager = self.faulty(Fault::EagerDeclare);
         for scenario in scenarios {
-            let (copy, refreshing, refused) = (None, false, None);
             let made = scenario.cached.clone();
             let name = scenario.name.clone();
             self.entries.push(Entry {
                 scenario,
-                copy,
+                copy: None,
                 made,
-                refreshing,
-                refused,
+                generation: 0,
+                refreshing: None,
+                refused: None,
             });
             if eager {
                 self.live(&name)?;
@@ -184,9 +193,12 @@ impl Board {
         let dir = self.dir();
         let scenario = &self.entries[at].scenario;
         let mut copy = start(&self.launcher, scenario, &self.app, &dir)?;
-        let made = preview(&mut *copy, scenario);
+        let made = preview(&mut *copy, scenario).inspect_err(|_| close(copy.as_mut()))?;
         let entry = &mut self.entries[at];
-        entry.made = Some(made.inspect_err(|_| close(copy.as_mut()))?);
+        entry.generation += 1;
+        entry.refreshing = None;
+        entry.refused = None;
+        entry.made = Some(made);
         entry.copy = Some(copy);
         Ok(at)
     }
@@ -206,6 +218,9 @@ impl Board {
         send(&mut **copy, scenario, record(input))?;
         settle(&mut **copy, scenario)?;
         entry.made = Some(preview(&mut **copy, scenario)?);
+        entry.generation += 1;
+        entry.refreshing = None;
+        entry.refused = None;
         Ok(())
     }
 
@@ -241,10 +256,17 @@ impl Board {
         for (entry, applied) in copies {
             let copy = entry.copy.as_mut().expect("live");
             match preview(&mut **copy, &entry.scenario) {
-                Ok(made) => entry.made = Some(made),
+                Ok(made) => {
+                    entry.made = Some(made);
+                    entry.refused = None;
+                }
                 Err(_) => close(entry.copy.take().expect("live").as_mut()),
             }
             taken.push((entry.scenario.name.clone(), applied));
+        }
+        for entry in &mut self.entries {
+            entry.generation += 1;
+            entry.refreshing = None;
         }
         if self.faulty(Fault::StaleMarkedCurrent) {
             self.entries
@@ -273,7 +295,12 @@ impl Board {
             let e = &self.entries[at];
             let stale = e.made.as_ref().is_none_or(|m| m.design != design);
             let failed = e.refused.as_ref().is_some_and(|(r, _)| *r == design);
-            if self.running >= bound || e.copy.is_some() || e.refreshing || !stale || failed {
+            if self.running >= bound
+                || e.copy.is_some()
+                || e.refreshing.is_some()
+                || !stale
+                || failed
+            {
                 continue;
             }
             let dir = self.dir();
@@ -281,13 +308,22 @@ impl Board {
                 (self.launcher.clone(), self.app.clone(), self.done.0.clone());
             let scenario = self.entries[at].scenario.clone();
             let stays = self.faulty(Fault::RefreshStaysLive);
-            std::thread::spawn(move || {
-                let made = refresh(&launcher, &scenario, &app, &dir, stays);
-                let _ = done.send((scenario.name, made.0, made.1));
-            });
-            self.entries[at].refreshing = true;
+            self.entries[at].generation += 1;
+            let generation = self.entries[at].generation;
+            let launch_design = design.clone();
+            self.entries[at].refreshing = Some(generation);
             self.running += 1;
             started.push(self.entries[at].scenario.name.clone());
+            std::thread::spawn(move || {
+                let made = refresh(&launcher, &scenario, &app, &dir, stays);
+                let _ = done.send(Done {
+                    name: scenario.name,
+                    design: launch_design,
+                    generation,
+                    made: made.0,
+                    kept: made.1,
+                });
+            });
         }
         if finished.is_empty() && self.running > 0 {
             finished = self.take(Duration::from_millis(wait_ms));
@@ -304,17 +340,32 @@ impl Board {
     fn take(&mut self, wait: Duration) -> Vec<String> {
         let mut finished = vec![];
         let mut next = self.done.1.recv_timeout(wait).ok();
-        while let Some((name, made, _kept)) = next {
+        while let Some(Done {
+            name,
+            design,
+            generation,
+            made,
+            kept: _kept,
+        }) = next
+        {
             #[cfg(test)]
             self.kept.extend(_kept);
             self.running -= 1;
-            let design = self.design.clone();
             if let Some(entry) = self.entries.iter_mut().find(|e| e.scenario.name == name) {
-                entry.refreshing = false;
-                match made {
-                    Ok(made) if entry.copy.is_none() => entry.made = Some(made),
-                    Ok(_) => {}
-                    Err(why) => entry.refused = Some((design, why)),
+                if entry.refreshing == Some(generation) {
+                    entry.refreshing = None;
+                }
+                let current =
+                    design == self.design && generation == entry.generation && entry.copy.is_none();
+                if current {
+                    match made {
+                        Ok(made) if made.design == self.design => {
+                            entry.made = Some(made);
+                            entry.refused = None;
+                        }
+                        Ok(_) => {}
+                        Err(why) => entry.refused = Some((design, why)),
+                    }
                 }
             }
             finished.push(name);

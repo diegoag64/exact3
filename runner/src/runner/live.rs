@@ -62,10 +62,21 @@ pub struct LiveApplied {
 }
 
 impl<D: DataSource> Runner<D> {
-    /// Admit live batches unless `compat` names a production build: the
-    /// live table is development's only (`rules/DEFERRED.md` §Runtime).
+    /// Production default entry point: always fails closed to `BuildAuthority::PRODUCTION`
+    /// independently of `compat` metadata (LLP 1193 D3). Development link units must call
+    /// [`Runner::admit_live_with_authority`] with an explicit linked authority capability.
     pub fn admit_live(&mut self, compat: Option<&str>) {
-        self.live.admitted = !compat.is_some_and(crate::delivery::production);
+        self.admit_live_with_authority(compat, crate::delivery::BuildAuthority::PRODUCTION);
+    }
+
+    /// Admit live batches ONLY when BOTH linked development authority AND
+    /// explicit development trust metadata are present (LLP 1193 D3).
+    pub fn admit_live_with_authority(
+        &mut self,
+        compat: Option<&str>,
+        authority: crate::delivery::BuildAuthority,
+    ) {
+        self.live.admitted = crate::delivery::development_admitted(compat, authority);
     }
 
     /// Its role overrides, its own (LLP 1121 stage 5): what a host that

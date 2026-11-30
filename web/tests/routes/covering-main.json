@@ -142,7 +142,7 @@
         "authored-inert": {
           "display": "flex",
           "flex-direction": "column",
-          "visibility": "hidden"
+          "visibility": "visible"
         },
         "panel-other": {
           "background-color": "rgb(52, 86, 120)",
@@ -154,7 +154,7 @@
       }
     },
     "active": {
-      "inert": false,
+      "inert": true,
       "height": 64,
       "styles": {
         "authored-inert": {
@@ -180,7 +180,7 @@
         "authored-inert": {
           "display": "flex",
           "flex-direction": "column",
-          "visibility": "hidden"
+          "visibility": "visible"
         },
         "panel-other": {
           "background-color": "rgb(52, 86, 120)",
@@ -192,7 +192,7 @@
       }
     },
     "active": {
-      "inert": false,
+      "inert": true,
       "height": 64,
       "styles": {
         "authored-inert": {

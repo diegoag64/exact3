@@ -290,7 +290,7 @@ fn steps(
     let before = passes("inspect a title", &e, 13, |r| {
         let tokens = json!([{ "property": "text_color", "token": "note.ink" }]);
         r["file"] == "app.contract"
-            && r["text"] == r#"text n.title color="note.ink" testId=`title-${n.id}`"#
+            && r["text"] == r#"text n.title color="note.ink" testId=`title-${formatId(n.id)}`"#
             && r["tokens"] == tokens
     })?;
     lookups(&e, &at)?;
@@ -346,9 +346,9 @@ fn lookups(inspected: &Value, at: &Lookup<'_>) -> Result<(), Wrong> {
     })?;
     let e = at("lookup no declaration", &["lookup", "app.contract:1:1"])?;
     refused("lookup no declaration", &e, "session.no-target", 13)?;
-    let e = at("lookup what is not mounted", &["lookup", "app.contract:56"])?;
+    let e = at("lookup what is not mounted", &["lookup", "app.contract:60"])?;
     passes("lookup what is not mounted", &e, 13, |r| {
-        r["nodes"] == json!([]) && r["declaration"]["line"] == 56
+        r["nodes"] == json!([]) && r["declaration"]["line"] == 60
     })
     .map(drop)
 }

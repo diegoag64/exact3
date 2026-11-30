@@ -197,6 +197,21 @@ impl Geometry {
 /// row     := site:u32 what:u8 (0 fill 1 stroke 2 color)
 /// ```
 pub fn encode(r: &Record) -> Vec<u8> {
+    try_encode(r).expect("vector record exceeds binary wire limits")
+}
+
+/// Checked binary encoding; refuses any record that exceeds the wire format's integer limits.
+pub fn try_encode(r: &Record) -> Result<Vec<u8>, String> {
+    let node_count = u16::try_from(r.nodes.len()).map_err(|_| {
+        format!("record has {} nodes (limit {}); simplify the svg to at most 65,535 nodes", r.nodes.len(), u16::MAX)
+    })?;
+    let row_count = u16::try_from(r.rows.len()).map_err(|_| {
+        format!(
+            "record has {} dynamic paint rows (limit {}); reduce state-bound paints to at most 65,535",
+            r.rows.len(),
+            u16::MAX
+        )
+    })?;
     let mut o = Vec::new();
     let flags = r.view_box.is_some() as u8 | (r.slice as u8) << 1 | (r.label.is_some() as u8) << 2;
     o.push(flags);
@@ -204,17 +219,29 @@ pub fn encode(r: &Record) -> Vec<u8> {
         Align::None => 0,
         Align::Fit(x, y) => 1 + x + 3 * y,
     });
-    o.extend((r.nodes.len() as u16).to_le_bytes());
-    o.extend((r.rows.len() as u16).to_le_bytes());
+    o.extend(node_count.to_le_bytes());
+    o.extend(row_count.to_le_bytes());
     let f = |o: &mut Vec<u8>, v: f32| o.extend(v.to_le_bytes());
     if let Some(vb) = r.view_box {
         vb.iter().for_each(|v| f(&mut o, *v));
     }
     if let Some(label) = &r.label {
-        o.extend((label.len() as u16).to_le_bytes());
+        let len = u16::try_from(label.len()).map_err(|_| {
+            format!(
+                "accessible label is {} bytes (limit {}); shorten the svg aria-label to at most 65,535 UTF-8 bytes",
+                label.len(),
+                u16::MAX
+            )
+        })?;
+        o.extend(len.to_le_bytes());
         o.extend(label.as_bytes());
     }
     for n in &r.nodes {
+        if n.parent == Some(u16::MAX) {
+            return Err(
+                "node parent 0xffff collides with the root sentinel; simplify the svg to at most 65,535 nodes".into()
+            );
+        }
         o.extend(n.parent.unwrap_or(u16::MAX).to_le_bytes());
         let s = n.shape.as_ref();
         o.push(match s.map(|s| &s.geometry) {
@@ -250,7 +277,14 @@ pub fn encode(r: &Record) -> Vec<u8> {
             o.push(s.join as u8);
             f(&mut o, s.miter);
             if !s.dashes.is_empty() {
-                o.push(s.dashes.len() as u8);
+                let dash_count = u8::try_from(s.dashes.len()).map_err(|_| {
+                    format!(
+                        "stroke-dasharray has {} entries (limit {}); shorten the dash list to at most 255 entries",
+                        s.dashes.len(),
+                        u8::MAX
+                    )
+                })?;
+                o.push(dash_count);
                 s.dashes.iter().for_each(|v| f(&mut o, *v));
                 f(&mut o, s.dash_offset);
             }
@@ -260,7 +294,14 @@ pub fn encode(r: &Record) -> Vec<u8> {
         }
         match &s.geometry {
             Geometry::Path(segs) => {
-                o.extend((segs.len() as u16).to_le_bytes());
+                let seg_count = u16::try_from(segs.len()).map_err(|_| {
+                    format!(
+                        "path has {} segments (limit {}); simplify or split the path to at most 65,535 segments",
+                        segs.len(),
+                        u16::MAX
+                    )
+                })?;
+                o.extend(seg_count.to_le_bytes());
                 for seg in segs {
                     o.push(match seg {
                         Seg::Move(..) => 0,
@@ -285,7 +326,7 @@ pub fn encode(r: &Record) -> Vec<u8> {
         o.extend(row.site.to_le_bytes());
         o.push(row.what as u8);
     }
-    o
+    Ok(o)
 }
 
 fn paint(o: &mut Vec<u8>, p: Paint) {

@@ -5,12 +5,12 @@ use crate::mode;
 use crate::projection::props;
 use crate::{active, census::Census, plan::Plan, projection::Page};
 use exact_kernel::{NodeType, PropId, StyleId};
-use exact_plan::{ArmsId, BindingKind, Code, NodesId, Opcode, RegionKind};
+use exact_plan::{ArmsId, BindingKind, Code, NodesId, RegionKind};
 type Checked<T> = Result<T, String>;
 #[path = "view-arms.rs"]
 mod view_arms;
 pub(crate) fn quote(s: &str) -> String {
-    serde_json::to_string(s).unwrap().replace('<', "\\u003c")
+    crate::sanitize::escape_inline_script(&serde_json::to_string(s).unwrap())
 }
 pub(crate) fn link_color(plan: &Plan, b: &exact_plan::BindingsRow, tag: &str) -> bool {
     b.id == exact_kernel::StyleId::TextColor as u16
@@ -37,7 +37,13 @@ fn independent_turns(plan: &Plan) -> bool {
         || crate::derive::needs_transaction(plan)
         || crate::mode::changing(plan)
         || props::live(plan)
+        || crate::projection::nodes::discrete_control(plan)
         || crate::projection::nodes::controlled(plan)
+            && (!plan.resources.is_empty()
+                || (!plan.handlers.is_empty()
+                    || !plan.timers.is_empty()
+                    || !plan.mutations.is_empty())
+                    && !crate::active::admits_text_plan(plan))
         || crate::commands::enabled(plan)
         || plan.facts.drawings.enabled()
         || crate::active::events::hover(plan)
@@ -101,62 +107,7 @@ fn transactional_fact(plan: &Plan) -> bool {
             )
         })
 }
-// Only reachable arithmetic can make a finite input non-finite.
-pub(crate) fn guarded(plan: &Plan, root: Option<Code>) -> bool {
-    match root {
-        Some(code) => arithmetic(plan, Some(code)),
-        None => *plan.facts.guarded.get_or_init(|| arithmetic(plan, None)),
-    }
-}
-fn arithmetic(plan: &Plan, root: Option<Code>) -> bool {
-    let codes: Vec<_> = root.map_or_else(
-        || {
-            if plan.facts.route_arms.is_some() {
-                crate::regions::codes(plan)
-            } else {
-                plan.view_bindings()
-                    .map(|b| b.expr)
-                    .chain(plan.regions.iter().flat_map(|r| [r.subject, r.key]))
-                    .chain(
-                        plan.view_handlers()
-                            .flat_map(|h| active::handler_codes(plan, h)),
-                    )
-                    .chain(
-                        plan.mutations
-                            .iter()
-                            .filter_map(|m| m.then.map(|a| plan.action(a).body)),
-                    )
-                    .chain(
-                        plan.timers
-                            .iter()
-                            .flat_map(|t| [t.gate, t.key, plan.action(t.action).body]),
-                    )
-                    .chain(
-                        plan.resources
-                            .iter()
-                            .flat_map(|r| active::resource_inputs(plan, r)),
-                    )
-                    .collect()
-            }
-        },
-        |code| vec![code],
-    );
-    let mut codes = codes;
-    if root.is_none() {
-        codes.extend(
-            plan.derives
-                .iter()
-                .filter(|d| d.owner.is_none())
-                .map(|d| d.body),
-        );
-    }
-    active::walk(plan, codes).iter().any(|i| {
-        matches!(
-            i.op,
-            Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div | Opcode::Rem
-        )
-    })
-}
+pub(crate) use crate::mutation::guarded;
 #[path = "sources.rs"]
 pub(crate) mod sources;
 pub(crate) use sources::decode;
@@ -167,21 +118,6 @@ pub(crate) fn key_expr(plan: &Plan, code: Code, scope: &Scope) -> Checked<String
         format!("finite({value},'key')")
     } else {
         value
-    })
-}
-fn edit_may_refuse(plan: &Plan, body: Code) -> bool {
-    if guarded(plan, Some(body))
-        || active::walk(plan, vec![body]).iter().any(|op| {
-            op.op == Opcode::Concat
-                || op.op == Opcode::Call && op.args[0] == exact_plan::Stdlib::Range as u64
-        })
-    {
-        return true;
-    }
-    let written = active::access(plan, body, Opcode::StoreSlot);
-    plan.derives.iter().enumerate().any(|(id, derive)| {
-        crate::derive::validates(plan, id as u32)
-            && !crate::derive::dependencies(plan, derive.body).is_disjoint(&written)
     })
 }
 pub(crate) fn children(
@@ -565,8 +501,15 @@ fn nested(
                             }
                             if let Some(width) = crate::routes::split::width(plan, node_site) {
                                 attrs.push(format!("'data-route-list':splitActive?'{width}':''"));
-                                split_key = Some(value);
+                                split_key = Some(value.clone());
                             }
+                        }
+                        if crate::routes::joined(plan) && !split && split_key.is_none() {
+                            attrs.push(crate::routes::pane_attr(
+                                plan,
+                                node_site,
+                                &format!("{value}!=={outlet}"),
+                            ));
                         }
                     } else if prop == PropId::Text {
                         text = Some(keep(census, value)?);
@@ -714,7 +657,6 @@ fn nested(
                 continue;
             }
             let site = format!("handler:{}", id.0);
-            let action = plan.action(h.action);
             let (mut body, captures_row) =
                 crate::commands::handler_body(plan, census, scope, h, node_site, &site);
             use exact_plan::EventKind::{Intersect, Reachstart};
@@ -774,29 +716,16 @@ fn nested(
                 "shapeDoor".into()
             } else {
                 body = crate::expr::event_arguments(plan, census, scope, h, &site, body);
-                let settle_refused_edit = h.event == exact_plan::EventKind::Input
-                    && node.node_type == NodeType::TextInput as u8
-                    && crate::projection::nodes::bound_value(plan, &node)
-                    && if plan.router.is_none() {
-                        edit_may_refuse(plan, action.body)
-                    } else {
-                        guarded(plan, Some(action.body))
-                            && crate::lowering::extended(plan, action.body)
-                    };
                 if !(census.development || transactional(plan)) {
                     if scope.guarded_resource
                         || guarded(plan, None)
+                        || crate::mutation::can_cycle_gates(plan)
                         || crate::routes::visit_state(plan)
                         || scope.instances
                             && crate::routes::wrap_direct_handlers(plan, census.development)
                     {
-                        let turn = format!("turn(({mode_arg})=>{{{body}}})");
-                        if settle_refused_edit {
-                            let settle = crate::control_emission::restore_direct_edit(&turn);
-                            format!("e=>{{e.stopPropagation();{settle}}}")
-                        } else {
-                            format!("e=>{{e.stopPropagation();{turn}}}")
-                        }
+                        // The control writer settles a field whose edit this turn refuses.
+                        format!("e=>{{e.stopPropagation();turn(({mode_arg})=>{{{body}}})}}")
                     } else {
                         format!("e=>{{e.stopPropagation();{}gates();render()}}", body)
                     }
@@ -811,11 +740,6 @@ fn nested(
                         body
                     };
                     let turn = format!("turn(({mode_arg})=>{{{body}}})");
-                    let turn = if settle_refused_edit {
-                        crate::control_emission::restore_direct_edit(&turn)
-                    } else {
-                        turn
-                    };
                     format!(
                         "e=>{{e.stopPropagation();{}{turn}}}",
                         if matches!(
@@ -888,6 +812,13 @@ fn nested(
                 let children = if shell {
                     shell_children = Some(children);
                     inert = ",inert:children.every(row=>row.inert===true)".into();
+                    if crate::routes::joined(plan) {
+                        attrs.push(crate::routes::pane_attr(
+                            plan,
+                            id,
+                            "children.every(row=>row.inert===true)",
+                        ));
+                    }
                     if split {
                         let top = if crate::viewport_list::enabled(plan) {
                             crate::viewport_list::TOP
@@ -990,9 +921,7 @@ fn nested(
         let window = window
             .map(|window| window.row_fields(plan))
             .unwrap_or_default();
-        let draft = crate::control::window_draft(plan, id, &node);
-        census.window_drafts |= draft;
-        let draft = if draft { ",windowDraft:true" } else { "" };
+        let draft = "";
         let focus = crate::focus::row(plan, id);
         let row = format!(
             "{{tag:'{tag}'{}{},key:{key},attrs:{{{}}},{content}{interaction}{event}{inert}{split_row}{scroll_frame}{choice}{pins}{pin}{window}{draft}{focus}}}",
@@ -1308,7 +1237,11 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     if extended {
         js.push_str(&sources::helpers(plan));
     }
-    js.push_str("function scalar(v,t){if(typeof v!==t||(t==='number'&&!Number.isFinite(v)))throw Error('shape');return v}function array(v){if(!Array.isArray(v))throw Error('shape');return v}const resources=[");
+    js.push_str("function scalar(v,t){if(typeof v!==t||(t==='number'&&!Number.isFinite(v)))throw Error('shape');return v}function array(v){if(!Array.isArray(v))throw Error('shape');return v}");
+    if !extended && sources::has_record(plan) {
+        js.push_str("function record(v,f){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('shape');return f.map(([n,d])=>{if(!Object.hasOwn(v,n))throw Error('shape');return d(v[n])})}");
+    }
+    js.push_str("const resources=[");
     for (id, r) in plan.resources.iter().enumerate() {
         let initial = sources::resource(plan, r)?;
         let fetch = plan
@@ -1370,17 +1303,20 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
         }
     }
     let guarded = guarded(plan, None) || crate::expr::dataset::guarded_dataset_resources(plan);
-    js.push_str(if guarded {
+    // A resource gate that can feed itself settles inside a turn, as arithmetic does.
+    let turned = guarded || crate::mutation::can_cycle_gates(plan);
+    js.push_str(if turned {
         "];const k='';const view=()=>"
     } else {
         "];const k='';function render(){patch(r,"
     });
     js.push_str(&children(plan, None, None, census)?);
-    js.push_str(if guarded { ";" } else { ")} " });
+    js.push_str(if turned { ";" } else { ")} " });
     let template = request_mount(RUNTIME, plan)?;
     let runtime = crate::bindings::data_resource_patch(plan, &template)?;
     let template = crate::head::simple_patch(plan, &runtime, census)?;
-    let mut runtime = each_runtime(plan, &template, false)?;
+    let mut runtime =
+        crate::mutation::guard_gates(plan, each_runtime(plan, &template, false)?, false)?;
     if extended {
         runtime = runtime
             .replace(
@@ -1392,8 +1328,8 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
                 "reply.message?resources[entry.resource].source+': '+reply.message:'',",
             );
     }
-    if guarded {
-        runtime = crate::expr::dataset::guard_resource_turn(plan, &mut js, runtime)?;
+    if turned {
+        runtime = crate::expr::dataset::guard_resource_turn(plan, &mut js, runtime, guarded)?;
     }
     let runtime = crate::number_rows::wire(plan, runtime, false)?;
     let runtime = crate::active::events::wire(plan, &runtime, "node.onclick=row.press||null;")?;

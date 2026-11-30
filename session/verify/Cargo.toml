@@ -8,7 +8,16 @@ publish = false
 
 [dependencies]
 contract = { path = "../../contract/cli" }
+contract-analyze = { path = "../../contract/analyze" }
+contract-certify = { path = "../../contract/certify" }
+contract-certify-validator = { path = "../../contract/certify-validator" }
 contract-syntax = { path = "../../contract/syntax" }
+contract-validate = { path = "../../contract/validate" }
+exact-data-actor-api = { path = "../../data/actor-api" }
+exact-module-door = { path = "../../modules/door" }
+exact-module-doubles = { path = "../../modules/doubles" }
+exact-module-schema = { path = "../../modules/schema" }
+exact-static-web = { path = "../../web" }
 exact-style-api = { path = "../../engine/style/api" }
 exact-diag = { path = "../../diag" }
 exact-engine-api = { path = "../../engine/api" }
@@ -26,6 +35,7 @@ exact-session-host = { path = "../host" }
 exact-session-verify-api = { path = "api" }
 serde = "1"
 serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
 
 [dev-dependencies]
 exact-apple-inputs = { path = "../../apple/inputs" }

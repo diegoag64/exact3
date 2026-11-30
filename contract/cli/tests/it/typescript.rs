@@ -66,7 +66,7 @@ fn generated_request_init_names_cache_modes_and_preloads() {
 
 #[test]
 fn compress_image_is_declared_as_the_docs_give_it() {
-    let declared = include_str!("../../../../vendor/ibex/crates/ibex2/src/bindings/storage.d.ts");
+    let declared = include_str!("../../../../data/storage.d.ts");
     for line in [
         "compressImage(from: string, to: string, options: CompressImageOptions): Promise<CompressedImage>;",
         "readonly maxDimension: number;",

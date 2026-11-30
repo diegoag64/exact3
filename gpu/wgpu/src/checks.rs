@@ -291,3 +291,179 @@ fn seeded_capability_gate_grants_unsupported_work() {
         )));
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn window_present_requires_texture_binding_before_commit() {
+    let mut device = pollster::block_on(WgpuDevice::new(Capabilities::default())).unwrap();
+    let offscreen = SurfaceId(0);
+    let windowed = SurfaceId(1);
+    let size = Size {
+        width: 256,
+        height: 256,
+    };
+    device.attach(offscreen, Handle::new(0, 1), size).unwrap();
+    device.attach(windowed, Handle::new(0, 1), size).unwrap();
+    device.test_windows.insert(windowed);
+
+    // The acceptance fixture omits TEXTURE_BINDING: shared validate accepts it,
+    // while windowed check_limits must refuse before commit or fault.
+    let fixture = exact_gpu_web_fixture::scene_at(1, windowed, size, 0);
+    assert!(validate(&fixture, &device.table).is_ok());
+    let present_index = (fixture.commands.len() - 1) as u32;
+    let err = device
+        .check_limits(&fixture, &device.raw.limits())
+        .unwrap_err();
+    assert_eq!(err.command_index, present_index);
+    assert!(err.reason.contains("TEXTURE_BINDING"), "{err:?}");
+    assert!(err.reason.contains("fix:"), "{err:?}");
+
+    device.submit(SubmissionId(1), &fixture);
+    let replies = device.poll();
+    assert_eq!(replies.len(), 1);
+    assert!(matches!(
+        &replies[0].body,
+        ReplyBody::Refused(r)
+            if r.command_index == present_index && r.reason.contains("TEXTURE_BINDING")
+    ));
+    assert_eq!(device.presented(), None);
+    assert!(device.resources.textures.is_empty());
+
+    // Offscreen surface without a window still accepts RENDER_ATTACHMENT-only textures.
+    let no_binding = Handle::new(0, 1);
+    let offscreen_frame = Frame {
+        commands: vec![
+            Command::CreateTexture(
+                no_binding,
+                TextureDesc {
+                    size,
+                    format: Format::Rgba8Unorm,
+                    usage: TextureUsage::RENDER_ATTACHMENT,
+                    samples: SampleCount::One,
+                    layers: 0,
+                },
+            ),
+            Command::Present {
+                target: PresentTarget::Surface {
+                    surface: offscreen,
+                    texture: no_binding,
+                },
+            },
+        ],
+        bytes: vec![],
+    };
+    device.submit(SubmissionId(2), &offscreen_frame);
+    let replies = device.poll();
+    assert!(
+        replies
+            .iter()
+            .any(|r| matches!(r.body, ReplyBody::Committed))
+    );
+    assert!(
+        replies
+            .iter()
+            .all(|r| !matches!(r.body, ReplyBody::Refused(_) | ReplyBody::Fault { .. }))
+    );
+
+    // Presenting that previously-committed RENDER_ATTACHMENT-only texture to a windowed
+    // surface must also be refused before commit.
+    let present_existing = Frame {
+        commands: vec![Command::Present {
+            target: PresentTarget::Surface {
+                surface: windowed,
+                texture: no_binding,
+            },
+        }],
+        bytes: vec![],
+    };
+    device.submit(SubmissionId(3), &present_existing);
+    let replies = device.poll();
+    assert_eq!(replies.len(), 1);
+    assert!(matches!(
+        &replies[0].body,
+        ReplyBody::Refused(r)
+            if r.command_index == 0 && r.reason.contains("TEXTURE_BINDING")
+    ));
+
+    // A texture declaring TEXTURE_BINDING is accepted on a windowed surface.
+    let with_binding = Handle::new(1, 1);
+    let window_ok = Frame {
+        commands: vec![
+            Command::CreateTexture(
+                with_binding,
+                TextureDesc {
+                    size,
+                    format: Format::Rgba8Unorm,
+                    usage: TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING,
+                    samples: SampleCount::One,
+                    layers: 0,
+                },
+            ),
+            Command::Present {
+                target: PresentTarget::Surface {
+                    surface: windowed,
+                    texture: with_binding,
+                },
+            },
+        ],
+        bytes: vec![],
+    };
+    device.submit(SubmissionId(4), &window_ok);
+    let replies = device.poll();
+    assert!(
+        replies
+            .iter()
+            .any(|r| matches!(r.body, ReplyBody::Committed))
+    );
+    assert!(
+        replies
+            .iter()
+            .all(|r| !matches!(r.body, ReplyBody::Refused(_) | ReplyBody::Fault { .. }))
+    );
+}
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn zero_size_buffer_binding_is_refused_before_commit() {
+    let mut device = pollster::block_on(WgpuDevice::new(Capabilities::default())).unwrap();
+    let buffer = Handle::new(0, 1);
+    let layout = Handle::new(0, 1);
+    let group = Handle::new(0, 1);
+    for (submission, offset) in [(1, 0), (2, 1024)] {
+        let frame = Frame {
+            commands: vec![
+                Command::CreateBuffer(
+                    buffer,
+                    BufferDesc {
+                        size: 1024,
+                        usage: BufferUsage::UNIFORM | BufferUsage::STORAGE,
+                    },
+                ),
+                Command::CreateBindGroupLayout(
+                    layout,
+                    vec![BindingLayout {
+                        binding: 0,
+                        visibility: Stages::Fragment,
+                        kind: BindingKind::Uniform,
+                    }],
+                ),
+                Command::CreateBindGroup(
+                    group,
+                    layout,
+                    vec![Binding {
+                        binding: 0,
+                        resource: BindingResource::Buffer(buffer, offset, 0),
+                    }],
+                ),
+            ],
+            bytes: vec![],
+        };
+        device.submit(SubmissionId(submission), &frame);
+        let replies = device.poll();
+        assert_eq!(replies.len(), 1);
+        assert!(matches!(
+            &replies[0].body,
+            ReplyBody::Refused(r)
+                if r.command_index == 2 && r.reason.contains("buffer binding size")
+        ));
+        assert!(device.resources.buffers.is_empty());
+    }
+}

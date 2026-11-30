@@ -7,13 +7,28 @@ mod host;
 mod tests;
 
 pub use check::{Comparison, Difference};
-pub use fixture::{Harness, Shipping};
+pub use fixture::{Harness, Shipping, open};
 pub use host::Boundary;
 
 use exact_explore_runner::{CannotTake, HostPolicy};
 use exact_model::{fixtures::Fixture, *};
-use host::{Effects, Host, Work};
+use host::{Effects, Host, TurnOutcome, Work};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+enum Driven {
+    Turn(Verdict),
+    Barrier(Vec<TurnOutcome>),
+}
+
+impl Driven {
+    /// The step's verdict: a barrier answers with its last turn's.
+    fn verdict(&self) -> Verdict {
+        match self {
+            Self::Turn(verdict) => *verdict,
+            Self::Barrier(turns) => turns.last().map_or(Verdict::Idle, |turn| turn.verdict),
+        }
+    }
+}
 
 pub struct Subject<'a, E: Boundary = Shipping> {
     harness: &'a Harness,
@@ -210,13 +225,27 @@ impl<'a, E: Boundary> Subject<'a, E> {
         if let Some(host) = &mut self.host {
             host.effects = Effects::default();
         }
-        match self.drive(&command, &before, &response) {
-            Ok(verdict) => response.verdict = verdict,
-            Err(reason) => self.not_driven = Some(reason),
-        }
-        self.project(&mut response);
+        let barrier = match self.drive(&command, &before, &response) {
+            Ok(driven) => {
+                response.verdict = driven.verdict();
+                match driven {
+                    Driven::Turn(_) => None,
+                    Driven::Barrier(turns) => Some(turns),
+                }
+            }
+            Err(reason) => {
+                self.not_driven = Some(reason);
+                None
+            }
+        };
+        self.project(&mut response, &before, barrier.as_deref());
         let record = response.records.last_mut().expect("witness record");
         record.verdict = response.verdict;
+        record.waited = response
+            .waited
+            .iter()
+            .flat_map(|waited| waited.records.clone())
+            .collect();
         self.records.push(record.clone());
         Ok(response)
     }
@@ -226,7 +255,7 @@ impl<'a, E: Boundary> Subject<'a, E> {
         command: &Command,
         before: &Observation,
         witness: &Response,
-    ) -> Result<Verdict, &'static str> {
+    ) -> Result<Driven, &'static str> {
         match *command {
             Command::End if !before.ended => {
                 self.host = None;
@@ -244,7 +273,7 @@ impl<'a, E: Boundary> Subject<'a, E> {
                     (self.build)(&self.harness.plan, witness.observation.session),
                     self.harness.app == Fixture::Timer,
                 ));
-                return Ok(Verdict::Accepted);
+                return Ok(Driven::Turn(Verdict::Accepted));
             }
             Command::Create {
                 kind: OwnerKind::Argument,
@@ -283,6 +312,10 @@ impl<'a, E: Boundary> Subject<'a, E> {
                     .position(|&id| id == owner)
                     .filter(|_| owner_live(before, owner, None))
                     .ok_or("no shown control for that owner")?;
+                // Only a press reaches here (`can_step` refuses the other synchronous
+                // calls), and it meets the barrier when the subject's press is synchronous.
+                let at_barrier = call != Call::Posted && self.press == PressMode::Synchronous;
+                let mut turns = Vec::new();
                 let refuse = self.queue.is_empty() && before.refuse_next;
                 let posted = host
                     .action(action, refuse, sender == 1)
@@ -290,16 +323,16 @@ impl<'a, E: Boundary> Subject<'a, E> {
                 if posted == Verdict::Queued {
                     self.queue.push_back((owner, action, refuse));
                 }
-                let at_barrier = call != Call::Posted && self.press == PressMode::Synchronous;
                 if posted != Verdict::Queued || !at_barrier {
-                    return Ok(posted);
+                    return Ok(Driven::Turn(posted));
                 }
                 Ok(match host.barrier() {
-                    Ok(verdicts) => {
+                    Ok(drained) => {
                         self.queue.clear();
-                        verdicts.last().copied().unwrap_or(Verdict::Idle)
+                        turns.extend(drained);
+                        Driven::Barrier(turns)
                     }
-                    Err(verdict) => verdict,
+                    Err(verdict) => Driven::Turn(verdict),
                 })
             }
             Command::Suspend | Command::Resume => {
@@ -308,14 +341,17 @@ impl<'a, E: Boundary> Subject<'a, E> {
                 } else {
                     exact_engine_api::SessionActivity::Running
                 };
-                Ok(host.post_activity(activity, self.post_activity.expect("selected lifecycle")))
+                Ok(Driven::Turn(host.post_activity(
+                    activity,
+                    self.post_activity.expect("selected lifecycle"),
+                )))
             }
             Command::Drain => {
                 let verdict = host.run();
                 if !matches!(verdict, Verdict::Idle | Verdict::Suspended) {
                     self.queue.pop_front();
                 }
-                Ok(verdict)
+                Ok(Driven::Turn(verdict))
             }
             Command::Deliver { ticket, completion } => {
                 let (session, work) = self
@@ -336,7 +372,7 @@ impl<'a, E: Boundary> Subject<'a, E> {
                 {
                     self.settled.insert(E::info(&call.capability).ticket);
                 }
-                Ok(verdict)
+                Ok(Driven::Turn(verdict))
             }
             Command::ForeignDelivery {
                 session,
@@ -351,9 +387,11 @@ impl<'a, E: Boundary> Subject<'a, E> {
                     .deliveries()
                     .pop()
                     .ok_or("foreign engine issued no capability")?;
-                Ok(host.deliver(&work, completion, false, false))
+                Ok(Driven::Turn(host.deliver(&work, completion, false, false)))
             }
-            Command::Drop(_) if witness.verdict == Verdict::Suspended => Ok(Verdict::Suspended),
+            Command::Drop(_) if witness.verdict == Verdict::Suspended => {
+                Ok(Driven::Turn(Verdict::Suspended))
+            }
             Command::Drop(ticket) => {
                 let (session, work) = self
                     .bindings
@@ -385,7 +423,7 @@ impl<'a, E: Boundary> Subject<'a, E> {
                         Work::Clock { .. } => !host.holds_timer(work),
                     };
                 self.settled.extend(cancelled);
-                Ok(verdict)
+                Ok(Driven::Turn(verdict))
             }
             Command::Retire(_) | Command::Life { .. } => {
                 let sender = *self.senders.first().ok_or("no fixture sender")?;
@@ -393,47 +431,107 @@ impl<'a, E: Boundary> Subject<'a, E> {
                 if visible == owner_live(before, sender, None) {
                     return Err("no change to a fixture sender's visibility");
                 }
-                Ok(host.control(if visible { "activate" } else { "retire" }))
+                Ok(Driven::Turn(host.control(if visible {
+                    "activate"
+                } else {
+                    "retire"
+                })))
             }
             _ => Err("command supplies only the schedule witness"),
         }
     }
 
-    fn project(&mut self, response: &mut Response) {
+    fn project(
+        &mut self,
+        response: &mut Response,
+        before: &Observation,
+        barrier: Option<&[TurnOutcome]>,
+    ) {
         if let Some(host) = &mut self.host {
             self.waiting.extend(host.deliveries());
             self.settled.extend(host.cancelled());
         }
-        self.project_collected(response);
+        self.project_collected(response, before, barrier);
     }
 
-    fn project_collected(&mut self, response: &mut Response) {
-        let observed = &mut response.observation;
-        if let Some(host) = &self.host {
-            let record = response.records.last_mut().expect("witness record");
+    /// Projects the step onto the witness. `barrier` holds the turns a synchronous
+    /// press drained, its own turn last; each earlier one fills a waited response.
+    fn project_collected(
+        &mut self,
+        response: &mut Response,
+        before: &Observation,
+        barrier: Option<&[TurnOutcome]>,
+    ) {
+        if self.host.is_some() {
             let mut missing = BTreeSet::new();
-            for &ticket in &record.released {
-                if let Some(work) = self.waiting.pop_front() {
-                    self.bindings.insert(ticket, (observed.session, work));
-                } else {
-                    missing.insert(ticket);
+            for record in response
+                .waited
+                .iter_mut()
+                .filter_map(|waited| waited.records.last_mut())
+                .chain(response.records.last_mut())
+            {
+                for &ticket in &record.released {
+                    if let Some(work) = self.waiting.pop_front() {
+                        self.bindings
+                            .insert(ticket, (response.observation.session, work));
+                    } else {
+                        missing.insert(ticket);
+                    }
+                }
+                if !missing.is_empty() {
+                    record.released.retain(|id| !missing.contains(id));
                 }
             }
             if !missing.is_empty() {
                 self.problems
                     .push(format!("Engine issued no work for {missing:?}"));
-                record.released.retain(|id| !missing.contains(id));
-                observed
-                    .outbox
-                    .retain(|w| !missing.contains(&w.identity.ticket));
-                observed
-                    .capabilities
-                    .retain(|w| !missing.contains(&w.work.identity.ticket));
+                for observation in response
+                    .waited
+                    .iter_mut()
+                    .map(|waited| &mut waited.observation)
+                    .chain(std::iter::once(&mut response.observation))
+                {
+                    observation
+                        .outbox
+                        .retain(|w| !missing.contains(&w.identity.ticket));
+                    observation
+                        .capabilities
+                        .retain(|w| !missing.contains(&w.work.identity.ticket));
+                }
             }
-            if self.waiting.len() > observed.held.len() {
+            if self.waiting.len() > response.observation.held.len() {
                 self.problems
                     .push("Engine issued work without a released fixture intent".into());
             }
+        }
+        if let Some(turns) = barrier {
+            let mut state = self.observed.state.clone();
+            let mut revision = self.observed.revision;
+            let drained = turns.len().saturating_sub(1);
+            for (index, turn) in turns[..drained].iter().enumerate() {
+                let prev = state.clone();
+                if turn.verdict == Verdict::Accepted {
+                    for &(key, value) in &turn.writes {
+                        state.insert(key, value);
+                    }
+                }
+                revision += u64::from(state != prev);
+                if let Some(waited) = response.waited.get_mut(index) {
+                    waited.verdict = turn.verdict;
+                    waited.observation.state = state.clone();
+                    waited.observation.revision = revision;
+                    waited.observation.queued =
+                        before.queued.get(index + 1..).unwrap_or_default().to_vec();
+                    waited
+                        .records
+                        .last_mut()
+                        .expect("waited witness record")
+                        .verdict = waited.verdict;
+                }
+            }
+        }
+        let observed = &mut response.observation;
+        if let Some(host) = &self.host {
             observed.state = host.state();
         } else {
             observed.state.clone_from(&self.observed.state);
@@ -443,6 +541,8 @@ impl<'a, E: Boundary> Subject<'a, E> {
             .iter()
             .map(|&(owner, action, _)| (owner, action))
             .collect();
+        // Each settled turn that changed a rendered slot advances the revision,
+        // the turns a barrier drained among them.
         let changed = u64::from(observed.state != self.observed.state);
         let turns = self.host.as_ref().map_or(0, |host| host.effects.changes);
         observed.revision = self.observed.revision + turns.max(changed);

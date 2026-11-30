@@ -1,9 +1,68 @@
 use exact_engine_api::{Read as NamedRead, ReadKind};
 use exact_plan::{Opcode, Value};
-use exact_runner::vm::{self, Demand, Env, Frame, Outcome, Read, Trap};
+use exact_runner::{
+    compare,
+    vm::{self, Demand, Env, Frame, Outcome, Read, Trap},
+};
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 type ResultValue = Result<Option<Value>, Trap>;
+
+fn result_equivalent(a: &ResultValue, b: &ResultValue) -> bool {
+    match (a, b) {
+        (Ok(a), Ok(b)) => compare::equivalent_opt(a, b),
+        (Err(a), Err(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn frame_equivalent(a: &Frame, b: &Frame) -> bool {
+    let Frame {
+        key: ak,
+        item: ai,
+        index: an,
+        bound: ab,
+        region: ar,
+        row: arow,
+    } = a;
+    let Frame {
+        key: bk,
+        item: bi,
+        index: bn,
+        bound: bb,
+        region: br,
+        row: brow,
+    } = b;
+    let key_eq = match (ak, bk) {
+        (None, None) => true,
+        (Some(a), Some(b)) => compare::equivalent(a, b),
+        _ => false,
+    };
+    let row_eq = match (arow, brow) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            Rc::ptr_eq(a, b) || {
+                let (a, b) = (a.borrow(), b.borrow());
+                a.len() == b.len()
+                    && a.iter()
+                        .zip(b.iter())
+                        .all(|((ak, av), (bk, bv))| ak == bk && compare::equivalent(av, bv))
+            }
+        }
+        _ => false,
+    };
+    key_eq
+        && compare::equivalent_opt(ai, bi)
+        && an == bn
+        && compare::equivalent_opt(ab, bb)
+        && ar == br
+        && row_eq
+}
+
+fn frames_equivalent(a: &[Frame], b: &[Frame]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| frame_equivalent(a, b))
+}
 #[derive(Clone, Debug)]
 struct Dependency {
     read: Read,
@@ -124,7 +183,7 @@ impl Memo {
             .entries
             .borrow()
             .iter()
-            .find(|e| !self.uncached && e.index == index && e.frames == frames)
+            .find(|e| !self.uncached && e.index == index && frames_equivalent(&e.frames, frames))
             .cloned();
         let mut valid = !self.uncached && kept.is_some();
         let mut trace = vec![];
@@ -138,7 +197,7 @@ impl Memo {
                 } else {
                     Ok(input(&nested, dep.read))
                 };
-                valid &= value == dep.value;
+                valid &= result_equivalent(&value, &dep.value);
                 if !valid {
                     break;
                 }
@@ -186,7 +245,7 @@ impl Memo {
         entries.retain(|e| {
             #[cfg(test)]
             self.retained.set(self.retained.get() + 1);
-            e.index != index || e.frames != frames
+            e.index != index || !frames_equivalent(&e.frames, frames)
         });
         if !matches!(entry.result, Err(Trap::Pending { .. })) {
             entries.push(entry.clone());

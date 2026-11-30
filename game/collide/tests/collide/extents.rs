@@ -440,3 +440,54 @@ fn seeded_a_crate_that_knows_what_it_derived_outside_saved_state_is_refused() {
         "loaded at the end of tick 4",
     );
 }
+
+#[test]
+fn a_caught_refusal_during_refresh_still_cleans_up_later_removals() {
+    struct Bare;
+    impl Game for Bare {
+        type Args = ();
+        fn registration() -> Registration {
+            registration()
+        }
+        fn setup(_: &mut World, _: &()) {}
+        fn tick(_: &mut World, _: &Input, _: &()) {}
+    }
+
+    let mut sim = Sim::new::<Bare>((), 1, Identity::default()).unwrap();
+    let a = sim.edit(|w| {
+        let a = w.spawn((
+            Transform(Pose::IDENTITY),
+            Collider::new(Shape::Sphere { radius: 0.5 }),
+        ));
+        w.propagate();
+        collide::refresh(w);
+        assert!(w.has::<Extent>(a) && w.has::<Layers>(a));
+        a
+    });
+    sim.edit(|w| {
+        let b = w.spawn((
+            Transform(Pose::IDENTITY),
+            Collider::new(Shape::Sphere { radius: -1.0 }),
+        ));
+        w.propagate();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            collide::refresh(w);
+        }));
+        assert!(caught.is_err(), "invalid collider should be refused");
+        assert!(w.despawn(b));
+        collide::refresh(w);
+        w.remove::<Collider>(a);
+        collide::refresh(w);
+        assert!(!w.has::<Extent>(a), "stranded Extent on {a}");
+        assert!(!w.has::<Layers>(a), "stranded Layers on {a}");
+        assert!(Spatial::rebuilt_equals(w));
+    });
+    let mut loaded = Sim::load::<Bare>(&sim.save()).unwrap();
+    loaded.edit(|w| {
+        collide::refresh(w);
+        assert!(!w.has::<Extent>(a));
+        assert!(!w.has::<Layers>(a));
+        assert!(Spatial::rebuilt_equals(w));
+    });
+    assert_eq!(sim.hash(), loaded.hash());
+}

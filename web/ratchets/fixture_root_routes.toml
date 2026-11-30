@@ -30,19 +30,25 @@
 # The continuation address adds 30 Brotli bytes to the inline script while the document keeps its size.
 # The cold door checks navigation and its precommit controller before registering.
 # The request door uses its Navigation API guard and names the continuation with composition settlement.
-"counter/index.html" = { raw = 5329, brotli = 2038, closure_raw = 5329, closure_brotli = 2038, script = 3451, script_brotli = 1552 }
+# The continuation's address changes: +2 Brotli document bytes, +1 Brotli script byte.
+"counter/index.html" = { raw = 5329, brotli = 2040, closure_raw = 5329, closure_brotli = 2040, script = 3451, script_brotli = 1553 }
 "docs/index.html" = { raw = 33310, brotli = 9144, closure_raw = 33625, closure_brotli = 9321, script = 0, script_brotli = 0 }
 # The continuation address counts the entry cleanup from 049ceb3e and the request delivery cut.
 # The new address adds 13 Brotli bytes to this document. The app closure saves 133.
 # Timer handoff or its continuation address changes this reading.
 # The cold door checks navigation and its precommit controller before registering.
 # The request door uses its Navigation API guard and the form keeps cancelled composition settlement.
-"form/index.html" = { raw = 16047, brotli = 4452, closure_raw = 16047, closure_brotli = 4452, script = 14055, script_brotli = 4076 }
+# The form's fields are bound and read, so the document links the single control writer and its
+# history restore in place of the row text writer (LLP 1172.011.000 §7): +3854 raw, +1023 Brotli.
+"form/index.html" = { raw = 19901, brotli = 5475, closure_raw = 19901, closure_brotli = 5475, script = 17909, script_brotli = 5098 }
 # The shorter continuation has a new address after omitting request delivery. The address still selects entry cleanup (049ceb3e).
 # Timer handoff or its continuation address changes this reading.
 # The cold door checks navigation and its precommit controller before registering.
 # The request door uses its Navigation API guard and names the continuation with composition settlement.
-"head/10.html" = { raw = 11586, brotli = 3943, closure_raw = 11901, closure_brotli = 4120, script = 8884, script_brotli = 3269 }
+# The product view reads the category query outside a link, so each product document takes the
+# dynamic cold script and reads its address through the route table: +11131 raw on each of six documents.
+# No product document has a control, and none links the control writer.
+"head/10.html" = { raw = 22717, brotli = 6332, closure_raw = 23032, closure_brotli = 6509, script = 20015, script_brotli = 5842 }
 "head/11.html" = { raw = 2622, brotli = 598, closure_raw = 2622, closure_brotli = 598, script = 0, script_brotli = 0 }
 "head/12.html" = { raw = 2854, brotli = 621, closure_raw = 2854, closure_brotli = 621, script = 0, script_brotli = 0 }
 # The continuation address compresses to fewer script bytes after the request delivery cut.
@@ -50,41 +56,43 @@
 # The continuation address adds one Brotli byte to the paper lamp document.
 # The cold door checks navigation and its precommit controller before registering.
 # The request door uses its Navigation API guard and names the continuation with composition settlement.
-"head/13.html" = { raw = 11601, brotli = 3942, closure_raw = 11916, closure_brotli = 4119, script = 8884, script_brotli = 3269 }
+"head/13.html" = { raw = 22732, brotli = 6351, closure_raw = 23047, closure_brotli = 6528, script = 20015, script_brotli = 5842 }
 # The continuation address compresses to fewer script bytes after the request delivery cut.
 # Timer handoff or its continuation address changes this reading.
 # The cold door checks navigation and its precommit controller before registering.
 # The request door uses its Navigation API guard and names the continuation with composition settlement.
-"head/14.html" = { raw = 11599, brotli = 3948, closure_raw = 11914, closure_brotli = 4125, script = 8884, script_brotli = 3269 }
+"head/14.html" = { raw = 22730, brotli = 6334, closure_raw = 23045, closure_brotli = 6511, script = 20015, script_brotli = 5842 }
 # The compressed closure includes the continuation address for entry cleanup (049ceb3e) with request delivery omitted.
 # Timer handoff or its continuation address changes this reading.
 # The cold door checks navigation and its precommit controller before registering.
 # The request door uses its Navigation API guard and names the continuation with composition settlement.
-"head/15.html" = { raw = 11600, brotli = 3961, closure_raw = 11915, closure_brotli = 4138, script = 8884, script_brotli = 3269 }
+"head/15.html" = { raw = 22731, brotli = 6354, closure_raw = 23046, closure_brotli = 6531, script = 20015, script_brotli = 5842 }
 "head/16.html" = { raw = 2385, brotli = 579, closure_raw = 2385, closure_brotli = 579, script = 0, script_brotli = 0 }
 # The continuation address compresses to fewer script bytes after the request delivery cut.
 # Timer handoff or its continuation address changes this reading.
 # The cold door checks navigation and its precommit controller before registering.
 # The request door uses its Navigation API guard and names the continuation with composition settlement.
-"head/8.html" = { raw = 11582, brotli = 3926, closure_raw = 11897, closure_brotli = 4103, script = 8884, script_brotli = 3269 }
+"head/8.html" = { raw = 22713, brotli = 6332, closure_raw = 23028, closure_brotli = 6509, script = 20015, script_brotli = 5842 }
 # The continuation address compresses to fewer script bytes after the request delivery cut.
 # Timer handoff or its continuation address changes this reading.
 # The cold door checks navigation and its precommit controller before registering.
 # The request door uses its Navigation API guard and names the continuation with composition settlement.
-"head/9.html" = { raw = 11583, brotli = 3951, closure_raw = 11898, closure_brotli = 4128, script = 8884, script_brotli = 3269 }
+"head/9.html" = { raw = 22714, brotli = 6325, closure_raw = 23029, closure_brotli = 6502, script = 20015, script_brotli = 5842 }
 "index.html" = { raw = 1964, brotli = 543, closure_raw = 2472, closure_brotli = 815, script = 0, script_brotli = 0 }
 # The shorter continuation has a new address after omitting request delivery. It retains the live timer and entry cleanup (049ceb3e).
 # Timer handoff or its continuation address changes this reading.
 # The cold door checks navigation and its precommit controller before registering.
 # The request door uses its Navigation API guard and names the continuation with composition settlement.
-"live/index.html" = { raw = 16308, brotli = 4737, closure_raw = 16308, closure_brotli = 4737, script = 14225, script_brotli = 4350 }
+# A document with no control carries no text input writer: -187 raw, -47 Brotli.
+"live/index.html" = { raw = 16121, brotli = 4690, closure_raw = 16121, closure_brotli = 4690, script = 14038, script_brotli = 4290 }
 "products/index.html" = { raw = 3042, brotli = 642, closure_raw = 3042, closure_brotli = 642, script = 0, script_brotli = 0 }
 # The document links the continuation that guards corrective writes and carries pending arrival work.
 # Timer handoff or its continuation address changes this reading.
 # The cold door checks navigation and its precommit controller before registering.
 # The request door uses its Navigation API guard and names the continuation with composition settlement.
-"routes/3.html" = { raw = 23101, brotli = 6020, closure_raw = 23101, closure_brotli = 6020, script = 20042, script_brotli = 5551 }
+# Address admission and route guards add 96 raw bytes to each query shell.
+"routes/3.html" = { raw = 23197, brotli = 6094, closure_raw = 23197, closure_brotli = 6094, script = 20138, script_brotli = 5628 }
 # Timer handoff or its continuation address changes this reading.
 # The cold door checks navigation and its precommit controller before registering.
 # The request door uses its Navigation API guard and names the continuation with composition settlement.
-"routes/4.html" = { raw = 21783, brotli = 6131, closure_raw = 21783, closure_brotli = 6131, script = 19919, script_brotli = 5768 }
+"routes/4.html" = { raw = 21879, brotli = 6174, closure_raw = 21879, closure_brotli = 6174, script = 20015, script_brotli = 5842 }

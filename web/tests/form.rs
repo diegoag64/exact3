@@ -236,8 +236,8 @@ fn form_cases_for_chrome() {
         if !development {
             let script = inline_script(&html);
             assert!(
-                script.len() <= 8000,
-                "standalone form ships {} bytes, above 8,000",
+                script.len() <= 8909,
+                "standalone form ships {} bytes, above 8,909",
                 script.len()
             );
         }
@@ -357,9 +357,11 @@ fn standalone_form_and_static_items_keep_their_script_bounds() {
     let root = scratch.path();
     let html = published(&fixture(), &root.join("form"), false);
     let script = inline_script(&html);
+    // The form's fields are bound and read, so its script links the single
+    // control writer (LLP 1172.011.000 §7); the static items page links none.
     assert!(
-        script.len() <= 8000,
-        "standalone form ships {} bytes, above 8,000",
+        script.len() <= 8909,
+        "standalone form ships {} bytes, above 8,909",
         script.len()
     );
     assert_eq!(script.matches("const $slice=").count(), 1);
@@ -446,8 +448,8 @@ component App
         "the form entry carries the home view"
     );
     assert!(
-        script.len() <= 11_096,
-        "the form script with cold address validation and document recovery is {} B",
+        script.len() <= 16_589,
+        "the form script with cold address validation, document recovery and the control writer is {} B",
         script.len()
     );
     let template = release.result["regions"]["templates"]["home"]

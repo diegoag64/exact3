@@ -14,6 +14,7 @@ fn too_long(value: &Value) -> bool {
 /// including settlement flags: deferred resource staleness, store provenance,
 /// and refreshes requested by an action.
 pub(super) struct Checkpoint {
+    batch: u64,
     store: crate::store::StoreCheckpoint,
     /// How many let-go requests with effects were collected before it.
     letting: usize,
@@ -129,6 +130,7 @@ impl<D: DataSource> Runner<D> {
         self.adopt_presence();
         self.turn = Some(self.spare_turn.take().unwrap_or_default());
         Checkpoint {
+            batch: self.batch,
             store,
             slots: self.slots.clone(),
             resources: self.resources.clone(),
@@ -170,7 +172,7 @@ impl<D: DataSource> Runner<D> {
     pub(super) fn conclude<T>(&mut self, c: Checkpoint, result: &Result<T, RunnerError>) {
         let refused = result.is_err();
         if let Some(turn) = self.turn.take() {
-            self.end_turn(turn, !refused);
+            self.end_turn(turn, !refused || self.batch != c.batch);
         }
         self.conclude_router(refused);
         match result {

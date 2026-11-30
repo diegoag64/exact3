@@ -64,14 +64,19 @@ fn infer_length(
             }
         },
         other => {
+            let hint = if matches!(other, Ty::Id(..)) {
+                ": `Id<T>` is opaque and has no `.length`; call `formatId(...)` first if you need display text"
+            } else {
+                ""
+            };
             return err(
                 "type-argument",
                 format!(
-                    "{} expects `string | list`, given `{other}`",
+                    "{} expects `string | list`, given `{other}`{hint}",
                     contract_syntax::idioms::argument("length", 0)
                 ),
                 x.span(),
-            )
+            );
         }
     };
     if let Ok(mut guard) = shapes.lengths.lock() {
@@ -279,6 +284,7 @@ fn infer_built(
                 Ty::String | Ty::Enum(_) => argument(1, "string", &second),
                 Ty::List(item) | Ty::BoundedList(item, _) => match item.unify(&second) {
                     Some(Ty::String | Ty::Enum(_) | Ty::Number | Ty::Bool) => Ok(found),
+                    Some(Ty::Id(..)) if **item == second => Ok(found),
                     Some(other) => err(
                         "type-argument",
                         format!(
@@ -494,6 +500,15 @@ fn infer_sort_by(
     let (body, inner) = callback("sortBy", &args[1], item, scope)?;
     let key = infer(body, &inner, shapes)?;
     if !matches!(key, Ty::Number | Ty::String | Ty::Enum(_) | Ty::Unknown) {
+        if matches!(key, Ty::Id(..)) {
+            return err(
+                "type-id-op",
+                format!(
+                    "`sortBy` cannot order opaque `{key}`: sort by another field or explicitly format with `formatId(...)`"
+                ),
+                body.span(),
+            );
+        }
         return err(
             "type-argument",
             format!(

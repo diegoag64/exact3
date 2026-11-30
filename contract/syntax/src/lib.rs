@@ -319,6 +319,8 @@ impl std::fmt::Display for TypeExpr {
                 }
                 write!(f, ">")
             }
+            TypeExpr::Id(entity, IdCarrier::String, _) => write!(f, "Id<{entity}>"),
+            TypeExpr::Id(entity, carrier, _) => write!(f, "Id<{entity}, {carrier}>"),
             TypeExpr::Option(t, _) => write!(f, "option<{t}>"),
             TypeExpr::List(t, _) => write!(f, "{t}[]"),
             TypeExpr::BoundedList(t, max, _) => write!(f, "{t}[{max}]"),

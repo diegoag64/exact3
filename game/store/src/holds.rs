@@ -25,6 +25,7 @@ pub(crate) const FILTERS: usize = 4;
 #[derive(Clone, Copy)]
 pub(crate) struct Shape {
     columns: [*const Column; TERMS + FILTERS],
+    fallbacks: [*const Column; TERMS + FILTERS],
     len: u8,
     /// Bit `i` is set when `columns[i]` is excluded.
     excluded: u16,
@@ -33,36 +34,44 @@ pub(crate) struct Shape {
 impl Shape {
     pub const ALL: Shape = Shape {
         columns: [std::ptr::null(); TERMS + FILTERS],
+        fallbacks: [std::ptr::null(); TERMS + FILTERS],
         len: 0,
         excluded: 0,
     };
 
-    pub fn push(&mut self, column: &Column, excluded: bool) {
+    pub fn push(&mut self, column: &Column, fallback: Option<&Column>, excluded: bool) {
         let at = self.len as usize;
         self.columns[at] = column;
+        self.fallbacks[at] = fallback.map_or(std::ptr::null(), |c| c as *const Column);
         self.excluded |= (excluded as u16) << at;
         self.len += 1;
     }
 
-    /// Each column with whether it is excluded.
-    pub fn terms(&self) -> impl Iterator<Item = (&Column, bool)> {
+    /// Each column with its optional fallback and whether it is excluded.
+    pub fn terms(&self) -> impl Iterator<Item = (&Column, Option<&Column>, bool)> {
         // SAFETY: a shape names columns of the store whose holds or query carry it.
         // The store's columns are allocated once and outlive both.
-        (0..self.len as usize).map(|i| (unsafe { &*self.columns[i] }, self.excluded >> i & 1 == 1))
+        (0..self.len as usize).map(|i| {
+            let column = unsafe { &*self.columns[i] };
+            let fallback = (!self.fallbacks[i].is_null()).then(|| unsafe { &*self.fallbacks[i] });
+            (column, fallback, self.excluded >> i & 1 == 1)
+        })
     }
 
     fn matches(&self, row: u32) -> bool {
-        self.terms()
-            .all(|(column, excluded)| column.has(row) != excluded)
+        self.terms().all(|(column, fallback, excluded)| {
+            let has = column.has(row) || fallback.is_some_and(|fb| fb.has(row));
+            has != excluded
+        })
     }
 
     /// Whether no entity can match both shapes: one requires a column the other
     /// excludes.
     fn disjoint(&self, other: &Shape) -> bool {
-        self.terms().any(|(a, a_excluded)| {
+        self.terms().any(|(a, _, a_excluded)| {
             other
                 .terms()
-                .any(|(b, b_excluded)| std::ptr::eq(a, b) && a_excluded != b_excluded)
+                .any(|(b, _, b_excluded)| std::ptr::eq(a, b) && a_excluded != b_excluded)
         })
     }
 }

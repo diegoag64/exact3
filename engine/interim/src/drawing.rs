@@ -175,9 +175,11 @@ impl<S: Answering> Drawing<S> {
             #[cfg(exact_native)]
             native_blocks: core.plan.router.is_some()
                 || core.plan.bindings.iter().any(|binding| {
-                    use exact_kernel::PropId::{NavigationKey, SemanticTag};
+                    use exact_kernel::PropId::{NavigationKey, Popover, SemanticTag};
                     binding.kind == exact_plan::BindingKind::Prop
-                        && (binding.id == NavigationKey as u16 || binding.id == SemanticTag as u16)
+                        && (binding.id == NavigationKey as u16
+                            || binding.id == SemanticTag as u16
+                            || binding.id == Popover as u16)
                 }),
         });
         core.claim_canvas_publication()?;
@@ -859,10 +861,7 @@ impl<S: Answering> InsetViewport for Drawing<S> {
         }
         let verdict = self.core.interim().stage_viewport(viewport, insets);
         if verdict == Verdict::Accepted {
-            #[cfg(exact_app_calls)]
-            {
-                self.since_layout = None;
-            }
+            self.since_layout = None;
             self.committed_inputs();
         }
         verdict

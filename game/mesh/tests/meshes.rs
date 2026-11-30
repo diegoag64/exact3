@@ -548,3 +548,87 @@ fn a_look_that_names_a_model_the_producer_was_not_given_is_refused() {
 fn a_producer_with_no_model_is_refused() {
     Renderer::new(Capabilities::default(), 1, 1).add(Meshes::new());
 }
+
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+struct ScopedTint;
+impl Game for ScopedTint {
+    type Args = bool;
+    fn registration() -> Registration {
+        Registration::new()
+            .list(list())
+            .list(exact_game_mesh::list())
+            .list(exact_game_render_core::list())
+    }
+    fn setup(w: &mut World, _: &bool) {
+        w.spawn((
+            Item {
+                model: 0,
+                tint: u32::MAX,
+            },
+            Transform(Pose::IDENTITY),
+        ));
+    }
+    fn tick(_: &mut World, _: &Input, _: &bool) {}
+    fn present(w: &Read, p: &mut Present, _: &Settings) {
+        p.each::<Item>(w, |_, item, out| {
+            out.look(Mesh {
+                model: ModelId(item.model),
+                tint: item.tint.to_le_bytes(),
+            });
+        });
+    }
+    fn view(_: &Read, v: &mut ViewTick) {
+        v.camera(Camera::new(Pose::IDENTITY, Lens::orthographic(64.0)));
+        if v.anchor("part0").is_some() {
+            v.instance("wash").look(PartTint {
+                model: ModelId(0),
+                part: 0,
+                tint: RED,
+            });
+        } else if v.anchor("part1").is_some() {
+            v.instance("wash").look(PartTint {
+                model: ModelId(0),
+                part: 1,
+                tint: BLUE,
+            });
+        }
+    }
+}
+
+#[test]
+fn two_views_tinting_different_parts_under_the_same_owner_stay_independent() {
+    let mut sim = Sim::new::<ScopedTint>(false, 1, Identity::default()).unwrap();
+    let size = Size {
+        width: 256.0,
+        height: 256.0,
+    };
+    let mut v0 = View::new(ViewId(0), size, 1.0).with_anchor("part0", Rect::default());
+    let mut v1 = View::new(ViewId(1), size, 1.0).with_anchor("part1", Rect::default());
+    let mut renderer = Renderer::new(Capabilities::default(), 1, 1);
+    renderer.add(meshes(None));
+    renderer.advance(&mut sim, &mut [&mut v0, &mut v1], 1, &Settings::default());
+    let report = renderer.report(&sim, &v0, 1.0);
+    assert_eq!(part(&report, 0)[0].placed.tint, RED);
+    assert_eq!(part(&report, 1)[0].placed.tint, BLUE);
+
+    renderer.forget(ViewId(1));
+    let report = renderer.report(&sim, &v0, 1.0);
+    assert_eq!(part(&report, 0)[0].placed.tint, RED);
+    assert_eq!(part(&report, 1)[0].placed.tint, PURPLE);
+}
+
+#[test]
+#[should_panic(expected = "two `PartTint` looks tint part 0 of model 0")]
+fn two_views_tinting_the_same_part_under_the_same_owner_are_refused() {
+    let mut sim = Sim::new::<ScopedTint>(true, 1, Identity::default()).unwrap();
+    let size = Size {
+        width: 256.0,
+        height: 256.0,
+    };
+    let mut v0 = View::new(ViewId(0), size, 1.0).with_anchor("part0", Rect::default());
+    let mut v1 = View::new(ViewId(1), size, 1.0).with_anchor("part0", Rect::default());
+    let mut renderer = Renderer::new(Capabilities::default(), 1, 1);
+    renderer.add(meshes(None));
+    renderer.advance(&mut sim, &mut [&mut v0, &mut v1], 1, &Settings::default());
+}

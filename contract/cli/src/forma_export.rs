@@ -148,12 +148,14 @@ pub fn keep(design: &Path, exported: &str) -> std::io::Result<PathBuf> {
     };
     write(".gitignore", "*\n")?;
     let file = format!("{digest}.json");
+    let kept = dir.join(&file);
     write(&file, exported)?;
     let mut all = kept_files(&dir);
-    for (path, _) in all.drain(KEPT.min(all.len())..) {
+    all.retain(|(path, _)| *path != kept);
+    for (path, _) in all.drain(KEPT.saturating_sub(1).min(all.len())..) {
         let _ = std::fs::remove_file(path);
     }
-    Ok(dir.join(file))
+    Ok(kept)
 }
 
 /// All the kept baselines read, at most (an import reads them in a
@@ -206,7 +208,7 @@ fn kept_files(dir: &Path) -> Vec<(PathBuf, std::time::SystemTime)> {
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
         .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
         .collect();
-    all.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+    all.sort_by(|(a_path, a_at), (b_path, b_at)| b_at.cmp(a_at).then_with(|| b_path.cmp(a_path)));
     all
 }
 
@@ -271,6 +273,77 @@ mod kept_tests {
             ["{\"n\": 3}", "{\"n\": 1}"]
         );
         assert_eq!(super::kept_within(&design, 8 + 100 + 7), ["{\"n\": 3}"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn keep_retains_the_newly_written_baseline_on_mtime_ties() {
+        let root = std::env::temp_dir().join(format!("exact-keep-pin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let design = root.join("app.forma");
+        let dir = baselines(&design);
+        std::fs::create_dir_all(&dir).unwrap();
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        for i in 0..super::KEPT {
+            let path = dir.join(format!("ff{i:02}.json"));
+            std::fs::write(&path, format!("{{\"n\": {i}}}")).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(future)
+                .unwrap();
+        }
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&super::export("forma t\n\ntheme\n  ink = #112233\n").unwrap())
+                .unwrap();
+        let digest = "0000000000000000";
+        doc["sets"]["exact"]["sources"][0]["$extensions"]["exact"]["digest"] =
+            serde_json::json!(digest);
+        let exported = serde_json::to_string(&doc).unwrap();
+        let kept_path = super::keep(&design, &exported).unwrap();
+        assert_eq!(kept_path, dir.join(format!("{digest}.json")));
+        assert!(
+            kept_path.is_file(),
+            "newly written baseline must not be evicted"
+        );
+        assert_eq!(std::fs::read_to_string(&kept_path).unwrap(), exported);
+        let remaining: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| {
+                let p = e.ok()?.path();
+                (p.extension().is_some_and(|x| x == "json"))
+                    .then(|| p.file_name().unwrap().to_string_lossy().into_owned())
+            })
+            .collect();
+        assert_eq!(remaining.len(), super::KEPT);
+        assert!(!remaining.contains(&"ff00.json".to_string()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn kept_orders_equal_mtime_baselines_deterministically_by_path() {
+        let root = std::env::temp_dir().join(format!("exact-kept-tie-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let design = root.join("app.forma");
+        let dir = baselines(&design);
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        for i in [
+            12, 3, 19, 0, 17, 5, 11, 18, 2, 16, 7, 14, 1, 15, 9, 4, 13, 6, 10, 8,
+        ] {
+            let path = dir.join(format!("{i:02}.json"));
+            std::fs::write(&path, format!("{{\"n\": {i}}}")).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        }
+        let expected: Vec<String> = (4..20).rev().map(|i| format!("{{\"n\": {i}}}")).collect();
+        assert_eq!(super::kept(&design), expected);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -1094,3 +1094,30 @@ fn describe_and_resolve_read_an_icon() {
     assert_eq!(tuples[1]["svg"], "icons/reply.svg");
     assert_eq!(tuples[1]["modes"], json!({"density": "compact"}));
 }
+
+#[test]
+fn transaction_conflict_reports_stale_requires_in_sorted_order() {
+    let dir = app("stale-order", "forma t\n\ntheme\n  ink = #111111\n");
+    let mut s = Serve::start(&dir, &[]);
+    let app_digest = digest(&dir.join("app.forma"));
+    let zero = "0".repeat(64);
+    let (reply, _) = s.ask(json!({
+        "method": "propose",
+        "files": {"app.forma": app_digest},
+        "requires": {
+            "z.forma": zero,
+            "a.forma": zero,
+            "m.forma": zero,
+            "b.forma": zero,
+            "y.forma": zero,
+            "c.forma": zero,
+        },
+        "ops": [{"op": "set-token", "name": "ink", "value": "#222222"}],
+    }));
+    assert_eq!(reply["error"]["conflict"], true, "{reply}");
+    assert_eq!(
+        reply["error"]["stale"],
+        json!(["a.forma", "b.forma", "c.forma", "m.forma", "y.forma", "z.forma"]),
+        "{reply}"
+    );
+}

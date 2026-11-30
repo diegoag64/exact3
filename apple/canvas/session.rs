@@ -41,7 +41,8 @@ pub(crate) type InputSource = exact_engine_interim::Declared;
 #[cfg(exact_app_calls)]
 pub type Interim = Drawing<InputSource>;
 #[cfg(not(exact_app_calls))]
-pub(crate) type Interim = Drawing<InputSource>;
+#[doc(hidden)]
+pub type Interim = Drawing<InputSource>;
 
 type WakeCallback = extern "C" fn(usize);
 type ReplyChannel = (DrawingCapability, Reply);

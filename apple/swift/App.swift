@@ -96,9 +96,6 @@ func argument(_ name: String) -> String? {
 final class ScreenController: UIViewController {
   var location = "exact3:///"
   var sessions: [SessionView] = []
-  #if TRANSPORT
-    var carriers: [TransportOwner] = []
-  #endif
   #if RESIDENT
     var listener: ResidentListener?
   #endif
@@ -147,15 +144,17 @@ final class ScreenController: UIViewController {
       #endif
       #if TRANSPORT
         if shouldAttachTransport() {
-          carriers.append(TransportOwner(session))
+          session.installTransport()
         }
       #endif
     }
     #if RESIDENT
-      if let first = sessions.first, let path = argument("--host-socket") {
+      if let first = sessions.first, first.session != nil, let path = argument("--host-socket") {
         do { listener = try ResidentListener(first, path) } catch {
           first.refuse(String(describing: error))
         }
+      } else if let first = sessions.first, CommandLine.arguments.contains("--interactive") {
+        first.openInteractive(location)
       }
     #endif
     #if ACCEPTANCE
@@ -285,6 +284,11 @@ final class ScreenController: UIViewController {
 #if NAVIGATION || ALERTS
   final class SceneContent: UIView {
     weak var host: SessionView?
+    #if APPEARANCE
+      override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        sceneHit(self, point, event)
+      }
+    #endif
     override var accessibilityElements: [Any]? {
       get {
         #if ALERTS

@@ -86,9 +86,10 @@ where
     fn land(&mut self, plan: &Plan, ticket: Ticket, reply: Reply) -> Result<Outcome, String> {
         self.0.land(plan, ticket, reply)
     }
-    fn wrote(runner: &mut Runner<Self>, writes: &mut Vec<Write>) {
+    fn wrote(runner: &mut Runner<Self>, verdict: Verdict, writes: &mut Vec<Write>) {
+        runner.data().0.landing = None;
         let targets = std::mem::take(&mut runner.data().0.landed);
-        write_landed(runner, targets, writes);
+        write_landed(runner, verdict, targets, writes);
     }
 }
 

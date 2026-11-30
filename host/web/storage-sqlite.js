@@ -8,7 +8,7 @@ const failure = message => Object.assign(new Error(message), { kind: 'Unavailabl
 
 // Absent (`undefined` or `null`), or `{ foreignKeys: 'check' }`; anything
 // else is refused, so a misspelt option never runs a migration enforced. The
-// words are the native binding's (ibex2 bindings/sqlite.js), and the code is
+// words match the native raw SQLite binding, and the code is
 // `failed`, as the native prelude gives a binding's argument error: never
 // read from the words, which name the app's key.
 function transactionMode(options) {

@@ -5,8 +5,8 @@
 //! (one table maps a name to every host's spelling) / D6 (the served web's
 //! `Permissions-Policy`)
 //!
-//! A device grant is an exact2 grant, like `surface.read`: [`io_grants`]
-//! strips it before `ibex2` parses the rest. Its target is a strings key
+//! A device grant is a runner grant, like `surface.read`: [`io_grants`]
+//! strips it before `exact-grants` parses the rest. Its target is a strings key
 //! (LLP 1060), never prose, so the line stays one line and the text is
 //! translatable; the bake refuses a key the base table lacks.
 //!

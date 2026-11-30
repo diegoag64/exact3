@@ -100,9 +100,10 @@ mod dev {
 
     struct Watch {
         id: WatchId,
-        /// The component's column, and its id.
+        /// The component's column, its id, and its optional fallback column.
         slot: usize,
         component: u64,
+        fallback: Option<(usize, u64)>,
         index: u32,
         shape: Shape,
         changes: Vec<RowChange>,
@@ -133,10 +134,17 @@ mod dev {
             if !self.tools.watches.is_empty() {
                 for wrote in self.world.store.wrote() {
                     let row = (wrote.component, wrote.index);
-                    let named = |watch: &&mut Watch| (watch.component, watch.index) == row;
-                    for watch in self.tools.watches.iter_mut().filter(named) {
-                        let values = (wrote.before.clone(), wrote.after.clone());
-                        watch.enter(tick, wrote.how, values, wrote.at);
+                    for watch in self.tools.watches.iter_mut() {
+                        let direct = (watch.component, watch.index) == row;
+                        let via_fallback = !direct
+                            && watch
+                                .fallback
+                                .is_some_and(|(_, id)| (id, watch.index) == row)
+                            && !self.world.store.own_has_slot(watch.slot, watch.index);
+                        if direct || via_fallback {
+                            let values = (wrote.before.clone(), wrote.after.clone());
+                            watch.enter(tick, wrote.how, values, wrote.at);
+                        }
                     }
                 }
             }
@@ -147,8 +155,7 @@ mod dev {
         }
 
         pub(super) fn watched_rows(&self, at: &'static Location<'static>) -> Vec<Bytes> {
-            let columns = self.world.store.columns();
-            let row = |watch: &Watch| columns[watch.slot].encoded(watch.index, at);
+            let row = |watch: &Watch| self.world.store.column_encoded(watch.slot, watch.index, at);
             self.tools.watches.iter().map(row).collect()
         }
 
@@ -161,7 +168,7 @@ mod dev {
             self.tools.began = crate::engine::marks(&self.world, &self.world.key).revision();
             store.work().ties();
             for (watch, before) in self.tools.watches.iter_mut().zip(before) {
-                let after = store.columns()[watch.slot].encoded(watch.index, at);
+                let after = store.column_encoded(watch.slot, watch.index, at);
                 watch.enter(tick, How::Restored, (before, after), at);
             }
         }
@@ -189,13 +196,22 @@ mod dev {
                 crate::WorldMatrix::ID => columns[slot].watch_as::<crate::WorldMatrix>(),
                 _ => panic!("`{name}` has no watch codec: watch the saved component it reads"),
             });
+            let fallback = self
+                .world
+                .store
+                .fallback(slot)
+                .map(|fb| (fb, columns[fb].kind().id()));
             columns[slot].watch(entity.index);
+            if let Some((fb, _)) = fallback {
+                columns[fb].watch(entity.index);
+            }
             let id = WatchId(self.lifetime().clone(), self.tools.next);
             self.tools.next += 1;
             self.tools.watches.push(Watch {
                 id: id.clone(),
                 slot,
                 component: C::ID,
+                fallback,
                 index: entity.index,
                 shape,
                 changes: Vec::new(),
@@ -226,7 +242,11 @@ mod dev {
         /// When the watch was ended already, or is another simulation's.
         pub fn unwatch(&mut self, id: &WatchId) {
             let watch = self.tools.watches.remove(self.watch_at(id));
-            self.world.store.columns()[watch.slot].unwatch(watch.index);
+            let columns = self.world.store.columns();
+            columns[watch.slot].unwatch(watch.index);
+            if let Some((fb, _)) = watch.fallback {
+                columns[fb].unwatch(watch.index);
+            }
         }
 
         /// A watch's record: each change to its row since the watch began, in

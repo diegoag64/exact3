@@ -100,6 +100,10 @@ pub fn check_suggestions(
                         PropertyTest::Stays(v) => ("stays", facts.latch(name, v)),
                         _ => ("set", Some("this predicate has no suggestion walk".into())),
                     },
+                    PropertyForm::Expr(_) => (
+                        "expr",
+                        Some("generalized expression properties have no suggestion walk".into()),
+                    ),
                     PropertyForm::Command { .. } => {
                         ("frame", Some("commands have no suggestion walk".into()))
                     }

@@ -350,7 +350,7 @@ impl<S: Answering> Interim<S> {
         if S::CALLS {
             if let Some(runner) = self.runner.as_mut() {
                 let mut resources = Vec::new();
-                S::wrote(runner, &mut resources);
+                S::wrote(runner, verdict, &mut resources);
                 writes.extend(resources.into_iter().map(KeptWrite::from));
             }
         }

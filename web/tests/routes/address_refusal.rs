@@ -340,7 +340,7 @@ fn ordinary_addresses_publish() {
     let cases = [
         (
             "comparison",
-            ["e169854afa97dce1ff6142943d8313babd70e661983771bf3c901eec39f3facc", "0e97fa9da765694b46e80d5410a87e123445cb9e093381d02a09eb15431e1d3d"],
+            ["f538cd135e5e5b758c7c43225e19042e8d0d4abe8dcf05ca47d8bf7a7fadc865", "cf5676b9e8641230495aaff5724f1f3a4c497d80408fea436df3e7d77c1681dc"],
             route(
                 "  state confirm = \"\"\n",
                 "    draft = value",
@@ -350,7 +350,7 @@ fn ordinary_addresses_publish() {
         ),
         (
             "count",
-            ["e588ed0c2e0034206bd12dcb2a0681fd4f8ee1599a51ba7ac017c97f894c4d01", "a503782ae2bcb900fb16e91a6a4a5e489639df3774e70712852f3489972d5a67"],
+            ["31551fdfdcd0ef8a68c79348d9a8b86cdd020bae6c2b0447d1d8ef8378a646fd", "40f087268bbf86fc8c377604835749d55286d0ee587269ff3ac23827791b68c2"],
             route(
                 "  derive valid = draft.length >= 8\n",
                 "    draft = value",
@@ -360,14 +360,14 @@ fn ordinary_addresses_publish() {
         ),
         // Both mutation doors check the live mount and return the original reply verdict.
         ("body",
-            ["9d67dac8872cb153246aff7ce6243c66c561c4d8c5a4b80defdb2b2bec7c8c21", "48efed7eabd65699d6b31f28255d6ed6d9ebb37a7b03e79d7c1e2c4ea4d0b507"], mutation("https://requests.example/write")),
+            ["9600d4585c3d8bc6bb5d3e328e11b1879d9904888df2187b0d00c483157fe59d", "e14dee42afd80e13cfd685544b3c30e7aa9fbd339d5c4a1aaf2aa2ad44970754"], mutation("https://requests.example/write")),
         ("off",
-            ["1c9f6e3b844d8f70dfa02d87ce1e143ca3a5a700cd0976987479f3839dc30937", "4f9dab581067c38c18ae7a702553737d57d0f6ad210b26ab9e7088349ecbc7cd"], field(QUERY, r#"autocomplete="off""#)),
+            ["051b79557229e56f2e2953ca1814205aa095974633214ce1c5bb898eb1359d55", "38fab5a2702b0ce72a7bd9ab523987d7f0c9e14ec4f280f159818223d5f70b8d"], field(QUERY, r#"autocomplete="off""#)),
         ("amount",
-            ["3b67e4ed98079d62357ecccd5ab2d607a24d9bfc006efed5fae958e3cc3989c3", "ae2d357e110076fc03e10b35f0d34c3e5457e4c28965b6bacf1eb9033777b6c6"], field(QUERY, r#"autocomplete="transaction-amount""#)),
+            ["31a1df8ef02207d0d08159d9f9c747a50c5f4e75d51bf025fb1b39f5018590e3", "debd81a64a175ebe15a8425f8b44f32200d26e511e8e5f44565004c6022b49e7"], field(QUERY, r#"autocomplete="transaction-amount""#)),
         (
             "unknown-autocomplete",
-            ["18f67ae9c143fc9599fdb7f16abff1d591f8e39092ddf36af8b941266ac6c9e2", "2d51dfbcdd914685d5bfb911cd3a03e744a0ea215fb27b86c60cca6cc0ca4637"],
+            ["d3cd5c1a2e0d73102974f712a6a2be1a579dcf286b97730bb15243c7f515baa9", "2e7d8b52c691fd676d69eecd506a9f9d64db2d11ce5ba573ee9c5a0bf3fbb1ab"],
             route(
                 "  state kind = \"name\"\n  action toggle\n    kind = kind == \"name\" ? \"email\" : \"name\"\n",
                 "    draft = value",
@@ -379,7 +379,7 @@ fn ordinary_addresses_publish() {
             ),
         ),
         ("separate-fields",
-            ["e0bfed216280b255ce175213489d3634d10b2a150254fb61cbe0012de00d753e", "c8e19257cb9e311868d091cae8bdcf33f0b976c8115ef233745ec0254faee1f6"], form(false)),
+            ["6531a8b59d7e154f85026225551e7fab24af9b62da5fac330d71bebc1aff16fc", "1c9f069584d418d003502179afe3b4b9e17e2f1af7fa98b36cf2b13222adfda2"], form(false)),
     ];
     for (name, expected, source) in cases {
         publication(&source, |built, out, development| {

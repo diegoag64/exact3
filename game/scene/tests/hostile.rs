@@ -115,6 +115,7 @@ refused! {
     key_path_below_the_root: |b| { let p = at(&b, "lamp"); b.parts[p].paths[0].node = 0 } => "a prefab of one root at node zero";
     row_column_a_schema: |b| { let p = at(&b, "s"); b.parts[p].rows[0].column = 99 } => "a row's column a saved column";
     row_column_a_saved_column: |b| { let p = at(&b, "s"); b.parts[p].rows[0].column = lit(&b) } => "a row's column a saved column";
+    scene_takes_no_params: |b| { let p = at(&b, "s"); b.parts[p].params = fnv1a(<a::Lit as exact_game_core::data::Named>::NAME.as_bytes()) } => "a scene takes no parameters";
     part_params_listed: |b| { let p = at(&b, "lamp"); b.parts[p].params = 7 } => "takes the parameter record 0x0000000000000007";
     sequence_count_within_the_bytes: |b| { let p = at(&b, "lamp"); b.parts[p].rows[1].bytes = u32::MAX.to_le_bytes().to_vec() } => "its bytes are not a value";
     format_one_a_bake_writes: |b| b.format = 9 => "has format 9";

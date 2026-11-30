@@ -60,6 +60,10 @@ impl Collection {
     ) -> Result<Row, InstanceError> {
         self.create_row(u, position, frames)
     }
+    /// Whether `view` is this list or belongs to a mounted row.
+    pub(in crate::instance) fn owns_view(&self, view: ViewId) -> bool {
+        self.view == view || self.contains(view)
+    }
     /// Whether `view` belongs to a mounted row.
     pub(in crate::instance) fn contains(&self, view: ViewId) -> bool {
         self.mounted
@@ -457,6 +461,11 @@ impl Tree {
     }
     /// [`Collection::reveal_at`] for list `view`.
     pub(crate) fn show_collection(&mut self, u: &mut Update<'_>, view: ViewId, offset: f64) {
+        if find_collection(&self.children, view, None).is_some_and(|c| c.any_awaiting) {
+            if let Some(turn) = u.turn.as_mut() {
+                self.record_collection_in_turn(turn, view);
+            }
+        }
         if let Some(collection) = find_collection_mut(&mut self.children, view) {
             collection.reveal_at(u, offset);
         }

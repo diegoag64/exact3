@@ -108,14 +108,48 @@ pub(crate) fn hint_routes(
     })
 }
 
+fn is_scheme_relative(trimmed: &str) -> bool {
+    trimmed.starts_with("//")
+        || trimmed.starts_with("/\\")
+        || trimmed.starts_with("\\/")
+        || trimmed.starts_with("\\\\")
+}
+
+/// True when `raw` (ignoring leading/trailing ASCII spaces) is a single-slash or
+/// single-backslash path-absolute URL (excluding scheme-relative prefixes).
+pub(crate) fn is_path_href(raw: &str) -> bool {
+    let base = raw
+        .split_once('#')
+        .map_or(raw, |(b, _)| b)
+        .trim_matches(' ');
+    (base.starts_with('/') || base.starts_with('\\')) && !is_scheme_relative(base)
+}
+
 pub(crate) fn href(plan: &Plan, raw: &str) -> Result<String, String> {
     let (base, fragment) = raw
         .split_once('#')
         .map_or((raw, None), |(b, f)| (b, Some(f)));
+    let base = base.trim_matches(' ');
+    if is_scheme_relative(base) {
+        return Err("Unsafe href".into());
+    }
     let base = if base.is_empty() {
         String::new()
-    } else if plan.router.is_some() && base.starts_with('/') && !base.starts_with("//") {
-        address(plan, base)?
+    } else if plan.router.is_some() && (base.starts_with('/') || base.starts_with('\\')) {
+        let (path, query) = base
+            .split_once('?')
+            .map_or((base, None), |(p, q)| (p, Some(q)));
+        let normalized = if path.contains('\\') {
+            let mut out = path.replace('\\', "/");
+            if let Some(q) = query {
+                out.push('?');
+                out.push_str(q);
+            }
+            out
+        } else {
+            base.to_owned()
+        };
+        address(plan, &normalized)?
     } else {
         exact_route::canonical(base)
     };
@@ -379,15 +413,14 @@ fn fragment_sources(
 }
 
 fn fragment_href(source: &str) -> Result<String, String> {
-    let base = replace_once(source, "function routeHref(", "function routeHrefBase(")?;
-    Ok(base+"function routeHref(raw){const at=raw.indexOf('#');if(at<0)return routeHrefBase(raw);const path=raw.slice(0,at);return(path?routeHrefBase(path):'')+raw.slice(at);}")
+    crate::sanitize::wrap_fragment_href(source)
 }
 pub(crate) fn href_helper(plan: &Plan) -> Result<String, String> {
-    let source = include_str!("route-href.js");
+    let source = crate::sanitize::route_href_runtime_js(&[]);
     if plan.facts.fragment_href.get() {
-        fragment_href(source)
+        fragment_href(&source)
     } else {
-        Ok(source.into())
+        Ok(source)
     }
 }
 fn navigation_helpers(
@@ -605,8 +638,16 @@ pub(crate) fn documents(plan: &Plan, exact_paths: bool) -> DocumentResult {
     }
     Ok((documents, serde_json::to_vec(&rows).unwrap(), shells))
 }
-pub(crate) fn prelude(plan: &Plan, covered_in_head: bool) -> String {
-    crate::output::covering_script_if(joined(plan) && !covered_in_head) + &url_prelude(plan)
+pub(crate) fn pane_attr(plan: &Plan, site: usize, covered: &str) -> String {
+    if crate::projection::props::has_prop(plan, site, exact_kernel::PropId::Inert) {
+        format!("'data-route-pane':({covered}?'':null)")
+    } else {
+        "'data-route-pane':''".into()
+    }
+}
+pub(crate) fn prelude(plan: &Plan, covered_in_head: bool, split: bool) -> String {
+    crate::output::covering_script_if(joined(plan) && !covered_in_head && !split)
+        + &url_prelude(plan)
 }
 
 fn url_prelude(plan: &Plan) -> String {
@@ -637,7 +678,7 @@ fn url_prelude(plan: &Plan) -> String {
     let url = select_template(&url, "fallback", plan.routes.iter().any(|r| r.notfound));
     format!(
         "const {{routeRows,paramNames,queryNames}}={};{}{}{}",
-        data.to_string().replace('<', "\\u003c"),
+        crate::sanitize::escape_inline_script(&data.to_string()),
         include_str!("route-url-input.js")
             .lines()
             .map(str::trim)
@@ -831,7 +872,11 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
     let mut js = format!(
         "{}const r=document.currentScript.parentElement;{}",
         crate::expr::SCRIPT_START,
-        prelude(plan, page.covered)
+        prelude(
+            plan,
+            page.covered,
+            census.fragment.is_none() && split::selected(plan),
+        )
     );
     js.push_str("let nav;const routeTop=()=>nav;try{const d=routeURL(location.pathname+location.search,true);let depth=0,row=d.row;while(row.parent!==null){depth++;row=routeRows[row.parent];}nav=[d.row.notfound?1:depth,d.row.name,d.url,routeRows.find(r=>!r.notfound&&r.parent===null).name,paramNames.map(n=>d.params[n]),location.hash.slice(1)];if(location.pathname+location.search!==d.url)history.replaceState(history.state,'',d.url+location.hash);}catch(refusal){r.textContent=JSON.stringify(refusal);return;}const k='';");
     if expanded(plan) {

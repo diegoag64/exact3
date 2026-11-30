@@ -1476,5 +1476,7 @@ fn check_prompt_fields(select: impl Fn(&exact_plan::Plan) -> bool) {
     );
 }
 
+#[path = "image_hit_selection_tests.rs"]
+mod image_hit;
 #[path = "suspension_selection_tests.rs"]
 mod suspension;

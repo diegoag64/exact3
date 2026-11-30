@@ -600,12 +600,25 @@ impl<T: Data + Copy + 'static> Data for PagedVec<T> {
         let n = r.count()?;
         let mut out = Self::new();
         for _ in 0..n {
-            out.push(T::decode(r)?);
+            let at = r.position();
+            let item = T::decode(r)?;
+            if r.position() == at {
+                return Err(DecodeError::Invalid {
+                    at,
+                    what: "a growing list whose items encode to at least one byte",
+                });
+            }
+            out.push(item);
         }
         Ok(out)
     }
     fn shape() -> Shape {
-        Shape::Seq(Box::new(T::shape()), exact_game_data::Cap::NONE)
+        let item = T::shape();
+        debug_assert!(
+            item.least() > 0,
+            "a growing list's item must encode to at least one byte; fix: keep the count as a number, or use `Seq<T, N>`"
+        );
+        Shape::Seq(Box::new(item), exact_game_data::Cap::NONE)
     }
 }
 impl<T: Data + Copy + 'static> SavedField for PagedVec<T> {

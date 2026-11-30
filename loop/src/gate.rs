@@ -984,22 +984,41 @@ fn unchanged(
 /// Cargo's build lock; the next preparation rebuilds what the selected units link.
 const LOCK: &str = ".cargo-build-lock";
 pub(crate) fn deps_files(build: &Path, limit: usize, deadline: Instant) -> Result<usize, String> {
+    deps_files_with(build, limit, deadline, |_| {})
+}
+
+pub(crate) fn deps_files_with(
+    build: &Path,
+    limit: usize,
+    deadline: Instant,
+    mut before_lock: impl FnMut(&Path),
+) -> Result<usize, String> {
+    let count_entries = |deps: &Path| {
+        std::fs::read_dir(deps).map_or(0, |d| d.take(limit.saturating_add(1)).count())
+    };
     let mut fullest = 0;
     for profile in std::fs::read_dir(build).into_iter().flatten().flatten().map(|p| p.path()) {
         if profile.file_name().is_some_and(|name| name == crate::hourly::STORAGE_NAME) {
             continue;
         }
         let deps = profile.join("deps");
-        let count = std::fs::read_dir(&deps).map_or(0, |d| d.take(limit.saturating_add(1)).count());
+        let mut count = count_entries(&deps);
         if count > limit {
+            before_lock(&profile);
             let name = profile.file_name().unwrap().to_string_lossy();
             let refusal = |reason| {
                 format!("prune-refused: {name}/{LOCK}: {reason}; retry when Cargo is idle")
             };
             let lock = open_lock(&profile.join(LOCK)).map_err(|e| refusal(e.to_string()))?;
             lock_until(&lock, deadline).map_err(|e| refusal(e.to_string()))?;
-            fs::remove_dir_all(&deps)
-                .map_err(|e| refusal(format!("cannot remove {name}/deps: {e}")))?;
+            count = count_entries(&deps);
+            if count > limit {
+                match fs::remove_dir_all(&deps) {
+                    Ok(()) => count = 0,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => count = 0,
+                    Err(e) => return Err(refusal(format!("cannot remove {name}/deps: {e}"))),
+                }
+            }
         }
         fullest = fullest.max(count);
     }

@@ -159,6 +159,8 @@ struct Lowering<'a> {
     node_ids: Vec<Option<String>>,
     /// Dedupes rows by (site, what).
     rows: BTreeMap<(u32, u8), u16>,
+    node_limit_refused: bool,
+    row_limit_refused: bool,
 }
 
 /// Lower every `svg` in the plan. A refused `svg` yields no record.
@@ -207,6 +209,8 @@ pub fn lower_plan<'a>(plan: &'a Plan, seed: Option<&'a dyn Fn(&str) -> String>) 
             },
             node_ids: vec![],
             rows: BTreeMap::new(),
+            node_limit_refused: false,
+            row_limit_refused: false,
         };
         let (test_id, size) = l.root(i);
         if l.refusals.is_empty() {
@@ -277,6 +281,11 @@ impl Lowering<'_> {
                     _ => self.refuse(site, "a preserveAspectRatio bound to state", "Write it as a literal"),
                 },
                 Some(PropId::AccessibilityLabel) => match v {
+                    Value::Str(s) if !s.trim().is_empty() && s.len() > u16::MAX as usize => self.refuse(
+                        site,
+                        format!("accessible label is {} bytes (limit {})", s.len(), u16::MAX),
+                        "Shorten the svg aria-label to at most 65,535 UTF-8 bytes",
+                    ),
                     Value::Str(s) if !s.trim().is_empty() => self.record.label = Some(s.into()),
                     Value::Str(_) => {}
                     _ => {
@@ -451,7 +460,17 @@ impl Lowering<'_> {
             // A shape with no area renders nothing (SVG 2 §10), as in a browser.
             return;
         }
-        let index = self.record.nodes.len() as u16;
+        let Some(index) = u16::try_from(self.record.nodes.len()).ok().filter(|&i| i < u16::MAX) else {
+            if !self.node_limit_refused {
+                self.node_limit_refused = true;
+                self.refuse(
+                    site,
+                    format!("svg has more than {} nodes", u16::MAX),
+                    "Simplify the svg to at most 65,535 groups and shapes",
+                );
+            }
+            return;
+        };
         self.record.nodes.push(Node {
             parent,
             transform,
@@ -480,12 +499,23 @@ impl Lowering<'_> {
     }
 
     fn row(&mut self, site: u32, what: Dynamic) -> Paint {
-        let next = self.record.rows.len() as u16;
-        let i = *self.rows.entry((site, what as u8)).or_insert(next);
-        if i == next {
-            self.record.rows.push(Row { site, what });
+        if let Some(&i) = self.rows.get(&(site, what as u8)) {
+            return Paint::Row(i);
         }
-        Paint::Row(i)
+        let Some(next) = u16::try_from(self.record.rows.len()).ok().filter(|&i| i < u16::MAX) else {
+            if !self.row_limit_refused {
+                self.row_limit_refused = true;
+                self.refuse(
+                    site,
+                    format!("svg has more than {} dynamic paint rows", u16::MAX),
+                    "Reduce state-bound fill, stroke or color bindings to at most 65,535",
+                );
+            }
+            return Paint::None;
+        };
+        self.rows.insert((site, what as u8), next);
+        self.record.rows.push(Row { site, what });
+        Paint::Row(next)
     }
 
     fn color(&mut self, site: u32, what: Dynamic, v: Value, current: Paint) -> Option<Paint> {
@@ -632,6 +662,14 @@ impl Lowering<'_> {
                     None => d.clone(),
                 };
                 match svg::parse_d_whole(&d) {
+                    Some(path) if path.0.len() > u16::MAX as usize => {
+                        self.refuse(
+                            site,
+                            format!("path has {} segments (limit {})", path.0.len(), u16::MAX),
+                            "Simplify or split the path to at most 65,535 segments",
+                        );
+                        None
+                    }
                     Some(path) => Some(Geometry::Path(path.0.iter().map(seg).collect())),
                     None if d.trim().is_empty() || d.trim() == "none" => None,
                     None => {
@@ -648,7 +686,24 @@ impl Lowering<'_> {
             NodeType::SvgPolyline | NodeType::SvgPolygon => {
                 let pts = svg::parse_points(text.get(&PropId::Points)?);
                 let closed = ty == NodeType::SvgPolygon;
-                (pts.len() >= 2).then(|| Geometry::Path(svg::Path::polyline(&pts, closed).0.iter().map(seg).collect()))
+                if pts.len() < 2 {
+                    return None;
+                }
+                let segs = svg::Path::polyline(&pts, closed).0;
+                if segs.len() > u16::MAX as usize {
+                    self.refuse(
+                        site,
+                        format!(
+                            "{} has {} segments (limit {})",
+                            ty.svg_tag().unwrap_or("polyline"),
+                            segs.len(),
+                            u16::MAX
+                        ),
+                        "Simplify or split the shape to at most 65,535 segments",
+                    );
+                    return None;
+                }
+                Some(Geometry::Path(segs.iter().map(seg).collect()))
             }
             NodeType::SvgLine => Some(Geometry::Path(vec![
                 Seg::Move(at(PropId::X1), at(PropId::Y1)),

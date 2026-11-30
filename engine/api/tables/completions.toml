@@ -313,14 +313,15 @@ configuration = ["default", "exact_typography", "exact_native", "exact_typograph
 id = "y-durable"
 family = "Y"
 kind = "durable receiver"
-protocol = []
-compares = { session = false, generation = false, owner = false }
-in_turn = "unavailable"
-status = "absent"
-interim = "absent"
-shell = "absent"
-evidence = "engine/api/src/lib.rs: Reply"
-scope = "No persisted registration, logical operation or attempt receiver. A one-shot HTTP capability is not durable. M3 ports background transfers."
+protocol = ["exact_engine_api::Reply::Durable", "exact_engine_api::Durable::take_durable"]
+via = ["exact_engine_api::Engine::deliver"]
+compares = { session = true, generation = true, owner = true }
+in_turn = "exclusive borrow"
+status = "interface"
+interim = "durable refused on HTTP capability"
+shell = "durable refused on HTTP capability"
+evidence = "engine/api/src/lib.rs: Durable, Reply::Durable; engine/api/src/reply_authority.rs: ReplyEpoch::issue_durable, ReplyEpoch::admit_durable; engine/interim/src/lib.rs: http; engine/shell/src/sources.rs: answer"
+scope = "Durable capability class (Kind::Durable(Recovery)) and Reply::Durable are typed at the engine boundary with (session, generation, owner) authority; both engines refuse Reply::Durable on one-shot capabilities. Persisted outbox recovery and background-transfer carriers land in M3."
 finding = []
 
 [[row]]

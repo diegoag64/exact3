@@ -82,11 +82,8 @@ fn scalar_typing_publications() {
                 &format!("typing-{count}-{sibling}"),
                 &format!("{source}{extra}{control}"),
             );
-            assert_eq!(
-                pages[0].contains("function input(n,run){"),
-                count == "shared"
-            );
-            assert!(pages[0].contains(".onbeforeinput="));
+            assert!(pages[0].contains("function controlEditor(n){"));
+            assert!(pages[0].contains("n.onbeforeinput=()=>{n._ending=false;};"));
         }
     }
 }
@@ -103,21 +100,21 @@ fn text_writer_typing_publications() {
             format!(
                 "{app}  action later\n    draft = \"Later\"\n  task once mount\n    after(60000,later)\n{view}      {field}\n{value}"
             ),
-            "function input(node){",
+            "function controlEditor(n){",
         ),
         (
             "editor-helper",
             format!(
                 "{app}  action observe(v: string)\n    draft = v\n{view}      {field} change=observe\n{value}"
             ),
-            "n._eventComposing=true",
+            "function controlOffer(",
         ),
         (
             "routed-input-only",
             format!(
                 "routes nav\n  tab home \"/\"\n  tab away \"/away\"\n  notfound\n{app}{view}      {field}\n{value}      link href=\"/away\"\n        text \"Away\"\n"
             ),
-            "function input(node){",
+            "function controlEditor(n){",
         ),
         (
             "resource-form",

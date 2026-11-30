@@ -20,6 +20,7 @@ pub(crate) struct Verify<'a> {
     pub dir: &'a std::path::Path,
     pub depth: Option<u32>,
     pub states: Option<u64>,
+    pub merge: Option<String>,
 }
 struct Work {
     info: WorkHandle,
@@ -90,7 +91,10 @@ impl Handles {
             ));
         }
         let (mut task, dir) = hosts.detach(&host);
-        stage::write(&dir, "launch").map_err(|e| Refused::new(Code::Malformed, e))?;
+        if let Err(e) = stage::write(&dir, "launch") {
+            hosts.adopt(task);
+            return Err(Refused::new(Code::Malformed, e));
+        }
         let session = dir
             .parent()
             .and_then(|p| p.file_name())
@@ -168,6 +172,7 @@ impl Handles {
             dir: session,
             depth,
             states,
+            merge,
         }: Verify,
         calls: Sender<Msg>,
     ) -> Result<WorkHandle, Refused> {
@@ -202,7 +207,7 @@ impl Handles {
         self.work.insert(handle.clone(), work);
         let app = app.to_path_buf();
         let worker = std::thread::spawn(move || {
-            let done = verifier(&app, depth, states);
+            let done = verifier(&app, depth, states, merge);
             let _ = calls.send(Msg::Verified(handle, done, Instant::now()));
         });
         self.workers.push(worker);

@@ -262,3 +262,64 @@ fn rows_that_own_and_share_are_saved_restored_and_rolled_back() {
     sim.step(4);
     assert_eq!(opened.hash(), sim.hash());
 }
+
+#[test]
+fn reader_count_and_zero_width_sequences_are_bounded_by_input_bytes() {
+    use exact_game_core::data::{Cap, Record};
+    let huge = u32::MAX.to_le_bytes();
+    assert!(matches!(
+        Reader::new(&huge).count(),
+        Err(DecodeError::Invalid { .. })
+    ));
+
+    let empty = Shape::Record(Record {
+        id: 1,
+        name: "",
+        fields: vec![],
+    });
+    for (shape, bytes) in [
+        (Shape::Seq(Box::new(empty.clone()), Cap::NONE), &huge[..]),
+        (Shape::Array(Box::new(empty), u32::MAX), &[][..]),
+    ] {
+        // An untyped skip passes a repetition of nothing in constant work;
+        // every reader that would visit its items refuses it.
+        assert!(shape.skip(&mut Reader::new(bytes)).is_ok());
+        assert!(shape
+            .render(&mut Reader::new(bytes), &mut String::new())
+            .is_err());
+        assert!(shape
+            .first_difference(
+                &mut Reader::new(bytes),
+                &mut Reader::new(bytes),
+                &mut Vec::new()
+            )
+            .is_err());
+    }
+
+    assert!(decode::<Vec<()>>(&huge).is_err());
+    assert!(Vec::<()>::skip(&mut Reader::new(&huge)).is_err());
+    assert!(Vec::<()>::decode(&mut Reader::new(&[1, 0, 0, 0, 0])).is_err());
+    assert!(Vec::<()>::skip(&mut Reader::new(&[1, 0, 0, 0, 0])).is_err());
+
+    let mut seq = Seq::<(), 4>::new();
+    seq.push(()).unwrap();
+    seq.push(()).unwrap();
+    let encoded = encode(&seq);
+    assert_eq!(encoded, 2u32.to_le_bytes());
+    assert_eq!(decode::<Seq<(), 4>>(&encoded).unwrap(), seq);
+    assert!(Seq::<(), 4>::skip(&mut Reader::new(&encoded)).is_ok());
+    assert_eq!(
+        decode::<Seq<(), 4>>(&huge),
+        Err(DecodeError::TooLong {
+            capacity: 4,
+            len: u32::MAX as usize
+        })
+    );
+    assert_eq!(
+        Seq::<(), 4>::skip(&mut Reader::new(&huge)),
+        Err(DecodeError::TooLong {
+            capacity: 4,
+            len: u32::MAX as usize
+        })
+    );
+}

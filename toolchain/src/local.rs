@@ -68,6 +68,194 @@ pub(crate) fn regular(
     Ok((file, metadata))
 }
 
+/// Opens a regular file confined beneath `root` by traversing component by component,
+/// opening every intermediate directory with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` and
+/// the final leaf with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` + `fstat` regular check
+/// (LLP 1193 D2.2).
+pub(crate) fn open_confined(
+    root: impl AsFd,
+    relative: &Path,
+    unavailable: &'static str,
+    invalid: &'static str,
+) -> Result<(File, Metadata)> {
+    use std::path::Component;
+    let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(part) if !part.is_empty() => parts.push(part),
+            _ => {
+                return Err(refuse(
+                    invalid,
+                    format!(
+                        "confined path must use normal segments only: {}",
+                        relative.display()
+                    ),
+                ));
+            }
+        }
+    }
+    let Some((leaf, parents)) = parts.split_last() else {
+        return Err(refuse(invalid, "confined path must not be empty"));
+    };
+    let mut current: Option<File> = None;
+    for dir_name in parents {
+        let opened = match &current {
+            Some(dir) => openat(
+                dir,
+                *dir_name,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            ),
+            None => openat(
+                &root,
+                *dir_name,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            ),
+        }
+        .map(File::from)
+        .map_err(|e| {
+            refuse(
+                if matches!(e, Errno::LOOP | Errno::NOTDIR) {
+                    invalid
+                } else {
+                    unavailable
+                },
+                e,
+            )
+        })?;
+        current = Some(opened);
+    }
+    match &current {
+        Some(dir) => regular(dir, Path::new(leaf), unavailable, invalid),
+        None => regular(root, Path::new(leaf), unavailable, invalid),
+    }
+}
+
+/// Reads an optional regular file confined beneath `root` by traversing component
+/// by component with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` and final leaf
+/// `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`. Returns `Ok(None)` ONLY on genuine
+/// `ENOENT`; permission errors, I/O errors, symlinks, non-regular files, and
+/// oversized files ALWAYS return `Err(...)` (LLP 1193 D1/D2.2).
+pub fn read_confined_optional(
+    root: &File,
+    relative: &Path,
+    limit: u64,
+    invalid: &'static str,
+) -> Result<Option<Vec<u8>>> {
+    use std::path::Component;
+    let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(part) if !part.is_empty() => parts.push(part),
+            _ => {
+                return Err(refuse(
+                    invalid,
+                    format!(
+                        "confined path must use normal segments only: {}",
+                        relative.display()
+                    ),
+                ));
+            }
+        }
+    }
+    let Some((leaf, parents)) = parts.split_last() else {
+        return Err(refuse(invalid, "confined path must not be empty"));
+    };
+    let mut current: Option<File> = None;
+    for dir_name in parents {
+        let opened = match &current {
+            Some(dir) => openat(
+                dir,
+                *dir_name,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            ),
+            None => openat(
+                root,
+                *dir_name,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            ),
+        };
+        match opened {
+            Ok(fd) => current = Some(File::from(fd)),
+            Err(Errno::NOENT) => return Ok(None),
+            Err(e) if matches!(e, Errno::LOOP | Errno::NOTDIR) => {
+                return Err(refuse(invalid, e));
+            }
+            Err(e) => return Err(refuse("toolchain.io", e)),
+        }
+    }
+    let leaf_path = Path::new(leaf);
+    let parent_fd = current.as_ref().unwrap_or(root);
+    let seen = match statat(parent_fd, leaf_path, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) => st,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(e) => return Err(refuse("toolchain.io", e)),
+    };
+    if FileType::from_raw_mode(seen.st_mode) != FileType::RegularFile {
+        return Err(refuse(
+            invalid,
+            format!("use a regular file for {}", relative.display()),
+        ));
+    }
+    let file = match openat(
+        parent_fd,
+        leaf_path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => File::from(fd),
+        Err(Errno::NOENT) => return Ok(None),
+        Err(Errno::LOOP) => return Err(refuse(invalid, Errno::LOOP)),
+        Err(e) => return Err(refuse("toolchain.io", e)),
+    };
+    let metadata = file.metadata().map_err(io)?;
+    if !metadata.is_file() {
+        return Err(refuse(
+            invalid,
+            format!("use a regular file for {}", relative.display()),
+        ));
+    }
+    if metadata.len() > limit {
+        return Err(refuse(invalid, format!("file exceeds {limit} byte cap")));
+    }
+    let mut bytes = Vec::with_capacity((metadata.len().min(limit)) as usize);
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
+    if bytes.len() as u64 > limit {
+        return Err(refuse(invalid, format!("file grew past {limit} byte cap")));
+    }
+    Ok(Some(bytes))
+}
+
+/// Reads a regular file confined beneath `root` by traversing component by component,
+/// opening every intermediate directory with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` and
+/// the final leaf with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` + `fstat` regular check
+/// + streaming byte cap `limit` (LLP 1193 D2.2).
+pub fn read_confined(
+    root: &File,
+    relative: &Path,
+    limit: u64,
+    unavailable: &'static str,
+    invalid: &'static str,
+) -> Result<Vec<u8>> {
+    let (file, metadata) = open_confined(root, relative, unavailable, invalid)?;
+    if metadata.len() > limit {
+        return Err(refuse(invalid, format!("file exceeds {limit} byte cap")));
+    }
+    let mut bytes = Vec::with_capacity((metadata.len().min(limit)) as usize);
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
+    if bytes.len() as u64 > limit {
+        return Err(refuse(invalid, format!("file grew past {limit} byte cap")));
+    }
+    Ok(bytes)
+}
+
 pub(crate) fn read_app(path: &Path) -> Result<(Vec<u8>, Metadata)> {
     let (mut file, metadata) =
         regular(CWD, path, "toolchain.app-invalid", "toolchain.app-invalid")?;

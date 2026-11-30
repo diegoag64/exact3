@@ -444,8 +444,6 @@ pub(super) fn input_key(
         "Cargo.toml",
         "Cargo.lock",
         "rust-toolchain.toml",
-        ".cargo/config",
-        ".cargo/config.toml",
     ]));
     let mut hash = Sha256::new();
     hash.update((membership.len() as u64).to_le_bytes());
@@ -455,22 +453,10 @@ pub(super) fn input_key(
         hash.update(id);
     }
     let files = run("git", &args)?;
-    hash_files(&mut hash, workspace, &files, read)?;
-    for name in [
-        "RUSTFLAGS",
-        "CARGO_ENCODED_RUSTFLAGS",
-        "RUSTC",
-        "RUSTC_WRAPPER",
-        "RUSTC_WORKSPACE_WRAPPER",
-        "CARGO_BUILD_RUSTFLAGS",
-        "IPHONEOS_DEPLOYMENT_TARGET",
-        "CARGO_TARGET_AARCH64_APPLE_IOS_RUSTFLAGS",
-        "CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUSTFLAGS",
-    ] {
-        hash.update(name.as_bytes());
-        hash.update(std::env::var(name).unwrap_or_default().as_bytes());
-        hash.update([0]);
-    }
+    hash_files(&mut hash, workspace, &files, &read)?;
+    let env: BTreeMap<std::ffi::OsString, std::ffi::OsString> = std::env::vars_os().collect();
+    let cargo_home = cargo_home(workspace, &env);
+    hash_build_inputs(&mut hash, workspace, &env, cargo_home.as_deref(), &read)?;
     let sdk = sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;
     for identity in [
         run("cargo", &strings(&["-V"]))?,
@@ -496,6 +482,101 @@ pub(super) fn input_key(
     })
 }
 
+fn cargo_home(
+    workspace: &Path,
+    env: &BTreeMap<std::ffi::OsString, std::ffi::OsString>,
+) -> Option<PathBuf> {
+    env.get(std::ffi::OsStr::new("CARGO_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| {
+            env.get(std::ffi::OsStr::new("HOME"))
+                .map(|path| PathBuf::from(path).join(".cargo"))
+        })
+        .map(|path| workspace.join(path))
+}
+
+fn prebuilt_build_environment(name: &std::ffi::OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    catalogue::declared_build_environment(name)
+        || ([
+            "CARGO_PROFILE_",
+            "CARGO_TARGET_",
+            "CARGO_BUILD_",
+            "CARGO_CFG_",
+            "CARGO_FEATURE_",
+            "RUSTC_",
+            "RUSTFLAGS",
+            "RUSTDOCFLAGS",
+            "SOURCE_DATE_EPOCH",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "MACOSX_DEPLOYMENT_TARGET",
+            "IPHONEOS_DEPLOYMENT_TARGET",
+            "CC_",
+            "CFLAGS",
+            "AR_",
+            "CXX_",
+            "CXXFLAGS",
+            "LDFLAGS",
+        ]
+        .into_iter()
+        .any(|prefix| name.starts_with(prefix))
+            && !matches!(
+                name,
+                "CARGO_TARGET_DIR" | "CARGO_BUILD_JOBS" | "CARGO_BUILD_TARGET_DIR"
+            ))
+        || matches!(name, "RUSTC" | "CC" | "AR" | "CXX" | "CARGO_INCREMENTAL")
+}
+
+fn hash_framed(hash: &mut Sha256, bytes: &[u8]) {
+    hash.update((bytes.len() as u64).to_le_bytes());
+    hash.update(bytes);
+}
+
+fn hash_build_inputs(
+    hash: &mut Sha256,
+    workspace: &Path,
+    env: &BTreeMap<std::ffi::OsString, std::ffi::OsString>,
+    cargo_home: Option<&Path>,
+    read: impl Fn(&Path) -> std::io::Result<Vec<u8>>,
+) -> Result<()> {
+    hash_framed(hash, b"prebuilt-env-v1");
+    for (name, value) in env {
+        if prebuilt_build_environment(name) {
+            hash_framed(hash, name.as_encoded_bytes());
+            hash_framed(hash, value.as_encoded_bytes());
+        }
+    }
+    hash_framed(hash, b"prebuilt-cargo-config-v1");
+    let directories = workspace
+        .ancestors()
+        .enumerate()
+        .map(|(depth, path)| (Some(depth), path.join(".cargo")))
+        .filter(|(_, path)| cargo_home != Some(path.as_path()));
+    for (depth, directory) in directories.chain(cargo_home.map(|path| (None, path.to_path_buf()))) {
+        for file in ["config", "config.toml"] {
+            match read(&directory.join(file)) {
+                Ok(bytes) => {
+                    match depth {
+                        Some(depth) => hash_framed(hash, &(depth as u64).to_le_bytes()),
+                        None => hash_framed(hash, b"user"),
+                    }
+                    hash_framed(hash, file.as_bytes());
+                    hash_framed(hash, &bytes);
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) => {}
+                Err(error) => return Err(format!("read Cargo configuration: {error}").into()),
+            }
+        }
+    }
+    Ok(())
+}
+
 fn hash_files(
     hash: &mut Sha256,
     workspace: &Path,
@@ -509,7 +590,8 @@ fn hash_files(
             .any(|c| matches!(c.as_os_str().to_str(), Some("benches" | "target")))
             || (path.components().any(|c| c.as_os_str() == "tests")
                 && !file.starts_with("apple/tool/tests/accessibility/")
-                && file != "apple/tool/tests/images/MixedChecks.swift")
+                && file != "apple/tool/tests/images/MixedChecks.swift"
+                && file != "apple/transport/tests/bridge.rs")
             || file.ends_with("_tests.rs")
             || file.ends_with(".md")
         {

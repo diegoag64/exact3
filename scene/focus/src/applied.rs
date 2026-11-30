@@ -232,6 +232,24 @@ impl Applied {
         let (entries, branches) = self.entries.prepare(revision, &patch.gone, after);
         patch.entries = entries;
         patch.branches = branches;
+        #[cfg(exact_native)]
+        if !whole {
+            for row in revision.removals.iter().filter(|row| row.table == Table::Covered as u32) {
+                let id = row.key as u32;
+                if self.covered(id) {
+                    if let Some(key) = after(id) {
+                        patch.branches.insert(key);
+                    }
+                }
+            }
+            for row in &revision.covered {
+                if (row.whole != 0) != self.covered(row.node) {
+                    if let Some(key) = after(row.node) {
+                        patch.branches.insert(key);
+                    }
+                }
+            }
+        }
         let roots = revision
             .children
             .get(..revision.header.roots as usize)
@@ -739,6 +757,7 @@ impl Applied {
         loop {
             let flags = self.item(key)?.node.flags;
             if flags & node_flags::INERT != 0
+                || self.covered(key as u32)
                 || self.members.primary(key).is_some_and(|owner| owner.0 != key)
             {
                 return None;
@@ -766,8 +785,20 @@ impl Applied {
         self.scope_gate_work.get()[0]
     }
 
+    fn covered(&self, node: u32) -> bool {
+        #[cfg(exact_native)]
+        {
+            self.scene.row::<exact_scene::Covered>(node).is_some_and(|(row, _)| row.whole != 0)
+        }
+        #[cfg(not(exact_native))]
+        {
+            let _ = node;
+            false
+        }
+    }
+
     fn scope_inert(&self, node: u32) -> bool {
-        if !self.scene.has_authored_inert() {
+        if !self.scene.has_authored_inert() && !self.scene.has_covered() {
             return false;
         }
         #[cfg(debug_assertions)]
@@ -851,7 +882,7 @@ impl Snapshot for Applied {
             disabled: flags & flag::DISABLED != 0,
             aria_disabled: flags & node_flags::ARIA_DISABLED != 0,
             hidden: flags & node_flags::HIDDEN != 0,
-            inert: flags & node_flags::INERT != 0,
+            inert: flags & node_flags::INERT != 0 || self.covered(key as u32),
             boundary: self.entries.has(key),
             tab_index,
             nested_ranks: (flags & node_flags::SCOPE != 0).then(|| self.ranks.count(key)),

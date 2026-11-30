@@ -383,6 +383,8 @@ Run `explore-runner`'s `DoorSubject` catalogue on core and the copied comparator
 
 Keep the first divergent transition, minimized schedule and nearest passing control. Run the copied strict comparator with `EXACT_TXN_STRICT=1 cargo test -p exact-runner --lib runner::txn_refusal`. Qualification requires the separate core product run with all 29 observers, six restoration seeds and four injection sites.
 
+A plan moved to core also leaves the exact-state merge of LLP 1196 D1a, which is closed over `canonical()` in five crates of which core retires three (`runner/`, `engine/interim/` and `kernel/`), so its walks fall from `Exhaustive` to `Tested` (LLP 1196 §7, question 3).
+
 #### Engine adapter
 
 `exact-core-engine` borrows a validated format-6 plan and implements `Engine`. The build can supply generated `Links`. A delivered plan can use the dynamic reader. The current engine implements the same interface in `engine/interim`. Admission is the same for both constructors. Core node slots are exposed as nonzero scene ids. Each construction issues its own document generation, so a receipt, observation or wrapped input from another construction is refused. The scene producer encodes the core's tree and the host applies it with `Snapshot`. The plan session offers the adapter three operations on its core: constraining the roots, freezing a taken revision and settling its receipt. It does not lend the core itself.

@@ -289,6 +289,11 @@ impl Manifests {
             None => Some(2),
         }
     }
+
+    /// The recorded epoch of the newest valid manifest, or `None` when neither slot is valid.
+    pub fn epoch(&self) -> Option<Epoch> {
+        self.0.map(|(_, state)| state.epoch)
+    }
 }
 
 impl<H: Host> WebDirectory<H> {

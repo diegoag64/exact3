@@ -335,7 +335,7 @@ pub struct Totals {
 }
 
 /// A view as a frame or a report draws it.
-struct Facts {
+pub(crate) struct Facts {
     pixels: [u32; 2],
     camera: Camera,
     before: Option<Camera>,
@@ -364,7 +364,7 @@ impl Renderer {
     /// What was read of a view, refusing a simulation or a view the renderer has
     /// not read up to.
     #[inline(never)]
-    fn seat(&self, sim: &Sim, view: &View) -> (&Seat, Facts) {
+    pub(crate) fn seat(&self, sim: &Sim, view: &View) -> (&Seat, Facts) {
         let same = self.lifetime.as_ref() == Some(sim.lifetime());
         if !(same && sim.looks().serial() == self.serial) {
             crate::refusal::sim_unsynced();
@@ -610,9 +610,6 @@ impl Renderer {
         let math = self.view_math(id, &facts, phase);
         let mut w = self.writer(arena);
         let reserved = w.bytes.capacity();
-        if let Some((_, hooks)) = self.post {
-            (hooks.prepare)(self, &mut w, id, passes);
-        }
         if self.fault(RenderFault::PrepareBeforeCheck) {
             self.gpu.prepare::<MULTI>(
                 &mut w,
@@ -638,6 +635,9 @@ impl Renderer {
                     .scopes
                     .insert(ScopeKey(batch.scope));
             }
+        }
+        if let Some((_, hooks)) = self.post {
+            (hooks.prepare)(self, &mut w, id, passes);
         }
         self.gpu.prepare::<MULTI>(
             &mut w,

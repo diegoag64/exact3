@@ -23,12 +23,12 @@
 
 use super::{diagnostic, files_json, seen_files, Server, Snapshot};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 /// What a scrub's frames fold over.
 pub(super) struct Base {
     /// The digests the scrub opened on, by path.
-    files: HashMap<String, String>,
+    files: BTreeMap<String, String>,
     /// The files at those digests.
     snap: Snapshot,
     /// The app's synthetic tokens, none when its build stopped before the

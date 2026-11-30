@@ -1,0 +1,151 @@
+# LLP 1191: Compiled-once components, unified web lowering, and Contract authoring ergonomics
+
+**Type:** RFC
+**Status:** Draft, 2026-11-25
+**Systems:** `contract/syntax/`, `contract/types/`, `contract/analyze/`, `contract/lower/`, `plan/`, `runner/`, `web/`, `kernel/`, `session/verify/`
+**Governs:** `contract/lower/`, `web/src/sanitize.rs`, `web/src/chunk_api.rs`, `web/src/regions.rs`, `web/src/control.rs`, `web/src/control/emission.rs`
+**Related:** LLP 1172 (P1, P9, P11, P13, P15, P17, P18, P19), LLP 1172.005, LLP 1172.007.000, LLP 1172.011, LLP 1172.011.000, LLP 1172.013, LLP 1172.025, LLP 1177, LLP 1177.004, LLP 1177.009, LLP 1177.010, LLP 1177.017, LLP 1177.020, LLP 1177.020.000, LLP 1177.022, LLP 1177.023, LLP 1185, LLP 1185.000, LLP 1185.001, LLP 1192, LLP 1193, LLP 1194, LLP 1115
+
+## Properties
+
+| Id | Statement | Check | Status |
+|---|---|---|---|
+| `1191/compiled-once-components` | Repeated component declarations compile derives, actions, and view factories once with deduplicated small literal specializations, keeping emitted size bounded by `shared_decl_bytes + (use_count × 96) + (unique_small_tuples × 512)` across 8× scale (D1). | — | unmeasured |
+| `1191/sibling-closure-hoisting` | Emitted web route arms, loop bodies, and component factories at or above 4,096 raw UTF-8 JS bytes hoist to sibling top-level functions with body-span ratio at most 2.25 times chunk bytes (D1). | — | unmeasured |
+| `1191/single-web-control-writer` | Release and development web builds execute one emitted control runtime across Slices 3 to 6, passing 100% of non-D6 sequence pairs (`432/440`; D6's 8 reset pairs stay unbuilt per `LLP 1172.011.000 §9 D6` while Contract refuses resettable forms) and the monotonic walk ratchet in Chromium, Firefox, and WebKit (D2). | — | unmeasured |
+| `1191/split-data-regions` | `web/src/regions.rs` widens splitting to data-fetching routed apps through one explicit chunk-context interface with zero `eval` across `region-loader.js`, `region-factory.js`, and `region-press.js`, strict generated document CSP + SRI, and `LLP 1177.022 §4.3` loader work bounds (D2). | — | unmeasured |
+| `1191/single-web-sanitizer` | Shared cross-host URL-scheme admission and one web escaper (`web/src/sanitize.rs`) guard every static HTML/SVG/script/style sink and live emitted `routeHref`/`.href` write (D2). | — | unmeasured |
+| `1191/unified-test-expressions` | App and test expressions share one `contract/syntax` + `contract/types` pipeline (`LLP 1172.013 E10`), and general conditionals/operators lower cleanly with `reduce` isolated to its own bounded `Fold` opcode slice (D3). | — | unmeasured |
+
+## Summary
+
+exact3's static web target achieved a 9.4× first-visit Brotli reduction on `apps/notes` (7.25 KiB in 2 requests against exact2's 68.1 KiB in 6 requests; LLP 1177.017). Turning the strategy in `LLP 1185.001` into buildable contracts exposes three concrete gaps before M2:
+
+1. **Per-call-site component expansion and nested web closures:** `contract/syntax/src/inline/use_node.rs` recursively expands each component use and slot fill inline (`contract/syntax/src/inline.rs`), causing emitted plan and JS size to scale multiplicatively in `(component_size × call_sites × enclosing_arms)`. Multi-variant component apps in exact2 reached 33–95 MB bundles and 26–34 s post-idle V8 bytecode-flush freezes (LLP 1185.001 D1).
+2. **Fragmented web emission and narrow splitting:** `web/src/` routes control updates through four disagreeing paths (`active.rs`, `mutation.rs`, `control.rs`/`control/emission.rs`, `resource.rs`: 315/440 sequence pairs and 322/400 walk pairs agree, 14/100 text-only sequences diverge between dev and release; LLP 1172.011.000 §6, LLP 1185.001 D2). Simultaneously, `web/src/regions.rs:202-222` splits only apps with zero resources, zero mutations, zero browser commands, no `window_mode`, only scalar literal-initialized unowned/unpersisted slots, and `RenderPolicy::Request`; deferred loading executes fetched text via `eval(...)` in three files (`web/src/region-loader.js:23,35`, `web/src/region-factory.js:2`, `web/src/region-press.js:6,29,41`); `web/src/scalar_region.rs` and `web/src/regions.rs:311-341,1140` drop non-`href` URL query reactivity on cold split documents; and `web/src/props.rs:121,351,385-406`, `web/src/route-href.js:1`, and `web/src/output.rs:60` leave live `href` scheme validation and `</style>` escaping unguarded while `<` script escaping is duplicated across seven script emitters (`mode.rs`, `projection.rs`, `routes.rs`, `regions.rs`, `lowering.rs`, `mutation.rs`, `resource.rs`).
+3. **Contract and layout authoring friction:** Empirical benchmark data (`LLP 1172.013 §2`, `LLP 1185.001 D3`) concentrates failures in hand-written `routes` boilerplate (80–89% of builds), Exact-only attribute words (8 of top 11 refusals), non-general conditionals/operators, weaker test expression parsing (`E10`), and CSS defaults.
+
+This RFC specifies three buildable decisions (**D1–D3**), fixes the component instance-identity and strict-CSP module contracts, sequences changes to respect `LLP 1172.013 E9`, and pauses Layout Track B/C and `LLP 1177.022` P4–P6.
+
+## 1. Decisions (D1–D3)
+
+### D1. Compiled-once components (`LLP 1172.013 E9`), recursive instance identity, and sibling closure hoisting
+
+#### Design
+
+1. **S0 — Recursive component instance identity mapped to `model/src/protocol.rs` (owned by 1191, consumed by 1192 S1):**
+   - Define `InstanceKey` as the structured key from which the door's `Owner { parent, kind: Component, key, life }` (`model/src/protocol.rs`) is derived:
+     `InstanceKey = (parent_instance, use_or_slot_site, keyed_row_path, mount_incarnation)`, where `use_or_slot_site` is a stable declaration-level identity (`LLP 1172.013 E13`).
+   - `InstanceKey::owner_key` derives `Owner.key` via a length-prefixed 64-bit non-cryptographic digest (FNV-1a + SplitMix64) over `(parent_instance, use_or_slot_site, keyed_row_path, mount_incarnation)` (`contract/syntax/src/inline.rs:12`), preventing tuple-boundary aliasing (such as `["a","bc"]` vs. `["ab","c"]`); as with any 64-bit digest, a hash collision on identical `(parent, kind)` reuses the live owner.
+   - **All five `LLP 1172.005 E11` lifetimes preserved:**
+     - `Active`: delivers completions normally.
+     - `HiddenKept`: hidden offscreen but retained; delivers completions according to its owner policy.
+     - `HiddenPaused`: **holds queued completions unconsumed at the carrier** (`OwnerPaused`) for delivery on resume — pausing NEVER cancels or retires continuation authority.
+     - `Inactive`: cancels live UI-owned completions at the transition (`OwnerInactive` while inactive; cancelled completions stay `Cancelled` and cannot revive even if the owner later reactivates to `Active`).
+     - `Retired`: irreversible end of the mount incarnation (`OwnerGone`).
+   - Durable operations (`LLP 1185.000 D4.2`, `LLP 1192 D1`) remain owned by the account partition rather than the component mount. Hot reload preserves instance state only when `(parent_instance, use_or_slot_site, keyed_row_path)` and declared local-slot types match. Seed pause/resume, retire-before-delivery, and repeated slot-fill aliasing tests in S0.
+2. **Compiled-once `ComponentDef` IR across `contract/lower`, `plan/`, `runner/`, and Lean (`LLP 1172.013 E1`):**
+   - Keep component boundaries intact past `contract/types` into `contract/lower`, adding a `ComponentDef` table to `plan/tables/format.json` (reusing existing `LoadParam`/`LoadLocal` frame-relative addressing where possible; any new call-frame opcode is accounted for explicitly under `LLP 1172.013 E1`'s Lean semantics budget):
+     - **Derives:** compiled once against explicit prop-slot and local-slot frame offsets (lowering onto `derives` rows per `LLP 1172.013` step 3).
+     - **Actions:** compiled once and dispatched by `(component_id, instance_frame, action_id)` with typed argument checks.
+     - **View template / mount factory:** compiled once, receiving prop getters and **lexical slot-fill thunks** for `Node::Children`. Inside `Each` loops, the thunk captures `(enclosing_row_key, slot_site)` into `InstanceKey` so repeated slot fills never alias state.
+   - **Deduplicated small literal specialization (P11):** Compile-time literal enum or boolean props (`variant="primary"`, `disabled=true`) specialize ONLY when the folded body is ≤ **512 raw emitted UTF-8 JS bytes** AND strictly smaller than the unspecialized call stub; equal `(component_id, literal_prop_tuple)` sites share **one** deduplicated specialized body. Whole-program dead-arm pruning runs ONLY during release bundle emission (never during standalone component tests or <20 ms dev incremental re-checks).
+   - **Sequencing (`LLP 1172.013 E9`):** **S0** fixes `InstanceKey` → **S4a** lands compiled-once derives/actions/views + sibling hoisting → **S4b** lands plan owner columns and component-owned resources/mutations (coupled to `LLP 1192 S1` and `LLP 1185.000 D4.2`) → **S5b** lands syntax/spelling cuts only after owner columns exist.
+3. **Explicit chunk-context interface and sibling top-level hoisting in `web/`:**
+   - Define the chunk runtime context interface first (`web/src/chunk_api.rs`, `LLP 1177.010 W3`): every route view builder, `for` item factory, component mount factory, and split template chunk exports a plain ES module function receiving one explicit compact context handle `(s, p)` (session/runtime handle, props/frame) — never evaluating inside a continuation's lexical scope.
+   - Any emitted view builder, loop body, or component factory at or above **4,096 raw emitted UTF-8 JS bytes** MUST emit as a sibling top-level function inside its chunk module.
+   - Enforce a per-chunk body-span ratchet (`sum(nested_function_body_spans) ≤ 2.25 × chunk_utf8_bytes`, generalizing `LLP 1172.011 §1a`), with V8 post-idle route switch ≤ 50 ms on mobile-profile Chromium recorded alongside the counts.
+4. **Shared cross-host validation:**
+   - Numeric template expressions (including computed `line-height`), percentage `scroll-padding` (resolved against the scrollport), and URL-scheme admission validate through one shared admission table across web and native (`LLP 1172.013 E6`, P11, P15).
+
+#### Measure and W10 cost law
+
+- **Differential equivalence oracle (W1/W7):** Compile every app in the corpus **both ways** (expanded inline vs. compiled-once `ComponentDef`) and verify 100% identical published revisions across Rust VM, emitted web JS, and Lean semantics; retain a seeded frame-offset fault that the differential check refuses.
+- **W10 scaling law:** Over a 7-variant component fixture at **50 vs. 400 uses (8×)** and a **6 vs. 48 route app (8×)**, assert `unique_compiled_bodies == declared_components`, `nested_closures_ge_4096_bytes == 0`, and `emitted_js_bytes ≤ shared_decl_bytes + (use_count × 96) + (unique_small_tuples × 512)`. Retain a seeded over-specialization fault that fails the check.
+
+---
+
+### D2. Unified web control runtime (Slices 3–6), data-app region splitting without `eval`, and single-sink sanitization
+
+#### Design
+
+1. **Complete `LLP 1172.011.000` Slices 3–6 on one control writer (`web/src/control.rs` + `web/src/control/emission.rs`):**
+   - **Slice 3:** Route release direct scalar text pages and development/transactional text-only pages through one record-and-three-moments writer, eliminating the 14/100 release/dev divergences and removing per-visit dev row rewrites.
+   - **Slice 4:** Add a real resource-reply fixture to `web/tests/controls/model/emitted.mjs` and migrate `web/src/resource.rs` onto the same four entry points. Until it has them, a resource page with a field that writes is published by the row patcher (`LLP 1172.011.000` §6).
+   - **Linked by use (`P9`):** A page links the writer only when one of its controls writes (`LLP 1172.011.000` §7). A page with none links no writer.
+   - **Slice 5:** Land pre-activation input delivery (`D1`, `D11`, `D12` in `LLP 1172.011.000`) in document order (focused field last, composition hold preserved).
+   - **Slice 6:** Land the single closed-door check (`D8`: mounted, enabled, active pane) and subtree removal cleanup (`C9`), deleting all direct `value`/`checked`/`selectedIndex` writes outside `web/src/control.rs` and `web/src/control/emission.rs`.
+   - **Browser + composition qualification:** Run `web/tests/controls/model/{platform,emitted}.mjs` and `web/tests/control-returns-browser.test.mjs` across **Chromium, Firefox, and Safari/WebKit** with composition, cancellation, deferred publication, and `pageshow` restoration; Slice 6 closes at **432/440 non-D6 sequence pairs** (100% of authored-reachable sequences; D6's 8 form-reset pairs remain explicitly unbuilt per `LLP 1172.011.000 §9 D6 & §10` while Contract refuses resettable forms) and monotonic `agree.json` walk coverage (`0` lost pairs; promoting `held` rows per `LLP 1172.011.000 §10` only where real browsers exhibit them).
+2. **Covered-pane projection (`LLP 1172.007.000 I33, §5`) and cold split query reactivity:**
+   - **Single pane paint sheet:** Paint follows `shown` exclusively via the split sheet (`web/src/route_split.rs:110-129`: `[data-route-top=false]{visibility:hidden}` with the wide-width `[data-route-list]{visibility:visible}` reveal), keeping covered panes in layout so `route-retained-scroll.js` preserves scroll position without `hidden` / `display: none`. Do **not** key visibility suppression on bare `[inert]` (`web/src/output.rs:9` `COVERING_CSS`), because a wide split list under a modal is `shown && inert` (`web/src/route-split.js:46-50`): `inert` governs interactivity and accessibility exposure only, `top` governs route metadata. Close any remaining failing `apps/notes` history/focus tests verified against this commit (narrow/wide, modal-over-split, resize, Back/Forward).
+   - **Cold split query reactivity (`web/src/regions.rs:311-317,330-341,1140` and `web/src/scalar_region.rs`):** Treat **any** visible URL binding (not only `PropId::Href`) as a router dependency, and emit `routeURL(location.pathname+location.search, true)` whenever a cold document reads URL inputs (including when a slot script is present). Verify with a cold-entry vs. monolithic differential covering `/?q=hi`, `/?q=a=b`, and malformed percent-encoding `/?utm=%ZZ`.
+3. **Widen `web/src/regions.rs` splitting (`LLP 1172.011 E15`) and retire all `eval` calls:**
+   - Widen `regions.rs::eligible` (`:202-222`) past its current exclusions (resources, mutations, browser commands, `window_mode`, non-scalar `List`/`Record`/`Option` slots, non-literal slot initializers, non-`Request` policies) on the current route-grouping model (without pre-deciding `LLP 1177.022 §9`'s trial rules, and pausing `LLP 1177.022` P4–P6 adaptive planners). Partition routed data apps into: (1) inline cold entry boot + pre-activation queue (`LLP 1177.022 §4.4`, `I2`), (2) content-hashed shared document-control runtime chunk (`r-<hash>.mjs`: router, control, resource/mutation transport, shared component factories; `LLP 1192`'s Worker 1 and Worker 2 own actors/collections separately), and (3) per-route template chunks (`t-<route>-<hash>.mjs`) using `chunk_api` `(s, p)`.
+   - **One cross-browser strict-CSP + SRI loading profile (`LLP 1177.022 I8`, `LLP 1177.023 §5.6`):**
+     - Delete `eval(...)` from **all three** files (`web/src/region-loader.js:23,35`, `web/src/region-factory.js:2`, `web/src/region-press.js:6,29,41`).
+     - **Document scripts (`script-src`):** Emit `script-src 'self' 'sha256-<boot>'` (zero `'unsafe-inline'`, zero `'unsafe-eval'`, zero `blob:` in `script-src`; add `'wasm-unsafe-eval'` **only** when Wasm drawing or `LLP 1192` Worker 2 Wasm is linked). Authenticate the cold entry route's module graph via static `<link rel="modulepreload" integrity="sha256-...">` entries in `<head>` (keeping per-document bytes O(entry route), never listing unvisited routes), and authenticate dynamically navigated route chunks via signed/manifest-pinned SHA-256 digests verified before mounting, bound to the publication generation (`LLP 1193 D1`).
+     - **Verified workers (`worker-src`):** Preserve decided `LLP 1177.023 §5.6` and `web/src/drawing-transport.js:1`: when a drawing or data worker is linked, emit `worker-src blob:` so pre-fetched, SHA-256-verified self-contained worker bytes execute through a verified `blob:` URL (adding tampered-worker-script seeds to CSP qualification across Chromium, Firefox, and Safari/WebKit).
+     - Retain chunk-fetch retry eviction (`LLP 1177.022 I1`) on the ES module loader with a negative retry test, and enforce `LLP 1177.022 §4.3`'s `2r + e + 2m` loader work law at 8, 64, and 512 units.
+   - **Standard semantic prose and same-origin fetches:** Admit `p`, `ul`, `ol`, `li`, `blockquote`, `strong`, `em` and relative same-origin fetches cleanly for web sites (`LLP 1185.001 D2`).
+4. **Cross-host URL-scheme admission + single web sanitizer (`web/src/sanitize.rs`):**
+   - Put URL-scheme admission in the shared cross-host admission table (P11/P15): **reject any Unicode control character (`Cc`) and trim leading/trailing ASCII spaces (`U+0020`), then ASCII-case-fold** before comparing. Allow relative `/`, `?`, `#`, `http:`, `https:`, `mailto:`, `tel:`, and declared app custom schemes. **Unconditionally refuse `javascript:` and `vbscript:` even if declared as custom schemes.** Reject `data:` on `href`/`src` except the existing strict image `data:` allow-list on image `src` (keeping `output.rs:60`'s static `<link rel="icon" href="data:,">` as a constant literal outside author sinks; noting `apple/swift/Href.swift` is a separate native sink).
+   - Consolidate all web HTML/SVG/script/style escaping (`</`, `<!--`, `-->`, `<script`, `</style`, raw `<` — deduplicating the seven script emitters and fixing `output.rs:60`) AND emit a runtime `routeHref` / live `.href` scheme guard (`web/src/route-href.js`, `web/src/props.rs:121,351,385-406`) inside `web/src/sanitize.rs`, backed by a publisher lint test asserting zero unguarded writes to `.href`, `<script>`, or `<style>`.
+
+---
+
+### D3. High-leverage Contract authoring cuts, test-grammar unification, and Layout Track A
+
+#### Design
+
+1. **S5a — Unified app/test expression grammar (`LLP 1172.013 E10`) and general forms:**
+   - Route test `expect`, `wait`, and `LLP 1194`'s `matching <expr>` through `contract/syntax` and `contract/types`'s app expression pipeline so list literals, `!=`, indexing, and derives work identically in apps and tests.
+   - Admit conditionals uniformly in handler (`press=(c ? a : b)`, lifting `contract/analyze/src/lib.rs:693`), optional-attribute (`undefined` unsets), and `class` positions; admit `??`, `.some`, `.every`, `abs`, `pow`, `range(a, b)`, default prop values, compile-time CSS template shorthands, and `then` failure arms (`E11`, lowering onto the existing `change` task per `LLP 1172.013` step 7 with zero new VM opcodes).
+   - Isolate general **`reduce(xs, init, (acc, x) => body)`** into a dedicated bounded `Fold` VM opcode slice (`plan/tables/format.json` + Rust VM + web JS emitter + Lean `semantics/`), since the VM enforces forward-only jumps (`CodeError::BadJump`, `plan/src/lib.rs:352-356`).
+2. **S5b — Derived `routes` lowering (`LLP 1172.013` step 6) and vocabulary cuts (sequenced AFTER S4b owner columns per E9):**
+   - Lower `routes nav` rows directly into typed destinations, entries, outlets, and presentations in `exact-scene` and `web/src/routes.rs`, retiring hand-written `navigationKey`/`navigationBack`/`stack(nav)` boilerplate via `exact fix`.
+   - Return `appearance` to CSS's meaning; move grouped-list styling to one semantic attribute; retire Exact-only attribute aliases toward the 60-word target.
+   - Timebox the `LLP 1172.013` step 16 lossless incremental compiler spine spike to 5 days; target step 4's single admission table on it if it matches the 60-app corpus at < 20 ms incremental re-check with byte-exact round trip, else refactor behind a private checking crate. Keep `LLP 1177.009` single-source Rust/JS/Lean generation scoped to **static tables** only.
+3. **S5c — Layout Track A (`LLP 1177.020`) trial (independent of grammar gates; Track B/C paused):**
+   - Run the controlled Track A study using a **starter reset sheet first** (`box-sizing: border-box` plus `min-width/height: 0` on non-text, non-replaced flex/grid items preserving platform control floors, keeping CSS `content-box` parity oracles untouched during evaluation). Ship logical insets (`inset-block-*`, `inset-inline-*`), `subgrid`, container queries, and compiler warnings for `border-width` without `border-style` and `repeat(N, 1fr)` image overflow hazards. Pause Track B/C unless Track A scores below 85% and attribution implicates CSS's layout model.
+
+## 2. Implementation order and ceilings (`LLP 1177.010`)
+
+New directories add `pieces.toml` rows and update `**Governs:**` in the commit that creates them. Every slice begins with a failing check and seeded fault (W1/W6):
+
+| Slice | Deliverable | Primary crates & W2 ceiling | Exit gate & W10 count law |
+|---|---|---|---|
+| **S0** | `InstanceKey` interface mapping to `model/src/protocol.rs` `Owner` + all 5 `E11` lifetimes (owned here; consumed by `1192 S1`) | `model/`, `engine/api/` (≤ 150 lines) | Seeded pause/resume, retire-before-delivery, and slot-fill aliasing tests fail before and pass after |
+| **S1** | Cross-host scheme table + `web/src/sanitize.rs` (≤ 250 lines) + `routeHref` guard + `route_split.rs` pane paint isolation + cold split query fixes (`regions.rs`, `scalar_region.rs`) | `contract/types/`, `web/` (`sanitize.rs` ≤ 250 lines) | Seeded ` JAVASCRIPT:`, `javascript:`-as-custom-scheme, SVG `<use href>`, `</style>`, and modal-over-split inert-visible tests pass; cold vs. monolithic query diff green; `apps/hello` byte-identical |
+| **S2** | `LLP 1172.011.000` Slices 3–6 on single control writer (`web/src/control.rs`, `web/src/control/emission.rs`) + 3-browser + composition matrix | `web/` (legacy writers deleted, W5) | 432/440 non-D6 sequence pairs (100% of authored-reachable sequences per `LLP 1172.011.000 §9 D6`) + monotonic walk ratchet (`0` lost) + 3-browser Chromium/Firefox/WebKit qualification; zero direct control writes outside `control.rs`/`control/emission.rs` |
+| **S3** | `web/src/chunk_api.rs` (≤ 180 lines, W3) + widen `regions.rs` splitting to data apps + retire all 3 `eval` files + document `script-src` hash/`modulepreload` SRI + `worker-src blob:` | `web/` (`chunk_api.rs` ≤ 180 lines) | Zero `eval`/`Function`/`blob:` in `script-src`; CSP + tampered-chunk + tampered-worker seeds green in 3 browsers; chunk retry test green; W10 (`LLP 1177.022 §4.3` `2r + e + 2m` at 8, 64, 512 units) |
+| **S4a** | `ComponentDef` IR (`plan/`, `runner/`, `contract/lower/`, Lean `semantics/`) + sibling hoisting (≥ 4,096 B) + cross-host style validation | `contract/lower/`, `plan/`, `runner/`, `web/` (≤ 650 lines) | Expanded vs. compiled-once differential 100% green + seeded frame-offset fault caught; W10 at 50 vs. 400 uses & 6 vs. 48 routes: `emitted ≤ decl + 96×uses + 512×tuples`, `nested_ge_4096 == 0`, seeded over-specialization fails; body-span ≤ 2.25× |
+| **S4b** | Plan owner columns + component-owned resources/mutations (`E9`, coupled to `LLP 1192 S1` & `1185.000 D4.2`) | `plan/`, `runner/`, `engine/api/`, `contract/lower/` (≤ 500 lines) | Component-owned resource/mutation lifecycle & cancel-on-unmount explorer passes; standalone `exact test components/Card.contract` green |
+| **S5a** | Unified app/test expression grammar (`E10`) + general conditionals/operators + `then` failure arm (zero new VM opcodes) + separate bounded `Fold` (`reduce`) opcode commit | `contract/`, `plan/`, `runner/`, `session/verify/` (net ≤ 450 lines) | App/test expression parity suite green (unblocking `LLP 1194` `matching <expr>`); bounded `Fold` difftest + Lean semantics green |
+| **S5b** | Derived `routes` lowering + vocabulary cuts (after S4b) + timeboxed 5-day compiler-spine spike | `contract/`, `scene/`, `web/` | `exact fix` migrates corpus routes with 100% behavioral parity; spike decision recorded |
+| **S5c** | Layout Track A starter-reset trial + logical insets/`subgrid`/container queries + CSS warnings | `contract/analyze/`, `kernel/`, `trials/` | Controlled Track A report recorded with error attribution; Track B/C paused unless gate triggers |
+
+## 3. Amendments and cross-RFC couplings
+
+- **Relationship to `LLP 1185.001`:** Turns `LLP 1185.001` D1–D3 into concrete buildable contracts.
+- **Sibling amendments (landed with each governing slice):**
+  - `LLP 1172.011 §1a`: generalizes body-span ratchet (`≤ 2.25×`) from mount scripts to every emitted chunk module.
+  - `LLP 1172.011 E15` & `LLP 1177.022`: widens data-app splitting under `§4.3` loader work bounds and formally pauses P4–P6 until static ratchets pass.
+  - `LLP 1172.013 E9`: binds `InstanceKey` to `model/src/protocol.rs` `Owner` across all five `E11` lifetimes and sequences S0 → S4a → S4b → S5b.
+  - `LLP 1177.020`: formally pauses Track B/C pending S5c Track A attribution.
+- **Cross-RFC couplings:**
+  - `LLP 1192 D1–D2`: consumes S0's `InstanceKey`/`Owner` schema, separates document runtime (`r-<hash>.mjs`) from Worker 1/Worker 2, and shares `worker-src blob:` (`LLP 1177.023 §5.6`) + conditional `'wasm-unsafe-eval'`.
+  - `LLP 1193 D1, D3`: chunk SRI manifests bind to `trust/` publication generations; dev-only web control diagnostics sit inside development link units.
+  - `LLP 1194 D1, D3`: S5a unblocks `exact test` `matching <expr>`; S5b route lowering and `1194 S4` safe-area side tables land independently under `LLP 1185.000 D1`.
+
+## 4. Not proposed
+
+- Returning the web to a Wasm UI runtime or drawing web pages through Ink (`LLP 1172.011`).
+- Shipping Track B/C custom layout solvers before Track A reports (`LLP 1185.001 D3`).
+- Re-introducing Exact-only layout shorthands (`LLP 1177.020.000`) or `blob:` document scripts in `script-src`.
+- Building `LLP 1177.022` P4–P6 adaptive delivery planners before static data-app splitting passes all ratchets.
+- Changing Contract's default CSS box model before Track A completes.
+- Adding a second frontend surface before M2 (`LLP 1172.013` step 13 remains post-M2).
+
+## 5. Open questions
+
+1. **Compiler-spine landing target:** After the 5-day S5b spike reports, if it clears the 60-app parity and < 20 ms incremental gates, should step 4's single admission table migrate onto it immediately in M2 or after the M2 shop app ships?

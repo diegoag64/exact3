@@ -264,6 +264,14 @@ impl<'a> Layout<'a> {
         for field in file.shapes.iter().flat_map(|s| &s.fields) {
             self.ty(&field.ty);
         }
+        for field in file
+            .enums
+            .iter()
+            .flat_map(|e| &e.variants)
+            .flat_map(|v| &v.fields)
+        {
+            self.ty(&field.ty);
+        }
         for function in &file.fns {
             self.ty(&function.ret);
             for ty in function.params.iter().filter_map(|p| p.ty.as_ref()) {
@@ -411,7 +419,7 @@ impl<'a> Layout<'a> {
         let start = self.position(ty.span()).unwrap();
         match ty {
             TypeExpr::Named(..) => start + 1,
-            TypeExpr::Enum(..) => {
+            TypeExpr::Enum(..) | TypeExpr::Id(..) => {
                 self.type_angles.insert(self.tokens[start + 1].span);
                 let end = (start + 2..self.tokens.len())
                     .find(|&i| self.tokens[i].kind == TokenKind::Punct(">"))

@@ -14,6 +14,64 @@ final class OpenPresentation {
   }
 }
 
+/// Sizes the opening scene before `exact_session_open`: routed plans probe a navigation controller's
+/// safe area so the first layout matches the mounted navigation bar, while flat plans use bounds.
+func sizeOpeningScene(_ host: SessionView) throws {
+  guard let url = Bundle.main.url(forResource: "hello", withExtension: "plan") else {
+    throw NSError(domain: "embed a compiled plan; rebuild the bundle", code: 1)
+  }
+  var size = host.bounds.size
+  if try Data(contentsOf: url).withUnsafeBytes({
+    exact_host_routes($0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+  }) {
+    let probe = UINavigationController(rootViewController: UIViewController())
+    if let owner = host.window?.rootViewController {
+      owner.addChild(probe)
+      host.addSubview(probe.view)
+      probe.view.frame = host.bounds
+      probe.didMove(toParent: owner)
+      probe.view.layoutIfNeeded()
+    }
+    size = probe.topViewController!.view.safeAreaLayoutGuide.layoutFrame.size
+    probe.willMove(toParent: nil)
+    probe.view.removeFromSuperview()
+    probe.removeFromParent()
+  }
+  host.viewport = size
+  guard let session = host.session,
+    exact_session_resize(session, Float(size.width), Float(size.height), host.font)
+  else { throw NSError(domain: host.sessionError(), code: 1) }
+}
+
+extension SessionView {
+  /// Interactive human launch on the prebuilt resident host (LLP 1199 D3): sizes the opening
+  /// scene, opens the location, enables host presentation, lends the live wall clock after open,
+  /// and presents the first frame.
+  func openInteractive(_ location: String) {
+    guard let session = session else { return }
+    do { try sizeOpeningScene(self) } catch {
+      refuse(String(describing: error))
+      return
+    }
+    let bytes = Array(location.utf8)
+    guard bytes.withUnsafeBufferPointer({ exact_session_open(session, $0.baseAddress, $0.count) })
+    else {
+      refuse(sessionError())
+      return
+    }
+    if let error = prepareOpeningViewport() {
+      refuse(error)
+      return
+    }
+    hostStarted = true
+    if !wake.live {
+      guard exact_session_live_clock(session, { hostNow() }) else { return refuse(sessionError()) }
+      wake.live = true
+    }
+    take()
+  }
+}
+
 final class HostListener {
   let host: SessionView
   let state = exact_host_create()!
@@ -32,30 +90,7 @@ final class HostListener {
   #endif
   init(_ host: SessionView, _ path: String) throws {
     self.host = host
-    // Open at the first scene's content: a routed plan's navigation, measured before it has a route, else the bounds.
-    guard let url = Bundle.main.url(forResource: "hello", withExtension: "plan") else {
-      throw NSError(domain: "embed a compiled plan; rebuild the bundle", code: 1)
-    }
-    var size = host.bounds.size
-    if try Data(contentsOf: url).withUnsafeBytes({
-      exact_host_routes($0.bindMemory(to: UInt8.self).baseAddress, $0.count)
-    }) {
-      let probe = UINavigationController(rootViewController: UIViewController())
-      if let owner = host.window?.rootViewController {
-        owner.addChild(probe)
-        host.addSubview(probe.view)
-        probe.view.frame = host.bounds
-        probe.didMove(toParent: owner)
-        probe.view.layoutIfNeeded()
-      }
-      size = probe.topViewController!.view.safeAreaLayoutGuide.layoutFrame.size
-      probe.willMove(toParent: nil)
-      probe.view.removeFromSuperview()
-      probe.removeFromParent()
-    }
-    host.viewport = size
-    guard exact_session_resize(host.session!, Float(size.width), Float(size.height), host.font)
-    else { throw NSError(domain: host.sessionError(), code: 1) }
+    try sizeOpeningScene(host)
     server = socket(AF_UNIX, SOCK_STREAM, 0)
     guard server >= 0 else { throw NSError(domain: "create listener socket", code: Int(errno)) }
     var address = sockaddr_un()

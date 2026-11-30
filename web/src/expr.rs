@@ -1291,15 +1291,19 @@ fn lower_checked(
                     })
                 }
                 Opcode::Refresh => {
-                    let effect =
-                        match (transactional, scope.guarded_resource || guarded(plan, None)) {
-                            (true, _) => format!("forced.add({id});"),
-                            _ if !statements.is_empty() => {
-                                return Err("resource action has several effects".into())
-                            }
-                            (false, true) => format!("refresh({id},true);"),
-                            (false, false) => format!("ask({id},true);"),
-                        };
+                    let effect = match (
+                        transactional,
+                        scope.guarded_resource
+                            || guarded(plan, None)
+                            || crate::mutation::can_cycle_gates(plan),
+                    ) {
+                        (true, _) => format!("forced.add({id});"),
+                        _ if !statements.is_empty() => {
+                            return Err("resource action has several effects".into())
+                        }
+                        (false, true) => format!("refresh({id},true);"),
+                        (false, false) => format!("ask({id},true);"),
+                    };
                     statements.push_str(&effect);
                     None
                 }

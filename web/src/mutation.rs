@@ -224,13 +224,16 @@ pub(crate) fn script(
         js.push_str(&cold.prelude);
     }
     if routed {
-        let cover = crate::output::covering_script_if(crate::routes::joined(plan) && !page.covered);
+        let split_active = census.fragment.is_none() && crate::routes::split::selected(plan);
+        let cover = crate::output::covering_script_if(
+            crate::routes::joined(plan) && !page.covered && !split_active,
+        );
         if census.split_regions && !cover.is_empty() {
             page.region_edits.push(Edit::covering(js.len(), &cover));
         }
         js.push_str(&cover);
         if !launch {
-            js.push_str(&crate::routes::prelude(plan, true));
+            js.push_str(&crate::routes::prelude(plan, true, split_active));
         }
         let session = crate::routes::session(
             plan,
@@ -368,7 +371,6 @@ pub(crate) fn script(
     let head_helpers = plan.facts.expr_helpers.take();
     census.mode_children = false;
     census.list_windows = Default::default();
-    census.window_drafts = false;
     let view = view(plan, None, None, census, instances);
     page.view_helpers = plan.facts.expr_helpers.get();
     plan.facts
@@ -586,11 +588,11 @@ pub(crate) fn script(
     };
     let inert = if crate::routes::joined(plan) {
         if controls.change {
-            "if(node.inert!==!!row.inert){node.inert=!!row.inert;if(node.inert)controlInside(node,controlEnd);}"
+            "if(row.inert!==undefined){const inert=!!row.inert||row.attrs.inert==='';if(node.inert!==inert){node.inert=inert;if(node.inert)controlInside(node,controlEnd);}}"
         } else if plan.facts.binding_graph.get() {
-            "if(node.inert!==!!row.inert)node.inert=!!row.inert;"
+            "if(row.inert!==undefined){const inert=!!row.inert||row.attrs.inert==='';if(node.inert!==inert)node.inert=inert;}"
         } else {
-            "node.inert=!!row.inert;"
+            "if(row.inert!==undefined)node.inert=!!row.inert||row.attrs.inert==='';"
         }
     } else {
         ""
@@ -615,15 +617,15 @@ pub(crate) fn script(
         region.kind == exact_plan::RegionKind::When
             && crate::active::reads_state(plan, region.subject)
     });
-    let mut row_hooks = controls.rows(&remove_tree, conditional);
+    // A viewport list places rows through its own cursor, which the stable
+    // placement of a focused row does not know.
+    let stable = conditional && !crate::viewport_list::enabled(plan);
+    let mut row_hooks = controls.rows(&remove_tree, stable);
     if focus {
         row_hooks.record.push_str("rememberFocusRow(node,row);");
     }
     row_hooks.window_rows = census.list_windows.enabled();
     row_hooks.window_items = census.list_windows.patch_items;
-    if census.window_drafts {
-        row_hooks.attrs = crate::control_emission::window_draft_binding();
-    }
     row_hooks.window_reach = census.list_windows.reach;
     row_hooks.window_measured_reach = (
         census.list_windows.measured_reach,
@@ -692,21 +694,6 @@ pub(crate) fn script(
         .attrs
         .insert_str(0, crate::bindings::data_attr_step(plan));
     row_hooks.settle_cancelled_input = !routed;
-    row_hooks.input_editor = authored
-        .unwrap_or(plan)
-        .handlers
-        .iter()
-        .any(|handler| handler.event == exact_plan::EventKind::Input);
-    row_hooks.unbound_input = plan.view_nodes().any(|(_, node)| {
-        node.node_type == exact_kernel::NodeType::TextInput as u8
-            && (node.handlers.len == 0
-                || !multi
-                    && !node
-                        .handlers
-                        .iter()
-                        .any(|id| events::extended(plan.handler(id).event)))
-            && !crate::projection::nodes::supplies_value(plan, &node)
-    });
     row_hooks.unbound_multi_input = !routed
         && multi
         && plan.view_nodes().any(|(_, node)| {
@@ -764,11 +751,16 @@ pub(crate) fn script(
             "r.contains(node)&&!node._retired&&node._press?",
         )?;
         let anchor = "if(row.text!==undefined){";
+        let drop_child = if row_hooks.control_dispatch.is_some() {
+            "controlDrop(child);"
+        } else {
+            ""
+        };
         events::replace_once(
             &dom,
             anchor,
             &format!(
-                "{anchor}if(node.firstElementChild){{for(const child of node.children)retireEvents(child);node.textContent='';node._text=null;node._rows=null;}}"
+                "{anchor}if(node.firstElementChild){{for(const child of node.children){{{drop_child}retireEvents(child);}}node.textContent='';node._text=null;node._rows=null;}}"
             ),
         )?
     } else {
@@ -877,19 +869,20 @@ pub(crate) fn script(
             ("[]".into(), "{}".into())
         } else {
             (
-                serde_json::to_string(&census.sites)
-                    .unwrap()
-                    .replace('<', "\\u003c"),
-                serde_json::to_string(&census.styles)
-                    .unwrap()
-                    .replace('<', "\\u003c"),
+                crate::sanitize::escape_inline_script(
+                    &serde_json::to_string(&census.sites).unwrap(),
+                ),
+                crate::sanitize::escape_inline_script(
+                    &serde_json::to_string(&census.styles).unwrap(),
+                ),
             )
         };
+        let targets = crate::sanitize::escape_inline_script(&targets.to_string());
+        let state_schema =
+            crate::sanitize::escape_inline_script(&serde_json::to_string(&state_schema).unwrap());
         js.push_str(&format!(
-            "const hostSlots={},hostTargets={targets},hostStateSchema={state_schema:?};",
-            serde_json::to_string(&held)
-                .unwrap()
-                .replace('<', "\\u003c"),
+            "const hostSlots={},hostTargets={targets},hostStateSchema={state_schema};",
+            crate::sanitize::escape_inline_script(&serde_json::to_string(&held).unwrap()),
         ));
         let start = js.len();
         js.push_str(&format!("let hostSites={sites};const hostStyles={styles};"));
@@ -924,7 +917,7 @@ pub(crate) fn script(
             .collect::<std::collections::BTreeMap<_, _>>();
         js.push_str(&format!(
             "const hostStyleSchema={};",
-            serde_json::json!(schema)
+            crate::sanitize::escape_inline_script(&serde_json::json!(schema).to_string())
         ));
         js.push_str(if routed {
             "const hostURL=()=>routeTop()[2];function hostOpen(raw){let url;try{url=routeURL(raw,true).url;}catch(error){return {Err:error};}const result=turn(()=>{nav=routeMove(hostApplied?'go':'open',nav,url);});if(result==='CommitRefused')throw turn.error;return {Ok:url};}"
@@ -952,6 +945,7 @@ pub(crate) fn script(
         js.push_str("document.currentScript.remove();");
     }
     let adopt = js.len();
+    let early_controls = controls.activates_early();
     if startup {
         crate::routes::requests::startup_activation(
             &mut js,
@@ -959,6 +953,7 @@ pub(crate) fn script(
             development,
             !crate::route_scroll::scroll_kinds(plan).is_empty(),
             restore_controls,
+            early_controls,
         );
     } else {
         if !boot_validation.is_empty() {
@@ -968,13 +963,26 @@ pub(crate) fn script(
         }
         js.push_str("adopt(r,view());");
         if development {
-            js.push_str("if(!globalThis.exactSessionCold)");
+            js.push_str(if early_controls {
+                "if(!globalThis.exactSessionCold){"
+            } else {
+                "if(!globalThis.exactSessionCold)"
+            });
         }
         js.push_str(if platform {
-            "platformFirst();r._viewportReveal?.();})();</script>"
+            "platformFirst();r._viewportReveal?.();"
         } else {
-            "turn(()=>{});})();</script>"
+            "turn(()=>{});"
         });
+        if early_controls {
+            js.push_str("controlActivate();");
+            if development {
+                js.push_str("}else{");
+                js.push_str(crate::control::COLD_MODELS);
+                js.push('}');
+            }
+        }
+        js.push_str("})();</script>");
     }
     let tail_length = js.len();
     page.viewport_activation = platform;
@@ -1003,7 +1011,9 @@ pub(crate) fn script(
     if let Some(cold) = &plan.facts.cold_region {
         if plan.facts.route_href.get() {
             if !cold.has_url {
-                head.push_str(&crate::routes::prelude(plan, false));
+                let split_active =
+                    census.fragment.is_none() && crate::routes::split::selected(plan);
+                head.push_str(&crate::routes::prelude(plan, false, split_active));
             }
             head.push_str(&crate::routes::href_helper(plan)?);
         }
@@ -1038,7 +1048,11 @@ pub(crate) fn script(
         }
         page.region_edits.push(Edit::at(
             end - (tail_length - adopt),
-            "adopt(r,view());turn(()=>{});",
+            if early_controls {
+                "adopt(r,view());turn(()=>{});controlActivate();"
+            } else {
+                "adopt(r,view());turn(()=>{});"
+            },
             None,
         ));
     }
@@ -1095,6 +1109,10 @@ pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String
         }
     ))
 }
+
+#[path = "mutation_gates.rs"]
+mod gates;
+pub(crate) use gates::{can_cycle_gates, guard_gates, guarded};
 
 fn late_checkpoint(template: &str, late: bool) -> Checked<String> {
     let (save, restore) = if late {

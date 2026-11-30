@@ -140,7 +140,7 @@ fn a_reload_during_preparation_refuses_both_edits_on_the_replacement() {
     }
 }
 fn state(running: &mut Running) -> Value {
-    running.probe("(()=>{const h=document.body.sessionHost;return [h.frame().url,h.texts('title'),h.frame().requests,h.state({paths:['draft','draftOf'],schema:h.stateSchema}),document.activeElement?.dataset.testid];})()")
+    running.probe("(()=>{const h=document.body.sessionHost;return [h.frame().url,h.texts('title'),h.frame().requests,h.state({paths:['draft'],schema:h.stateSchema}),document.activeElement?.dataset.testid];})()")
 }
 fn presented(running: &mut Running) -> Value {
     running.probe("[...document.body.querySelectorAll('[data-site]')].map(n=>[n.dataset.site,n.dataset.k,n.dataset.testid||'',Object.fromEntries([...getComputedStyle(n)].map(p=>[p,getComputedStyle(n).getPropertyValue(p)]))])")
@@ -182,7 +182,7 @@ fn an_in_place_edit_matches_a_rebuilt_publication_and_refuses_each_seed() {
         &source,
         text.replace(
             anchor,
-            "text n.title color=\"note.ink\" width=(n.id == 1 ? 160 : 180) aria-label=n.title",
+            "text n.title color=\"note.ink\" width=(formatId(n.id) == \"1\" ? 160 : 180) aria-label=n.title",
         ),
     )
     .unwrap();

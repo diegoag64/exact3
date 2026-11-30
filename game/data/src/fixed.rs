@@ -141,8 +141,12 @@ impl<T: Data + Copy + Default, const N: usize> Data for Seq<T, N> {
         self.iter().for_each(|item| item.encode(w));
     }
     fn decode(r: &mut Reader) -> Result<Self, DecodeError> {
+        let len = r.u32()? as usize;
+        if len > N {
+            return Err(DecodeError::TooLong { capacity: N, len });
+        }
         let mut seq = Self::new();
-        for _ in 0..r.count()? {
+        for _ in 0..len {
             seq.push(T::decode(r)?)?;
         }
         Ok(seq)
@@ -151,15 +155,12 @@ impl<T: Data + Copy + Default, const N: usize> Data for Seq<T, N> {
         Shape::Seq(Box::new(T::shape()), Cap(N as u32))
     }
     fn skip(r: &mut Reader) -> Result<(), DecodeError> {
-        let len = r.count()?;
-        for i in 0..len {
+        let len = r.u32()? as usize;
+        if len > N {
+            return Err(DecodeError::TooLong { capacity: N, len });
+        }
+        for _ in 0..len {
             T::skip(r)?;
-            if i == N {
-                return Err(DecodeError::TooLong {
-                    capacity: N,
-                    len: N + 1,
-                });
-            }
         }
         Ok(())
     }

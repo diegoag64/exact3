@@ -2,6 +2,8 @@
 
 LLP 1177.012 lists 29 observations. The refusal check accounts for 12 closed, six not reachable at the host boundary, and 11 awaiting document abort.
 
+The counts are of host sequences. In the runner's seeded check the single accept point (LLP 1196 D1b) restores all 29: `EXACT_TXN_STRICT=1` admits no awaited row, and `window-not-reachable.tsv` lists none. At the host boundary the kernel ends a document whose later phase refused and restores what the applied phase wrote, so the named host tests assert that the press after a refusal is accepted; the tables below keep each injection point and the state its refusal left changed before that.
+
 Host sequences use `Interim` through `Engine`. Press means `post(Press)` followed by `run`. Named host tests are in `engine/interim/tests/document_refusal.rs`.
 
 ## Ordinary apply
@@ -57,7 +59,7 @@ Host sequences use `Interim` through `Engine`. Press means `post(Press)` followe
 
 The bound is work on the rows the turn mounts. It allows no extra retained-row work and no extra row work when no row mounts. The decision is that the current seek semantics exceed that bound. `Tree::scroll_into_view` calls `Collection::inner_target_at` on each candidate until an inner list and key match. That function can realize a disposable row, and its errors propagate before an ordinary absent-list or absent-key status is returned.
 
-`nested_seek_can_refuse_while_probing_rows_it_would_never_mount` compiles the same request against 1 and 8 candidate lists. The last probe runs a state-dependent `range`. The safe value accepts, and none of the candidate rows mount. A zero divisor produces `RangeCount`, and the next press sees the open document. Selecting only the rows the turn will mount loses this refusal. Evaluating the same condition before phase one requires work for every probed candidate up to the failure, even with zero mounts. A static site index can narrow candidates, but cannot discard a candidate on the basis of its evaluated list contents, names or conditional subtrees.
+`nested_seek_can_refuse_while_probing_rows_it_would_never_mount` compiles the same request against 1 and 8 candidate lists. The last probe runs a state-dependent `range`. The safe value accepts, and none of the candidate rows mount. A zero divisor produces `RangeCount`; the kernel ends the document, and the next press is accepted. Selecting only the rows the turn will mount loses this refusal. Evaluating the same condition before phase one requires work for every probed candidate up to the failure, even with zero mounts. A static site index can narrow candidates, but cannot discard a candidate on the basis of its evaluated list contents, names or conditional subtrees.
 
 | Refusal and raiser | Input | Available before phase one at the required cost |
 | --- | --- | --- |

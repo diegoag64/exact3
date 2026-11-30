@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { parseAst } from 'rolldown/parseAst';
 import { tool } from '../../../tools/browser/paths.mjs';
 import { contract } from './model/emitted.mjs';
-import { needs, selects } from './model/check.mjs';
+import { controlled, needs, selects } from './model/check.mjs';
 import { sequences } from './model/sequences.mjs';
 
 const repo = resolve(import.meta.dirname, '../../..');
@@ -110,7 +110,7 @@ try {
     inspectFiles(out, label, seedHere && seed !== 'selection');
     const plan = modelPlan(q, beside);
     const expected = selects(plan);
-    const expectedControls = plan.controls.map(control => needs(control, plan.turns).sort()).filter(parts => parts.length).sort();
+    const expectedControls = plan.controls.map(control => needs(control, plan.turns, controlled(plan)).sort()).filter(parts => parts.length).sort();
     const report = result.result?.control_needs?.['index.html'];
     const reported = report?.union ?? [];
     const reportedControls = (report?.controls ?? []).map(([, parts]) => parts).sort();

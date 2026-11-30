@@ -74,6 +74,8 @@ struct SavedRelease {
         deserialize_with = "present_receipt"
     )]
     verified: Option<SavedReceipt>,
+    #[serde(default, rename = "toolchainTrustMigrated")]
+    trust_migrated: bool,
 }
 
 fn present_receipt<'de, D: Deserializer<'de>>(
@@ -200,12 +202,21 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
         eprintln!("toolchain-app-lock");
     }
     lock.lock().map_err(io)?;
+    let now = unix_time()?;
     let path = app.join("app.json");
     let (original, _) = read_app(&path)?;
     let mut config: Value = serde_json::from_slice(&original)
         .map_err(|_| refuse("toolchain.app-invalid", "repair app.json: it is not JSON"))?;
     let previous = pin_from(&config)?;
     let saved: SavedRelease = serde_json::from_slice(&original).map_err(|_| invalid_receipt())?;
+    let prepared_trust = crate::trust_bridge::verify_origin_prepare(
+        &lock,
+        app,
+        &source,
+        &head,
+        now,
+        saved.trust_migrated,
+    )?;
     let receipt = ReleaseReceipt {
         sequence: head.sequence,
         head_sha256: digest(signed_message(&head).as_bytes()),
@@ -217,7 +228,6 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
     if current && previous != head.core_sha256 {
         return Err(stale(head.sequence));
     }
-    let now = unix_time()?;
     let head_age_seconds = now.saturating_sub(head.signed_at);
     let mut result = Update {
         status: if current {
@@ -233,9 +243,18 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
         head_future_seconds: head.signed_at.saturating_sub(now),
         head_age_warning: head_age_seconds > HEAD_WARNING_SECONDS,
     };
+    let stamp_migrated = prepared_trust.is_some() && !saved.trust_migrated;
     if check {
-        if !current && !verified {
-            config["toolchainVerifiedRelease"] = serde_json::to_value(&receipt).map_err(io)?;
+        if let Some(prepared) = &prepared_trust {
+            crate::trust_bridge::save_state(app, &prepared.outcome.next_state)?;
+        }
+        if (!current && !verified) || stamp_migrated {
+            if !current && !verified {
+                config["toolchainVerifiedRelease"] = serde_json::to_value(&receipt).map_err(io)?;
+            }
+            if prepared_trust.is_some() {
+                config["toolchainTrustMigrated"] = Value::Bool(true);
+            }
             let metadata = confirm_app(&path, &original)?;
             let stage = stage_app(app, &config, metadata)?;
             confirm_app(&path, &original)?;
@@ -246,6 +265,18 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
         return Ok(result);
     }
     if current {
+        if let Some(prepared) = &prepared_trust {
+            crate::trust_bridge::save_state(app, &prepared.outcome.next_state)?;
+            if stamp_migrated {
+                config["toolchainTrustMigrated"] = Value::Bool(true);
+                let metadata = confirm_app(&path, &original)?;
+                let stage = stage_app(app, &config, metadata)?;
+                confirm_app(&path, &original)?;
+                confirm_places()?;
+                stage.persist(&path).map_err(io)?;
+                sync_after_replace(&lock, "app.json")?;
+            }
+        }
         keep();
         return Ok(result);
     }
@@ -272,6 +303,15 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
     let lock = File::open(app).map_err(io)?;
     lock.lock().map_err(io)?;
     let metadata = confirm_app(&path, &original)?;
+    if let Some(prepared) = &prepared_trust {
+        crate::trust_bridge::confirm_and_persist_activation(&lock, app, prepared, unix_time()?)?;
+        config["toolchainTrustMigrated"] = Value::Bool(true);
+    } else if crate::trust_bridge::load_state(&lock)?.is_some() {
+        return Err(refuse(
+            "toolchain.trust-downgrade",
+            "trust state was installed while this legacy update ran; retry under trust verification",
+        ));
+    }
     config["toolchain"] = Value::from(result.toolchain.clone());
     config["toolchainRelease"] = serde_json::to_value(receipt).map_err(io)?;
     config

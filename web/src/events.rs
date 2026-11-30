@@ -496,7 +496,7 @@ pub(crate) fn row_wire(
     kinds: &[EventKind],
     cold: bool,
     multi: bool,
-    input: bool,
+    _input: bool,
     rows: &crate::control_emission::RowHooks,
     inert: &str,
     routed: bool,
@@ -512,30 +512,10 @@ pub(crate) fn row_wire(
         format!("{}{press}", rows.click)
     };
     let attaches = kinds.iter().any(|kind| multi || extended(*kind));
-    let (click, guard) = if !attaches {
-        (click, "")
+    let click = if !attaches {
+        click
     } else {
-        (
-            attachment(multi, &click, rows.retain_events),
-            if multi {
-                "&&!row.event&&!row.events"
-            } else {
-                "&&!row.event"
-            },
-        )
+        attachment(multi, &click, rows.retain_events)
     };
-    let (editor, attach) = if rows.control_dispatch.is_some() {
-        (String::new(), String::new())
-    } else {
-        let call = if input { "input(node);" } else { "" };
-        (
-            if input {
-                crate::control_emission::platform_ended(rows.unbound_input, rows.input_editor)?
-            } else {
-                String::new()
-            },
-            format!("if(row.tag==='input'{guard}){{{call}}}"),
-        )
-    };
-    Ok((helper + &editor, rows.runtime(&attach, &click, inert)?))
+    Ok((helper, rows.runtime("", &click, inert)?))
 }

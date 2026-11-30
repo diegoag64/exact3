@@ -14,6 +14,14 @@ impl Renderer {
         if !same {
             self.lifetime = Some(sim.lifetime().clone());
             self.revision = Revision(0);
+            // A producer that reads poses is told of each one a restore puts back.
+            if self.state.sub_count > 0 {
+                for i in 0..self.state.logical[0].len() {
+                    if self.state.logical[0][i] != Pose::IDENTITY && self.state.used(i as u32) {
+                        self.moved(i as u32, &Pose::IDENTITY, false);
+                    }
+                }
+            }
             self.poses.forget_entities();
             self.state.logical[0].fill(Pose::IDENTITY);
         }
@@ -220,20 +228,166 @@ impl Renderer {
         drop(pages);
         self.revision = world.revision();
         let since = same.then_some(self.serial);
-        let mut known = std::mem::take(&mut self.known);
-        self.read_looks(
-            None,
-            looks,
-            since,
-            &mut known,
-            over,
-            LookSource {
-                world: &world,
-                previous_tick: same.then_some(self.tick),
-                restart: None,
-            },
-        );
-        self.known = known;
+        let previous_tick = same.then_some(self.tick);
+        {
+            // A producer that refuses a look unwinds with the known rows put back.
+            let known = &mut Known {
+                known: std::mem::take(&mut self.known),
+                renderer: self,
+            };
+            known.renderer.read_looks(
+                None,
+                looks,
+                since,
+                &mut known.known,
+                over,
+                LookSource {
+                    world: &world,
+                    previous_tick,
+                    restart: None,
+                },
+            );
+        }
         (self.serial, self.tick) = (looks.serial(), sim.tick());
+    }
+
+    /// Reads the rows of one look store that changed since `since`, or every row
+    /// when the store started over, and has each row's producer draw it. `known`
+    /// is the rows a producer was given: when the store started over, each is
+    /// given again, with its value now or as gone.
+    pub(super) fn read_looks(
+        &mut self,
+        scope: Scope,
+        looks: &Looks,
+        since: Option<u64>,
+        known: &mut OrderedSet<(Owner, u64)>,
+        breaks: bool,
+        source: LookSource<'_>,
+    ) {
+        let LookSource {
+            world,
+            previous_tick,
+            restart,
+        } = source;
+        let tick = world.tick();
+        let over = since.is_none_or(|since| looks.starts_over(since));
+        let given = match over {
+            true => std::mem::take(known),
+            false => OrderedSet::new(),
+        };
+        let mut rows = Rows::new();
+        for (owner, look) in given.iter() {
+            rows.push(&self.producer_of, LookRow::Known(owner, *look));
+        }
+        // A removed row stays known until its producer has drawn it gone.
+        let mut has_removed = false;
+        for change in looks.changes(since.unwrap_or(0)) {
+            if change.look() != Place::ID && !self.producer_of.contains_key(change.look()) {
+                continue;
+            }
+            match change.change() {
+                Change::Added => drop(known.insert((change.owner().clone(), change.look()))),
+                Change::Removed => has_removed = true,
+                Change::Changed => {}
+            }
+            rows.push(&self.producer_of, LookRow::Changed(change));
+        }
+        if over {
+            for rows in &mut rows.by {
+                exact_game_core::data::shared_sort_by_with(rows, &mut self.sort, |a, b| {
+                    a.order().cmp(&b.order())
+                });
+                rows.dedup_by(|a, b| a.key() == b.key());
+            }
+        }
+        // With no changed look, a producer is still synced when one of its owners moved.
+        let run = || {
+            if rows.by.iter().all(Vec::is_empty)
+                && rows.placed.is_empty()
+                && self.slots.iter().all(|slot| {
+                    slot.moved.is_empty() && !(scope.is_some() && slot.registered.post.is_some())
+                })
+                && !self.fault(RenderFault::ProbeEveryMover)
+            {
+                self.reorder_scope(scope);
+                return;
+            }
+            self.draw_looks(
+                scope,
+                looks,
+                rows,
+                breaks,
+                (
+                    false,
+                    over,
+                    crate::producer::RestartRead {
+                        world: restart,
+                        since,
+                    },
+                ),
+                (tick, previous_tick, Some(world)),
+            );
+            self.reorder_scope(scope);
+        };
+        if over {
+            // The rows taken to be given again are put back when the draw unwinds.
+            let unwound = &mut Given {
+                known,
+                given: &given,
+                drawn: false,
+            };
+            run();
+            unwound.drawn = true;
+        } else {
+            run();
+            if has_removed {
+                for change in looks.changes(since.unwrap_or(0)) {
+                    if change.look() != Place::ID && !self.producer_of.contains_key(change.look()) {
+                        continue;
+                    }
+                    match change.change() {
+                        Change::Added => {
+                            known.insert((change.owner().clone(), change.look()));
+                        }
+                        Change::Removed => {
+                            known.remove(&(change.owner().clone(), change.look()));
+                        }
+                        Change::Changed => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The rows a producer was given, put back in the renderer when the read of the
+/// world's looks returns or unwinds.
+struct Known<'r> {
+    renderer: &'r mut Renderer,
+    known: OrderedSet<(Owner, u64)>,
+}
+
+impl Drop for Known<'_> {
+    fn drop(&mut self) {
+        self.renderer.known = std::mem::take(&mut self.known);
+    }
+}
+
+/// The rows taken to be given again when a look store started over: put back
+/// in `known` when the draw unwinds before it is done.
+struct Given<'k, 'g> {
+    known: &'k mut OrderedSet<(Owner, u64)>,
+    given: &'g OrderedSet<(Owner, u64)>,
+    drawn: bool,
+}
+
+impl Drop for Given<'_, '_> {
+    fn drop(&mut self) {
+        // Only a build whose panics unwind reaches here with the draw unfinished.
+        if cfg!(panic = "unwind") && !self.drawn {
+            for key in self.given.iter() {
+                self.known.insert(key.clone());
+            }
+        }
     }
 }

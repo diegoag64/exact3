@@ -1,4 +1,4 @@
-use exact_session_host_conformance::conform;
+use exact_session_host_conformance::{conform, conform_with};
 use exact_session_web::Web;
 use std::path::Path;
 
@@ -18,9 +18,12 @@ fn the_web_host_conforms() {
     )
     .unwrap();
     let start = std::time::Instant::now();
-    let failures = conform(&mut host, &app, scratch.path()).expect("the check runs");
+    // Uninstrumented carrier check; browser-witness verification runs in lib tests.
+    let report = conform_with(&mut host, &app, scratch.path(), None).expect("the check runs");
     eprintln!("web conformance: {:?}", start.elapsed());
-    assert_eq!(failures, []);
+    assert_eq!(report.failures, []);
+    assert_eq!(report.refused, []);
+    assert_eq!(report.unreached, []);
     assert!(
         !scratch.path().join("notes").exists(),
         "the lease and outputs are released"

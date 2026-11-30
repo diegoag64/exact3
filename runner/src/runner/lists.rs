@@ -172,10 +172,11 @@ impl<D: DataSource> Runner<D> {
         if self.turn.is_some() {
             return self.update_tree_in(settled, update);
         }
+        let prior_batch = self.batch;
         self.turn = Some(self.spare_turn.take().unwrap_or_default());
         let result = self.update_tree_in(settled, update);
         let turn = self.turn.take().expect("opened");
-        self.end_turn(turn, result.is_ok());
+        self.end_turn(turn, result.is_ok() || self.batch != prior_batch);
         result
     }
 
@@ -184,17 +185,157 @@ impl<D: DataSource> Runner<D> {
         settled: bool,
         update: impl FnOnce(&mut Tree, &mut Update<'_>) -> Result<(), crate::instance::InstanceError>,
     ) -> Result<CommitReceipt, RunnerError> {
-        let (ops, surfaces, _) = self.update_ops(settled, update)?;
-        match self.apply(ops) {
-            Ok(receipt) => {
-                self.publish_surfaces(surfaces);
-                if settled && !self.held_edges.is_empty() {
-                    self.release_held_edges()?;
-                }
-                Ok(receipt)
+        let prior_batch = self.batch;
+        let saved_deferred = self.deferred_edges.clone();
+        let saved_held = self.held_edges.clone();
+        let saved_shown = self.shown.clone();
+        let saved_renewed = self.renewed.clone();
+        let saved_notes = self.notes.clone();
+        let saved_last_work = self.tree.as_ref().map(|t| t.last_work);
+        let result = (|| {
+            let (ops, surfaces, _) = self.update_ops(settled, update)?;
+            if settled && !self.held_edges.is_empty() {
+                return self.apply_with_held_edges(ops, surfaces);
             }
-            Err(e) => Err(e),
+            let receipt = self.apply(ops)?;
+            self.publish_surfaces(surfaces);
+            Ok(receipt)
+        })();
+        if result.is_err() && self.batch == prior_batch {
+            self.deferred_edges = saved_deferred;
+            self.held_edges = saved_held;
+            self.shown = saved_shown;
+            self.renewed = saved_renewed;
+            self.notes = saved_notes;
+            if let (Some(tree), Some(last_work)) = (self.tree.as_mut(), saved_last_work) {
+                tree.last_work = last_work;
+            }
         }
+        result
+    }
+
+    /// Apply a settled batch when covered-route edges are waiting to wake.
+    /// Uses a staged document commit so a refusal while waking held edges rolls
+    /// back the kernel, live times, and side channels before any receipt is published.
+    fn apply_with_held_edges(
+        &mut self,
+        mut ops: Vec<exact_kernel::Op>,
+        surfaces: Vec<crate::instance::SurfaceUpdate>,
+    ) -> Result<CommitReceipt, RunnerError> {
+        let _roles = self.bind_roles();
+        let saved_reorder = self.reorder_ops.clone();
+        let saved_reorder_owner = self.reorder_owner;
+        let saved_reorder_session = self.reorder_session.clone();
+        let saved_shown = self.shown.clone();
+        let (mut prefix, _queued) = self.take_reorder_ops();
+        if !prefix.is_empty() {
+            prefix.append(&mut ops);
+            ops = prefix;
+        }
+        let change = match self.router_change() {
+            Ok(change) => change,
+            Err(error) => {
+                self.restore_reorder_ops(saved_reorder);
+                return Err(error);
+            }
+        };
+        #[cfg(exact_native)]
+        if let Err(error) = self.check_dialog_commands(&ops, false) {
+            self.restore_reorder_ops(saved_reorder);
+            return Err(error);
+        }
+        let mut live_undos = vec![self.prepare_live_times(&mut ops)];
+        let mut axes = self.prepare_text_axes(&ops);
+        let next_batch = self.batch + 1;
+        let (language, direction) = self.document_facts();
+        let abort = |runner: &mut Self,
+                     undos: Vec<super::live_time::LiveUndo>,
+                     reorder: Vec<exact_kernel::Op>,
+                     shown: crate::instance::collection::shown::RowsShown| {
+            runner.kernel.abort_document_commit();
+            for undo in undos.into_iter().rev() {
+                undo.restore(&mut runner.live_times);
+            }
+            runner.notes.clear();
+            runner.restore_reorder_ops(reorder);
+            runner.reorder_owner = saved_reorder_owner;
+            runner.reorder_session = saved_reorder_session.clone();
+            runner.shown = shown;
+        };
+        #[cfg(test)]
+        if let Err(error) = self.refusal_checkpoint("apply") {
+            abort(self, live_undos, saved_reorder, saved_shown);
+            return Err(error);
+        }
+        if let Err(error) =
+            self.kernel
+                .begin_document_commit(0, next_batch, &ops, Some((&language, direction)))
+        {
+            abort(self, live_undos, saved_reorder, saved_shown);
+            return Err(error.into());
+        }
+        let mut cleanup = match self.reconcile_reorder() {
+            Ok(cleanup) => cleanup,
+            Err(error) => {
+                abort(self, live_undos, saved_reorder, saved_shown);
+                return Err(error);
+            }
+        };
+        if !cleanup.is_empty() {
+            live_undos.push(self.prepare_live_times(&mut cleanup));
+            let created = ops
+                .iter()
+                .filter_map(|op| match op {
+                    exact_kernel::Op::CreateView { id, .. } => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            axes = super::text_axes::AxesBefore::join(
+                axes,
+                self.prepare_text_axes(&cleanup),
+                &created,
+            );
+            if let Err(error) = self.kernel.continue_document_commit(&cleanup) {
+                abort(self, live_undos, saved_reorder, saved_shown);
+                return Err(error.into());
+            }
+            ops.extend(cleanup);
+        }
+        if let Err(error) = self.release_held_edges() {
+            abort(self, live_undos, saved_reorder, saved_shown);
+            return Err(error);
+        }
+        let mut receipt = match self.kernel.finish_document_commit() {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                abort(self, live_undos, saved_reorder, saved_shown);
+                return Err(error.into());
+            }
+        };
+        self.batch = next_batch;
+        let shown = std::mem::take(&mut self.shown);
+        let renewed = self.settle_shown(shown, &mut receipt);
+        self.tally(&ops, &receipt.touched);
+        for note in std::mem::take(&mut self.notes) {
+            self.log(note);
+        }
+        let arena = self.kernel.arena();
+        receipt.renewed = renewed
+            .into_iter()
+            .filter_map(|view| arena.key_of(view))
+            .collect();
+        if !self.kernel.is_detached() && self.ids.remembered() > 2 * self.kernel.live_count() + 256
+        {
+            let kernel = &self.kernel;
+            self.ids.retain(|view| kernel.node(view).is_some());
+        }
+        self.commit_router(change);
+        self.retire_holds();
+        self.publish_surfaces(surfaces);
+        if let Some(tail) = self.settle_text_axes(axes, &receipt)? {
+            super::apply::take_tail(&mut receipt, tail);
+        }
+        Ok(receipt)
     }
     /// Evaluate one phase without publishing it. Ordinary settlement runs once;
     /// a request phase only realizes the requested windows.

@@ -22,6 +22,7 @@ pub(crate) enum Printer {
     Reference,
     References,
     Image,
+    Href,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
@@ -149,7 +150,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::Maxlength => Attribute("maxlength", Printer::Number, Target::Input),
         P::Target => NotYet("anchor browsing contexts need navigation reference cases"),
         P::Rel => NotYet("anchor token-list properties need navigation reference cases"),
-        P::Href => Attribute("href", Printer::String, Target::Link),
+        P::Href => Attribute("href", Printer::Href, Target::Link),
         P::ViewBox => Attribute("viewBox", Printer::String, Target::Svg("svg symbol marker pattern")),
         P::PreserveAspectRatio => Attribute("preserveAspectRatio", Printer::String, Target::Svg("svg symbol image marker pattern")),
         P::Points => Attribute("points", Printer::String, Target::Svg("polyline polygon")),
@@ -312,6 +313,7 @@ const DATA_MARKERS: &[&str] = &[
     "route-list",
     "route-modal",
     "route-navigate",
+    "route-pane",
     "route-top",
     "selection",
     "submit",
@@ -570,6 +572,13 @@ pub(crate) fn attribute(
     references(id, printer, &text, ids)?;
     if printer == Printer::Image {
         image_url(&text)?;
+    } else if printer == Printer::Href {
+        let sink = if namespace == super::nodes::SVG {
+            crate::sanitize::UrlSink::SvgHref
+        } else {
+            crate::sanitize::UrlSink::Href
+        };
+        href_url_for(&text, sink)?;
     }
     let text = if printer == Printer::Image {
         crate::assets::url(&text).into_owned()
@@ -615,10 +624,11 @@ fn expression(
     if id == PropId::Href && namespace == super::nodes::HTML && crate::routes::enabled(plan) {
         let value = match serde_json::from_str::<String>(value) {
             Ok(raw) => {
+                href_url(&raw)?;
                 if raw.contains('#') {
                     plan.facts.fragment_href.set(true);
                 }
-                crate::resource::quote(&if raw.starts_with('/') && !raw.starts_with("//") {
+                crate::resource::quote(&if crate::routes::is_path_href(&raw) {
                     crate::routes::href(plan, &raw)?
                 } else {
                     raw
@@ -668,6 +678,19 @@ fn expression(
             }
             Err(_) => format!("$image({value})"),
         }
+    } else if printer == Printer::Href {
+        let sink = if namespace == super::nodes::SVG {
+            crate::sanitize::UrlSink::SvgHref
+        } else {
+            crate::sanitize::UrlSink::Href
+        };
+        match serde_json::from_str::<String>(value) {
+            Ok(target) => {
+                href_url_for(&target, sink)?;
+                crate::resource::quote(&target)
+            }
+            Err(_) => format!("$href({value})"),
+        }
     } else {
         value.into()
     };
@@ -688,18 +711,27 @@ fn image_url(source: &str) -> Result<(), String> {
     if source.starts_with("symbol:") {
         return Err(format!("imageSource {source} has no licensed web symbol asset; supply licensed application SVG art or a browser image URL"));
     }
-    let head = source.trim().split(['/', '?', '#']).next().unwrap_or("");
-    if head.split_once(':').is_some_and(|(scheme, _)| {
-        !URL_SCHEMES
-            .split('|')
-            .any(|s| s.eq_ignore_ascii_case(scheme))
-    }) {
-        return Err(format!("imageSource scheme in {source:?} is refused; use http, https or a relative browser URL"));
+    match crate::sanitize::admit_url_scheme(source, crate::sanitize::UrlSink::ImageSrc, &[]) {
+        Ok(()) => Ok(()),
+        Err(crate::sanitize::UrlRefusal::ControlCharacter) => {
+            Err("imageSource contains control characters; use a browser URL".into())
+        }
+        Err(_) => Err(format!("imageSource scheme in {source:?} is refused; use http, https, a raster base64 data:image/* URL, or a relative browser URL")),
     }
-    if source.chars().any(|c| c.is_control()) {
-        return Err("imageSource contains control characters; use a browser URL".into());
+}
+
+pub(crate) fn href_url(source: &str) -> Result<(), String> {
+    href_url_for(source, crate::sanitize::UrlSink::Href)
+}
+
+pub(crate) fn href_url_for(source: &str, sink: crate::sanitize::UrlSink) -> Result<(), String> {
+    match crate::sanitize::admit_url_scheme(source, sink, &[]) {
+        Ok(()) => Ok(()),
+        Err(crate::sanitize::UrlRefusal::ControlCharacter) => {
+            Err("href contains control characters; use a browser URL".into())
+        }
+        Err(_) => Err(format!("href scheme in {source:?} is refused; use http, https, mailto, tel or a relative browser URL")),
     }
-    Ok(())
 }
 pub(crate) fn binding(
     plan: &exact_plan::Plan,
@@ -1092,11 +1124,11 @@ pub(crate) fn attribute_at(
     Ok(out)
 }
 
-const URL_SCHEMES: &str = "http|https";
 pub(crate) fn image_runtime() -> String {
-    format!(
-        r#"function $image(s){{if(typeof s!=='string'||/\p{{Cc}}/u.test(s)||(/^[^/?#]*:/.test(s.trim())&&!/^(?:{URL_SCHEMES}):/i.test(s.trim())))throw Error('imageSource needs http, https or a relative browser URL; symbols need licensed web art');return s;}}"#
-    )
+    crate::sanitize::image_runtime_js()
+}
+pub(crate) fn href_runtime() -> String {
+    crate::sanitize::href_runtime_js(&[])
 }
 
 /// Portable web artwork is declared in the schema under the repository's MIT licence.

@@ -129,6 +129,22 @@ fn every_verb_passes_with_an_envelope_its_schema_accepts() {
                 ),
             ],
         ),
+        (
+            "exact dev --once",
+            &[
+                (
+                    "app.contract",
+                    b"component Example
+  view
+    text \"Hello\" testId=\"greeting\"
+",
+                ),
+                (
+                    "app.json",
+                    b"{\"name\":\"Example\",\"app\":{\"id\":\"com.exact.example\",\"name\":\"Example\"}}\n",
+                ),
+            ],
+        ),
     ];
     let mut covered = std::collections::BTreeSet::new();
     let mut failures = Vec::new();
@@ -241,4 +257,16 @@ fn fix_states_its_model_in_the_same_words_in_its_schema_and_its_rule() {
     let said = said.expect("the result schema has a description");
     let rule = exact_diag::catalog::find("fix.io-failed").unwrap().rule;
     assert_eq!(words(said), words(rule));
+}
+
+#[test]
+fn dev_refuses_unsupported_registered_host_without_session_engine_wording() {
+    let (envelope, _) = run("exact dev android", &[]);
+    assert_eq!(envelope.verdict, Verdict::Usage);
+    assert_eq!(envelope.findings[0].id, "cli.host-unsupported");
+    let rendered = exact_cli::render::envelope(&envelope);
+    assert!(
+        !rendered.contains("session's engine"),
+        "non-engine host_optional verb must not suggest session's engine:\n{rendered}"
+    );
 }

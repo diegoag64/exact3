@@ -590,6 +590,10 @@ pub fn authored_json(tests: &[TestDecl], properties: &[contract_syntax::Property
                         _ => {}
                     }
                 }
+                F::Expr(expr) => {
+                    s.push_str("\"op\":\"expect-expr\",\"expr\":");
+                    q(&format!("{expr:?}"), &mut s);
+                }
                 F::OnlyWrites(names) => {
                     s.push_str("\"op\":\"only-writes\",\"names\":[");
                     for (k, name) in names.iter().enumerate() {

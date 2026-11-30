@@ -303,9 +303,9 @@ fn quiet_flush(rows: usize, omit_advance: bool) {
         let work = scene_work(&engine);
         let receipts = engine.scene.receipt_publishes.take();
         println!(
-                "{rows} two reports (seed {omit_advance}) | {work:?} | {receipts} receipt publishes | {} µs",
-                started.elapsed().as_micros()
-            );
+            "{rows} two reports (seed {omit_advance}) | {work:?} | {receipts} receipt publishes | {} µs",
+            started.elapsed().as_micros()
+        );
         assert_eq!((work, receipts), ([0; 4], usize::from(omit_advance)));
     }
     #[cfg(not(debug_assertions))]
@@ -392,7 +392,10 @@ fn a_text_only_list_admits_quiet_reports_without_a_walk() {
                 revision = next;
             } else {
                 assert_eq!(next, 0);
-                println!("{rows} core quiet admission | {observed:?} | {} µs including turn and publication", start.elapsed().as_micros());
+                println!(
+                    "{rows} core quiet admission | {observed:?} | {} µs including turn and publication",
+                    start.elapsed().as_micros()
+                );
                 counts.push(observed);
             }
         }
@@ -416,8 +419,8 @@ fn a_quiet_image_only_list_does_not_need_a_paragraph() {
 
 fn paragraph_free_report<const STAMP: bool>(rows: usize) {
     let source = format!(
-            "component App\n  view\n    list virtualized=true height=160 width=\"100%\" estimated-item-height=40 testId=\"list\"\n      for i in range({rows}) key=i\n        image `https://image.example/${{i}}` width=24 height=40\n"
-        );
+        "component App\n  view\n    list virtualized=true height=160 width=\"100%\" estimated-item-height=40 testId=\"list\"\n      for i in range({rows}) key=i\n        image `https://image.example/${{i}}` width=24 height=40\n"
+    );
     let (mut engine, list) = certify(image_fixture(&source));
     assert!(engine
         .scene
@@ -588,7 +591,9 @@ fn the_full_walk_seed_exceeds_the_quiet_budget() {
 }
 
 fn counts<const STAMP: bool>(quiet: bool) -> Result<(), String> {
-    println!("shape data report | visits records text reads table clones | layouts root probes computes slot JSON native preparations | revision | µs");
+    println!(
+        "shape data report | visits records text reads table clones | layouts root probes computes slot JSON native preparations | revision | µs"
+    );
     let mut refusals = Vec::new();
     for nested in [false, true] {
         for rows in [20, 200] {
@@ -1133,9 +1138,37 @@ fn staged_viewport<const STAMP: bool>(viewport: Viewport, omit: bool) -> Vec<u8>
 #[test]
 fn a_refused_revision_forces_a_whole_snapshot() {
     let mut engine = fixture(20, false);
+    assert_eq!(
+        engine.scene.refuse(Acknowledgement::new(SESSION + 1, 1, 1)),
+        Verdict::WrongSession,
+    );
+    assert_eq!(
+        engine.scene.refuse(Acknowledgement::new(SESSION, 1, 2)),
+        Verdict::StaleGeneration,
+    );
+    assert_eq!(
+        engine.scene.refuse(Acknowledgement::new(SESSION, 1, 1)),
+        Verdict::OutOfOrder,
+    );
     let first = engine.take_revision().unwrap().unwrap();
     let h = first.header;
     assert!(engine.take_revision().unwrap().is_none());
+    assert_eq!(
+        engine.scene.refuse(Acknowledgement::new(
+            h.session + 1,
+            h.revision,
+            h.generation
+        )),
+        Verdict::WrongSession,
+    );
+    assert_eq!(
+        engine.scene.refuse(Acknowledgement::new(
+            h.session,
+            h.revision,
+            h.generation + 1
+        )),
+        Verdict::StaleGeneration,
+    );
     assert_eq!(
         engine.scene.refuse(Acknowledgement::new(
             h.session,

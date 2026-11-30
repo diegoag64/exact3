@@ -119,6 +119,8 @@ pub struct OpSpec {
     pub hosts: &'static [&'static str],
     /// The host is optional: with none, the verb acts on the session's own engine.
     pub engine: bool,
+    /// The host is optional for a non-engine verb (such as `dev`).
+    pub host_optional: bool,
     pub target: Option<TargetSpec>,
     pub flags: &'static [FlagSpec],
     pub args: &'static [ArgSpec],
@@ -142,7 +144,7 @@ impl OpSpec {
     pub fn usage(&self) -> String {
         let mut out = format!("exact {}", self.verb);
         if !self.hosts.is_empty() {
-            out.push_str([" <host>", " [host]"][self.engine as usize]);
+            out.push_str([" <host>", " [host]"][(self.engine || self.host_optional) as usize]);
         }
         match &self.target {
             Some(t) if t.required => out.push_str(&format!(" <{}>", t.name)),

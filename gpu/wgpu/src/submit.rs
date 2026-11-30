@@ -25,6 +25,14 @@ fn resolve(scopes: &mut Vec<(u32, ErrorFuture)>, refusal: &mut Option<Refusal>) 
     scopes.is_empty()
 }
 impl WgpuDevice {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_window(&self, surface: &SurfaceId) -> bool {
+        #[cfg(test)]
+        if self.test_windows.contains(surface) {
+            return true;
+        }
+        self.windows.contains_key(surface)
+    }
     pub(crate) fn check_limits(&self, frame: &Frame, limits: &wgpu::Limits) -> Result<(), Refusal> {
         let mut textures = BTreeMap::new();
         for (index, c) in frame.commands.iter().enumerate() {
@@ -88,6 +96,29 @@ impl WgpuDevice {
                         .is_some_and(|(_, size)| *size == d.size)
                         && d.format == Format::Rgba8Unorm
                         && d.usage.contains(TextureUsage::COPY_SRC)
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                Command::Present {
+                    target:
+                        PresentTarget::Surface {
+                            surface,
+                            texture: h,
+                        },
+                } => {
+                    if self.has_window(surface) {
+                        let d = textures
+                            .get(&h.index)
+                            .copied()
+                            .or_else(|| self.resources.textures.get(&h.index).map(|(_, d)| d))
+                            .expect("validated texture");
+                        if !d.usage.contains(TextureUsage::TEXTURE_BINDING) {
+                            return Err(Refusal {
+                                command_index: index as u32,
+                                reason: "window present texture lacks TEXTURE_BINDING; fix: declare TEXTURE_BINDING on textures presented to a window".into(),
+                            });
+                        }
+                    }
+                    true
                 }
                 _ => true,
             };

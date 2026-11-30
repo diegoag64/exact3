@@ -36,7 +36,7 @@ fn walk_leaves_the_session(verifier: Verifier, name: &str) -> Result<String, Str
     };
     client.call(Op::Input(Event::Press { node })).map_err(|r| r.message)?;
     let (before, turns) = (client.checkpoint(), client.turns(0).len());
-    let op = Op::StartVerify { depth: Some(1), states: None };
+    let op = Op::StartVerify { depth: Some(1), states: None, merge: None };
     let Ok(Answer::Handle(info)) = client.call(op) else { return Err("no handle".into()) };
     let wait = Op::WaitHandle { handle: info.handle, within_ms: 60_000 };
     let receipt = match client.call(wait) {
@@ -59,7 +59,10 @@ fn walk_leaves_the_session(verifier: Verifier, name: &str) -> Result<String, Str
 #[test]
 fn a_served_walk_leaves_the_session_where_it_stood() {
     let receipt = walk_leaves_the_session(Arc::new(exact_session_verify::served), "real").unwrap();
-    assert!(receipt.starts_with("verify routes: verified (hostless)"), "{receipt}");
+    assert!(
+        receipt.starts_with("verify routes: incomplete (hostless): 6 held, 0 false, 1 unknown"),
+        "{receipt}"
+    );
 }
 
 /// A verifier that presses through the session it serves moves its checkpoint, and is refused.
@@ -68,11 +71,11 @@ fn seeded_a_walk_that_drives_the_session_is_refused() {
     let session =
         std::env::temp_dir().join(format!("exact-verify-served-seeded-{}", std::process::id()));
     let moving = session.clone();
-    let verifier: Verifier = Arc::new(move |app, depth, states| {
+    let verifier: Verifier = Arc::new(move |app, depth, states, merge| {
         if let Ok(mut client) = Client::connect(&moving) {
             let _ = client.open("/about");
         }
-        exact_session_verify::served(app, depth, states)
+        exact_session_verify::served(app, depth, states, merge)
     });
     let refused = walk_leaves_the_session(verifier, "seeded");
     assert!(refused.is_err_and(|why| why.contains("the walk moved the session")));

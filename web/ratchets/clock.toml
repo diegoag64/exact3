@@ -20,10 +20,13 @@
 # The editor retains the starting control and binding values to settle cancellation
 # after a turn changes the binding (+143 raw and +45 Brotli against main).
 # The search resource preserves its original commit refusal after settlement.
-raw = 24368
+# The search field is bound and read, so the routed page links the single control writer and its
+# history restore in place of the row text writer (LLP 1172.011.000 §7): +5318 raw, +1341 Brotli,
+# of which 1006 raw is the cached views' structural comparison.
+raw = 29686
 # The routed deadline fixture releases failed traversal requests and consumes superseded receipts.
 # A guarded corrective receipt carries pending arrival work through one shared entry. +46 Brotli bytes.
-brotli = 7752
+brotli = 9093
 helper_lines = 4
 helper_raw = 595
 helper_brotli = 352

@@ -925,6 +925,294 @@ fn applier_schema_refuses_rounded_border_mutations() -> Result<()> {
 }
 
 #[test]
+#[ignore = "checks rounded-corner mutations with zero-width border sides on an owned simulator"]
+fn applier_schema_refuses_zero_border_rounded_corner_mutations() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!(
+        "exact3-paint-checks-probe-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    fs::write(dir.join("Scene.h"), exact_scene::C_HEADER).map_err(|e| e.to_string())?;
+    fs::write(dir.join("SceneReader.swift"), exact_scene::SWIFT).map_err(|e| e.to_string())?;
+
+    let probe_swift = r#"import UIKit
+
+func exact_snapshot_observe(
+    _ raw: UnsafeMutableRawPointer?,
+    _ offsets: UnsafePointer<UInt8>?,
+    _ offsetsLen: Int,
+    _ out: UnsafeMutablePointer<UInt8>?,
+    _ outLen: Int
+) -> Int { 0 }
+
+func windowAccessibility(_ host: SessionView) -> [[String: Any]] { [] }
+func windowElements(_ host: SessionView, root: UIView) -> [NSObject] { [] }
+func buttonChecks(_ host: SessionView, _ expected: Snapshot, _ id: UInt32) -> [String] { [] }
+func colour(_ color: UIColor?, in view: UIView) -> [CGFloat] { [] }
+
+final class Snapshot {
+    var raw: UnsafeMutableRawPointer?
+    var header = ExactSceneHeader()
+    var nodes: [ExactSceneNode] = []
+    var entries: [ExactSceneEntry] = []
+    var paints: [UInt32: ExactScenePaint] = [:]
+    func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
+        table == .paint ? (paints[id] as? T) : nil
+    }
+    func node(_ id: UInt32) -> ExactSceneNode? { nil }
+    func node(_ id: Int32) -> ExactSceneNode? { nil }
+    func parent(_ id: UInt32) -> Int32 { -1 }
+    func parent(_ id: Int32) -> Int32 { -1 }
+    func children(_ id: UInt32) -> [UInt32] { [] }
+    func text(_ id: UInt32) -> String { "" }
+    func font(_ id: UInt32) -> Float? { nil }
+    func inert(_ id: UInt32) -> Bool { false }
+}
+
+final class SessionView: UIView {
+    var snapshot: Snapshot?
+    var views: [UInt32: UIView] = [:]
+    var layers: [UInt32: CALayer] = [:]
+    var navigation: [UInt32: UINavigationController] = [:]
+    var pressSink: ((ExactSceneTarget) -> Void)?
+    var textSink: ((ExactSceneTarget) -> Void)?
+    var seed: String?
+    func seeded(_ name: String) -> Bool { seed == name }
+    func placement(_ id: UInt32) -> (UIView, CGRect)? { nil }
+}
+
+private func paintRow(_ p: ExactScenePaint) -> [String: Any] {
+    [
+        "background_light": NSNumber(value: p.background_light),
+        "background_dark": NSNumber(value: p.background_dark),
+        "top": NSNumber(value: p.top),
+        "right": NSNumber(value: p.right),
+        "bottom": NSNumber(value: p.bottom),
+        "left": NSNumber(value: p.left),
+        "top_light": NSNumber(value: p.top_light),
+        "top_dark": NSNumber(value: p.top_dark),
+        "right_light": NSNumber(value: p.right_light),
+        "right_dark": NSNumber(value: p.right_dark),
+        "bottom_light": NSNumber(value: p.bottom_light),
+        "bottom_dark": NSNumber(value: p.bottom_dark),
+        "left_light": NSNumber(value: p.left_light),
+        "left_dark": NSNumber(value: p.left_dark),
+        "top_left_x": NSNumber(value: p.top_left_x),
+        "top_left_y": NSNumber(value: p.top_left_y),
+        "top_right_x": NSNumber(value: p.top_right_x),
+        "top_right_y": NSNumber(value: p.top_right_y),
+        "bottom_right_x": NSNumber(value: p.bottom_right_x),
+        "bottom_right_y": NSNumber(value: p.bottom_right_y),
+        "bottom_left_x": NSNumber(value: p.bottom_left_x),
+        "bottom_left_y": NSNumber(value: p.bottom_left_y),
+    ]
+}
+
+private func runChecks(_ controller: UIViewController) -> [String] {
+    var failures: [String] = []
+    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+    let view = UIView(frame: CGRect(x: 20, y: 20, width: 100, height: 60))
+    host.addSubview(view)
+    controller.view.addSubview(host)
+    let snap = Snapshot()
+    host.snapshot = snap
+    host.views[1] = view
+
+    var borderless = ExactScenePaint()
+    borderless.node = 1
+    borderless.background_light = 0x334455ff
+    borderless.background_dark = 0x445566ff
+    borderless.top_left_x = 10; borderless.top_left_y = 10
+    borderless.top_right_x = 10; borderless.top_right_y = 10
+    borderless.bottom_right_x = 10; borderless.bottom_right_y = 10
+    borderless.bottom_left_x = 10; borderless.bottom_left_y = 10
+
+    var singleSided = borderless
+    singleSided.top = 2
+    singleSided.top_light = 0xff0000ff
+    singleSided.top_dark = 0x00ff00ff
+
+    var translucentActive = borderless
+    translucentActive.top = 2
+    translucentActive.top_light = 0xff000080
+    translucentActive.top_dark = 0x00ff0080
+
+    let styles: [(String, UIUserInterfaceStyle)] = [("light", .light), ("dark", .dark)]
+    for (appearance, uiStyle) in styles {
+        host.overrideUserInterfaceStyle = uiStyle
+        host.layoutIfNeeded()
+        for (name, p) in [("borderless-rounded-box", borderless), ("single-sided-rounded-box", singleSided)] {
+            snap.paints[1] = p
+            let row = paintRow(p)
+            for seed in ["", "flattens-corners", "changes-rounded-border-radius"] {
+                let backdrop = CALayer()
+                backdrop.frame = view.bounds
+                backdrop.contentsScale = host.window?.screen.scale ?? UIScreen.main.scale
+                host.layers[1] = backdrop
+                host.seed = seed == "flattens-corners" ? seed : nil
+                host.paint(p, view.bounds.size, on: backdrop)
+                host.seed = seed.isEmpty ? nil : seed
+                let result = paintChecks(host, view, row, 1)
+                if seed.isEmpty {
+                    if !result.isEmpty {
+                        failures.append("\(appearance) control \(name): unexpected \(result)")
+                    }
+                } else {
+                    let caught = result.contains { $0.contains("native-pixel alpha differs") }
+                    if !caught {
+                        failures.append("\(appearance) \(seed) \(name): expected corner mismatch, got \(result)")
+                    }
+                }
+            }
+        }
+        // An active border side that is semi-transparent still skips corner alpha verification.
+        snap.paints[1] = translucentActive
+        let backdrop = CALayer()
+        backdrop.frame = view.bounds
+        backdrop.contentsScale = host.window?.screen.scale ?? UIScreen.main.scale
+        host.layers[1] = backdrop
+        host.seed = "flattens-corners"
+        host.paint(translucentActive, view.bounds.size, on: backdrop)
+        let result = paintChecks(host, view, paintRow(translucentActive), 1)
+        if result.contains(where: { $0.contains("native-pixel alpha differs") }) {
+            failures.append("\(appearance) translucent-active: corner check should skip semi-transparent active border: \(result)")
+        }
+    }
+    return failures
+}
+
+@main final class AppDelegate: UIResponder, UIApplicationDelegate {
+    func application(_ app: UIApplication, configurationForConnecting s: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let cfg = UISceneConfiguration(name: "Exact", sessionRole: s.role)
+        cfg.delegateClass = SceneDelegate.self
+        return cfg
+    }
+}
+
+final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        guard let ws = scene as? UIWindowScene else { return }
+        let vc = UIViewController()
+        vc.view.backgroundColor = .systemBackground
+        let w = UIWindow(windowScene: ws)
+        w.rootViewController = vc
+        self.window = w
+        w.makeKeyAndVisible()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            let failures = runChecks(vc)
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let data = try! JSONSerialization.data(withJSONObject: ["failures": failures])
+            try! data.write(to: docs.appendingPathComponent("result.json"), options: .atomic)
+        }
+    }
+}
+"#;
+    fs::write(dir.join("ProbeApp.swift"), probe_swift).map_err(|e| e.to_string())?;
+
+    let sdk = exact_apple_tool::sdk_tool(
+        "xcrun",
+        &exact_apple_tool::strings(&["--sdk", "iphonesimulator", "--show-sdk-path"]),
+    )?;
+    let triple = "arm64-apple-ios16.0-simulator";
+    let bundle = dir.join("PaintCheckProbe.app");
+    fs::create_dir_all(&bundle).map_err(|e| e.to_string())?;
+    let id = "org.exact.paint-check-probe";
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>PaintCheckProbe</string>
+<key>CFBundleIdentifier</key><string>{id}</string>
+<key>CFBundleName</key><string>PaintCheckProbe</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>MinimumOSVersion</key><string>16.0</string><key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+<key>UILaunchScreen</key><dict/>
+<key>UIApplicationSceneManifest</key><dict>
+  <key>UIApplicationSupportsMultipleScenes</key><false/>
+  <key>UISceneConfigurations</key><dict>
+    <key>UIWindowSceneSessionRoleApplication</key><array><dict>
+      <key>UISceneConfigurationName</key><string>Exact</string>
+      <key>UISceneClassName</key><string>UIWindowScene</string>
+      <key>UISceneDelegateClassName</key><string>Probe.SceneDelegate</string>
+    </dict></array>
+  </dict>
+</dict>
+</dict></plist>"#
+    );
+    fs::write(bundle.join("Info.plist"), plist).map_err(|e| e.to_string())?;
+    let executable = bundle.join("PaintCheckProbe");
+    let args = vec![
+        "swiftc".into(),
+        "-sdk".into(),
+        sdk,
+        "-target".into(),
+        triple.into(),
+        "-swift-version".into(),
+        "5".into(),
+        "-module-name".into(),
+        "Probe".into(),
+        "-D".into(),
+        "BOX_PAINT".into(),
+        "-import-objc-header".into(),
+        dir.join("Scene.h").display().to_string(),
+        dir.join("SceneReader.swift").display().to_string(),
+        root().join("apple/swift/Style.swift").display().to_string(),
+        root()
+            .join("apple/tests/swift/SceneChecks.swift")
+            .display()
+            .to_string(),
+        dir.join("ProbeApp.swift").display().to_string(),
+        "-o".into(),
+        executable.display().to_string(),
+    ];
+    exact_apple_tool::run_swift(&args, &dir)?;
+    exact_apple_tool::run(
+        "/usr/bin/codesign",
+        &[
+            "--force".into(),
+            "--sign".into(),
+            "-".into(),
+            bundle.display().to_string(),
+        ],
+    )?;
+
+    let product = Product {
+        bundle: bundle.clone(),
+        executable,
+        identifier: id.into(),
+        executable_bytes: 0,
+        bundle_bytes: 0,
+        ledger: Default::default(),
+    };
+    let mut device = Simulator::named(&format!("paint-check-probe-{}", std::process::id()))?;
+    let outcome = (|| -> Result<()> {
+        device.install(&product)?;
+        let _ = fs::remove_file(device.documents(&product)?.join("result.json"));
+        let pid = device.start(&product, &[])?;
+        let record = device.tree(&product, "result.json", pid);
+        device.stop(pid)?;
+        let record = record?;
+        let failures = record["failures"].as_array().ok_or("missing failures")?;
+        assert!(
+            failures.is_empty(),
+            "zero-border paintChecks probe failed: {failures:?}"
+        );
+        Ok(())
+    })();
+    let deleted = device.delete();
+    let _ = fs::remove_dir_all(&dir);
+    outcome?;
+    deleted
+}
+
+#[test]
 #[ignore = "creates and deletes its own simulator for acknowledgement schedules"]
 fn applier_timing_comparison() -> Result<()> {
     build::prebuild(true)?;

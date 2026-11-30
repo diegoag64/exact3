@@ -414,6 +414,42 @@
       "error": "route-pattern",
       "route": 1
     },
+    {
+      "name": "invalid /item/ ",
+      "table": {
+        "routes": [{"name": "home", "pattern": "/", "parent": null, "tab": false, "notfound": false}, {"name": "bad", "pattern": "/item/ ", "parent": 0, "tab": false, "notfound": false}]
+      },
+      "error": "route-pattern",
+      "route": 1
+    },
+    {
+      "name": "invalid / ",
+      "table": {
+        "routes": [{"name": "home", "pattern": "/ ", "parent": null, "tab": false, "notfound": false}]
+      },
+      "error": "route-pattern",
+      "route": 0
+    },
+    {
+      "name": "invalid /item ",
+      "table": {
+        "routes": [{"name": "home", "pattern": "/", "parent": null, "tab": false, "notfound": false}, {"name": "bad", "pattern": "/item ", "parent": 0, "tab": false, "notfound": false}]
+      },
+      "error": "route-pattern",
+      "route": 1
+    },
+    {
+      "name": "interior space and percent-encoded trailing space allowed",
+      "table": {
+        "routes": [
+          {"name": "home", "pattern": "/", "parent": null, "tab": false, "notfound": false},
+          {"name": "inner", "pattern": "/item/a b", "parent": 0, "tab": false, "notfound": false},
+          {"name": "encoded", "pattern": "/item/%20", "parent": 0, "tab": false, "notfound": false}
+        ]
+      },
+      "error": null,
+      "route": null
+    },
     {"name": "parameterized root", "table": {"routes": [{"name": "home", "pattern": "/:id", "parent": null, "tab": false, "notfound": false}]}, "error": "route-pattern", "route": 0},
     {
       "name": "notfound with pattern",

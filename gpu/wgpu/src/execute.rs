@@ -112,7 +112,10 @@ impl WgpuDevice {
                                 wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                                     buffer: &self.resources.buffers[&h.index],
                                     offset: *offset,
-                                    size: NonZeroU64::new(*size),
+                                    size: Some(
+                                        NonZeroU64::new(*size)
+                                            .expect("validated nonzero buffer binding size"),
+                                    ),
                                 })
                             }
                             BindingResource::Texture(h) => {

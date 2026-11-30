@@ -6,7 +6,8 @@
       {"bytes": 208, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 294, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
       {"bytes": 328, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
-      {"bytes": 245, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
+      {"bytes": 245, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"},
+      {"bytes": 2325, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +3,085, exact-game-render-core +953, core/iter +983, alloc/vec +835, exact-game-core/world +386"}
     ]
   },
   "stable": {
@@ -22,9 +23,10 @@
       {"bytes": 504, "for": "the page host's lifecycle rules: close, stop, loss, suspension and refusals"},
       {"bytes": 308, "for": "the page host's lifecycle rules with the particle kind's pictures and Plant Life's art in the tree: close, stop, loss, suspension and refusals"},
       {"bytes": 75, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
-      {"bytes": 524, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
+      {"bytes": 524, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 2354, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +3,658, exact-game-render-core +871, core/iter +990, alloc/vec +870, exact-game-core/world +574"}
     ],
-    "tierAllowance": {"bytes": 19456, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
+    "tierAllowance": {"bytes": 21504, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links"}
   },
   "lantern-field": {
     "total": 231142,
@@ -34,9 +36,10 @@
       {"bytes": 129, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
       {"bytes": 273, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
       {"bytes": 251, "for": "a stored type's mismatch and absence refuse by a code and the column's index in a delivery, so that a stable delivery holds no type name"},
-      {"bytes": 791, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
+      {"bytes": 791, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"},
+      {"bytes": 2658, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +3,049, exact-game-render-core +1,299, core/iter +904, alloc/vec +1,095, exact-game-core/world +400"}
     ],
-    "tierAllowance": {"bytes": 8192, "for": "every capability crate the tier admits, linked with Lantern Field's own rules and content, reads over the tier's budget for those crates"}
+    "tierAllowance": {"bytes": 11264, "for": "every capability crate the tier admits, linked with Lantern Field's own rules and content, reads over the tier's budget for those crates, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links"}
   },
   "lantern-field-stable": {
     "total": 271569,
@@ -45,9 +48,10 @@
       {"bytes": 221, "for": "The shared clip interpolation and bounded model admission define the delivery bytes."},
       {"bytes": 208, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 473, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
-      {"bytes": 797, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
+      {"bytes": 797, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"},
+      {"bytes": 2709, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +3,864, exact-game-render-core +1,155, core/iter +915, alloc/vec +1,085, exact-game-core/world +476"}
     ],
-    "tierAllowance": {"bytes": 48128, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, over Lantern Field's own excess on nightly"}
+    "tierAllowance": {"bytes": 51200, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, over Lantern Field's own excess on nightly, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links"}
   },
   "sounding-nightly": {
     "total": 200262,
@@ -56,7 +60,8 @@
       {"bytes": 303, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 168, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
       {"bytes": 268, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
-      {"bytes": 289, "for": "a stored type's mismatch and absence refuse by a code and the column's index in a delivery, so that a stable delivery holds no type name"}
+      {"bytes": 289, "for": "a stored type's mismatch and absence refuse by a code and the column's index in a delivery, so that a stable delivery holds no type name"},
+      {"bytes": 3292, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +3,483, exact-game-render-core +954, core/iter +1,046, alloc/vec +846, exact-game-core/world +391"}
     ]
   },
   "sounding-stable": {
@@ -65,16 +70,18 @@
       {"bytes": 395, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
       {"bytes": 366, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 153, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
-      {"bytes": 269, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
+      {"bytes": 269, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 3529, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +3,927, exact-game-render-core +872, core/iter +1,057, alloc/vec +843, exact-game-core/world +580"}
     ],
-    "tierAllowance": {"bytes": 24576, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
+    "tierAllowance": {"bytes": 26624, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links"}
   },
   "belfry-nightly": {
     "total": 277127,
     "grow": [
       {"bytes": 600, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
       {"bytes": 465, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
-      {"bytes": 1011, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
+      {"bytes": 1011, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"},
+      {"bytes": 4138, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +3,634, exact-game-render-core +954, core/iter +1,145, alloc/vec +2,263, exact-game-core/world +319"}
     ]
   },
   "belfry-stable": {
@@ -84,9 +91,10 @@
       {"bytes": 533, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
       {"bytes": 482, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 271, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
-      {"bytes": 154, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
+      {"bytes": 154, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"},
+      {"bytes": 4252, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +4,394, exact-game-render-core +873, core/iter +1,156, alloc/vec +2,284, exact-game-core/world +416"}
     ],
-    "tierAllowance": {"bytes": 16384, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
+    "tierAllowance": {"bytes": 19456, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links"}
   },
   "easel-nightly": {
     "total": 182204,
@@ -95,7 +103,8 @@
       {"bytes": 3061, "for": "late pictures for sprites and tiles: the pictures example has file pictures that arrive after its first frame, and carries the pending record, the shelf wait and the resolution for them"},
       {"bytes": 249, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 317, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
-      {"bytes": 603, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
+      {"bytes": 603, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"},
+      {"bytes": 2372, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use"}
     ]
   },
   "easel-stable": {
@@ -105,7 +114,8 @@
       {"bytes": 3196, "for": "late pictures for sprites and tiles: the pictures example has file pictures that arrive after its first frame, and carries the pending record, the shelf wait and the resolution for them"},
       {"bytes": 300, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 319, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
-      {"bytes": 481, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
+      {"bytes": 481, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"},
+      {"bytes": 2369, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use"}
     ]
   },
   "drift-kept-nightly": {
@@ -115,7 +125,8 @@
       {"bytes": 125, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 195, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
       {"bytes": 249, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
-      {"bytes": 254, "for": "a stored type's mismatch and absence refuse by a code and the column's index in a delivery, so that a stable delivery holds no type name"}
+      {"bytes": 254, "for": "a stored type's mismatch and absence refuse by a code and the column's index in a delivery, so that a stable delivery holds no type name"},
+      {"bytes": 2442, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +3,086, exact-game-render-core +954, core/iter +983, alloc/vec +835, exact-game-core/world +386"}
     ]
   },
   "drift-kept-stable": {
@@ -133,9 +144,10 @@
       {"bytes": 16, "for": "a refused save kept with its bytes before a fresh world replaces it, in the page that keeps a save"},
       {"bytes": 343, "for": "a refused save kept in the store's own place under its save and identity, never over an earlier one, and held where it is when it cannot be kept"},
       {"bytes": 153, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
-      {"bytes": 264, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
+      {"bytes": 264, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 2540, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +3,659, exact-game-render-core +871, core/iter +990, alloc/vec +870, exact-game-core/world +574"}
     ],
-    "tierAllowance": {"bytes": 20480, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
+    "tierAllowance": {"bytes": 23552, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links"}
   },
   "sounding-kept-nightly": {
     "total": 203602,
@@ -143,7 +155,8 @@
       {"bytes": 596, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
       {"bytes": 269, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
       {"bytes": 278, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
-      {"bytes": 469, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
+      {"bytes": 469, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"},
+      {"bytes": 3389, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +3,484, exact-game-render-core +954, core/iter +1,046, alloc/vec +846, exact-game-core/world +391"}
     ]
   },
   "sounding-kept-stable": {
@@ -152,9 +165,10 @@
       {"bytes": 161, "for": "The shared clip interpolation and bounded model admission define the delivery bytes."},
       {"bytes": 402, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
       {"bytes": 251, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
-      {"bytes": 517, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
+      {"bytes": 517, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 3535, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +3,928, exact-game-render-core +872, core/iter +1,057, alloc/vec +843, exact-game-core/world +580"}
     ],
-    "tierAllowance": {"bytes": 25600, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
+    "tierAllowance": {"bytes": 28672, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links"}
   },
   "host-count-nightly": {
     "total": 162352,
@@ -163,7 +177,8 @@
       {"bytes": 181, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 288, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
       {"bytes": 422, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
-      {"bytes": 156, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
+      {"bytes": 156, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"},
+      {"bytes": 1875, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +2,155, exact-game-render-core +950, core/iter +902, alloc/vec +310, exact-game-core/world +384"}
     ]
   },
   "host-count-stable": {
@@ -172,9 +187,10 @@
       {"bytes": 655, "for": "the GPU device's blend constant and its added blend factors, with the checks every reader makes of them, which the ring's reader carries on every page"},
       {"bytes": 222, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 264, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
-      {"bytes": 130, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
+      {"bytes": 130, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 2136, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +2,419, exact-game-render-core +866, core/iter +913, alloc/vec +356, exact-game-core/world +573"}
     ],
-    "tierAllowance": {"bytes": 19456, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
+    "tierAllowance": {"bytes": 20480, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links"}
   },
   "plant-life-nightly": {
     "total": 299453,
@@ -183,8 +199,10 @@
       {"bytes": 1826, "for": "the look-row reader and the picture's daylight, night, framing and tone rows"},
       {"bytes": 1226, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
       {"bytes": 3159, "for": "bloom, which this game registers before its grade and tone map, and its lanterns and ripe gold fruit glowing when the garden is dark"},
-      {"bytes": 1436, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
-    ]
+      {"bytes": 1436, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"},
+      {"bytes": 3194, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +3,020, exact-game-render-core +1,297, core/iter +904, alloc/vec +858, exact-game-core/world +395"}
+    ],
+    "tierAllowance": {"bytes": 2048, "for": "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links"}
   },
   "plant-life-stable": {
     "total": 352642,
@@ -193,9 +211,10 @@
       {"bytes": 2412, "for": "the look-row reader and the picture's daylight, night, framing and tone rows"},
       {"bytes": 338, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
       {"bytes": 3635, "for": "bloom, which this game registers before its grade and tone map, and its lanterns and ripe gold fruit glowing when the garden is dark"},
-      {"bytes": 895, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
+      {"bytes": 895, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"},
+      {"bytes": 4045, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +3,561, exact-game-render-core +1,213, core/iter +915, alloc/vec +887, exact-game-core/world +584"}
     ],
-    "tierAllowance": {"bytes": 52224, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the bloom and the garden's glow this game registers"}
+    "tierAllowance": {"bytes": 55296, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the bloom and the garden's glow this game registers, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links"}
   },
   "look-rows-nightly": {
     "total": 140252,
@@ -204,7 +223,8 @@
       {"bytes": 147, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 154, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
       {"bytes": 207, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
-      {"bytes": 197, "for": "a stored type's mismatch and absence refuse by a code and the column's index in a delivery, so that a stable delivery holds no type name"}
+      {"bytes": 197, "for": "a stored type's mismatch and absence refuse by a code and the column's index in a delivery, so that a stable delivery holds no type name"},
+      {"bytes": 1963, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +2,344, exact-game-render-core +950, core/iter +902, alloc/vec +326, exact-game-core/world +384"}
     ]
   },
   "look-rows-plain-nightly": {
@@ -214,22 +234,27 @@
       {"bytes": 256, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
       {"bytes": 320, "for": "growth of earlier landings that no entry named, inside the slack until now; read at this landing with the tree's pinned bundler installed"},
       {"bytes": 351, "for": "a stored type's mismatch and absence refuse by a code and the column's index in a delivery, so that a stable delivery holds no type name"},
-      {"bytes": 141, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"}
+      {"bytes": 141, "for": "a paged map's edits and a schedule's due run descend once, a paged vector reuses its prepared leaf and a spawn writes through its live destination, and a sparse query starts at its first required page"},
+      {"bytes": 1914, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +2,343, exact-game-render-core +949, core/iter +902, alloc/vec +340, exact-game-core/world +384"}
     ]
   },
   "look-rows-plain-stable": {
     "total": 162001,
     "grow": [
       {"bytes": 19, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
-      {"bytes": 386, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
-    ]
+      {"bytes": 386, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 2011, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +2,679, exact-game-render-core +847, core/iter +913, alloc/vec +403, exact-game-core/world +573"}
+    ],
+    "tierAllowance": {"bytes": 1024, "for": "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links"}
   },
   "look-rows-stable": {
     "total": 162681,
     "grow": [
       {"bytes": 103, "for": "a delivery refuses a reserved development topic at live input and in a save's pending input, and a message door returns that refusal to its caller"},
-      {"bytes": 404, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"}
-    ]
+      {"bytes": 404, "for": "a scope can ask whether the clock is before a tick and rerun at that tick alone (Read::before): the read's hook, its call sites and the threshold dependency are on every page, and Plant Life's picture draws its growth through it"},
+      {"bytes": 1975, "for": "a WorldPose with no parent read through its Transform fallback, with marks and holds merged over both columns, in place of its derived copy; a table decode that budgets run headers and backing bytes; a view's seat and its known look rows put back when a read refuses, and poses reset when a world's lifetime changes; the world's pose propagation (World::propagate); with the iterators and vectors they use. By raw wasm row: exact-game-store +2,678, exact-game-render-core +846, core/iter +913, alloc/vec +387, exact-game-core/world +572"}
+    ],
+    "tierAllowance": {"bytes": 2048, "for": "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links"}
   },
   "wharf-nightly": {
     "total": 240261,

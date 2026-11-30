@@ -1154,6 +1154,29 @@ fn seeded_spring_whose_turns_saturate_is_refused() {
     assert!(refused.contains("from a tick before"), "{refused}");
 }
 
+#[test]
+fn spring_prestart_and_phase_boundaries_stay_exact_and_finite() {
+    let mut s = Spring::new(0.0, 100.0, 10.0, 1.0);
+    s.start = Tick(10);
+    s.target = 10.0;
+    assert_eq!(s.at(Tick(5), 0.5, 60), (0.0, 0.0));
+    assert_eq!(s.at(Tick(10), 0.0, 60), (0.0, 0.0));
+
+    let mut large_phase = s;
+    large_phase.phase = 2000.0;
+    assert!(large_phase.check(60).is_ok());
+    assert_eq!(large_phase.at(Tick(11), 0.0, 60), (0.0, 0.0));
+    let (v, dv) = large_phase.at(Tick(3000), 0.0, 60);
+    assert!(v.is_finite() && dv.is_finite(), "{v}, {dv}");
+
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(
+            std::panic::catch_unwind(|| s.at(Tick(10), bad, 60)).is_err(),
+            "phase {bad:?} was not refused"
+        );
+    }
+}
+
 // ---- Names and ids ----
 
 /// Two names of one 64-bit id, found by [`find_two_names_of_one_id`].

@@ -16,7 +16,7 @@ mod refusal;
 
 use exact_game_core::data::OrderedMap;
 use exact_game_core::math::{Pose, Quat, Vec3};
-use exact_game_core::{components, Owner};
+use exact_game_core::{components, Owner, ViewId};
 use exact_game_render_core::{
     Batch, Changes, Draw, GeometryId, Pass, PayloadId, Pipeline, PipelineId, Placed, Producer,
     Records, Registrar, Reported, Role, VertexFormat, ViewMath,
@@ -156,8 +156,8 @@ pub struct Meshes {
     /// What it registered: the colour pipeline, the depth-only one, and every
     /// model's geometry.
     drawn: Option<([PipelineId; 2], GeometryId)>,
-    /// Each part tinted by a look, and the look's owner.
-    tinted: OrderedMap<(u32, u32), Owner>,
+    /// Each part tinted by a look, and the look's scope and owner.
+    tinted: OrderedMap<(u32, u32), (Option<ViewId>, Owner)>,
     faults: [bool; 6],
 }
 
@@ -335,6 +335,7 @@ impl Producer for Meshes {
     }
 
     fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
+        let scope = out.view();
         let meshes: Vec<_> = changes.of::<Mesh>().collect();
         let tints: Vec<_> = changes.of::<PartTint>().collect();
         #[cfg(not(debug_assertions))]
@@ -356,11 +357,12 @@ impl Producer for Meshes {
                 let Some(tint) = tint else { continue };
                 self.held(tint.model, tint.part..tint.part + 1);
                 let target = (tint.model.0, tint.part);
-                let changed = self.tinted.get(&target).is_none_or(|by| {
-                    by == owner
-                        || owners.get(&by).is_some_and(|next| {
-                            next.is_none_or(|next| (next.model.0, next.part) != target)
-                        })
+                let changed = self.tinted.get(&target).is_none_or(|(by_scope, by)| {
+                    *by_scope == scope
+                        && (by == owner
+                            || owners.get(&by).is_some_and(|next| {
+                                next.is_none_or(|next| (next.model.0, next.part) != target)
+                            }))
                 });
                 let unique = targets.insert(target, owner).is_none();
                 assert!(
@@ -373,7 +375,10 @@ impl Producer for Meshes {
         }
         if !self.faults[MeshFault::TintBeforeRelease as usize] {
             for &(owner, tint) in &tints {
-                let was = self.tinted.iter().find(|(_, by)| *by == owner);
+                let was = self
+                    .tinted
+                    .iter()
+                    .find(|(_, (by_scope, by))| *by_scope == scope && by == owner);
                 let was = was.map(|(part, _)| *part);
                 let now = tint.map(|tint| (tint.model.0, tint.part));
                 if let Some(part) = was.filter(|was| now != Some(*was)) {
@@ -392,7 +397,7 @@ impl Producer for Meshes {
                 let was = self
                     .tinted
                     .iter()
-                    .find(|(_, by)| *by == owner)
+                    .find(|(_, (by_scope, by))| *by_scope == scope && by == owner)
                     .map(|(part, _)| *part);
                 if let Some(part) = was.filter(|was| now != Some(*was)) {
                     self.tinted.remove(&part);
@@ -401,11 +406,11 @@ impl Producer for Meshes {
             }
             if let (Some(part), Some(tint)) = (now, tint) {
                 if self.tinted.get(&part).is_none() {
-                    self.tinted.insert(part, owner.clone());
+                    self.tinted.insert(part, (scope, owner.clone()));
                 }
                 let by = self.tinted.get(&part).expect("the part tint just inserted");
                 assert!(
-                    by == owner,
+                    by.0 == scope && by.1 == *owner,
                     "two `PartTint` looks tint part {} of model {}: declare one a part",
                     part.1,
                     part.0

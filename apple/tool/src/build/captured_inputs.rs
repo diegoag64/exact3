@@ -976,6 +976,8 @@ mod turn_record_selection {
                 field_keys: false,
                 hover: false,
                 accessibility_hidden: false,
+                status_announcements: false,
+                authored_inert: false,
                 prompt_fields: false,
             };
             let mut header = canvas::header();

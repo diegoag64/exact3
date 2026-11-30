@@ -1,5 +1,64 @@
 //! Document inheritance and atomic application of a producer batch.
 use super::*;
+use crate::id::IdSet;
+
+/// Pre-commit kernel state captured when a multi-phase document commit begins,
+/// allowing `Kernel::abort_document_commit` to restore the tree atomically if
+/// a later phase or post-phase step refuses.
+pub(crate) struct DocumentRollback {
+    pub(crate) arena: NodeArena,
+    pub(crate) selectors: SelectorIndex,
+}
+
+impl std::fmt::Debug for DocumentRollback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DocumentRollback")
+    }
+}
+
+/// Rollback state for a multi-phase document commit: `awaiting` is captured
+/// immediately when the commit begins (even if Phase 1 is empty), while the
+/// heavier `(arena, selectors)` snapshot is captured lazily only after the first
+/// mutating phase validates.
+#[derive(Debug, Default)]
+pub(crate) struct RollbackSlot {
+    awaiting: Option<IdSet<NodeKey>>,
+    armed: bool,
+    captured: Option<Box<DocumentRollback>>,
+}
+
+impl RollbackSlot {
+    pub(crate) fn begin(&mut self, awaiting: &IdSet<NodeKey>) {
+        if self.awaiting.is_none() {
+            self.awaiting = Some(awaiting.clone());
+        }
+    }
+
+    pub(crate) fn arm(&mut self) {
+        if self.captured.is_none() {
+            self.armed = true;
+        }
+    }
+
+    pub(crate) fn capture(&mut self, arena: &NodeArena, selectors: &SelectorIndex) {
+        if self.armed && self.captured.is_none() {
+            self.armed = false;
+            self.captured = Some(Box::new(DocumentRollback {
+                arena: arena.snapshot_for_rollback(),
+                selectors: selectors.clone(),
+            }));
+        }
+    }
+
+    pub(crate) fn clear_pending(&mut self) {
+        self.armed = false;
+    }
+
+    pub(crate) fn take_all(&mut self) -> (Option<IdSet<NodeKey>>, Option<Box<DocumentRollback>>) {
+        self.armed = false;
+        (self.awaiting.take(), self.captured.take())
+    }
+}
 
 impl Kernel {
     /// A kernel that keeps nothing: each batch is counted and answered with
@@ -99,16 +158,56 @@ impl Kernel {
             ));
         }
         let mut commit = Box::new(txn::DocumentCommit::new(batch, root_id, self.epoch + 1));
-        self.apply_document_phase(ops, language, &mut commit)?;
+        if !self.detached {
+            commit.rollback.begin(&self.awaiting);
+        }
+        if let Err(err) = self.apply_document_phase(ops, language, &mut commit) {
+            let (awaiting, rollback) = commit.rollback.take_all();
+            if let Some(awaiting) = awaiting {
+                self.awaiting = awaiting;
+            }
+            if let Some(rollback) = rollback {
+                self.arena = rollback.arena;
+                self.selectors = rollback.selectors;
+                if self.layout.is_some() {
+                    self.layout = Some(Box::new(LayoutTree::rebuild(&mut self.arena)));
+                }
+                self.wide_changed();
+            }
+            return Err(err);
+        }
         self.document_commit = Some(commit);
         Ok(())
     }
 
+    /// Abort an active multi-phase document commit, restoring the arena,
+    /// selector index, awaiting set, and layout mirror to their pre-commit
+    /// state. Returns `true` when an active commit was aborted.
+    pub fn abort_document_commit(&mut self) -> bool {
+        let Some(mut commit) = self.document_commit.take() else {
+            return false;
+        };
+        let (awaiting, rollback) = commit.rollback.take_all();
+        if let Some(awaiting) = awaiting {
+            self.awaiting = awaiting;
+        }
+        if let Some(rollback) = rollback {
+            self.arena = rollback.arena;
+            self.selectors = rollback.selectors;
+            if self.layout.is_some() {
+                self.layout = Some(Box::new(LayoutTree::rebuild(&mut self.arena)));
+            }
+            self.wide_changed();
+        }
+        true
+    }
+
     /// Apply another phase and resolve its computed styles, preserving lifecycle
     /// identity from earlier phases. Each phase validates before its own writes.
-    /// Any phase failure makes this commit unfinishable: earlier phases remain
-    /// applied and no rollback is promised. The owner must poison its runner and
-    /// reset/re-snapshot rather than present or continue the partial tree.
+    /// Any phase failure makes this commit unfinishable; the caller must call
+    /// [`Kernel::abort_document_commit`] to restore the pre-commit arena,
+    /// selectors, awaiting set, and layout mirror (or reset/re-snapshot if the
+    /// commit is not aborted).
     pub fn continue_document_commit(&mut self, ops: &[Op]) -> Result<(), KernelError> {
         let mut commit = self
             .document_commit
@@ -168,8 +267,17 @@ impl Kernel {
         if self.detached {
             return Ok(());
         }
+        let mutates = !ops.is_empty()
+            || self.arena.root_font_size_next.is_some()
+            || self.arena.display_scale_next.is_some()
+            || self.arena.bold_text_next.is_some()
+            || language.is_some();
+        if !mutates {
+            return Ok(());
+        }
+        commit.rollback.arm();
         let mut unmirrored = Unmirrored;
-        txn::continue_document(
+        let res = txn::continue_document(
             Target {
                 arena: &mut self.arena,
                 layout: match self.layout.as_deref_mut() {
@@ -181,7 +289,9 @@ impl Kernel {
             ops,
             language,
             commit,
-        )?;
+        );
+        commit.rollback.clear_pending();
+        res?;
         if let Some((lang, _)) = language.filter(|(lang, _)| *lang != self.arena.document_language)
         {
             commit.language = Some(lang.into());
@@ -288,5 +398,46 @@ mod tests {
         kernel.reset();
         kernel.apply_document(0, 3, &[], arabic).unwrap();
         assert_eq!(*calls.borrow(), ["en", "ar"]);
+    }
+
+    #[test]
+    fn multi_phase_document_abort_preserves_pre_phase_one_snapshot() {
+        let mut kernel = Kernel::with_monospace();
+        let seed = [
+            Op::CreateView {
+                id: 1,
+                node_type: NodeType::View,
+            },
+            Op::AttachRoot { id: 1 },
+        ];
+        kernel.apply_document(0, 1, &seed, None).unwrap();
+        let before = kernel.export(None).unwrap();
+
+        // Phase 1 mutates the arena (creates node 2), Phase 2 mutates again (creates node 3),
+        // then Phase 3 fails validation and the commit aborts: both Phase 1 and Phase 2 MUST
+        // roll back completely to the pre-Phase-1 state.
+        let p1 = [Op::CreateView {
+            id: 2,
+            node_type: NodeType::Text,
+        }];
+        let p2 = [Op::CreateView {
+            id: 3,
+            node_type: NodeType::Text,
+        }];
+        kernel.begin_document_commit(0, 2, &p1, None).unwrap();
+        kernel.continue_document_commit(&p2).unwrap();
+        refuse_continuation(&mut kernel);
+        assert!(kernel.abort_document_commit());
+        assert_eq!(kernel.export(None).unwrap(), before);
+        assert!(kernel.node(2).is_none());
+        assert!(kernel.node(3).is_none());
+
+        // Empty initial phase followed by awaiting mutation and abort must also restore awaiting.
+        let before_awaiting = kernel.awaiting.clone();
+        kernel.begin_document_commit(0, 3, &[], None).unwrap();
+        let waited = kernel.arena().key_of(1).unwrap();
+        kernel.awaiting.insert(waited);
+        assert!(kernel.abort_document_commit());
+        assert_eq!(kernel.awaiting, before_awaiting);
     }
 }

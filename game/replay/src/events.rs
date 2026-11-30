@@ -393,6 +393,37 @@ pub(crate) fn render(e: &InputEvent, shapes: &[u8]) -> Result<String, Error> {
         words.out.join(" ")
     ))
 }
+/// Whether each event renders under `shapes`: a capsule whose events its own contract
+/// cannot write is refused before it is used.
+pub(crate) fn validate<'a>(
+    shapes: &[u8],
+    events: impl IntoIterator<Item = &'a InputEvent>,
+) -> Result<(), Error> {
+    // A capsule a delivery build wrote holds no names and has no text form,
+    // and a contract that cannot be read is refused by name where it is opened.
+    let Ok(inputs) = Inputs::read(shapes, malformed) else {
+        return Ok(());
+    };
+    let named = |(_, variants): &(u64, Vec<Declared>)| variants.iter().all(|v| !v.name.is_empty());
+    if !inputs.enums.iter().all(named) {
+        return Ok(());
+    }
+    let (shape, names) = contract(shapes)?;
+    let mut w = Writer::new();
+    for e in events {
+        let bytes = exact_game_data::encode(&e.kind);
+        let mut words = Words::read("", 0);
+        value(
+            &shape,
+            &names,
+            &mut Reader::new(&bytes),
+            &mut w,
+            &mut words,
+            false,
+        )?;
+    }
+    Ok(())
+}
 /// Reads an event of the text form into a capsule whose bytes, with this event's part so
 /// far, are `used`: refused before any value is decoded that would carry it past the limit.
 pub(crate) fn read(text: &str, shapes: &[u8], used: usize) -> Result<InputEvent, Error> {

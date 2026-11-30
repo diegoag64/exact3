@@ -928,7 +928,9 @@ impl Loader<'_> {
                     unit.file
                         .shapes
                         .iter()
-                        .filter_map(move |s| unique_of[u].get(&(Kind::Call, s.name.clone())))
+                        .map(|s| &s.name)
+                        .chain(unit.file.enums.iter().map(|e| &e.name))
+                        .filter_map(move |name| unique_of[u].get(&(Kind::Call, name.clone())))
                 })
                 .cloned()
                 .collect(),
@@ -1264,6 +1266,7 @@ impl Loader<'_> {
             fonts,
             sounds,
             shapes: all!(shapes),
+            enums: all!(enums),
             styles: all!(styles),
             decorations: all!(decorations),
             decoration_scopes: files
@@ -1312,7 +1315,7 @@ fn compiler_call(name: &str) -> bool {
     exact_plan::Stdlib::from_name(name).is_some()
         || matches!(
             name,
-            "pending" | "failed" | "failure" | "current" | "path" | "t"
+            "pending" | "failed" | "failure" | "current" | "path" | "t" | "formatId"
         )
 }
 
@@ -1320,6 +1323,7 @@ fn compiler_call(name: &str) -> bool {
 fn declarations(file: &File) -> impl Iterator<Item = (Kind, &str)> {
     (file.components.iter().map(|c| (Kind::Component, &*c.name)))
         .chain(file.shapes.iter().map(|s| (Kind::Call, &*s.name)))
+        .chain(file.enums.iter().map(|e| (Kind::Call, &*e.name)))
         .chain(file.fns.iter().map(|f| (Kind::Call, &*f.name)))
         .chain(file.modules.iter().map(|m| (Kind::Call, &*m.name)))
         .chain(file.styles.iter().map(|s| (Kind::Style, &*s.name)))

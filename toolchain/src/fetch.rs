@@ -1,13 +1,9 @@
-use crate::{hex, io, local, refuse, release, Result, LIMIT};
+use crate::{hex, http, io, local, refuse, release, Result, LIMIT};
 use release::{blob_path, observe, HEAD_FILE, HEAD_LIMIT, RECORD_LIMIT};
 use rustix::fs::CWD;
-#[cfg(debug_assertions)]
-use std::net::SocketAddr;
 use std::{
     fs::File,
-    io::Read,
-    path::Path,
-    process::{Child, Command, ExitStatus, Stdio},
+    path::{Path, PathBuf},
     sync::{mpsc, Arc},
     thread,
     time::{Duration, Instant},
@@ -18,6 +14,33 @@ pub(crate) enum Origin<'a> {
     Url(Download<'a>),
 }
 
+/// Development transport policy: production builds allow HTTPS with platform
+/// trust roots only; debug/development builds may additionally enable literal
+/// loopback HTTP and a test CA bundle.
+#[derive(Clone, Copy, Debug)]
+struct TransportPolicy {
+    allow_loopback_http: bool,
+    allow_dev_ca_bundle: bool,
+}
+
+impl TransportPolicy {
+    fn current() -> Self {
+        Self {
+            allow_loopback_http: cfg!(debug_assertions),
+            allow_dev_ca_bundle: cfg!(debug_assertions),
+        }
+    }
+
+    fn dev_ca_bundle(self) -> Option<PathBuf> {
+        if !self.allow_dev_ca_bundle {
+            return None;
+        }
+        std::env::var_os("EXACT_TOOLCHAIN_CA_BUNDLE")
+            .or_else(|| std::env::var_os("CURL_CA_BUNDLE"))
+            .map(PathBuf::from)
+    }
+}
+
 impl<'a> Origin<'a> {
     pub(crate) fn open(
         path: &'a Path,
@@ -25,7 +48,7 @@ impl<'a> Origin<'a> {
         deadline: Deadline,
     ) -> Result<Self> {
         if let Some(url) = path.to_str().filter(|url| local::located(url)) {
-            return Download::new(url, deadline).map(Self::Url);
+            return Download::new(url, deadline, TransportPolicy::current()).map(Self::Url);
         }
         let path = path.to_owned();
         let root = deadline.run("origin directory", move || {
@@ -50,6 +73,29 @@ impl<'a> Origin<'a> {
                 "head",
                 unavailable,
                 "toolchain.head-invalid",
+            ),
+        }
+    }
+
+    /// Reads an optional trust metadata file under `trust/` (LLP 1193 D1 bridge).
+    /// Returns `Ok(None)` ONLY on confirmed absence (local `ENOENT` or HTTP `404`);
+    /// permission errors, HTTP 403/500, redirects, timeouts, and I/O errors fail closed.
+    pub(crate) fn optional_trust(&self, relative: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+        let rel = PathBuf::from("trust").join(relative);
+        match self {
+            Self::Directory(directory) => {
+                let label = rel.to_string_lossy().into_owned();
+                let root = directory.root.clone();
+                directory.deadline.run(&label, move || {
+                    local::read_confined_optional(&root, &rel, limit, "toolchain.trust-invalid")
+                })
+            }
+            Self::Url(url) => url.get_optional(
+                &rel,
+                limit,
+                "trust",
+                "toolchain.trust-unavailable",
+                "toolchain.trust-invalid",
             ),
         }
     }
@@ -126,8 +172,8 @@ impl Directory {
 
 pub(crate) struct Download<'a> {
     base: &'a str,
-    protocol: &'static str,
     deadline: Deadline,
+    policy: TransportPolicy,
 }
 
 const MAX_TIME_MS: u64 = 60_000;
@@ -191,59 +237,15 @@ impl Deadline {
         self.remaining(object)?;
         read
     }
-
-    fn wait(self, object: &str, child: &mut Child) -> Result<ExitStatus> {
-        loop {
-            let left = self.remaining(object)?;
-            if let Some(status) = child.try_wait().map_err(io)? {
-                return Ok(status);
-            }
-            thread::sleep(left.min(Duration::from_millis(5)));
-        }
-    }
-}
-
-fn cancel(mut child: Child) {
-    let _ = child.kill();
-    // Reap an interrupted child without waiting on a kernel call past the deadline.
-    if !matches!(child.try_wait(), Ok(Some(_))) {
-        let _ = thread::Builder::new().spawn(move || child.wait());
-    }
 }
 
 impl<'a> Download<'a> {
-    fn new(base: &'a str, deadline: Deadline) -> Result<Self> {
-        let invalid = || {
-            refuse(
-                "toolchain.origin-invalid",
-                "configure an HTTPS origin URL without credentials, query or fragment",
-            )
-        };
-        let (scheme, rest) = base.split_once("://").ok_or_else(invalid)?;
-        let authority = rest.split('/').next().unwrap_or_default();
-        if authority.is_empty()
-            || authority.contains('@')
-            || base.contains(['?', '#', '\\'])
-            || base.chars().any(|c| c.is_control() || c.is_whitespace())
-        {
-            return Err(invalid());
-        }
-        let protocol = match scheme {
-            "https" => "=https",
-            #[cfg(debug_assertions)]
-            "http"
-                if authority
-                    .parse::<SocketAddr>()
-                    .is_ok_and(|addr| addr.ip().is_loopback()) =>
-            {
-                "=http"
-            }
-            _ => return Err(invalid()),
-        };
+    fn new(base: &'a str, deadline: Deadline, policy: TransportPolicy) -> Result<Self> {
+        http::validate_origin_url(base, policy.allow_loopback_http)?;
         Ok(Self {
             base: base.trim_end_matches('/'),
-            protocol,
             deadline,
+            policy,
         })
     }
 
@@ -255,128 +257,53 @@ impl<'a> Download<'a> {
         unavailable: &'static str,
         bounds: &'static str,
     ) -> Result<Vec<u8>> {
-        let named = |code, message| refuse(code, format!("{}: {message}", path.display()));
-        let object = path.to_string_lossy();
-        let timeout = || Deadline::expired(&object);
-        let connection_failed = |code| matches!(code, Some(5..=7));
-        let connection = || {
-            named(
-                "toolchain.origin-connection",
-                "make the configured origin reachable and retry",
-            )
-        };
-        let too_big = || {
-            refuse(
-                bounds,
-                format!("{}: serve at most {limit} bytes", path.display()),
-            )
-        };
-        let left = self.deadline.remaining(&object)?.as_millis().max(1);
-        let seconds = format!("{}.{:03}", left / 1000, left % 1000);
+        let object = path.to_string_lossy().into_owned();
+        let left = self.deadline.remaining(&object)?;
         let url = format!("{}/{}", self.base, path.display());
-        // Disable curlrc, redirects, URL globs and proxy routing. The pipe has its own
-        // bound even with curl versions that trust length headers.
-        let mut child = Command::new("curl")
-            .args([
-                "-q",
-                "--silent",
-                "--fail",
-                "--http1.1",
-                "--globoff",
-                "--noproxy",
-                "*",
-                "--proto",
-                self.protocol,
-                "--proto-redir",
-                self.protocol,
-            ])
-            .args(["--max-time", &seconds, "--max-filesize", &limit.to_string()])
-            .args(["--write-out", "%{stderr}%{http_code}", "--url", &url])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|_| {
-                named(
-                    "toolchain.origin-downloader",
-                    "install a TLS-enabled curl and make it available on PATH",
-                )
-            })?;
-        let stdout = child.stdout.take().expect("curl stdout is piped");
-        let stderr = child.stderr.take().expect("curl stderr is piped");
-        let captured = self.deadline.run(&object, move || {
-            let mut body = Vec::new();
-            let mut code = Vec::new();
-            stdout.take(limit + 1).read_to_end(&mut body).map_err(io)?;
-            if body.len() as u64 <= limit {
-                stderr.take(4).read_to_end(&mut code).map_err(io)?;
-            }
-            Ok((body, code))
-        });
-        let captured = captured.map_err(|error| {
-            if error.code == "toolchain.io" {
-                named(
-                    "toolchain.origin-truncated",
-                    "retry with an origin serving the complete object",
-                )
-            } else {
-                error
-            }
-        });
-        let completed = captured.and_then(|(bytes, code)| {
-            if bytes.len() as u64 > limit {
-                return Err(too_big());
-            }
-            let status = self.deadline.wait(&object, &mut child)?;
-            Ok((bytes, code, status))
-        });
-        let (bytes, code, status) = match completed {
-            Ok(result) => result,
-            Err(error) => {
-                // A descheduled caller can miss curl's exit before its own deadline.
-                let error = if error.code == "toolchain.origin-timeout"
-                    && matches!(child.try_wait(), Ok(Some(status)) if connection_failed(status.code()))
-                {
-                    connection()
-                } else {
-                    error
-                };
-                cancel(child);
-                return Err(error);
-            }
-        };
-        if code.len() == 3 && code[0] == b'3' {
-            return Err(named(
-                "toolchain.origin-redirect",
-                "configure the final origin URL directly",
-            ));
+        let dev_ca = self.policy.dev_ca_bundle();
+        // Run HTTP directly with `ureq`'s global + connect + recv timeouts so a
+        // deadline closes the socket immediately with zero detached worker thread.
+        let bytes = http::get_bounded(
+            &url,
+            &object,
+            limit,
+            left,
+            unavailable,
+            bounds,
+            self.policy.allow_loopback_http,
+            dev_ca.as_deref(),
+        )?;
+        self.deadline.remaining(&object)?;
+        observe("read", kind, bytes.len());
+        Ok(bytes)
+    }
+
+    fn get_optional(
+        &self,
+        path: &Path,
+        limit: u64,
+        kind: &str,
+        unavailable: &'static str,
+        bounds: &'static str,
+    ) -> Result<Option<Vec<u8>>> {
+        let object = path.to_string_lossy().into_owned();
+        let left = self.deadline.remaining(&object)?;
+        let url = format!("{}/{}", self.base, path.display());
+        let dev_ca = self.policy.dev_ca_bundle();
+        let maybe = http::get_bounded_optional(
+            &url,
+            &object,
+            limit,
+            left,
+            unavailable,
+            bounds,
+            self.policy.allow_loopback_http,
+            dev_ca.as_deref(),
+        )?;
+        self.deadline.remaining(&object)?;
+        if let Some(bytes) = &maybe {
+            observe("read", kind, bytes.len());
         }
-        if status.code() == Some(63) {
-            return Err(too_big());
-        }
-        match status.code() {
-            Some(0) if code == b"200" => {
-                observe("read", kind, bytes.len());
-                Ok(bytes)
-            }
-            Some(3) => Err(named(
-                "toolchain.origin-invalid",
-                "configure a valid HTTPS origin URL",
-            )),
-            Some(28) => Err(timeout()),
-            code if connection_failed(code) => Err(connection()),
-            Some(18 | 52 | 55 | 56) => Err(named(
-                "toolchain.origin-truncated",
-                "retry with an origin serving the complete object",
-            )),
-            Some(35 | 51 | 58..=60 | 77 | 83) => Err(named(
-                "toolchain.origin-tls",
-                "use an origin with a TLS certificate trusted by this machine",
-            )),
-            _ => Err(named(
-                unavailable,
-                "serve this object from the configured origin and retry",
-            )),
-        }
+        Ok(maybe)
     }
 }

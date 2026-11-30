@@ -263,6 +263,9 @@ authored_kinds! {
     Binary(..) => "(a) + (b)",
     Ternary(..) => "a ? b : c",
     Match { .. } => "match x { case some(v) => v, case none => 0 }",
+    ParseId { .. } => "parseId<Item>(x)",
+    EnumVariant { .. } => "Shape.Circle(1)",
+    EnumMatch { .. } => "match x { case Circle(r) => r, case Square => 0 }",
     Arrow { .. } => "xs.map((x) => x)",
 }
 

@@ -913,3 +913,44 @@ fn seeded_jobs_differ_from_the_reference() {
         assert!(failure.operation.starts_with(operation), "{name}");
     }
 }
+
+#[test]
+fn log_entry_length_sum_overflow_is_refused_without_panic() {
+    let dir = Path::new("");
+    let mut disk = Files::default();
+    let driver = Driver::new(TestHost::with_disk(disk.clone()));
+    let store = driver.open(dir, 1).unwrap();
+    driver.close(store).unwrap();
+
+    // Read the first log unit to chain a valid-CRC record whose key + value length overflows u32.
+    let mut first = vec![0u8; format::UNIT as usize];
+    disk.read(2, 0, &mut first).unwrap();
+    let previous = format::checksum(&[&first]);
+
+    let length: u32 = 14;
+    let mut record = Vec::with_capacity(28 + 14 + 4);
+    record.extend(length.to_le_bytes());
+    record.extend((!length).to_le_bytes());
+    record.extend(1u64.to_le_bytes()); // number
+    record.extend(0u64.to_le_bytes()); // through
+    record.extend(previous.to_le_bytes());
+    record.extend(10u16.to_le_bytes()); // key_len = 10
+    record.extend((u32::MAX - 1).to_le_bytes()); // val_len = 0xFFFF_FFFE (wraps to 8 in u32)
+    record.extend([0x41u8; 8]); // 8 trailing bytes
+    let crc = format::checksum(&[&record]);
+    record.extend(crc.to_le_bytes());
+
+    disk.write(2, format::UNIT, &record).unwrap();
+    disk.flush(2).unwrap();
+    let before = disk.crash();
+
+    let refused = Driver::new(TestHost::with_disk(disk.clone()))
+        .open(dir, 1)
+        .err()
+        .expect("expected CannotRecover on overflowing entry lengths");
+    assert!(
+        matches!(refused, Refusal::CannotRecover(ref why) if why.contains("invalid entries")),
+        "{refused:?}"
+    );
+    assert_eq!(disk.crash(), before);
+}

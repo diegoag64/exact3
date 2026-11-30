@@ -14,7 +14,7 @@
 use crate::CompileError;
 use contract_syntax::scope::Scope;
 use contract_syntax::{Expr, Field, File, ModuleDecl, ModuleKind, ShapeDecl, Span, Stmt, TypeExpr};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// What a call's literals are checked against: the canvases' surface names
 /// the file places, and its shapes, by name.
@@ -563,11 +563,11 @@ fn written_out(value: &Expr) -> Option<serde_json::Value> {
 /// across the app: two records of one name that differ are refused, since
 /// the platform keeps one definition of each.
 fn declare(file: &mut File, modules: &HashMap<String, ModuleDecl>, errors: &mut Vec<CompileError>) {
-    let mut found: HashMap<String, Vec<(String, serde_json::Value, Span)>> = HashMap::new();
+    let mut found: BTreeMap<String, Vec<(String, serde_json::Value, Span)>> = BTreeMap::new();
     fn walk(
         body: &[Stmt],
         modules: &HashMap<String, ModuleDecl>,
-        found: &mut HashMap<String, Vec<(String, serde_json::Value, Span)>>,
+        found: &mut BTreeMap<String, Vec<(String, serde_json::Value, Span)>>,
     ) {
         for stmt in body {
             let (name, args) = match stmt {
@@ -914,6 +914,7 @@ pub(crate) fn written(t: &TypeExpr) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        TypeExpr::Id(..) => t.to_string(),
         TypeExpr::Option(t, _) => format!("option<{}>", written(t)),
         TypeExpr::List(t, _) => format!("{}[]", written(t)),
         TypeExpr::BoundedList(..) => t.to_string(),
@@ -945,5 +946,91 @@ pub(crate) fn error(id: &str, message: String, span: Span) -> CompileError {
         span,
         file: None,
         related: Box::new([]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn declare_emits_diagnostics_in_deterministic_module_order() {
+        let span = Span::default();
+        let module = |name: &str| ModuleDecl {
+            name: name.into(),
+            declared: name.into(),
+            package: format!("@test/{name}"),
+            extension: name.into(),
+            kind: ModuleKind::Send,
+            options: vec![Field {
+                name: "items".into(),
+                ty: TypeExpr::List(Box::new(TypeExpr::Named("Item".into(), span)), span),
+                span,
+            }],
+            words: Vec::new(),
+            answers: None,
+            args: Vec::new(),
+            raised: String::new(),
+            hold: 0,
+            budget: 0,
+            handler: None,
+            live: false,
+            request: String::new(),
+            sync: None,
+            data_only: false,
+            imported: false,
+            view_only: false,
+            substitute: r#"{"literal":["items"],"declares":{"items":"id"}}"#.into(),
+            span,
+        };
+        let call_stmt = |name: &str, label: &str| Stmt::Command {
+            name: name.into(),
+            args: vec![Expr::NamedArg(
+                "items".into(),
+                Box::new(Expr::List(
+                    vec![Expr::Call(
+                        "Item".into(),
+                        vec![
+                            Expr::NamedArg(
+                                "id".into(),
+                                Box::new(Expr::Str("same".into(), span)),
+                                span,
+                            ),
+                            Expr::NamedArg(
+                                "label".into(),
+                                Box::new(Expr::Str(label.into(), span)),
+                                span,
+                            ),
+                        ],
+                        span,
+                    )],
+                    span,
+                )),
+                span,
+            )],
+            span,
+        };
+        for _ in 0..16 {
+            let mut file = contract_syntax::parse(
+                "component App\n  action run\n    let x = 1\n  view\n    text \"ok\"\n",
+            )
+            .unwrap();
+            file.modules = vec![module("zeta"), module("alpha")];
+            file.components[0].actions[0].body = vec![
+                call_stmt("zeta", "one"),
+                call_stmt("zeta", "two"),
+                call_stmt("alpha", "one"),
+                call_stmt("alpha", "two"),
+            ];
+            let errors = desugar(&mut file, &[]).unwrap_err();
+            let declared: Vec<&str> = errors
+                .iter()
+                .filter(|e| e.id == "contract-module-declared")
+                .map(|e| e.message.as_str())
+                .collect();
+            assert_eq!(declared.len(), 2, "{errors:?}");
+            assert!(declared[0].starts_with("`alpha`'s"), "{declared:?}");
+            assert!(declared[1].starts_with("`zeta`'s"), "{declared:?}");
+        }
     }
 }

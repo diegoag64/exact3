@@ -18,6 +18,8 @@ use exact_kernel::{NodeKey, NodeType, Op, PropId};
 pub(crate) struct Session<D: DataSource> {
     /// Selected by the reorder entry point when a gesture starts.
     pub(super) reconcile: fn(&mut Runner<D>) -> Result<Vec<Op>, RunnerError>,
+    /// Whether a batch can make `reconcile` do anything; selected with it.
+    pub(super) needs_reconcile: fn(&Runner<D>, &[Op]) -> bool,
     pub(super) token: ReorderToken,
     /// The list a drop lands in, the source's own at first.
     pub(super) target: NodeKey,
@@ -39,6 +41,30 @@ pub(crate) struct Session<D: DataSource> {
     pub(super) touched: Vec<NodeKey>,
     /// The journal said once that a list holding the row is no target.
     pub(super) warned: bool,
+}
+
+/// A refused apply puts back the session it saved. Written out because the
+/// derive would ask `D: Clone` for a function pointer that needs none.
+impl<D: DataSource> Clone for Session<D> {
+    fn clone(&self) -> Self {
+        Self {
+            reconcile: self.reconcile,
+            needs_reconcile: self.needs_reconcile,
+            token: self.token,
+            target: self.target,
+            group: self.group.clone(),
+            phase: self.phase,
+            ending: self.ending,
+            deadline_ms: self.deadline_ms,
+            item: self.item.clone(),
+            key: self.key.clone(),
+            before: self.before.clone(),
+            place: self.place.clone(),
+            ghost: self.ghost,
+            touched: self.touched.clone(),
+            warned: self.warned,
+        }
+    }
 }
 
 impl<D: DataSource> Session<D> {
@@ -148,63 +174,65 @@ impl<D: DataSource> Runner<D> {
                 return Ok(ReorderProgress::Accepted { receipt: None });
             }
         }
-        let mut ops = Vec::new();
-        let accepted = if target == current {
-            if target == source {
+        self.in_reorder_txn(|r| {
+            let mut ops = Vec::new();
+            let accepted = if target == current {
+                if target == source {
+                    let (ok, o) =
+                        r.edit_reorder(source, |c, u, _| c.move_preview(u, geometry.clone(), y))?;
+                    ops.extend(o);
+                    ok == Some(true)
+                } else {
+                    let (ok, o) =
+                        r.edit_reorder(target, |c, u, _| c.move_incoming(u, geometry.clone(), y))?;
+                    ops.extend(o);
+                    ok == Some(true)
+                }
+            } else if target == source {
+                // Home again: today's preview, and the old target's gap closes.
                 let (ok, o) =
-                    self.edit_reorder(source, |c, u, _| c.move_preview(u, geometry.clone(), y))?;
+                    r.edit_reorder(source, |c, u, _| c.retarget_home(u, geometry.clone(), y))?;
                 ops.extend(o);
+                if ok == Some(true) {
+                    let (_, o) = r.edit_reorder(current, |c, u, _| c.close_incoming(u, false))?;
+                    ops.extend(o);
+                }
                 ok == Some(true)
             } else {
-                let (ok, o) =
-                    self.edit_reorder(target, |c, u, _| c.move_incoming(u, geometry.clone(), y))?;
+                let extent = r
+                    .reorder_collection(source)
+                    .and_then(|c| c.preview_extent())
+                    .unwrap_or(0.0);
+                let (ok, o) = r.edit_reorder(target, |c, u, _| {
+                    c.open_incoming(item.clone(), extent);
+                    let ok = c.move_incoming(u, geometry.clone(), y)?;
+                    if !ok {
+                        c.abandon_incoming();
+                    }
+                    Ok(ok)
+                })?;
                 ops.extend(o);
-                ok == Some(true)
-            }
-        } else if target == source {
-            // Home again: today's preview, and the old target's gap closes.
-            let (ok, o) =
-                self.edit_reorder(source, |c, u, _| c.retarget_home(u, geometry.clone(), y))?;
-            ops.extend(o);
-            if ok == Some(true) {
-                let (_, o) = self.edit_reorder(current, |c, u, _| c.close_incoming(u, false))?;
-                ops.extend(o);
-            }
-            ok == Some(true)
-        } else {
-            let extent = self
-                .reorder_collection(source)
-                .and_then(|c| c.preview_extent())
-                .unwrap_or(0.0);
-            let (ok, o) = self.edit_reorder(target, |c, u, _| {
-                c.open_incoming(item.clone(), extent);
-                let ok = c.move_incoming(u, geometry.clone(), y)?;
-                if !ok {
-                    c.abandon_incoming();
+                if ok == Some(true) {
+                    ops.extend(r.leave_target(current, source)?);
                 }
-                Ok(ok)
-            })?;
-            ops.extend(o);
-            if ok == Some(true) {
-                ops.extend(self.leave_target(current, source)?);
+                ok == Some(true)
+            };
+            if accepted {
+                if let Some(s) = r.reorder_session.as_deref_mut() {
+                    s.target = target;
+                    s.touch(target);
+                }
+            } else if target != current {
+                // An unproved sample over a new target leaves no older gap
+                // eligible for the drop, as an unproved sample does in one list.
+                ops.extend(r.uncertify(current)?);
             }
-            ok == Some(true)
-        };
-        if accepted {
-            if let Some(s) = self.reorder_session.as_deref_mut() {
-                s.target = target;
-                s.touch(target);
-            }
-        } else if target != current {
-            // An unproved sample over a new target leaves no older gap
-            // eligible for the drop, as an unproved sample does in one list.
-            ops.extend(self.uncertify(current)?);
-        }
-        let receipt = self.apply_reorder_ops(ops)?;
-        Ok(if accepted {
-            ReorderProgress::Accepted { receipt }
-        } else {
-            ReorderProgress::NeedsMeasurement
+            let receipt = r.apply_reorder_ops(ops)?;
+            Ok(if accepted {
+                ReorderProgress::Accepted { receipt }
+            } else {
+                ReorderProgress::NeedsMeasurement
+            })
         })
     }
 
@@ -275,23 +303,28 @@ impl<D: DataSource> Runner<D> {
             return Ok(None);
         }
         let source = token.list;
-        let (item, before) = if target == source {
-            let (drop, _) =
-                self.edit_reorder(source, |c, u, _| c.hold_drop(&geometry, u.env.now_ms))?;
-            let Some(Some((item, before))) = drop else {
-                return Ok(None);
-            };
-            (item, before)
-        } else {
-            let (drop, _) = self.edit_reorder(target, |c, _, _| Ok(c.incoming_drop(&geometry)))?;
-            let Some(Some(before)) = drop else {
-                return Ok(None);
-            };
-            self.edit_reorder(source, |c, _, _| {
-                c.hold_outgoing();
-                Ok(())
-            })?;
-            (key, before)
+        let Some((item, before)) = self.in_reorder_txn(|r| {
+            if target == source {
+                let (drop, _) =
+                    r.edit_reorder(source, |c, u, _| c.hold_drop(&geometry, u.env.now_ms))?;
+                let Some(Some((item, before))) = drop else {
+                    return Ok(None);
+                };
+                Ok(Some((item, before)))
+            } else {
+                let (drop, _) = r.edit_reorder(target, |c, _, _| Ok(c.incoming_drop(&geometry)))?;
+                let Some(Some(before)) = drop else {
+                    return Ok(None);
+                };
+                r.edit_reorder(source, |c, _, _| {
+                    c.hold_outgoing();
+                    Ok(())
+                })?;
+                Ok(Some((key, before)))
+            }
+        })?
+        else {
+            return Ok(None);
         };
         let ident = |k: &Option<String>| k.as_deref().map(|k| format!("s:{k}"));
         let place = self
@@ -312,8 +345,11 @@ impl<D: DataSource> Runner<D> {
         if result.is_err() {
             // A refused action moves nothing: the hold ends at once and
             // the rows go back, as a cancel's do.
-            let ops = self.end_session(None, false)?;
-            self.apply_reorder_ops(ops)?;
+            self.in_reorder_txn(|r| {
+                let ops = r.end_session(None, false)?;
+                r.apply_reorder_ops(ops)?;
+                Ok(())
+            })?;
         }
         result.map(Some)
     }
@@ -461,9 +497,12 @@ impl<D: DataSource> Runner<D> {
     /// wherever it is, and the journal says so. One commit, `ending:
     /// timeout`.
     pub(super) fn reorder_timeout(&mut self) -> Result<CommitReceipt, RunnerError> {
-        self.log("reorderdrop: the move did not show within 1 s");
-        let ops = self.end_session(Some(ReorderEnding::Timeout), false)?;
-        self.apply(ops)
+        self.in_reorder_txn(|r| {
+            r.notes
+                .push("reorderdrop: the move did not show within 1 s".into());
+            let ops = r.end_session(Some(ReorderEnding::Timeout), false)?;
+            r.apply(ops)
+        })
     }
 
     /// One key's or custom action's move (D9): the gap a row up or down in
@@ -487,64 +526,71 @@ impl<D: DataSource> Runner<D> {
         let Some((slot, _)) = self.reorder_collection(current).and_then(|c| c.step_slot()) else {
             return Ok(Vec::new());
         };
-        let mut ops = Vec::new();
-        let target = match step.along() {
-            Some(by) => {
-                let next = slot.saturating_add_signed(by);
-                let (_, o) = self.edit_reorder(current, |c, u, _| c.step_to(u, next))?;
-                ops.extend(o);
-                current
-            }
-            None => {
-                let lists = self.group_lists(&group);
-                let Some(at) = lists.iter().position(|l| *l == current) else {
-                    return Ok(Vec::new());
-                };
-                let ahead: Vec<NodeKey> = if step == ReorderStep::NextList {
-                    lists[at + 1..].to_vec()
-                } else {
-                    lists[..at].iter().rev().copied().collect()
-                };
-                let Some(target) = ahead.into_iter().find(|l| {
-                    *l == source || !self.reorder_collection(*l).is_some_and(|c| c.holds(&item))
-                }) else {
-                    return Ok(Vec::new());
-                };
-                if target == source {
-                    let (_, o) = self.edit_reorder(source, |c, u, _| {
-                        c.set_outgoing(u, false)?;
-                        c.step_to(u, slot)
-                    })?;
+        let Some((target, receipt)) = self.in_reorder_txn(|r| {
+            let mut ops = Vec::new();
+            let target = match step.along() {
+                Some(by) => {
+                    let next = slot.saturating_add_signed(by);
+                    let (_, o) = r.edit_reorder(current, |c, u, _| c.step_to(u, next))?;
                     ops.extend(o);
-                    let (_, o) =
-                        self.edit_reorder(current, |c, u, _| c.close_incoming(u, false))?;
-                    ops.extend(o);
-                } else {
-                    let extent = self
-                        .reorder_collection(source)
-                        .and_then(|c| c.preview_extent())
-                        .unwrap_or(0.0);
-                    let (_, o) = self.edit_reorder(target, |c, u, _| {
-                        c.open_incoming(item.clone(), extent);
-                        c.step_to(u, slot)
-                    })?;
-                    ops.extend(o);
-                    ops.extend(self.leave_target(current, source)?);
+                    current
                 }
-                if let Some(s) = self.reorder_session.as_deref_mut() {
-                    s.target = target;
-                    s.touch(target);
+                None => {
+                    let lists = r.group_lists(&group);
+                    let Some(at) = lists.iter().position(|l| *l == current) else {
+                        return Ok(None);
+                    };
+                    let ahead: Vec<NodeKey> = if step == ReorderStep::NextList {
+                        lists[at + 1..].to_vec()
+                    } else {
+                        lists[..at].iter().rev().copied().collect()
+                    };
+                    let Some(target) = ahead.into_iter().find(|l| {
+                        *l == source || !r.reorder_collection(*l).is_some_and(|c| c.holds(&item))
+                    }) else {
+                        return Ok(None);
+                    };
+                    if target == source {
+                        let (_, o) = r.edit_reorder(source, |c, u, _| {
+                            c.set_outgoing(u, false)?;
+                            c.step_to(u, slot)
+                        })?;
+                        ops.extend(o);
+                        let (_, o) =
+                            r.edit_reorder(current, |c, u, _| c.close_incoming(u, false))?;
+                        ops.extend(o);
+                    } else {
+                        let extent = r
+                            .reorder_collection(source)
+                            .and_then(|c| c.preview_extent())
+                            .unwrap_or(0.0);
+                        let (_, o) = r.edit_reorder(target, |c, u, _| {
+                            c.open_incoming(item.clone(), extent);
+                            c.step_to(u, slot)
+                        })?;
+                        ops.extend(o);
+                        ops.extend(r.leave_target(current, source)?);
+                    }
+                    if let Some(s) = r.reorder_session.as_deref_mut() {
+                        s.target = target;
+                        s.touch(target);
+                    }
+                    target
                 }
-                target
-            }
+            };
+            let receipt = r.apply_reorder_ops(ops)?;
+            Ok(Some((target, receipt)))
+        })?
+        else {
+            return Ok(Vec::new());
         };
-        let mut receipts: Vec<CommitReceipt> = self.apply_reorder_ops(ops)?.into_iter().collect();
+        let mut receipts: Vec<CommitReceipt> = receipt.into_iter().collect();
         let neighbour = self
             .reorder_collection(target)
             .and_then(|c| c.step_neighbour_key());
         if let (Some(key), Some(view)) = (neighbour, self.kernel.node_by_key(target).map(|n| n.id))
         {
-            receipts.push(self.scroll_into_view(IntoView {
+            match self.scroll_into_view(IntoView {
                 list: format!("#{view}"),
                 key: exact_plan::Value::str(&key),
                 block: crate::instance::collection::Align::Nearest,
@@ -553,7 +599,23 @@ impl<D: DataSource> Runner<D> {
                 view: Some(view),
                 smooth: false,
                 offset: None,
-            })?);
+            }) {
+                Ok(receipt) => receipts.push(receipt),
+                Err(error)
+                    if receipts.is_empty()
+                        || matches!(
+                            error,
+                            RunnerError::Kernel(exact_kernel::KernelError::Apply(
+                                exact_kernel::ApplyError::Internal { .. }
+                            ))
+                        ) =>
+                {
+                    return Err(error);
+                }
+                Err(error) => {
+                    self.log(format!("reorder step seek skipped: {error:?}"));
+                }
+            }
         }
         Ok(receipts)
     }

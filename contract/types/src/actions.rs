@@ -199,7 +199,10 @@ impl Cx<'_, '_> {
                 };
                 let t = infer(expr, scope, shapes)?;
                 let slot = &self.ct.slots[si];
-                if super::enums::contains(slot) || slot.contains_list_maximum() {
+                if super::enums::contains(slot)
+                    || super::ids::contains(slot)
+                    || slot.contains_list_maximum()
+                {
                     if !super::enums::accepts_write(slot, expr, &t, scope, shapes) {
                         return err(
                             "type-assign",

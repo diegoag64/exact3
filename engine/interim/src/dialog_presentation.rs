@@ -384,6 +384,121 @@ struct ShownVisit {
     guard: Option<Guard>,
 }
 
+impl DialogPublication {
+    pub(super) fn canonical(
+        &self,
+        visit_map: &BTreeMap<u64, u64>,
+        out: &mut Vec<u8>,
+        opaque: &mut Vec<&'static str>,
+        boundary_violations: &mut Vec<&'static str>,
+    ) {
+        let DialogPublication {
+            core,
+            image,
+            companion,
+            #[cfg(exact_native)]
+            expected,
+            #[cfg(exact_native)]
+            commands,
+            back,
+            #[cfg(exact_native)]
+            navigation,
+            #[cfg(debug_assertions)]
+            #[cfg(exact_native)]
+            work,
+            #[cfg(debug_assertions)]
+            delivery_work,
+            #[cfg(all(exact_native, debug_assertions))]
+            close_stack_reads,
+            #[cfg(debug_assertions)]
+            #[cfg(exact_native)]
+            navigation_work,
+            #[cfg(debug_assertions)]
+            seed_walk,
+            #[cfg(debug_assertions)]
+            seed_ancestor,
+        } = self;
+        #[cfg(all(debug_assertions, exact_native))]
+        let _ = (work, close_stack_reads, navigation_work);
+        #[cfg(debug_assertions)]
+        let _ = (delivery_work, seed_walk, seed_ancestor);
+
+        core.canonical(visit_map, out, opaque, boundary_violations);
+        out.push(u8::from(image.is_some()));
+        if let Some(image) = image {
+            image.canonical(visit_map, out, opaque, boundary_violations);
+        }
+        if companion.as_ref().and_then(Weak::upgrade).is_some() {
+            opaque.push("DialogPublication.companion");
+        }
+        out.push(u8::from(*back));
+        #[cfg(exact_native)]
+        {
+            out.push(u8::from(*commands));
+            out.push(u8::from(*navigation));
+            out.extend_from_slice(&(expected.len() as u64).to_le_bytes());
+            if !expected.is_empty() {
+                opaque.push("DialogPublication.native_invocations");
+            }
+        }
+    }
+}
+
+impl PublisherState {
+    /// One publisher's part of [`DialogPublication::canonical`], every field named.
+    fn canonical(
+        &self,
+        visit_map: &BTreeMap<u64, u64>,
+        out: &mut Vec<u8>,
+        opaque: &mut Vec<&'static str>,
+        boundary_violations: &mut Vec<&'static str>,
+    ) {
+        let PublisherState {
+            publisher,
+            flight,
+            shown,
+            #[cfg(exact_native)]
+            invocations,
+            acknowledged,
+            #[cfg(exact_native)]
+            held_nodes,
+            #[cfg(exact_native)]
+            completed_navigation,
+        } = self;
+        // A stamp orders deliveries and names no state a later turn reads.
+        let _ = acknowledged;
+        #[cfg(not(exact_native))]
+        let _ = &opaque;
+        match publisher {
+            Publisher::Ordinary => out.push(0),
+            Publisher::Image(image) => {
+                out.push(1);
+                out.extend_from_slice(&image.to_le_bytes());
+            }
+            #[cfg(exact_canvas_draw)]
+            Publisher::Canvas => out.push(2),
+        }
+        if flight.is_some() {
+            boundary_violations.push("DialogPublication.flight");
+        }
+        out.push(u8::from(flight.is_some()));
+        let shown_id = visit_map.get(&shown.id).copied().unwrap_or(shown.id);
+        out.extend_from_slice(&shown_id.to_le_bytes());
+        out.push(u8::from(shown.guard.is_some()));
+        if let Some((a, b, _)) = shown.guard {
+            out.extend_from_slice(&a.to_le_bytes());
+            out.extend_from_slice(&b.to_le_bytes());
+        }
+        #[cfg(exact_native)]
+        if !invocations.current.is_empty()
+            || !held_nodes.is_empty()
+            || !completed_navigation.is_empty()
+        {
+            opaque.push("DialogPublication.native_invocations");
+        }
+    }
+}
+
 impl ShownVisit {
     fn conflicts_with(self, live: Self) -> bool {
         self != live && (self.guard.is_some() || live.guard.is_some())

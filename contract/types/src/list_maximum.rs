@@ -19,6 +19,12 @@ pub(super) fn declared_in(file: &File) -> bool {
         .flat_map(|s| &s.fields)
         .any(|f| bounded(&f.ty))
         || file
+            .enums
+            .iter()
+            .flat_map(|e| &e.variants)
+            .flat_map(|v| &v.fields)
+            .any(|f| bounded(&f.ty))
+        || file
             .fns
             .iter()
             .any(|f| bounded(&f.ret) || f.params.iter().any(param))

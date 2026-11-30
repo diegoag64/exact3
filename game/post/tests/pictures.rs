@@ -1211,3 +1211,150 @@ fn seeded_targets_each_frame_and_perpetual_wake_are_refused() {
     renderer.frame(&sim, &view, 1.0, target());
     assert!(renderer.wants_frame(&sim, &view));
 }
+
+#[test]
+fn forgetting_a_view_frees_post_payloads_and_reuses_slot_zero() {
+    let options = Options {
+        mode: 0,
+        strength: 1.0,
+        ..Options::default()
+    };
+    let mut sim = Sim::new::<Picture>(options, 1, Identity::default()).unwrap();
+    let mut renderer = Renderer::new(Capabilities::default(), 1, 1);
+    renderer.add(Sprites::new(Atlas::flat(1, 1, &[[255; 4]])));
+    renderer.add(Post::builtins());
+    let size = Size {
+        width: 64.0,
+        height: 64.0,
+    };
+    for id in 0..10u32 {
+        let mut view = View::new(ViewId(id), size, 1.0);
+        renderer.advance(
+            &mut sim,
+            &mut [&mut view],
+            if id == 0 { 2 } else { 0 },
+            &Settings::default(),
+        );
+        let frame = renderer.frame(&sim, &view, 1.0, target_at(id));
+        let payload_offsets: Vec<u64> = frame
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Command::WriteBuffer { offset, bytes, .. } if bytes.length == 272 => Some(*offset),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !payload_offsets.is_empty(),
+            "view {id} wrote no post payload"
+        );
+        assert!(
+            payload_offsets.iter().all(|&offset| offset == 0),
+            "view {id} leaked post payload slots: offsets {payload_offsets:?}"
+        );
+        let before = renderer.counters().records_removed;
+        renderer.forget(ViewId(id));
+        assert_eq!(
+            renderer.counters().records_removed,
+            before + 1,
+            "forgetting view {id} did not remove its post record"
+        );
+    }
+}
+
+#[test]
+fn post_frame_and_prepare_validate_before_mutating() {
+    use exact_game_render_core::ScheduledPass;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    fn panic_text(f: impl FnOnce()) -> String {
+        let panic = catch_unwind(AssertUnwindSafe(f)).expect_err("expected refusal");
+        panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_string()))
+            .unwrap_or_default()
+    }
+
+    let options = Options {
+        mode: 0,
+        strength: 1.0,
+        ..Options::default()
+    };
+    let mut sim = Sim::new::<Picture>(options, 1, Identity::default()).unwrap();
+    let mut renderer = Renderer::new(Capabilities::default(), 1, 1);
+    renderer.add(Sprites::new(Atlas::flat(1, 1, &[[255; 4]])));
+    renderer.add(Post::builtins());
+    let size = Size {
+        width: 64.0,
+        height: 64.0,
+    };
+    let mut v0 = View::new(ViewId(0), size, 1.0);
+    let mut v1 = View::new(ViewId(1), size, 1.0);
+    let unsynced = View::new(ViewId(99), size, 1.0);
+    renderer.advance(&mut sim, &mut [&mut v0, &mut v1], 2, &Settings::default());
+
+    // (a) Unsynced view raises typed E0256 rather than raw Option::unwrap().
+    let msg = panic_text(|| {
+        renderer.frame(&sim, &unsynced, 1.0, target_at(99));
+    });
+    assert!(
+        msg.contains("the renderer has not read view 99"),
+        "expected typed E0256 refusal for unsynced view, got: {msg}"
+    );
+
+    // (b) A refused frame preserves seat.schedule across subsequent frames and ticks.
+    let msg = panic_text(|| {
+        renderer.frame(&sim, &v0, 1.5, target_at(0));
+    });
+    assert!(msg.contains("1.5"), "unexpected phase refusal: {msg}");
+    assert_eq!(renderer.report(&sim, &v0, 1.0).totals.passes, 3);
+    let frame = renderer.frame(&sim, &v0, 1.0, target_at(0));
+    let passes = frame
+        .commands
+        .iter()
+        .filter(|c| matches!(c, Command::BeginRenderPass(_)))
+        .count();
+    assert_eq!(passes, 3, "post schedule was dropped after refused frame");
+    renderer.advance(&mut sim, &mut [&mut v0, &mut v1], 1, &Settings::default());
+    assert_eq!(renderer.report(&sim, &v0, 1.0).totals.passes, 3);
+
+    // (c) Forgotten view raises E0256, and a refused frame_scheduled does not
+    //     drain retired_post_views or release named GPU targets prematurely.
+    renderer.frame(&sim, &v0, 1.0, target_at(0));
+    renderer.frame(&sim, &v1, 1.0, target_at(1));
+    renderer.forget(ViewId(0));
+    let msg = panic_text(|| {
+        renderer.frame(&sim, &v0, 1.0, target_at(0));
+    });
+    assert!(
+        msg.contains("the renderer has not read view 0"),
+        "expected typed E0256 refusal for forgotten view, got: {msg}"
+    );
+    let before = renderer.counters();
+    let bad_schedule = [ScheduledPass::color().named("bad").reads(&["missing"])];
+    let msg = panic_text(|| {
+        renderer.frame_scheduled(&sim, &v1, 1.0, target_at(1), &bad_schedule);
+    });
+    assert!(
+        msg.contains("missing"),
+        "unexpected schedule refusal: {msg}"
+    );
+    assert_eq!(
+        renderer.counters(),
+        before,
+        "refused frame_scheduled mutated renderer counters before plan"
+    );
+    let next = renderer.frame(&sim, &v1, 1.0, target_at(1));
+    let destroys = next
+        .commands
+        .iter()
+        .filter(|c| matches!(c, Command::Destroy(_, _)))
+        .count();
+    assert!(
+        destroys > 0,
+        "retired post targets lost their Destroy commands after refused frame_scheduled"
+    );
+    #[cfg(debug_assertions)]
+    assert!(renderer.counters().named_targets_released >= before.named_targets_released + 2);
+}

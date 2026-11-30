@@ -15,8 +15,8 @@ impl ReplayLaunch {
         std::fs::create_dir_all(&self.scratch).map_err(|e| e.to_string())?;
         let scratch = candidate_dir(&self.scratch).map_err(|e| e.to_string())?;
         let dir = scratch.path().join(&self.carrier);
-        if let Some(candidate) = live.replay_copy(&dir)? {
-            return Ok((scratch, Launched::Plain(candidate)));
+        if let Some(candidate) = live.replay_candidate(&dir)? {
+            return Ok((scratch, candidate));
         }
         let mut candidate = self.hosts.launch_resident(&self.carrier, &self.app, &dir)?;
         match candidate.send(Record::Relaunch).result {

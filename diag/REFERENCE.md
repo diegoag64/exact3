@@ -43,7 +43,7 @@ Its record:
   error[cli.unknown-verb] usage: The verb is not in the operation table
     `verison` is not a verb
     at        command:1:7 (bytes 6..13)
-    expected  one of: help, version, ops, explain, fix, governs, open, press, type, back, show, select, deselect, requests, answer, wait, provenance, lookup, inspect, set-token, set-style, undo, reopen, style, close, record, why, scroll, clock, studio declare, studio select, studio deselect, studio input, studio edit, studio tick, studio show, checkpoint, leases, handles, test, verify, update
+    expected  one of: help, version, ops, explain, fix, governs, open, press, type, back, show, select, deselect, requests, answer, wait, provenance, lookup, inspect, set-token, set-style, undo, reopen, style, close, record, why, scroll, clock, studio declare, studio select, studio deselect, studio input, studio edit, studio tick, studio show, checkpoint, leases, handles, test, verify, update, dev
     actual    `verison`
     lost      Nothing ran.
     fix       Did you mean `version`?: exact version [possibly wrong: read it first]
@@ -1438,6 +1438,46 @@ Its record:
 It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
+<a id="verify.incomplete"></a>
+## `verify.incomplete`
+
+Verification coverage is incomplete. finding, error; emitted by verify.
+
+```text
+`exact verify` reports `incomplete` and exits non-zero whenever one or more
+in-scope facts or authored properties remain `unknown` (LLP 1194 D2.1).
+Each open claim names the obligation that would decide it — such as raising
+walk depth/state bounds or narrowing unbounded state iterations. Satisfy the
+named obligations and rerun `exact verify`.
+
+Failing input:
+  --- app.contract
+  // Unbounded list iteration keeps the termination claim open (`unknown`).
+  routes nav
+    home "/"
+  
+  component OpenObligation
+    state items = [1, 2]
+    state ticks = 0
+    action tick
+      ticks = ticks + 1
+    task poll when items.map(n => n).length > 0
+      every(1000, tick)
+    view
+      text ticks.toString()
+  $ exact verify --depth 0
+
+Its record:
+  error[verify.incomplete] finding: Verification coverage is incomplete
+    verification coverage is incomplete (1 unknown)
+    actual    termination: app.contract:10:3: main entry `app`: Carried state `items` can change the list-step work in timer `poll`. The compiler cannot establish that it stays within 65,536 steps. Cap each list before iterating, for example `items.slice(0, 1)`.
+    lost      The app is not verified until all open obligations are decided.
+    fix       Read the rule for verify.incomplete: exact explain verify.incomplete [a step to complete]
+    doc       diag/REFERENCE.md#verify.incomplete
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
 <a id="analyze-read-after-assign"></a>
 ## `analyze-read-after-assign`
 
@@ -1807,6 +1847,57 @@ Its record:
     lost      The compiler cannot establish a bound on this evaluation.
     fix       Apply the caps named for this evaluation: exact explain lower-termination-bound [a step to complete]
     doc       diag/REFERENCE.md#lower-termination-bound
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="dev.no-app"></a>
+## `dev.no-app`
+
+No app.contract in the current directory. usage, error; emitted by cli.
+
+```text
+`exact dev` serves the app in the current directory, which must hold
+`app.contract`. Change to an app directory before starting it (LLP 1199 D1).
+
+Failing input:
+  $ exact dev --once
+
+Its record:
+  error[dev.no-app] usage: No app.contract in the current directory
+    no `app.contract` in the current directory
+    expected  a directory containing `app.contract`
+    lost      The development launcher did not start.
+    fix       See `exact dev` usage: exact help dev [a step to complete]
+    doc       diag/REFERENCE.md#dev.no-app
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="dev.refused"></a>
+## `dev.refused`
+
+The development launcher could not start or reach its target. environment, error; emitted by cli.
+
+```text
+`exact dev` could not bind its local port, build the app, resolve an eligible
+simulator, or launch the requested host. Read the message and fix, then retry
+(LLP 1199 D1).
+
+Failing input:
+  --- app.contract
+  component Example
+    view
+      text "Hello"
+  $ exact dev ios --pick --once
+
+Its record:
+  error[dev.refused] environment: The development launcher could not start or reach its target
+    `--pick` requires an interactive terminal (cannot be used with `--once`, `--json`, `--no-interactive`, or non-TTY stdio)
+    expected  --sim <udid|name>
+    lost      The development launcher did not complete.
+    fix       See `exact dev` options: exact help dev [a step to complete]
+    doc       diag/REFERENCE.md#dev.refused
 
 It has no machine-applicable fix: its fixes are steps to complete.
 ```

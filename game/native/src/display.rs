@@ -58,6 +58,41 @@ impl<S> Renewal<S> {
         lock(&self.surfaces).retired.push(surface);
         (self.ask)(Note::Retired);
     }
+
+    /// Holds a surface in transit to a window's display so any early exit
+    /// retires it to the main thread rather than dropping it on the world thread.
+    pub fn hold(self, surface: S) -> Handed<S> {
+        Handed {
+            surface: Some(surface),
+            renewal: Some(self),
+        }
+    }
+}
+
+/// A window surface and its renewal in transit to `Gpu::window`.
+pub struct Handed<S> {
+    surface: Option<S>,
+    renewal: Option<Renewal<S>>,
+}
+
+impl<S> Handed<S> {
+    /// Takes ownership of the surface and renewal when constructing the display.
+    pub fn take(mut self) -> (S, Renewal<S>) {
+        (
+            self.surface.take().expect("surface already taken"),
+            self.renewal.take().expect("renewal already taken"),
+        )
+    }
+}
+
+impl<S> Drop for Handed<S> {
+    fn drop(&mut self) {
+        if let (Some(surface), Some(renewal)) = (self.surface.take(), self.renewal.take()) {
+            if !(cfg!(debug_assertions) && renewal.seed == Some(Seed::ConstructionDrops)) {
+                renewal.retire(surface);
+            }
+        }
+    }
 }
 
 /// A device as a display drives it: this machine's GPU, or a check's double.

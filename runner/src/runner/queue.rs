@@ -22,16 +22,16 @@ pub const QUEUE_BOUND: usize = 64;
 /// A send that waits: the source it names and its send-time arguments.
 #[derive(Clone)]
 pub(super) struct Waiting {
-    source: String,
-    args: Vec<Value>,
+    pub(super) source: String,
+    pub(super) args: Vec<Value>,
     /// The optimistic write made when this send was accepted, if any.
-    write: Option<u64>,
+    pub(super) write: Option<u64>,
     /// The origin of the commit that sent it, which its `next` runs under.
-    origin: CallOrigin,
+    pub(super) origin: CallOrigin,
     /// The invocation that commit was part of (LLP 1133.023 D7); 0 for none.
-    id: u64,
+    pub(super) id: u64,
     /// That commit's causes (LLP 1133.035 D16 item 6).
-    causes: Causes,
+    pub(super) causes: Causes,
 }
 
 /// The state a refused `next` saw. A standing commit that changes a slot,
@@ -52,7 +52,7 @@ pub struct QueueBasis {
 /// a parallel mutation's sends' numbers ([`Target::Sent`]).
 #[derive(Default)]
 pub(super) struct Queues {
-    waiting: Vec<VecDeque<Waiting>>,
+    pub(super) waiting: Vec<VecDeque<Waiting>>,
     /// The last send number given, by any parallel mutation. Not put back
     /// by a refusal, so a number is never given twice.
     pub(super) sends: u64,
@@ -62,7 +62,7 @@ pub(super) struct Queues {
     /// When each mutation's head is asked, as a one-shot timer: infinite
     /// while nothing is due. Reported by `timer_due_ms` as `then_due` is.
     pub(super) next_due: Vec<f64>,
-    stalled: Vec<Option<Rc<QueueBasis>>>,
+    pub(super) stalled: Vec<Option<Rc<QueueBasis>>>,
     /// The last advance stopped on a `next`'s refusal: a frame's armed
     /// frame tasks fire anyway (D3).
     pub(super) stopped_on_next: bool,

@@ -277,6 +277,8 @@ fn expand_with_sites(
         tasks: source.tasks.clone(),
         sequences: source.sequences.clone(),
         tools: source.tools.clone(),
+        requires: source.requires.clone(),
+        properties: source.properties.clone(),
         view: Vec::new(),
         params: source.params.clone(),
         anatomy: source.anatomy.clone(),

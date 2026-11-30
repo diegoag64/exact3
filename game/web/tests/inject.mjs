@@ -138,7 +138,7 @@ const nativeAdvance = advance;
   if (seed === 'sound-console-unheard') hostSwap(/options\.onError \?\? console\.error/, 'options.onError ?? (() => {})');
   if (seed === 'sound-import-unheard') hostSwap(/gate\.closed \|\| \(options\.onError \?\? console\.error\)\(/, 'gate.closed || console.debug(');
   if (seed === 'sound-activation-unread') hostSwap(/gestured: !!navigator\.userActivation\?\.hasBeenActive/, 'gestured: false');
-  if (seed === 'sound-gate-kept') hostSwap(/served\.abort\(\), /, '');
+  if (seed === 'sound-gate-kept') hostSwap(/serve: \(\) => served\.abort\(\)/, 'serve: () => {}');
   // The messages the instrumented host and worker add to the page's protocol.
   const messages = { stall: { id: 'integer', n: 'integer' }, ran: { id: 'integer' }, rollback: { id: 'integer', value: 'any' }, stats: { id: 'integer' }, lose: { id: 'integer' }, measure: { id: 'integer' }, rate: { id: 'integer' }, wakeTick: { id: 'integer' }, growNext: { id: 'integer' }, armResume: { id: 'integer' }, rawInput: { id: 'integer', bytes: 'bytes' } };
   return { host, worker, html, messages };

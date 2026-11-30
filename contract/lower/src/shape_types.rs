@@ -23,6 +23,9 @@ impl Lowerer<'_> {
                 self.ty_id(&Ty::Record(shape.name.clone()))?;
             }
         }
+        for decl in &file.enums {
+            self.ty_id(&Ty::TaggedEnum(decl.name.clone()))?;
+        }
         Ok(())
     }
 }

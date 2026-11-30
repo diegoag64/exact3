@@ -3,8 +3,8 @@
 //! and gives no value, and an action is never an argument (D1, D10).
 
 use super::{
-    checks, component, err, failure, geometry, infer, lists, literals, records, routes, shadows,
-    strings, ComponentTypes, Ref, Scope, Shapes, Stdlib, Ty, TypeError, Types,
+    checks, component, err, failure, geometry, ids, infer, lists, literals, records, routes,
+    shadows, strings, ComponentTypes, Ref, Scope, Shapes, Stdlib, Ty, TypeError, Types,
 };
 use contract_syntax::inline::calls::{shown, MARK};
 use contract_syntax::{one_spelling_edit, Component, Expr, Span, Stmt, UnOp};
@@ -18,6 +18,9 @@ pub(super) fn infer_call(
     scope: &Scope,
     shapes: &Shapes,
 ) -> Result<Ty, TypeError> {
+    if name == "formatId" && !shapes.fns.contains_key(name) {
+        return ids::infer_format_id(args, span, scope, shapes);
+    }
     if name == "path" && !shapes.fns.contains_key(name) {
         routes::expand_path(args, span, scope, shapes)?;
         return Ok(Ty::String);
@@ -43,10 +46,11 @@ pub(super) fn infer_call(
         for (i, (arg, want)) in args.iter().zip(params).enumerate() {
             let t = infer(arg, scope, shapes)?;
             if !checks::accepts_expr(want, arg, &t, scope, shapes) {
+                let hint = ids::mismatch_hint(want, &t);
                 return err(
                     "type-argument",
                     format!(
-                        "{} expects `{want}`, given `{t}`{}",
+                        "{} expects `{want}`, given `{t}`{}{hint}",
                         contract_syntax::idioms::argument(name, i),
                         shadows::note(name, None, shapes)
                     ),

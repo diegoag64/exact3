@@ -232,7 +232,7 @@ function onlyHelperAdded(before, after, missing) {
   const helpers = {
     '$num': ['const $num=', [168, 183]],
     '$fixed': ['const $fixed=', [48]],
-    routeHref: ['function routeHref(', [98]],
+    routeHref: ['function routeHref(', [247]],
     finite: ['function finite(', [160]],
   };
   const growth = after.length - before.length;

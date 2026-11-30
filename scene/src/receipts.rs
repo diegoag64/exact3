@@ -15,19 +15,27 @@ mod tests;
 #[derive(Debug)]
 pub(crate) struct Receipts {
     pub snapshot: Snapshot,
-    stamp: Option<(u64, u64, u64)>,
-    session: u64,
-    generation: u32,
-    sequence: u64,
-    acknowledged: u64,
-    flight: bool,
-    whole: bool,
-    slots: Slots,
+    pub(crate) stamp: Option<(u64, u64, u64)>,
+    pub(crate) session: u64,
+    pub(crate) generation: u32,
+    pub(crate) sequence: u64,
+    pub(crate) acknowledged: u64,
+    pub(crate) flight: bool,
+    pub(crate) whole: bool,
+    pub(crate) slots: Slots,
     #[cfg(test)]
-    probe: tests::OrdinalProbe,
-    navigation: BTreeMap<u32, (u64, u32, Presentation)>,
-    composing: BTreeMap<u32, (u32, u32, String)>,
-    sites: bool,
+    pub(crate) probe: tests::OrdinalProbe,
+    pub(crate) navigation: BTreeMap<u32, (u64, u32, Presentation)>,
+    pub(crate) composing: BTreeMap<u32, (u32, u32, String)>,
+    pub(crate) sites: bool,
+    #[cfg(exact_native)]
+    pub(crate) chrome_pushed: BTreeMap<u32, (u64, bool)>,
+    #[cfg(exact_native)]
+    pub(crate) snap_aligned: BTreeMap<u32, Option<u32>>,
+    #[cfg(exact_native)]
+    pub(crate) dialog_popovers: bool,
+    #[cfg(exact_typography)]
+    pub(crate) decorations: BTreeMap<u32, u8>,
 }
 impl Receipts {
     pub fn new(session: u64, generation: u32) -> Self {
@@ -46,6 +54,14 @@ impl Receipts {
             navigation: BTreeMap::new(),
             composing: BTreeMap::new(),
             sites: false,
+            #[cfg(exact_native)]
+            chrome_pushed: BTreeMap::new(),
+            #[cfg(exact_native)]
+            snap_aligned: BTreeMap::new(),
+            #[cfg(exact_native)]
+            dialog_popovers: false,
+            #[cfg(exact_typography)]
+            decorations: BTreeMap::new(),
         }
     }
     pub fn acknowledge(&mut self, ack: &Acknowledgement) -> Refusal {
@@ -82,10 +98,16 @@ impl Receipts {
         let (mut dirty, mut gone) = (Ids::new(), Ids::new());
         let mut rebuild = fresh || self.whole;
         let mut invalid = Ids::new();
+        #[cfg(exact_native)]
+        let mut had_commits = false;
         if let Some(s) = self.stamp.filter(|_| !rebuild) {
             match (kernel.receipts_since(s.1), kernel.layouts_since(s.2)) {
                 (Some(commits), Some(layouts)) => {
                     for r in commits {
+                        #[cfg(exact_native)]
+                        {
+                            had_commits = true;
+                        }
                         for key in &r.display_changed {
                             if let Some(n) = kernel.node_by_key(*key) {
                                 ancestors(kernel, n.id, &mut invalid);
@@ -99,6 +121,20 @@ impl Receipts {
                         for key in r.created.into_iter().chain(r.touched) {
                             if let Some(n) = kernel.node_by_key(key) {
                                 dirty_commit(kernel, &n, &mut dirty);
+                                #[cfg(exact_native)]
+                                self.dirty_native_ancestors(kernel, &n, &mut dirty);
+                            }
+                        }
+                    }
+                    #[cfg(exact_native)]
+                    if !gone.is_empty() && !self.snapshot.sides.dialogs.is_empty() {
+                        for &id in &gone {
+                            let mut at = self.snapshot.parents.get(&id).copied();
+                            while let Some(p) = at {
+                                if self.snapshot.sides.dialogs.contains_key(&u64::from(p)) {
+                                    dirty.insert(p);
+                                }
+                                at = self.snapshot.parents.get(&p).copied();
                             }
                         }
                     }
@@ -109,6 +145,53 @@ impl Receipts {
                     }
                 }
                 _ => rebuild = true,
+            }
+        }
+        #[cfg(exact_native)]
+        if !rebuild {
+            for (&id, &(key, was_pushed)) in &self.chrome_pushed {
+                if crate::walk::native_navigation::route_pushed(key, facts) != was_pushed {
+                    dirty.insert(id);
+                }
+            }
+            if facts.dialog_popovers.is_some() != self.dialog_popovers {
+                for &id in
+                    self.snapshot.sides.dialogs.keys().chain(self.snapshot.sides.invocations.keys())
+                {
+                    dirty.insert(id as u32);
+                }
+            }
+            if had_commits && !self.snapshot.sides.invocations.is_empty() {
+                let mut invokers = Vec::new();
+                for (&invoker_key, (old_row, _)) in &self.snapshot.sides.invocations {
+                    let id = invoker_key as u32;
+                    if dirty.contains(&id) || gone.contains(&id) {
+                        continue;
+                    }
+                    let Some(n) = kernel.node(id) else {
+                        continue;
+                    };
+                    let name = n
+                        .props
+                        .str(PropId::Commandfor)
+                        .or_else(|| n.props.str(PropId::Popovertarget));
+                    let target_now = name
+                        .and_then(|name| exact_kernel::invocation::element(kernel, name))
+                        .and_then(|key| kernel.node_by_key(key))
+                        .map(|t| t.id);
+                    if target_now != Some(old_row.target)
+                        || gone.contains(&old_row.target)
+                        || target_now.is_some_and(|t| dirty.contains(&t))
+                    {
+                        invokers.push(id);
+                    }
+                }
+                for id in invokers {
+                    if let Some(n) = kernel.node(id) {
+                        dirty_commit(kernel, &n, &mut dirty);
+                        self.dirty_native_ancestors(kernel, &n, &mut dirty);
+                    }
+                }
             }
         }
         if rebuild {
@@ -173,6 +256,85 @@ impl Receipts {
             }
         }
         dirty.retain(|id| !gone.contains(id));
+        #[cfg(exact_native)]
+        if !rebuild && !dirty.is_empty() && !self.snap_aligned.is_empty() {
+            let mut snap_dirty = Vec::new();
+            for (&area, &old_owner) in &self.snap_aligned {
+                if dirty.contains(&area) || gone.contains(&area) || !attached(kernel, area, true) {
+                    continue;
+                }
+                let new_owner = nearest_snap_owner(kernel, area);
+                if new_owner != old_owner || new_owner.is_some_and(|p| dirty.contains(&p)) {
+                    snap_dirty.push(area);
+                }
+            }
+            dirty.extend(snap_dirty);
+        }
+        #[cfg(exact_typography)]
+        let mut decoration_updates: Vec<(u32, u8)> = Vec::new();
+        #[cfg(exact_typography)]
+        if rebuild {
+            let mut stack: Vec<(u32, u8)> = roots.iter().map(|&r| (r, 0)).collect();
+            while let Some((id, parent_eff)) = stack.pop() {
+                if let Some(n) = kernel.node(id) {
+                    if n.is_inline_run() {
+                        continue;
+                    }
+                    let eff = parent_eff | n.style.text_decoration_line as u8;
+                    if eff != 0 {
+                        decoration_updates.push((id, eff));
+                    }
+                    for child in n.children() {
+                        stack.push((child, eff));
+                    }
+                }
+            }
+        } else if !dirty.is_empty()
+            && (!self.decorations.is_empty()
+                || dirty.iter().any(|&id| {
+                    kernel.node(id).is_some_and(|n| n.style.text_decoration_line as u8 != 0)
+                }))
+        {
+            let mut dec_stack: Vec<(u32, u8)> = Vec::new();
+            for &id in &dirty {
+                if let Some(n) = kernel.node(id) {
+                    let now = crate::walk::text_decoration(kernel, id) as u8;
+                    let old = self.decorations.get(&id).copied().unwrap_or(0);
+                    if now != old {
+                        decoration_updates.push((id, now));
+                        for child in n.children() {
+                            if !dirty.contains(&child) {
+                                dec_stack.push((child, now));
+                            }
+                        }
+                    }
+                }
+            }
+            while let Some((id, parent_eff)) = dec_stack.pop() {
+                if let Some(n) = kernel.node(id) {
+                    if n.is_inline_run() {
+                        continue;
+                    }
+                    let now = parent_eff | n.style.text_decoration_line as u8;
+                    let old = self.decorations.get(&id).copied().unwrap_or(0);
+                    if now != old {
+                        decoration_updates.push((id, now));
+                        let kind = kind_of(
+                            n.node_type,
+                            exact_kernel::ControlKind::of(n.node_type, &n.props),
+                        );
+                        if matches!(kind, Some(Kind::Text | Kind::Field)) {
+                            dirty.insert(id);
+                        }
+                        for child in n.children() {
+                            if !dirty.contains(&child) {
+                                dec_stack.push((child, now));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let mut delta = Tables { roots, ..Tables::default() };
         let mut pack = Pack::<{ !0 }>(Revision::default());
         let authored_inert = !dirty.is_empty() && facts.read_authored_inert(kernel);
@@ -206,9 +368,11 @@ impl Receipts {
             }
         }
         for (&id, (g, _, text)) in composing {
-            if kernel.node(id).is_some_and(|n| n.key.generation == *g) {
-                if let Some((_, value)) = sides.texts.get_mut(&u64::from(id)) {
-                    value.clone_from(text);
+            if dirty.contains(&id) && kernel.node(id).is_some_and(|n| n.key.generation == *g) {
+                if text.is_empty() {
+                    sides.texts.remove(&u64::from(id));
+                } else {
+                    sides.texts.insert(u64::from(id), (Text::new(id), text.clone()));
                 }
             }
         }
@@ -409,6 +573,13 @@ impl Receipts {
             self.slots.remove(id);
             #[cfg(test)]
             self.probe.remove(id);
+            #[cfg(exact_native)]
+            {
+                self.chrome_pushed.remove(&id);
+                self.snap_aligned.remove(&id);
+            }
+            #[cfg(exact_typography)]
+            self.decorations.remove(&id);
         }
         if rebuild {
             self.slots = Slots::default();
@@ -420,6 +591,29 @@ impl Receipts {
         }
         for item in delta.items {
             let id = item.node.node;
+            #[cfg(exact_native)]
+            {
+                let n = kernel.node(id).unwrap();
+                if delta.sides.chrome.contains_key(&u64::from(id)) {
+                    if let Some(key) =
+                        n.props.str(PropId::NavigationKey).and_then(|s| s.parse::<u64>().ok())
+                    {
+                        self.chrome_pushed.insert(
+                            id,
+                            (key, crate::walk::native_navigation::route_pushed(key, facts)),
+                        );
+                    } else {
+                        self.chrome_pushed.remove(&id);
+                    }
+                } else {
+                    self.chrome_pushed.remove(&id);
+                }
+                if is_snap_aligned(&n) {
+                    self.snap_aligned.insert(id, nearest_snap_owner(kernel, id));
+                } else {
+                    self.snap_aligned.remove(&id);
+                }
+            }
             if let Some(previous) = self.snapshot.items.get(&id) {
                 for &child in &previous.children {
                     if positions.contains_key(&child) {
@@ -480,6 +674,26 @@ impl Receipts {
         self.stamp = Some(stamp);
         self.composing.clone_from(composing);
         self.sites = facts.site.is_some();
+        #[cfg(exact_native)]
+        {
+            self.dialog_popovers = facts.dialog_popovers.is_some();
+        }
+        #[cfg(exact_typography)]
+        {
+            if rebuild {
+                self.decorations.clear();
+            }
+            for (id, eff) in decoration_updates {
+                if eff == 0 {
+                    self.decorations.remove(&id);
+                } else {
+                    self.decorations.insert(id, eff);
+                }
+            }
+            for &id in &gone {
+                self.decorations.remove(&id);
+            }
+        }
         Ok(revision)
     }
     fn parent(&self, id: u32) -> Option<u32> {
@@ -615,6 +829,13 @@ impl Visit for Subset<'_> {
                 }
             }
             return;
+        } else if R::TABLE == Table::DialogPart {
+            for (&node, row) in &self.held.dialogparts {
+                if self.ids.contains(&row.0.owner) {
+                    self.into.dialogparts.insert(node, row.clone());
+                }
+            }
+            return;
         }
         if R::BY_NODE {
             for id in if R::TABLE == Table::PaintOrder { self.paint } else { self.ids } {
@@ -637,6 +858,12 @@ impl Visit for Install<'_> {
     fn side<R: Side>(&mut self) {
         #[cfg(exact_native)]
         if R::TABLE == Table::Covered {
+            return;
+        } else if R::TABLE == Table::DialogPart {
+            self.held.dialogparts.retain(|_, (row, _)| !self.ids.contains(&row.owner));
+            self.held
+                .dialogparts
+                .extend(self.rows.dialogparts.iter().map(|(k, v)| (*k, v.clone())));
             return;
         } else if R::TABLE == Table::Chrome {
             for header in projected_headers(&self.held.chrome, self.ids) {
@@ -722,6 +949,76 @@ impl Receipts {
     pub(super) fn acknowledged_revision(&self) -> u64 {
         self.acknowledged
     }
+
+    fn dirty_native_ancestors(
+        &self,
+        kernel: &Kernel,
+        node: &exact_kernel::NodeRef<'_>,
+        dirty: &mut Ids,
+    ) {
+        let has_dialogs = !self.snapshot.sides.dialogs.is_empty();
+        let has_chrome = !self.snapshot.sides.chrome.is_empty();
+        if !has_dialogs && !has_chrome {
+            return;
+        }
+        let mut cur = node.id;
+        let mut parent = node.parent;
+        while let Some(p) = parent {
+            if has_dialogs && self.snapshot.sides.dialogs.contains_key(&u64::from(p)) {
+                dirty.insert(p);
+            }
+            if has_chrome {
+                if let Some((chrome, _)) = self.snapshot.sides.chrome.get(&u64::from(p)) {
+                    let first = kernel.node(p).and_then(|pn| pn.children().into_iter().next());
+                    if first == Some(cur)
+                        && (cur == node.id
+                            || chrome.header == cur
+                            || kernel.node(cur).is_some_and(|h| {
+                                h.props.str(PropId::SemanticTag) == Some("header")
+                            }))
+                    {
+                        dirty.insert(p);
+                    }
+                }
+            }
+            cur = p;
+            parent = kernel.node(p).and_then(|pn| pn.parent);
+        }
+    }
+}
+
+#[cfg(exact_native)]
+fn is_snap_aligned(n: &exact_kernel::NodeRef<'_>) -> bool {
+    match n.computed(exact_kernel::StyleId::ScrollSnapAlign) {
+        exact_kernel::RowValue::Enum(s) => exact_kernel::ScrollSnapAlign::from_css(s)
+            .is_some_and(|a| a != exact_kernel::ScrollSnapAlign::None),
+        _ => false,
+    }
+}
+
+#[cfg(exact_native)]
+fn nearest_snap_owner(kernel: &Kernel, id: u32) -> Option<u32> {
+    let mut at = kernel.node(id)?.parent;
+    while let Some(pid) = at {
+        let parent = kernel.node(pid)?;
+        let kind = kind_of(
+            parent.node_type,
+            exact_kernel::ControlKind::of(parent.node_type, &parent.props),
+        );
+        if kind.is_some_and(|k| k.flags() & flag::SCROLLS != 0) {
+            let axes = match parent.computed(exact_kernel::StyleId::ScrollSnapType) {
+                exact_kernel::RowValue::Enum(s) => exact_kernel::ScrollSnapType::from_css(s)
+                    .is_some_and(|t| {
+                        let (x, y) = t.axes();
+                        x || y
+                    }),
+                _ => false,
+            };
+            return axes.then_some(pid);
+        }
+        at = parent.parent;
+    }
+    None
 }
 
 impl Receipts {

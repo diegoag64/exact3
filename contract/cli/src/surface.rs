@@ -73,7 +73,10 @@ pub(super) fn newer_rust_than(app_root: &Path, declaration: &str) -> Option<std:
                 newest(&path, best);
             } else if path.extension().is_some_and(|e| e == "rs") || path.ends_with("Cargo.toml") {
                 if let Ok(at) = entry.metadata().and_then(|m| m.modified()) {
-                    if best.as_ref().is_none_or(|(t, _)| at > *t) {
+                    if best
+                        .as_ref()
+                        .is_none_or(|(t, p)| at > *t || (at == *t && path < *p))
+                    {
                         *best = Some((at, path));
                     }
                 }
@@ -120,4 +123,57 @@ pub(super) fn shape(plan: &Plan) -> Result<(), BakeError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    fn write_at(path: &Path, at: SystemTime) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    }
+
+    #[test]
+    fn newer_rust_than_breaks_equal_mtime_ties_by_path() {
+        let base = std::env::temp_dir().join(format!("exact-surface-tie-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let declared_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let newer_at = declared_at + Duration::from_secs(10);
+        let newest_at = declared_at + Duration::from_secs(20);
+
+        for (tag, order) in [
+            (
+                "reverse",
+                ["logic/z.rs", "logic/sub/b.rs", "logic/a.rs", "logic/m.rs"],
+            ),
+            (
+                "forward",
+                ["logic/a.rs", "logic/m.rs", "logic/sub/b.rs", "logic/z.rs"],
+            ),
+        ] {
+            let app = base.join(tag);
+            write_at(&app.join(".shells/surfaces.json"), declared_at);
+            for rel in order {
+                write_at(&app.join(rel), newer_at);
+            }
+            assert_eq!(
+                newer_rust_than(&app, ".shells/surfaces.json"),
+                Some(app.join("logic/a.rs"))
+            );
+            write_at(&app.join("logic/z.rs"), newest_at);
+            assert_eq!(
+                newer_rust_than(&app, ".shells/surfaces.json"),
+                Some(app.join("logic/z.rs"))
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

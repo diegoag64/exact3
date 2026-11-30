@@ -14,6 +14,40 @@ mod counted {
     use exact_game_core::math::{Pose, Vec3};
     use exact_gpu_device::encode;
 
+    /// Dense variant of `Stage` whose tick updates every `Transform` via
+    /// `Query::for_each_run`, publishing whole-page floors that parentless
+    /// `WorldPose` reads directly through store fallback (LLP 1183.005 P1, P2).
+    struct DenseStage;
+
+    impl Game for DenseStage {
+        type Args = u32;
+
+        fn registration() -> Registration {
+            Stage::registration()
+        }
+
+        fn setup(w: &mut World, actors: &u32) {
+            Stage::setup(w, actors);
+        }
+
+        fn tick(w: &mut World, _: &Input, _: &u32) {
+            w.query::<(&Actor, &mut Transform)>()
+                .for_each_run(|_, (actors, transforms)| {
+                    for (actor, transform) in actors.iter().zip(transforms.iter_mut()) {
+                        transform.0.translation += actor.step;
+                    }
+                });
+        }
+
+        fn present(w: &Read, p: &mut Present, settings: &Settings) {
+            Stage::present(w, p, settings);
+        }
+
+        fn view(w: &Read, v: &mut ViewTick) {
+            Stage::view(w, v);
+        }
+    }
+
     fn all_moving(n: u32) -> Sim {
         let mut sim = stage(n);
         sim.edit(|w| {
@@ -25,9 +59,20 @@ mod counted {
         sim
     }
 
+    fn dense_all_moving(n: u32) -> Sim {
+        let mut sim = Sim::new::<DenseStage>(n, 1, Identity::default()).expect("dense stage");
+        sim.edit(|w| {
+            w.query::<&mut Actor>().for_each(|mut actor| {
+                actor.step = Vec3::new(0.001, 0.0, 0.0);
+                actor.until = u64::MAX;
+            });
+        });
+        sim
+    }
+
     fn page_cost(fault: Option<RenderFault>) -> Check {
         for n in [64_000u32, 512_000] {
-            let mut sim = all_moving(n);
+            let mut sim = dense_all_moving(n);
             sim.edit(|w| {
                 w.query::<&mut Transform>().for_each_run(|_, rows| {
                     for row in rows {

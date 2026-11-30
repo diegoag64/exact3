@@ -60,6 +60,7 @@ pub(crate) fn region(
         Ok(format!("viewportList({id},k,{inputs},()=>{{{compute}}})"))
     }
 }
+const STABLE_CURSOR: &str = "let cursor=parent.firstElementChild,focus;";
 const DOM_HOOKS:&[(&str,&str)]=&[
         ("const old=new Map();for(const n of parent.children)old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);", "const old=viewportOld(parent),next=new Map();parent._slots=next;"),
         ("let cursor=parent.firstElementChild;", "let cursor=viewportCursor(parent,parent.firstChild);"),
@@ -152,6 +153,10 @@ pub(crate) fn preserve(plan: &Plan, source: String, retire: &str, window: bool) 
     }
     let anchor = if enabled(plan) {
         "let cursor=viewportCursor(parent,parent.firstChild);"
+    } else if source.contains(STABLE_CURSOR) {
+        // The patcher that leaves a focused row in place declares its focus
+        // beside the cursor.
+        STABLE_CURSOR
     } else {
         "let cursor=parent.firstElementChild;"
     };

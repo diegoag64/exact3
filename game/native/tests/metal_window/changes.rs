@@ -1,6 +1,6 @@
 //! The window's Metal screen across what can go wrong (LLP 1187 D4.2, D7): a
 //! resize while its device is lost, a layer another device holds, a start
-//! refused on the world's thread, a read asked before the layer is attached,
+//! refused before the world's thread, a read asked before the layer is attached,
 //! the colours the window server composites, and the work a frame.
 use super::common::Drift;
 use super::window::{drift_options, ensure, screen, Check, Double, Main, Three, SURFACE};
@@ -98,10 +98,10 @@ pub fn claimed(main: &mut Main, three: &mut Three) -> Check {
     Ok(())
 }
 
-/// A held window start the session refuses (a view too large to draw) ends on
-/// the world's thread with the window's layer still in its closure: the layer
-/// is taken out of the view on the main thread, and the refusal is the
-/// session's, not a thread rule's.
+/// A held window start the session refuses (a view too large to draw) is
+/// refused on the caller's thread before the world's thread starts, with the
+/// window's layer still in the display's closure: the layer is taken out of the
+/// view on the main thread, and the refusal is the session's, not a thread rule's.
 pub fn refused_start(main: &mut Main, bundle: &[u8]) -> Check {
     let start = drift_options().start.shaders(bundle.to_vec());
     let options = exact_game_native::Options::<Drift> {
@@ -121,34 +121,36 @@ pub fn refused_start(main: &mut Main, bundle: &[u8]) -> Check {
     };
     let (_events, events) = mpsc::channel();
     let (tell, notes) = mpsc::channel();
-    let world = exact_game_native::spawn_with::<Metal, Drift>(
+    let spawned = exact_game_native::spawn_with::<Metal, Drift>(
         options,
         &command,
         display,
         events,
         None,
         move |note| drop(tell.send(note)),
-    )?;
-    world.join().map_err(|_| "the world's thread panicked")?;
-    let note = notes
-        .recv_timeout(Duration::from_secs(1))
-        .map_err(|e| format!("the world sent no note: {e}"))?;
-    let reason = match note {
-        Note::Stopped(reason) => reason,
-        _ => return Err("a start too large to draw was not refused".into()),
+    );
+    let reason = match spawned {
+        Err(reason) => reason,
+        Ok(world) => {
+            world.join().map_err(|_| "the world's thread panicked")?;
+            let note = notes.recv_timeout(Duration::from_secs(1));
+            return Err(format!(
+                "a start too large to draw reached the world's thread: {note:?}"
+            ));
+        }
     };
     ensure!(
-        !reason.contains("main thread") && !reason.contains("display was made"),
-        "the start was refused for another reason: {reason}"
+        reason.starts_with("E0106:"),
+        "the start was refused for another reason than its size (E0106): {reason}"
     );
     main.idle(Duration::from_millis(100));
     let fresh = WindowLayer::from_window(&*main.window())?;
     let layers = fresh.layers_in_view()?;
     ensure!(
         layers == 1,
-        "{layers} Metal layers in the view after a start refused on the world's thread"
+        "{layers} Metal layers in the view after a start refused before the world's thread"
     );
-    println!("start: refused on the world's thread ({reason}); its layer left the view on the main thread");
+    println!("start: refused before the world's thread ({reason}); its layer left the view on the main thread");
     Ok(())
 }
 

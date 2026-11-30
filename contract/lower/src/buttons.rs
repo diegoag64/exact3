@@ -154,6 +154,8 @@ impl Lowerer<'_> {
                 // A tab's badge is the author's own box, drawn as written.
                 node if crate::controls::is_badge(node) => false,
                 Node::Element { attrs, .. } => {
+                    let omitted = self.without_inherited(attrs);
+                    let attrs = omitted.as_deref().unwrap_or(attrs);
                     let class = self
                         .class_rows(attrs)?
                         .map(|(_, rows)| rows)
@@ -225,6 +227,8 @@ impl Lowerer<'_> {
                 Node::Element { tag, attrs, .. }
                     if tag == "button" && literal(attrs, "role") == Some("radio") =>
                 {
+                    let omitted = self.without_inherited(attrs);
+                    let attrs = omitted.as_deref().unwrap_or(attrs);
                     let class = self.class_rows(attrs)?.map(|(_, r)| r).unwrap_or_default();
                     class
                         .iter()
