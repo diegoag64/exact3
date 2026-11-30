@@ -3563,8 +3563,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-text-coretext"
+version = "0.1.0"
+dependencies = [
+ "exact-layout",
+ "exact-layout-unit",
+ "exact-text",
+ "exact-text-typeset",
+]
+
+[[package]]
 name = "exact-text-tables"
 version = "0.1.0"
+
+[[package]]
+name = "exact-text-typeset"
+version = "0.1.0"
+dependencies = [
+ "exact-layout",
+ "exact-text",
+]
 
 [[package]]
 name = "exact-textflow"

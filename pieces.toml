@@ -2573,7 +2573,9 @@ grow = [
     [14, "Check that a virtual joining edge has the same line geometry with bounded local paint work."],
 ]
 
-# Seeded refusals are kept as tests.
+# Seeded refusals are kept as tests. The piece implements the line boundary
+# and the shaping boundary of layout/api/src/shaper.rs.
+
 [[piece]]
 path = "text/balance"
 check = "cargo test -p exact-text-balance"
@@ -3945,3 +3947,21 @@ seeded = "cargo test -p exact-core-engine --test comparison calls::a_function_ex
 interface = "engine/stdlib/src/lib.rs"
 ceiling = 260
 grow = []
+
+[[piece]]
+path = "text/coretext"
+check = "cargo test -p exact-text-coretext"
+seeded = "cargo test -p exact-text-coretext seeded_"
+interface = "text/typeset/src/lib.rs"
+ceiling = 1518
+
+# Seeded refusals are kept as tests. The engine is the boundary's interim.
+
+[[piece]]
+path = "text/typeset"
+check = "cargo test -p exact-text-typeset"
+seeded = "cargo test -p exact-text-typeset seeded_"
+interface = "text/typeset/src/lib.rs"
+ceiling = 238
+
+# Seeded refusals are kept as tests.
