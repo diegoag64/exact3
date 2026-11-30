@@ -302,6 +302,8 @@ pub struct Store {
 const GENERATIONS: u64 = exact_game_data::fnv1a(b"exact.generations");
 const ALIVE: u64 = exact_game_data::fnv1a(b"exact.alive");
 
+type ReadHold<'a> = (&'a Column, u32, Option<(&'a Column, u32)>);
+
 impl Store {
     /// A store with no entities. Each list brings its columns, in the list's
     /// order; a list's base is the number of columns before it. Pages hold `rows`
@@ -364,7 +366,8 @@ impl Store {
 
     /// Binds derived column `D` to read from `S` for any entity with no row in
     /// `D`. Reading `D` checks `D` first and falls back to `S`; writing `D`
-    /// reaches only `D`.
+    /// reaches only `D`. Bind before either column has rows or a capture.
+    /// Repeating the same binding is valid, including on a store opened from a capture.
     ///
     /// # Safety
     /// `S` and `D` must have identical memory layout and validity: every
@@ -391,11 +394,23 @@ impl Store {
                 && self.columns.iter().all(|c| c.fallback != Some(d)),
             "fallback chains are not allowed"
         );
-        assert!(
-            self.columns[d].fallback.is_none() || self.columns[d].fallback == Some(s),
-            "`{}` already falls back to another column",
-            type_name::<D>()
-        );
+        if let Some(bound) = self.columns[d].fallback {
+            assert!(
+                bound == s,
+                "`{}` already falls back to another column",
+                type_name::<D>()
+            );
+            return;
+        }
+        for slot in [s, d] {
+            let table = &self.columns[slot].table;
+            if Rc::strong_count(&table.kind) != 1 {
+                exact_game_data::refusal::fallback_captured(table.kind.name);
+            }
+            if table.len() != 0 {
+                exact_game_data::refusal::fallback_populated(table.kind.name);
+            }
+        }
         self.columns[d].fallback = Some(s);
     }
 
@@ -724,11 +739,7 @@ impl Store {
     /// fallback, where one is bound: the column the row is read from, its hold,
     /// and the other column's. One body serves every component type.
     #[track_caller]
-    fn read_hold(
-        &self,
-        slot: usize,
-        entity: Entity,
-    ) -> Option<(&Column, u32, Option<(&Column, u32)>)> {
+    fn read_hold(&self, slot: usize, entity: Entity) -> Option<ReadHold<'_>> {
         let column = &self.columns[slot];
         if !self.alive(entity) {
             return None;

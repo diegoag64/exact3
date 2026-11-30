@@ -459,23 +459,24 @@ const LF = "every capability crate the tier admits, linked with Lantern Field's 
 const JOINED = "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links";
 const ARRIVAL = "the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links";
 const STORE_REFUSALS = "the store's coded fallback refusals";
+const ADMITTED = "the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses";
 const ALLOWANCES = {
   'stable': [24576, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}`],
-  'lantern-field': [13312, `${LF}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}`],
-  'lantern-field-stable': [54272, `${STABLE}, over Lantern Field's own excess on nightly, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}`],
-  'sounding-stable': [29696, `${STABLE}, and ${JOINED}, and ${ARRIVAL}`],
-  'belfry-stable': [22528, `${STABLE}, and ${JOINED}, and ${ARRIVAL}`],
+  'lantern-field': [14336, `${LF}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${ADMITTED}`],
+  'lantern-field-stable': [55296, `${STABLE}, over Lantern Field's own excess on nightly, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${ADMITTED}`],
+  'sounding-stable': [30720, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${ADMITTED}`],
+  'belfry-stable': [23552, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${ADMITTED}`],
   'drift-kept-stable': [26624, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}`],
   'sounding-kept-stable': [31744, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}`],
   'host-count-stable': [23552, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}`],
-  'plant-life-nightly': [4096, `${JOINED}, and ${ARRIVAL}`],
+  'plant-life-nightly': [5120, `${JOINED}, and ${ARRIVAL}, and ${ADMITTED}`],
   'plant-life-stable': [58368, `${STABLE}, and the bloom and the garden's glow this game registers, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}`],
-  'look-rows-stable': [4096, `${JOINED}, and ${ARRIVAL}`],
+  'look-rows-stable': [5120, `${JOINED}, and ${ARRIVAL}, and ${ADMITTED}`],
   'look-rows-plain-stable': [4096, `${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}`],
   'cairn-stable': [28672, `${STABLE}, the spatial physics' free tumble and its sweep, and ${JOINED}, and ${ARRIVAL}`],
-  'nightly': [1024, ARRIVAL],
+  'nightly': [2048, `${ARRIVAL}, and ${ADMITTED}`],
   'drift-kept-nightly': [3072, `${ARRIVAL}, and ${STORE_REFUSALS}`],
-  'host-count-nightly': [1024, ARRIVAL],
+  'host-count-nightly': [2048, `${ARRIVAL}, and ${ADMITTED}`],
 };
 const recordOf = row => row.total + row.grow.reduce((n, g) => n + g.bytes, 0);
 async function recordedPages() {
