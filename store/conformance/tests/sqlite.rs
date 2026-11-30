@@ -114,20 +114,47 @@ fn sqlite_next_answers() {
     let temp = tempfile::tempdir().unwrap();
     let path = |name| temp.path().join(name);
     next_starts_at_one(&SqliteDirectory, &path("fresh"));
-    next_fences_lower_open(&SqliteDirectory, &path("fence"), || files(&path("fence")));
+
+    let fence = tempfile::tempdir().unwrap();
+    next_fences_lower_open(&SqliteDirectory, &fence.path().join("partition"), || {
+        files(fence.path())
+    });
+    let live = tempfile::tempdir().unwrap();
     next_is_exclusive(
         &SqliteDirectory,
-        &path("live"),
-        || files(&path("live")),
+        &live.path().join("partition"),
+        || files(live.path()),
         true,
     );
     next_follows_ordinary_open(&SqliteDirectory, &path("epochs"));
+    let maximum = tempfile::tempdir().unwrap();
     next_refuses_max(
         &SqliteDirectory,
-        &path("maximum"),
-        || files(&path("maximum")),
+        &maximum.path().join("partition"),
+        || files(maximum.path()),
         Refusal::CannotRecover("the epoch cannot advance".into()),
     );
+}
+
+#[test]
+fn sqlite_superseded_open_preserves_staged_file() {
+    use exact_store_conformance::next::files;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("partition");
+    let store = SqliteDirectory.open(&path, 5).unwrap();
+    SqliteDirectory.close(store).unwrap();
+    std::fs::write(path.join("store.sqlite-new"), []).unwrap();
+
+    let before = files(temp.path());
+    assert_eq!(
+        SqliteDirectory.open(&path, 4).err(),
+        Some(Refusal::Superseded {
+            requested: 4,
+            recorded: 5,
+        }),
+    );
+    assert_eq!(files(temp.path()), before);
 }
 
 #[test]

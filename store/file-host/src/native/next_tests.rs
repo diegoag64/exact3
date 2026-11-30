@@ -314,12 +314,12 @@ fn next_writer_refuses_before_publishing_the_reserved_native_epoch() {
     let mut store = host.create(&path, 0, Epoch::MAX - 1).unwrap();
     write_row(&mut store);
     host.close(store).unwrap();
-    let before = files(&path);
+    let before = files(root.path());
     assert_eq!(
         host.open_next(&path).err(),
         Some(damage("the epoch cannot advance"))
     );
-    assert_eq!(files(&path), before);
+    assert_eq!(files(root.path()), before);
     let store = host.open(&path, Epoch::MAX - 1).unwrap();
     exact_store_conformance::next::read_row(&store);
 }

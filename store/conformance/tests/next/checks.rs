@@ -142,6 +142,7 @@ pub fn split_creates_at_zero(directory: &impl StoreDirectory, path: &Path) {
 }
 
 /// The names and bytes of an on-disk directory used by a conformance case.
+/// For a refused open, image the case's parent to include names beside the partition.
 pub fn files(path: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
     let mut files = std::collections::BTreeMap::new();
     for entry in std::fs::read_dir(path).unwrap() {

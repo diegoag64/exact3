@@ -163,8 +163,17 @@ fn file_host_next_answers() {
     let path = |name| temp.path().join(name);
     let host = Directory::default();
     next_starts_at_one(&host, &path("fresh"));
-    next_fences_lower_open(&host, &path("fence"), || files(&path("fence")));
-    next_is_exclusive(&host, &path("live"), || files(&path("live")), true);
+    let fence = tempfile::tempdir().unwrap();
+    next_fences_lower_open(&host, &fence.path().join("partition"), || {
+        files(fence.path())
+    });
+    let live = tempfile::tempdir().unwrap();
+    next_is_exclusive(
+        &host,
+        &live.path().join("partition"),
+        || files(live.path()),
+        true,
+    );
     next_follows_ordinary_open(&host, &path("epochs"));
 }
 

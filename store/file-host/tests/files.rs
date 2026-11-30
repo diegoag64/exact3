@@ -230,7 +230,7 @@ fn next_writer_refuses_the_largest_format_one_epoch() {
     next_refuses_max(
         &exact_store_file_host::Directory::default(),
         &path,
-        || files(&path),
+        || files(root.path()),
         exact_store_api::Refusal::CannotRecover("the epoch cannot advance".into()),
     );
 }

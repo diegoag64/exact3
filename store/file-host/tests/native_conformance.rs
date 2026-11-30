@@ -46,7 +46,7 @@ mod next_writer {
         let temp = tempfile::tempdir().unwrap();
         let host = file_host::NativeDirectory::new(7, Default::default());
         let path = temp.path().join("next");
-        next_fences_lower_open(&host, &path, || files(&path));
+        next_fences_lower_open(&host, &path, || files(temp.path()));
     }
 
     #[test]
@@ -54,7 +54,7 @@ mod next_writer {
         let temp = tempfile::tempdir().unwrap();
         let host = file_host::NativeDirectory::new(7, Default::default());
         let path = temp.path().join("next");
-        next_is_exclusive(&host, &path, || files(&path), true);
+        next_is_exclusive(&host, &path, || files(temp.path()), true);
     }
 
     #[test]
