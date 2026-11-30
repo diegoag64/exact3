@@ -849,7 +849,7 @@ impl LayoutJob {
 impl Drop for LayoutJob {
     fn drop(&mut self) {
         self.cancel();
-        self.txn.clear(&self.arena);
+        self.txn.clear(&self.arena, &mut self.tree);
         if let Some(id) = self.accepted.take() {
             self.arena.release(id)
         }

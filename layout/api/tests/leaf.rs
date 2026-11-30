@@ -341,6 +341,37 @@ fn a_snapshot_describes_only_the_epoch_it_was_measured_at() {
 }
 
 #[test]
+fn leaf_undo_restores_posted_awaiting_and_absent_entries() {
+    let mut tree = SimpleTree::default();
+    let posted = tree.insert(None, BoxStyle::default());
+    let awaiting = tree.insert(None, BoxStyle::default());
+    let plain = tree.insert(None, BoxStyle::default());
+    let source = Rc::new(LeafMetrics::fixed([px(12), px(7)]));
+    let old = Rc::downgrade(&source);
+    post(&mut tree, posted, source.clone());
+    post(&mut tree, awaiting, source);
+    let mut style = TextStyle::default();
+    style.font.size = 20.;
+    tree.set_text_style(awaiting, style);
+    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let before = job.state_text();
+
+    job.begin_txn();
+    job.txn_set_leaf(plain, Some(Rc::new(LeafMetrics::fixed([px(9), px(8)]))));
+    job.txn_set_leaf(posted, None);
+    job.txn_remove_one(awaiting);
+    job.txn_remove_one(plain);
+    job.rollback_txn();
+    assert_eq!(job.state_text(), before);
+
+    job.begin_txn();
+    job.txn_remove_one(posted);
+    assert!(old.upgrade().is_some());
+    job.commit_txn();
+    assert!(old.upgrade().is_none());
+}
+
+#[test]
 fn reposting_the_installed_snapshot_keeps_every_cache() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, BoxStyle::default());

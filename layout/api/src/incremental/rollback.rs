@@ -135,7 +135,7 @@ impl LayoutJob {
         }
         // An expression the turn interned is named by no style that survives it.
         self.tree.calc.expressions.truncate(self.txn.calculations);
-        self.txn.clear(&self.arena);
+        self.txn.clear(&self.arena, &mut self.tree);
         while self.drain_releases(RELEASE_PER_CHARGE) > 0 {}
         replayed
     }

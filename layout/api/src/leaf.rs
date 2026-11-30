@@ -149,20 +149,48 @@ pub struct LeafSuperseded;
 pub(crate) trait LeafTable {
     fn get(&self, node: NodeKey) -> Option<Option<&Source>>;
     fn set(&mut self, node: NodeKey, entry: Option<Option<Source>>);
+    fn save(&mut self, node: NodeKey) -> bool;
+    fn restore(&mut self, node: NodeKey, was_present: bool);
+    fn clear_saved(&mut self, keep: usize);
 }
 
-impl LeafTable for HashMap<NodeKey, Option<Source>> {
+#[derive(Default)]
+struct MeasuredLeaves {
+    entries: HashMap<NodeKey, Option<Source>>,
+    // Posted and awaiting entries in undo order. The job records only membership.
+    saved: Vec<Option<Source>>,
+}
+
+impl LeafTable for MeasuredLeaves {
     fn get(&self, node: NodeKey) -> Option<Option<&Source>> {
-        HashMap::get(self, &node).map(Option::as_ref)
+        self.entries.get(&node).map(Option::as_ref)
     }
     fn set(&mut self, node: NodeKey, entry: Option<Option<Source>>) {
         match entry {
             Some(entry) => {
-                self.insert(node, entry);
+                self.entries.insert(node, entry);
             }
             None => {
-                self.remove(&node);
+                self.entries.remove(&node);
             }
+        }
+    }
+    fn save(&mut self, node: NodeKey) -> bool {
+        let Some(entry) = self.entries.get(&node) else {
+            return false;
+        };
+        self.saved.push(entry.clone());
+        true
+    }
+    fn restore(&mut self, node: NodeKey, was_present: bool) {
+        let entry = was_present.then(|| self.saved.pop().expect("saved measured leaf"));
+        self.set(node, entry);
+    }
+    fn clear_saved(&mut self, keep: usize) {
+        if self.saved.capacity() > keep {
+            self.saved = Vec::new();
+        } else {
+            self.saved.clear();
         }
     }
 }
@@ -198,7 +226,7 @@ impl SimpleTree {
         };
         let present = source.is_some();
         self.leaves
-            .get_or_insert_with(|| Box::new(HashMap::<NodeKey, Option<Source>>::new()))
+            .get_or_insert_with(|| Box::<MeasuredLeaves>::default())
             .set(node, source.map(Some));
         self.adjust(Some(node), reads(was), reads(present));
         self.touch(node);
@@ -221,7 +249,7 @@ impl SimpleTree {
         }
         let present = source.is_some();
         self.leaves
-            .get_or_insert_with(|| Box::new(HashMap::<NodeKey, Option<Source>>::new()))
+            .get_or_insert_with(|| Box::<MeasuredLeaves>::default())
             .set(node, source.map(Some));
         if was == present {
             self.touch_local(node);

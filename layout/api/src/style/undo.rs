@@ -3,7 +3,8 @@ use super::*;
 
 impl SimpleTree {
     /// O(1) snapshot of one node's own mutable fields for transactional rollback.
-    pub(crate) fn snapshot_fields(&self, k: NodeKey) -> NodeFieldsSnapshot {
+    pub(crate) fn snapshot_fields(&mut self, k: NodeKey) -> NodeFieldsSnapshot {
+        let has_leaf = self.leaves.as_mut().is_some_and(|table| table.save(k));
         let n = self.node(k);
         NodeFieldsSnapshot {
             style: n.style.clone(),
@@ -11,8 +12,7 @@ impl SimpleTree {
             text: n.text.clone(),
             paragraph_limit: n.paragraph_limit,
             epoch: n.epoch,
-            leaf: self.measured_leaf(k).cloned(),
-            has_leaf: self.has_measured_leaf(k),
+            has_leaf,
         }
     }
     /// Restore a node's own fields captured by `snapshot_fields`, repairing ancestor
@@ -24,11 +24,7 @@ impl SimpleTree {
         // leaf no longer counts, and the restored one must be counted again.
         let cur_own_deps = self.own_deps(k);
         if let Some(table) = &mut self.leaves {
-            table.set(k, snap.has_leaf.then_some(snap.leaf));
-        } else if snap.has_leaf {
-            self.leaves
-                .get_or_insert_with(|| Box::new(std::collections::HashMap::new()))
-                .set(k, Some(snap.leaf));
+            table.restore(k, snap.has_leaf);
         }
         let node = self.node_mut(k);
         let child_vert = node.vertical_boxes
@@ -99,6 +95,7 @@ impl SimpleTree {
         &mut self,
         k: NodeKey,
         crossed: &mut Vec<NodeKey>,
+        save_leaf: bool,
     ) -> RemovedNode {
         let parent = self.parent(k);
         let index = parent.map(|p| {
@@ -115,8 +112,7 @@ impl SimpleTree {
             self.touch_local(p);
             self.node_mut(k).parent = None;
         }
-        let has_leaf = self.has_measured_leaf(k);
-        let leaf = self.measured_leaf(k).cloned();
+        let has_leaf = save_leaf && self.leaves.as_mut().is_some_and(|table| table.save(k));
         if let Some(table) = &mut self.leaves {
             table.set(k, None);
         }
@@ -146,7 +142,6 @@ impl SimpleTree {
             node,
             child_epochs,
             has_leaf,
-            leaf,
         }
     }
     /// Exact inverse of `remove_one_capturing`.
@@ -163,10 +158,8 @@ impl SimpleTree {
             removed.node.vertical_boxes
         };
         slot.1 = Some(removed.node);
-        if removed.has_leaf {
-            self.leaves
-                .get_or_insert_with(|| Box::new(std::collections::HashMap::new()))
-                .set(removed.key, Some(removed.leaf));
+        if let Some(table) = &mut self.leaves {
+            table.restore(removed.key, removed.has_leaf);
         }
         for (c, epoch) in removed.child_epochs {
             let child = self.node_mut(c);
@@ -190,7 +183,6 @@ pub(crate) struct NodeFieldsSnapshot {
     text: String,
     paragraph_limit: Option<std::num::NonZeroU32>,
     epoch: Epoch,
-    leaf: Option<std::rc::Rc<dyn crate::MeasureLeaf>>,
     has_leaf: bool,
 }
 
@@ -202,5 +194,4 @@ pub(crate) struct RemovedNode {
     node: Box<TreeNode>,
     pub(crate) child_epochs: Vec<(NodeKey, Epoch)>,
     has_leaf: bool,
-    leaf: Option<std::rc::Rc<dyn crate::MeasureLeaf>>,
 }

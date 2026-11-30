@@ -218,7 +218,7 @@ impl TxnState {
             self.dirty.push(node);
         }
     }
-    pub(crate) fn clear(&mut self, arena: &FragmentArena) {
+    pub(crate) fn clear(&mut self, arena: &FragmentArena, tree: &mut SimpleTree) {
         for item in self.undo.drain(..) {
             match item {
                 TxnUndo::Observed {
@@ -253,6 +253,9 @@ impl TxnState {
         }
         // A bulk turn's lists give back what it grew them to; a small turn's are kept.
         const KEPT: usize = 64;
+        if let Some(table) = &mut tree.leaves {
+            table.clear_saved(KEPT);
+        }
         if self.undo.capacity() > KEPT {
             self.undo = Vec::new();
         }
@@ -441,7 +444,7 @@ impl LayoutJob {
         if let Some(tree_removed) = &mut self.tree.removed {
             tree_removed.clear();
         }
-        self.txn.clear(&self.arena);
+        self.txn.clear(&self.arena, &mut self.tree);
         while self.drain_releases(RELEASE_PER_CHARGE) > 0 {}
     }
 
@@ -614,7 +617,9 @@ impl LayoutJob {
         self.ensure_txn_turn();
         let parent = self.tree.parent(key);
         let mut crossed = Vec::new();
-        let removed = self.tree.remove_one_capturing(key, &mut crossed);
+        let removed = self
+            .tree
+            .remove_one_capturing(key, &mut crossed, self.txn.active);
         let children: Vec<NodeKey> = removed.child_epochs.iter().map(|&(c, _)| c).collect();
         let observed = self.observed.remove(&key);
         let accepted_root = self.accepted_roots.remove(&key);
