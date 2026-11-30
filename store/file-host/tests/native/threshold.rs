@@ -338,7 +338,7 @@ fn values_of_one_and_two_kib_write_at_most_their_bounds() {
 fn histories_of_values_that_keep_their_form_write_the_same_bytes() {
     for (rows, values, main) in [
         (24_000, Values::Mixed, 1_738_165_736),
-        (64_000, Values::Uniform(600), 459_974_458),
+        (64_000, Values::Uniform(600), 460_168_254),
     ] {
         let (_dir, _h, w) = history(rows, values, 1_000, Seed::None);
         let (_dir, _h, before) = history(rows, values, 1_000, Seed::ApartAt4096);

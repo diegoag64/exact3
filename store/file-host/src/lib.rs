@@ -386,6 +386,15 @@ impl Handle {
         self.service.owed
     }
 
+    #[cfg(feature = "observe")]
+    pub fn charge_reading(&self) -> (u64, u64, u64) {
+        (
+            self.service.owed,
+            self.service.fraction,
+            self.store.rewrite_work().0,
+        )
+    }
+
     /// What the part layout counted of its work, where the host lists parts.
     #[cfg(any(test, feature = "observe"))]
     pub fn layout_counts(&self) -> exact_store_web::native::runs::Counts {
@@ -612,7 +621,23 @@ impl Store for Handle {
         if let Some((request, owes)) = self.disk.settle(false, native_charge)? {
             let near = self.near_bound();
             let flush_records = self.store.flush_records();
-            self.service.committed(&request, owes, near, flush_records);
+            let (_, rewrite_calls, list_full) = if owes {
+                self.store.rewrite_work()
+            } else {
+                (0, 0, false)
+            };
+            let replay_room = self
+                .options
+                .replay_bytes
+                .saturating_sub(self.store.log_occupancy().0 + debt::LIGHT_RECORD);
+            self.service.committed(
+                &request,
+                owes,
+                near,
+                flush_records,
+                (rewrite_calls, list_full),
+                replay_room,
+            );
         }
         Ok(())
     }

@@ -5,13 +5,15 @@
 mod cache;
 #[cfg(unix)]
 include!("shared.rs");
+#[cfg(unix)]
+mod merge_charge;
 
 #[cfg(unix)]
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--ignored") {
         // Cargo shares these arguments with the service row's libtest harnesses.
-        for law in ["edit-law", "pace-law"] {
+        for law in ["edit-law", "pace-law", "merge-charge-law"] {
             if args.iter().any(|arg| arg == law) {
                 workload::run(&[law.into()]);
             }

@@ -73,6 +73,10 @@ impl Row {
         }
     }
 
+    pub fn with_length(self, len: usize) -> Self {
+        Self { len, ..self }
+    }
+
     pub fn len(self, revision: Option<u32>, kind: EditKind) -> usize {
         if kind == EditKind::Resize && revision.is_some_and(|n| n % 2 == 1) {
             self.len + (self.id % 16 + 1) as usize

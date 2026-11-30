@@ -2,7 +2,7 @@
 //! only for itself, slices are owed by the records committed, and at most eight requests
 //! go ahead of owed work.
 use super::*;
-use debt::{Request, CALL_UNITS, SLICE_RECORDS};
+use debt::{Request, CALL_UNITS, LIGHT_RECORD, SLICE_RECORDS};
 use exact_store_api::Operation;
 use exact_store_web::native::{FRAME, UNIT};
 
@@ -88,7 +88,8 @@ fn offer(h: &mut Handle, batch: &Batch, mode: Durability, calls: &mut Calls) -> 
     loop {
         h.maintain().unwrap();
         let room = request.admit(h.store.log_occupancy(), &h.options, mode);
-        let (before, owed) = (h.store.written().maintained, h.owed_slices());
+        let before = h.store.written().maintained;
+        let (owed, fraction, _) = h.service.charge_state();
         let written = h.layout_counts().written;
         let unframed = h.witnesses().live_span == 0;
         h.take_io();
@@ -102,20 +103,37 @@ fn offer(h: &mut Handle, batch: &Batch, mode: Durability, calls: &mut Calls) -> 
         }
         match reply {
             Ok(()) => {
-                calls.owed += h.owed_slices() - owed;
+                let due = h.owed_slices() - owed;
+                calls.owed += due;
                 if h.store.written().owes {
                     let multiplier = if h.near_bound() { 2 } else { 1 };
-                    if let Some(filled) = h.store.flush_records() {
+                    let charge = if let Some(filled) = h.store.flush_records() {
                         // A freeze, the filled table's appends, a sync and a root.
                         let steps = 3 + filled.div_ceil(512 << 10);
-                        let charge = (u128::from(multiplier * steps * request.record())
-                            * u128::from(CALL_UNITS)
-                            / u128::from(filled)) as u64;
-                        let units = calls.fraction + charge;
-                        calls.units += units / CALL_UNITS;
-                        calls.fraction = units % CALL_UNITS;
+                        (u128::from(multiplier * steps * request.record()) * u128::from(CALL_UNITS)
+                            / u128::from(filled)) as u64
                     } else {
-                        calls.units += multiplier * request.record().div_ceil(SLICE_RECORDS);
+                        multiplier * request.record().div_ceil(SLICE_RECORDS) * CALL_UNITS
+                    };
+                    let units = calls.fraction + charge;
+                    calls.units += units / CALL_UNITS;
+                    calls.fraction = units % CALL_UNITS;
+                    let replay_room = h
+                        .options
+                        .replay_bytes
+                        .saturating_sub(h.log_occupancy().0 + LIGHT_RECORD);
+                    let runway = 1 + replay_room / request.record();
+                    let Disk::Two(volume) = &h.disk else {
+                        return Err("the native service test requires format 2".into());
+                    };
+                    let list_full = volume.borrow().layout.tables.len() >= h.options.list_runs;
+                    let cap = if list_full && runway <= 2 { 8 } else { 6 };
+                    let ordinary = (fraction + charge) / CALL_UNITS;
+                    let limit = ordinary.max(cap);
+                    if due > limit {
+                        return Err(format!(
+                            "one commit owed {due} slices, above {limit} (ordinary {ordinary}, list full {list_full}, runway {runway})"
+                        ));
                     }
                 }
                 if entries == 100 && mode == Durability::Strict {
@@ -158,34 +176,47 @@ fn served(rows: u32, seed: ServiceSeed) -> Result<Calls, String> {
     if calls.refused != 0 {
         return Err(format!("{} offers refused with room", calls.refused));
     }
-    if calls.owed != calls.units {
-        return Err(format!(
-            "{} slices owed for {} units",
-            calls.owed, calls.units
-        ));
-    }
     Ok(calls)
 }
 
-fn commit_calls(rows: u32) {
+fn check_excess(calls: &Calls, expected: u64) -> Result<(), String> {
+    if calls.owed.checked_sub(calls.units) != Some(expected) {
+        return Err(format!(
+            "{} slices owed for {} ordinary calls, expected an excess of {expected}",
+            calls.owed, calls.units
+        ));
+    }
+    Ok(())
+}
+
+fn commit_calls(rows: u32, excess: u64) {
     let calls = served(rows, ServiceSeed::None).unwrap();
-    println!("{rows} mixed rows: {calls:?}");
+    let flush_only = served(rows, ServiceSeed::FlushOnly).unwrap();
+    println!("{rows} mixed rows: {calls:?}, flush only {flush_only:?}");
+    check_excess(&calls, excess).unwrap();
+    check_excess(&flush_only, 0).unwrap();
+    let missing = check_excess(&flush_only, excess).unwrap_err();
     let gated = served(rows, ServiceSeed::DebtGate).unwrap_err();
     assert!(gated.ends_with(" offers refused with room"), "{gated}");
-    let flat = served(rows, ServiceSeed::OnePerCommit).unwrap_err();
-    assert!(flat.contains(" slices owed for "), "{flat}");
-    println!("seeds: {gated}; {flat}");
+    let eight = served(rows, ServiceSeed::EightCalls).unwrap_err();
+    assert!(
+        eight.starts_with("one commit owed 8 slices, above "),
+        "{eight}"
+    );
+    let flat = served(rows, ServiceSeed::OnePerCommit).unwrap();
+    let flat = check_excess(&flat, 0).unwrap_err();
+    println!("seeds: {gated}; {flat}; {missing}; {eight}");
 }
 
 #[test]
 fn a_commit_call_pays_only_for_itself_at_3_000_mixed_rows() {
-    commit_calls(3_000);
+    commit_calls(3_000, 63);
 }
 
 #[test]
 #[ignore = "24,000 mixed rows, hourly"]
 fn a_commit_call_pays_only_for_itself_at_24_000_mixed_rows() {
-    commit_calls(24_000);
+    commit_calls(24_000, 99);
 }
 
 #[test]
@@ -213,13 +244,10 @@ fn a_commit_replies_before_its_worker_charge() {
     }
     let batch = batch(5);
     let request = Request::measure(&batch);
-    let before = (h.log_occupancy(), h.owed_slices(), h.service.fraction);
+    let before = (h.log_occupancy(), h.service.charge_state());
     assert_eq!(h.commit(&batch, Durability::Strict), Err(Refusal::Busy));
     h.withdraw(request.bytes as usize, request.entries as usize);
-    assert_eq!(
-        (h.log_occupancy(), h.owed_slices(), h.service.fraction),
-        before
-    );
+    assert_eq!((h.log_occupancy(), h.service.charge_state()), before);
     assert_eq!(h.take_io().write_calls, 0);
     assert_eq!(h.get(&500_u32.to_be_bytes()).unwrap(), None);
 }

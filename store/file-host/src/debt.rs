@@ -120,6 +120,10 @@ pub(crate) const SLICE_RECORDS: u64 = 256 << 10;
 pub(crate) const CALL_UNITS: u64 = 1 << 32;
 /// Light commits, reads and refills served in a row before owed work.
 pub(crate) const JUMPS: u32 = 8;
+// The closed-loop mixed law keeps p95 at six calls and permits two more
+// near the replay bound (LLP 1172.026.004.002.002 §3.3).
+const PACE_CALLS: u128 = 6;
+const NEAR_PACE_CALLS: u128 = PACE_CALLS + 2;
 
 /// The worker's service on format 2 (LLP 1172.026.004.002.002 §3.3): the slices owed
 /// before the next bulk commit, the requests served ahead of them, and a refused
@@ -128,6 +132,7 @@ pub(crate) const JUMPS: u32 = 8;
 pub(crate) struct Service {
     pub owed: u64,
     pub(super) fraction: u64,
+    rewrite_priced: bool,
     pub jumped: std::cell::Cell<u32>,
     /// A bulk and a light request refused at the logs' bound, until admitted or withdrawn.
     pub need: [bool; 2],
@@ -159,6 +164,12 @@ pub enum ServiceSeed {
     OnePerCommit,
     /// A flush is charged as other work, one slice per 256 KiB of records.
     PreviousCharge,
+    /// The flush is charged in proportion to records, with no share of rewrite work.
+    FlushOnly,
+    /// Due rewrites charge their whole share even when it exceeds the pace ceiling.
+    UncappedRewrite,
+    /// Every owing commit charges at least eight calls.
+    EightCalls,
     /// An admitted commit adds no worker charge.
     NoCharge,
     /// No space bound: a bulk commit is admitted whatever the run files hold.
@@ -180,6 +191,11 @@ pub enum ServiceSeed {
 }
 
 impl Service {
+    #[cfg(test)]
+    pub(super) fn charge_state(&self) -> (u64, u64, bool) {
+        (self.owed, self.fraction, self.rewrite_priced)
+    }
+
     pub fn wait_for_extent(&self, request: &Request, waits: bool) {
         let mut extent = self.extent.get();
         extent[usize::from(request.light())] = waits.then(|| request.record());
@@ -198,6 +214,8 @@ impl Service {
         owes: bool,
         near: bool,
         flush_records: Option<u64>,
+        (rewrite_calls, list_full): (u64, bool),
+        replay_room: u64,
     ) {
         let light = request.light();
         self.wait_for_extent(request, false);
@@ -219,21 +237,67 @@ impl Service {
             }
             #[cfg(any(test, feature = "observe"))]
             let flush_records = flush_records.filter(|_| self.seed != ServiceSeed::PreviousCharge);
+            #[cfg(any(test, feature = "observe"))]
+            let rewrite_calls = if matches!(
+                self.seed,
+                ServiceSeed::FlushOnly | ServiceSeed::PreviousCharge
+            ) {
+                0
+            } else {
+                rewrite_calls
+            };
             let records = request.record();
             let multiplier = 1 << u8::from(near);
-            self.owed += if let Some(filled) = flush_records {
+            let unit = u128::from(CALL_UNITS);
+            let fallback = u128::from(records.div_ceil(SLICE_RECORDS)) * unit;
+            let flush = if let Some(filled) = flush_records {
                 // Replacement at a freeze fits in the freeze call. A move without a
                 // freeze belongs to extent admission or idle.
                 let calls = 1 + filled.div_ceil(APPEND_BYTES) + PUBLICATION_CALLS;
-                let units =
-                    u128::from(records) * u128::from(calls) * multiplier * u128::from(CALL_UNITS)
-                        / u128::from(filled)
-                        + u128::from(self.fraction);
-                self.fraction = (units % u128::from(CALL_UNITS)) as u64;
-                (units / u128::from(CALL_UNITS)) as u64
+                u128::from(records) * u128::from(calls) * multiplier * unit / u128::from(filled)
             } else {
-                records.div_ceil(SLICE_RECORDS) << u8::from(near)
+                fallback * multiplier
             };
+            let runway = replay_room / records + 1;
+            let rewrite = if rewrite_calls > 0 {
+                let flush_calls = 1
+                    + flush_records
+                        .unwrap_or_else(|| replay_room.max(records))
+                        .div_ceil(APPEND_BYTES)
+                    + PUBLICATION_CALLS;
+                u128::from(rewrite_calls + flush_calls) * unit / u128::from(runway)
+            } else {
+                0
+            };
+            let ceiling = if list_full && runway <= 2 {
+                NEAR_PACE_CALLS
+            } else {
+                PACE_CALLS
+            };
+            // A flush can use a free run slot between merge publications.
+            let must_advance = list_full || runway <= 2 || rewrite > PACE_CALLS * unit;
+            let capped = rewrite.min(ceiling * unit);
+            #[cfg(any(test, feature = "observe"))]
+            let capped = if self.seed == ServiceSeed::UncappedRewrite {
+                rewrite
+            } else {
+                capped
+            };
+            let due = if must_advance && rewrite >= fallback {
+                flush.max(capped)
+            } else {
+                flush
+            };
+            #[cfg(any(test, feature = "observe"))]
+            let due = if self.seed == ServiceSeed::EightCalls {
+                flush.max(8 * unit)
+            } else {
+                due
+            };
+            let units = due + u128::from(self.fraction);
+            self.fraction = (units % unit) as u64;
+            self.owed += (units / unit) as u64;
+            self.rewrite_priced |= due > flush;
         }
     }
 
@@ -246,16 +310,17 @@ impl Service {
         self.need[usize::from(request.light())] = true;
     }
 
-    /// An ordinary step pays one owed call. A job split at its read allowance adds
-    /// another step to that job, which takes this call's payment.
+    /// One worker call pays one owed call. The ordinary charge did not price a read-only
+    /// continuation, so such a call keeps its debt when no rewrite charge covers it.
     pub fn sliced(&mut self, more: bool, read_split: bool) {
         self.jumped.set(0);
         self.owed = if more {
-            let continuation = u64::from(read_split);
+            let continuation = u64::from(read_split && !self.rewrite_priced);
             self.owed.saturating_sub(1) + continuation
         } else {
             0
         };
+        self.rewrite_priced &= self.owed > 0;
     }
 
     pub fn needs_room(&self) -> bool {

@@ -36,7 +36,7 @@ pub(crate) struct Merging {
     frozen: bool,
     pub(crate) from: usize,
     pub(crate) to: usize,
-    after: Vec<u8>,
+    pub(super) after: Vec<u8>,
     narrowed: Vec<(u32, u64)>,
     kept: Vec<usize>,
 }

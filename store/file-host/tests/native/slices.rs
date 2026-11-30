@@ -987,11 +987,10 @@ fn freeze_watermark_keeps_flush_barriers_and_waits_bounded() {
                 }
                 if which == "candidate" && history == History::Aged {
                     let previous = previous.as_ref().unwrap();
-                    // With log room a reply waits behind eight calls only where work other
-                    // than the flush is charged double near the run files' space bound:
-                    // two replies of the 24,000-row history. At the history's end the worker
-                    // owes at most the calls of one flush and one merge.
-                    let allowed_long = if rows == 24_000 { 2 } else { 0 };
+                    // The larger aged history can pay for a rewrite near the replay
+                    // bound or for work charged double near the space bound. At the end
+                    // the worker owes at most the calls of one flush and one merge.
+                    let allowed_long = if rows == 24_000 { 3 } else { 0 };
                     if r.unbound_long > allowed_long
                         || r.owed_at_end > 12
                         || r.calls_to_idle > 12

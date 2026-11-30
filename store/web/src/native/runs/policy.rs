@@ -2,14 +2,54 @@
 //! run's level from its weight, the flush's place, the join of three, the merge of a pair
 //! that is due and the merge down that deletes owe. One job runs at a time here, so no
 //! run is ever held by a job in flight.
-use super::{Parts, Run};
+use super::{Parts, Run, APPEND_BYTES, PUBLICATION_CALLS};
 use crate::maintenance::Job;
 use crate::Options;
 
 /// The runs of the newest level that one merge joins, once the leading runs are so many.
 const JOIN: usize = 3;
 
+impl<F> super::Native<F> {
+    /// The next owed rewrite's input bytes and estimated calls. Disjoint parts can move
+    /// without reading their rows. Read and append budgets run together within a call.
+    pub fn rewrite_work(&self) -> (u64, u64, bool) {
+        let Some(parts) = &self.parts else {
+            return (0, 0, false);
+        };
+        let merge = parts.merge_job(&self.store.options);
+        let bytes = if let Some(job) = merge {
+            parts.merge_bytes(job)
+        } else if (parts.relocating.is_some() || parts.binds()) && parts.values_owed() {
+            parts.relocation_bytes()
+        } else if parts.cleaning_owed() {
+            parts.cleaning_bytes()
+        } else {
+            0
+        };
+        let calls = bytes.div_ceil(APPEND_BYTES) + bytes.div_ceil(parts.stop()) * PUBLICATION_CALLS;
+        let advanced = merge
+            .and(parts.holder.as_ref())
+            .map_or(0, super::hold::Holder::merge_calls);
+        let full = parts.list.len() >= self.store.options.list_runs;
+        (bytes, calls.saturating_sub(advanced), full)
+    }
+}
+
 impl Parts {
+    fn merge_bytes(&self, job: Job) -> u64 {
+        let runs = &self.list[job.from..job.to];
+        let Some((oldest, newer)) = runs.split_last() else {
+            return 0;
+        };
+        let mut bytes = oldest.sums.bytes;
+        if let (Some(merge), Some(parts)) = (&self.merging, &*oldest.held.borrow()) {
+            let done = parts.partition_point(|part| part.last < merge.after);
+            let remaining = (parts.len() - done) as u128;
+            bytes = (u128::from(bytes) * remaining / parts.len().max(1) as u128) as u64;
+        }
+        bytes + newer.iter().map(|run| run.sums.bytes).sum::<u64>()
+    }
+
     /// A run's level, by its weight: its part bytes and the bytes its pointers name, so a
     /// run of pointers to large values is not in the newest level (LLP 1172.026.004.002.002
     /// §5).

@@ -884,6 +884,7 @@ impl Parts {
         };
         self.listed(layout.list.clone());
         for number in &dead {
+            super::relocate::Relocating::retire(&mut self.relocating, *number);
             self.files.remove(number);
             self.pages
                 .borrow_mut()

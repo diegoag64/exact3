@@ -188,11 +188,13 @@ pub(crate) enum Work {
     Relocation,
 }
 
+const MERGE_KIND: u64 = 2;
+
 impl Work {
     fn kind(&self) -> u64 {
         match self {
             Self::Runs(job) if job.frozen => 1,
-            Self::Runs(_) => 2,
+            Self::Runs(_) => MERGE_KIND,
             Self::Cleaning => 3,
             Self::Relocation => 4,
         }
@@ -252,6 +254,16 @@ pub(crate) struct Holder {
     kind: u64,
     written: BTreeMap<u32, u64>,
     calls: u64,
+}
+
+impl Holder {
+    pub(super) fn merge_calls(&self) -> u64 {
+        if self.kind == MERGE_KIND {
+            self.calls
+        } else {
+            0
+        }
+    }
 }
 
 impl Run {

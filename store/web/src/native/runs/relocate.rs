@@ -61,6 +61,32 @@ pub(crate) struct Relocating {
     skipped: bool,
 }
 
+impl Relocating {
+    pub(super) fn retire(active: &mut Option<Self>, file: u32) {
+        if active.is_some_and(|victim| victim.file == file) {
+            *active = None;
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn retiring_the_victim_clears_its_relocation() {
+    let mut active = Some(Relocating {
+        file: 10,
+        forced: false,
+        plan: 8192,
+        bound: 16384,
+        rewritten: 4096,
+        used: 65536,
+        skipped: false,
+    });
+    Relocating::retire(&mut active, 11);
+    assert_eq!(active.map(|r| r.file), Some(10));
+    Relocating::retire(&mut active, 10);
+    assert!(active.is_none(), "retired file 10 still selects relocation");
+}
+
 /// A relocation's slice between two of the parts it rewrites: the file it empties, its
 /// appends, the run and the part it goes on from, the changes to that run's table and its
 /// parts, the pointers it moved and dropped, the parts it replaced, how many pointers moved
@@ -98,6 +124,17 @@ enum Choice {
 }
 
 impl Parts {
+    pub(super) fn relocation_bytes(&self) -> u64 {
+        if let Some(active) = self.relocating {
+            let file = self.files[&active.file];
+            return file.referenced + active.plan.saturating_sub(active.rewritten);
+        }
+        self.candidates()
+            .map(|file| file.referenced + self.used(file).saturating_sub(file.referenced) / 2)
+            .max()
+            .unwrap_or(0)
+    }
+
     /// The value files' bytes past their header unit, and their referenced bytes.
     fn value_totals(&self) -> (u64, u64) {
         let files = self.files.values().filter(|f| f.values);
@@ -440,8 +477,8 @@ impl Parts {
             self.load(files, at)?;
         }
         let victim = match self.relocating {
-            Some(r) if self.files.contains_key(&r.file) => r,
-            _ => match self.choose(files)? {
+            Some(r) => r,
+            None => match self.choose(files)? {
                 Choice::Confirming => {
                     self.building =
                         Some(super::hold::Building::Start(super::hold::Work::Relocation));
@@ -613,9 +650,6 @@ impl Parts {
         self.count_relocation(written, victim.forced);
         if !self.files.contains_key(&victim.file) {
             self.marked.remove(&victim.file);
-        }
-        if !self.files.contains_key(&victim.file) {
-            self.relocating = None;
             self.count_retired(&victim);
         } else if moved == 0 {
             self.stall_values();

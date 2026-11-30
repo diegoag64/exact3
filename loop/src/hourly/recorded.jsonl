@@ -1055,3 +1055,4 @@
 {"command":"cargo test --locked -p exact-js-conformance --test property_differential","seconds":1.93,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test --locked --release -p exact-layout-parity --test parity -- --exact --test-threads=1 recorded_geometry_full","seconds":55.859262,"build_seconds":0.36062,"evidence":"measured"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-post --test bloom --test linear -- --ignored --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --release -p exact-store-file-host --features observe --lib --test files --test comparison -- service_tests:: pace::four_histories witness:: edit-law pace-law merge-charge-law native::slices:: --ignored --nocapture","seconds":1000.0,"build_seconds":0.0,"evidence":"apportioned"}

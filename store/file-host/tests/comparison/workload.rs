@@ -33,6 +33,17 @@ pub(super) struct Reading<'a> {
 }
 
 impl Reading<'_> {
+    pub(super) fn native_pace(shape: &str) -> Reading<'_> {
+        Reading {
+            backend: "native",
+            shape,
+            run: 0,
+            edits: EditKind::Stamp,
+            json: true,
+            collection_evicted: false,
+        }
+    }
+
     pub fn row(self, phase: &str, start: Instant, io: FileIo, a: u64, b: u64) {
         self.elapsed_row(phase, start.elapsed(), io, a, b);
     }
@@ -114,6 +125,7 @@ pub(super) const BACKENDS: [&str; 3] = ["files", "native", "sqlite"];
 pub(super) struct Shape {
     pub rows: u32,
     pub mixed: bool,
+    pub value_bytes: Option<usize>,
 }
 
 impl Shape {
@@ -130,7 +142,7 @@ impl Shape {
             let rows = u64::from(self.rows);
             rows.div_ceil(2) * 104 + (rows / 2) * (16 * 1024 + 4)
         } else {
-            204 * u64::from(self.rows)
+            (self.value_bytes.unwrap_or(200) as u64 + 4) * u64::from(self.rows)
         }
     }
 }
@@ -140,21 +152,25 @@ pub(super) fn shape(label: &str) -> Shape {
         "mixed" => Shape {
             rows: 24_000,
             mixed: true,
+            value_bytes: None,
         },
         label if label.starts_with("mixed-") => Shape {
             rows: label["mixed-".len()..].parse().unwrap(),
             mixed: true,
+            value_bytes: None,
         },
         _ => Shape {
             rows: label.parse().unwrap(),
             mixed: false,
+            value_bytes: None,
         },
     }
 }
 
 impl Shape {
     pub fn row(self, id: u32) -> Row {
-        Row::new(self.mixed, id)
+        let row = Row::new(self.mixed, id);
+        self.value_bytes.map_or(row, |len| row.with_length(len))
     }
 }
 
@@ -280,15 +296,8 @@ fn cold<S: Store>(reading: Reading<'_>, store: &Session<'_, S>, opened: (Duratio
 
 fn fill<S: Store>(reading: Reading<'_>, store: &mut Session<'_, S>, path: &Path) {
     let shape = shape(reading.shape);
-    let chunk = shape.chunk();
     let start = Instant::now();
-    for (i, at) in (0..shape.rows).step_by(chunk).enumerate() {
-        let edits =
-            Batch::new((at..shape.rows.min(at + chunk as u32)).map(|id| put(shape, id))).unwrap();
-        store.commit_timed(&edits, durability(i));
-    }
-    store.commit_timed(&Batch::default(), Durability::Strict);
-    drain(store);
+    fill_rows(shape, store);
     reading.row(
         "fill",
         start,
@@ -300,6 +309,17 @@ fn fill<S: Store>(reading: Reading<'_>, store: &mut Session<'_, S>, path: &Path)
     if !reading.json {
         memory(reading, "rss-fill");
     }
+}
+
+pub(super) fn fill_rows<S: Store>(shape: Shape, store: &mut Session<'_, S>) {
+    let chunk = shape.chunk();
+    for (i, at) in (0..shape.rows).step_by(chunk).enumerate() {
+        let edits =
+            Batch::new((at..shape.rows.min(at + chunk as u32)).map(|id| put(shape, id))).unwrap();
+        store.commit_timed(&edits, durability(i));
+    }
+    store.commit_timed(&Batch::default(), Durability::Strict);
+    drain(store);
 }
 
 pub(super) fn count_io(total: &mut FileIo, io: FileIo) {
@@ -489,12 +509,12 @@ pub(super) fn edit_batch(
     .unwrap()
 }
 
-fn edit_history<S: Store>(
+pub(super) fn edit_history<S: Store>(
     reading: Reading<'_>,
+    shape: Shape,
     store: &mut Session<'_, S>,
     report: bool,
 ) -> Revisions {
-    let shape = shape(reading.shape);
     let mut edits = Revisions::new(reading.edits, shape.rows);
     for (phase, mode, width, n, first) in [
         ("strict", Durability::Strict, 1, 200, 0),
@@ -540,7 +560,7 @@ fn edit_history<S: Store>(
 }
 
 fn writes<S: Store>(reading: Reading<'_>, store: &mut Session<'_, S>, path: &Path) -> Revisions {
-    let mut edits = edit_history(reading, store, true);
+    let mut edits = edit_history(reading, shape(reading.shape), store, true);
     if reading.json {
         return edits;
     }
@@ -813,7 +833,7 @@ fn drive<S: Store>(
     if let Workload::Isolated(schedule) = workload {
         let mut store = open(path).0;
         fill(reading, &mut store, path);
-        let revisions = edit_history(reading, &mut store, false);
+        let revisions = edit_history(reading, shape(reading.shape), &mut store, false);
         drain(&mut store);
         store.take();
         let active = (schedule.interval_ms == 0)
@@ -904,7 +924,7 @@ fn new_store(path: &Path) -> bool {
 /// The worker's service before a native offer (LLP 1172.026.004.002.002 §3.3): a bulk
 /// request waits for the slices owed before it, and a light one goes ahead of them,
 /// eight in a row.
-fn serve(
+pub(super) fn serve(
     store: &mut Handle,
     (bytes, entries): Request,
     maintain: &mut Maintain<'_, Handle>,
@@ -919,6 +939,19 @@ fn serve(
         maintain(store)?;
     }
     Ok(())
+}
+
+pub(super) fn pending_native(
+    store: &mut Handle,
+    (bytes, entries): Request,
+    maintain: &mut Maintain<'_, Handle>,
+) -> Result<bool, Refusal> {
+    loop {
+        let more = maintain(store)?;
+        if !more || !store.commit_held(bytes, entries) {
+            return Ok(more);
+        }
+    }
 }
 
 pub(super) fn dispatch(
@@ -1063,12 +1096,7 @@ fn dispatch_work(
                 |store| directory.close(store),
                 Handle::take_io,
                 // A refused request waits for room: slices until it fits.
-                |store, (bytes, entries), maintain| loop {
-                    let more = maintain(store)?;
-                    if !more || !store.commit_held(bytes, entries) {
-                        return Ok(more);
-                    }
-                },
+                pending_native,
                 serve,
                 split::native_activity,
                 Some(isolated::NativePace {
@@ -1130,7 +1158,7 @@ pub fn run(args: &[String]) {
         [name, ..]
             if matches!(
                 name.as_str(),
-                "read-law" | "compare" | "edit-law" | "split-law" | "pace-law"
+                "read-law" | "compare" | "edit-law" | "split-law" | "pace-law" | "merge-charge-law"
             ) =>
         {
             Some(name.as_str())
@@ -1147,13 +1175,15 @@ pub fn run(args: &[String]) {
 }
 
 fn modes(args: &[String]) {
-    const USAGE: &str = "usage: compare RUNS SHAPE... [edits=KIND] or MODE BACKEND SHAPE RUN PATH [edits=KIND] or read-law | retry-law | edit-law | split-law | pace-law";
+    const USAGE: &str = "usage: compare RUNS SHAPE... [edits=KIND] or MODE BACKEND SHAPE RUN PATH [edits=KIND] or read-law | retry-law | edit-law | split-law | pace-law | merge-charge-law | merge-charge-reading";
     match args {
         [mode] if mode == "--help" => println!("{USAGE}\n{}", EditKind::USAGE),
         [mode] if mode == "read-law" => super::ratios::run(),
         [mode] if mode == "edit-law" => super::strict::run(),
         [mode] if mode == "retry-law" => super::session::retry_law(),
         [mode] if mode == "split-law" => super::split::check(&["mixed-3000", "mixed"]),
+        [mode] if mode == "merge-charge-law" => super::merge_charge::run(false),
+        [mode] if mode == "merge-charge-reading" => super::merge_charge::run(true),
         [mode] if mode == "pace-law" => {
             let root = tempfile::tempdir().unwrap();
             for shape in ["mixed-3000", "mixed"] {

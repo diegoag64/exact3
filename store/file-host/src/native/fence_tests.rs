@@ -37,10 +37,12 @@ fn failed_sync_fences_the_writer_until_reopen() {
         h.commit(&batch(b"small", 20), Durability::Strict).unwrap();
         let log = live(&host.active(root.path()).unwrap());
         let kept = fs::metadata(&log).unwrap().len() as usize;
+        let charge = h.service.charge_state();
         fail(&h, |op| matches!(op, NativeOp::Sync(_)));
         assert!(h
             .commit(&batch(b"large", 80_000), Durability::Strict)
             .is_err());
+        assert_eq!(h.service.charge_state(), charge);
         // The kernel dropped the group's dirty pages with the error.
         let mut b = fs::read(&log).unwrap();
         b[kept..].fill(0);

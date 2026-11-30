@@ -28,6 +28,11 @@ use super::super::parts::table::Table;
 use super::super::parts::Part;
 
 impl Parts {
+    pub(super) fn cleaning_bytes(&self) -> u64 {
+        self.victim()
+            .map_or(0, |victim| self.live(&self.files[&victim]))
+    }
+
     /// The bytes of every file of parts past its first unit and the bytes reachable in
     /// them, as last published. Value files are not cleaned here.
     fn totals(&self) -> (u64, u64) {
