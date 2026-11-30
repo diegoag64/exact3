@@ -3,7 +3,6 @@ use super::*;
 type Rigid = RigidBody3D;
 type Joint = Joint3D;
 type Speed = Velocity3D;
-type Tier = Physics3D;
 
 fn spin(w: &mut World, e: Entity, value: f32) {
     let mut v = *w.require::<Speed>(e);

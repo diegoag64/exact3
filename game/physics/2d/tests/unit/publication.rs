@@ -1,7 +1,5 @@
-//! The swept trace re-pinned when an impact became a strike (LLP 1188 D7)
-//! changed by publication alone: with every swept response published again,
-//! as the earlier rule did, it gives the pin it had before the rule. A changed
-//! pose, velocity or other saved row would change this digest too.
+//! The swept traces pin the order and contents of every response when the
+//! publication seed includes supporting contacts alongside strikes (LLP 1188 D7).
 #[path = "../common/mod.rs"]
 mod common;
 #[path = "../architecture/swept.rs"]
@@ -14,9 +12,9 @@ fn every_response(w: &mut World) {
 }
 
 #[test]
-#[ignore = "hourly: the pinned trace under the earlier publication"]
-fn the_repinned_trace_differs_from_its_earlier_pin_by_publication_alone() {
+#[ignore = "hourly: the pinned trace with every response published"]
+fn every_swept_response_has_a_distinct_publication_trace() {
     let digest = swept::digest_armed(every_response);
-    println!("earlier publication: {digest:#018x}");
-    assert_eq!(digest, 0x6b178708282b2516);
+    println!("all responses: {digest:#018x}");
+    assert_eq!(digest, 0xd80bdbb37b2b6fd3);
 }

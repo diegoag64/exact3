@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Replay accepted flights against the authored material in binary64 (LLP 1188 D4)."""
+import argparse
+import sys
+sys.dont_write_bytecode = True
+from controls import check as check_controls
+import hashlib
+import csv
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = Path(__file__).resolve().parent
+GAME = HERE.parents[3]
+TOLERANCE = 4.66e-10
+SHORT = {
+    (2, "prescribed_corridors"): [0, *range(24, 36)],
+    (3, "prescribed_corridors"): [0, *range(24, 36)],
+    (2, "thin_prescribed_solids"): [0, 1, 6, 7],
+    (3, "thin_prescribed_solids"): [0, 1],
+    (2, "spinning_carries"): [0, 3, 4],
+    (3, "spinning_carries"): [0, 3, 4],
+    (2, "chain"): [145, 428, 750, 880, 1024],
+    (3, "mesh"): [236, 456, 736, 882, 1097],
+    (3, "crease"): [152, 575, 800],
+    (3, "compound"): [419],
+    (2, "extent"): [692],
+    (3, "far_rotated_children"): [16, 32, 33, 34],
+    (3, "oblique_slivers"): [0, 14, 20],
+}
+
+
+# One held interval at the first tick, substep and moving root. The judge
+# prints enough digits to recover the binary64 finite clearance.
+CLEAR_HOLDS = {
+    (tier, "coarse_world_coordinates", seed, 1):
+        (1, 0.054999999701976776 if seed < 9 else 0.10999999940395355, "0/1/1")
+    for tier in (2, 3) for seed in range(6, 12)
+}
+
+
+def fixtures():
+    override = [os.getenv(f"SWEEP_TEST_{d}D") for d in (2, 3)]
+    if all(override):
+        return dict(zip((2, 3), override))
+    packages = [f"exact-game-physics-{dim}d" for dim in (2, 3)]
+    cmd = ["cargo", "test", "--locked", "--release", "--manifest-path", str(GAME / "Cargo.toml"),
+           "--no-run", "--lib", "--message-format=json-render-diagnostics"]
+    for package in packages:
+        cmd.extend(["-p", package])
+    output = subprocess.check_output(cmd, text=True)
+    bins = {}
+    for line in output.splitlines():
+        row = json.loads(line)
+        if row.get("executable") and row["profile"]["test"]:
+            for dim, name in zip((2, 3), packages):
+                if row["target"]["name"] == name.replace("-", "_"):
+                    bins[dim] = row["executable"]
+    if len(bins) != 2:
+        raise RuntimeError("missing fixture executable")
+    return bins
+
+
+def instruments():
+    directory = Path(os.getenv("CARGO_TARGET_DIR", GAME / "target")) / "sweep-replay"
+    directory.mkdir(parents=True, exist_ok=True)
+    headers = sorted(HERE.glob("*.hpp"))
+    flags = ["-O3", "-std=c++17", "-ffp-contract=off"]
+    compiler = subprocess.check_output(["c++", "--version"])
+    result = {}
+    for name in ["sanity", "judge"]:
+        source = HERE / f"{name}.cpp"
+        digest = hashlib.sha256(compiler)
+        for path in [source, *headers]:
+            digest.update(path.read_bytes())
+        for flag in flags:
+            digest.update(flag.encode())
+        binary = directory / f"{name}-{digest.hexdigest()}"
+        if not binary.exists():
+            with tempfile.TemporaryDirectory(dir=directory) as temp:
+                built = Path(temp) / name
+                subprocess.run(["c++", *flags, str(source), "-o", str(built)], check=True)
+                built.replace(binary)
+        result[name] = binary
+    return result
+
+
+def run_batch(args):
+    tier, bank, family, div, seeds, root, judge, binaries = args
+    with tempfile.TemporaryDirectory(dir=root) as folder:
+        env = dict(os.environ, SWEEP_RECORD=folder, SWEEP_FAMILY=family,
+                   SWEEP_DIVISIONS=str(div), SWEEP_CASES=",".join(map(str, seeds)))
+        if bank == "seeded":
+            name = "tunnel_tests::generated_sweeps"
+        elif family in ("chain_regions", "mesh_regions", "oblique_slivers"):
+            name = "sweep_families::" + family
+        else:
+            name = "sweep_families::generated::" + family
+        proc = subprocess.run([binaries[tier], name, "--exact", "--ignored", "--test-threads=1"],
+                              env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if proc.returncode != 0:
+            raise RuntimeError(f"{tier}D {family} {seeds}: {proc.stdout}")
+        stems = [str(Path(folder) / f"{seed}-{div}") for seed in seeds]
+        replay = subprocess.check_output([judge, *stems], text=True)
+        rows = []
+        lines = replay.splitlines()
+        if len(lines) != len(stems):
+            raise RuntimeError(f"expected {len(stems)} replay rows, got {len(lines)}")
+        for seed, stem, line in zip(seeds, stems, lines):
+            path, ticks, excess, tick, sub, sample, holds, gap, location = line.split()
+            if path != stem:
+                raise RuntimeError("replay returned a different scene")
+            rows.append((tier, bank, family, seed, div, int(ticks), float(excess), int(tick),
+                         int(sub), int(sample), int(holds), float(gap), location))
+        return rows
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prepare", action="store_true", help="compile the independent replay instruments")
+    sizes = parser.add_mutually_exclusive_group()
+    sizes.add_argument("--small", action="store_true", help="full grids and the original seed ranges")
+    sizes.add_argument("--long", action="store_true", help="full grids and four times the original seed ranges")
+    parser.add_argument("--family", help="select a single family")
+    parser.add_argument("--tier", type=int, choices=[2, 3])
+    parser.add_argument("--seeds", help="comma-separated case numbers within the selected family")
+    parser.add_argument("--results", type=Path, help="write one measurement per trajectory")
+    parser.add_argument("--jobs", type=int, default=4)
+    opts = parser.parse_args()
+    built = instruments()
+    if opts.prepare:
+        return 0
+    bins = fixtures()
+    with tempfile.TemporaryDirectory() as root:
+        judge = built["judge"]
+        subprocess.run([built["sanity"]], check=True)
+        check_controls(judge,root)
+        work = []
+        for row in csv.DictReader((HERE / "families.csv").read_text().splitlines()):
+            tier, family, bank, count = int(row["tier"]), row["family"], row["set"], int(row["cases"])
+            if opts.family and family != opts.family or opts.tier and opts.tier != tier:
+                continue
+            if opts.seeds:
+                ids = list(map(int, opts.seeds.split(",")))
+            elif opts.small or opts.long:
+                ids = list(range(count // 4 if opts.small and bank == "seeded" else count))
+            else:
+                ids = SHORT.get((tier, family), [0])
+            if min(ids) < 0 or max(ids) >= count:
+                raise ValueError(f"case outside {family} generator")
+            for div in ([1, 64] if bank == "grid" else [1]):
+                for i in range(0, len(ids), 8):
+                    work.append((tier, bank, family, div, ids[i:i+8], root, judge, bins))
+        if not work:
+            raise ValueError("no matching family")
+        failed = 0
+        seen_pins = set()
+        trajectories = 0
+        out = opts.results.open("w") if opts.results else None
+        try:
+            writer = csv.writer(out) if out else None
+            if writer:
+                writer.writerow("tier set family seed divisions ticks excess tick sub sample held clear_gap hold_sites".split())
+            with ThreadPoolExecutor(max_workers=opts.jobs) as pool:
+                for batch in pool.map(run_batch, work):
+                    for row in batch:
+                        if writer:
+                            writer.writerow(row)
+                        trajectories += 1
+                        key = (row[0], row[2], row[3], row[4])
+                        if key in CLEAR_HOLDS:
+                            seen_pins.add(key)
+                        if row[6] > TOLERANCE or row[10:] != CLEAR_HOLDS.get(key, (0, 0., "-")):
+                            failed += 1
+                            print(*row, flush=True)
+        finally:
+            if out:
+                out.close()
+        if opts.small or opts.long:
+            expected = {key for key in CLEAR_HOLDS
+                        if (not opts.tier or key[0] == opts.tier)
+                        and (not opts.family or key[1] == opts.family)
+                        and (not opts.seeds or key[2] in map(int, opts.seeds.split(",")))}
+            for key in sorted(expected - seen_pins):
+                print("missing clear-hold witness", *key)
+                failed += 1
+        print(f"{trajectories} trajectories, {len(seen_pins)} pinned clear holds, {failed} failures")
+        return int(failed != 0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

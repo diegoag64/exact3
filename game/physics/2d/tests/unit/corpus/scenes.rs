@@ -309,10 +309,10 @@ fn a_touching_spinner_keeps_sliding() {
 #[ignore = "the zero-time clamp witness runs hourly"]
 fn stationary_clamp_cannot_retry_a_prescribed_blocker() {
     let mut sim = scene();
-    sim.edit(|w| {
+    let [fixed, mobile, press] = sim.edit(|w| {
         configure(w);
         w.resource_mut::<Limits>().max_ccd_advances = 0;
-        body(w, 1., 0., MotionKind::STATIC, block(0.1, 1.));
+        let fixed = body(w, 1., 0., MotionKind::STATIC, block(0.1, 1.));
         let e = w.spawn(());
         populate(
             w,
@@ -330,9 +330,17 @@ fn stationary_clamp_cannot_retry_a_prescribed_blocker() {
         let mut pose = w.require::<Transform>(wall).0;
         pose.translation.x = 0.7;
         w.insert(wall, KinematicTarget { active: 1, pose });
+        [fixed, e, wall].map(EntityKey::from_entity)
     });
-    sim.step(1);
-    assert_eq!(sim.world().resource::<SolverDiagnostics>().clamped_ccd, 1);
+    let before = sim.save();
+    for _ in 0..2 {
+        let Err(StepError::PrescribedSqueeze { contact, sources }) = sim.edit(step) else {
+            panic!("expected prescribed squeeze");
+        };
+        assert!([contact.low, contact.high].contains(&mobile));
+        assert!(sources.contains(&fixed) && sources.contains(&press));
+        assert_eq!(sim.save(), before);
+    }
 }
 
 /// The cold walk's selection visits and enumerated candidates per tick, at
@@ -427,8 +435,24 @@ fn seeded_full_cold_walk_exceeds_quota() {
     assert_cold_visits(&cold_visits(true));
 }
 
-pub(crate) fn assert_clamp_iterations(iterations: u64, dynamic: u64, cap: u32) {
-    let bound = dynamic * (u64::from(cap) + 1) + 1;
+pub(crate) fn assert_clamp_iterations(
+    iterations: u64,
+    dynamic: u64,
+    pairs: u64,
+    cap: u32,
+    h: f32,
+    shortest: f64,
+) {
+    // Each changing trajectory starts a fresh arc. The first uncharged
+    // advance is at least the shortest observed. Six more double its span.
+    let mut span = shortest;
+    let mut per_arc = 2;
+    while span < f64::from(h) {
+        span *= 2.;
+        per_arc += 6;
+    }
+    let arcs = 1 + dynamic * (u64::from(cap) + 5) * (pairs + 1);
+    let bound = per_arc * arcs;
     assert!(
         iterations <= bound,
         "CCD iterations {iterations} exceed {bound}"
@@ -439,7 +463,7 @@ pub(crate) fn assert_clamp_iterations(iterations: u64, dynamic: u64, cap: u32) {
 #[ignore = "negative controls for the hourly corpus"]
 #[should_panic(expected = "CCD iterations 3 exceed 2")]
 fn seeded_retry_exceeds_clamp_bound() {
-    assert_clamp_iterations(3, 1, 0);
+    assert_clamp_iterations(3, 0, 1, 0, 1., 1.);
 }
 
 #[derive(Clone, Copy, PartialEq)]

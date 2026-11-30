@@ -147,6 +147,8 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
         state.2.repeat_solver = state.1.seed == Seed::Solver;
         state.2.ccd.phase_sweep = 0;
         state.2.ccd.responses.clear();
+        state.2.ccd.audit.clamps.clear();
+        state.2.ccd.audit.redirections.clear();
         state.2.ccd.repeat_distance = state.1.seed == Seed::Sweep;
     }
     state.1.extra.clear();
@@ -206,6 +208,14 @@ pub fn step(w: &mut World) -> Result<StepReport, StepError> {
             impacts_over_capacity: state.2.ccd.over_capacity,
             ..tools
         };
+    }
+    #[cfg(test)]
+    if result.is_ok() {
+        state.2.ccd.audit.cost.publish(state.2.ccd.audit.counts[0]);
+    }
+    #[cfg(physics_sweep_progress)]
+    if result.is_ok() {
+        state.2.ccd.progress.publish();
     }
     cap.state = state;
     result.map(|tools| tools.report)
@@ -552,8 +562,10 @@ fn attempt(
             scratch.observations.push((pair, false));
             continue;
         };
-        let mechanical = [a, b].iter().all(|p| p.collider.is_some_and(|c| !c.sensor))
-            && (a.body.dynamic() || b.body.dynamic());
+        let solid = [a, b].iter().all(|p| p.collider.is_some_and(|c| !c.sensor));
+        let mechanical = solid && (a.body.dynamic() || b.body.dynamic());
+        let blocking =
+            mechanical || solid && (a.body.moving_prescription() || b.body.moving_prescription());
         let cold_parts = || {
             let first = cold_keys.partition_point(|&k| boundary::pair(k) < pair);
             cold_keys[first..]
@@ -577,7 +589,7 @@ fn attempt(
             let restitution =
                 || combine_restitution(a.material.restitution, b.material.restitution);
             let ids = || [a.body.id, b.body.id].map(|k| slot(k.index));
-            if swept && active && mechanical {
+            if swept && active && blocking {
                 l.scratch_bytes(admitted, scratch.ccd.sweeps.len() as u64 + 1, SWEEP_STRIDE)?;
             }
             profile_start!(read_prior);
@@ -588,13 +600,14 @@ fn attempt(
                 "prior lookup and sweep admission",
                 1
             );
-            let test = || {
-                patch(
-                    &a.placed.part(i),
-                    &b.placed.part(j),
-                    old.map_or(V::ZERO, |(m, _)| vec2(m.normal)),
-                )
-            };
+            let edited =
+                |p: &Proxy| !p.body.dynamic() && d.retry.binary_search(&p.id.index).is_ok();
+            let approach = old
+                .filter(|_| !d.shape_changed && !edited(a) && !edited(b))
+                .map_or(V::ZERO, |(m, _)| {
+                    ccd::Drift::approach(a, i, b, j, vec2(m.normal))
+                });
+            let test = || patch(&a.placed.part(i), &b.placed.part(j), approach);
             #[cfg(test)]
             {
                 if repeat_patch {
@@ -629,11 +642,12 @@ fn attempt(
                 p
             };
             let gap = p.nearest().map_or(f32::INFINITY, |p| p.0);
-            if swept && active && mechanical {
+            if swept && active && blocking {
                 scratch.ccd.sweeps.push((
                     k,
                     ids(),
                     restitution(),
+                    approach,
                     ccd::Support::at_gap(gap, c.slop),
                 ));
             }

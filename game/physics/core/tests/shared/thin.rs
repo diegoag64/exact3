@@ -540,7 +540,7 @@ fn plate(swept: bool, floor_half: f32, seam: bool, fault: PlateFault) -> Vec<&'s
     let pinned = match (DIMENSION, swept) {
         (2, false) => Some(-0.099999785),
         (3, false) => Some(-0.066493586),
-        (3, true) => Some(-0.09016194),
+        (3, true) => Some(-0.08504365),
         _ => None,
     };
     if seam && pinned.map_or(p.x < 0.1, |x| (p.x - x).abs() > 1e-6) {

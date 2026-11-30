@@ -13,22 +13,22 @@ use hashes::*;
 /// Support impulses turn the compound and the wedge about multiple axes from
 /// the first tick. The straight run, rollback and load carry that same motion.
 pub const PINNED: [u64; 16] = [
-    0x2dd9938d5b7fc702,
-    0x2dd9938d5b7fc702,
-    0xd93a360b73fdc11f,
-    0x76cff6a2acb44789,
-    0x76cff6a2acb44789,
-    0xd93a360b73fdc11f,
-    0xc74015e0b9aa57de,
-    0xc74015e0b9aa57de,
-    0xd93a360b73fdc11f,
-    0xb4b221e3ca53c820,
-    0xb4b221e3ca53c820,
-    0xd93a360b73fdc11f,
-    0x3c47fec228afcf41,
-    0x3c47fec228afcf41,
-    0xd93a360b73fdc11f,
-    0xd93a360b73fdc11f,
+    0xdbf7633cc894ebc2,
+    0xdbf7633cc894ebc2,
+    0x55a57727945b71bf,
+    0x0ec6f6199f0e6d81,
+    0x0ec6f6199f0e6d81,
+    0x55a57727945b71bf,
+    0x110b3044a69b8a48,
+    0x110b3044a69b8a48,
+    0x55a57727945b71bf,
+    0xcbf7f81c63a1eac0,
+    0xcbf7f81c63a1eac0,
+    0x55a57727945b71bf,
+    0x8cb62ded6785f61e,
+    0x8cb62ded6785f61e,
+    0x55a57727945b71bf,
+    0x55a57727945b71bf,
 ];
 
 /// One straight run, a rollback at each depth and a save loaded mid-run: each

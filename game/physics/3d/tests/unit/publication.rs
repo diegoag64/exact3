@@ -1,7 +1,5 @@
-//! The traces re-pinned when an impact became a strike (LLP 1188 D7) changed
-//! by publication alone: with every swept response published again, as the
-//! earlier rule did, each gives the pin it had before the rule. A changed
-//! pose, velocity or other saved row would change these digests too.
+//! The swept traces pin the order and contents of every response when the
+//! publication seed includes supporting contacts alongside strikes (LLP 1188 D7).
 #[path = "../architecture/added_shapes.rs"]
 mod added_shapes;
 #[path = "../common/mod.rs"]
@@ -18,17 +16,17 @@ fn every_response(w: &mut World) {
 }
 
 #[test]
-#[ignore = "hourly: the pinned traces under the earlier publication"]
-fn the_repinned_traces_differ_from_their_earlier_pins_by_publication_alone() {
+#[ignore = "hourly: the pinned traces with every response published"]
+fn every_swept_response_has_a_distinct_publication_trace() {
     let digests = [
         swept::digest_armed(every_response),
         added_shapes::prism_armed(every_response),
         added_shapes::point_hull_armed(every_response),
     ];
-    println!("earlier publication: {digests:#018x?}");
+    println!("all responses: {digests:#018x?}");
     assert_eq!(
         digests,
-        [0x553f736c517d6519, 0xb62f0c3a8515ad25, 0x9fff35a0c3c4f02a]
+        [0x4ca3a9d56ee4d205, 0x7a88b3c0ff10fc83, 0xeb0f3131645130bd]
     );
 }
 
@@ -96,20 +94,18 @@ fn earlier_motion(cap: bool) -> [u64; 4] {
     })
 }
 
-/// The earlier saves move as they do on the earlier sweep, which charged the
-/// whole spin and capped only hull pairs: with the cap on a box's or a
-/// capsule's clipped gap and with it off, all four give the earlier sweep's
-/// digests (read from it).
+/// The saved roots and velocities agree under either clipped-gap diagnostic.
 #[test]
-fn earlier_saves_move_as_before() {
-    let earlier = [
-        0x489f_62b4_6c60_36d1,
-        0xcf1c_3127_3253_84a0,
-        0x3846_8184_9dfe_1bab,
-        0x7794_5ea1_fd53_864e,
-    ];
-    let (capped, uncapped) = (earlier_motion(true), earlier_motion(false));
-    println!("earlier saves' motion: capped {capped:#018x?}, uncapped {uncapped:#018x?}");
-    assert_eq!(uncapped, earlier);
-    assert_eq!(capped, earlier);
+fn saved_motion_agrees_under_both_clipped_gap_rules() {
+    let capped = earlier_motion(true);
+    assert_eq!(capped, earlier_motion(false));
+    assert_eq!(
+        capped,
+        [
+            0xcdcb_24bb_d52e_81ab,
+            0xb8e8_2d1d_6484_9e83,
+            0x5170_63b5_3040_8fb7,
+            0xfba8_a1df_c8aa_bfff,
+        ]
+    );
 }

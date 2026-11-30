@@ -24,7 +24,7 @@ mod turning;
 #[path = "corpus/witness.rs"]
 mod witness;
 use harness::Hit;
-use matrix::{configure, Launch};
+use matrix::{Launch, configure};
 pub(crate) use scenes::assert_clamp_iterations;
 use witness::{Free, Part, Solid};
 
@@ -268,7 +268,10 @@ fn end_pose(sim: &Sim, e: Entity) -> Pose {
 /// whether the sweep answered a meeting, and a resting pair's response is a
 /// contact, not a published impact (LLP 1188 D7).
 fn hits_of(sim: &mut Sim) -> Vec<Hit> {
-    let responses = sim.edit(|w| w.capability::<Physics2D>().state.2.ccd.responses.clone());
+    let (responses, redirects) = sim.edit(|w| {
+        let drift = &w.capability::<Physics2D>().state.2.ccd;
+        (drift.responses.clone(), drift.audit.redirections.clone())
+    });
     let w = sim.world();
     let root = |mut e| {
         while !w.has::<RigidBody2D>(e) {
@@ -283,7 +286,14 @@ fn hits_of(sim: &mut Sim) -> Vec<Hit> {
             low: root(i.low.to_entity()),
             high: root(i.high.to_entity()),
             toi: f32::from_bits(i.toi_bits),
+            redirected: false,
         })
+        .chain(redirects.iter().map(|(key, toi)| Hit {
+            low: root(key.low.to_entity()),
+            high: root(key.high.to_entity()),
+            toi: *toi,
+            redirected: true,
+        }))
         .collect()
 }
 

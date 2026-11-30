@@ -18,58 +18,61 @@ pub(super) fn pinned(world: &str) -> Option<Difference> {
                 ("constraint_rows", "124", "127"),
             ],
         ),
+        "generated-106" | "generated-151" | "generated-190" | "generated-211" | "generated-478"
+        | "generated-559" => (
+            0,
+            "the midpoint angular rate must be finite before the pair can advance",
+            &[(
+                "outcome",
+                "refused Invalid(\"nonfinite scalar\")",
+                "refused Invalid(\"quaternion\")",
+            )],
+        ),
         "generated-119" => (
             0,
-            "four of the five swept responses are of pairs resting on their manifolds, \
-             slower than the restitution threshold: contacts, not impacts",
+            "one swept strike is published and the projected velocities leave two supporting manifolds",
             &[
-                ("save", "fac7e5d5b00255f8", "af0ccc10d50816b0"),
+                ("save", "fac7e5d5b00255f8", "600268d1df10f6f0"),
                 ("events", "abbe6fc25034309c", "7409f52d7daa9b1e"),
+                ("support_manifolds", "3", "2"),
+                ("support_points", "5", "3"),
+                ("scalar_visits", "84", "92"),
                 ("published_events", "5", "1"),
             ],
         ),
         "generated-122" => (
             0,
-            "a manifold carries the load inside the slop, and four of the five swept \
-             responses are of pairs resting on their manifolds: contacts, not impacts",
+            "the closing manifold supplies one point and the held velocity satisfies the loaded normal after relaxation",
             &[
-                ("save", "649d0eeb51500375", "56df07fde403cb9d"),
+                ("save", "649d0eeb51500375", "e0b33d4c4540315a"),
                 ("events", "3f8d5f12e97374b0", "3a4d2ddf2f3f5da0"),
-                ("published_events", "5", "1"),
                 ("support_manifolds", "0", "1"),
                 ("support_points", "0", "1"),
                 ("scalar_visits", "59", "80"),
                 ("changed_manifold_rows", "2", "3"),
                 ("active_gathers", "6", "3"),
                 ("joint_visits", "6", "3"),
+                ("written_rows", "4", "2"),
+                ("published_events", "5", "1"),
             ],
         ),
         "generated-147" => (
-            2,
-            "the separating trajectory reaches the next contact patch",
+            0,
+            "the projected velocity changes one fewer written row on the solved trajectory",
             &[
-                ("save", "7f4301f42ffcfe51", "baf55500faad2a28"),
-                ("manifolds", "9", "10"),
-                ("points", "22", "26"),
-                ("scalar_visits", "420", "444"),
-                ("changed_manifold_rows", "4", "6"),
-                ("constraint_rows", "69", "81"),
+                ("save", "00c3ccfacc5a66b7", "380e6d38d2975620"),
+                ("written_rows", "15", "14"),
             ],
         ),
-        "generated-408" if cfg!(debug_assertions) => (
-            3,
-            "the redirected path requires another gather",
-            &[("active_gathers", "6", "12"), ("joint_visits", "1", "2")],
-        ),
         "generated-408" => (
-            4,
-            "the capsule end meets the face",
+            0,
+            "the front persists at the edge and the clamp retains the constrained velocity",
             &[
-                ("save", "7bc13e72bf2bec39", "9aefb9bec0a7ec5d"),
-                ("points", "17", "18"),
-                ("support_points", "1", "2"),
-                ("scalar_visits", "212", "234"),
-                ("constraint_rows", "52", "55"),
+                ("save", "e4cc4619c1da3069", "82312c3c2a0c1519"),
+                ("support_manifolds", "0", "1"),
+                ("support_points", "0", "1"),
+                ("changed_manifold_rows", "0", "1"),
+                ("written_rows", "2", "3"),
             ],
         ),
         _ => return None,
@@ -96,6 +99,11 @@ impl Difference {
     fn apply(&self, original: &str) -> String {
         let mut line = original.to_owned();
         for &(field, before, after) in self.fields {
+            if field == "outcome" {
+                let prefix = line.strip_suffix(before).expect("recorded refusal");
+                line = format!("{prefix}{after}");
+                continue;
+            }
             if !cfg!(debug_assertions) && matches!(field, "active_gathers" | "joint_visits") {
                 continue;
             }

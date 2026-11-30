@@ -1,9 +1,11 @@
 use super::*;
-use exact_game_math::Quat;
 use exact_game_spatial::Aabb;
 #[path = "../../core/src/tier_sweep_paths.rs"]
 mod paths;
 pub(crate) use paths::Support;
+#[cfg(test)]
+#[path = "../../core/tests/shared/sweep_audit.rs"]
+mod audit;
 
 fn displacement(body: &Body, h: f32) -> Option<(Vec3, f32)> {
     let v = body.v * h;
@@ -14,16 +16,37 @@ fn query_path(w: &World, d: &Derived, path: Aabb, mut hit: impl FnMut(u32)) {
     d.grid.query(w, path, |e| hit(e.index));
 }
 
+fn wide_vector(v: V) -> wide::Point {
+    space(v).into()
+}
+fn narrow_vector(p: wide::Point) -> V {
+    xy(p.to_vec())
+}
+
 #[derive(Clone, Copy)]
 struct Hit(V, Axis, f32, [V; 2]);
+#[derive(Clone, Copy)]
+enum Event {
+    Impact(Hit),
+    Clamp(V),
+}
+
 #[derive(Clone, Copy, Default)]
 struct Flight {
     at: f32,
     advances: u32,
     clamped: bool,
+    fixed_by: Option<usize>,
+    projected: bool,
+    projected_at: f32,
+    planes: [(V, usize); 3],
+    plane_count: usize,
+    normal: V,
+    anchor: Option<ManifoldKey>,
     /// A body clamped against a prescribed blocker rides in that blocker's
     /// frame: its slot, and the body's centre and rotation relative to it.
-    carrier: Option<(usize, V, Quat)>,
+    carrier: Option<(usize, wide::Anchor)>,
+    release: Option<f32>,
 }
 
 /// Development-only counts of sweep work: searches, distance evaluations and
@@ -56,17 +79,50 @@ impl SweepWork {
     }
 }
 
-/// Places a carried body at its relative placement in the carrier's frame.
-fn carry(body: &mut Body, carrier: &Body, (at, turn): (V, Quat)) -> Result<(), StepError> {
-    body.p = carrier.p + rotate(carrier.rot, at);
-    body.pose.rotation = canonical_quat((carrier.pose.rotation * turn).normalize())?;
-    body.rot = basis(body.pose.rotation);
-    body.drift(0.)
+#[cfg(any(test, physics_sweep_progress))]
+impl Body {
+    fn unconstrained(&mut self, h: f32, _flight: Flight) -> Result<(), StepError> {
+        self.drift(h)
+    }
+}
+
+/// Resolve the free flight against its moving support plane. Translation
+/// tangent to the face and separation from it need no correction.
+fn carry(
+    body: &mut Body,
+    carrier: &Body,
+    d: &Derived,
+    anchor: wide::Anchor,
+    t: f32,
+) -> Result<(), StepError> {
+    if t > anchor.at {
+        body.drift(t - anchor.at)?;
+    }
+    let n = wide::rotate_unit(carrier.pose.rotation, anchor.outward);
+    let shape = d.get(anchor.collider).unwrap();
+    let separation = |body: &Body| {
+        shape.authored_support(anchor.part as usize, body, carrier.pose.translation, n)
+            - anchor.height
+    };
+    let constrained = separation(body) < anchor.floor;
+    if constrained {
+        body.pose.translation = anchor.tangent(carrier.pose, body.pose.translation, n, t);
+        body.pose.translation =
+            check_vec3(anchor.project(body.pose.translation, n, separation(body)))?;
+    }
+    body.p = xy(body.pose.translation) + rotate(body.rot, vec2(body.mass.local_centre));
+    if t <= anchor.at || constrained {
+        let arm = body.p - carrier.origin();
+        let slide = wide::rotate_unit(carrier.pose.rotation, anchor.slide).to_vec();
+        body.v = carrier.prescribed_linear + tangent_2d(arm) * carrier.spin + xy(slide);
+    }
+    Ok(())
 }
 
 /// A body at absolute substep time `t`, with the velocity and angular radius
 /// that bound its points' speed from then on.
 fn at_time(
+    d: &Derived,
     b: &[Body],
     flight: &[Flight],
     (i, turn): (usize, f32),
@@ -74,18 +130,16 @@ fn at_time(
 ) -> Result<(Body, V, f32), StepError> {
     let mut body = b[i];
     let f = flight[i];
-    if let Some((y, at, rotation)) = f.carrier {
+    if let Some((y, anchor)) = f.carrier {
         let mut c = b[y];
         if t > flight[y].at {
             c.drift(t - flight[y].at)?;
         }
-        carry(&mut body, &c, (at, rotation))?;
+        carry(&mut body, &c, d, anchor, t)?;
         let arm = body.p - c.origin();
-        body.v = c.prescribed_linear + tangent_2d(arm) * c.spin;
-        body.spin = c.spin;
         body.mass.inv_mass = 0.;
         body.mass.inv_inertia = 0.;
-        let (v, r) = c.sweep_motion(turn + arm.length());
+        let (v, r) = c.sweep_motion(turn + 3. * (arm.length() + (b[i].p - c.origin()).length()));
         return Ok((body, v, r));
     }
     if f.clamped {
@@ -100,6 +154,50 @@ fn at_time(
     Ok((body, v, r))
 }
 
+/// A finite face ceases to block when the carried material separates
+/// along a direction beside its support plane.
+fn lateral_clear(
+    d: &Derived,
+    b: &[Body],
+    flight: &[Flight],
+    x: usize,
+    t: f32,
+    depth: f32,
+) -> Result<bool, StepError> {
+    let f = flight[x];
+    let (y, anchor) = f.carrier.unwrap();
+    let k = f.anchor.unwrap();
+    let (mobile, obstacle, mp, wp) = if k.low.index == anchor.collider {
+        (k.low, k.high, k.low_subshape, k.high_subshape)
+    } else {
+        (k.high, k.low, k.high_subshape, k.low_subshape)
+    };
+    let mover = &at_time(d, b, flight, (x, 0.), t)?.0;
+    let root = at_time(d, b, flight, (y, 0.), t)?.0;
+    let (m, o) = (d.body(mobile).unwrap(), d.body(obstacle).unwrap());
+    let direct = o.body.id == root.id;
+    let wall_body;
+    let owner = if direct {
+        &root
+    } else {
+        let j = b.iter().position(|body| body.id == o.body.id).unwrap();
+        wall_body = at_time(d, b, flight, (j, 0.), t)?.0;
+        &wall_body
+    };
+    let (g, f) = (m.parts.placed(mover), o.parts.placed(owner));
+    let (held, wall) = (g.part(mp as usize), f.part(wp as usize));
+    let n = wide::rotate_unit(root.pose.rotation, anchor.outward).to_vec();
+    let n = xy(n);
+    let axis = wall.separating_axis(&held, n);
+    if direct && axis.dot(n).abs() > 0.98 {
+        return Ok(false);
+    }
+    let at = owner.pose.translation;
+    Ok(m.support_plane(mp as usize, mover, at, axis)
+        + o.support_plane(wp as usize, owner, at, -axis)
+        > f64::from(depth) * 0.25)
+}
+
 /// A support plane fixed in a body frame can follow a turning face, including
 /// every point tied for support at contact. The curvature encloses the whole
 /// interval, including any change of the supporting feature.
@@ -107,8 +205,7 @@ fn turning_advance(
     motion: [(Body, V, f32); 2],
     n: V,
     (left, eps, slop): (f32, f32, f32),
-    key: ManifoldKey,
-    placed: impl Fn(&Body, u32) -> (Geometry, usize, usize),
+    shape: [(&Proxy, usize); 2],
     end_at: impl Fn(f32) -> Result<[Body; 2], StepError>,
     #[cfg(test)] probes: &mut u64,
 ) -> Result<f32, StepError> {
@@ -120,9 +217,14 @@ fn turning_advance(
             *probes += 1;
         }
         let [a, b] = poses;
-        let (ga, ia, _) = placed(&a, key.low_subshape);
-        let (gb, ib, _) = placed(&b, key.high_subshape);
-        ga.part(ia).lowest(-n, a.p) + gb.part(ib).lowest(n, a.p)
+        wide::lower(
+            shape[0]
+                .0
+                .support_plane(shape[0].1, &a, a.pose.translation, -n)
+                + shape[1]
+                    .0
+                    .support_plane(shape[1].1, &b, a.pose.translation, n),
+        )
     };
     let gap0 = gap(start, n);
     if !gap0.is_finite() || gap0 < -slop.max(eps) {
@@ -135,7 +237,8 @@ fn turning_advance(
     // A convex pair touching to within the slop is held above that floor,
     // as the support-plane advance holds it; a pair with a chain segment is
     // held at its first gap (`slop` is zero for it).
-    let floor = if slop > 0. && gap0 <= eps {
+    let resting = gap0 <= slop.max(eps) || start.iter().all(|body| !body.dynamic());
+    let floor = if slop < 0. || slop > 0. && resting {
         -slop
     } else {
         gap0.min(0.)
@@ -164,7 +267,7 @@ fn turning_advance(
             let normal = frame.map_or(n, |i| rotate(end[i].rot, unrotate(start[i].rot, n)));
             let a = gap0 - floor;
             let b = gap(end, normal) - floor;
-            if b >= 0. && error <= a + b + 2. * exact_game_math::sqrt(a * b) {
+            if a >= 0. && b >= 0. && error <= a + b + 2. * exact_game_math::sqrt(a * b) {
                 return Ok(true);
             }
         }
@@ -195,16 +298,23 @@ fn turning_advance(
 
 fn search(
     (b, flight): (&[Body], &[Flight]),
-    &(key, ids, restitution, support): &Sweep,
+    &(key, ids, restitution, approach, support): &Sweep,
     d: &Derived,
-    (clock, remain, config): (f32, f32, PhysicsConfig),
+    (clock, remain, config, last): (f32, f32, PhysicsConfig, bool),
     budget: u32,
     work: &mut SweepWork,
     #[cfg(test)] fault: crate::support_tests::SupportFault,
-    #[cfg(test)] (visits, repeat_distance): (&mut u64, bool),
-) -> Result<Option<(f32, Option<Hit>, u32)>, StepError> {
+    #[cfg(test)] (visits, repeat_distance, counts): (&mut u64, bool, &mut [u64; 5]),
+) -> Result<Option<(f32, Event, u32)>, StepError> {
     #[cfg(test)]
     let whole = work.whole_chain_seed;
+    #[cfg(test)]
+    {
+        counts[1] += 1;
+    }
+    let prescribed = ids
+        .into_iter()
+        .all(|i| !b[i].dynamic() || flight[i].clamped);
     let slop = config.slop;
     let low = d.body(key.low).unwrap();
     let high = d.body(key.high).unwrap();
@@ -229,8 +339,10 @@ fn search(
     #[cfg(test)]
     let allowance = fault.depth(low.body.dynamic() && high.body.dynamic(), allowance, slop);
     #[cfg(test)]
+    let slop = fault.depth(low.body.dynamic() && high.body.dynamic(), slop, slop);
+    #[cfg(test)]
     if fault == crate::support_tests::SupportFault::ClampSupport && support == Support::Manifold {
-        return Ok(Some((0., None, 0)));
+        return Ok(Some((0., Event::Clamp(V::ZERO), 0)));
     }
     let thin = allowance > 0. && allowance < slop;
     let face_depth = if thin { allowance } else { 0. };
@@ -243,10 +355,40 @@ fn search(
     } else {
         allowance
     };
+    let snap = [0, 1].map(|j| {
+        let i = flight[ids[j]].carrier.map_or(ids[j], |f| f.0);
+        let mut body = b[i];
+        let Some(goal) = body.target else {
+            return Ok(0.);
+        };
+        if !last {
+            return Ok(0.);
+        }
+        body.drift(clock + remain - flight[i].at)?;
+        let a = goal.rotation;
+        let q = body.pose.rotation;
+        let sign = if a.dot(q) < 0. { -1. } else { 1. };
+        let chord = [
+            (a.x - q.x * sign),
+            (a.y - q.y * sign),
+            (a.z - q.z * sign),
+            (a.w - q.w * sign),
+        ]
+        .into_iter()
+        .map(|x| x * x)
+        .sum::<f32>()
+        .sqrt();
+        Ok::<_, StepError>(
+            (goal.translation - body.pose.translation).length()
+                + 2. * chord * [low, high][j].body.radius,
+        )
+    });
+    let [sa, sb] = snap;
+    let snap = sa? + sb?;
     let mut time = 0.;
     let mut tiny = false;
     let mut follows_touch = false;
-    let eps = 1e-6 * (low.body.radius + high.body.radius).max(1.);
+    let eps = (1e-6 * (low.body.radius + high.body.radius).max(1.)).min(slop * 0.001);
     // How far rotation can move each shape's support: its core's reach. A
     // core that does not turn still turns in the other body's frame.
     let turns = [0, 1].map(|end| {
@@ -260,12 +402,16 @@ fn search(
             .part_turn(part as usize, vec2(p.body.mass.local_centre))
     });
     for advances in 0..=budget {
-        let (a, va, ra) = at_time(b, flight, (ids[0], turns[0]), clock + time)?;
-        let (z, vz, rz) = at_time(b, flight, (ids[1], turns[1]), clock + time)?;
+        #[cfg(test)]
+        {
+            counts[2] += 1;
+        }
+        let (a, va, ra) = at_time(d, b, flight, (ids[0], turns[0]), clock + time)?;
+        let (z, vz, rz) = at_time(d, b, flight, (ids[1], turns[1]), clock + time)?;
         let (ga, ia, na) = placed(&a, key.low_subshape);
         let (gz, iz, nz) = placed(&z, key.high_subshape);
         work.count(0, 1, (na + nz) as u64);
-        let distance = || geometry::sweep_patch(&ga.part(ia), &gz.part(iz));
+        let distance = || geometry::sweep_patch(&ga.part(ia), &gz.part(iz), approach);
         #[cfg(test)]
         {
             *visits += 1;
@@ -276,41 +422,63 @@ fn search(
                 }
             }
         }
-        let p = distance();
-        let nearest = p.nearest();
-        let Some(mut sigma) = p.lower_bound.or_else(|| nearest.map(|p| p.0)) else {
-            return Ok(None);
+        let mut p = distance();
+        let exact = |n: V| {
+            wide::lower(
+                low.support_plane(key.low_subshape as usize, &a, a.pose.translation, -n)
+                    + high.support_plane(key.high_subshape as usize, &z, a.pose.translation, n),
+            )
         };
         #[cfg(test)]
         let cap = !work.clipped_gap_seed;
         #[cfg(not(test))]
         let cap = true;
-        let (pa, pz) = (ga.part(ia), gz.part(iz));
-        let clipped = !(pa.is_segment() || pz.is_segment() || pa.is_rounded() || pz.is_rounded());
-        if cap && clipped && p.lower_bound.is_none() {
-            // A polygon's witness clipped to the other's face can miss a
-            // corner nearer along `n`, such as one past a platform's edge, so
-            // the gap of two polygons is at most the one between the planes
-            // through both supports, with no tolerance added. A disc's or a
-            // capsule's gap is the distance between closest core points less
-            // the radii, whose plane already separates the whole shapes; a
-            // chain segment's bound is already such a plane.
-            let plane = pa.lowest(-p.n, a.p) + pz.lowest(p.n, a.p);
-            sigma = sigma.min(plane);
+        if cap
+            && !ga.part(ia).is_segment()
+            && !gz.part(iz).is_segment()
+            && p.nearest().is_some_and(|w| w.0 > exact(p.n) + eps)
+        {
+            let n = ga.part(ia).separating_axis(&gz.part(iz), p.n);
+            if n != p.n && exact(n) > exact(p.n).max(0.) {
+                p.n = n;
+                p.count = 0;
+                p.lower_bound = Some(exact(n));
+            }
         }
-        if nearest.is_none() && sigma <= 0. {
-            return Ok(Some((time, None, advances)));
+        let nearest = p.nearest();
+        let Some(mut sigma) = p.lower_bound.or_else(|| nearest.map(|p| p.0)) else {
+            return Ok(None);
+        };
+        if cap {
+            sigma = sigma.min(exact(p.n));
         }
-        let turning = a.spin.abs() * ra + z.spin.abs() * rz;
+        let rotation = |j: usize, s: f32| {
+            flight[ids[j]]
+                .carrier
+                .map_or(s.abs(), |(y, _)| s.abs() + b[y].spin.abs())
+        };
+        let turning = rotation(0, a.spin) * ra + rotation(1, z.spin) * rz;
+        let prescribed_roots = !a.dynamic() && !z.dynamic();
         // Angular travel beyond the resting band requires a geometric
         // certificate until a contact row or an impact supplies support.
-        let allowance = if !supported && turning * (config.dt / config.substeps as f32) > allowance
+        let allowance = if !prescribed_roots
+            && !supported
+            && turning * (config.dt / config.substeps as f32) > allowance
         {
             0.
         } else {
             allowance
         };
-        let beta = (-(vz - va).dot(p.n) + a.spin.abs() * ra) + z.spin.abs() * rz;
+        let beta = -(vz - va).dot(p.n)
+            + turning
+            + ids
+                .into_iter()
+                .filter_map(|i| {
+                    flight[i]
+                        .carrier
+                        .map(|(owner, _)| (b[i].v - b[owner].prescribed_linear).length())
+                })
+                .sum::<f32>();
         // A convex pair touching to within the slop (the depth a resting
         // contact holds) is clear while it cannot pass that floor, and
         // otherwise is met at contact: a body sliding on another keeps its
@@ -335,65 +503,164 @@ fn search(
         let moving =
             (vz - va).length() + a.spin.abs() * low.body.radius + z.spin.abs() * high.body.radius
                 > config.linear_sleep_speed;
-        let owes_impact = advances < budget
+        let owes_impact = !prescribed
+            && advances < budget
             && closing.is_some_and(|(vn, _)| paths::owes_impact(vn, moving, restitution, config));
         let left = remain - time;
-        if beta <= 0. || sigma > beta * left + eps {
+        let error = snap
+            + paths::drift_error(a, va, a.spin.abs(), ra, p.n, config.dt)
+            + paths::drift_error(z, vz, z.spin.abs(), rz, p.n, config.dt);
+        if !segment
+            && prescribed_roots
+            && turning > 0.
+            && (va - vz).dot(p.n) > 2. * turning
+            && paths::prescribed_end(
+                [
+                    (low, key.low_subshape as usize),
+                    (high, key.high_subshape as usize),
+                ],
+                p.n,
+                (allowance, error),
+                (clock + time, clock + remain, last),
+                |t| paths::pair_at(d, b, flight, ids, turns, t),
+                #[cfg(test)]
+                visits,
+            )?
+        {
+            return Ok(None);
+        }
+        let depth = if prescribed { allowance } else { slop };
+        let front = ga
+            .part(ia)
+            .front()
+            .or_else(|| gz.part(iz).front().map(|n| -n));
+        if let Some(n) = front {
+            let gap = exact(n);
+            let speed = -(vz - va).dot(n) + turning;
+            let err = snap
+                + paths::drift_error(a, va, a.spin.abs(), ra, n, config.dt)
+                + paths::drift_error(z, vz, z.spin.abs(), rz, n, config.dt);
+            if gap > eps && gap + depth - err >= speed.max(0.) * left && !owes_impact {
+                return Ok(None);
+            }
+        }
+        let share = front.map_or(1., |f| f.dot(p.n).max(0.));
+        let room = sigma + depth * share - error;
+        if turning == 0. {
+            if let Some(n) = ids
+                .iter()
+                .map(|&i| flight[i])
+                .find(|f| f.anchor == Some(key) && f.projected)
+                .map(|f| f.normal)
+            {
+                let gap = wide::lower(
+                    low.support_plane(key.low_subshape as usize, &a, a.pose.translation, -n)
+                        + high.support_plane(key.high_subshape as usize, &z, a.pose.translation, n),
+                );
+                let room = gap + front.map_or(allowance, |f| depth * f.dot(n).max(0.))
+                    - snap
+                    - paths::drift_error(a, va, 0., 0., n, config.dt)
+                    - paths::drift_error(z, vz, 0., 0., n, config.dt);
+                if room >= (va - vz).dot(n).max(0.) * left {
+                    return Ok(None);
+                }
+            }
+        }
+        let straight = if a.spin == 0.
+            && z.spin == 0.
+            && !owes_impact
+            && (prescribed || error > slop * 0.25)
+            && ids.into_iter().all(|i| flight[i].carrier.is_none())
+        {
+            let valid = sigma + depth * share - snap;
+            if valid >= 0. {
+                let roots = [(ids[0], va, a), (ids[1], vz, z)]
+                    .map(|(i, v, m)| (&b[i], &flight[i], v, m.origin()));
+                paths::straight_advance(roots, p.n, valid, (clock + time, clock + remain))
+            } else {
+                0.
+            }
+        } else {
+            0.
+        };
+        if straight == f32::INFINITY
+            || prescribed && sigma + allowance * share - error >= beta.max(0.) * left
+        {
+            return Ok(None);
+        }
+        if (beta <= 0. || sigma > beta * left + eps) && room >= beta.max(0.) * left {
             return Ok(None);
         }
         if !owes_impact
             && !segment
             && allowance > 0.
             && sigma <= eps
+            && room >= beta * left
             && sigma + allowance > beta * left + if allowance < slop { -eps } else { eps }
         {
             return Ok(None);
         }
         if let Some((vn, (contact, raw))) = closing {
-            if vn < -1e-6 && advances < budget {
+            if !prescribed && vn < -1e-6 && advances < budget {
                 let hit = (contact.diag.x > 0. && contact.diag.x.is_finite())
                     .then_some(Hit(p.n, contact, vn, raw));
-                return Ok(Some((time, hit, advances + 1)));
+                return Ok(Some((
+                    time,
+                    hit.map_or(Event::Clamp(p.n), Event::Impact),
+                    advances + 1,
+                )));
             }
             if vn >= -1e-6 && turning > 0. {
                 #[cfg(test)]
                 if work.hold_turning_seed {
-                    return Ok(Some((time, None, advances)));
+                    return Ok(Some((time, Event::Clamp(p.n), advances)));
                 }
                 follows_touch = true;
             }
         }
         // A pivot can retain a small positive gap while the angular bound
         // predicts closure. The chord also certifies this part of its turn.
-        let pivot =
-            supported && !segment && nearest.is_some() && turning > (vz - va).dot(p.n).abs();
-        if follows_touch || pivot {
-            if advances == budget || ids.into_iter().any(|i| flight[i].carrier.is_some()) {
-                return Ok(Some((time, None, advances)));
-            }
+        let pivot = supported && !segment && turning > 0. && nearest.is_some_and(|v| v.0 <= slop);
+        if !segment
+            && ids.into_iter().all(|i| flight[i].carrier.is_none())
+            && (prescribed_roots && turning > 0.
+                || follows_touch
+                || pivot
+                || ids.into_iter().any(|i| flight[i].anchor == Some(key)))
+        {
             let left = remain - time;
             if left == 0. {
                 return Ok(None);
             }
+            #[cfg(test)]
+            let probes = std::cell::Cell::new(0);
             let end_at = |dt| {
+                #[cfg(test)]
+                probes.set(probes.get() + 1);
                 let at = clock + (time + dt);
-                Ok([
-                    at_time(b, flight, (ids[0], turns[0]), at)?.0,
-                    at_time(b, flight, (ids[1], turns[1]), at)?.0,
-                ])
+                paths::pair_at(d, b, flight, ids, turns, at)
             };
             let dt = turning_advance(
                 [(a, va, ra), (z, vz, rz)],
                 p.n,
-                (left, eps, if segment { 0. } else { allowance }),
-                key,
-                placed,
+                (left, eps, allowance.min(slop - error)),
+                [
+                    (low, key.low_subshape as usize),
+                    (high, key.high_subshape as usize),
+                ],
                 end_at,
                 #[cfg(test)]
                 visits,
             )?;
+            #[cfg(test)]
+            {
+                counts[4] += probes.get();
+            }
             if dt >= left {
                 return Ok(None);
+            }
+            if advances == budget {
+                return Ok(Some((time + dt, Event::Clamp(p.n), advances)));
             }
             if dt >= 1e-7 && time + dt > time {
                 time += dt;
@@ -402,19 +669,28 @@ fn search(
             }
         }
         if sigma <= 0. {
-            return Ok(Some((time, None, advances)));
+            return Ok(Some((time, Event::Clamp(p.n), advances)));
         }
-        let dt = (sigma / beta).min(remain - time);
+        let dt = (sigma.min(room).max(0.) / beta)
+            .max(straight)
+            .min(remain - time);
         if advances == budget || beta <= 1e-6 || tiny || time + dt == time {
-            return Ok(Some((time, None, advances)));
+            return Ok(Some(((time + dt).min(remain), Event::Clamp(p.n), advances)));
         }
         tiny = dt < 1e-7;
         time += dt;
     }
     unreachable!()
 }
+#[cfg(physics_sweep_progress)]
+#[path = "../../core/tests/shared/clearance.rs"]
+pub(crate) mod clearance;
 #[derive(Default)]
 pub(crate) struct Drift {
+    #[cfg(physics_sweep_progress)]
+    pub(crate) progress: clearance::Progress,
+    #[cfg(test)]
+    pub(crate) audit: audit::Audit,
     #[cfg(test)]
     pub(crate) fault: crate::support_tests::SupportFault,
     pub sweeps: Vec<Sweep>,
@@ -470,14 +746,20 @@ impl Drift {
             }
         }
         self.changed_paths.clear();
-        if b.iter()
-            .any(|body| body.rigid.ccd_mode & !NO_SLEEP == CcdMode::SWEPT)
-        {
+        if d.swept_colliders != 0 {
             for body in b.iter().filter(|b| b.dynamic()) {
                 Self::stage_path(&mut self.changed_paths, d, body, h);
             }
         }
+        #[cfg(test)]
+        {
+            self.audit.counts[0] += 1;
+        }
         if self.sweeps.is_empty() {
+            #[cfg(test)]
+            if self.audit.observing() {
+                self.audit.interval(d, b, &[], 0., h);
+            }
             for body in b {
                 body.drift(h)?;
             }
@@ -505,30 +787,47 @@ impl Drift {
 
         #[cfg(test)]
         let mut iterations = 0;
+        #[cfg(test)]
+        let mut shortest_recheck = f64::from(h);
+        #[cfg(test)]
+        let dynamic = b.iter().filter(|body| body.dynamic()).count() as u64;
         // Hits that fall exactly at the substep's end are drained too, in key
         // order; a clamp there has no remainder to hold.
         while clock <= h {
-            let remaining = h - clock;
+            let release = flight
+                .iter()
+                .enumerate()
+                .filter_map(|(i, f)| f.release.map(|t| (t, i)))
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            let horizon = release.map_or(h, |v| v.0);
+            let remaining = horizon - clock;
             #[cfg(test)]
             {
                 iterations += 1;
-                let dynamic = b.iter().filter(|body| body.dynamic()).count() as u64;
                 super::geometry_corpus::assert_clamp_iterations(
                     iterations,
                     dynamic,
+                    self.sweeps.len() as u64,
                     l.max_ccd_advances,
+                    h,
+                    shortest_recheck,
                 );
             }
-            let mut first: Option<(f32, Option<Hit>, &mut Sweep, u32)> = None;
+            let mut first: Option<(f32, Event, &mut Sweep, u32)> = None;
             for sweep in &mut self.sweeps {
                 #[cfg(test)]
                 {
                     self.phase_sweep += 1;
                 }
                 let ids = sweep.1;
-                if !ids
+                let writable = ids
                     .into_iter()
-                    .any(|i| b[i].dynamic() && !flight[i].clamped)
+                    .any(|i| b[i].dynamic() && !flight[i].clamped);
+                if !writable
+                    && (ids.into_iter().any(|i| flight[i].anchor == Some(sweep.0))
+                        || !ids
+                            .into_iter()
+                            .any(|i| flight[i].carrier.is_some() || b[i].moving_prescription()))
                 {
                     continue;
                 }
@@ -537,25 +836,111 @@ impl Drift {
                     (b, flight),
                     sweep,
                     d,
-                    (clock, remaining, c),
+                    (clock, remaining, c, horizon == h && sub + 1 == c.substeps),
                     cap,
                     &mut self.work,
                     #[cfg(test)]
                     self.fault,
                     #[cfg(test)]
-                    (&mut self.phase_sweep, self.repeat_distance),
+                    (
+                        &mut self.phase_sweep,
+                        self.repeat_distance,
+                        &mut self.audit.counts,
+                    ),
                 )? {
+                    if !writable && t >= remaining {
+                        continue;
+                    }
                     if first.as_ref().is_none_or(|&(best, ..)| t < best) {
                         first = Some((t, hit, sweep, count));
                     }
                 }
             }
+            #[cfg(physics_sweep_progress)]
+            self.progress.interval(
+                sub.into(),
+                d,
+                b,
+                flight,
+                clock,
+                first
+                    .as_ref()
+                    .map_or(horizon, |f| (clock + f.0).min(horizon)),
+                c.slop,
+            );
+            #[cfg(test)]
+            self.audit.interval(
+                d,
+                b,
+                flight,
+                clock,
+                first
+                    .as_ref()
+                    .map_or(horizon, |f| (clock + f.0).min(horizon)),
+            );
             let Some((dt, hit, sweep, count)) = first else {
+                if let Some((t, x)) = release {
+                    let body = at_time(d, b, flight, (x, 0.), t)?.0;
+                    b[x].pose = body.pose;
+                    b[x].p = body.p;
+                    b[x].rot = body.rot;
+                    b[x].v = body.v;
+                    b[x].spin = body.spin;
+                    flight[x] = Flight {
+                        at: t,
+                        anchor: flight[x].anchor,
+                        advances: flight[x].advances,
+                        ..Flight::default()
+                    };
+                    clock = t;
+                    Self::stage_path(&mut self.changed_paths, d, &b[x], h - clock);
+                    continue;
+                }
                 break;
             };
             let (key, ids, restitution, ..) = *sweep;
-            if remaining == 0. && hit.is_none() {
+            if remaining == 0. && matches!(hit, Event::Clamp(_)) {
                 break;
+            }
+            // An interval ending on a conservative bound may leave the
+            // material separated along another axis. Revisit that placement
+            // before imposing a constraint; retain the original drift arc.
+            let next = (clock + dt).min(horizon);
+            let spent = ids
+                .into_iter()
+                .all(|i| !b[i].dynamic() || flight[i].clamped)
+                || flight[ids[0]].advances.max(flight[ids[1]].advances) + count
+                    >= l.max_ccd_advances;
+            let start = flight[ids[0]].at.max(flight[ids[1]].at);
+            if matches!(hit, Event::Clamp(_))
+                && next > clock
+                && (next == horizon || !spent || paths::can_recheck(start, clock, next))
+            {
+                #[cfg(test)]
+                if spent && next < horizon {
+                    shortest_recheck = shortest_recheck.min(f64::from(next) - f64::from(clock));
+                }
+                clock = next;
+                for i in ids {
+                    if b[i].dynamic() && !flight[i].clamped {
+                        flight[i].advances += count;
+                    }
+                }
+                continue;
+            }
+            if !ids
+                .into_iter()
+                .any(|i| b[i].dynamic() && !flight[i].clamped)
+            {
+                // A cluster of free bodies stopped relative to one another
+                // still has translation available under a moving press.
+                let Some(i) = ids.into_iter().find(|&i| {
+                    b[i].dynamic() && flight[i].fixed_by.is_none() && flight[i].carrier.is_none()
+                }) else {
+                    return paths::refuse(b, flight, ids);
+                };
+                flight[i].clamped = false;
+                flight[i].at = clock;
             }
             clock = (clock + dt).min(h);
             let remaining = h - clock;
@@ -570,11 +955,92 @@ impl Drift {
                 }
             }
             match hit {
-                None => {
+                Event::Clamp(n) => {
+                    #[cfg(test)]
+                    self.audit
+                        .clamps
+                        .push((ids.map(|i| b[i].id), sub, clock / h, n));
                     let [i, j] = ids;
-                    for (x, y) in [(i, j), (j, i)] {
+                    #[cfg(test)]
+                    let incoming = self.audit.incoming(d, b, flight, clock)?;
+                    let stationary_frame = ids
+                        .into_iter()
+                        .all(|k| !b[k].moving_prescription() && flight[k].carrier.is_none());
+                    let mobile = ids.map(|k| b[k].dynamic() && !flight[k].clamped);
+                    let mut coupled = Vec::new();
+                    let response = stationary_frame
+                        .then(|| paths::clamp_velocity(b, flight, ids, n, &mut coupled))
+                        .flatten();
+                    for (k, velocity) in coupled {
+                        let state = &mut flight[k];
+                        if clock > state.at {
+                            b[k].drift(clock - state.at)?;
+                            state.at = clock;
+                        }
+                        b[k].v = velocity;
+
+                        Self::stage_path(&mut self.changed_paths, d, &b[k], remaining);
+                    }
+                    let redirect = ids.into_iter().all(|k| {
+                        !b[k].dynamic()
+                            || flight[k].clamped
+                            || flight[k].plane_count < 3
+                                && !(flight[k].anchor == Some(key)
+                                    && (clock <= flight[k].projected_at
+                                        || flight[k].normal.dot(n).abs() >= 0.99))
+                    });
+                    if let Some(velocity) = response.filter(|_| redirect) {
+                        #[cfg(test)]
+                        let before = ids.map(|i| (b[i].v, b[i].spin));
+                        for (end, k) in ids.into_iter().enumerate() {
+                            if mobile[end] {
+                                b[k].v = velocity[end];
+                                let part = d.body(if k == i { key.low } else { key.high }).unwrap();
+                                if part.parts.turn(vec2(b[k].mass.local_centre)) != 0. {
+                                    b[k].spin = 0.;
+                                }
+                                let normal = if end == 0 { n } else { -n };
+                                let at = flight[k].plane_count;
+                                flight[k].planes[at] = (normal, ids[1 - end]);
+                                flight[k].plane_count += 1;
+                                flight[k].projected_at = clock;
+                                flight[k].projected = true;
+                                flight[k].normal = n;
+                                flight[k].anchor = Some(key);
+
+                                Self::stage_path(&mut self.changed_paths, d, &b[k], remaining);
+                            }
+                        }
+                        #[cfg(test)]
+                        if before != ids.map(|i| (b[i].v, b[i].spin)) {
+                            self.audit.redirections.push((key, clock / h));
+                        }
+                        self.clamped = self
+                            .clamped
+                            .checked_add(1)
+                            .ok_or(StepError::Overflow("clamped CCD"))?;
+                        #[cfg(test)]
+                        {
+                            self.audit.motion(d, n, clock, incoming, ids, b, flight)?;
+                            self.audit.counts[3] += 1;
+                        }
+                        continue;
+                    }
+                    for (end, (x, y)) in [(i, j), (j, i)].into_iter().enumerate() {
                         if b[x].dynamic() && !flight[x].clamped {
+                            let part = d.body(if x == i { key.low } else { key.high }).unwrap();
+                            if part.parts.turn(vec2(b[x].mass.local_centre)) != 0. {
+                                b[x].spin = 0.;
+                            }
+                            if let Some(v) = response {
+                                b[x].v = v[end];
+                            }
                             flight[x] = Flight {
+                                projected: response.is_some(),
+                                advances: flight[x].advances,
+                                fixed_by: flight[y].fixed_by.or_else(|| {
+                                    (!b[y].dynamic() && b[y].target.is_none()).then_some(y)
+                                }),
                                 clamped: true,
                                 ..Flight::default()
                             };
@@ -587,19 +1053,121 @@ impl Drift {
                                 flight[y].carrier.map(|c| c.0)
                             };
                             if let Some(y) = carrier {
+                                // Every attached collider follows the prescribed frame.
+                                b[x].spin = 0.;
                                 let mut blocker = b[y];
-                                blocker.drift(clock - flight[y].at)?;
-                                let relative = (
-                                    unrotate(blocker.rot, b[x].p - blocker.p),
-                                    blocker.pose.rotation.inverse() * b[x].pose.rotation,
+                                if clock > flight[y].at {
+                                    blocker.drift(clock - flight[y].at)?;
+                                }
+                                let outward = if x == ids[0] { -n } else { n };
+                                let (mobile, mp, wall, wp) = if x == ids[0] {
+                                    (key.low, key.low_subshape, key.high, key.high_subshape)
+                                } else {
+                                    (key.high, key.high_subshape, key.low, key.low_subshape)
+                                };
+                                let obstacle = at_time(
+                                    d,
+                                    b,
+                                    flight,
+                                    (if x == ids[0] { ids[1] } else { ids[0] }, 0.),
+                                    clock,
+                                )?
+                                .0;
+                                let side = |local: wide::Point| {
+                                    let n = wide::rotate_unit(blocker.pose.rotation, local);
+                                    let height = -d.body(wall).unwrap().authored_support(
+                                        wp as usize,
+                                        &obstacle,
+                                        blocker.pose.translation,
+                                        -n,
+                                    );
+                                    let gap = d.body(mobile).unwrap().authored_support(
+                                        mp as usize,
+                                        &b[x],
+                                        blocker.pose.translation,
+                                        n,
+                                    ) - height;
+                                    (gap, height, local)
+                                };
+                                let local =
+                                    wide::Anchor::direction(blocker.pose.rotation, space(outward));
+                                let mut best = side(local);
+                                let face = side(wide::Anchor::principal(local));
+                                if face.0 > best.0 {
+                                    best = face;
+                                }
+                                let wm = d.body(wall).unwrap().parts.placed(&obstacle);
+                                let mm = d.body(mobile).unwrap().parts.placed(&b[x]);
+                                let axis = wm
+                                    .part(wp as usize)
+                                    .separating_axis(&mm.part(mp as usize), outward);
+                                let near = side(wide::Anchor::direction(
+                                    blocker.pose.rotation,
+                                    space(axis),
+                                ));
+                                if near.0 > best.0 {
+                                    best = near;
+                                }
+                                let local = wide::rotate_unit(
+                                    blocker.pose.rotation.inverse(),
+                                    wide::Point::from(b[x].pose.translation)
+                                        - blocker.pose.translation.into(),
                                 );
-                                flight[x].carrier = Some((y, relative.0, relative.1));
+                                let wall_v = blocker.prescribed_linear
+                                    + tangent_2d(b[x].p - blocker.origin()) * blocker.spin;
+                                let relative = wide::rotate_unit(
+                                    blocker.pose.rotation.inverse(),
+                                    (space(b[x].v - wall_v)).into(),
+                                );
+                                let slide = relative - best.2 * relative.dot(best.2);
+                                flight[x].carrier = Some((
+                                    y,
+                                    wide::Anchor {
+                                        attachment: local,
+                                        slide,
+                                        at: clock,
+                                        outward: best.2,
+                                        height: best.1,
+                                        floor: best.0.min(0.).max(-f64::from(c.slop) * 0.75),
+                                        depth: c.slop * 0.9,
+                                        collider: mobile.index,
+                                        part: mp,
+                                    },
+                                ));
+                                flight[x].anchor = Some(key);
+                                let mut lo = clock;
+                                for part in 1..=4 {
+                                    let mut hi = clock + (h - clock) * (part as f32 / 4.);
+                                    if lateral_clear(d, b, flight, x, hi, c.slop)? {
+                                        for _ in 0..24 {
+                                            let mid = lo + (hi - lo) * 0.5;
+                                            if lateral_clear(d, b, flight, x, mid, c.slop)? {
+                                                hi = mid;
+                                            } else {
+                                                lo = mid;
+                                            }
+                                        }
+                                        if lo > clock {
+                                            flight[x].release = Some(lo);
+                                        }
+                                        break;
+                                    }
+                                    lo = hi;
+                                }
                                 let mut end = b[y];
                                 end.drift(h - flight[y].at)?;
                                 for id in d.family(b[x].id.index) {
                                     let p = d.get(id).unwrap();
-                                    let radius =
-                                        p.body.radius + (b[x].p - blocker.origin()).length();
+                                    let radius = p.body.radius
+                                        + (b[x].p - blocker.origin()).length()
+                                        + (b[x].v - blocker.prescribed_linear).length() * remaining
+                                        + b[x]
+                                            .mass
+                                            .local_centre
+                                            .iter()
+                                            .map(|s| s.abs())
+                                            .sum::<f32>()
+                                            * 2.;
                                     let path = bounds(&[blocker.origin(), end.origin()], radius);
                                     if !p.bound.contains(&path) {
                                         self.changed_paths.push((id, path));
@@ -608,18 +1176,23 @@ impl Drift {
                             }
                         }
                     }
+                    #[cfg(test)]
+                    {
+                        self.audit.motion(d, n, clock, incoming, ids, b, flight)?;
+                        self.audit.counts[3] += 1;
+                    }
                     self.clamped = self
                         .clamped
                         .checked_add(1)
                         .ok_or(StepError::Overflow("clamped CCD"))?;
                 }
-                Some(Hit(n, f, vn, raw)) => {
+                Event::Impact(Hit(n, f, vn, raw)) => {
                     let k = f.diag.x;
-                    let struck = paths::strikes(sweep.3, vn, c);
+                    let struck = paths::strikes(sweep.4, vn, c);
                     #[cfg(test)]
                     let struck =
                         struck || self.fault == crate::support_tests::SupportFault::EveryResponse;
-                    sweep.3.respond(struck);
+                    sweep.4.respond(struck);
                     let bounce = f32::from(vn < -c.restitution_threshold) * restitution;
                     let impulse = check_finite(-(1. + bounce) * vn / k)?;
                     if let Some(pushed) = self.pushed.as_mut().filter(|_| impulse > 0.) {
@@ -632,8 +1205,8 @@ impl Drift {
                     // impact is the normal solve alone.
                     let slow = vn >= -c.restitution_threshold;
                     let [i, j] = ids;
-                    let mut x = at_time(b, flight, (i, 0.), clock)?.0;
-                    let mut y = at_time(b, flight, (j, 0.), clock)?.0;
+                    let mut x = at_time(d, b, flight, (i, 0.), clock)?.0;
+                    let mut y = at_time(d, b, flight, (j, 0.), clock)?.0;
                     x.v -= n * (impulse * x.mass.inv_mass);
                     x.spin -= impulse * x.mass.inv_inertia * f.arm[0].x;
                     y.v += n * (impulse * y.mass.inv_mass);
@@ -689,12 +1262,17 @@ impl Drift {
         for (body, state) in b.iter_mut().zip(flight.iter()) {
             if !state.clamped && h > state.at {
                 body.drift(h - state.at)?;
+            } else if state.clamped && state.carrier.is_none() && !state.projected {
+                body.v = V::ZERO;
             }
         }
         for (x, state) in flight.iter().enumerate() {
-            if let Some((y, at, turn)) = state.carrier {
-                let carrier = b[y];
-                carry(&mut b[x], &carrier, (at, turn))?;
+            if let Some((y, anchor)) = state.carrier {
+                let mut carrier = b[y];
+                if sub + 1 == c.substeps {
+                    carrier.pose = carrier.target.unwrap_or(carrier.pose);
+                }
+                carry(&mut b[x], &carrier, d, anchor, h)?;
             }
         }
         Ok(())
@@ -712,6 +1290,18 @@ pub(crate) fn certify(
     remain: f32,
     seed: bool,
 ) -> Result<Option<(f32, bool)>, StepError> {
+    certify_on(d, bodies, (a, b), remain, seed, Support::Open)
+}
+
+#[cfg(test)]
+pub(crate) fn certify_on(
+    d: &Derived,
+    bodies: [Body; 2],
+    (a, b): (Entity, Entity),
+    remain: f32,
+    seed: bool,
+    support: Support,
+) -> Result<Option<(f32, bool)>, StepError> {
     let (low, high) = (EntityKey::from_entity(a), EntityKey::from_entity(b));
     let (key, ids) = match low < high {
         true => (Pair { low, high }, [0, 1]),
@@ -723,7 +1313,7 @@ pub(crate) fn certify(
             [1, 0],
         ),
     };
-    let sweep: Sweep = (boundary::key(key, 0, 0), ids, 0., Support::Open);
+    let sweep: Sweep = (boundary::key(key, 0, 0), ids, 0., V::ZERO, support);
     let flight = [Flight::default(); 2];
     let mut work = SweepWork {
         zero_reach_seed: seed,
@@ -733,11 +1323,41 @@ pub(crate) fn certify(
         (&bodies, &flight),
         &sweep,
         d,
-        (0., remain, PhysicsConfig::default()),
+        (0., remain, PhysicsConfig::default(), false),
         Limits::default().max_ccd_advances,
         &mut work,
         Default::default(),
-        (&mut 0, false),
+        (&mut 0, false, &mut [0; 5]),
     )?;
-    Ok(found.map(|f| (f.0, f.1.is_some())))
+    Ok(found.map(|f| (f.0, matches!(f.1, Event::Impact(_)))))
+}
+
+#[test]
+fn clamp_law_loaded_mobile_partners_keep_their_common_motion_after_relaxation() {
+    let mut bodies = [Body::default(); 2];
+    for b in &mut bodies {
+        b.rigid.motion_kind = MotionKind::DYNAMIC;
+    }
+    bodies[0].mass.inv_mass = 1.;
+    bodies[1].mass.inv_mass = 1. / 3.;
+    bodies[0].v = V::new(4., 5.);
+    bodies[1].v = V::new(-2., 1.);
+    let support = Row {
+        ids: [0, 1],
+        n: V::Y,
+        j: V::X,
+        count: 1,
+        swept: true,
+        touching: true,
+        ..Row::default()
+    };
+    let mut drift = Drift::default();
+    drift
+        .sweeps
+        .push((support.key, support.ids, 0., V::Y, Support::Manifold));
+    drift.flight.resize(2, Flight::default());
+    drift.flight[1].clamped = true;
+    drift.flight[1].projected = true;
+    drift.relax_held_supports(&mut bodies, &[support]);
+    assert_eq!(bodies.map(|b| b.v), [V::new(4., 2.), V::new(-2., 2.)]);
 }

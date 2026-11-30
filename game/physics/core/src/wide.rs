@@ -59,6 +59,151 @@ pub fn turn(q: Quat, v: Point) -> Point {
     v + t * f64::from(q.w) + u.cross(t)
 }
 
+// Rotate by the unit representative of the stored quaternion. Applying R and
+// its transpose in succession must not stretch a thin body's momentum.
+pub fn rotate_unit(q: Quat, v: Point) -> Point {
+    let u = Point([q.x, q.y, q.z].map(f64::from));
+    let s = f64::from(q.w);
+    let t = u.cross(v);
+    v + (t * s + u.cross(t)) * (2. / (s * s + u.dot(u)))
+}
+
+/// Integrate the centre-of-mass displacement in the root's neighbourhood.
+/// Subtracting a large mass offset from an already rounded world centre
+/// would move the material even on a zero-length flight.
+pub fn advance_origin(
+    start: exact_game_math::Pose,
+    end: Quat,
+    centre: Vec3,
+    v: Vec3,
+    h: f32,
+) -> Vec3 {
+    if centre == Vec3::ZERO || start.rotation == end {
+        return start.translation + v * h;
+    }
+    let offset = Point::from(centre);
+    let rotation = rotate_unit(start.rotation, offset) - rotate_unit(end, offset);
+    (Point::from(start.translation) + (Point::from(v) * f64::from(h) + rotation)).to_vec()
+}
+
+/// Difference from the closest point on the finite segment. Form the
+/// difference before rounding either large world coordinate.
+pub fn from_segment(p: Vec3, [a, b]: [Vec3; 2]) -> Vec3 {
+    let d = Point::from(b) - Point::from(a);
+    let r = Point::from(p) - Point::from(a);
+    let t = if d == Point::ZERO {
+        0.
+    } else {
+        (r.dot(d) / d.dot(d)).max(0.).min(1.)
+    };
+    (r - d * t).to_vec()
+}
+
+/// A support direction in a body's local frame with its translation projected
+/// relative to the same origin as the other part. Products and differences
+/// are formed before rounding the result to a simulation scalar.
+pub struct SupportAxis {
+    pub direction: Point,
+    pub offset: f64,
+    pub length: f64,
+}
+
+impl SupportAxis {
+    pub fn new(pose: exact_game_math::Pose, origin: Vec3, normal: impl Into<Point>) -> Self {
+        let n = normal.into();
+        Self {
+            direction: rotate_unit(pose.rotation.inverse(), n),
+            offset: (Point::from(pose.translation) - Point::from(origin)).dot(n),
+            length: n.length(),
+        }
+    }
+    /// Express a root-local plane in the collider's authored frame.
+    pub fn through(mut self, local: exact_game_math::Pose) -> Self {
+        self.offset += self.direction.dot(local.translation.into());
+        self.direction = rotate_unit(local.rotation.inverse(), self.direction);
+        self
+    }
+}
+
+pub fn lower(value: f64) -> f32 {
+    let rounded = value as f32;
+    if f64::from(rounded) > value {
+        rounded.next_down()
+    } else {
+        rounded
+    }
+}
+
+/// A one-sided plane in the prescribed root's material frame. A blocked
+/// body's unconstrained flight is projected only while it would cross it.
+#[derive(Clone, Copy)]
+pub struct Anchor {
+    pub outward: Point,
+    pub attachment: Point,
+    pub slide: Point,
+    pub height: f64,
+    pub floor: f64,
+    pub depth: f32,
+    pub at: f32,
+    pub collider: u32,
+    pub part: u32,
+}
+
+impl Anchor {
+    pub fn direction(owner: Quat, normal: Vec3) -> Point {
+        rotate_unit(owner.inverse(), normal.into()).unit()
+    }
+    pub fn principal(self_axis: Point) -> Point {
+        let mut a = Point::ZERO;
+        let mut i = 0;
+        for j in 1..3 {
+            if self_axis.0[j].abs() > self_axis.0[i].abs() {
+                i = j;
+            }
+        }
+        a.0[i] = self_axis.0[i].signum();
+        a
+    }
+    /// The tangent is resolved in the material frame. Its normal component
+    /// is supplied by the unilateral constraint on the free flight.
+    pub fn tangent(self, owner: exact_game_math::Pose, free: Vec3, n: Point, t: f32) -> Vec3 {
+        let point = Point::from(owner.translation)
+            + rotate_unit(
+                owner.rotation,
+                self.attachment + self.slide * f64::from(t - self.at),
+            );
+        (point + n * (Point::from(free) - point).dot(n)).to_vec()
+    }
+    /// Round a corrected root onto the world grid inside the contact band.
+    pub fn project(self, root: Vec3, normal: Point, gap: f64) -> Vec3 {
+        let target = Point::from(root) + normal * (self.floor - gap);
+        let closest = target.to_vec();
+        let signed = |p: Point| self.floor + (p - target).dot(normal);
+        let depth = f64::from(self.depth);
+        if signed(closest.into()).abs() <= depth {
+            return closest;
+        }
+        let mut best = (f64::INFINITY, f64::INFINITY);
+        let mut point = closest;
+        for mask in 0..8 {
+            let q = Point(std::array::from_fn(|i| {
+                f64::from(if mask & (1 << i) == 0 {
+                    lower(target.0[i])
+                } else {
+                    -lower(-target.0[i])
+                })
+            }));
+            let dist = signed(q);
+            let score = ((dist.abs() - depth).max(0.), (target - q).length_squared());
+            if score < best {
+                best = score;
+                point = q.to_vec();
+            }
+        }
+        point
+    }
+}
+
 impl Point {
     pub const ZERO: Self = Self([0.; 3]);
 

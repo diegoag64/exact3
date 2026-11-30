@@ -2,7 +2,7 @@
 //! follows one Cayley rotation so sweep samples and the accepted endpoint
 //! lie on the same arc, including when an impact cuts the arc short.
 use super::*;
-use exact_game_physics_core::wide::Point;
+use exact_game_physics_core::wide::{rotate_unit as rotate, Point};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Turn {
@@ -16,21 +16,60 @@ fn product(t: Tensor, v: Point) -> Point {
     Point(t.map(|row| row.dot(v)))
 }
 
-// Rotate by the unit representative of the stored quaternion. Applying R and
-// its transpose in succession must not stretch a thin body's momentum.
-fn rotate(q: Quat, v: Point) -> Point {
-    let u = Point([q.x, q.y, q.z].map(f64::from));
-    let s = f64::from(q.w);
-    let t = u.cross(v);
-    v + (t * s + u.cross(t)) * (2. / (s * s + u.dot(u)))
-}
-
 fn tensor([x, y, z, a, b, c]: Mat3Sym) -> Tensor {
     [[x, a, b], [a, y, c], [b, c, z]].map(|r| Point(r.map(f64::from)))
 }
 
 fn cofactors([x, y, z]: Tensor) -> Tensor {
     [y.cross(z), z.cross(x), x.cross(y)]
+}
+
+/// Restrict spin to the support axis while preserving the component of angular
+/// momentum along it. The determinant cancels in the ratio of inertia products.
+pub(super) fn normal_spin(body: &Body, normal: V) -> V {
+    if body.spin == V::ZERO || normal == V::ZERO {
+        return V::ZERO;
+    }
+    let [x, y, z, a, b, c] = body.mass.inv_inertia;
+    if x == y && y == z && [a, b, c] == [0.; 3] {
+        return normal * (body.spin.dot(normal) / normal.dot(normal));
+    }
+    let local = body.rot.inverse();
+    let n = rotate(local, normal.into());
+    let w = rotate(local, body.spin.into());
+    let inverse = tensor(body.mass.inv_inertia);
+    let adj = cofactors(inverse);
+    let axis = if body.axes != Axes::Singular {
+        product(adj, n)
+    } else {
+        // A locked axis cannot turn. In rank two the cofactor matrix spans
+        // the null space. On the remaining plane the inverse is proportional
+        // to trace(B) times identity minus B. Rank one has a single free axis.
+        let null = adj
+            .into_iter()
+            .max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+            .unwrap();
+        if null != Point::ZERO {
+            if n.dot(null).abs() > 8. * f64::from(f32::EPSILON) * null.length() {
+                return V::ZERO;
+            }
+            n * (f64::from(x) + f64::from(y) + f64::from(z)) - product(inverse, n)
+        } else {
+            let bn = product(inverse, n);
+            if bn == Point::ZERO
+                || n.cross(bn).length() > 8. * f64::from(f32::EPSILON) * bn.length()
+            {
+                return V::ZERO;
+            }
+            n
+        }
+    };
+    let denom = n.dot(axis);
+    if denom > 0. {
+        (Point::from(normal) * (w.dot(axis) / denom)).to_vec()
+    } else {
+        V::ZERO
+    }
 }
 
 fn isotropic([x, y, z, a, b, c]: Mat3Sym) -> bool {

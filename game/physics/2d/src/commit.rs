@@ -22,6 +22,33 @@ pub(crate) fn finalize(
             report.manifolds += 1;
         }
     }
+    {
+        let metas = w.resource::<ManifoldMetas2D>();
+        let impulses = w.resource::<ManifoldImpulses2D>();
+        let mut meta_at = metas.0.sorted_reader();
+        let mut impulse_at = impulses.0.sorted_reader();
+        s.ccd.retained_faces(d, &s.bodies, |k, n| {
+            if let Err(i) = s.maps.binary_search_by_key(&k, |r| r.0) {
+                let old = meta_at(&k);
+                let meta = ManifoldMeta2D {
+                    normal: array(n),
+                    ..Default::default()
+                };
+                let changed = (old.map(|p| p.0) != Some(meta)).then_some(meta);
+                s.maps.insert(
+                    i,
+                    (
+                        k,
+                        changed,
+                        Default::default(),
+                        impulse_at(&k),
+                        old.map_or(u32::MAX, |p| p.1),
+                    ),
+                );
+                s.inserted += u64::from(old.is_none());
+            }
+        });
+    }
     let remove = &mut s.previous;
     sort_unique(remove);
     let mut maps = s.maps.iter().peekable();

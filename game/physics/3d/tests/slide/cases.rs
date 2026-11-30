@@ -243,7 +243,7 @@ impl Valley {
             best
         }
     }
-    fn mesh(&self) -> TriMesh3D {
+    pub(super) fn mesh(&self) -> TriMesh3D {
         let mut v = Vec::new();
         let rows = 16;
         for k in -NODES..=NODES {
@@ -290,7 +290,7 @@ fn recorded_mesh(raised: bool) -> TriMesh3D {
 /// A flat mesh at height zero. For an odd seed its interior vertices are
 /// moved within the plane, so its edges meet a body at every angle; for an
 /// even one a body crosses vertices on the grid's lines.
-fn flat_mesh(seed: u32, raised: bool) -> TriMesh3D {
+pub(super) fn flat_mesh(seed: u32, raised: bool) -> TriMesh3D {
     let mut rng = Lcg(u64::from(seed) | 1);
     let n = 2 * HALF as u32;
     let mut v = Vec::new();

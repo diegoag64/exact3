@@ -15,7 +15,7 @@ mod harness;
 #[path = "corpus/matrix.rs"]
 mod matrix;
 #[path = "corpus/meshes.rs"]
-mod meshes;
+pub(crate) mod meshes;
 #[path = "corpus/rest.rs"]
 mod rest;
 #[path = "corpus/scenes.rs"]
@@ -350,7 +350,10 @@ fn end_pose(sim: &Sim, e: Entity) -> Pose {
 /// whether the sweep answered a meeting, and a resting pair's response is a
 /// contact, not a published impact (LLP 1188 D7).
 fn hits_of(sim: &mut Sim) -> Vec<Hit> {
-    let responses = sim.edit(|w| w.capability::<Physics3D>().state.2.ccd.responses.clone());
+    let (responses, redirects) = sim.edit(|w| {
+        let drift = &w.capability::<Physics3D>().state.2.ccd;
+        (drift.responses.clone(), drift.audit.redirections.clone())
+    });
     let w = sim.world();
     let root = |mut entity| {
         while !w.has::<RigidBody3D>(entity) {
@@ -367,7 +370,14 @@ fn hits_of(sim: &mut Sim) -> Vec<Hit> {
             low: root(i.low.to_entity()),
             high: root(i.high.to_entity()),
             toi: f32::from_bits(i.toi_bits),
+            redirected: false,
         })
+        .chain(redirects.iter().map(|(key, toi)| Hit {
+            low: root(key.low.to_entity()),
+            high: root(key.high.to_entity()),
+            toi: *toi,
+            redirected: true,
+        }))
         .collect()
 }
 
@@ -467,51 +477,59 @@ fn set_centre(w: &mut World, e: Entity, centre: Vec3) {
 #[test]
 #[ignore = "the rotated reach witness runs hourly"]
 fn rotated_child_support_fits_root_radius() {
-    let mut sim = scene();
-    let (root, child) = sim.edit(|w| {
-        let root = body(w, 0., 0., MotionKind::DYNAMIC, circle(0.1));
-        set(
-            w,
-            root,
-            MassProps3D {
-                local_centre: [0., -6., 0.],
-                inv_mass: 1.,
-                ..Default::default()
-            },
-        );
-        let child = w.spawn((
-            Transform(Pose {
-                rotation: Quat::from_axis_angle(Vec3::Z, 1.570_796_4),
-                ..Pose::IDENTITY
-            }),
-            Collider::new(Shape::Box {
-                half: Vec3::new(4., 0.1, 0.1),
-            }),
-        ));
-        w.set_parent(child, Some(root)).unwrap();
-        (root, child)
-    });
-    sim.step(1);
-    sim.edit(|w| {
-        let r = w
-            .capability::<Physics3D>()
-            .state
-            .0
-            .get(child.index)
-            .unwrap()
-            .body
-            .radius;
-        let pose = w.require::<Transform>(child).0;
-        let centre = Vec3::new(0., -6., 0.);
-        for x in [-4., 4.] {
-            let witness = pose.transform(Vec3::new(x, 0.1, 0.1));
-            let reach = (witness - centre).length();
-            assert!(
-                reach <= r + 1e-5,
-                "child {child:?} on {root:?} reaches {reach} beyond {r}"
+    for angle in [0.21, 0.46, 0.71, 0.85, 1.570_796_4] {
+        let mut sim = scene();
+        let (root, child) = sim.edit(|w| {
+            let root = body(w, 0., 0., MotionKind::DYNAMIC, circle(0.1));
+            set(
+                w,
+                root,
+                MassProps3D {
+                    local_centre: [0., -6., 0.],
+                    inv_mass: 1.,
+                    ..Default::default()
+                },
             );
-        }
-    });
+            let child = w.spawn((
+                Transform(Pose {
+                    rotation: Quat::from_axis_angle(Vec3::Z, angle),
+                    ..Pose::IDENTITY
+                }),
+                Collider::new(Shape::Box {
+                    half: Vec3::new(4., 0.1, 0.1),
+                }),
+            ));
+            w.set_parent(child, Some(root)).unwrap();
+            (root, child)
+        });
+        sim.step(1);
+        sim.edit(|w| {
+            let r = w
+                .capability::<Physics3D>()
+                .state
+                .0
+                .get(child.index)
+                .unwrap()
+                .body
+                .radius;
+            let pose = w.require::<Transform>(child).0;
+            let (w, z) = (f64::from(pose.rotation.w), f64::from(pose.rotation.z));
+            let norm = w * w + z * z;
+            let (cos, sin) = ((w * w - z * z) / norm, 2. * w * z / norm);
+            let side = f64::from(0.1_f32);
+            for x in [-4., 4.] {
+                for y in [-side, side] {
+                    let dx = cos * x - sin * y;
+                    let dy = sin * x + cos * y + 6.;
+                    let reach = (dx * dx + dy * dy + side * side).sqrt();
+                    assert!(
+                        reach <= f64::from(r),
+                        "child {child:?} on {root:?} at {angle} reaches {reach} beyond {r}"
+                    );
+                }
+            }
+        });
+    }
 }
 
 #[test]
@@ -579,4 +597,162 @@ fn every_box_falling_past_a_platform_edge_meets_its_top() {
         "{} fail, deepest {worst:?}",
         failed.len()
     );
+}
+
+/// All eight authored corners lie in the root's angular bound, including
+/// the final rounding of a long child rotating about an offset mass centre.
+#[test]
+fn child_corners_fit_the_published_angular_bound() {
+    for angle in [0.43, 0.87, 1.24] {
+        let mut sim = scene();
+        let q = Quat::from_axis_angle(Vec3::Z, angle);
+        let child = sim.edit(|w| {
+            no_gravity(w);
+            let root = body(w, 0., 0., MotionKind::DYNAMIC, circle(0.1));
+            set(
+                w,
+                root,
+                MassProps3D {
+                    local_centre: [0., -60000., 0.],
+                    inv_mass: 1.,
+                    ..Default::default()
+                },
+            );
+            let child = w.spawn((
+                Transform(Pose {
+                    rotation: q,
+                    ..Pose::IDENTITY
+                }),
+                Collider::new(Shape::Box {
+                    half: Vec3::new(40000., 0.125, 0.25),
+                }),
+            ));
+            w.set_parent(child, Some(root)).unwrap();
+            child
+        });
+        sim.step(1);
+        let (z, w) = (f64::from(q.z), f64::from(q.w));
+        let (c, s) = (
+            (w * w - z * z) / (w * w + z * z),
+            2. * z * w / (w * w + z * z),
+        );
+        sim.edit(|world| {
+            let bound = f64::from(
+                world
+                    .capability::<Physics3D>()
+                    .state
+                    .0
+                    .get(child.index)
+                    .unwrap()
+                    .body
+                    .radius,
+            );
+            for x in [-40000., 40000.] {
+                for y in [-0.125, 0.125] {
+                    let (x, y) = (c * x - s * y, s * x + c * y + 60000.);
+                    assert!(
+                        (x * x + y * y + 0.25 * 0.25).sqrt() <= bound,
+                        "angle {angle}"
+                    );
+                }
+            }
+        });
+    }
+}
+
+/// The capsule's centre passes behind the plane while its right end is
+/// still above the triangle. No contact row exists to remember that side.
+#[test]
+fn a_front_approach_survives_the_rim_and_a_save() {
+    let mut sim = scene();
+    let ball = sim.edit(|w| {
+        no_gravity(w);
+        let mut c = w.resource_mut::<PhysicsConfig>();
+        c.substeps = 1;
+        c.dt = 1. / 60.;
+        c.contact_hertz = 12.;
+        drop(c);
+        let tri = TriMesh3D::seal(
+            vec![
+                Vec3::new(0., 0., -2.),
+                Vec3::new(0., 0., 2.),
+                Vec3::new(2., 0., 0.),
+            ],
+            vec![[0, 1, 2]],
+        )
+        .unwrap();
+        w.insert_resource(Shapes3D::seal(vec![], vec![tri]).unwrap());
+        let ground = body(w, 0., 0., MotionKind::STATIC, circle(0.1));
+        w.insert(
+            ground,
+            ShapeRef {
+                table_kind: 2,
+                ordinal: 0,
+            },
+        );
+        let e = body(
+            w,
+            -0.3,
+            0.01,
+            MotionKind::DYNAMIC,
+            Shape::Capsule {
+                radius: 0.04,
+                half_height: 0.8,
+            },
+        );
+        let mut p = w.require::<Transform>(e).0;
+        p.rotation = Quat::from_axis_angle(Vec3::Z, -std::f32::consts::FRAC_PI_4);
+        w.insert(e, Transform(p));
+        select_sweep(w, e, true);
+        velocity(w, e, 0., -3.6);
+        e
+    });
+    sim.step(1);
+    assert!(sim.world().require::<Transform>(ball).0.translation.y < 0.);
+    let witness = |world: &Sim| {
+        world
+            .world()
+            .resource::<ManifoldMetas3D>()
+            .0
+            .iter()
+            .next()
+            .map(|(key, m)| (*key, m.count, m.normal))
+    };
+    let saved = sim.save();
+    let mut loaded = Sim::load::<Scene>(&saved).unwrap();
+    assert_eq!(loaded.save(), saved);
+    assert_eq!(witness(&sim), witness(&loaded));
+    let first = witness(&loaded);
+    let triangle = Part::triangle([
+        Vec3::new(0., 0., -2.),
+        Vec3::new(0., 0., 2.),
+        Vec3::new(2., 0., 0.),
+    ]);
+    let capsule = Part::rounded(vec![Vec3::Y * -0.8, Vec3::Y * 0.8], 0.04);
+    let clearance = |world: &Sim| {
+        let pose = world.world().require::<Transform>(ball).0;
+        witness::separation(&capsule.placed(pose), &triangle, false).0
+    };
+    let mut least = clearance(&sim);
+    assert!(
+        least > 0.005,
+        "the resumed flight must begin clear: {least}"
+    );
+    for tick in 2..=12 {
+        sim.step(1);
+        loaded.step(1);
+        let gap = clearance(&sim);
+        assert!(gap >= -0.005, "tick {tick}: capsule gap {gap}");
+        least = least.min(gap);
+        assert_eq!(sim.save(), loaded.save(), "tick {tick}");
+    }
+    assert!(least <= 0.005, "capsule never approached the rim: {least}");
+    assert_eq!(
+        first.map(|(_, count, normal)| (count, normal)),
+        Some((0, [0., 1., 0.]))
+    );
+    let mut leaving = Sim::load::<Scene>(&saved).unwrap();
+    leaving.edit(|w| velocity(w, ball, -120., 0.));
+    leaving.step(1);
+    assert!(leaving.world().resource::<ManifoldMetas3D>().0.is_empty());
 }

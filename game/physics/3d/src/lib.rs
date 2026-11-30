@@ -241,3 +241,15 @@ mod through_tests;
 #[cfg(test)]
 #[path = "../tests/unit/publication.rs"]
 mod publication_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/sweep_families.rs"]
+mod sweep_families;
+
+#[cfg(test)]
+#[path = "../tests/unit/tunnels.rs"]
+mod tunnel_tests;
+
+#[cfg(test)]
+#[path = "../../core/tests/shared/capture.rs"]
+mod capture;

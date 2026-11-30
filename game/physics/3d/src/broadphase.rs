@@ -27,6 +27,7 @@ pub(crate) struct Proxy {
     /// The part's rolling resistance arm; zero where it has no row.
     pub rolling: f32,
     pub parts: Geometry,
+    pub core_reach: f32,
     pub bound: Aabb,
     pub placed: Geometry,
     pub inputs: inputs::Inputs,
@@ -66,10 +67,15 @@ impl Proxy {
         };
         valid(check_finite(rolling)? >= 0., "rolling resistance")?;
         let mut parts = Geometry::read(collider, w, e, root)?;
-        if root != e {
+        let centre = vec3(body.mass.local_centre);
+        let (core_reach, radius) = if root != e {
+            let reach = parts.child_reach(relative, centre);
             parts.attach(relative);
-        }
-        body.radius = check_finite(parts.reach(vec3(body.mass.local_centre)))?;
+            reach
+        } else {
+            (parts.turn(centre), parts.reach(centre))
+        };
+        body.radius = check_finite(radius)?;
         let placed = parts.placed(&body);
         Ok(Self {
             id: EntityKey::from_entity(e),
@@ -79,6 +85,7 @@ impl Proxy {
             material,
             rolling,
             parts,
+            core_reach,
             bound: bounds(&[body.p], 0.),
             inputs: inputs::Inputs::read(w, e, root, relative),
         })
@@ -174,6 +181,7 @@ pub(crate) struct Derived {
     pub adjacent: Vec<Vec<ManifoldKey>>,
     pub saved_pairs: Option<SavedPairs<ManifoldMeta3D>>,
     pub colliders: usize,
+    pub swept_colliders: usize,
     pub collider_keys: exact_game_core::PagedMap<EntityKey, ()>,
     pub joints: Vec<(Entity, Joint3D)>,
     /// The joints as they were last read, whose endpoints a marked joint had
@@ -660,6 +668,8 @@ impl Derived {
                 if p.collider.is_some() {
                     prior_collider = Some(p.id);
                     self.colliders -= 1;
+                    self.swept_colliders -=
+                        usize::from(p.body.rigid.ccd_mode & !NO_SLEEP == CcdMode::SWEPT);
                 }
             }
             let e = marks
@@ -698,6 +708,8 @@ impl Derived {
             }
             if p.collider.is_some() {
                 self.colliders += 1;
+                self.swept_colliders +=
+                    usize::from(p.body.rigid.ccd_mode & !NO_SLEEP == CcdMode::SWEPT);
             }
             let collider = p.collider.map(|_| p.id);
             if collider != prior_collider {

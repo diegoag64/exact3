@@ -69,14 +69,14 @@ fn cap_clamps_one_trajectory_in_blocker_frame() {
     assert!((sim.world().get::<Transform>(other).unwrap().0.translation.x - 0.1).abs() < 1e-6);
 }
 #[test]
-fn a_frozen_body_still_blocks_an_unfrozen_sweep() {
+fn a_blocked_body_still_stops_the_following_sweep() {
     let mut sim = scene();
     let (front, rear) = sim.edit(|w| {
         fast(w);
         w.resource_mut::<Limits>().max_ccd_advances = 0;
         body(w, 1., 0., 0, block(0.1, 2.));
         let front = body(w, 0., 0., 2, circle(0.2));
-        let rear = body(w, -1., 0., 2, circle(0.2));
+        let rear = body(w, -0.5, 0., 2, circle(0.2));
         for e in [front, rear] {
             swept(w, e);
             velocity(w, e, 60., 0.);
@@ -85,7 +85,8 @@ fn a_frozen_body_still_blocks_an_unfrozen_sweep() {
     });
     sim.step(1);
     let x = |e| sim.world().get::<Transform>(e).unwrap().0.translation.x;
-    assert_eq!((x(front), x(rear)), (0., -1.));
+    assert!((x(front) - 0.7).abs() < 0.005, "{}", x(front));
+    assert!((x(rear) - 0.3).abs() < 0.005, "{}", x(rear));
     assert_eq!(sim.world().resource::<SolverDiagnostics>().clamped_ccd, 2);
 }
 

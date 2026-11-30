@@ -97,7 +97,7 @@ impl Body {
     }
     pub fn sync(&mut self) {
         self.momentum = None;
-        self.rot = self.pose.rotation;
+        self.rot = orthonormal(self.pose.rotation);
         self.p = self.pose.translation + self.rot.rotate(vec3(self.mass.local_centre));
         self.v = vec3(self.saved.linear) * f32::from(self.dynamic());
         self.inertia = world_inv_inertia(self.rot, self.mass.inv_inertia);
@@ -133,14 +133,20 @@ impl Body {
             self.spin = damp(self.spin + torque * h, r.angular_damping);
         }
     }
+    pub fn centre_offset(&self) -> V {
+        self.rot.rotate(vec3(self.mass.local_centre))
+    }
     pub fn origin(&self) -> V {
-        self.p - self.rot.rotate(vec3(self.mass.local_centre))
+        self.pose.translation
     }
     pub fn drift(&mut self, h: f32) -> Result<(), StepError> {
         self.drift_along(h, tumble::Turn::new(self, h))
     }
     pub fn drift_along(&mut self, h: f32, turn: tumble::Turn) -> Result<(), StepError> {
-        let origin = self.origin();
+        let authored = self.rigid.ccd_mode & !NO_SLEEP == CcdMode::SWEPT;
+        let start = self.pose;
+        let centre = vec3(self.mass.local_centre);
+        let previous = self.p - self.rot.rotate(centre);
         if self.target.is_some() {
             let speed = self.spin.length();
             if speed > 0. {
@@ -149,18 +155,31 @@ impl Body {
                 self.pose.rotation = self.rot;
             }
             let offset = self.rot.rotate(vec3(self.mass.local_centre));
-            self.p = (origin + self.prescribed_linear * h) + offset;
+            self.pose.translation = start.translation + self.prescribed_linear * h;
             self.v = self.prescribed_linear + self.spin.cross(offset);
         } else {
-            self.p += self.v * h;
             if self.spin != V::ZERO {
                 self.rot = integrate_quat(self.rot, turn.rate, h)?;
                 self.pose.rotation = self.rot;
                 turn.finish(self);
                 self.inertia = world_inv_inertia(self.rot, self.mass.inv_inertia);
             }
+            if authored {
+                self.pose.translation =
+                    wide::advance_origin(start, self.pose.rotation, centre, self.v, h);
+            }
         }
-        self.pose.translation = self.origin();
+        let offset = self.rot.rotate(centre);
+        if authored {
+            self.p = self.pose.translation + offset;
+        } else {
+            self.p = if self.target.is_some() {
+                (previous + self.prescribed_linear * h) + offset
+            } else {
+                self.p + self.v * h
+            };
+            self.pose.translation = self.p - offset;
+        }
         Ok(())
     }
 }

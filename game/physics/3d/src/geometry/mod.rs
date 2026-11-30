@@ -146,9 +146,34 @@ impl Geometry {
             axes: [V::X, V::Y, V::Z],
         })
     }
+    /// Bound the authored core before baking a child pose into rounded vertices.
+    pub fn child_reach(&self, local: Pose, centre: V) -> (f32, f32) {
+        let pivot = wide::rotate_unit(
+            local.rotation.inverse(),
+            wide::Point::from(centre) - wide::Point::from(local.translation),
+        ) - self.centre.into();
+        let reach = |p: V| (wide::Point::from(p) - pivot).length();
+        let (core, radius) = match &self.kind {
+            Kind::Empty => return (0., 0.),
+            Kind::Box(h) => (
+                (wide::Point(pivot.0.map(f64::abs)) + (*h).into()).length(),
+                0.,
+            ),
+            Kind::Round { half, radius } => {
+                (reach(V::Y * *half).max(reach(-V::Y * *half)), *radius)
+            }
+            Kind::Hull(h) => (h.vertices.iter().copied().map(reach).fold(0., f64::max), 0.),
+            Kind::Mesh(m) => (m.vertices.iter().copied().map(reach).fold(0., f64::max), 0.),
+        };
+        (
+            -wide::lower(-core),
+            -wide::lower(-(core + f64::from(radius))),
+        )
+    }
     pub fn attach(&mut self, local: Pose) {
-        self.centre = local.transform(self.centre);
-        self.axes = self.axes.map(|v| local.rotation.rotate(v));
+        let turn = orthonormal(local.rotation);
+        self.centre = turn.rotate(self.centre * local.scale) + local.translation;
+        self.axes = self.axes.map(|v| turn.rotate(v));
     }
     fn vector(&self, v: V) -> V {
         self.axes[0] * v.x + self.axes[1] * v.y + self.axes[2] * v.z
@@ -274,13 +299,9 @@ impl Part<'_> {
     pub(crate) fn is_mesh(&self) -> bool {
         matches!(self.0.kind, Kind::Mesh(_))
     }
-    pub(crate) fn is_hull(&self) -> bool {
-        matches!(self.0.kind, Kind::Hull(_))
-    }
-    /// Whether the part is a sphere, whose gap to any convex part is the
-    /// distance between closest points, never a clipped witness.
-    pub(crate) fn is_sphere(&self) -> bool {
-        matches!(self.0.kind, Kind::Round { half: 0., .. })
+    /// The part's interior point, where a mesh reads its sidedness.
+    pub(crate) fn interior(&self) -> V {
+        self.0.interior()
     }
     /// A saved feature ordinal of this part as this build names it.
     pub(crate) fn canonical(&self, feature: u32) -> u32 {
@@ -290,15 +311,152 @@ impl Part<'_> {
         }
     }
 
-    pub(crate) fn lowest(&self, n: V, origin: V) -> f32 {
-        match &self.0.kind {
-            Kind::Empty => f32::NEG_INFINITY,
-            Kind::Mesh(m) => m.lowest(self.0, self.1, n, origin),
-            Kind::Round { radius, half } => {
-                (self.0.centre - origin).dot(n) - half * self.0.axes[1].dot(n).abs() - radius
+    /// Face clipping selects the response normal. At a rim that plane may
+    /// intersect both whole cores. Search their finite separating axes.
+    pub(crate) fn separating_axis(&self, other: &Part, first: V) -> V {
+        let (a, b) = (self.0, other.0);
+        let gap = |n: V| a.lowest(-n) + b.lowest(n);
+        let mut best = (first, gap(first));
+        let mut test = |n: V| {
+            if n != V::ZERO {
+                let g = gap(n);
+                if g > best.1 {
+                    best = (n, g);
+                }
             }
-            _ => (self.0.point(self.0.support(-n)) - origin).dot(n),
+        };
+        for (shape, sign) in [(a, 1.), (b, -1.)] {
+            for i in 0..shape.face_count() {
+                test(shape.normal(i) * sign);
+            }
         }
+        let count = |g: &Geometry| {
+            if matches!(g.kind, Kind::Round { .. }) {
+                1
+            } else {
+                g.edges().len()
+            }
+        };
+        let edge = |g: &Geometry, i: usize| {
+            if matches!(g.kind, Kind::Round { .. }) {
+                rounded::core(g).0
+            } else {
+                let [a, b, ..] = g.edges()[i];
+                [g.point(a), g.point(b)]
+            }
+        };
+        for i in 0..count(a) {
+            for j in 0..count(b) {
+                let (u, v) = (edge(a, i), edge(b, j));
+                let n = (u[1] - u[0]).cross(v[1] - v[0]).normalize_or_zero();
+                test(n);
+                test(-n);
+                let (p, q) = rounded::segments(u, v);
+                test((q - p).normalize_or_zero());
+            }
+        }
+        best.0
+    }
+
+    pub(crate) fn face_height(&self, other: &Self) -> f32 {
+        let Kind::Mesh(m) = &self.0.kind else {
+            unreachable!()
+        };
+        let (origin, n) = m.plane(self.1);
+        (self.0.inverse_rotate(other.interior() - self.0.centre) - origin).dot(n)
+    }
+    pub(crate) fn covers(&self, other: &Self) -> bool {
+        let Kind::Mesh(m) = &self.0.kind else {
+            return false;
+        };
+        m.covers(self.0, self.1, other.0)
+    }
+    pub(crate) fn front(&self) -> Option<V> {
+        if let Kind::Mesh(m) = &self.0.kind {
+            Some(self.0.vector(m.plane(self.1).1))
+        } else {
+            None
+        }
+    }
+}
+impl Proxy {
+    /// Signed sphere clearance at a box rim. Read the sphere centre in
+    /// the authored box frame before either translation is rounded.
+    pub(crate) fn sphere_clearance(
+        &self,
+        owner: &Body,
+        other: &Self,
+        mover: &Body,
+        normal: wide::Point,
+    ) -> Option<f64> {
+        let Kind::Box(h) = self.parts.kind else {
+            return None;
+        };
+        let Kind::Round { radius, half: 0. } = other.parts.kind else {
+            return None;
+        };
+        let offset = |p: &Self| {
+            wide::Point::from(p.inputs.relative.translation)
+                + wide::rotate_unit(
+                    p.inputs.relative.rotation,
+                    p.collider.unwrap().offset.into(),
+                )
+        };
+        let r = wide::Point::from(mover.pose.translation) - owner.pose.translation.into()
+            + wide::rotate_unit(mover.pose.rotation, offset(other));
+        let p = wide::rotate_unit(
+            self.inputs.relative.rotation.inverse(),
+            wide::rotate_unit(owner.pose.rotation.inverse(), r) - offset(self),
+        );
+        let half = wide::Point::from(h);
+        let outside = wide::Point(std::array::from_fn(|i| {
+            p.0[i] - p.0[i].max(-half.0[i]).min(half.0[i])
+        }));
+        let n = wide::rotate_unit(self.inputs.relative.rotation.inverse(), normal);
+        Some(
+            if outside.cross(n).length_squared() > 0.001 * outside.length_squared() {
+                outside.length() - f64::from(radius)
+            } else {
+                0.
+            },
+        )
+    }
+    pub(crate) fn local_plane(
+        &self,
+        body: &Body,
+        origin: V,
+        n: impl Into<wide::Point>,
+    ) -> wide::SupportAxis {
+        let mut a = wide::SupportAxis::new(body.pose, origin, n).through(self.inputs.relative);
+        a.offset += a.direction.dot(self.collider.unwrap().offset.into());
+        a
+    }
+    pub(crate) fn support_plane(&self, part: usize, body: &Body, origin: V, n: V) -> f64 {
+        self.authored_support(part, body, origin, n.into())
+    }
+    pub(crate) fn authored_support(
+        &self,
+        part: usize,
+        body: &Body,
+        origin: V,
+        n: wide::Point,
+    ) -> f64 {
+        let axis = self.local_plane(body, origin, n);
+        let dir = axis.direction;
+        axis.offset
+            + match &self.parts.kind {
+                Kind::Empty => f64::NEG_INFINITY,
+                Kind::Round { radius, half } => {
+                    -f64::from(*half) * dir.0[1].abs() - f64::from(*radius) * axis.length
+                }
+                Kind::Box(h) => -wide::Point(dir.0.map(f64::abs)).dot((*h).into()),
+                Kind::Hull(h) => h
+                    .vertices
+                    .iter()
+                    .map(|&p| dir.dot(p.into()))
+                    .fold(f64::INFINITY, f64::min),
+                Kind::Mesh(m) => m.support_plane(part, dir),
+            }
     }
 }
 #[derive(Clone, Copy, Default)]
@@ -364,6 +522,12 @@ impl Patch {
 }
 #[derive(Default)]
 pub(crate) struct GeoScratch {
+    /// Where a sweep reads a mesh pair's sidedness: the other shape's
+    /// interior point when the step's sweep first met the pair, so a body
+    /// that reaches a rim with its centre past the triangle's plane still
+    /// meets the triangle it approached from the front (LLP 1188 D4). None
+    /// outside a sweep.
+    pub(crate) side: Option<V>,
     #[cfg(test)]
     pub(crate) iteration_limit: Option<usize>,
     /// Seed: hold a separating edge axis to the face preference too.
@@ -452,8 +616,8 @@ pub(crate) fn sweep_regions(
     (travel, last, slop): (f32, V, f32),
     witness_eps: Option<(f32, f32)>,
     s: &mut GeoScratch,
-    rank: impl Fn(V, f32, f32) -> f32,
-    mut f: impl FnMut(V, f32, f32, Option<Witness>),
+    rank: impl Fn(V, [V; 3], f32, f32) -> (f32, f32),
+    mut f: impl FnMut(V, f32, f32, f32, Option<Witness>),
 ) -> bool {
     let reach = |other: &Geometry| {
         #[cfg(test)]
@@ -466,11 +630,12 @@ pub(crate) fn sweep_regions(
         (Kind::Mesh(_), Kind::Mesh(_)) => false,
         (Kind::Mesh(m), _) => {
             let reach = reach(b.0);
+            let side = s.side.unwrap_or_else(|| b.0.interior());
             m.regions(
                 a.0,
                 a.1,
                 b.0,
-                (reach, last, slop),
+                (reach, last, slop, side),
                 witness_eps.map(|eps| (eps, &mut *s)),
                 rank,
                 f,
@@ -479,18 +644,20 @@ pub(crate) fn sweep_regions(
         }
         (_, Kind::Mesh(m)) => {
             let reach = reach(a.0);
+            let side = s.side.unwrap_or_else(|| a.0.interior());
             m.regions(
                 b.0,
                 b.1,
                 a.0,
-                (reach, -last, slop),
+                (reach, -last, slop, side),
                 witness_eps.map(|eps| (eps, &mut *s)),
-                |n, sigma, eps| rank(-n, sigma, eps),
-                |n, sigma, eps, pt| {
+                |n, sigma, eps, share| rank(-n, sigma, eps, share),
+                |n, sigma, eps, share, pt| {
                     f(
                         -n,
                         sigma,
                         eps,
+                        share,
                         pt.map(|p| Witness {
                             a: p.b,
                             b: p.a,
@@ -504,3 +671,7 @@ pub(crate) fn sweep_regions(
         _ => false,
     }
 }
+
+#[cfg(physics_sweep_progress)]
+#[path = "../../tests/unit/progress_shapes.rs"]
+mod progress_shapes;

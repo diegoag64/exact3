@@ -1,10 +1,6 @@
-//! A box sliding down a frictionless ramp while it spins about the ramp's
-//! normal, judged against the discrete closed form. Rotation about the
-//! support normal moves no point of the box toward the ramp, but the sweep
-//! charges the whole spin times the reach (LLP 1188 D4), so the slide loses
-//! travel to clamps. The candidate that charges only the spin across the
-//! normal keeps the drift; it is test-only until every pair's gap is a plane
-//! over the whole shapes.
+//! A box rotating about a frictionless ramp's normal has the same
+//! downhill acceleration as a nonturning box. Its complete supporting
+//! face certifies that tangent drift at the full arc-rate bound.
 use crate::*;
 use exact_game_collide::{Collider, Shape};
 use exact_game_core::{Game, Identity, Input, Registration, Sim, Transform, World};
@@ -136,16 +132,11 @@ fn the_reduced_spin_candidate_keeps_the_drift() {
     assert!(lift < 5e-3, "lift {lift}");
 }
 
-/// The sweep as it is charges the whole spin and clamps the slide on its
-/// first tick; the candidate's check refuses it.
 #[test]
-fn charging_the_whole_spin_clamps_the_slide() {
+fn a_spinning_box_follows_the_ramp_without_losing_travel() {
     let (readings, clamps) = slide(10, false);
-    let (lag, _) = worst(&readings);
-    println!(
-        "whole-spin slide: travel {:.6} of {:.6}, {clamps} clamps",
-        readings[0].0,
-        closed_form(4)
-    );
-    assert!(clamps > 0 && lag > 0.5, "lag {lag}, {clamps} clamps");
+    let (lag, lift) = worst(&readings);
+    assert_eq!(clamps, 0);
+    assert!(lag < 1e-3, "lag {lag}");
+    assert!(lift < 5e-3, "lift {lift}");
 }

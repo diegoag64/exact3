@@ -12,8 +12,8 @@ use hashes::*;
 /// The three ticks and the digest of what is drawn at each.
 const PINS: [(u64, u64); 3] = [
     (40, 0xd12c_9a5e_d9b2_2c82),
-    (240, 0xcac2_376e_42a1_68ff),
-    (900, 0xb7ca_9064_1b39_71a7),
+    (240, 0x1106_9267_621d_4898),
+    (900, 0x4891_cafd_601a_f0a3),
 ];
 
 fn fnv(text: &str) -> u64 {

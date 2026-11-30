@@ -12,7 +12,7 @@ struct Node {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TriMesh3D {
     pub(super) vertices: Vec<V>,
-    triangles: Vec<[u32; 3]>,
+    pub(super) triangles: Vec<[u32; 3]>,
     normals: Vec<V>,
     neighbors: Vec<[u32; 3]>,
     incident: Vec<Vec<u32>>,
@@ -47,6 +47,34 @@ impl Data for TriMesh3D {
         })
     }
 }
+/// The six products of stored vertex coordinates are exact in binary64.
+/// TwoSum retains each rounding residual, including after cancellation.
+fn oriented_area(vertices: [[f32; 3]; 3], j: usize, k: usize) -> f64 {
+    let product = |a: usize, b: usize| f64::from(vertices[a][j]) * f64::from(vertices[b][k]);
+    let mut expansion = [0.; 6];
+    let mut used = 0;
+    for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+        for term in [product(a, b), -product(b, a)] {
+            let mut sum = term;
+            let mut write = 0;
+            for read in 0..used {
+                let part = expansion[read];
+                let next = part + sum;
+                let v = next - part;
+                let residual = (part - (next - v)) + (sum - v);
+                if residual != 0. {
+                    expansion[write] = residual;
+                    write += 1;
+                }
+                sum = next;
+            }
+            expansion[write] = sum;
+            used = write + 1;
+        }
+    }
+    expansion[..used].iter().sum()
+}
+
 impl TriMesh3D {
     /// Front faces use counterclockwise winding. Each edge has at most two incident faces.
     pub fn seal(vertices: Vec<V>, triangles: Vec<[u32; 3]>) -> Result<Self, StepError> {
@@ -63,8 +91,12 @@ impl TriMesh3D {
                 "triangle index",
             )?;
             let [a, b, c] = t.map(|j| vertices[j as usize]);
-            let n = (b - a).cross(c - a).normalize_or_zero();
-            valid(n != V::ZERO, "triangle area")?;
+            let vv = [a, b, c].map(|q| [q.x, q.y, q.z]);
+            let area = [(1, 2), (2, 0), (0, 1)].map(|(j, k)| oriented_area(vv, j, k));
+            let length = area.iter().map(|x| x * x).sum::<f64>().sqrt();
+            valid(length > 0. && length.is_finite(), "triangle area")?;
+            let [x, y, z] = area.map(|s| (s / length) as f32);
+            let n = V::new(x, y, z);
             normals.push(n);
             for j in 0..3 {
                 incident[t[j] as usize].push(i as u32);
@@ -196,28 +228,32 @@ impl TriMesh3D {
             feature
         }
     }
-    fn plane(&self, cluster: usize) -> (V, V) {
+    pub(super) fn plane(&self, cluster: usize) -> (V, V) {
         let i = self.representatives[cluster] as usize;
         (
             self.vertices[self.triangles[i][0] as usize],
             self.normals[i],
         )
     }
-    /// A cluster's least projection on `n` beyond `origin` when `n` is its
-    /// plane's normal or the reverse, from its vertices' span on that normal;
-    /// along any other direction, none.
-    pub(super) fn lowest(&self, g: &Geometry, cluster: usize, n: V, origin: V) -> f32 {
-        let (_, normal) = self.plane(cluster);
-        let [low, high] = self.spans[cluster];
-        let at = (g.centre - origin).dot(n);
-        if g.vector(normal) == n {
-            at + low
-        } else if g.vector(normal) == -n {
-            at - high
-        } else {
-            f32::NEG_INFINITY
-        }
+    /// A box enclosing every vertex of the cluster gives a lower support on
+    /// any fixed axis. The stored face span gives a tighter bound on its normal.
+    fn support_box(&self, cluster: usize, dir: wide::Point) -> f64 {
+        let node = &self.nodes[self.clusters[cluster] as usize];
+        let (lo, hi) = (array(node.lo), array(node.hi));
+        (0..3)
+            .map(|i| dir.0[i] * f64::from(if dir.0[i] < 0. { hi[i] } else { lo[i] }))
+            .sum()
     }
+    pub(super) fn support_plane(&self, cluster: usize, dir: wide::Point) -> f64 {
+        let (_, normal) = self.plane(cluster);
+        let normal = wide::Point::from(normal);
+        let scale = dir.dot(normal) / normal.length_squared();
+        let residual = dir - normal * scale;
+        let [low, high] = self.spans[cluster];
+        f64::from(if scale >= 0. { low } else { high }) * scale
+            + self.support_box(cluster, residual)
+    }
+
     fn bounds(&self, g: &Geometry, cluster: usize, slop: f32) -> Aabb {
         let node = &self.nodes[self.clusters[cluster] as usize];
         let half = (node.hi - node.lo) * 0.5;
@@ -231,6 +267,47 @@ impl TriMesh3D {
     }
     pub(super) fn intersects(&self, g: &Geometry, cluster: usize, other: Aabb, slop: f32) -> bool {
         self.bounds(g, cluster, slop).intersects(&other)
+    }
+    /// Whether the projected material still intersects any triangle of the
+    /// cluster. Void regions between triangles do not retain a contact.
+    pub(super) fn covers(&self, g: &Geometry, cluster: usize, other: &Geometry) -> bool {
+        let (origin, n) = self.plane(cluster);
+        let centre = g.inverse_rotate(other.centre - g.centre);
+        let query = bounds(
+            &[centre - n * (centre - origin).dot(n)],
+            other.reach(other.centre),
+        );
+        let mut at = self.clusters[cluster] as usize;
+        let end = self.nodes[at].end as usize;
+        while at < end {
+            let node = &self.nodes[at];
+            if !query.intersects(&Aabb {
+                min: node.lo,
+                max: node.hi,
+            }) {
+                at = node.end as usize;
+                continue;
+            }
+            at += 1;
+            if node.triangle == END {
+                continue;
+            }
+            let i = node.triangle as usize;
+            let tri = self.triangles[i].map(|j| g.vertex(self.vertices[j as usize]));
+            let mut apart = false;
+            shadow_axes(other, tri, g.vector(self.normals[i]), |a| {
+                let a = a.normalize_or_zero();
+                apart |= other.lowest(a)
+                    > tri
+                        .iter()
+                        .map(|p| p.dot(a))
+                        .fold(f32::NEG_INFINITY, f32::max);
+            });
+            if !apart {
+                return true;
+            }
+        }
+        false
     }
     /// Calls `f(n, sigma, eps, witness)` for each front triangle of a cluster
     /// within `reach` of the other shape's centre: a separating axis `n`, from
@@ -248,17 +325,18 @@ impl TriMesh3D {
         g: &Geometry,
         cluster: usize,
         other: &Geometry,
-        (reach, last, slop): (f32, V, f32),
+        (reach, last, slop, side): (f32, V, f32, V),
         mut witness: Option<((f32, f32), &mut GeoScratch)>,
-        rank: impl Fn(V, f32, f32) -> f32,
-        mut f: impl FnMut(V, f32, f32, Option<Witness>),
+        rank: impl Fn(V, [V; 3], f32, f32) -> (f32, f32),
+        mut f: impl FnMut(V, f32, f32, f32, Option<Witness>),
     ) {
         let mut at = self.clusters[cluster] as usize;
         // The length tolerance: the scale of the coordinates a gap is taken
         // from, the other shape's reach and its distance from the mesh's
         // origin, as the sweep takes it; never the whole mesh's extent.
-        let eps =
-            1e-6 * ((other.centre - g.centre).length() + 2. * other.reach(other.centre)).max(1.);
+        let eps = (1e-6
+            * ((other.centre - g.centre).length() + 2. * other.reach(other.centre)).max(1.))
+        .min(slop * 0.001);
         let end = self.nodes[at].end as usize;
         let local = g.inverse_rotate(other.centre - g.centre);
         let query = bounds(&[local], reach);
@@ -276,53 +354,46 @@ impl TriMesh3D {
                 continue;
             }
             let i = node.triangle as usize;
-            let tri = self.triangles[i].map(|v| g.vertex(self.vertices[v as usize]));
+            let local = self.triangles[i].map(|v| self.vertices[v as usize]);
+            let tri = local.map(|v| g.vertex(v));
             let n = g.vector(self.normals[i]);
-            let height = (other.interior() - tri[0]).dot(n);
-            if height < 0. && (height < -slop || last.dot(n) <= 0.) {
+            let height = (side - tri[0]).dot(n);
+            if height < 0. && -other.lowest(-n) < tri[0].dot(n) && last.dot(n) <= 0. {
                 continue;
             }
             let interior = self.interior[i];
-            let mut best = (n, f32::NEG_INFINITY, f32::NEG_INFINITY);
-            let mut axis = |dir: V| {
+            let mut best = (n, f32::NEG_INFINITY, f32::NEG_INFINITY, 1.);
+            let mut axis = |dir: V, lateral: bool| {
                 let dir = dir.normalize_or_zero();
-                if dir == V::ZERO {
+                if dir == V::ZERO || !lateral && dir.dot(n) < 0. {
                     return;
                 }
-                let top = tri
-                    .iter()
-                    .map(|p| p.dot(dir))
-                    .fold(f32::NEG_INFINITY, f32::max);
-                let gap = other.lowest(dir) - top;
-                let time = rank(dir, gap, eps);
+                let share = if lateral { 0. } else { dir.dot(n).max(0.) };
+                let (gap, time) = rank(dir, local, eps, share);
                 if time > best.2 || (time == best.2 && gap > best.1) {
-                    best = (dir, gap, time);
+                    best = (dir, gap, time, share);
                 }
             };
-            axis(n);
+            axis(n, false);
             for face in 0..other.face_count() {
-                axis(-other.normal(face));
+                axis(-other.normal(face), false);
             }
+            shadow_axes(other, tri, n, |a| axis(a, true));
             for j in 0..3 {
-                if interior & (8 << j) != 0 {
-                    continue;
-                }
                 let edge = [tri[j], tri[(j + 1) % 3]];
-                axis((edge[1] - edge[0]).cross(n));
                 if let Kind::Round { .. } = other.kind {
                     let (seg, _) = rounded::core(other);
                     let (p, q) = rounded::segments(seg, edge);
-                    axis(p - q);
+                    axis(p - q, false);
                     for c in seg {
-                        let q = rounded::closest(c, edge);
-                        axis(c - q);
+                        axis(wide::from_segment(c, edge), false);
                     }
                 } else {
                     for e in other.edges() {
                         let d = other.point(e[1]) - other.point(e[0]);
                         let cross = (edge[1] - edge[0]).cross(d);
-                        axis(cross);
-                        axis(-cross);
+                        axis(cross, false);
+                        axis(-cross, false);
                     }
                 }
             }
@@ -331,18 +402,18 @@ impl TriMesh3D {
                 for c in seg {
                     let (q, feature) = region(tri, n, c);
                     if feature == 6 {
-                        axis(c - q);
+                        axis(c - q, false);
                     }
                     // A vertex exposed only through other triangles.
                     for (j, &corner) in tri.iter().enumerate() {
                         let edges = (8 << j) | (8 << ((j + 2) % 3));
                         if interior & (1 << j) == 0 && interior & edges == edges {
-                            axis(c - corner);
+                            axis(c - corner, false);
                         }
                     }
                 }
             }
-            let (dir, gap, _) = best;
+            let (dir, gap, _, share) = best;
             // Each admitted corner of the triangle clipped by the other
             // shape's faces is offered as a witness, so the sweep meets the
             // corner closing fastest, as it would on one surface.
@@ -379,6 +450,7 @@ impl TriMesh3D {
                             dir,
                             gap,
                             eps,
+                            share,
                             Some(Witness {
                                 a: p,
                                 b: p + dir * gap,
@@ -389,7 +461,7 @@ impl TriMesh3D {
                 }
             }
             if !offered {
-                f(dir, gap, eps, None);
+                f(dir, gap, eps, share, None);
             }
         }
     }
@@ -485,12 +557,32 @@ pub(super) fn admits(m: &TriMesh3D, i: usize, feature: usize, q: V, n: V) -> boo
         _ => true,
     }
 }
+fn shadow_axes(other: &Geometry, tri: [V; 3], n: V, mut visit: impl FnMut(V)) {
+    for j in 0..3 {
+        let edge = [tri[j], tri[(j + 1) % 3]];
+        visit((edge[1] - edge[0]).cross(n));
+        if let Kind::Round { .. } = other.kind {
+            let (core, _) = rounded::core(other);
+            let endpoints = core.map(|p| p - n * (p - tri[0]).dot(n));
+            let (p, q) = rounded::segments(endpoints, edge);
+            visit(n.cross((p - q).cross(n)));
+        }
+    }
+    if matches!(other.kind, Kind::Round { .. }) {
+        return;
+    }
+    for e in other.edges() {
+        let side = (other.point(e[1]) - other.point(e[0])).cross(n);
+        visit(side);
+        visit(-side);
+    }
+}
 pub(super) fn contact(
     g: &Geometry,
     m: &TriMesh3D,
     cluster: usize,
     other: &Geometry,
-    (last, slop): (V, f32),
+    (last, _slop): (V, f32),
     s: &mut GeoScratch,
 ) -> Patch {
     let mut at = m.clusters[cluster] as usize;
@@ -500,8 +592,12 @@ pub(super) fn contact(
     let local = g.inverse_rotate(other.centre - g.centre);
     let height = (local - origin).dot(normal);
     // Sidedness is read at a point inside the shape, wherever its origin is.
-    let inside = (g.inverse_rotate(other.interior() - g.centre) - origin).dot(normal);
-    if inside < 0. && (inside < -slop || last.dot(n) <= 0.) {
+    let side = s.side.unwrap_or_else(|| other.interior());
+    let inside = (g.inverse_rotate(side - g.centre) - origin).dot(normal);
+    if inside < 0.
+        && last.dot(n) <= 0.
+        && (s.side.is_none() || -other.lowest(-n) < g.vertex(origin).dot(n))
+    {
         return Patch::default();
     }
     // Project the enclosing sphere onto the cluster plane before traversing its tree.
@@ -717,3 +813,7 @@ impl TriMesh3D {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/mesh_seals.rs"]
+mod compatibility;

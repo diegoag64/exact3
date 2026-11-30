@@ -555,36 +555,19 @@ fn seated(swept: bool) -> Vec<Landing> {
     runs
 }
 
-/// Each exception names the complete run and mode,
-/// cause, and the largest ratio of error to tolerance measured. Each is in
-/// `game/physics/awaited.toml`. A box spinning about a ramp's normal at 120
-/// and 240 units/s clamps, its closing bound charging its whole spin; an
-/// unswept capsule crossing a concave crease at 15 units/s sinks 0.015, as
-/// one seated on the steeper facet does.
+/// A seated capsule can penetrate the steeper facet of a concave crease.
 type Pin = (&'static str, &'static str, f64);
 
-const SLIDE_PINS: &[Pin] = &[
-    (
-        "box swept box slope 0.15 speed 120 fall 3.0634232 yaw 2.4521377 spin 3 friction false",
-        "lag",
-        46.4,
-    ),
-    (
-        "box swept box slope 0.15 speed 240 fall 5.1972055 yaw 0.9928658 spin 3 friction false",
-        "lag",
-        35.9,
-    ),
-];
 const LANDING_PINS: &[Pin] = &[("capsule unswept Crease slope 0.2 speed 15", "deep", 1.875)];
 
 fn check(name: &str, failures: Failures, compared: usize) {
+    let pins = if name == "landing" { LANDING_PINS } else { &[] };
+    check_pins(name, failures, compared, pins);
+}
+
+fn check_pins(name: &str, failures: Failures, compared: usize, pins: &[Pin]) {
     let report = failures.report(compared);
     println!("{name}: {report}");
-    let pins = match name {
-        "slide" => SLIDE_PINS,
-        "landing" => LANDING_PINS,
-        _ => &[],
-    };
     for f in &failures.0 {
         assert!(
             pins.iter()
@@ -620,19 +603,15 @@ fn an_unswept_control_cannot_take_the_swept_cases_pin() {
     );
     assert_eq!(failures.0.len(), 1);
     assert_eq!(failures.0[0].cause, "lag");
-    assert!(failures.0[0].measure < SLIDE_PINS[0].2);
+
     failures.0[0].index = 270;
-    check("slide", failures, 1);
+    check_pins("slide", failures, 1, &[("swept box", "lag", f64::INFINITY)]);
 }
 
 #[test]
 #[should_panic(expected = "remove the missing pin")]
 fn a_recovered_case_requires_removing_its_pin() {
-    let mut observed = Failures::default();
-    let mut runs = slides(true);
-    runs[270].spin = 0.;
-    judge_slides(&[runs[270], runs[282]], Seeds::default(), &mut observed);
-    check("slide", observed, 2);
+    check_pins("landing", Failures::default(), 0, LANDING_PINS);
 }
 
 /// The unswept runs of each family pass the judge the swept runs answer to.

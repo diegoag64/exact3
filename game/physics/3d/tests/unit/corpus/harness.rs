@@ -36,12 +36,14 @@ pub(crate) struct Hit {
     pub low: Entity,
     pub high: Entity,
     pub toi: f32,
+    pub redirected: bool,
 }
 
 #[derive(Default, Debug)]
 pub(crate) struct Verdict {
     pub penetration: f32,
     pub crossing: Vec<String>,
+    pub early_redirects: Vec<[f32; 3]>,
     pub unanswered: Vec<String>,
     pub known: usize,
 }
@@ -50,6 +52,7 @@ impl Verdict {
     pub fn merge(&mut self, other: Verdict) {
         self.penetration = self.penetration.max(other.penetration);
         self.crossing.extend(other.crossing);
+        self.early_redirects.extend(other.early_redirects);
         self.unanswered.extend(other.unanswered);
         self.known += other.known;
     }
@@ -215,9 +218,32 @@ pub(crate) fn judge(
                     .iter()
                     .any(|&e| e == a.entity || e == b.entity)
             };
-            let answered = hits.iter().any(|x| pair(x) && x.toi <= late)
-                || hits.iter().any(|x| touches(x) && x.toi <= meet);
+            // A conservative projection answers a meeting only when it changed
+            // the motion at a nearby material surface.
+            let material = |x: &Hit| {
+                if !x.redirected {
+                    return true;
+                }
+                let t = x.toi * h;
+                let sa = a.solid.placed(before[i].at(t, h));
+                let sb = b.solid.placed(before[j].at(t, h));
+                pair(x) && solid_separation(&sa, &sb, planar).0 <= SLOP
+            };
+            let answered = hits.iter().any(|x| material(x) && pair(x) && x.toi <= late)
+                || hits
+                    .iter()
+                    .any(|x| material(x) && touches(x) && x.toi <= meet);
             if !answered {
+                for x in hits.iter().filter(|x| x.redirected && pair(x)) {
+                    let t = x.toi * h;
+                    let sa = a.solid.placed(before[i].at(t, h));
+                    let sb = b.solid.placed(before[j].at(t, h));
+                    verdict.early_redirects.push([
+                        x.toi,
+                        solid_separation(&sa, &sb, planar).0,
+                        meet,
+                    ]);
+                }
                 verdict.unanswered.push(format!("{name} meets at {meet}"));
             }
         }

@@ -69,6 +69,12 @@ pub(crate) struct Row {
     pub(crate) points: [Point; 4],
 }
 impl Row {
+    /// A solved support can transmit the normal impulse of a simultaneous hold.
+    pub(crate) fn bears_load(&self) -> bool {
+        self.swept
+            && self.joint.is_none()
+            && (0..self.count).any(|i| self.j[i] > 0. && self.points[i].gap <= self.depth)
+    }
     pub fn width(&self) -> u64 {
         self.count as u64 * if self.joint.is_some() { 1 } else { 3 }
     }

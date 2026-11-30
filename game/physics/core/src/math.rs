@@ -99,6 +99,22 @@ pub fn canonical_quat(q: Quat) -> Result<Quat, StepError> {
     })
 }
 
+/// The rotation a stored quaternion stands for, in an orthonormal frame
+/// (LLP 1188 D4): the quaternion itself where its squared length is within
+/// 2^-21 of one, as integration and an authored axis and angle leave it, and
+/// otherwise the quaternion divided by its length. A rotation of length `s`
+/// turns a vector and scales it by up to `s^2`, so a shape placed by a
+/// longer one would be larger than itself, and a frame read from it skewed.
+#[inline]
+pub fn orthonormal(q: Quat) -> Quat {
+    let squared = q.dot(q);
+    if (squared - 1.0).abs() <= 1.0 / (1 << 21) as f32 {
+        q
+    } else {
+        q.normalize()
+    }
+}
+
 #[inline]
 pub fn tangent_2d(n: Vec2) -> Vec2 {
     Vec2::new(norm_zero(-n.y), norm_zero(n.x))

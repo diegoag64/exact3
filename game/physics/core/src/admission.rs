@@ -19,6 +19,12 @@ impl FrequencyRange {
 pub enum StepError {
     Invalid(&'static str),
     FrequencyRange(FrequencyRange),
+    IncompatiblePrescribedPaths(crate::Pair),
+    /// The contacting roots and the prescribed root driving each, in contact order.
+    PrescribedSqueeze {
+        contact: crate::Pair,
+        sources: [crate::EntityKey; 2],
+    },
     Overflow(&'static str),
     Capacity {
         field: &'static str,

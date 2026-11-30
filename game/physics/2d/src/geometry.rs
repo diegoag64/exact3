@@ -191,7 +191,7 @@ impl Geometry {
         Ok(shape)
     }
     pub fn attach(&mut self, local: Pose) {
-        let turn = basis(local.rotation);
+        let turn = basis(orthonormal(local.rotation));
         for p in self.vertices_mut() {
             *p = xy(local.translation) + rotate(turn, *p);
         }
@@ -345,17 +345,67 @@ pub(crate) struct Hull<'a> {
     exposed: [bool; 2],
     axis: Option<V>,
 }
+impl Proxy {
+    pub(crate) fn support_plane(&self, part: usize, body: &Body, origin: Vec3, n: V) -> f64 {
+        self.authored_support(part, body, origin, space(n).into())
+    }
+    pub(crate) fn authored_support(
+        &self,
+        part: usize,
+        body: &Body,
+        origin: Vec3,
+        n: wide::Point,
+    ) -> f64 {
+        let axis = wide::SupportAxis::new(body.pose, origin, n).through(self.inputs.relative);
+        let hull = self.source.as_deref().unwrap_or(&self.parts).part(part);
+        let [x, y, _] = axis.direction.0;
+        let core = hull
+            .v
+            .iter()
+            .map(|p| f64::from(p.x) * x + f64::from(p.y) * y)
+            .fold(f64::INFINITY, f64::min);
+        axis.offset + core - axis.length * f64::from(hull.radius)
+    }
+}
 impl Hull<'_> {
     /// Whether this part is a chain segment, a surface rather than a solid.
     pub(crate) fn is_segment(&self) -> bool {
         self.ghosts.is_some()
     }
-    /// Whether this part is a disc or a capsule: a core with a radius.
-    pub(crate) fn is_rounded(&self) -> bool {
-        self.radius > 0.
-    }
     pub(crate) fn lowest(&self, n: V, origin: V) -> f32 {
         (self.v[self.support(-n)] - origin).dot(n) - self.radius
+    }
+
+    pub(crate) fn separating_axis(&self, other: &Self, first: V) -> V {
+        let gap = |n: V| self.lowest(-n, V::ZERO) + other.lowest(n, V::ZERO);
+        let mut best = (first, gap(first));
+        let mut axis = |n: V| {
+            let n = n.normalize_or_zero();
+            if n != V::ZERO && gap(n) > best.1 {
+                best = (n, gap(n));
+            }
+        };
+        for (a, b, sign) in [(self, other, 1.), (other, self, -1.)] {
+            for i in 0..a.v.len() {
+                axis(tangent_2d(a.edge(i)) * sign);
+                for &v in b.v {
+                    axis((v - closest(v, a.v[i], a.v[(i + 1) % a.v.len()])) * sign);
+                }
+            }
+        }
+        best.0
+    }
+    pub(crate) fn face_height(&self, other: &Self) -> f32 {
+        let centre = other.v.iter().copied().fold(V::ZERO, |p, q| p + q) / other.v.len() as f32;
+        self.front().unwrap().dot(centre - self.v[0])
+    }
+    pub(crate) fn covers(&self, other: &Self) -> bool {
+        let edge = self.edge(0).normalize_or_zero();
+        other.lowest(edge, self.v[1]) <= 0. && other.lowest(-edge, self.v[0]) <= 0.
+    }
+    pub(crate) fn front(&self) -> Option<V> {
+        self.ghosts
+            .map(|_| tangent_2d(self.edge(0)).normalize_or_zero())
     }
 
     fn edge(&self, i: usize) -> V {
@@ -457,7 +507,7 @@ pub(crate) fn patch(a: &Hull, b: &Hull, last: V) -> Patch {
                 let centre = o.v.iter().copied().fold(V::ZERO, |p, q| p + q) / o.v.len() as f32;
                 let d = s.edge(0);
                 let u = (centre - s.v[0]).dot(d) / d.length_squared();
-                if front.dot(centre - s.v[0]) < 0.
+                if front.dot(centre - s.v[0]) < 0. && !(last.dot(front * sign) > 0. && s.covers(o))
                     || (u < 0. && (centre - s.v[0]).dot(s.v[0] - prev) < 0.)
                     || (u > 1. && (centre - s.v[1]).dot(next - s.v[1]) > 0.)
                 {
@@ -539,11 +589,8 @@ pub(crate) fn patch(a: &Hull, b: &Hull, last: V) -> Patch {
     }
 }
 
-pub(crate) fn sweep_patch(a: &Hull, b: &Hull) -> Patch {
-    let p = patch(a, b, V::ZERO);
-    if p.count != 0 {
-        return p;
-    }
+pub(crate) fn sweep_patch(a: &Hull, b: &Hull, last: V) -> Patch {
+    let p = patch(a, b, last);
     for (segment, other, sign) in [(a, b, 1.), (b, a, -1.)] {
         if segment.ghosts.is_none() {
             continue;
@@ -551,7 +598,7 @@ pub(crate) fn sweep_patch(a: &Hull, b: &Hull) -> Patch {
         let edge = segment.edge(0).normalize_or_zero();
         let front = tangent_2d(edge);
         let centre = other.v.iter().copied().fold(V::ZERO, |p, q| p + q) / other.v.len() as f32;
-        if front.dot(centre - segment.v[0]) < 0. {
+        if -other.lowest(-front, segment.v[0]) < 0. && last.dot(front * sign) <= 0. {
             return p;
         }
         // The first and last actual endpoints remain finite. A ghost supplies
@@ -588,14 +635,23 @@ pub(crate) fn sweep_patch(a: &Hull, b: &Hull) -> Patch {
             (q - end).normalize_or_zero()
         };
         let ends = [toward(segment.v[0]), toward(segment.v[1])];
-        for axis in [edge, -edge, ends[0], ends[1]] {
-            if axis == V::ZERO {
+        for (i, axis) in [edge, -edge, ends[0], ends[1]].into_iter().enumerate() {
+            if axis == V::ZERO || i >= 2 && axis.dot(front) < 0. {
                 continue;
             }
             let sigma = gap(axis);
             if sigma > separation.1 {
                 separation = (axis, sigma);
             }
+        }
+        for i in 0..other.v.len() {
+            let n = tangent_2d(other.edge(i)).normalize_or_zero();
+            if n.dot(front) > 0. && gap(n) > separation.1 {
+                separation = (n, gap(n));
+            }
+        }
+        if p.count != 0 && (separation.0 == front || separation.1 <= 0.) {
+            return p;
         }
         return Patch {
             n: separation.0 * sign,
@@ -605,3 +661,7 @@ pub(crate) fn sweep_patch(a: &Hull, b: &Hull) -> Patch {
     }
     p
 }
+
+#[cfg(physics_sweep_progress)]
+#[path = "../tests/unit/progress_shapes.rs"]
+mod progress_shapes;

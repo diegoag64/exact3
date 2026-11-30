@@ -26,6 +26,7 @@ pub(crate) struct Proxy {
     /// The part's rolling resistance arm; zero where it has no row.
     pub rolling: f32,
     pub parts: Geometry,
+    pub source: Option<Box<Geometry>>,
     pub bound: Aabb,
     pub placed: Geometry,
     pub inputs: inputs::Inputs,
@@ -66,6 +67,7 @@ impl Proxy {
         };
         valid(check_finite(rolling)? >= 0., "rolling resistance")?;
         let mut parts = Geometry::read(collider, w, e, tables)?;
+        let source = (e != root).then(|| Box::new(parts.clone()));
         if e != root {
             // A compound child moves with its root alone (LLP 1188 D1).
             let target = w.get::<KinematicTarget>(e).is_some_and(|t| t.active != 0);
@@ -82,6 +84,7 @@ impl Proxy {
             material,
             rolling,
             parts,
+            source,
             bound: bounds(&[body.p], 0.),
             inputs: inputs::Inputs::read(w, e, root, local),
         })
@@ -169,6 +172,7 @@ pub(crate) struct Derived {
     pub adjacent: Vec<Vec<ManifoldKey>>,
     pub saved_pairs: Option<SavedPairs<ManifoldMeta2D>>,
     pub colliders: usize,
+    pub swept_colliders: usize,
     pub collider_keys: exact_game_core::PagedMap<EntityKey, ()>,
     pub joints: Joints,
     /// The joints as they were last read, whose endpoints a marked joint had
@@ -642,6 +646,8 @@ impl Derived {
                 if p.collider.is_some() {
                     prior_collider = Some(p.id);
                     self.colliders -= 1;
+                    self.swept_colliders -=
+                        usize::from(p.body.rigid.ccd_mode & !NO_SLEEP == CcdMode::SWEPT);
                 }
             }
             let Some((e, root, local)) = entity(id)
@@ -684,6 +690,8 @@ impl Derived {
             }
             if p.collider.is_some() {
                 self.colliders += 1;
+                self.swept_colliders +=
+                    usize::from(p.body.rigid.ccd_mode & !NO_SLEEP == CcdMode::SWEPT);
             }
             let collider = p.collider.map(|_| p.id);
             if collider != prior_collider {

@@ -4,7 +4,7 @@
 //! a substep, lever arms from none to long, in both senses. The time the sweep
 //! certifies is sampled densely against the authored geometry: no sample may
 //! overlap. A pair whose motion first separates it must be certified some turn.
-use super::witness::{solid_separation, Part};
+use super::witness::{Part, solid_separation};
 use super::*;
 
 const SAMPLES: usize = 8_192;
@@ -242,8 +242,7 @@ fn no_certified_time_overlaps_and_separating_pairs_turn() {
         found.len(),
         held.len()
     );
-    // Declared in `awaited.toml` (`turning.spatial_touching_hold`).
-    assert!(held.len() <= 3, "{} separating pairs were held", held.len());
+    assert!(held.is_empty(), "{} separating pairs were held", held.len());
     assert!(
         compared * 10 >= cases.len() * 9,
         "only {compared} cases were compared"
@@ -304,4 +303,27 @@ fn a_full_turn_does_not_pass_through_a_stationary_core() {
         o.overlap,
         o.certified
     );
+}
+
+#[test]
+fn separated_fast_rotors_keep_their_whole_flight() {
+    let h = 1. / 240.;
+    let mut sim = scene();
+    sim.edit(|w| {
+        no_gravity(w);
+        let a = spawn(w, Shaped::Box, Vec3::ZERO, 0.);
+        let b = spawn(w, Shaped::Thin, Vec3::new(0.2, 0., 0.), 0.);
+        place(w, b, Vec3::new(0., 4., 0.));
+        let key = w.capability::<Physics3D>().key;
+        let mut d = Derived::default();
+        d.refresh(w, &key, &mut Vec::new(), false).unwrap();
+        let mut bodies = [d.get(a.index).unwrap().body, d.get(b.index).unwrap().body];
+        bodies[0].spin = Vec3::new(18_000., 32_000., -2_000.);
+        bodies[1].spin = Vec3::new(-8_000., 5_000., 10_000.);
+        bodies[1].v = Vec3::new(900., 1_200., -300.);
+        // Their centres separate on Y from four units apart. Even opposite
+        // extremities of the rotating boxes cannot close that gap.
+        let constrained = crate::ccd::certify(&d, bodies, (a, b), h).unwrap();
+        assert!(constrained.is_none(), "{constrained:?}");
+    });
 }

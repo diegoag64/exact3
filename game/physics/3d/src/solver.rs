@@ -197,11 +197,24 @@ impl SolverScratch {
         // A retried attempt reports what it applies, not what the abandoned
         // one did.
         #[cfg(test)]
-        self.ccd.responses.clear();
+        {
+            self.ccd.responses.clear();
+            self.ccd.audit.clamps.clear();
+            self.ccd.audit.redirections.clear();
+        }
         if let Some(pushes) = &mut self.pushes {
             pushes.clear();
         }
         self.ccd.pushed = self.pushes.as_ref().map(|_| Vec::new());
+        #[cfg(test)]
+        {
+            if let Some(c) = &mut self.ccd.audit.record {
+                c.retry();
+            }
+            self.ccd.audit.cost.reset(self.ccd.audit.counts[0]);
+        }
+        #[cfg(physics_sweep_progress)]
+        self.ccd.progress.reset();
         self.ccd.discovered.clear();
         self.ccd.clamped = 0;
     }
@@ -462,6 +475,7 @@ impl SolverScratch {
                 profile_end!(bounce, self.profile, "bounce", sub, 0, bounced);
             }
             // A watched step reports each substep's positive normal impulses.
+            self.ccd.relax_held_supports(b, rows);
             if let Some(pushes) = &mut self.pushes {
                 record_pushes(pushes, rows);
             }

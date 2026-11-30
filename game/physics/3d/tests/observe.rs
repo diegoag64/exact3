@@ -379,6 +379,19 @@ fn scratch_edge(build: &dyn Fn(&mut World)) -> u32 {
 }
 
 #[test]
+fn an_exhausted_fast_turn_completes_and_reloads_at_the_same_pose() {
+    let mut live = sim();
+    live.edit(|w| {
+        generated(w, 39);
+    });
+    live.step(1);
+    let mut loaded = Sim::load::<Observed>(&live.save()).unwrap();
+    live.step(1);
+    loaded.step(1);
+    assert_eq!(live.save(), loaded.save());
+}
+
+#[test]
 #[ignore = "prints the observation of two builds for comparison"]
 fn observe_worlds() {
     let seeds: u64 = std::env::var("PHYSICS_OBSERVE_SEEDS")

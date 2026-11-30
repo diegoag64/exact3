@@ -136,7 +136,13 @@ fn both_redirected_paths_reach_the_middle() {
 #[test]
 fn slow_contact_with_a_clamped_blocker() {
     let mut failures = Vec::new();
-    for (rate, incoming) in [(0., 0.), (0.1, -0.08), (0.1, 0.)] {
+    for (rate, incoming, tangent) in [
+        (0., 0., 5.),
+        (0.1, -0.08, 0.),
+        (0.1, 0., 0.),
+        (0.1, 0., -5.),
+        (0.1, 0., 5.),
+    ] {
         let mut sim = scene();
         let e = sim.edit(|w| {
             configure(w, 0.05);
@@ -178,7 +184,7 @@ fn slow_contact_with_a_clamped_blocker() {
                     radius: 0.25,
                     half_height: 0.003,
                 },
-                [0.02, 5.],
+                [0.02, tangent],
             );
             spin(w, blocker, 4.);
             mover(w, [-0.84, 0.], circle(0.25), [0.5, incoming])
@@ -190,13 +196,21 @@ fn slow_contact_with_a_clamped_blocker() {
         // The contact is at most the blocker's centre offset plus its
         // radius, core half-length and normal travel from the carrier pivot.
         let surface = rate * (0.33 + 0.25 + 0.003 + 0.02 * 0.05);
-        let bound = if incoming == 0. {
-            surface
+        // The blocker retains its free tangent when the moving face
+        // arrests its normal motion. Friction can transfer that tangent.
+        let driven = rate != 0. && tangent != 0.;
+        let bound = if driven {
+            tangent.abs() + surface
         } else {
-            incoming.abs()
+            incoming.abs().max(surface)
         };
-        println!("carrier {rate} incoming {incoming} outgoing {speed}, bound {bound}, {hits} impacts, {clamps} clamps");
-        if hits == 0 || clamps == 0 || speed.abs() > bound + 1e-5 || rate > 0. && speed > 1e-5 {
+        let wrong_direction = if driven {
+            tangent * speed <= 0.
+        } else {
+            rate > 0. && speed > 1e-5
+        };
+        println!("carrier {rate} tangent {tangent} incoming {incoming} outgoing {speed}, bound {bound}, {hits} impacts, {clamps} clamps");
+        if hits == 0 || clamps == 0 || speed.abs() > bound + 1e-5 || wrong_direction {
             failures.push((rate, speed, hits, clamps));
         }
     }
@@ -358,4 +372,21 @@ fn a_capsule_frozen_or_launched_at_the_angle_change_is_refused() {
             Err(reason)
         );
     }
+}
+
+#[test]
+fn a_second_plane_that_stops_the_root_also_stops_its_velocity() {
+    let mut sim = scene();
+    let ball = sim.edit(|w| {
+        configure(w, 0.25);
+        w.resource_mut::<Limits>().max_ccd_advances = 0;
+        body(w, -0.1, 0., MotionKind::STATIC, block(0.1, 2.));
+        body(w, 0., -0.1, MotionKind::STATIC, block(2., 0.1));
+        mover(w, [0.3, 0.4], circle(0.1), [-2., -4.])
+    });
+    sim.step(1);
+    let at = position(&sim, ball);
+    assert!((at.x - 0.1).abs() < 0.005 && (at.y - 0.1).abs() < 0.005);
+    let v = sim.world().require::<Speed>(ball).linear;
+    assert!(v.into_iter().all(|x| x == 0.), "{v:?}");
 }

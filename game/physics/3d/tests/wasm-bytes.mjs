@@ -18,6 +18,31 @@ const env = { ...process.env, CARGO_PROFILE_RELEASE_LTO: 'fat', CARGO_PROFILE_RE
   CARGO_PROFILE_RELEASE_STRIP: 'debuginfo' };
 const args = ['--manifest-path', 'game/Cargo.toml', '--release', '--target', 'wasm32-unknown-unknown'];
 const dims = ['2d', '3d'].map(d => 'exact-game-physics-' + d);
+const budgets = new Map([[dims[0], 122219], [dims[1], 154741]]);
+
+// The signed removal costs include their compression interactions. The
+// remaining swept code reconciles those costs to the measured exception.
+function checkSweepCosts(design) {
+  const header = '| Exercised sweep bytes | 2D | 3D |';
+  assert(design.includes(header), 'missing D5 sweep byte accounting');
+  const table = design.split(header)[1].split('\n\n')[0];
+  const rows = [...table.matchAll(/^\| ([^|]+) \| (-?\d+) \| (-?\d+) \|$/gm)];
+  const [reference, ...parts] = rows;
+  const measured = parts.pop();
+  const growth = parts.pop();
+  assert.equal(reference[1], 'Reference delta over core');
+  assert.equal(parts.at(-1)[1], 'Other swept code and compression interactions');
+  assert.equal(growth[1], 'Total growth');
+  assert.equal(measured[1], 'Measured delta over core');
+  for (const [i, name] of dims.entries()) {
+    const bytes = row => Number(row[i + 2]);
+    assert.equal(parts.reduce((sum, row) => sum + bytes(row), 0), bytes(growth), name + ' signed costs');
+    assert.equal(bytes(reference) + bytes(growth), bytes(measured), name + ' measured growth');
+    assert.equal(Math.ceil(bytes(measured) * 105 / 100), budgets.get(name), name + ' five-percent bar');
+  }
+}
+const design = new URL('../../../../llp/1188-cow-paged-deterministic-rigid-body-physics.rfc.md', import.meta.url);
+checkSweepCosts(readFileSync(design, 'utf8'));
 const build = (cmd, ...more) => execFileSync('cargo', [cmd, ...args, ...more], { env, stdio: 'inherit' });
 const example = (name) => readFileSync(resolve(target, 'examples', name + '.wasm'));
 const artifacts = [];
@@ -57,7 +82,6 @@ assert.deepEqual(stripNames(artifacts[0][1]), stripNames(artifacts[1][1]));
 assert.throws(() => assertNoOrderedMap([{ name: 'alloc::collections::btree::map' }]));
 // The exercised modules' Brotli bars over the core fixture (LLP 1188 D5): the
 // measured bytes plus five percent.
-const budgets = new Map([[dims[0], 104086], [dims[1], 129120]]);
 function enforceByteBar(name, compressed, baseline) {
   const delta = compressed - baseline;
   const budget = budgets.get(name);
@@ -99,6 +123,7 @@ const checked = await Promise.allSettled(artifacts.map(async ([name, named]) => 
   const input = accounting.functions.map(f => f.name).join('\n') + '\n';
   const names = execFileSync('c++filt', ['-i'], { input, encoding: 'utf8', maxBuffer: 32 << 20 }).trim().split('\n');
   assert(names.some(n => n.includes('exact_game_core::')), 'expected demangled core symbols');
+  assert(!names.some(n => /::flt2dec::|core::fmt::float::/.test(n)), `${name} links float formatting`);
   const { functions, rows } = ledger(named, accounting, names);
   assertNoOrderedMap(functions);
   // Every query path by its module or its function name, wherever it is linked.

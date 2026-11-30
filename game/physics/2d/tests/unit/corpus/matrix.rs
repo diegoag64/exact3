@@ -35,6 +35,7 @@ pub(crate) enum Seed {
     None,
     /// The swept pair is left speculative: a step without sweeps.
     SkipSweep,
+    DistantRedirect,
     /// The moving body ends where the other is.
     Overlap,
     /// Both bodies end where their free paths take them: no response at all.
@@ -117,6 +118,7 @@ pub(crate) struct Sample {
     pub rows: Vec<Vec<u8>>,
     pub verdict: Verdict,
     pub clamps: u64,
+    pub later_planes: u64,
     pub impacts: usize,
 }
 
@@ -261,7 +263,7 @@ pub(crate) fn sample(case: Case, reverse: bool, seed: Seed) -> Sample {
                     angular,
                     offset,
                     active,
-                    swept: seed != Seed::SkipSweep,
+                    swept: !matches!(seed, Seed::SkipSweep | Seed::DistantRedirect),
                     children: children[i],
                     asleep: false,
                 },
@@ -307,14 +309,28 @@ pub(crate) fn sample(case: Case, reverse: bool, seed: Seed) -> Sample {
         }
         _ => {}
     }
-    let hits = hits_of(&mut sim);
+    let mut hits = hits_of(&mut sim);
+    if seed == Seed::DistantRedirect {
+        hits.push(Hit {
+            low: ends[0],
+            high: ends[1],
+            toi: 0.,
+            redirected: true,
+        });
+    }
     let clamps = clamps_of(&sim);
+    let later_planes = sim.edit(|w| {
+        let audit = &w.capability::<Physics2D>().state.2.ccd.audit;
+        assert_eq!(audit.clamps.len() as u64, clamps);
+        audit.later_planes()
+    });
     let verdict = judge(&tracked, &before, &after, &hits, PLANAR, H);
     Sample {
         hash: sim.hash(),
         rows: bystanders.iter().map(|&e| rows_of(&sim, e)).collect(),
         verdict,
         clamps,
+        later_planes,
         impacts: hits.len(),
     }
 }
@@ -346,7 +362,7 @@ pub(crate) fn violations(case: Case, seed: Seed, alone: &[Vec<u8>]) -> [bool; 6]
         got.verdict.penetration > SLOP + 1e-5,
         !got.verdict.crossing.is_empty(),
         !got.verdict.unanswered.is_empty(),
-        got.clamps > affected,
+        got.clamps > affected + got.later_planes,
         got.rows != alone,
         got.hash != permuted.hash,
     ]
@@ -445,6 +461,7 @@ fn seeded_properties() {
     refused(solid, Seed::Overlap, Check::Penetration);
     refused(head_on, Seed::Unanswered, Check::Crossing);
     refused(head_on, Seed::SkipSweep, Check::Response);
+    refused(head_on, Seed::DistantRedirect, Check::Response);
     refused(surface, Seed::OffCentre, Check::Penetration);
     refused(tilted, Seed::Tilted, Check::Penetration);
     refused(solid, Seed::QuietCounter, Check::Island);

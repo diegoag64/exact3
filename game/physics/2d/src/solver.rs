@@ -48,7 +48,7 @@ pub(crate) struct SolverScratch {
     pub seed_skip_row: bool,
     pub ccd: ccd::Drift,
 }
-pub(crate) type Sweep = (ManifoldKey, [usize; 2], f32, ccd::Support);
+pub(crate) type Sweep = (ManifoldKey, [usize; 2], f32, V, ccd::Support);
 
 /// A contact's rolling resistance (LLP 1188 D2), kept beside its row only in a
 /// world that registers the column: the arm, and the angular impulse it holds
@@ -174,6 +174,12 @@ pub(crate) struct Row {
     pub responded: [bool; 2],
 }
 impl Row {
+    /// A solved support can transmit the normal impulse of a simultaneous hold.
+    pub(crate) fn bears_load(&self) -> bool {
+        self.touching
+            && (0..self.count)
+                .any(|i| array(self.j)[i] > 0. && array(self.geometric_gap)[i] <= self.depth)
+    }
     pub fn width(&self) -> u64 {
         self.count as u64 * (1 + u64::from(self.joint.is_none()))
     }
@@ -466,11 +472,24 @@ impl SolverScratch {
         // A retried attempt reports what it applies, not what the abandoned
         // one did.
         #[cfg(test)]
-        self.ccd.responses.clear();
+        {
+            self.ccd.responses.clear();
+            self.ccd.audit.clamps.clear();
+            self.ccd.audit.redirections.clear();
+        }
         if let Some(pushes) = &mut self.pushes {
             pushes.clear();
         }
         self.ccd.pushed = self.pushes.as_ref().map(|_| Vec::new());
+        #[cfg(test)]
+        {
+            if let Some(c) = &mut self.ccd.audit.record {
+                c.retry();
+            }
+            self.ccd.audit.cost.reset(self.ccd.audit.counts[0]);
+        }
+        #[cfg(physics_sweep_progress)]
+        self.ccd.progress.reset();
         self.ccd.discovered.clear();
         self.ccd.clamped = 0;
     }
@@ -665,6 +684,7 @@ impl SolverScratch {
                 });
                 profile_end!(bounce, self.profile, "bounce", sub, 0, bounced);
             }
+            self.ccd.relax_held_supports(b, &self.rows);
             // A watched step reports each substep's positive normal impulses.
             if let Some(pushes) = &mut self.pushes {
                 record_pushes(pushes, &self.rows);

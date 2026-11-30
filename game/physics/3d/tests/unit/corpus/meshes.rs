@@ -19,13 +19,18 @@ fn quad(v: &mut Vec<Vec3>, t: &mut Vec<[u32; 3]>, corners: [Vec3; 4]) {
     t.push([a, c, d]);
 }
 
-/// A static mesh body from quads, each wound counterclockwise seen from its
-/// front, with the triangles as the witness's parts.
-fn mesh(w: &mut World, quads: &[[Vec3; 4]], hulls: Vec<ConvexHull3D>) -> Tracked {
+pub(crate) fn quad_table(quads: &[[Vec3; 4]]) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     let (mut v, mut t) = (vec![], vec![]);
     for &q in quads {
         quad(&mut v, &mut t, q);
     }
+    (v, t)
+}
+
+/// A static mesh body from quads, each wound counterclockwise seen from its
+/// front, with the triangles as the witness's parts.
+fn mesh(w: &mut World, quads: &[[Vec3; 4]], hulls: Vec<ConvexHull3D>) -> Tracked {
+    let (v, t) = quad_table(quads);
     let parts = t
         .iter()
         .map(|tri| witness::Part::triangle(tri.map(|i| v[i as usize])))
@@ -399,20 +404,24 @@ fn scheduled_sweeps_are_charged_to_scratch() {
     }
 }
 
+pub(crate) fn region_quads(cells: usize) -> Vec<[Vec3; 4]> {
+    let half = cells as f32 * 0.25;
+    (0..cells * cells)
+        .map(|k| {
+            let (i, j) = ((k % cells) as f32, (k / cells) as f32);
+            let x = [i * 0.5 - half, i * 0.5 - half + 0.5];
+            floor_quad(x, [j * 0.5 - half, j * 0.5 - half + 0.5], 0.)
+        })
+        .collect()
+}
+
 /// Region bounds a ball's sweep evaluates over a coplanar floor of
 /// `cells` by `cells` squares of side 0.5, and the floor's triangle count.
 fn region_visits(cells: usize, unbounded: bool) -> (u64, usize) {
     let mut sim = scene();
     sim.edit(|w| {
         configure(w);
-        let half = cells as f32 * 0.25;
-        let quads: Vec<[Vec3; 4]> = (0..cells * cells)
-            .map(|k| {
-                let (i, j) = ((k % cells) as f32, (k / cells) as f32);
-                let x = [i * 0.5 - half, i * 0.5 - half + 0.5];
-                floor_quad(x, [j * 0.5 - half, j * 0.5 - half + 0.5], 0.)
-            })
-            .collect();
+        let quads = region_quads(cells);
         mesh(w, &quads, vec![]);
         let ball = track(
             w,

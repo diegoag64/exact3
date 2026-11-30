@@ -35,6 +35,7 @@ pub(crate) enum Seed {
     None,
     /// The swept pair is left speculative: a step without sweeps.
     SkipSweep,
+    DistantRedirect,
     /// The moving body ends where the other is.
     Overlap,
     /// Both bodies end where their free paths take them: no response at all.
@@ -119,6 +120,7 @@ pub(crate) struct Sample {
     pub rows: Vec<Vec<u8>>,
     pub verdict: Verdict,
     pub clamps: u64,
+    pub later_planes: u64,
     pub impacts: usize,
 }
 
@@ -261,7 +263,7 @@ pub(crate) fn sample(case: Case, reverse: bool, seed: Seed) -> Sample {
                     angular,
                     offset,
                     active,
-                    swept: seed != Seed::SkipSweep,
+                    swept: !matches!(seed, Seed::SkipSweep | Seed::DistantRedirect),
                     child: children[i],
                     asleep: false,
                 },
@@ -315,14 +317,28 @@ pub(crate) fn sample(case: Case, reverse: bool, seed: Seed) -> Sample {
         }
         _ => {}
     }
-    let hits = hits_of(&mut sim);
+    let mut hits = hits_of(&mut sim);
+    if seed == Seed::DistantRedirect {
+        hits.push(Hit {
+            low: ends[0],
+            high: ends[1],
+            toi: 0.,
+            redirected: true,
+        });
+    }
     let clamps = clamps_of(&sim);
+    let later_planes = sim.edit(|w| {
+        let audit = &w.capability::<Physics3D>().state.2.ccd.audit;
+        assert_eq!(audit.clamps.len() as u64, clamps);
+        audit.later_planes()
+    });
     let verdict = judge(&tracked, &before, &after, &hits, PLANAR, H);
     Sample {
         hash: sim.hash(),
         rows: bystanders.iter().map(|&e| rows_of(&sim, e)).collect(),
         verdict,
         clamps,
+        later_planes,
         impacts: hits.len(),
     }
 }
@@ -342,9 +358,59 @@ pub(crate) fn isolated() -> Vec<Vec<u8>> {
     bystanders.iter().map(|&e| rows_of(&sim, e)).collect()
 }
 
+/// The eight tetrahedron shots against one triangle, in either part order.
+/// Each triple is redirect fraction, finite separation, first sampled meeting.
+fn corner_pin(case: Case) -> Option<[f32; 3]> {
+    const PINS: [[f32; 3]; 8] = [
+        [0.58215415, 0.012189567, 0.609375],
+        [0.5723771, 0.009479523, 0.59375],
+        [0.52141875, 0.012509763, 0.546875],
+        [0.47940287, 0.01674056, 0.5078125],
+        [0.4505433, 0.024499059, 0.484375],
+        [0.58168614, 0.013770342, 0.609375],
+        [0.5286763, 0.016245008, 0.5625],
+        [0.48680225, 0.020966351, 0.515625],
+    ];
+    match (case.kinds, case.motion) {
+        ([Kind::Mesh, Kind::PointHull] | [Kind::PointHull, Kind::Mesh], Motion::Corner) => {
+            PINS.get(case.seed as usize).copied()
+        }
+        _ => None,
+    }
+}
+
+fn response_changed(verdict: &Verdict, pin: Option<[f32; 3]>) -> bool {
+    match pin {
+        Some(reading) => verdict.unanswered.len() != 1 || verdict.early_redirects != [reading],
+        None => !verdict.unanswered.is_empty(),
+    }
+}
+
+#[test]
+fn corner_pins_detect_a_changed_or_missing_redirect() {
+    let pin = corner_pin(Case {
+        kinds: [Kind::Mesh, Kind::PointHull],
+        motion: Motion::Corner,
+        seed: 0,
+    });
+    let mut reading = Verdict::default();
+    assert!(response_changed(&reading, pin));
+    reading.unanswered.push("meeting".into());
+    reading.early_redirects.push(pin.unwrap());
+    assert!(!response_changed(&reading, pin));
+    assert!(response_changed(&reading, None));
+    reading.early_redirects[0][1] = reading.early_redirects[0][1].next_up();
+    assert!(response_changed(&reading, pin));
+}
+
 pub(crate) fn violations(case: Case, seed: Seed, alone: &[Vec<u8>]) -> [bool; 6] {
     let got = sample(case, false, seed);
     let permuted = sample(case, true, seed);
+    let pin = if seed == Seed::None {
+        corner_pin(case)
+    } else {
+        None
+    };
     let affected = if case.kinds.iter().any(|k| k.surface()) {
         1
     } else {
@@ -353,8 +419,8 @@ pub(crate) fn violations(case: Case, seed: Seed, alone: &[Vec<u8>]) -> [bool; 6]
     [
         got.verdict.penetration > SLOP + 1e-5,
         !got.verdict.crossing.is_empty(),
-        !got.verdict.unanswered.is_empty(),
-        got.clamps > affected,
+        response_changed(&got.verdict, pin) || response_changed(&permuted.verdict, pin),
+        got.clamps > affected + got.later_planes,
         got.rows != alone,
         got.hash != permuted.hash,
     ]
@@ -395,6 +461,10 @@ fn generated_pairs() {
     let mut failures = BTreeMap::new();
     let mut by_check = BTreeMap::new();
     let cases = kinds_of(&KINDS, &KINDS, 8);
+    assert_eq!(
+        cases.iter().filter(|c| corner_pin(**c).is_some()).count(),
+        16
+    );
     let mut known = 0;
     for &case in &cases {
         let got = sample(case, false, Seed::None);
@@ -453,6 +523,7 @@ fn seeded_properties() {
     refused(solid, Seed::Overlap, Check::Penetration);
     refused(head_on, Seed::Unanswered, Check::Crossing);
     refused(head_on, Seed::SkipSweep, Check::Response);
+    refused(head_on, Seed::DistantRedirect, Check::Response);
     refused(surface, Seed::OffCentre, Check::Penetration);
     refused(tilted, Seed::Tilted, Check::Penetration);
     refused(solid, Seed::QuietCounter, Check::Island);
@@ -522,6 +593,10 @@ fn added_hulls_are_never_crossed_on_generated_sweeps() {
                 .any(|k| matches!(k, Kind::Prism | Kind::PointHull))
         })
         .collect();
+    assert_eq!(
+        cases.iter().filter(|c| corner_pin(**c).is_some()).count(),
+        16
+    );
     let (mut failures, mut seeded, mut known) = (Vec::new(), 0, 0);
     for &case in &cases {
         known += sample(case, false, Seed::None).verdict.known;

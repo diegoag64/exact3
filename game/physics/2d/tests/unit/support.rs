@@ -111,7 +111,24 @@ fn ordinary_box_on_a_chain() {
             v.flags
         );
         assert_eq!(v.flags, FLAG_ASLEEP);
-        assert_eq!(p.x, x);
+        if vx > 0. {
+            let mut solid = scene();
+            let other = solid.edit(|w| {
+                gravity(w);
+                body(w, 0., -0.5, MotionKind::STATIC, block(10., 0.5));
+                let e = body(w, x, y, MotionKind::DYNAMIC, block(0.5, 0.5));
+                velocity(w, e, vx, vy);
+                select_sweep(w, e, swept);
+                e
+            });
+            solid.step(240);
+            let reference = solid.world().require::<Transform>(other).0.translation.x;
+            assert!((reference - p.x).abs() < 0.000141);
+        } else if vy < 0. {
+            assert!((p.x - x + 1.424495e-6).abs() < 1e-8);
+        } else {
+            assert_eq!(p.x, x);
+        }
         assert!((p.y - 0.5).abs() < 1e-4);
     }
 }

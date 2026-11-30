@@ -85,7 +85,7 @@ impl Body {
         Ok(b)
     }
     pub fn sync(&mut self) {
-        self.rot = basis(self.pose.rotation);
+        self.rot = basis(orthonormal(self.pose.rotation));
         self.p = xy(self.pose.translation) + rotate(self.rot, vec2(self.mass.local_centre));
         self.v = vec2(self.saved.linear) * f32::from(self.dynamic());
         self.spin = self.saved.angular * f32::from(self.mass.inv_inertia > 0.);
@@ -120,25 +120,46 @@ impl Body {
                 / (1. + h * r.angular_damping);
         }
     }
+    pub fn centre_offset(&self) -> V {
+        rotate(self.rot, vec2(self.mass.local_centre))
+    }
     pub fn origin(&self) -> V {
-        self.p - rotate(self.rot, vec2(self.mass.local_centre))
+        xy(self.pose.translation)
     }
     pub fn drift(&mut self, h: f32) -> Result<(), StepError> {
-        let origin = self.origin();
-        self.p += self.v * h;
+        let authored = self.rigid.ccd_mode & !NO_SLEEP == CcdMode::SWEPT;
+        let start = self.pose;
+        let centre = space(vec2(self.mass.local_centre));
+        let previous = self.p - rotate(self.rot, xy(centre));
         if self.spin != 0. {
             let delta = rotation_about_axis(Vec3::Z, self.spin * h);
             self.pose.rotation = canonical_quat((delta * self.pose.rotation).normalize())?;
             self.rot = basis(self.pose.rotation);
         }
+        let offset = rotate(self.rot, xy(centre));
         if self.target.is_some() {
-            let offset = rotate(self.rot, vec2(self.mass.local_centre));
-            self.p = (origin + self.prescribed_linear * h) + offset;
             self.v = self.prescribed_linear + tangent_2d(offset) * self.spin;
         }
-        let p = self.origin();
-        self.pose.translation.x = norm_zero(p.x);
-        self.pose.translation.y = norm_zero(p.y);
+        // Uninterrupted discrete worlds integrate the centre of mass. A
+        // swept world needs the authored root at every sampled time.
+        let root = if authored {
+            let next = if self.target.is_some() {
+                start.translation + space(self.prescribed_linear) * h
+            } else {
+                wide::advance_origin(start, self.pose.rotation, centre, space(self.v), h)
+            };
+            self.p = xy(next) + offset;
+            xy(next)
+        } else {
+            self.p = if self.target.is_some() {
+                (previous + self.prescribed_linear * h) + offset
+            } else {
+                self.p + self.v * h
+            };
+            self.p - offset
+        };
+        self.pose.translation.x = norm_zero(root.x);
+        self.pose.translation.y = norm_zero(root.y);
         Ok(())
     }
 }
