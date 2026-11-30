@@ -907,11 +907,11 @@ web-fixture/requests/resource.contract	ordered	unit
 web-fixture/requests/resource.contract	duplicate	unit
 web-fixture/requests/resource.contract	missing	unit
 web-fixture/requests/resource.contract	never	unit
-web-fixture/requests/reuse.contract	reused-route	differs
-web-fixture/requests/reuse.contract	overlap	differs
-web-fixture/requests/reuse.contract	late-route	differs
-web-fixture/requests/reuse.contract	reversed	differs
-web-fixture/requests/reuse.contract	never	differs
+web-fixture/requests/reuse.contract	reused-route	summed node 1 height +1.40 units over 11 measured texts, a unit a measured text
+web-fixture/requests/reuse.contract	overlap	summed node 1 height +1.40 units over 11 measured texts, a unit a measured text
+web-fixture/requests/reuse.contract	late-route	summed node 1 height +1.40 units over 11 measured texts, a unit a measured text
+web-fixture/requests/reuse.contract	reversed	summed node 1 height +1.40 units over 11 measured texts, a unit a measured text
+web-fixture/requests/reuse.contract	never	summed node 1 height +1.40 units over 11 measured texts, a unit a measured text
 web-fixture/routes/gates/app	ordered	unit
 web-fixture/routes/gates/app	reversed	unit
 web-fixture/routes/gates/app	interleaved	unit
@@ -924,10 +924,10 @@ web-fixture/routes/gates/boolean.contract	interleaved	unit
 web-fixture/routes/gates/boolean.contract	late-reader	unit
 web-fixture/routes/gates/boolean.contract	late-route	unit
 web-fixture/routes/gates/boolean.contract	never	unit
-web-fixture/tabs/app	ordered	differs
-web-fixture/tabs/app	late-route	differs
-web-fixture/tabs/app	reversed	differs
-web-fixture/tabs/app	never	differs
+web-fixture/tabs/app	ordered	summed node 1 height +2.00 units over 10 measured texts, a unit a measured text
+web-fixture/tabs/app	late-route	summed node 1 height +2.00 units over 10 measured texts, a unit a measured text
+web-fixture/tabs/app	reversed	summed node 1 height +2.00 units over 10 measured texts, a unit a measured text
+web-fixture/tabs/app	never	summed node 1 height +2.00 units over 10 measured texts, a unit a measured text
 web-fixture/turn-shop/app	save-on-search	unit
 web-fixture/turn-shop/app	supersede-save	unit
 web-fixture/turn-shop/app	save-failed	unit

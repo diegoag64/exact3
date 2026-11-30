@@ -12,6 +12,8 @@ mod hostile;
 mod plans;
 #[path = "replies/strict.rs"]
 mod strict;
+#[path = "replies/summed.rs"]
+mod summed;
 
 #[derive(Clone, Debug)]
 enum Input {
@@ -484,12 +486,32 @@ fn compare_releases(run: &mut Run, step: &str, a: &[Release], b: &[Release]) {
 }
 
 fn compare(run: &mut Run, step: &str, a: Receipt, b: Receipt) {
+    compare_as(run, step, a, b, false);
+}
+
+/// Where `explained`, as the reply matrix records it, a summed difference stands only
+/// where the test finds the texts that sum to it; a scroll offset stacks none.
+fn compare_as(run: &mut Run, step: &str, a: Receipt, b: Receipt, explained: bool) {
     run.compare(step, "verdict", a.outcome, b.outcome);
     run.compare(step, "carrier order", a.carrier_order, b.carrier_order);
     compare_releases(run, step, &a.releases, &b.releases);
     run.compare(step, "cancelled tickets", a.cancelled, b.cancelled);
     let mut d = classify::classify(&a.scene, &b.scene);
+    let sums = d
+        .summed
+        .take_if(|_| explained)
+        .map(|_| summed::explain(&a.scene.scene, &b.scene.scene));
     run.journal(step, a.turns, b.turns, &mut d);
+    if let Some(scroll) = d.summed.take_if(|_| explained) {
+        d.other.get_or_insert(scroll);
+    }
+    match sums {
+        Some(Ok(sums)) => d.summed = sums.first().map(summed::Sum::detail),
+        Some(Err(reason)) => {
+            d.other.get_or_insert(reason);
+        }
+        None => {}
+    }
     run.found(step, d);
     run.compare(step, "revision", a.revision, b.revision);
     run.compare(step, "later read", a.texts, b.texts);
@@ -981,7 +1003,7 @@ fn run_schedule<E: Engine + Deadlines>(
             Some((index, reply, replay)) => actual.deliver(index, reply, replay),
             None => actual.receipt(input),
         };
-        compare(&mut run, &step, seeding.receipt(receipt), expected);
+        compare_as(&mut run, &step, seeding.receipt(receipt), expected, true);
     };
     for input in inputs {
         if let Input::Drain(reverse, answer) = input {
@@ -1001,6 +1023,9 @@ fn run_schedule<E: Engine + Deadlines>(
     }
     if !against_core {
         return Ran::Summary(controller.join(" | "));
+    }
+    if let (None, Some(sum)) = (&run.other, &run.summed) {
+        return Ran::Class("summed", Some(sum.clone()));
     }
     let class = ["equal", "unit", "differs", "refused"][run.class()];
     Ran::Class(class, run.other.or(run.summed))
@@ -1075,9 +1100,16 @@ fn matrix(against_core: bool) {
                 }
                 Ran::Class(class, detail) => {
                     *totals.entry(class.into()).or_default() += 1;
-                    if let Some(detail) = detail {
-                        println!("{}\t{label}\tdiffers\t{detail}", fixture.name);
+                    if let Some(detail) = &detail {
+                        println!("{}\t{label}\t{class}\t{detail}", fixture.name);
                     }
+                    // A summed case is recorded with the coordinate and its units.
+                    let class = match (class, detail) {
+                        ("summed", Some(detail)) => {
+                            format!("summed {}", detail.rsplit('\t').next().unwrap())
+                        }
+                        (class, _) => class.into(),
+                    };
                     ledger.push_str(&format!("{}\t{label}\t{class}\n", fixture.name));
                 }
             }
