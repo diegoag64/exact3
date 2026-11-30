@@ -297,7 +297,7 @@ fn step(client: &Client, host: &str, record: Record) -> Done {
         .collect();
     let mut position = None;
     let mut now_ms = None;
-    let mut commit_refusal = None;
+    let mut reply_refusal = None;
     let reply_ticket = match &record {
         Record::Reply { capability, .. } => Some(capability.ticket),
         _ => None,
@@ -323,12 +323,16 @@ fn step(client: &Client, host: &str, record: Record) -> Done {
             return Err(reply_owner_refused(reply_ticket.unwrap(), Some(host)));
         }
         Hosted::Replied(v) if !v.delivered() => return Err(engine_refused("the answer", v)),
-        Hosted::Replied(Verdict::CommitRefused) => {
-            commit_refusal = Some(None);
+        Hosted::Replied(v @ (Verdict::CommitRefused | Verdict::ReplyRefused)) => {
+            reply_refusal = Some((v, None));
             None
         }
         Hosted::ReplyCommitRefused { cause } => {
-            commit_refusal = Some(Some(cause));
+            reply_refusal = Some((Verdict::CommitRefused, Some(cause)));
+            None
+        }
+        Hosted::ReplyRefused { cause } => {
+            reply_refusal = Some((Verdict::ReplyRefused, Some(cause)));
             None
         }
         _ => None,
@@ -343,8 +347,8 @@ fn step(client: &Client, host: &str, record: Record) -> Done {
         return Err(internal("the host answered another kind"));
     };
     let mut done = settled(client, url, released, cancelled);
-    if let Some(cause) = commit_refusal {
-        report_commit_refusal(&mut done, cause.as_deref());
+    if let Some((verdict, cause)) = reply_refusal {
+        report_reply_refusal(&mut done, verdict, cause.as_deref());
     }
     if let Some(p) = position {
         done.result["position"] = json!(p);
@@ -436,9 +440,13 @@ fn settle(client: &Client, from: u64, delivered_reply: Option<Ticket>) -> Done {
     Ok(settled(client, url, released, cancelled))
 }
 
-fn report_commit_refusal(outcome: &mut Outcome, cause: Option<&str>) {
-    outcome.result["commit"] = json!({ "verdict": Verdict::CommitRefused });
-    outcome.text.push_str("Commit refused");
+fn report_reply_refusal(outcome: &mut Outcome, verdict: Verdict, cause: Option<&str>) {
+    outcome.result["commit"] = json!({ "verdict": verdict });
+    outcome.text.push_str(if verdict == Verdict::ReplyRefused {
+        "Reply refused"
+    } else {
+        "Commit refused"
+    });
     if let Some(cause) = cause {
         outcome.result["commit"]["cause"] = json!(cause);
         outcome.text.push_str(&format!(". {cause}"));
@@ -760,8 +768,8 @@ pub fn answer(request: &Request) -> Outcome {
         match delivery.verdict {
             v if v.delivered() => {
                 let mut outcome = settle(client, from, Some(ticket))?;
-                if v == Verdict::CommitRefused {
-                    report_commit_refusal(&mut outcome, delivery.refusal.as_deref());
+                if matches!(v, Verdict::CommitRefused | Verdict::ReplyRefused) {
+                    report_reply_refusal(&mut outcome, v, delivery.refusal.as_deref());
                 }
                 Ok(outcome)
             }

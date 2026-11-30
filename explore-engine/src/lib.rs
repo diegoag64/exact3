@@ -361,13 +361,8 @@ impl<'a, E: Boundary> Subject<'a, E> {
                 let current = *session == before.session;
                 let verdict = host.deliver(work, completion, before.refuse_next, current);
                 if current
-                    && matches!(
-                        verdict,
-                        Verdict::Accepted
-                            | Verdict::CommitRefused
-                            | Verdict::Consumed
-                            | Verdict::Cancelled
-                    )
+                    && (verdict.delivered()
+                        || matches!(verdict, Verdict::Consumed | Verdict::Cancelled))
                     && let Work::Source(call) = work
                 {
                     self.settled.insert(E::info(&call.capability).ticket);

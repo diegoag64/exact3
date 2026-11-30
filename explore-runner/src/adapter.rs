@@ -505,8 +505,12 @@ impl<S: Subject> DoorSubject for RunnerSubject<S> {
                             .iter()
                             .position(|v| v.work.identity.ticket == *ticket)
                     };
-                    if delivery == Some(Delivery::Reported(Verdict::CommitRefused))
-                        && raw.held(r)
+                    if matches!(
+                        delivery,
+                        Some(Delivery::Reported(
+                            Verdict::CommitRefused | Verdict::ReplyRefused
+                        ))
+                    ) && raw.held(r)
                         && let (Some(i), Some(j)) = (find(&response.observation), find(&before))
                     {
                         response.observation.capabilities[i] = before.capabilities[j].clone();

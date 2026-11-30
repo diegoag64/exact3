@@ -55,7 +55,7 @@ impl Engine for Seeded {
     fn deliver(&mut self, c: &Capability, reply: Reply) -> Verdict {
         let late = self.seed == Seed::AppliesLateAnswer;
         let verdict = match self.e.deliver(c, reply.clone()) {
-            Verdict::CommitRefused if self.seed == Seed::AcceptsWrongType => Verdict::Accepted,
+            Verdict::ReplyRefused if self.seed == Seed::AcceptsWrongType => Verdict::Accepted,
             Verdict::Cancelled if late => {
                 let source = self.sources.get(&Interim::info(c).ticket);
                 let newest = source.and_then(|s| self.newest.get(s)).cloned();

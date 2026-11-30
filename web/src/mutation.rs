@@ -1372,9 +1372,10 @@ fn host_reply(template: &str, reply_cause: bool) -> Checked<String> {
         concat!(
             "(ticket,reply)=>{let refusal;reply.refused=error=>{refusal=error;};",
             "const replied=complete(capabilities.find(c=>c.ticket===ticket),reply);",
-            "if(replied!=='CommitRefused')return replied;",
-            "const error=refusal??turn.error;",
-            "return {reply_commit_refused:{cause:error.message??JSON.stringify(error)}};}"
+            "const commit=replied==='CommitRefused';",
+            "if(!commit&&(replied!=='ReplyRefused'||!refusal))return replied;",
+            "const error=commit?(refusal??turn.error):refusal;",
+            "return {[commit?'reply_commit_refused':'reply_refused']:{cause:error.message??JSON.stringify(error)}};}"
         )
     } else {
         "(ticket,reply)=>complete(capabilities.find(c=>c.ticket===ticket),reply)"

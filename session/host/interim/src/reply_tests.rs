@@ -260,3 +260,36 @@ fn failed_styled_replay_leaves_live_engine_and_copy_untouched() {
         );
     });
 }
+
+#[test]
+fn an_invalid_reply_keeps_its_cause_and_is_journaled_once() {
+    with_source(
+        "invalid",
+        include_str!("../../../tests/refused-reply.contract"),
+        |host| {
+            host.send(Record::Open("/".into())).result.unwrap();
+            let work = take(host);
+            let reply = Record::Reply {
+                capability: work.capability,
+                reply: Reply::Called(Ok(Vec::new())),
+            };
+            let before = host.journal.len();
+            let answer = host.send(reply.clone()).result.unwrap();
+            assert!(
+                matches!(
+                    &answer,
+                    Answered::ReplyRefused { cause }
+                        if cause == "an app call's answer was delivered to HTTP work"
+                ),
+                "{answer:?}"
+            );
+            assert_eq!(host.journal.len(), before + 1);
+            assert_eq!(host.journal.last().unwrap().1, Some(Verdict::ReplyRefused));
+            assert_eq!(
+                host.send(reply).result.unwrap().reply_verdict(),
+                Some(Verdict::Consumed)
+            );
+            assert_eq!(host.journal.len(), before + 1);
+        },
+    );
+}

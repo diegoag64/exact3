@@ -816,7 +816,7 @@ verb = "answer"
 summary = "Answer one outstanding request with a response file or a failure."
 description = """
 Delivers the response file (HTTP 200 by default) or a failure to the named ticket.
-Reports settlement and any commit refusal."""
+Reports settlement, including any reply or commit refusal."""
 handler = "exact_session::cli::answer"
 hosts = ["web", "ios"]
 engine = true
@@ -844,11 +844,11 @@ output = '''
     "cancelled": { "type": "array", "items": { "type": "integer" }, "description": "Tickets the app let go." },
     "commit": {
       "type": "object",
-      "description": "The spent reply's commit was refused.",
+      "description": "A spent reply was refused as invalid or its commit was refused.",
       "additionalProperties": false,
       "required": ["verdict"],
       "properties": {
-        "verdict": { "type": "string", "enum": ["CommitRefused"] },
+        "verdict": { "type": "string", "enum": ["CommitRefused", "ReplyRefused"] },
         "cause": { "type": "string" }
       }
     }

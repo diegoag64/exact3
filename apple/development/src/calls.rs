@@ -41,7 +41,7 @@ struct Held {
 
 enum Settlement {
     Accepted(String),
-    Refused,
+    Refused(Option<String>),
     Cancelled,
 }
 
@@ -49,7 +49,9 @@ impl Settlement {
     fn message(&self) -> &str {
         match self {
             Self::Accepted(status) => status,
-            Self::Refused => "delivery refused; inspect the turn",
+            Self::Refused(cause) => cause
+                .as_deref()
+                .unwrap_or("delivery refused; inspect the turn"),
             Self::Cancelled => "cancelled",
         }
     }
@@ -92,7 +94,7 @@ impl AppCalls {
                     held.deliver(engine, reply.clone())
                 });
                 result.verdict = Some(verdict);
-                if !matches!(verdict, Verdict::Accepted | Verdict::CommitRefused) {
+                if !verdict.delivered() {
                     return Ok(result);
                 }
             }
@@ -167,15 +169,11 @@ impl AppCalls {
 }
 
 impl Held {
-    fn deliver<E: Engine<Capability = Capability>>(
-        &mut self,
-        engine: &mut E,
-        reply: Reply,
-    ) -> Verdict {
+    fn deliver(&mut self, engine: &mut CallEngine, reply: Reply) -> Verdict {
         if let Some(settled) = &self.settled {
             return match settled {
                 Settlement::Cancelled => Verdict::Cancelled,
-                Settlement::Accepted(_) | Settlement::Refused => Verdict::Consumed,
+                Settlement::Accepted(_) | Settlement::Refused(_) => Verdict::Consumed,
             };
         }
         let status = match &reply {
@@ -186,7 +184,15 @@ impl Held {
         let verdict = engine.deliver(&self.capability, reply);
         match verdict {
             Verdict::Accepted => self.settled = Some(Settlement::Accepted(status)),
-            Verdict::CommitRefused => self.settled = Some(Settlement::Refused),
+            Verdict::CommitRefused => self.settled = Some(Settlement::Refused(None)),
+            Verdict::ReplyRefused => {
+                let ticket = CallEngine::info(&self.capability).ticket;
+                let cause = calling(engine)
+                    .source()
+                    .and_then(|source| source.refusal(ticket))
+                    .map(str::to_owned);
+                self.settled = Some(Settlement::Refused(cause));
+            }
             _ => {}
         }
         verdict
@@ -274,4 +280,77 @@ fn resident_app_calls_keep_their_captured_input_source() {
     use exact_engine_interim::CapturedAppSources;
 
     let _: fn(&CallEngine) -> &Calling<CapturedAppSources<true, true>> = calling;
+}
+
+#[cfg(all(test, not(exact_apple_canvas)))]
+#[test]
+fn a_mistyped_call_reply_keeps_its_cause_in_inspection() {
+    use std::path::Path;
+
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../session/ios/tests/call-fixture/app.contract");
+    let engine = CallEngine::from_app(&fixture, 7).unwrap();
+    let mut session = Session::prepared::<true>(engine).unwrap();
+    let mut listener = AppCalls::default();
+    let [call] = listener
+        .exchange(&mut session, &AppCallRequest::Take)
+        .unwrap()
+        .released
+        .try_into()
+        .expect("one released call");
+    let request = AppCallRequest::Deliver {
+        capability: call.capability.clone(),
+        reply: Reply::Called(Ok(exact_plan::Value::Number(1.).to_bytes())),
+    };
+    let encoded = serde_json::to_vec(&AppCallRequestWire {
+        seq: 1,
+        app_calls: request.clone(),
+    })
+    .unwrap();
+    let mut count = 0;
+    let aborted: serde_json::Value = unsafe {
+        let bytes = exact_app_calls_exchange(
+            (&mut listener as *mut AppCalls).cast(),
+            (&mut session as *mut Session).cast(),
+            encoded.as_ptr(),
+            encoded.len(),
+            true,
+            &mut count,
+        );
+        serde_json::from_slice(slice::from_raw_parts(bytes, count)).unwrap()
+    };
+    assert_eq!(aborted["error"], "app-call delivery aborted before commit");
+    let inspected = listener
+        .exchange(&mut session, &AppCallRequest::Inspect)
+        .unwrap()
+        .inspection
+        .unwrap();
+    assert!(inspected.calls[0].settled.is_none());
+    assert!(!inspected
+        .turns
+        .iter()
+        .any(|turn| matches!(turn.cause, exact_engine_api::Cause::Deliver(_))));
+
+    let delivered = listener.exchange(&mut session, &request).unwrap();
+    assert_eq!(delivered.verdict, Some(Verdict::ReplyRefused));
+    assert_eq!(
+        listener.exchange(&mut session, &request).unwrap().verdict,
+        Some(Verdict::Consumed)
+    );
+    let inspected = listener
+        .exchange(&mut session, &AppCallRequest::Inspect)
+        .unwrap();
+    let wire = serde_json::to_vec(&inspected).unwrap();
+    let wire: AppCallExchange = serde_json::from_slice(&wire).unwrap();
+    let [record] = wire
+        .inspection
+        .unwrap()
+        .calls
+        .try_into()
+        .expect("one inspected call");
+    assert_eq!(record.ticket, call.capability.ticket);
+    assert_eq!(
+        record.settled.as_deref(),
+        Some("greet answered a value that is not its declared type: 1")
+    );
 }

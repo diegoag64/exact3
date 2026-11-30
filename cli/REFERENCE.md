@@ -1688,7 +1688,7 @@ exact answer: Answer one outstanding request with a response file or a failure.
 Usage: exact answer [host] <ticket> [--body <path>] [--status <integer>] [--failed <string>]
 
 Delivers the response file (HTTP 200 by default) or a failure to the named ticket.
-Reports settlement and any commit refusal.
+Reports settlement, including any reply or commit refusal.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: <ticket>, required. The request's ticket, from `exact requests`.
@@ -1759,14 +1759,15 @@ Its result, when it passes:
     },
     "commit": {
       "additionalProperties": false,
-      "description": "The spent reply's commit was refused.",
+      "description": "A spent reply was refused as invalid or its commit was refused.",
       "properties": {
         "cause": {
           "type": "string"
         },
         "verdict": {
           "enum": [
-            "CommitRefused"
+            "CommitRefused",
+            "ReplyRefused"
           ],
           "type": "string"
         }

@@ -76,9 +76,9 @@ native_spend = false
 rule = "1177.023/step1-order"
 [[trace]]
 case = "malformed-plan-value"
-wire = "CommitRefused"
+wire = "ReplyRefused"
 wire_spend = true
-native = "CommitRefused"
+native = "ReplyRefused"
 native_spend = true
 rule = "1177.023/step1-order"
 [[missing]]
@@ -218,9 +218,9 @@ native_spend = false
 rule = "1177.023/step1-order"
 [[trace]]
 case = "wrong-type"
-wire = "CommitRefused"
+wire = "ReplyRefused"
 wire_spend = true
-native = "CommitRefused"
+native = "ReplyRefused"
 native_spend = true
 rule = "1177.023/step1-order"
 

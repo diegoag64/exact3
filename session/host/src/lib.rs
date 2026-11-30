@@ -305,6 +305,10 @@ pub enum Answered {
     ReplyCommitRefused {
         cause: String,
     },
+    /// A spent invalid reply, with the engine's recorded cause.
+    ReplyRefused {
+        cause: String,
+    },
     /// The node's source range and winning tokens, and the name of the file the range is in.
     Inspected {
         file: String,
@@ -338,6 +342,7 @@ impl Answered {
         match self {
             Self::Replied(verdict) => Some(*verdict),
             Self::ReplyCommitRefused { .. } => Some(Verdict::CommitRefused),
+            Self::ReplyRefused { .. } => Some(Verdict::ReplyRefused),
             _ => None,
         }
     }
@@ -346,7 +351,7 @@ impl Answered {
     pub fn admits_event(&self) -> bool {
         match self {
             Self::Opened(opened) => opened.is_ok(),
-            Self::Replied(_) | Self::ReplyCommitRefused { .. } => {
+            Self::Replied(_) | Self::ReplyCommitRefused { .. } | Self::ReplyRefused { .. } => {
                 self.reply_verdict().is_some_and(Verdict::delivered)
             }
             _ => true,

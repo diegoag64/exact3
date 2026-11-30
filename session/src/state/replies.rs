@@ -9,7 +9,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     ) -> api::DeliveryReport {
         let turn = self.turns();
         let verdict = self.answer(capability, reply);
-        let refusal = if verdict == Verdict::CommitRefused {
+        let refusal = if matches!(verdict, Verdict::CommitRefused | Verdict::ReplyRefused) {
             self.engine.detail(turn).and_then(|detail| detail.refusal)
         } else {
             None

@@ -266,9 +266,10 @@ impl Interim {
                     Op::AnswerReport { capability, reply },
                     Said::DeliveryReport
                 );
-                match report.refusal {
-                    Some(cause) => Answered::ReplyCommitRefused { cause },
-                    None => Answered::Replied(report.verdict),
+                match (report.verdict, report.refusal) {
+                    (Verdict::CommitRefused, Some(cause)) => Answered::ReplyCommitRefused { cause },
+                    (Verdict::ReplyRefused, Some(cause)) => Answered::ReplyRefused { cause },
+                    (verdict, _) => Answered::Replied(verdict),
                 }
             }
             Record::SelectNode(_) | Record::Selected { .. } => {

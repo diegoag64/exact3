@@ -110,6 +110,7 @@ pub enum Seed {
     /// A second client restores and reissues work while `answer` holds the first capability.
     RestoreBeforeAnswer,
     LegacyOwnerBeforeAnswer,
+    AnswersWithWrongReplyKind,
     /// Answered work stays in the outstanding list.
     KeepsAnswered,
     /// A wait that missed reports its condition held.
@@ -347,6 +348,12 @@ fn relay(
                 capability["owner"] = json!(0);
                 capability["generation"] = json!(1);
             }
+        }
+        if seed == Seed::AnswersWithWrongReplyKind
+            && answer == Some("answer_report")
+            && request["op"]["answer_report"]["capability"]["ticket"] == 3
+        {
+            request["op"]["answer_report"]["reply"] = json!({"Called":{"Ok":[]}});
         }
         if seed == Seed::RestoreBeforeAnswer && answer.is_some() {
             let checkpoint = {

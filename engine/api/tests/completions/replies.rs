@@ -224,18 +224,18 @@ fn completion_failed_replies_use_the_same_admission_policy() {
 
 #[cfg(exact_canvas_draw)]
 pub fn draws_cannot_answer_http() {
-    fn check<E: Inspect>(engine: E) {
+    fn check<E: Inspect>(engine: E, verdict: Verdict) {
         let mut drive = Drive::new(engine);
         let capability = http(&mut drive.e).pop().unwrap();
         let reply = Reply::Drawn(Ok(DrawList {
             lists: vec![],
             wants_frame: false,
         }));
-        assert_eq!(drive.e.deliver(&capability, reply), Verdict::CommitRefused);
+        assert_eq!(drive.e.deliver(&capability, reply), verdict);
         drive.usable();
     }
-    check(interim(SOURCE, 7));
-    check(shell(SOURCE, 7));
+    check(interim(SOURCE, 7), Verdict::ReplyRefused);
+    check(shell(SOURCE, 7), Verdict::CommitRefused);
 }
 
 #[cfg(exact_canvas_draw)]
@@ -638,16 +638,26 @@ pub fn durable_cannot_answer_one_shot() {
             outcome: Ok(vec![1]),
         })
     };
-    fn check<E: Inspect>(engine: E, take: impl Fn(&mut E) -> Vec<E::Capability>, reply: Reply) {
+    fn check<E: Inspect>(
+        engine: E,
+        take: impl Fn(&mut E) -> Vec<E::Capability>,
+        reply: Reply,
+        verdict: Verdict,
+    ) {
         let mut drive = Drive::new(engine);
         let capability = take(&mut drive.e).pop().unwrap();
         assert_eq!(E::info(&capability).class(), Class::Ui);
-        assert_eq!(drive.e.deliver(&capability, reply), Verdict::CommitRefused);
+        assert_eq!(drive.e.deliver(&capability, reply), verdict);
         drive.usable();
     }
-    check(interim(SOURCE, 7), http, reply());
-    check(shell(SOURCE, 7), http, reply());
-    check(calling(SOURCE, 7), app_calls, reply());
+    check(interim(SOURCE, 7), http, reply(), Verdict::ReplyRefused);
+    check(shell(SOURCE, 7), http, reply(), Verdict::CommitRefused);
+    check(
+        calling(SOURCE, 7),
+        app_calls,
+        reply(),
+        Verdict::ReplyRefused,
+    );
 }
 
 pub fn durable_identity_and_recovery_matrix() {

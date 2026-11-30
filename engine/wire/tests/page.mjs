@@ -7,6 +7,11 @@ for(const row of input) {
   const counts=work(),started=performance.now();
   if(row.repairs) {result.push({repairs:w.repairs});continue;}
   try {
+    if(row.deliveryVerdict) {
+      const delivery=w.read(Uint8Array.from(row.deliveryVerdict),counts);
+      result.push(Object.keys(w.Verdict).find(name=>w.Verdict[name]===delivery.verdict));
+      continue;
+    }
     if(row.survivorStorage) {
       const state=new w.Reference(7n,counts),g=state.start(),other=row.other?state.start():g;
       const survivor=state.issue(other,'survivor',3n,0n),calls=[];

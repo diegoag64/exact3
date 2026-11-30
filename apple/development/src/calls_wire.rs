@@ -104,5 +104,6 @@ pub struct AppCallRecord {
     pub ticket: Ticket,
     pub target: String,
     pub source: String,
+    /// The settlement message, including the cause of an invalid reply.
     pub settled: Option<String>,
 }

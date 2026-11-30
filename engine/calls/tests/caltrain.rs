@@ -250,7 +250,7 @@ fn later_only(carrier: &Carrier) -> Checked {
     Ok(())
 }
 
-/// A value of another type is a refused commit that names its cause and writes nothing.
+/// A value of another type is refused with its cause and writes nothing.
 fn wrong_type_refused<E: Calls<Capability = Capability>>(d: &mut Drive<E>) -> Checked {
     d.open()?;
     let calls = d.calls();
@@ -259,7 +259,7 @@ fn wrong_type_refused<E: Calls<Capability = Capability>>(d: &mut Drive<E>) -> Ch
     let from = d.turn_count();
     let verdict = d.deliver(location, Reply::Called(Ok(wrong)));
     ensure!(
-        verdict == Verdict::CommitRefused,
+        verdict == Verdict::ReplyRefused,
         "a wrong type: {verdict:?}"
     );
     ensure!(
@@ -270,7 +270,7 @@ fn wrong_type_refused<E: Calls<Capability = Capability>>(d: &mut Drive<E>) -> Ch
     let again = d.deliver(location, d_answer_location());
     ensure!(
         again == Verdict::Consumed,
-        "a refused commit spends its call: {again:?}"
+        "an invalid reply spends its call: {again:?}"
     );
     Ok(())
 }

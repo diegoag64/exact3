@@ -342,7 +342,7 @@ impl<S: Answering> Interim<S> {
             _ => None,
         };
         let (released, cancelled) = self.effects(delivered);
-        if verdict == Verdict::CommitRefused {
+        if matches!(verdict, Verdict::CommitRefused | Verdict::ReplyRefused) {
             layout::invalidate_unfinished_input(&mut self.scene, &self.plan, self.runner.as_ref());
         }
         let mut old = Vec::new();

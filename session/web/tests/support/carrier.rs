@@ -3,6 +3,9 @@ use exact_session_host::{Completion, Through};
 use serde_json::{json, Value};
 use std::net::{TcpListener, TcpStream};
 
+#[path = "replies.rs"]
+mod replies;
+
 struct Running {
     host: Web,
     resources: Value,

@@ -1307,6 +1307,23 @@ fn a_page_color_scheme_change_refreshes_live_drawing_environments() {
 }
 
 #[test]
+fn an_http_answer_to_a_draw_capability_is_a_refused_commit() {
+    let mut engine = engine(1, 7);
+    first(&mut engine, &mut Snapshot::default());
+    let draw = request(&mut engine);
+    let reply = Reply::Response {
+        status: 200,
+        headers: vec![],
+        body: vec![],
+    };
+    assert_eq!(
+        engine.deliver(&draw.capability, reply.clone()),
+        Verdict::CommitRefused
+    );
+    assert_eq!(engine.deliver(&draw.capability, reply), Verdict::Consumed);
+}
+
+#[test]
 fn a_spent_reply_whose_commit_is_refused_retires_the_previous_clock_arm() {
     let source = r#"shape Item
   title: string

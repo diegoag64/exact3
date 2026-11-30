@@ -417,13 +417,16 @@ verdicts! {
     WrongSession, StaleGeneration, Suspended, OwnerGone, OwnerPaused,
     OwnerInactive, UnknownCapability, Consumed, OutOfOrder, Cancelled,
     CommitRefused, AppRefused, Ended, NotEnded,
-    InvalidOwner, QueueFull,
+    InvalidOwner, QueueFull, ReplyRefused,
 }
 
 impl Verdict {
     /// Whether a reply was admitted and spent.
     pub const fn delivered(self) -> bool {
-        matches!(self, Self::Accepted | Self::CommitRefused)
+        matches!(
+            self,
+            Self::Accepted | Self::CommitRefused | Self::ReplyRefused
+        )
     }
 
     pub fn fix(self) -> &'static str {
@@ -438,6 +441,7 @@ impl Verdict {
             Self::Consumed => "Do not deliver this one-shot again.",
             Self::OutOfOrder => "Deliver the next subscription sequence.",
             Self::Cancelled => "Ask again under an active owner.",
+            Self::ReplyRefused => "Use the declared reply kind and type for a new request.",
             Self::CommitRefused => "Repair the commit and retry the input.",
             Self::AppRefused => "Repair the app input.",
             Self::Ended => "Restore the session before posting work.",

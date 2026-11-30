@@ -33,6 +33,136 @@ fn texts(engine: &mut Interim, test_id: &str) -> Vec<String> {
     }
 }
 
+fn send_with_held_refresh() -> (Interim, Work<exact_engine_interim::Capability>) {
+    let source = r#"shape Amount
+  value: number
+
+source load() as shape Amount
+  url "https://reply.example/value"
+
+source save() as shape Amount
+  url "https://reply.example/value"
+  method "PATCH"
+
+component App
+  resource current = load() as shape Amount else empty()
+  mutation saved as shape Amount refreshes current
+  action sendValue
+    send saved = save()
+  view
+    column
+      button press=sendValue testId="send"
+        text "Send"
+      match saved
+        case some(amount)
+          column
+            for i in range(1 / amount.value) key=i
+              text `${i}`
+        case none
+          text "No value"
+      match failure(saved)
+        case some(f)
+          text f.message testId="failure"
+        case none
+          text "No failure" testId="failure"
+"#;
+    let app = tempfile::tempdir().unwrap();
+    let path = app.path().join("app.contract");
+    std::fs::write(&path, source).unwrap();
+    let mut engine = Interim::new(&path, 7).unwrap();
+    engine.open("/").unwrap();
+    let [load] = engine.take_work().try_into().unwrap();
+    assert_eq!(
+        engine.deliver(&load.capability, number_reply(1)),
+        Verdict::Accepted
+    );
+    assert_eq!(press(&mut engine, "send"), Verdict::Accepted);
+    let [send] = engine.take_work().try_into().unwrap();
+    assert_eq!(send.method, "PATCH");
+    assert!(engine.take_work().is_empty(), "the send holds the refresh");
+    (engine, send)
+}
+
+fn number_reply(value: u8) -> Reply {
+    Reply::Response {
+        status: 200,
+        headers: Vec::new(),
+        body: format!(r#"{{"value":{value}}}"#).into_bytes(),
+    }
+}
+
+fn invalid_send_receipt() -> (Verdict, String) {
+    let (mut engine, send) = send_with_held_refresh();
+    let reply = Reply::Called(Ok(exact_plan::Value::Number(1.).to_bytes()));
+    let index = engine.next_turn_index();
+    let verdict = engine
+        .deliver_recorded(&send.capability, reply.clone(), |_| {})
+        .unwrap();
+    let cause = "an app call's answer was delivered to HTTP work";
+    assert_eq!(texts(&mut engine, "failure"), [cause]);
+    assert_eq!(
+        engine.detail(index).unwrap().refusal.as_deref(),
+        Some(cause)
+    );
+    let [refresh] = engine.take_work().try_into().unwrap();
+    assert_eq!(
+        (refresh.method.as_str(), refresh.target.as_str()),
+        ("GET", "current")
+    );
+    let [turn] = engine.turns(index).try_into().unwrap();
+    assert_eq!(turn.verdict, verdict);
+    assert_eq!(turn.released, [Interim::info(&refresh.capability).ticket]);
+    assert_eq!(engine.deliver(&send.capability, reply), Verdict::Consumed);
+    assert!(engine.take_work().is_empty());
+    (verdict, serde_json::to_string(&turn).unwrap())
+}
+
+fn check_invalid_send_receipt(receipt: &str) -> Result<(), String> {
+    let expected = concat!(
+        r#"{"index":3,"cause":{"Deliver":2},"reads":[],"writes":[],"verdict":"ReplyRefused","#,
+        r#""released":[3],"cancelled":[],"url":"/"}"#
+    );
+    if receipt != expected {
+        return Err(format!("expected {expected}, observed {receipt}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_invalid_reply_receipt_check_refuses_the_old_verdict() {
+    let (_, receipt) = invalid_send_receipt();
+    let verdict = r#""verdict":"ReplyRefused""#;
+    assert_eq!(receipt.matches(verdict).count(), 1);
+    let seeded = receipt.replacen(verdict, r#""verdict":"CommitRefused""#, 1);
+    let error = check_invalid_send_receipt(&seeded).unwrap_err();
+    assert_eq!(error, format!("expected {receipt}, observed {seeded}"));
+    println!("seed refused: {error}");
+}
+
+#[test]
+fn an_invalid_reply_spends_a_send_and_releases_its_held_refresh() {
+    let (verdict, receipt) = invalid_send_receipt();
+    check_invalid_send_receipt(&receipt).unwrap();
+    assert!(verdict.delivered());
+}
+
+#[test]
+fn a_valid_reply_whose_commit_refuses_keeps_the_commit_verdict() {
+    let (mut engine, send) = send_with_held_refresh();
+    let index = engine.next_turn_index();
+    assert_eq!(
+        engine.deliver(&send.capability, number_reply(0)),
+        Verdict::CommitRefused
+    );
+    let cause = engine.detail(index).unwrap().refusal.clone().unwrap();
+    assert!(cause.contains("RangeCount"), "{cause}");
+    assert_eq!(texts(&mut engine, "failure"), [cause]);
+    assert_eq!(
+        engine.deliver(&send.capability, number_reply(0)),
+        Verdict::Consumed
+    );
+}
+
 /// The walk's shortest sequence: `open /items/1; press refused`, whose action pushes
 /// `/items/b?unread=1`, a URL with a query parameter no route declares.
 #[test]
@@ -390,4 +520,85 @@ component App
         "{refusal:?}"
     );
     assert_eq!(engine.deliver(&work.capability, reply), Verdict::Consumed);
+}
+
+#[test]
+fn an_invalid_send_reply_retires_the_previous_clock_arm() {
+    use exact_engine_interim::CapturedInputs;
+
+    let source = r#"shape Item
+  title: string
+source load() as shape Item
+  url "https://fixture.example/item"
+source save() as shape Item
+  url "https://fixture.example/item"
+  method "PATCH"
+component App
+  resource item = load() as shape Item else empty(title="Loading")
+  mutation saved as shape Item refreshes item
+  state count = 0
+  action saveItem
+    send saved = save()
+  action tick
+    count = count + 1
+  task timer when true
+    after(10, tick)
+  view
+    column
+      button press=saveItem testId="save"
+        text "Save"
+      text item.title
+      text `${count}`
+"#;
+    let app = tempfile::tempdir().unwrap();
+    let path = app.path().join("app.contract");
+    std::fs::write(&path, source).unwrap();
+    let mut engine = Interim::<CapturedInputs<true, false>>::from_captured_app(&path, 7).unwrap();
+    engine.open("/").unwrap();
+    let [load] = engine.take_work().try_into().expect("one read");
+    assert_eq!(
+        engine.deliver(
+            &load.capability,
+            Reply::Response {
+                status: 200,
+                headers: vec![],
+                body: br#"{"title":"Loaded"}"#.to_vec(),
+            }
+        ),
+        Verdict::Accepted
+    );
+    let Answered::Node(Some(node)) = engine
+        .sync(Question::Find {
+            test_id: "save".into(),
+        })
+        .unwrap()
+    else {
+        panic!("the send button must be mounted");
+    };
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    let arm = engine.armed_deadline().unwrap();
+    let [send] = engine.take_work().try_into().expect("one send");
+    assert_eq!(send.method, "PATCH");
+    assert!(engine.take_work().is_empty(), "the send holds the refresh");
+    let reply = Reply::Called(Ok(exact_plan::Value::Number(1.).to_bytes()));
+    assert_eq!(
+        engine.deliver(&send.capability, reply),
+        Verdict::ReplyRefused
+    );
+    let [refresh] = engine
+        .take_work()
+        .try_into()
+        .expect("failure released the refresh");
+    assert_eq!(refresh.target, "item");
+
+    let before = engine.turns(0);
+    let posted = engine.post_deadline(arm, 10.);
+    let verdict = if posted == Verdict::Queued {
+        engine.run()
+    } else {
+        posted
+    };
+    assert_eq!(verdict, Verdict::OwnerGone);
+    assert_eq!(engine.turns(0), before);
 }

@@ -338,7 +338,8 @@ impl<S: Answering> Interim<S> {
                 };
             if let Some(why) = invalid {
                 me.at.refusal = Some(why);
-                return Verdict::CommitRefused;
+                me.retire_after_commit(landed);
+                return Verdict::ReplyRefused;
             }
             match (refusal.or(error), landed) {
                 (Some(e), _) => {

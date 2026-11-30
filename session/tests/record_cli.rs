@@ -317,3 +317,87 @@ fn seeded_a_why_answered_from_current_state() {
     let step = seeded("current", Seed::WhyFromCurrentState);
     assert_eq!(step.as_deref(), Some("why draft names the last write"));
 }
+
+#[test]
+fn record_and_why_name_the_failure_settlement_of_an_invalid_reply() {
+    use exact_engine_api::{Engine, Reply, Verdict};
+    use exact_session::client::Client;
+    use serde_json::json;
+
+    let scratch = Scratch::new("invalid-record");
+    let app = copied(&scratch, "notes");
+    prepare_send(&app);
+    let mut client = Client::connect(&exact_session::default_dir(&app).unwrap()).unwrap();
+    let [send] = client
+        .outstanding()
+        .try_into()
+        .expect("one outstanding save");
+    let cause = "an app call's answer was delivered to HTTP work";
+    assert_eq!(
+        client.deliver(&send.capability, Reply::Called(Ok(vec![]))),
+        Verdict::ReplyRefused
+    );
+    let [refresh] = client
+        .outstanding()
+        .try_into()
+        .expect("one released refresh");
+    let rendered = format!("reply refused as invalid: {cause}. Request settled as failed");
+    let record = run(&app, "record the invalid reply", &["record"]).unwrap();
+    let why = run(
+        &app,
+        "why the save ended",
+        &["why", &send.capability.ticket.to_string()],
+    )
+    .unwrap();
+    let recorded = &record["result"]["turns"][0];
+    assert_eq!(recorded["completed"], json!(send.capability.ticket));
+    assert_eq!(
+        recorded["issued"][0]["ticket"],
+        json!(refresh.capability.ticket)
+    );
+    assert_eq!(recorded["commit"], json!({"reply_refused":{"cause":cause}}));
+    for envelope in [record, why] {
+        let rendered_record = text(&envelope);
+        assert!(rendered_record.contains(&rendered), "{rendered_record}");
+    }
+}
+
+fn prepare_send(app: &Path) {
+    for words in [
+        &["open", "/"][..],
+        &["answer", "1", "--body", "data/notes.json"],
+        &["press", "row-2"],
+        &["answer", "2", "--body", "data/note-2.json"],
+        &["type", "title", "--text", "An edited note"],
+        &["press", "save"],
+    ] {
+        let result = run(app, "prepare the pending save", words).unwrap();
+        assert_eq!(result["verdict"], "pass", "{result}");
+    }
+}
+
+#[test]
+fn an_emitted_reply_refused_answer_satisfies_its_output_schema() {
+    let scratch = Scratch::new("invalid-answer");
+    let app = copied(&scratch, "notes");
+    let real = app.join(".exact/engine");
+    let served = app.clone();
+    let started = exact_session::start(&real, move || exact_session::interim(&served));
+    assert!(matches!(started, Ok(exact_session::Started::New(_))));
+    let front = exact_session::default_dir(&app).unwrap();
+    support::proxy(&front, &real, Seed::AnswersWithWrongReplyKind);
+    prepare_send(&app);
+    // The CLI sends a normal HTTP answer. The carrier substitutes the typed reply
+    // before delivery to the real engine. The harness validates the emitted envelope.
+    let answer = run(
+        &app,
+        "answer the save",
+        &["answer", "3", "--body", "data/note-2-saved.json"],
+    )
+    .unwrap();
+    assert_eq!(answer["result"]["commit"]["verdict"], "ReplyRefused");
+    assert_eq!(
+        answer["result"]["commit"]["cause"],
+        "an app call's answer was delivered to HTTP work"
+    );
+}

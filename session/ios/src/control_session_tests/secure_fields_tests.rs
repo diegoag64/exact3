@@ -223,6 +223,7 @@ fn secure_platform_reply_cells() {
             | Answered::Cancelled(_)
             | Answered::Replied(_)
             | Answered::ReplyCommitRefused { .. }
+            | Answered::ReplyRefused { .. }
             | Answered::Inspected { .. }
             | Answered::PublishedSite { .. }
             | Answered::SelectionRead(_)

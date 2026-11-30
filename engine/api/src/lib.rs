@@ -266,11 +266,14 @@ pub enum Reply {
         message: String,
     },
     /// The answer to a [`Call`]: the function's value in the plan's value encoding, or why it
-    /// gave none. The engine checks the value against the source row's type; a value of another
-    /// type, or this reply to other work, is a refused commit that spends the capability.
+    /// gave none. The data layer checks the value against the source row's type.
+    /// When the interim engine's data layer rejects a value of another type or a call answer for
+    /// HTTP work, delivery spends the capability and reports `ReplyRefused`.
     Called(Result<Vec<u8>, CallFailure>),
     /// The terminal answer to a [`DurableWork`] item, delivered to a `Kind::Durable(Recovery)`
-    /// capability. Delivering this reply to one-shot HTTP or app-call work is a refused commit.
+    /// capability. Delivered to one-shot HTTP or app-call work, it is refused as `Called` is for
+    /// HTTP work: `ReplyRefused` where the interim engine's data layer rejects it, `CommitRefused`
+    /// from the shell engine.
     Durable(DurableCompletion),
     /// A Canvas 2D result, delivered to the capability released with its draw request.
     #[cfg(exact_canvas_draw)]

@@ -227,3 +227,73 @@ fn seeded_short_resource_recovery_leaves_the_reply_pending() {
 fn refused_shape_message() {
     strict(&["mutation-wrong-shape"]);
 }
+
+#[test]
+#[ignore = "The web recovery replaces the delivery failure with the view's refusal. The interim keeps the original cause."]
+fn refused_view_keeps_the_original_delivery_failure() {
+    let case = refusals::Case {
+        name: "mutation-failure-cause".into(),
+        family: "mutation",
+        refusal: "a view traps on the original delivery failure",
+        source: r#"shape Note
+  title: string
+source notes() as shape Note[]
+  url "https://feed.example/notes"
+source rename() as shape Note
+  url "https://feed.example/note"
+  method "PATCH"
+  body json
+component App
+  state revealed = false
+  resource list = notes() as shape Note[] else empty()
+  mutation saved as shape Note queue refreshes list
+  derive original = match failure(saved) { case some(f) => f.message == "Failed to fetch", case none => false }
+  derive ratio = 1 / (original and not revealed ? 0 : 1)
+  action save
+    send saved = rename()
+  action reveal
+    revealed = true
+  view
+    column
+      button press=save testId="save"
+        text "Save"
+      button press=reveal testId="reveal"
+        text "Reveal"
+      text `${ratio}`
+      match failure(saved)
+        case some(f)
+          text f.message testId="message"
+        case none
+          text "" testId="message"
+"#
+        .into(),
+        ids: vec!["message"],
+        steps: vec![
+            refusals::Step::Reply {
+                ticket: 0,
+                reply: serde_json::json!({"status": 200, "body": "[]"}),
+            },
+            refusals::Step::Press { id: "save".into() },
+            refusals::Step::Reply {
+                ticket: 1,
+                reply: serde_json::json!({"kind": "Network", "message": "Failed to fetch"}),
+            },
+            refusals::Step::Press {
+                id: "reveal".into(),
+            },
+        ],
+    };
+    let settled = case.steps.len();
+    let payloads = refusals::payloads(&[case]);
+    assert_eq!(
+        payloads[0]["expected"][settled]["texts"]["message"],
+        "Failed to fetch"
+    );
+    let record = refusals::hostless(&payloads);
+    let found = differences(&record)
+        .into_iter()
+        .filter(|d| d["frame"] == settled && d["actual"]["texts"]["message"] != "Failed to fetch")
+        .map(show)
+        .collect::<Vec<_>>();
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}

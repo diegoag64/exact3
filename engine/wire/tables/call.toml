@@ -46,7 +46,7 @@ fields = ["session:u64", "generation:u64", "carrier_generation:u64", "owner:Owne
 
 [enum]
 Failure = ["None", "UnknownSource", "BadArguments", "Unavailable", "Trap", "WrongType", "VersionDisagreement", "Retired", "PayloadTooLarge", "Malformed", "HeapLimit", "TurnLimit"]
-Verdict = ["Accepted", "WrongSession", "StaleGeneration", "OwnerGone", "OwnerPaused", "OwnerInactive", "Suspended", "Consumed", "Cancelled", "UnknownCorrelation", "Retired", "CommitRefused", "Acknowledged", "Control", "WrongMessage", "PayloadTooLarge", "VersionDisagreement", "Malformed"]
+Verdict = ["Accepted", "WrongSession", "StaleGeneration", "OwnerGone", "OwnerPaused", "OwnerInactive", "Suspended", "Consumed", "Cancelled", "UnknownCorrelation", "Retired", "CommitRefused", "Acknowledged", "Control", "WrongMessage", "PayloadTooLarge", "VersionDisagreement", "Malformed", "ReplyRefused"]
 Owner = ["Active", "Paused", "Inactive", "Gone"]
 Phase = ["Live", "Cancelled", "Spent", "Checking"]
 
@@ -200,7 +200,7 @@ rule = "E20/protocol"
 [[match]]
 when = "wrong_type"
 test = ["all", ["not", ["field", "typed"]], ["field", "m.success()"]]
-verdict = "CommitRefused"
+verdict = "ReplyRefused"
 spend = true
 rule = "E20/wrong-type"
 [[match]]
@@ -320,7 +320,7 @@ codec = "One payload copy per write and per read: exactly B payload bytes, indep
 "model::Status" = "# [derive (Clone , Debug , PartialEq , Eq)] pub enum Status { Pending { next : u64 } , Consumed , Cancelled , }; resolves:[]"
 "model::SyncCall" = "($ ($ name : ident) ,+ $ (,) ?) => { # [derive (Clone , Copy , Debug , PartialEq , Eq)] pub enum SyncCall { $ ($ name) ,+ } impl SyncCall { pub const ALL : &'static [Self] = & [$ (Self ::$ name) ,+] ; } } ;;synchronous_calls ! (Boot , PlanSwap , Resize , Agent , Press) ;; resolves:[]"
 "model::Ticket" = "pub type Ticket = u64 ;; resolves:[]"
-"model::Verdict" = "($ ($ name : ident) ,+ $ (,) ?) => { # [derive (Clone , Copy , Debug , PartialEq , Eq , serde :: Serialize , serde :: Deserialize)] pub enum Verdict { $ ($ name) ,+ } impl Verdict { pub const ALL : &'static [Self] = & [$ (Self ::$ name) ,+] ; } } ;;verdicts ! { Accepted , Queued , Idle , Delayed , Dropped , WrongSession , StaleGeneration , Suspended , OwnerGone , OwnerPaused , OwnerInactive , UnknownCapability , Consumed , OutOfOrder , Cancelled , CommitRefused , AppRefused , Ended , NotEnded , InvalidOwner , QueueFull , }; resolves:[]"
+"model::Verdict" = "($ ($ name : ident) ,+ $ (,) ?) => { # [derive (Clone , Copy , Debug , PartialEq , Eq , serde :: Serialize , serde :: Deserialize)] pub enum Verdict { $ ($ name) ,+ } impl Verdict { pub const ALL : &'static [Self] = & [$ (Self ::$ name) ,+] ; } } ;;verdicts ! { Accepted , Queued , Idle , Delayed , Dropped , WrongSession , StaleGeneration , Suspended , OwnerGone , OwnerPaused , OwnerInactive , UnknownCapability , Consumed , OutOfOrder , Cancelled , CommitRefused , AppRefused , Ended , NotEnded , InvalidOwner , QueueFull , ReplyRefused , }; resolves:[]"
 "model::Work" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct Work { pub identity : CapabilityInfo , pub intent : Intent , pub operation : u64 , }; resolves:[model::CapabilityInfo,model::Intent]"
 "model::Write" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct Write { pub key : u16 , pub value : i64 , pub source : Source , }; resolves:[model::Source]"
 
@@ -376,7 +376,7 @@ message = "Cancelled"
 
 [[case]]
 name = "wrong-type"
-verdict = "CommitRefused"
+verdict = "ReplyRefused"
 spend = true
 rule = "E20/wrong-type"
 typed = false
@@ -482,7 +482,7 @@ message = "Call"
 [[case]]
 name = "malformed-plan-value"
 malformed = true
-verdict = "CommitRefused"
+verdict = "ReplyRefused"
 spend = true
 rule = "E20/malformed-answer"
 typed = false

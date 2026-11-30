@@ -133,6 +133,10 @@ pub enum Commit {
     Refused {
         cause: String,
     },
+    /// The reply was invalid and its request ended as a failure.
+    ReplyRefused {
+        cause: String,
+    },
     /// Refused before any commit, by the engine's verdict; nothing ran.
     Door {
         verdict: String,
@@ -211,6 +215,12 @@ impl Display for Commit {
         match self {
             Commit::Accepted => write!(f, "commit accepted"),
             Commit::Refused { cause } => write!(f, "commit refused: {cause}; nothing changed"),
+            Commit::ReplyRefused { cause } => {
+                write!(
+                    f,
+                    "reply refused as invalid: {cause}. Request settled as failed"
+                )
+            }
             Commit::Door { verdict } => write!(f, "refused at the door: {verdict}; nothing ran"),
         }
     }

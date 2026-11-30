@@ -97,7 +97,7 @@ fn refusal_and_spending_are_distinct_and_reference_is_pure() {
     assert_eq!(
         first,
         Decision {
-            verdict: Verdict::CommitRefused,
+            verdict: Verdict::ReplyRefused,
             spend: true
         }
     );
@@ -489,7 +489,7 @@ fn seeded_early_value_checks_and_throwing_checker_are_refused() {
         "context":{"session":"7","generation":"3","carrier_generation":"3","retired_generation":"0","suspended":false},
         "entries":[["11",{"session":"7","generation":"3","carrier_generation":"3","owner":0,"phase":0}]]});
     let good = support::page("throwing-checker", std::slice::from_ref(&row));
-    assert_eq!(good[0]["decision"]["verdict"], Verdict::CommitRefused as u8);
+    assert_eq!(good[0]["decision"]["verdict"], Verdict::ReplyRefused as u8);
     assert_eq!(good[0]["decision"]["checks"], 1);
     let mut refused = row;
     refused["throwChecker"] = false.into();
@@ -519,7 +519,7 @@ fn admitted_entry_and_frame_choose_mixed_signatures_out_of_order() {
     );
     for (correlation, value, wanted) in [
         (12, exact_plan::Value::Number(3.), Verdict::Accepted),
-        (11, exact_plan::Value::Number(3.), Verdict::CommitRefused),
+        (11, exact_plan::Value::Number(3.), Verdict::ReplyRefused),
     ] {
         frame.envelope.correlation = correlation;
         frame.message = Message::Reply {
@@ -559,7 +559,7 @@ fn seeded_wrong_admitted_entry_fails_mixed_signature_checks() {
         for correlation in [12,11] {
             let frame=Frame{envelope:Envelope{version:VERSION,session:7,generation:3,correlation},message:Message::Reply{failure:Failure::None,detail:String::new(),payload:vec![42]}};
             let (_,d)=receive(&mut Table{entries:&entries,},c,&write(&frame,&mut Work::default()).unwrap(),|entry,frame|entry.session==7 && entry.signature==1,&mut Work::default());
-            assert_eq!(d.verdict,if correlation==12 {Verdict::Accepted}else {Verdict::CommitRefused});
+            assert_eq!(d.verdict,if correlation==12 {Verdict::Accepted}else {Verdict::ReplyRefused});
         }
     }"#;
     let good = include_str!(concat!(env!("OUT_DIR"), "/wire.rs"));
@@ -597,7 +597,7 @@ fn seeded_wrong_admitted_entry_fails_mixed_signature_checks() {
     }
     let check = |got: &[Value]| {
         got[0]["decision"]["verdict"] == Verdict::Accepted as u8
-            && got[1]["decision"]["verdict"] == Verdict::CommitRefused as u8
+            && got[1]["decision"]["verdict"] == Verdict::ReplyRefused as u8
     };
     assert!(check(&support::page_source(
         "signature-good",

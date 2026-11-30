@@ -71,7 +71,7 @@ pub fn cases(t: &toml::Value) -> Vec<serde_json::Value> {
             other=>panic!("transition {other} needs adverse schedules"),
         }
     }
-    cases.push(serde_json::json!({"operation":"throw","verdict":"CommitRefused","spend":true,"remaining":1,"ended":0,"checks":1}));
+    cases.push(serde_json::json!({"operation":"throw","verdict":"ReplyRefused","spend":true,"remaining":1,"ended":0,"checks":1}));
     for transition in ["retire", "cancel", "spend"] {
         if t["transition"].get(transition).is_some() {
             cases.push(serde_json::json!({"operation":"checker","script_only":true,"action":if transition=="spend"{"duplicate"}else{transition},"verdict":match transition{"retire"=>"Retired","cancel"=>"Consumed",_=>"Accepted"},"spend":transition=="spend","checks":1,"remaining":0,"ended":usize::from(transition=="retire")}));

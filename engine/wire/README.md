@@ -16,7 +16,7 @@ owner state and UI generation, message kind, and finally value conformance, in
 that order. The checker receives the admitted entry and frame. The entry holds an explicit,
 page-local result-signature key, so out-of-order replies need no second lookup. It runs only for
 an admitted successful reply. A wrong type or a checker exception returns
-`CommitRefused` and spends the call. Identity and lifetime refusals spend nothing.
+`ReplyRefused` and spends the call. Identity and lifetime refusals spend nothing.
 Script reserves a call during value checking and checks authority again before spending; retirement and cancellation win. Rust exclusive borrowing prevents reference reentry.
 The carrier holds replies refused for suspension or pause until redelivery.
 

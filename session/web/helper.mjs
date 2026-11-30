@@ -415,10 +415,19 @@ async function act(record,receipt){
     case 'reply': {
       const c=value.capability,frame=await settle();
       let verdict=c.session!==session?'WrongSession':c.generation!==generation?'StaleGeneration':undefined;
-      if(c.owner!==0||c.kind!=='OneShot'||!frame.capabilities.some(k=>k.ticket===c.ticket))verdict??='UnknownCapability';
+      if(c.owner!==0||c.kind!=='OneShot'||!frame.capabilities.some(k=>k.ticket===c.ticket&&k.kind==='OneShot'))verdict??='UnknownCapability';
       if(verdict)return {replied:verdict};
-      const r=value.reply,reply=r.Response?{status:r.Response.status,body:Buffer.from(r.Response.body).toString()}:{kind:r.Failed.kind,message:r.Failed.message};
+      const r=value.reply;
+      // The interim data layer's HTTP refusal is checked against this host's settled frame.
+      const cause=r.Response||r.Failed?undefined:r.Called
+        ?"an app call's answer was delivered to HTTP work"
+        :r.Durable?"a durable completion was delivered to HTTP work"
+        :"a canvas draw's answer was delivered to HTTP work";
+      const reply=r.Response?{status:r.Response.status,body:Buffer.from(r.Response.body).toString()}
+        :r.Failed??{kind:'Unsupported',message:cause};
       const answered=await evaluate(`${surface}.reply(${c.ticket},${JSON.stringify(reply)})`);
+      if(cause&&(answered==='Accepted'||answered==='CommitRefused'||answered?.reply_commit_refused))
+        return {reply_refused:{cause}};
       return typeof answered==='string'?{replied:answered}:answered;
     }
     case 'revisions': return 'revisions';

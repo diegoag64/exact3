@@ -130,6 +130,12 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
         };
         let commit = match turn.verdict {
             Verdict::Accepted => Commit::Accepted,
+            Verdict::ReplyRefused => Commit::ReplyRefused {
+                cause: detail
+                    .refusal
+                    .clone()
+                    .unwrap_or_else(|| Verdict::ReplyRefused.fix().into()),
+            },
             v @ (Verdict::CommitRefused | Verdict::AppRefused) => Commit::Refused {
                 cause: detail.refusal.clone().unwrap_or(v.fix().into()),
             },

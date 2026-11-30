@@ -1,3 +1,4 @@
+mod support;
 use quote::ToTokens;
 use std::collections::{BTreeMap, BTreeSet};
 use syn::{fold::Fold, visit::Visit};
@@ -479,6 +480,47 @@ fn door_fields_match_description() {
         }
         assert!(errors.is_empty(), "{}", errors.join("\n"));
     }
+}
+
+#[test]
+fn delivery_verdict_bytes_keep_their_boundary_meaning() {
+    use exact_engine_wire::{read, Message, Verdict, Work};
+    use serde_json::json;
+
+    let fixtures = [
+        (
+            [
+                1, 0, 7, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 6, 17,
+            ],
+            Verdict::Malformed,
+        ),
+        (
+            [
+                1, 0, 7, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 6, 18,
+            ],
+            Verdict::ReplyRefused,
+        ),
+    ];
+    let rows: Vec<_> = fixtures
+        .iter()
+        .map(|(bytes, _)| json!({"deliveryVerdict":bytes}))
+        .collect();
+    let page = support::page("delivery-verdict-bytes", &rows);
+    let mut errors = Vec::new();
+    for ((bytes, expected), js) in fixtures.into_iter().zip(page) {
+        let name = format!("{expected:?}");
+        let byte = bytes.last().unwrap();
+        let message = read(&bytes, &mut Work::default()).unwrap().message;
+        if message != (Message::Delivery { verdict: expected }) {
+            errors.push(format!(
+                "Rust byte {byte}: expected {name}, got {message:?}"
+            ));
+        }
+        if js != json!(name) {
+            errors.push(format!("JavaScript byte {byte}: expected {name}, got {js}"));
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
 #[test]

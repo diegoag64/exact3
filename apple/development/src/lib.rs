@@ -185,14 +185,18 @@ impl Listener {
                 if verdict.delivered() {
                     self.ended.push(capability.ticket);
                 }
-                if verdict == Verdict::CommitRefused {
+                if matches!(verdict, Verdict::CommitRefused | Verdict::ReplyRefused) {
                     #[cfg(test)]
                     {
                         self.lookup_visits += 1;
                     }
                     if let Some(cause) = engine.engine.detail(turn).and_then(|d| d.refusal.clone())
                     {
-                        return Ok(Answered::ReplyCommitRefused { cause });
+                        return Ok(if verdict == Verdict::ReplyRefused {
+                            Answered::ReplyRefused { cause }
+                        } else {
+                            Answered::ReplyCommitRefused { cause }
+                        });
                     }
                 }
                 Answered::Replied(verdict)
