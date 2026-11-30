@@ -9,6 +9,8 @@ enum Seed {
     None,
     Rows,
     AllPoseFields,
+    Scan,
+    Copy,
 }
 
 struct Ordered;
@@ -33,6 +35,9 @@ impl Game for Ordered {
 #[derive(Debug)]
 struct Reading {
     floors: u64,
+    propagated: u64,
+    probed: u64,
+    derived: u64,
     zero_rotations: u64,
     keys: u64,
     entries: u64,
@@ -62,6 +67,12 @@ fn read(n: u32, sprites: bool, ordered: bool, motion: u32, seed: Seed) -> Readin
     if seed == Seed::AllPoseFields {
         renderer.inject(RenderFault::PoseOrderEveryMove);
     }
+    if seed == Seed::Scan {
+        sim.inject_hier(HierFault::ScanBeforeExit);
+    }
+    if seed == Seed::Copy {
+        sim.inject_hier(HierFault::CopyParentless);
+    }
     sim.reset_counters();
     let before = renderer.counters();
     if motion == 0 {
@@ -81,6 +92,9 @@ fn read(n: u32, sprites: bool, ordered: bool, motion: u32, seed: Seed) -> Readin
         });
     }
     let floors = sim.counters().floors_set();
+    let propagated = sim.counters().rows_propagated();
+    let probed = sim.counters().mark_pages_probed();
+    let derived = sim.counters().derived_bytes_written();
     let mut zero_rotations = 0;
     sim.world()
         .query::<(&Spin, &Transform)>()
@@ -93,6 +107,9 @@ fn read(n: u32, sprites: bool, ordered: bool, motion: u32, seed: Seed) -> Readin
     let after = renderer.counters();
     Reading {
         floors,
+        propagated,
+        probed,
+        derived,
         zero_rotations,
         keys: after.order_keys_evaluated - before.order_keys_evaluated,
         entries: after.order_entries_written - before.order_entries_written,
@@ -102,9 +119,12 @@ fn read(n: u32, sprites: bool, ordered: bool, motion: u32, seed: Seed) -> Readin
     }
 }
 
-// Bounds declared before measurement: each full page is marked twice (transform
-// and world pose); each pose run is copied once; unchanged y evaluates no key;
-// changed y evaluates one key per sprite and rewrites at most four chunks per key.
+// Bounds declared before measurement: each full page is marked once, for its
+// transforms, and the pose step propagates no row, probes no marked page and
+// derives no byte, since this scene links no entity and an entity with no parent
+// keeps no world pose of its own and reads its transform's (LLP 1183.005 P2);
+// each pose run is copied once; unchanged y evaluates no key; changed y
+// evaluates one key per sprite and rewrites at most four chunks per key.
 fn law(seed: Seed) -> Result<(), String> {
     let mut failures = Vec::new();
     for n in [8_000, 64_000] {
@@ -115,8 +135,17 @@ fn law(seed: Seed) -> Result<(), String> {
                     "{seed:?} N={n} sprites={sprites} ordered={ordered} motion={motion}: {r:?}"
                 );
                 let _ = (r.zero_rotations, r.notifications, r.logical);
-                if r.floors != 2 * u64::from(n / 512) {
-                    failures.push(format!("whole pages: {n} {sprites} {}", r.floors));
+                if r.floors != u64::from(n / 512) || r.propagated != 0 {
+                    failures.push(format!(
+                        "whole pages: {n} {sprites} {} floors, {} propagated",
+                        r.floors, r.propagated
+                    ));
+                }
+                if r.probed != 0 {
+                    failures.push(format!("marked pages probed: {n} {}", r.probed));
+                }
+                if r.derived != 0 {
+                    failures.push(format!("derived bytes: {n} {}", r.derived));
                 }
                 if r.keys
                     != if ordered && motion == 2 {
@@ -159,4 +188,15 @@ fn seeded_row_derivation_is_refused() {
 fn seeded_ordering_for_unchanged_y_is_refused() {
     let why = law(Seed::AllPoseFields).unwrap_err();
     assert!(why.contains("order keys"), "{why}");
+}
+
+#[test]
+fn seeded_scan_and_copy_at_the_parentless_exit_are_refused() {
+    let scan = law(Seed::Scan).unwrap_err();
+    assert!(
+        scan.contains("marked pages probed") && !scan.contains("derived bytes"),
+        "{scan}"
+    );
+    let copy = law(Seed::Copy).unwrap_err();
+    assert!(copy.contains("derived bytes"), "{copy}");
 }

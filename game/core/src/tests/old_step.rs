@@ -33,7 +33,7 @@ pub(super) fn propagate(w: &mut World, since: Revision) {
     }
     let rows = s.written.len() as u64;
     w.store.work().add(Count::RowsPropagated, rows);
-    for (e, frame) in s.written.drain(..) {
+    for (e, frame, _) in s.written.drain(..) {
         old_write(w, e, frame);
     }
     place(w, &s.set, &s.found.roots);

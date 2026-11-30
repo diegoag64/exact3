@@ -42,6 +42,21 @@ pub(super) fn collect(w: &World, since: Revision, all: bool, out: &mut Vec<u32>)
     }
 }
 
+/// What a seeded parentless exit does instead of nothing: scans each marked
+/// `Transform` page, or derives a world pose row from each marked transform.
+#[cfg(debug_assertions)]
+pub(super) fn seeded_exit(w: &mut World, since: Revision) {
+    if w.hier.fault(HierFault::ScanBeforeExit) {
+        let t = &w.store.columns()[w.store.slot::<Transform>()];
+        t.marked_words(since.0).for_each(drop);
+    }
+    if w.hier.fault(HierFault::CopyParentless) {
+        let all = |_: &exact_game_store::Store, _: usize, _: &mut [u64]| {};
+        w.store
+            .derive_marked::<Transform, WorldPose>(since, all, |t| WorldPose(t.0));
+    }
+}
+
 /// Writes [`InHierarchy`] where a parented entity comes into the hierarchy or
 /// leaves it, and on each root of change whose parent changed, since what
 /// [`super::changed_subtrees`] reads of a moved subtree with no pose is that mark.

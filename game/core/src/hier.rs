@@ -240,6 +240,10 @@ pub enum HierFault {
     DenseMemo,
     /// Hierarchy sorts allocate fresh scratch on every call.
     AllocateSort,
+    /// Before its parentless exit, the step scans every marked `Transform` page.
+    ScanBeforeExit,
+    /// The parentless exit copies marked transforms into world pose rows.
+    CopyParentless,
 }
 
 /// Work the hierarchy counts, in a development build (LLP 1177.010 W10); zero in
@@ -348,7 +352,7 @@ struct Scratch {
     set: Vec<u32>,
     sort: crate::data::SortScratch,
     found: Found,
-    written: Vec<(Entity, Option<Frame>)>,
+    written: Vec<Walked>,
     path: Vec<(Entity, Frame)>,
     chain: Vec<Entity>,
     /// The entities whose parent changed, by index, in order.
@@ -806,6 +810,10 @@ fn frame_now(w: &World, e: Entity, chain: &mut Vec<Entity>) -> Frame {
     chain.iter().rev().fold(ROOT, fold)
 }
 
+/// An entity a walk reached, its frame, or `None` with no transform, and whether
+/// it has a parent, which the walk has read.
+type Walked = (Entity, Option<Frame>, bool);
+
 /// Appends each entity of `root`'s subtree depth first, children in attachment
 /// order, with its frame, or `None` for one with no transform. `path` is scratch.
 fn walk(
@@ -813,7 +821,7 @@ fn walk(
     root: Entity,
     above: Frame,
     path: &mut Vec<(Entity, Frame)>,
-    out: &mut Vec<(Entity, Option<Frame>)>,
+    out: &mut Vec<Walked>,
 ) {
     path.clear();
     let mut at = Some(root);
@@ -824,7 +832,7 @@ fn walk(
         }
         let pose = local(w, x);
         let frame = path.last().map_or(above, |(_, f)| *f).child(pose, &w.hier);
-        out.push((x, pose.map(|_| frame)));
+        out.push((x, pose.map(|_| frame), parent.is_some()));
         path.push((x, frame));
         at = after(w, x, root);
     }
@@ -832,8 +840,8 @@ fn walk(
 
 /// Writes a frame's world pose and matrix for a parented entity, or removes
 /// stale derived rows on a root or an entity with no transform.
-fn write(w: &mut World, e: Entity, frame: Option<Frame>) {
-    if links(w, e).parent.is_none() {
+fn write(w: &mut World, (e, frame, parented): Walked) {
+    if !parented {
         if w.store.own_has::<WorldPose>(e) {
             w.store.remove::<WorldPose>(e);
         }
@@ -879,6 +887,8 @@ pub(crate) fn propagate(w: &mut World, since: Revision) {
         && w.store.own_pages::<Links>() == 0
         && w.store.own_pages::<WorldPose>() == 0
     {
+        #[cfg(debug_assertions)]
+        copy::seeded_exit(w, since);
         return;
     }
     let mut s = std::mem::take(&mut w.hier.scratch);
@@ -910,8 +920,8 @@ pub(crate) fn propagate(w: &mut World, since: Revision) {
     }
     let rows = s.written.len() as u64;
     w.store.work().add(Count::RowsPropagated, rows);
-    for (e, frame) in s.written.drain(..) {
-        write(w, e, frame);
+    for walked in s.written.drain(..) {
+        write(w, walked);
     }
     place(w, &s.set, &s.found.roots, &s.moved);
     w.hier.scratch = s;
@@ -1170,8 +1180,8 @@ fn rebuild(w: &mut World, poses: bool) {
         walk(w, root, ROOT, &mut path, &mut rows);
     }
     let flat = w.hier.fault(HierFault::RebuildFlat);
-    for (e, frame) in rows {
-        if links(w, e).parent.is_none() {
+    for (e, frame, parented) in rows {
+        if !parented {
             continue;
         }
         let Some(mut frame) = frame else {
