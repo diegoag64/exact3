@@ -18,10 +18,18 @@ const SCRIPT: &str = concat!(
     include_str!("../../fixture-geometry.mjs"),
     include_str!("../../browser-page.mjs")
 );
+#[path = "flex_geometry.rs"]
+mod flex;
+
 pub(super) type Port = ([f64; 4], [f64; 2]);
 
 #[derive(Serialize, Deserialize)]
-pub struct BoxReading(pub(super) u32, pub(super) [f64; 4], pub(super) Option<Port>);
+pub struct BoxReading(
+    pub(super) u32,
+    pub(super) [f64; 4],
+    pub(super) Option<Port>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub(super) Option<[f64; 4]>,
+);
 
 pub struct Capture {
     pub(super) binding: u64,
@@ -50,10 +58,18 @@ fn input(case: &RecordedCase) -> String {
 // These fixtures record border boxes and sometimes scroll extents. A
 // scrolling box still lacks a measured port even when its rectangle is complete.
 fn needs_capture(case: &RecordedCase) -> bool {
-    matches!(super::engine::context(case), "block" | "replaced")
+    let context = super::engine::context(case);
+    matches!(context, "block" | "replaced" | "flex")
         && case.nodes.iter().any(|node| {
             let frame = case.expected.iter().find(|(id, _)| *id == node.id);
-            if frame.is_none_or(|(_, edges)| edges[..4].iter().any(Option::is_none)) {
+            let missing_item = context == "flex"
+                && flex::has_text_item(node)
+                && case
+                    .anonymous
+                    .get(&node.id)
+                    .is_none_or(|a| a.item.is_none());
+            if missing_item || frame.is_none_or(|(_, edges)| edges[..4].iter().any(Option::is_none))
+            {
                 return true;
             }
             let overflow = node
@@ -81,7 +97,20 @@ fn needs_capture(case: &RecordedCase) -> bool {
 
 impl Capture {
     pub fn bind(self, id: &str, case: &RecordedCase) -> Self {
-        assert_eq!(self.binding, digest(&input(case)), "recapture {id}");
+        let binding = if super::engine::context(case) == "flex" {
+            assert!(
+                flex::item_owners(case).into_iter().eq(self
+                    .boxes
+                    .iter()
+                    .filter(|b| b.3.is_some())
+                    .map(|b| b.0)),
+                "{id}: recapture every anonymous item"
+            );
+            flex::binding(case)
+        } else {
+            digest(&input(case))
+        };
+        assert_eq!(self.binding, binding, "recapture {id}");
         let mut nodes: Vec<_> = case.nodes.iter().map(|n| n.id).collect();
         let mut captured: Vec<_> = self.boxes.iter().map(|b| b.0).collect();
         nodes.sort_unstable();
@@ -97,7 +126,7 @@ impl Capture {
         let boxes: BTreeMap<_, _> = self.boxes.iter().map(|b| (b.0, b)).collect();
         let (mut rectangles, mut extents) = (0, 0);
         for (id, edges) in &case.expected {
-            let BoxReading(_, rect, scroll) = boxes[id];
+            let BoxReading(_, rect, scroll, _) = boxes[id];
             for (axis, recorded) in edges[..4].iter().enumerate() {
                 let Some(want) = recorded else { continue };
                 let origin = case
@@ -147,7 +176,7 @@ impl Capture {
 
     pub fn compare(&self, frames: &Frames, fields: &mut Fields) -> Outcome {
         let mut judge = Judge::new(fields);
-        for BoxReading(id, rect, scroll) in &self.boxes {
+        for BoxReading(id, rect, scroll, item) in &self.boxes {
             let frame = frames.fixture_box(*id);
             judge.compare(
                 ComparisonRule::Exact,
@@ -213,30 +242,55 @@ impl Capture {
                     assert!(judge.scroll((*id, 0, field), verdicts, difference));
                 }
             }
+            let got = frames.fixture_item(*id);
+            if item.is_none() && got.is_some() {
+                judge
+                    .difference
+                    .get_or_insert_with(|| format!("#{id} unexpected anonymous item"));
+            }
+            if let Some(rect) = item {
+                // Source item coordinates use the content origin. The
+                // independent observation uses page coordinates at index 1.
+                for (i, &want) in rect.iter().enumerate() {
+                    judge.compare(
+                        ComparisonRule::Exact,
+                        *id,
+                        1,
+                        agreements::ITEM[i],
+                        want,
+                        got.map(|r| r[i]),
+                    );
+                }
+            }
         }
         judge.finish()
     }
 }
 
 pub fn load() -> BTreeMap<String, Capture> {
-    let text = std::fs::read_to_string(path()).unwrap();
-    let mut lines = text.lines();
-    assert_eq!(
-        lines.next().unwrap(),
-        format!("# fixture-geometry.mjs {:016x}", digest(SCRIPT))
-    );
     let mut captures = BTreeMap::new();
-    for row in lines {
-        let mut fields = row.splitn(3, '\t');
-        let id = fields.next().unwrap();
-        let binding = u64::from_str_radix(fields.next().unwrap(), 16).unwrap();
-        let boxes = serde_json::from_str(fields.next().unwrap()).unwrap();
-        assert!(
-            captures
-                .insert(id.to_owned(), Capture { binding, boxes })
-                .is_none(),
-            "{id}: duplicate capture"
-        );
+    for (path, header) in [
+        (
+            path(),
+            format!("# fixture-geometry.mjs {:016x}", digest(SCRIPT)),
+        ),
+        (flex::path(), flex::header()),
+    ] {
+        let text = std::fs::read_to_string(path).unwrap();
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some(header.as_str()));
+        for row in lines {
+            let mut fields = row.splitn(3, '\t');
+            let id = fields.next().unwrap();
+            let binding = u64::from_str_radix(fields.next().unwrap(), 16).unwrap();
+            let boxes = serde_json::from_str(fields.next().unwrap()).unwrap();
+            assert!(
+                captures
+                    .insert(id.to_owned(), Capture { binding, boxes })
+                    .is_none(),
+                "{id}: duplicate capture"
+            );
+        }
     }
     captures
 }
@@ -255,7 +309,7 @@ fn browser_completes_the_source_geometry() {
             corpus::Input::Fixture(line, v) => corpus::fixture(&entry.file, &line, v),
             _ => continue,
         };
-        if needs_capture(&case) {
+        if super::engine::context(&case) != "flex" && needs_capture(&case) {
             docs.push((entry.id, input(&case)));
         }
     }
@@ -365,6 +419,7 @@ fn the_fixture_judge_compares_getter_integers() {
             1,
             frame.rect.unwrap(),
             Some((port, [width, extents[1]])),
+            None,
         )],
     };
     let mut earlier = Fields::default();
@@ -410,7 +465,7 @@ fn the_source_check_reads_a_recorded_extent_by_the_comparison() {
     for (getter, reads) in [(67., false), (68., true), (69., true), (70., false)] {
         let capture = Capture {
             binding: 0,
-            boxes: vec![BoxReading(1, [0.; 4], Some(([0.; 4], [getter, 0.])))],
+            boxes: vec![BoxReading(1, [0.; 4], Some(([0.; 4], [getter, 0.])), None)],
         };
         let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             capture.check_source("source", &case)

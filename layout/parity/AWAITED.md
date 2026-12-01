@@ -14,7 +14,7 @@ Frame presence, coordinates, scroll extents and ports, anonymous items,
 individual column rectangles and lines, sampled sticky edges, host sizes and
 paint probes have distinct fields. An omitted or refused field earns no bit.
 Both replay and locked refresh report the turn, box, record and field lost.
-Across the same 7,703 names and turns, all 7,876,230 initial field agreements remain among 7,899,986 exact agreements. Another 957,401 observations agree at the recording unit. In multicol/055 baseline turn 11, box 22 records a content width of 101.33333587646484 px. Moving the solver from 101.328125 to 101.34375 px loses the named recording-unit agreement while the first difference remains box 22 height. Block retains 2,274 fields and now agrees on 3,732. Replaced retains 323,483 and now agrees on 339,168.
+Across the same 7,703 names and turns, all 7,876,230 initial field agreements remain among 7,906,862 exact agreements. Another 957,401 observations agree at the recording unit. In multicol/055 baseline turn 11, box 22 records a content width of 101.33333587646484 px. Moving the solver from 101.328125 to 101.34375 px loses the named recording-unit agreement while the first difference remains box 22 height. Block retains 2,274 fields and now agrees on 3,732. Replaced retains 323,483 and now agrees on 339,168.
 
 The source selects 701 block and replaced fixtures with an unrecorded rectangle coordinate or scrollport, zero additional fixtures. The originals cite browser versions 151 through 155. Version 156.0.8078.4 recaptures them. Direct comparison covers 7,527 rectangle fields, including all 7,291 literal Rust-port fields, and 12 scroll extents rounded to the integer getters. The four zoom matches include embedded-frame sizing and border snapping in the test adapter.
 
@@ -191,7 +191,9 @@ question about one node.
 | Context | Source bar | Matched | Differs | Unsupported | Partial | Derived | Unit | Departs | Recording |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Flex at census | 1,092 | 743 | 8 | 1 | 318 | 0 | 0 | 22 | 0 |
-| Flex now | 1,094 | 744 | 2 | 0 | 318 | 0 | 0 | 30 | 0 |
+| Flex source alone | 1,094 | 744 | 2 | 0 | 318 | 0 | 0 | 30 | 0 |
+| Flex with supplementary rectangles | 1,094 | 1,038 | 2 | 0 | 24 | 0 | 0 | 30 | 0 |
+| Flex with all supplementary fields | 1,094 | 1,062 | 2 | 0 | 0 | 0 | 0 | 30 | 0 |
 | Grid at census | 390 | 172 | 2 | 0 | 216 | 0 | 0 | 0 | 0 |
 | Grid now | 390 | 172 | 0 | 0 | 217 | 0 | 0 | 1 | 0 |
 
@@ -201,30 +203,29 @@ all 390 grid cases under the source comparison rules (LLP 1186 E11). A
 generated world counts in the context of its first differing turn: both
 modes of `random/00000156` count as flex now and counted as positioned at
 the census.
-All 318 flex and 217 grid partials agree exactly on every recorded edge.
-The source counts these observations even when an enclosing frame or a
-scroll extent was never recorded. The by-name floor requires more evidence
-to count a complete match.
+The source alone compares 2,772 of 4,714 required geometry fields in 318
+flex fixtures. It supplies every asserted edge and extent and the recorded
+anonymous line origins. The other fields have no source observation. The
+217 partial grid fixtures also agree on every recorded edge.
 
-Of the 318 flex partials, 294 lack every edge of at least one box (368
-boxes), 60 lack a scrollport (61 containers), 52 of those 60 also lack both
-scroll extents, 23 lack single edges of a box whose other edges are
-recorded, and six lack an anonymous item's rectangle. In 225 the root's
-rectangle is all that is missing, and the root's width and height are
-authored in 139 of them. Captured fixtures supply 219 of the partials and
-source assertions 99. Neither recording holds what is missing: a captured
-row stores a border rectangle for each box it lists and nothing else, and
-an assertion stores the numbers it asserts. A re-recording would write
-the root's rectangle beside the others, every edge of each box, each
-scroll container's client rectangle and scroll sizes, and the anonymous
-item's rectangle.
+Of the flex fixtures, 294 omit a whole rectangle (368 boxes), including
+225 that omit only the root. Within those 294, 23 also omit individual
+edges of another box, 36 omit scroll geometry and six omit an anonymous
+item. The other 24 lack only scroll geometry. Across both groups 60
+fixtures lack 61 ports and 52 of the 60 also lack both extents. The
+originals consist of 219 captured rows and 99 assertion ports.
 
-Twenty-four of the 318 lack only scroll fields: one scroll container's
-port and both of its extents, with every box edge recorded. Over all
-contexts 54 partials do (24 flex, 17 positioned, 10 grid, 3 block). The
-scroll-size rule completes none of them. It reads a recorded scroll size,
-and these captured rows hold a border rectangle for each box and neither
-a scroll size nor a client rectangle.
+The pinned face and browser supply all 294 sets of missing rectangles in
+`flex-geometry.tsv`. The 2,500 overlapping rectangle coordinates and 16
+scroll getters agree with the source. All 294 documents match, including
+the six anonymous items measured from the browser's flex inspector on the
+generated page. In the baseline-aligned `browser_flex.rs/18` row and column
+the item starts at (0, 41) and is respectively 10 and 100 px wide.
+The 24 scroll-only fixtures retain their 256 original rectangle coordinates.
+Their measured ports and getters all agree. There are 1,081 measured boxes,
+61 ports with both extents and six anonymous items in the two groups.
+Every source overlap agrees. All 318 fixtures match on their first complete
+comparison.
 
 A scroll size is compared as the pinned browser reports it (LLP 1186 E11;
 `The scroll-size rule` below). Six flex documents first disputed a
@@ -246,16 +247,27 @@ the solver: it reads 81 px for 80.8125 px, and the recording's 78.8 px
 omits the child's translated 2 px border. They are not departures because
 the browser and the solver disagree elsewhere on the page. Child 35 holds
 “platform 2” under an integer line limit of one. The recording and the
-solver keep one line; the browser draws two, which changes the child's
-height, its centred position and the root's content height. That is the
-paragraph contract's difference and not flex's:
+solver keep one line. The page writes the limit as the standard
+`line-clamp: 1`, which the pinned browser ignores on every element, so it
+draws two lines, which changes the child's height, its centred position and
+the root's content height. In this form the browser cannot judge child 35's
+line count. That is the paragraph contract's difference and not flex's:
 
 | Row for the text engine | Shortest paragraph | Recording and solver | Pinned browser |
 |---|---|---|---|
-| Integer paragraph limit: `random/000001e6`, both modes, turn 30, child 35 | A 20 px-wide block holding “a b” at 16 px with `line-clamp: 1` | One line: 19.2 px recorded, 19.203125 px solved | Two lines, 38.40625 px, with the limit and without it |
+| Integer paragraph limit: `random/000001e6`, both modes, turn 30, child 35 | A 20 px-wide block holding “a b” at 16 px with `line-clamp: 1` | One line: 19.2 px recorded, 19.203125 px solved | Two lines, 38.40625 px: it ignores the standard `line-clamp` on every element, so the limit changes nothing |
 
 `an_integer_line_limit_keeps_one_line_of_two_words` holds the paragraph
-and the first two readings.
+and the first two readings. The original turn's browser getters are 81
+and 158 px. Disabling only child 35's paragraph limit reproduces every
+comparable browser field. On the same turn this loses three protected
+recording-unit fields of child 35 in each mode. Its y changes from
+209.40625 to 199.796875 px and its height and content height from
+19.203125 to 38.40625 px. The width dispute survives. A complete browser
+departure and the source field floor therefore require different values
+for the same published fields. The pinned-browser test
+`flex_item_preferred_size_in_the_recorded_document` checks both modes with
+the ledger's field-loss comparison.
 
 A maximum reset to `none` clears the earlier maximum on its axis. In
 `browser_position.tsv/Chrome 151 ratio inline probe text uncapped` a 50 px
@@ -456,9 +468,8 @@ rules left:
 
 Ten places outside the function class or compare a scroll extent, and
 each asks it: the engine judge (a recorded extent, or a whole-pixel
-fixture's own extent), the column judge (fragment extents summed in
-layout units in an `i64`; a sum beyond a layout unit's range is a stated
-difference), the supplementary fixture's judge and its source check (a
+fixture's own extent), the column judge (a captured getter), the
+supplementary fixture's judge and its source check (a
 recorded extent against the captured getter, as the browser's reading of
 the recording's document), the departures' getter reading and exact
 scroll end (the field verdict and the scroll verdict both), the
@@ -470,7 +481,12 @@ table of the ten to the sources: each site is passed exactly once, in the
 file and function its row names, every site passed is a row, and each
 place's own path refuses its seed pair. It reads the sources for
 `Site::`, so a comparison written without calling `scroll_size` is beyond
-it.
+it. The pinned-browser checks of a solver extent read it through the
+departures' getter reading. Both the engine judge and the column judge
+take a fragmented box's extent from `scroll_size::fragments`, its
+fragments' extents summed in layout units with every addition checked in
+an `i64`; a sum beyond a layout unit's range is a stated difference before
+any comparison (`a_generated_fragment_sum_past_the_layout_unit_range_is_a_verdict`).
 Against the ledger before it, the first rule cost no match and no
 protected field. The integer rule moves no class, no first difference and
 no protected field. It changes the outcome of 56 turns after a first

@@ -27,6 +27,40 @@ pub fn units(px: f64) -> Option<i64> {
         .then_some(scaled as i64)
 }
 
+/// The layout units of an engine extent, which lies on the layout grid
+/// however large it is. Binary64 holds any count a fragment sum reaches
+/// exactly; `beyond_range` states one a layout unit cannot hold.
+pub fn count(px: f64) -> i64 {
+    let scaled = px * UNIT as f64;
+    assert!(
+        scaled.fract() == 0. && scaled.abs() < 2f64.powi(53),
+        "an engine extent is on the grid"
+    );
+    scaled as i64
+}
+
+/// A fragmented box's extents in layout units: as wide as its widest
+/// fragment and as tall as its fragments together, each addition checked in
+/// a 64-bit integer.
+pub fn fragments(extents: impl IntoIterator<Item = [f64; 2]>) -> [i64; 2] {
+    extents.into_iter().fold([0, 0], |[width, height], extent| {
+        let [w, h] = extent.map(count);
+        let height = height
+            .checked_add(h)
+            .expect("a sum of fragments within 64 bits");
+        [width.max(w), height]
+    })
+}
+
+/// The difference an extent of `count` layout units states, before any
+/// comparison, when it lies beyond a layout unit's range, which `judge`
+/// does not take.
+pub fn beyond_range(count: i64) -> Option<String> {
+    i32::try_from(count)
+        .is_err()
+        .then(|| format!("{count} layout units, beyond a layout unit's range"))
+}
+
 /// A recorded scroll size.
 #[derive(Clone, Copy, Debug)]
 pub enum Recorded {

@@ -970,3 +970,53 @@ fn embedded_view_zoom_resolves_pixels_before_the_percentage_offer() {
         assert_eq!(super::evaluate(&case, 0.), Outcome::Matched, "{css}");
     }
 }
+
+/// A box split over two columns, whose own fragments sum within a layout
+/// unit's range.
+fn two_fragments() -> super::super::Case {
+    use super::super::Node;
+    super::super::Case {
+        nodes: vec![
+            Node::view(
+                1,
+                None,
+                "columns:2;column-fill:auto;column-gap:0;width:20px;height:16777216px".into(),
+            ),
+            Node::view(2, Some(1), "height:33554431px".into()),
+        ],
+        expected: vec![(2, [0., 0., 10., 16_777_216., 10., 33_554_432.].map(Some))],
+        kernel_publication: true,
+        ..Default::default()
+    }
+}
+
+/// Two fragments of 16,777,216 px reach 2^31 layout units together, one past
+/// a layout unit's range. The generated replay states that difference, as
+/// the column fixture's judge does, where it used to panic converting a sum
+/// it held in binary64.
+#[test]
+fn a_generated_fragment_sum_past_the_layout_unit_range_is_a_verdict() {
+    use super::super::scroll_size::fragments;
+    let case = two_fragments();
+    let mut frames = frames(&case).unwrap();
+    assert_eq!(frames.pieces[&2].len(), 2);
+    assert_eq!(frames.nodes[&2].edges[4..], [10., 33_554_431.984_375]);
+    let [_, height] = fragments([[10., 16_777_216.]; 2]);
+    assert_eq!(height, 1 << 31);
+    frames.nodes.get_mut(&2).unwrap().edges[5] = height as f64 / 64.;
+    let outcome = |frames: &Frames| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut fields = Fields::default();
+            let outcome = compare_fields(&case, &case.expected, frames, 0., &mut fields);
+            (outcome, fields.contains(2, 0, "content-height"))
+        }))
+        .ok()
+    };
+    let differs = |why: &str| Some((Outcome::Differs(why.into()), false));
+    assert_eq!(outcome(&frames), differs("#2 fragments expected 1 got 2"));
+    frames.pieces.remove(&2);
+    assert_eq!(
+        outcome(&frames),
+        differs("#2 content-height expected 33554432 got 2147483648 layout units, beyond a layout unit's range")
+    );
+}

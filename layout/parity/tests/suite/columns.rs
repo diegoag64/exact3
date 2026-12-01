@@ -89,17 +89,9 @@ impl Capture {
             );
         }
         for (id, expected) in &self.scroll {
-            // A fragmented box is as wide as its widest fragment and as tall
-            // as its fragments together, summed in layout units in a wide
-            // integer.
             let extents = lookup(id).and_then(|pieces| {
                 pieces.values().next()?;
-                Some(pieces.values().fold([0_i64; 2], |[width, height], piece| {
-                    let [w, h] = piece
-                        .scroll
-                        .map(|px| scroll_size::units(px).expect("an engine extent is on the grid"));
-                    [width.max(w), height + h]
-                }))
+                Some(scroll_size::fragments(pieces.values().map(|p| p.scroll)))
             });
             let fields = [Field::ContentWidth, Field::ContentHeight];
             if self.raw_scroll {
@@ -186,12 +178,10 @@ pub(super) fn getters(
                 0.,
                 "#{id} {field}: a getter reads whole pixels"
             );
-            if i32::try_from(extent).is_err() {
-                judge.difference.get_or_insert_with(|| {
-                    format!(
-                        "#{id} {field} expected {want} got {extent} layout units, beyond a layout unit's range"
-                    )
-                });
+            if let Some(beyond) = scroll_size::beyond_range(extent) {
+                judge
+                    .difference
+                    .get_or_insert_with(|| format!("#{id} {field} expected {want} got {beyond}"));
                 continue;
             }
             let verdicts = scroll_size::judge(

@@ -2653,7 +2653,7 @@ ceiling = 300
 [[piece]]
 path = "layout/parity"
 check = "cargo test --release -p exact-layout-parity --test parity recorded_geometry_full"
-seeded = "cargo test --release -p exact-layout-parity --test parity -- --exact comparison_refuses_an_offset engine::tests::cross_axis_seed_exposes_missing_capture engine::measured_checkbox_uses_the_reported_content_size engine::two_sizes_of_one_face_reach_the_shaping_host_separately engine::a_native_fields_baseline_follows_the_height_it_is_given engine::a_measured_block_after_a_float_is_laid_out corpus::a_scroll_only_fixture_compares_the_extent_itself engine::cases::two_getter_readings_differ_whatever_single_precision_makes_of_them"
+seeded = "cargo test --release -p exact-layout-parity --test parity -- --exact comparison_refuses_an_offset engine::tests::cross_axis_seed_exposes_missing_capture engine::cases::measured_checkbox_uses_the_reported_content_size engine::cases::two_sizes_of_one_face_reach_the_shaping_host_separately engine::cases::a_native_fields_baseline_follows_the_height_it_is_given engine::cases::a_measured_block_after_a_float_is_laid_out corpus::a_scroll_only_fixture_compares_the_extent_itself engine::cases::two_getter_readings_differ_whatever_single_precision_makes_of_them engine::cases::a_generated_fragment_sum_past_the_layout_unit_range_is_a_verdict fixture_geometry::flex::the_anonymous_item_has_its_own_measured_border fixture_geometry::flex::a_captured_flex_box_moved_one_layout_unit_differs"
 interface = "layout/api/src/style.rs"
 ceiling = 75
 grow = []

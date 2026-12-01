@@ -160,7 +160,7 @@ fn the_function_and_the_integer_reference_agree_at_every_boundary() {
     // 19 boundaries, 13 engine extents near each and 4 at whole pixels
     // (less the 2 beyond `i32::MAX` units at the last), against 25 recorded
     // extents, 4 getter readings and 4 whole recordings: 10,593 pairs,
-    // each with five browser readings. The first 7,163 are the earlier
+    // each with five browser readings. 7,163 of them are the earlier
     // enumeration's.
     assert_eq!(disagreements(function), ((19 * 17 - 2) * (25 + 4 + 4), 0));
     assert_eq!((19 * 17 - 2) * (25 + 4 + 4), 10_593);
@@ -411,9 +411,9 @@ fn places() -> Vec<Place> {
                 let capture = Capture {
                     binding: 0,
                     boxes: vec![
-                        BoxReading(1, frame.rect.unwrap(), Some((port, [16_777_216., extents[1]]))),
-                        BoxReading(2, frames.fixture_box(2).rect.unwrap(), None),
-                        BoxReading(3, frames.fixture_box(3).rect.unwrap(), None),
+                        BoxReading(1, frame.rect.unwrap(), Some((port, [16_777_216., extents[1]])), None),
+                        BoxReading(2, frames.fixture_box(2).rect.unwrap(), None, None),
+                        BoxReading(3, frames.fixture_box(3).rect.unwrap(), None, None),
                     ],
                 };
                 let outcome = capture.compare(&frames, &mut Default::default());
@@ -435,7 +435,7 @@ fn places() -> Vec<Place> {
                 case.expected.push((1, [None, None, None, None, Some(16_777_217.), None]));
                 let capture = Capture {
                     binding: 0,
-                    boxes: vec![BoxReading(1, [0.; 4], Some(([0.; 4], [16_777_216., 0.])))],
+                    boxes: vec![BoxReading(1, [0.; 4], Some(([0.; 4], [16_777_216., 0.])), None)],
                 };
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     capture.check_source("seed", &case)

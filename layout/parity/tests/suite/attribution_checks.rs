@@ -446,7 +446,8 @@ fn overflow_column_under_a_definite_height() {
             assert_eq!(control[0][&1].scroll[0], width);
         }
         let solved = super::engine::solved(&d.case).unwrap();
-        assert_eq!(solved.nodes[&1].0[4].round(), width, "{family}/{seed:08x}");
+        let extent = solved.nodes[&1].0[4];
+        assert!(solver_reads(width, extent), "{family}/{seed:08x}: {extent}");
     }
     let d = attribution::draw("columns", ("multicol", 0xae, 30, false), 14, None);
     let measured = browser.measure(&[d.page]).unwrap();
@@ -459,6 +460,12 @@ fn overflow_column_under_a_definite_height() {
     assert_eq!(port, height);
 }
 
+/// Whether the browser's scroll getter `read` reads the solver's `extent`,
+/// by the solver getter comparison the departures use.
+fn solver_reads(read: f64, extent: f64) -> bool {
+    attribution::reads(read, extent, Reading::WholePixel(None), Side::Solver)
+}
+
 #[test]
 #[ignore = "requires the pinned browser and font"]
 fn flex_item_preferred_size_in_the_recorded_document() {
@@ -467,7 +474,54 @@ fn flex_item_preferred_size_in_the_recorded_document() {
     let measured = browser.measure(&[d.page]).unwrap();
     let solved = super::engine::solved(&d.case).unwrap();
     assert_eq!(measured[0][&1].scroll[0], 364.);
-    assert_eq!(solved.nodes[&1].0[4].round(), measured[0][&1].scroll[0]);
+    assert!(solver_reads(364., solved.nodes[&1].0[4]));
+    flex_paragraph_field_floor(&mut browser);
+}
+
+/// The width dispute survives restoring the second line. The line's
+/// browser geometry conflicts with three source fields on this turn.
+fn flex_paragraph_field_floor(browser: &mut attribution::Browser) {
+    use super::{
+        agreements::{Fields, Turns},
+        engine,
+    };
+    let difference = "turn 30 #1 content-width expected 78.79999542236328 got 80.8125";
+    for baseline in [false, true] {
+        let mode = if baseline { "baseline" } else { "geometry" };
+        let id = format!("random/000001e6/{mode}");
+        let mut d = attribution::draw(&id, ("random", 0x1e6, 40, baseline), 30, Some(difference));
+        let without = d.page.replace("line-clamp:1;", "");
+        assert_ne!(without, d.page);
+        let pages = browser.measure(&[d.page.clone(), without]).unwrap();
+        assert_eq!(
+            pages[0], pages[1],
+            "{id}: unprefixed declaration affected the page"
+        );
+        assert_eq!(pages[0][&1].scroll, [81., 158.]);
+        assert_eq!(pages[0][&35].frame, Some([4., 199.796875, 42.5, 38.40625]));
+        let fields = |case: &Case| {
+            let frames = engine::frames(case).unwrap();
+            let mut fields = Fields::default();
+            let result = engine::compare_fields(case, &d.expected, &frames, 0., &mut fields);
+            assert_eq!(
+                result,
+                Outcome::Differs(difference.strip_prefix("turn 30 ").unwrap().into())
+            );
+            let mut turns = Turns::default();
+            turns.push(30, fields);
+            turns.encode()
+        };
+        let kept = fields(&d.case);
+        assert_eq!(attribution::attribute_one(&d, &pages[0]).class, "neither");
+        d.case.disabled_paragraph_limit = Some(35);
+        let restored = fields(&d.case);
+        assert_eq!(attribution::attribute_one(&d, &pages[0]).class, "departs");
+        assert_eq!(
+            Turns::losses(&id, &kept, &restored),
+            ["y", "height", "content-height"]
+                .map(|field| format!("{id} turn 30 #35 {field} (recording unit)"))
+        );
+    }
 }
 
 /// An instrument. For each differing generated case, the solver's
@@ -1150,14 +1204,15 @@ fn flex_paragraph_alignment_with_a_nonbinding_line_limit() {
                 let want = readings[0][&2].scroll;
                 let read = |c: &Case| {
                     let actual = engine::solved(c).unwrap().nodes[&2].0;
-                    [actual[4].round(), actual[5].round()]
+                    let got = [actual[4], actual[5]];
+                    (got, (0..2).all(|i| solver_reads(want[i], got[i])))
                 };
-                let got = read(&case);
-                if got != want {
+                let (got, reads) = read(&case);
+                if !reads {
                     failures.push((size, align, width, want, got));
                 }
                 case.nodes[1].css = case.nodes[1].css.replace("display:flex", "display:block");
-                seed += usize::from(read(&case) != want);
+                seed += usize::from(!read(&case).1);
             }
         }
     }

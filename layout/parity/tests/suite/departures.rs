@@ -26,6 +26,15 @@ pub fn page(case: &Case) -> String {
 /// The page, with or without the static root made relative (a seed of the
 /// document checks draws it without).
 pub fn page_with(case: &Case, relative_root: bool) -> String {
+    let advance = if case.inherit_button_font {
+        f64::from(case.advance)
+    } else {
+        0.6
+    };
+    page_with_advance(case, relative_root, advance)
+}
+
+pub(super) fn page_with_advance(case: &Case, relative_root: bool, advance: f64) -> String {
     let mut children: BTreeMap<Option<u32>, Vec<usize>> = BTreeMap::new();
     for (at, node) in case.nodes.iter().enumerate() {
         children.entry(node.parent).or_default().push(at);
@@ -88,12 +97,7 @@ pub fn page_with(case: &Case, relative_root: bool) -> String {
         };
         let font = format!(
             "font-size:{size}px;letter-spacing:{:.4}px;line-height:{:.4}px;",
-            (if case.inherit_button_font {
-                f64::from(case.advance)
-            } else {
-                0.6
-            } - 1.)
-                * size,
+            (advance - 1.) * size,
             1.2 * size
         );
         let mut style = format!("{base}scrollbar-width:none;{font}{style}");

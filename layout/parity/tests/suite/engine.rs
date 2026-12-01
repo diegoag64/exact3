@@ -216,6 +216,12 @@ pub(super) struct FixtureBox {
 }
 
 impl Frames {
+    pub(super) fn fixture_item(&self, id: u32) -> Option<[f64; 4]> {
+        self.anonymous
+            .get(&id)
+            .map(|item| item.edges[..4].try_into().unwrap())
+    }
+
     pub(super) fn fixture_box(&self, id: u32) -> FixtureBox {
         let node = self.nodes.get(&id);
         FixtureBox {
@@ -1092,8 +1098,10 @@ fn layout(
                 };
                 parts.sort_by_key(|g| g.index);
                 let g = placed.get_mut(key).unwrap();
-                g.edges[4] = parts.iter().map(|p| p.edges[4]).fold(0., f64::max);
-                g.edges[5] = parts.iter().map(|p| p.edges[5]).sum();
+                let extents =
+                    scroll_size::fragments(parts.iter().map(|p| [p.edges[4], p.edges[5]]));
+                let unit = scroll_size::UNIT as f64;
+                g.edges[4..].copy_from_slice(&extents.map(|count| count as f64 / unit));
                 pieces.insert(
                     id,
                     parts
@@ -1302,7 +1310,14 @@ pub(super) fn compare_fields(
                 // fixture that records nothing finer than its scroll sizes
                 // is drawn in whole pixels: its recorded integer is its
                 // extent, in layout units exactly.
-                let count = scroll_size::units(extent).expect("an engine extent is on the grid");
+                // A sum of fragments can lie beyond a layout unit's range.
+                let count = scroll_size::count(extent);
+                if let Some(beyond) = scroll_size::beyond_range(count) {
+                    judge.difference.get_or_insert_with(|| {
+                        format!("#{id} {edge} expected {want} got {beyond}")
+                    });
+                    continue;
+                }
                 let recorded = if case.scroll_sizes {
                     assert_eq!(want.fract(), 0., "#{id} {edge}: a whole-pixel extent");
                     Recorded::Whole(want as i64)

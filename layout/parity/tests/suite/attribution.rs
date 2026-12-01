@@ -58,8 +58,19 @@ impl Browser {
     }
 
     pub(super) fn with_args(args: &[&str]) -> Result<Self, String> {
+        Self::in_directory(args, None)
+    }
+
+    pub(super) fn in_directory(args: &[&str], directory: Option<&Path>) -> Result<Self, String> {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("attribution.mjs");
-        let mut child = Command::new("bun")
+        let mut command = Command::new("bun");
+        if let Some(directory) = directory {
+            command
+                .env("TMPDIR", directory)
+                .env("TEMP", directory)
+                .env("TMP", directory);
+        }
+        let mut child = command
             .arg(script)
             .args(args)
             .stdin(Stdio::piped())
