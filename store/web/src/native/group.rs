@@ -125,6 +125,13 @@ impl Group {
             since: false,
         }
     }
+    /// Reconstructs the last writer's closed group at a synced end, for its closing floor.
+    pub fn after_group(ids: Ids, place: u64) -> Self {
+        Self {
+            since: true,
+            ..Self::at(ids, place)
+        }
+    }
     pub fn owes(&self) -> bool {
         self.owes
     }
@@ -334,6 +341,9 @@ pub struct Replay {
     pub zero: bool,
     /// Whether the chain ended where a session may begin: unit 1 or after a floor's copy.
     pub fresh: bool,
+    /// The session and logical end of a complete final group verified in both copies.
+    /// A matching synced head can certify this group's closing floor.
+    pub copied_end: Option<(u64, u64)>,
     /// The end of the first floor's copy, which a barrier covered with all before it.
     pub floor: Option<usize>,
 }
@@ -512,6 +522,7 @@ struct Read {
     records: Vec<Packet>,
     next: usize,
     whole: bool,
+    copied: bool,
 }
 
 /// Where a group is read: a segment frame may start the walk inside its group.
@@ -690,6 +701,7 @@ fn group_at(
         records,
         next,
         whole,
+        copied: copy.is_some(),
     }))
 }
 
@@ -768,6 +780,7 @@ pub fn replay_by(
     let mut segments: Vec<Segment> = Vec::new();
     let (mut session_of, mut fresh, mut since, mut whole) = (None, true, false, true);
     let mut first_floor = None;
+    let mut copied = false;
     while until.is_none_or(|u| at.place < u) {
         #[cfg(any(test, feature = "observe"))]
         let open = fresh || chain == Chain::SessionAnywhere;
@@ -805,6 +818,7 @@ pub fn replay_by(
                 origin: g.next,
             };
             fresh = false;
+            copied = g.copied;
             continue;
         }
         if named.is_some() && segments.is_empty() {
@@ -860,11 +874,17 @@ pub fn replay_by(
             }
         }
     }
+    let copied_end = if !fresh && copied && whole && zero {
+        session_of.zip(segments.last().map(|s| s.logical.len() as u64))
+    } else {
+        None
+    };
     Ok(Replay {
         segments,
         end: place,
         zero,
         fresh,
+        copied_end,
         floor: first_floor,
     })
 }

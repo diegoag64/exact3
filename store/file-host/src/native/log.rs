@@ -41,6 +41,7 @@ pub(super) struct Chained {
     pub zero: bool,
     pub fresh: bool,
     pub floor: Option<u64>,
+    pub copied_end: Option<(u64, u64)>,
 }
 
 /// One of the engine's logs: a segment of a log file, from its segment frame.
@@ -128,6 +129,7 @@ impl Log {
             end,
             zero: r.zero,
             fresh: r.fresh,
+            copied_end: r.copied_end,
             floor: r.floor.map(|f| f as u64),
         });
         Ok((l, r))

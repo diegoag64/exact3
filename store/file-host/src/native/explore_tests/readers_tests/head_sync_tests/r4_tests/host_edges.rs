@@ -56,6 +56,7 @@ fn r4_reader_uses_the_durable_root_if_a_newer_heads_file_is_missing() {
     let mut writer = h.continue_open(&mut visits, End);
     h.offer(&mut writer, 2, Durability::Strict, &mut visits, End);
     drop(writer);
+    crate::native::opens_tests::dirty_tail(h.root.path(), &h.host);
     assert!(h
         .open(frontiers::Stop::BeforeWitness, &mut visits, End)
         .is_none());

@@ -1134,6 +1134,7 @@ recovery | second | strict reply | the end | open | write log | 4
 recovery | second | strict reply | the end | open | write root | 4
 recovery | second | strict reply | the end | slice | create run | 4
 recovery | second | strict reply | the end | slice | dirsync incarnation | 4
+recovery | second | strict reply | the end | slice | unlink run | 4
 recovery | second | strict reply | the end | the end | after the leg | 4
 recovery | second | strict reply | write log | open | create log | 4
 recovery | second | strict reply | write log | open | dirsync incarnation | 4

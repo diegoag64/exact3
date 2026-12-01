@@ -1,7 +1,7 @@
 //! What an open writes (LLP 1172.026.004.002.001 §3): nothing on a clean store; a
 //! certification where no head is under the selected root, the epoch is raised or the
-//! selector is unrecorded; otherwise a recovery into a fresh log, published and certified
-//! before the log it replaces is retired.
+//! selector is unrecorded; a closing floor for a synced copied group. Other unclean
+//! ends recover into a fresh log, certified before retiring the replaced file.
 use super::log::Log;
 use super::volume::{opened, own_name, Contents, Volume};
 use super::*;
@@ -90,16 +90,7 @@ impl Volume {
                 l.synced = ends[i];
             }
         }
-        let r = self.root;
-        let root = Slot {
-            generation: r
-                .generation
-                .checked_add(1)
-                .ok_or(io::ErrorKind::StorageFull)?,
-            epoch: r.epoch.max(self.epoch),
-            flags: r.flags | SELECTED,
-            ..r
-        };
+        let root = self.certification_root()?;
         let layout = self.layout.clone();
         #[cfg(any(test, feature = "observe"))]
         if self.seeded("UnsyncedCertification") {
@@ -107,28 +98,74 @@ impl Volume {
         }
         self.write_root_then(root, &layout, sync_head)
     }
-    /// The clean test (§2): the live log's chain ends where a session may begin, every unit
-    /// past it to the allocated end reads zero, the engine kept every record, and the
-    /// newer valid head, under the selected root, names this file synced to that end.
-    fn clean(&self) -> bool {
-        let (root, live) = (self.root, self.root.files[1]);
-        let Some(l) = self.log(live) else {
-            return false;
-        };
-        let Some(r) = &l.repair else {
-            return false;
-        };
+    fn certification_root(&self) -> io::Result<Slot> {
+        let r = self.root;
+        Ok(Slot {
+            generation: r
+                .generation
+                .checked_add(1)
+                .ok_or(io::ErrorKind::StorageFull)?,
+            epoch: r.epoch.max(self.epoch),
+            flags: r.flags | SELECTED,
+            ..r
+        })
+    }
+    /// A zero-tailed chain whose end the newer head certifies under the selected root.
+    /// No segment lost a record during engine validation.
+    fn covered_chain(&self) -> Option<super::log::Chained> {
+        let root = self.root;
+        let live = root.files[1];
+        let r = self.log(live)?.repair?;
+        let h = self.newer()?;
         let cut = self
             .files
             .values()
             .any(|e| matches!(&e.contents, Contents::Log(l) if l.cut));
-        self.newer().is_some_and(|h| {
-            (h.root == root.generation || self.seeded("AnyRootsHead"))
-                && (h.files[1], h.ids[1]) == (live, root.ids[1])
-                && h.ends[1] == r.end
-        }) && r.fresh
+        ((h.root == root.generation || self.seeded("AnyRootsHead"))
+            && (h.files[1], h.ids[1]) == (live, root.ids[1])
+            && h.ends[1] == r.end
             && r.zero
-            && !cut
+            && !cut)
+            .then_some(r)
+    }
+    fn clean(&self) -> bool {
+        self.covered_chain().is_some_and(|r| r.fresh)
+    }
+
+    /// The head was written after the log barrier. Finish the previous writer's copied
+    /// group exactly as its close would, then publish the floor before a new session starts.
+    fn seal_covered_group(
+        &mut self,
+        chain: super::log::Chained,
+        session: u64,
+        logical: u64,
+    ) -> io::Result<bool> {
+        let raised = (self.root.epoch < self.epoch)
+            .then(|| self.certification_root())
+            .transpose()?;
+        let live = self.root.files[1];
+        let entry = self.files.get_mut(&live).ok_or(io::ErrorKind::NotFound)?;
+        let Contents::Log(l) = &mut entry.contents else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        if chain.end + 2 * UNIT as u64 > l.allocated {
+            return Ok(false);
+        }
+        let old = Ids { session, ..l.ids };
+        l.stream = Group::after_group(old, chain.end);
+        l.close(opened(&entry.file, &entry.path)?, &mut self.names, logical)?;
+        l.repair = Some(super::log::Chained {
+            end: l.synced,
+            fresh: true,
+            copied_end: None,
+            ..chain
+        });
+        if let Some(root) = raised {
+            self.write_root(root, &self.layout.clone())?;
+        } else {
+            self.sync_head(self.head_slot())?;
+        }
+        Ok(true)
     }
     /// After the engine read the store: what the open writes, in the design's order.
     /// `rested` says this process already recovered the log.
@@ -166,7 +203,15 @@ impl Volume {
             self.certify()?;
             certified = true;
         }
-        if self.clean() && !self.seeded("RecoverAgain") {
+        let ready = match self.covered_chain() {
+            Some(chain) if chain.fresh => true,
+            Some(chain) if !certified && !unrecorded && !rested => match chain.copied_end {
+                Some((session, logical)) => self.seal_covered_group(chain, session, logical)?,
+                _ => false,
+            },
+            _ => false,
+        };
+        if ready && !self.seeded("RecoverAgain") {
             let raised = self.root.epoch < self.epoch;
             if !certified && (raised || unrecorded) {
                 self.certify()?;
@@ -316,6 +361,7 @@ impl Volume {
             zero: true,
             fresh: true,
             floor: None,
+            copied_end: None,
         });
         let next = k.checked_add(1).ok_or(io::ErrorKind::StorageFull)?;
         self.sync_directory(self.dir.clone())?;

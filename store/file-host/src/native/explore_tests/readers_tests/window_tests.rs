@@ -43,7 +43,7 @@ pub(crate) fn decode(text: &str) -> Image {
     image
 }
 
-/// Two strict commits, a kill, and an open whose recovery stops after its root's sync, at
+/// Two strict commits, a torn tail, and an open whose recovery stops after its root's sync, at
 /// the write of that root's first head: the partition as the kill leaves it.
 fn window() -> Image {
     let root = tempfile::tempdir().unwrap();
@@ -53,6 +53,7 @@ fn window() -> Image {
         h.commit(&put(&[n], 50), Durability::Strict).unwrap();
     }
     drop(h);
+    crate::native::opens_tests::dirty_tail(root.path(), &host);
     let slots = fs::metadata(host.active(root.path()).unwrap().join("0"))
         .unwrap()
         .ino();

@@ -26,23 +26,105 @@ fn live(root: &Path, host: &NativeDirectory) -> PathBuf {
     active.join(read_slots(&slots, store).unwrap().root.log_name(1))
 }
 
-/// A store whose writer was killed: two strict commits and a relaxed one past them.
-fn killed(host: &NativeDirectory) -> tempfile::TempDir {
+/// A torn write in the unused tail requires recovery into a fresh log.
+pub(super) fn dirty_tail(root: &Path, host: &NativeDirectory) {
+    let file = OpenOptions::new()
+        .write(true)
+        .open(live(root, host))
+        .unwrap();
+    file.write_all_at(&[0x5a], file.metadata().unwrap().len() - 1)
+        .unwrap();
+}
+
+fn two_strict(host: &NativeDirectory) -> (tempfile::TempDir, Handle) {
     let root = tempfile::tempdir().unwrap();
     let mut h = host.create(root.path(), 11, 1).unwrap();
     h.commit(&put(1, 50), Durability::Strict).unwrap();
     h.commit(&put(2, 50), Durability::Strict).unwrap();
+    (root, h)
+}
+
+/// A store whose writer was killed: two strict commits and a relaxed one past them.
+fn killed(host: &NativeDirectory) -> tempfile::TempDir {
+    let (root, mut h) = two_strict(host);
     h.commit(&put(3, 50), Durability::Relaxed).unwrap();
-    drop(h);
     root
+}
+
+/// A stopped writer whose complete final group is covered by its head can be closed on
+/// the same file. The first group of the new session follows that floor.
+#[test]
+fn an_open_seals_the_synced_group_before_resuming() {
+    for bytes in [50, 20_000] {
+        let root = tempfile::tempdir().unwrap();
+        let host = NativeDirectory::new(7, Default::default());
+        let mut h = host.create(root.path(), 11, 1).unwrap();
+        h.commit(&put(1, bytes), Durability::Strict).unwrap();
+        drop(h);
+        take(&host);
+        let mut h = host.open(root.path(), 1).unwrap();
+        let c = count(&take(&host));
+        assert_eq!((c.made, c.unlinks, c.directories), (0, 0, 0), "{c:?}");
+        assert_eq!((c.barriers, c.writes), (2, 3), "{c:?}");
+        assert_eq!(h.get(&[1]).unwrap(), Some(vec![1; bytes]));
+        h.commit(&put(2, 37), Durability::Strict).unwrap();
+        host.close(h).unwrap();
+        let h = host.open(root.path(), 1).unwrap();
+        assert_eq!(all_rows(&h).unwrap(), [row(1, bytes), row(2, 37)]);
+    }
+}
+
+/// A freeze can add the live segment after publication. Both segments are in the same
+/// synced physical chain. Its floor names the logical end of the last segment.
+#[test]
+fn the_closing_floor_covers_a_freeze_after_the_root() {
+    let host = NativeDirectory::new(
+        7,
+        Options {
+            freeze_bytes: 4096,
+            ..Default::default()
+        },
+    );
+    let root = tempfile::tempdir().unwrap();
+    let mut h = host.create(root.path(), 11, 1).unwrap();
+    h.commit(&put(1, 8192), Durability::Strict).unwrap();
+    for _ in 0..8 {
+        let Disk::Two(v) = &h.disk else {
+            unreachable!()
+        };
+        if v.borrow().engine_logs()[0] != 0 {
+            break;
+        }
+        h.maintain().unwrap();
+    }
+    h.commit(&put(2, 50), Durability::Strict).unwrap();
+    let Disk::Two(v) = &h.disk else {
+        unreachable!()
+    };
+    assert_ne!(v.borrow().root.logs, v.borrow().engine_logs());
+    drop(h);
+    take(&host);
+    let mut h = host.open(root.path(), 1).unwrap();
+    assert_eq!(count(&take(&host)).made, 0);
+    h.commit(&put(3, 37), Durability::Strict).unwrap();
+    host.close(h).unwrap();
+    let h = host.open(root.path(), 1).unwrap();
+    assert_eq!(
+        all_rows(&h).unwrap(),
+        [row(1, 8192), row(2, 50), row(3, 37)]
+    );
 }
 
 /// Every image the cut model gives at every operation of an unclean open: the writer
 /// returns the acknowledged rows, and once the open returned, every row it returned.
 /// Answers the images judged, or the first loss.
-fn cuts_of_an_unclean_open(defect: Defect) -> Result<usize, String> {
+fn cuts_of_an_unclean_open(defect: Defect, covered: bool) -> Result<usize, String> {
     let host = NativeDirectory::new(7, Default::default());
-    let root = killed(&host);
+    let root = if covered {
+        two_strict(&host).0
+    } else {
+        killed(&host)
+    };
     let base = Base::take(root.path().to_owned());
     take(&host);
     host.medium.borrow_mut().defect = defect;
@@ -50,9 +132,10 @@ fn cuts_of_an_unclean_open(defect: Defect) -> Result<usize, String> {
     let returned = all_rows(&h).unwrap();
     drop(h);
     let ops = take(&host);
-    assert!(
-        count(&ops).made >= 1,
-        "the open is a recovery: {:?}",
+    assert_eq!(
+        count(&ops).made == 0,
+        covered,
+        "open operations: {:?}",
         count(&ops)
     );
     let acknowledged = vec![row(1, 50), row(2, 50)];
@@ -92,15 +175,50 @@ fn cuts_of_an_unclean_open(defect: Defect) -> Result<usize, String> {
 /// and one that writes its root over the anchor's slot.
 #[test]
 fn no_cut_inside_an_unclean_open_loses_a_row() {
-    let images = cuts_of_an_unclean_open(Defect::None).unwrap();
+    let images = cuts_of_an_unclean_open(Defect::None, false).unwrap();
     println!("{images} images of second cuts inside an unclean open");
     for seed in [
         Defect::RewriteInPlace,
         Defect::RetireEarly,
         Defect::RootOverAnchor,
     ] {
-        let refused = cuts_of_an_unclean_open(seed).expect_err("the seed loses a row");
+        let refused = cuts_of_an_unclean_open(seed, false).expect_err("the seed loses a row");
         println!("{seed:?}: {refused}");
+    }
+}
+
+#[test]
+fn no_cut_while_sealing_a_copied_group_loses_a_row() {
+    assert!(cuts_of_an_unclean_open(Defect::None, true).unwrap() > 0);
+}
+
+/// A valid primary suffices to recover the records but a missing replica requires the
+/// fresh log. A stale head likewise supplies no proof of the last group's barrier.
+#[test]
+fn a_missing_group_copy_or_a_missing_head_requires_a_fresh_log() {
+    for lose_copy in [true, false] {
+        let host = NativeDirectory::new(7, Default::default());
+        let (root, h) = two_strict(&host);
+        drop(h);
+        let path = if lose_copy {
+            live(root.path(), &host)
+        } else {
+            host.active(root.path()).unwrap().join("0")
+        };
+        let file = OpenOptions::new().write(true).open(path).unwrap();
+        let inode = file.metadata().unwrap().ino();
+        let at = take(&host)
+            .into_iter()
+            .rev()
+            .find_map(|op| match op {
+                NativeOp::Write(i, at, _) if i == inode => Some(at),
+                _ => None,
+            })
+            .unwrap();
+        file.write_all_at(&[0], at as u64).unwrap();
+        let h = host.open(root.path(), 1).unwrap();
+        assert_eq!(count(&take(&host)).made, 1);
+        assert_eq!(all_rows(&h).unwrap(), [row(1, 50), row(2, 50)]);
     }
 }
 
