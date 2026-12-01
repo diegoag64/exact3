@@ -1129,6 +1129,7 @@ dependencies = [
  "exact-runner",
  "exact-scene",
  "exact-textflow",
+ "flate2",
  "serde",
  "serde_json",
  "tempfile",
@@ -1174,11 +1175,15 @@ dependencies = [
 name = "exact-core-layout"
 version = "0.1.0"
 dependencies = [
+ "contract",
  "exact-core",
+ "exact-core-link",
+ "exact-core-plan",
  "exact-layout",
  "exact-layout-block",
  "exact-layout-flex",
  "exact-layout-grid",
+ "exact-plan",
 ]
 
 [[package]]
