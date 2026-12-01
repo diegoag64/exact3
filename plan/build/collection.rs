@@ -17,6 +17,8 @@ struct Envelope {
     operations: Vec<String>,
     declaration: Vec<Field>,
     site: Vec<Field>,
+    served: u8,
+    served_part: Vec<Field>,
 }
 
 pub(super) fn generate(schema: &Schema) {
@@ -25,7 +27,14 @@ pub(super) fn generate(schema: &Schema) {
     }
     let text = fs::read_to_string(TABLE).expect("read the collection envelope table");
     let value = serde_json::from_str::<serde_json::Value>(&text).expect("collection envelope JSON");
-    let digest = format_digest::digest(value.clone());
+    let served_digest = format_digest::digest(value.clone());
+    let mut base = value.clone();
+    // A key that begins with `served` is the served extension: an origin envelope's
+    // digest does not depend on it.
+    base.as_object_mut()
+        .expect("collection envelope object")
+        .retain(|key, _| !key.starts_with("served"));
+    let digest = format_digest::digest(base);
     let table: Envelope = serde_json::from_value(value).expect("collection envelope shape");
     assert_eq!(table.magic.len(), 4);
     assert!(table.magic.is_ascii() && table.magic != "EXPL");
@@ -35,6 +44,7 @@ pub(super) fn generate(schema: &Schema) {
     );
     assert_eq!(table.declaration_prefix, ["count:u8", "name:string"]);
     assert!(usize::from(table.collection_each) >= schema.enums["RegionKind"].len());
+    assert!(table.origin != table.served);
     let mut out = format!(
         "/// The selected envelope schema digest.\n\
          pub const DIGEST: u64 = {digest:#018x};\n\
@@ -44,12 +54,17 @@ pub(super) fn generate(schema: &Schema) {
          pub const ORIGIN: u8 = {};\n\
          /// Ascending order by the declared key.\n\
          pub const KEY_ASCENDING: u8 = {};\n\
-         const COLLECTION_EACH: u8 = {};\n",
-        table.magic, table.origin, table.key_ascending, table.collection_each
+         const COLLECTION_EACH: u8 = {};\n\
+         /// The digest of an envelope whose declaration is served.\n\
+         pub const SERVED_DIGEST: u64 = {served_digest:#018x};\n\
+         /// Served authority: the rows come from a declared source.\n\
+         pub const SERVED: u8 = {};\n",
+        table.magic, table.origin, table.key_ascending, table.collection_each, table.served
     );
     write_operations(&mut out, &table.operations);
     write_codec(&mut out, "Declaration", &table.declaration, true);
     write_codec(&mut out, "WriteSite", &table.site, false);
+    write_codec(&mut out, "ServedPart", &table.served_part, false);
     let site_width: usize = table
         .site
         .iter()
@@ -78,7 +93,11 @@ fn write_operations(out: &mut String, operations: &[String]) {
 }
 
 fn write_codec(out: &mut String, row: &str, fields: &[Field], declaration: bool) {
-    let name_arg = if declaration { ", name: &str" } else { "" };
+    let name_arg = if declaration {
+        ", name: &str, served: Option<ServedPart>"
+    } else {
+        ""
+    };
     writeln!(out, "impl {row} {{\n    fn read_fields(r: &mut Reader<'_>{name_arg}) -> Result<Self, PlanError> {{\n        Ok(Self {{").unwrap();
     for Field { name, codec } in fields {
         let expr = match codec.as_str() {
@@ -104,7 +123,11 @@ fn write_codec(out: &mut String, row: &str, fields: &[Field], declaration: bool)
         writeln!(out, "            {name}: {expr},").unwrap();
     }
     if declaration {
-        writeln!(out, "            name: name.to_owned(),").unwrap();
+        writeln!(
+            out,
+            "            name: name.to_owned(),\n            served,"
+        )
+        .unwrap();
     }
     writeln!(
         out,

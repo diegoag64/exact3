@@ -7,7 +7,10 @@
 //! digests share their first four bytes would be taken for one (about one pair in 2^32).
 
 use super::*;
-use records::{Collection, Descriptor, Holding, Projection, Scalar};
+use records::{Collection, Descriptor, Holding, Projection, Scalar, Source, SourceId};
+
+/// The source of a served collection's rows, in its partition's catalog.
+pub const SOURCE: SourceId = 1;
 
 /// The shape's id in the catalog and in every row: [`records::digest_id`] over the
 /// collection's name, its key field's name, and each field's name and declared type in
@@ -21,9 +24,16 @@ pub fn shape_id(plan: &CollectionPlan) -> Result<u32, String> {
     let ids = inner.type_(declaration.shape).fields.iter();
     let key = inner.str(inner.field(declaration.key).name);
     let mut parts = vec![declaration.name.clone(), key.to_owned()];
-    for ((id, kind), entity) in ids.zip(kinds).zip(&declaration.entities) {
+    // A served collection's rows are its source's: its shape is never an origin's.
+    if declaration.served.is_some() {
+        parts.push("served".to_owned());
+    }
+    for ((id, field_kind), entity) in ids.zip(kinds).zip(&declaration.entities) {
         let field = inner.field(id);
-        let scalar = match kind {
+        if field_kind.optional {
+            parts.push("option".to_owned());
+        }
+        let scalar = match field_kind.kind {
             TypeKind::Number => "number",
             TypeKind::Bool => "bool",
             _ => "string",
@@ -55,31 +65,14 @@ pub fn descriptor(plan: &CollectionPlan, app_id: &str) -> Result<Descriptor<'sta
 }
 
 /// [`descriptor`] with the shape's id given: a host passes [`shape_id`], a test's seed
-/// another.
+/// another. A served collection's catalog names its [`SOURCE`].
 pub fn catalog(
     plan: &CollectionPlan,
     app_id: &str,
     shape: u32,
 ) -> Result<Descriptor<'static>, String> {
-    let (inner, declaration) = (plan.plan(), plan.declaration());
-    let kinds = row_fields(inner, declaration)?;
-    let key = (declaration.key.0 - inner.type_(declaration.shape).fields.start) as usize;
-    let fields: Vec<_> = (kinds.into_iter().enumerate())
-        .map(|(place, kind)| records::Field {
-            // A compiled shape numbers a field through `field_number`.
-            number: field_number(place as u32),
-            scalar: match kind {
-                TypeKind::Number => Scalar::Number,
-                TypeKind::Bool => Scalar::Boolean,
-                _ => Scalar::Text,
-            },
-            nullable: false,
-            apart: None,
-        })
-        .collect();
-    let key = fields[key].number;
-    let id = collection_id(app_id, &declaration.name)
-        .map_err(|e| format!("collection {:?}: {e:?}", declaration.name))?;
+    let parts = Parts::new(plan, app_id)?;
+    let Parts { id, fields, key } = parts;
     let order = [Projection {
         field: key,
         descending: false,
@@ -95,8 +88,71 @@ pub fn catalog(
         order: Box::leak(Box::new(order)),
         prefix_len: 0,
     }]));
+    let sources: &[Source] = match plan.declaration().served {
+        Some(_) => Box::leak(Box::new([Source {
+            id: SOURCE,
+            collections: Box::leak(Box::new([id])),
+        }])),
+        None => &[],
+    };
     Ok(Descriptor {
-        sources: &[],
+        sources,
         collections,
     })
+}
+
+/// The collection's id, its fields as the catalog declares them, and its key's number.
+pub(crate) struct Parts {
+    pub(crate) id: records::CollectionId,
+    pub(crate) fields: Vec<records::Field>,
+    pub(crate) key: u32,
+}
+
+impl Parts {
+    /// Each field of the row shape by its kind, numbered by [`field_number`]; an option's
+    /// field nullable. A served number key is stored exactly, as a signed integer.
+    pub(crate) fn new(plan: &CollectionPlan, app_id: &str) -> Result<Self, String> {
+        let (inner, declaration) = (plan.plan(), plan.declaration());
+        let kinds = row_fields(inner, declaration)?;
+        let key = (declaration.key.0 - inner.type_(declaration.shape).fields.start) as usize;
+        let fields: Vec<_> = (kinds.into_iter().enumerate())
+            .map(|(place, field)| records::Field {
+                // A compiled shape numbers a field through `field_number`.
+                number: field_number(place as u32),
+                scalar: match field.kind {
+                    TypeKind::Number if place == key && declaration.served.is_some() => {
+                        Scalar::Signed
+                    }
+                    TypeKind::Number => Scalar::Number,
+                    TypeKind::Bool => Scalar::Boolean,
+                    _ => Scalar::Text,
+                },
+                nullable: field.optional,
+                apart: None,
+            })
+            .collect();
+        let key = fields[key].number;
+        let id = collection_id(app_id, &declaration.name)
+            .map_err(|e| format!("collection {:?}: {e:?}", declaration.name))?;
+        Ok(Self { id, fields, key })
+    }
+
+    /// The collection these parts declare, borrowed.
+    pub(crate) fn collection<'a>(
+        &'a self,
+        shape: u32,
+        primary: &'a [u32; 1],
+        order: &'a [Projection; 1],
+    ) -> Collection<'a> {
+        Collection {
+            id: self.id,
+            holding: Holding::Windowed,
+            shape,
+            version: SHAPE_VERSION,
+            fields: &self.fields,
+            primary,
+            order,
+            prefix_len: 0,
+        }
+    }
 }

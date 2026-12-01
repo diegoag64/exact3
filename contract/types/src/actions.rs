@@ -348,6 +348,16 @@ impl Cx<'_, '_> {
                 crate::record_source(self.ct, source, params, result, *span)?;
             }
             Stmt::Refresh { target, span } => {
+                let served = (self.shapes.collections.as_ref())
+                    .and_then(|collections| collections.collection(target, *span))
+                    .is_some_and(|decl| decl.served.is_some());
+                if served {
+                    return err(
+                        "lower-collection-refresh",
+                        format!("`{target}` is asked again when it opens; refreshing a served collection is later work"),
+                        *span,
+                    );
+                }
                 if !c.resources.iter().any(|r| &r.name == target) {
                     return err(
                         "type-refresh-not-resource",

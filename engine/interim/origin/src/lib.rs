@@ -32,9 +32,10 @@ use exact_collection_door::{
 use exact_engine_api::reply_authority::{ReplyEpoch, ReplyStamp};
 use exact_engine_api::*;
 use exact_engine_interim::{
-    http, Answering, Calling, Capability, Clockless, Interim, Linked, TicketHistory,
+    http, Answering, Calling, Capability as InterimCapability, Clockless, Interim, Linked,
+    TicketHistory,
 };
-use exact_plan::collection::{Admission, CollectionPlan, Declaration};
+use exact_plan::collection::{Admission, CollectionPlan, Declaration, SERVED};
 use exact_plan::{Code, Opcode, Plan, SlotsId, SlotsRow, TypeKind, TypesId, TypesRow, Value};
 use exact_runner::runner::{
     DrawRefusal, Draws, Field, Head, Op, OriginAnswer, OriginCounts, OriginHooks, OriginState,
@@ -44,6 +45,7 @@ use exact_runner::{DataError, DataSource, InFlight, Outcome, RequestOut, Runner,
 use std::collections::BTreeMap;
 
 pub use catalog::{catalog, descriptor, shape_id};
+pub use served::{ServedCounts, SourceCapability};
 
 mod catalog;
 mod development;
@@ -51,6 +53,11 @@ mod development;
 mod development_tests;
 #[cfg(test)]
 mod measure_tests;
+mod served;
+#[cfg(test)]
+mod served_outcome_tests;
+#[cfg(test)]
+mod served_tests;
 #[cfg(test)]
 mod set_places_tests;
 
@@ -120,10 +127,10 @@ impl Answering for OriginSource {
     fn fresh() -> Self {
         Self::default()
     }
-    fn issued(&mut self, _: &RequestOut, _: &Capability) -> bool {
+    fn issued(&mut self, _: &RequestOut, _: &InterimCapability) -> bool {
         false
     }
-    fn released(&mut self) -> Vec<Call<Capability>> {
+    fn released(&mut self) -> Vec<Call<InterimCapability>> {
         Vec::new()
     }
     fn land(&mut self, _: &Plan, _: Ticket, reply: Reply) -> Result<Outcome, String> {
@@ -147,6 +154,14 @@ pub struct Origin {
     pub app_id: String,
     pub epoch: u64,
     pub draws: Draws,
+}
+
+/// A capability of this engine's one-shot work: the inner engine's, or a served
+/// collection's request, which this engine mints and answers itself.
+#[derive(Clone, Debug)]
+pub enum Capability {
+    Engine(InterimCapability),
+    Source(SourceCapability),
 }
 
 /// A capability for one collection operation, minted when the work is taken.
@@ -207,7 +222,9 @@ pub struct Collecting {
     shape: u32,
     pending: Option<Pending>,
     viewport: Viewport,
-    fields: Vec<TypeKind>,
+    fields: Vec<RowField>,
+    /// A served collection's source; none for an origin collection, which pays a pointer.
+    served: Option<Box<served::Served>>,
 }
 
 /// The shape version rows carry in this slice's descriptor.
@@ -252,6 +269,13 @@ impl Collecting {
         let window = feed_window(&mut plan, &declaration)?;
         let collection = collection_id(&origin.app_id, &declaration.name)
             .map_err(|e| format!("collection {:?}: {e:?}", declaration.name))?;
+        let served = match declaration.authority {
+            SERVED => {
+                let parts = catalog::Parts::new(&opened, &origin.app_id)?;
+                Some(Box::new(served::Served::new(&opened, &parts, shape)?))
+            }
+            _ => None,
+        };
         let engine = inner(plan, &opened)?;
         Ok(Self {
             engine,
@@ -265,6 +289,7 @@ impl Collecting {
             collection,
             shape,
             fields,
+            served,
             pending: Some(Pending {
                 declaration,
                 window,
@@ -383,11 +408,22 @@ impl Collecting {
             .fields
             .iter()
             .zip(&self.fields)
-            .map(|(field, kind)| match (field, kind) {
-                (records::Value::Number(n), TypeKind::Number) => Ok(Value::Number(*n)),
-                (records::Value::Boolean(b), TypeKind::Bool) => Ok(Value::Bool(*b)),
-                (records::Value::Text(s), TypeKind::String) => Ok(Value::str(s)),
-                _ => Err(bad()),
+            .map(|(field, kind)| match (field, kind.kind) {
+                (records::Value::Null, _) if kind.optional => Ok(Value::Option(None)),
+                (field, scalar) => {
+                    let value = match (field, scalar) {
+                        (records::Value::Number(n), TypeKind::Number) => Value::Number(*n),
+                        // A served number key, stored exactly; the view reads the number it was.
+                        (records::Value::Signed(n), TypeKind::Number) => Value::Number(*n as f64),
+                        (records::Value::Boolean(b), TypeKind::Bool) => Value::Bool(*b),
+                        (records::Value::Text(s), TypeKind::String) => Value::str(s),
+                        _ => return Err(bad()),
+                    };
+                    Ok(match kind.optional {
+                        true => Value::some(value),
+                        false => value,
+                    })
+                }
             })
             .collect::<Result<_, _>>()?;
         Ok(Value::record(fields))
@@ -497,6 +533,27 @@ impl Collecting {
                 read,
                 rows: Err(port_refusal("collection-window", why)),
             },
+            CollectionReply::Replaced(result) => {
+                OriginAnswer::Served(result.map(runner_head).map_err(|why| {
+                    let reason = format!("{why:?}");
+                    let reason = reason.split(['(', ' ', '{']).next().unwrap_or_default();
+                    refusal("collection-served", &why.to_string(), reason)
+                }))
+            }
+            // A number key stored past 2^53 - 1 (as a store written before such keys were
+            // refused at convert holds one) would show, and order, as another key: the
+            // window is refused by name.
+            CollectionReply::Read(Ok(window)) if window.rows.iter().any(served::inexact) => {
+                OriginAnswer::Window {
+                    read,
+                    rows: Err(refusal(
+                        "collection-window",
+                        "a stored key is a number past 2^53 - 1, which no row shows exactly; \
+                         serve the collection again to replace its rows",
+                        "InexactNumber",
+                    )),
+                }
+            }
             CollectionReply::Read(Ok(window)) => OriginAnswer::Window {
                 read,
                 rows: Ok((
@@ -591,17 +648,26 @@ fn port_head(head: Head) -> OriginHead {
     }
 }
 
-/// The row type's field kinds, in declaration order. A field of another kind is refused
-/// by name before the engine is built.
-fn row_fields(plan: &Plan, declaration: &Declaration) -> Result<Vec<TypeKind>, String> {
+/// A row field's scalar kind, and whether it is an option of it (a served row's alone).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RowField {
+    pub(crate) kind: TypeKind,
+    pub(crate) optional: bool,
+}
+
+/// The row type's field kinds, in declaration order, by the plan's one rule
+/// ([`exact_plan::collection::row_field`]), which the envelope's check applied: a field of
+/// another kind is refused by name before the engine is built.
+fn row_fields(plan: &Plan, declaration: &Declaration) -> Result<Vec<RowField>, String> {
+    let served = declaration.served.is_some();
     plan.type_(declaration.shape)
         .fields
         .iter()
         .map(|id| {
             let field = plan.field(id);
-            match plan.type_(field.ty).kind {
-                kind @ (TypeKind::String | TypeKind::Number | TypeKind::Bool) => Ok(kind),
-                _ => Err(format!(
+            match exact_plan::collection::row_field(plan, field.ty, served) {
+                Some((kind, optional)) => Ok(RowField { kind, optional }),
+                None => Err(format!(
                     "collection {:?}: field {:?} must be a string, number or bool in this slice",
                     declaration.name,
                     plan.str(field.name)
@@ -657,7 +723,10 @@ fn feed_window(plan: &mut Plan, declaration: &Declaration) -> Result<SlotsId, St
 impl Engine for Collecting {
     type Capability = Capability;
     fn info(capability: &Capability) -> CapabilityInfo {
-        <Calling<OriginSource> as Engine>::info(capability)
+        match capability {
+            Capability::Engine(capability) => <Calling<OriginSource> as Engine>::info(capability),
+            Capability::Source(capability) => capability.info(),
+        }
     }
     fn post(&mut self, event: Event) -> Verdict {
         self.engine.post(event)
@@ -672,14 +741,62 @@ impl Engine for Collecting {
         answered
     }
     fn deliver(&mut self, capability: &Capability, reply: Reply) -> Verdict {
-        let verdict = self.engine.deliver(capability, reply);
+        let verdict = match capability {
+            Capability::Engine(capability) => self.engine.deliver(capability, reply),
+            Capability::Source(capability) => self.deliver_served(capability, reply),
+        };
         self.publish_due(verdict)
     }
     fn take_work(&mut self) -> Vec<Work<Capability>> {
-        self.engine.take_work()
+        let work = self.engine.take_work().into_iter();
+        work.map(|work| {
+            let Work {
+                capability,
+                target,
+                method,
+                url,
+                headers,
+                body,
+                forced,
+            } = work;
+            let capability = Capability::Engine(capability);
+            Work {
+                capability,
+                target,
+                method,
+                url,
+                headers,
+                body,
+                forced,
+            }
+        })
+        .chain(self.take_source_work().map(|work| {
+            let Work {
+                capability,
+                target,
+                method,
+                url,
+                headers,
+                body,
+                forced,
+            } = work;
+            let capability = Capability::Source(capability);
+            Work {
+                capability,
+                target,
+                method,
+                url,
+                headers,
+                body,
+                forced,
+            }
+        }))
+        .collect()
     }
     fn take_cancelled(&mut self) -> Vec<Ticket> {
-        self.engine.take_cancelled()
+        let mut cancelled = self.engine.take_cancelled();
+        cancelled.extend(self.take_served_cancelled());
+        cancelled
     }
     /// An accepted resize sets the window limit; when the rows the list presents change
     /// with it, the window is published at the new limit after the resize's turn.
@@ -725,6 +842,8 @@ impl Engine for Collecting {
                 pending.epoch,
                 pending.draws,
             )));
+            // The source is asked as the app opens, beside the window read of stored rows.
+            self.ask_served();
         }
         Ok(opened)
     }
@@ -774,6 +893,7 @@ impl Collections for Collecting {
             let capability = self.mint(op.kind(), id, read);
             out.push(CollectionWork { capability, op });
         }
+        out.extend(self.take_replaces());
         out
     }
 

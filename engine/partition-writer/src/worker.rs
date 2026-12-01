@@ -102,6 +102,8 @@ enum Slot<C> {
 
 struct State<C> {
     open: Slot<C>,
+    /// An origin's edit or a served collection's replace: a partition takes one kind or
+    /// the other, never both.
     edit: Slot<C>,
     /// The read posted and not yet taken. One the thread took and has not run waits in
     /// the writer, which a newer one replaces when it is taken.
@@ -200,7 +202,7 @@ impl<C: Send + 'static> Worker<C> {
                 let Posted::Origin(CollectionWork { op, .. }) = &work;
                 let slot = match op.kind() {
                     CollectionKind::Open => &mut state.open,
-                    CollectionKind::Edit => &mut state.edit,
+                    CollectionKind::Edit | CollectionKind::Replace => &mut state.edit,
                     CollectionKind::Read => {
                         if let Some(Posted::Origin(replaced)) = state.read.replace(work) {
                             let answer = crate::retired(replaced);
@@ -326,6 +328,9 @@ impl<C> Inbox<C> {
                 }
                 Step::Ran => Wait::No,
                 #[cfg(test)]
+                Step::Waiting if self.lock().seed == crate::tests::Seed::BlockOwed => Wait::Post,
+                Step::Waiting => Wait::Rest,
+                #[cfg(test)]
                 Step::Owed if self.lock().seed == crate::tests::Seed::BlockOwed => Wait::Post,
                 #[cfg(test)]
                 Step::Owed if self.lock().seed == crate::tests::Seed::Restless => Wait::No,
@@ -395,7 +400,7 @@ impl<C> Inbox<C> {
         let Answer::Origin { reply, .. } = &answer;
         match reply.kind() {
             CollectionKind::Open => state.open = Slot::Free,
-            CollectionKind::Edit => state.edit = Slot::Free,
+            CollectionKind::Edit | CollectionKind::Replace => state.edit = Slot::Free,
             CollectionKind::Read => {}
         }
         self.report(&mut state, Report::Answered(answer));

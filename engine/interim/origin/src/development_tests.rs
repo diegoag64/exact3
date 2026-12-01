@@ -98,6 +98,7 @@ pub(super) fn serve(
                 CollectionOp::Read { from, limit } => {
                     CollectionReply::Read(port.read(&from, false, limit))
                 }
+                CollectionOp::Replace { .. } => panic!("an origin collection replaces nothing"),
             };
             assert_eq!(
                 engine.deliver_collection(&capability, reply),

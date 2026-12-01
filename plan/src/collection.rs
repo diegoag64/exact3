@@ -11,6 +11,19 @@
 //! order, and the window's region and estimated row height. Derive the stable
 //! collection ID from the app ID and collection name (LLP 1172.026.006 §3).
 //!
+//! # A served declaration
+//!
+//! A [`SERVED`] declaration's rows come from a declared source: its
+//! [`ServedPart`] names the source's `fetches` row, asked with no arguments.
+//! It has no write sites, and its key may be a number, which the store keeps as
+//! an exact integer. The part follows the declaration's fields and the
+//! envelope is framed under [`SERVED_DIGEST`]; an origin envelope carries
+//! neither, so its bytes and digest do not depend on the served form. The
+//! reader asks the source when the collection opens, decodes the reply into the
+//! row type and replaces the whole collection with its rows in one commit;
+//! `pending` holds while the request is out and clears with the window that
+//! shows the rows, and a refused reply keeps the rows and sets the failure.
+//!
 //! Each write placement is an action ID and a byte offset within its body.
 //! The offset points to `Unit; Pop` for an unnamed write or `None; Pop` for a
 //! named write. Capture the point when execution reaches the first instruction.
@@ -49,8 +62,9 @@
 
 use crate::bytes::{Reader, Writer, MAX_COUNT};
 use crate::{
-    ActionsId, BindingKind, Code, FieldsId, Opcode, Operand, Plan, PlanError, RegionKind,
-    RegionsId, SlotsId, TypeKind, TypesId, EXTENDED_FORMAT_DIGEST, FORMAT_DIGEST, FORMAT_VERSION,
+    ActionsId, BindingKind, Code, FetchesId, FieldsId, Opcode, Operand, Plan, PlanError,
+    RegionKind, RegionsId, SlotsId, TypeKind, TypesId, EXTENDED_FORMAT_DIGEST, FORMAT_DIGEST,
+    FORMAT_VERSION,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -78,7 +92,14 @@ pub struct WriteSite {
     pub pending: Option<SlotsId>,
 }
 
-/// An origin collection and its one list region.
+/// What a served declaration adds: the declared source whose reply holds the rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServedPart {
+    /// The source's `fetches` row, asked with no arguments.
+    pub source: FetchesId,
+}
+
+/// A collection and its one list region.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Declaration {
     /// Collection name used in refusals.
@@ -87,7 +108,7 @@ pub struct Declaration {
     pub shape: TypesId,
     /// Key field of that record.
     pub key: FieldsId,
-    /// Authority ordinal. The slice admits [`ORIGIN`].
+    /// Authority ordinal: [`ORIGIN`] or [`SERVED`].
     pub authority: u8,
     /// Order ordinals. The slice admits one [`KEY_ASCENDING`] entry.
     pub order: Vec<u8>,
@@ -106,6 +127,10 @@ pub struct Declaration {
     /// For each field of the row shape, in order, the entity an `Id` field names, else
     /// empty: the plan's types carry an id by its carrier alone.
     pub entities: Vec<String>,
+    /// The source a [`SERVED`] declaration's rows come from; none for any other. Written
+    /// after the declaration's fields, under [`SERVED_DIGEST`], only when served, so an
+    /// origin envelope keeps its bytes.
+    pub served: Option<ServedPart>,
 }
 
 /// The purpose for which the caller reads an envelope.
@@ -142,6 +167,7 @@ pub enum Refusal {
     ReplaceWhole,
     SetFields,
     Declaration(PlanError),
+    Source,
 }
 
 /// A malformed wire record or a refusal that identifies the collection.
@@ -173,11 +199,15 @@ impl std::fmt::Display for Error {
         let fix = match reason {
             Refusal::Count => "declare exactly one collection",
             Refusal::Name => "supply a nonempty collection name within the wire limit",
-            Refusal::Authority => "use origin authority",
+            Refusal::Authority => {
+                "use origin authority, or served authority with its source and no writes"
+            }
             Refusal::Order => "use one ascending order by the key",
             Refusal::Pitch => "use the list's finite positive literal estimated item height",
             Refusal::Shape => "reference a record type in the plan",
-            Refusal::Key => "reference an unrestricted string field of the collection record",
+            Refusal::Key => {
+                "reference an unrestricted string field of the collection record (a served collection's may be a number)"
+            }
             Refusal::Region => {
                 "reference a repeated region in the same arm as its parent list with virtualized=true"
             }
@@ -190,6 +220,9 @@ impl std::fmt::Display for Error {
             Refusal::TooLarge => "reduce the declaration or inner plan to fit the envelope",
             Refusal::NoPort => "select a target with a collection port",
             Refusal::ReplaceWhole => "replace the whole collection plan",
+            Refusal::Source => {
+                "reference the request of a declared source that answers a list of the collection's rows"
+            }
             Refusal::SetFields => {
                 "build a set's argument as a record of the key, then one or more other fields of the row in ascending order"
             }
@@ -264,9 +297,16 @@ impl CollectionPlan {
         block.u8(1);
         block.string(&first.name);
         first.write_fields(&mut block);
+        let digest = match &first.served {
+            Some(part) => {
+                part.write_fields(&mut block);
+                SERVED_DIGEST
+            }
+            None => DIGEST,
+        };
         let mut envelope = Writer::default();
         envelope.bytes(MAGIC);
-        envelope.u64(DIGEST);
+        envelope.u64(digest);
         for part in [block.into_vec(), body] {
             envelope
                 .u32(u32::try_from(part.len()).map_err(|_| named(&first.name, Refusal::TooLarge))?);
@@ -287,7 +327,7 @@ impl CollectionPlan {
             return Err(PlanError::BadMagic.into());
         }
         let digest = reader.u64()?;
-        if digest != DIGEST {
+        if digest != DIGEST && digest != SERVED_DIGEST {
             return Err(PlanError::FormatDigestMismatch {
                 expected: DIGEST,
                 actual: digest,
@@ -295,7 +335,7 @@ impl CollectionPlan {
             .into());
         }
         let len = reader.u32()? as usize;
-        let declaration = Declaration::read_block(reader.bytes(len)?)?;
+        let declaration = Declaration::read_block(reader.bytes(len)?, digest)?;
         match admission {
             Admission::Open => {}
             Admission::NoPort => return Err(named(&declaration.name, Refusal::NoPort)),
@@ -373,7 +413,7 @@ impl CollectionPlan {
 }
 
 impl Declaration {
-    fn read_block(bytes: &[u8]) -> Result<Self, Error> {
+    fn read_block(bytes: &[u8], digest: u64) -> Result<Self, Error> {
         let mut reader = Reader::new(bytes);
         let count = reader.u8()?;
         if count == 0 {
@@ -383,8 +423,14 @@ impl Declaration {
         if count != 1 {
             return Err(named(name, Refusal::Count));
         }
-        let declaration = Self::read_fields(&mut reader, name)
+        let mut declaration = Self::read_fields(&mut reader, name, None)
             .map_err(|error| named(name, Refusal::Declaration(error)))?;
+        // The frame's digest says whether the served part follows.
+        if digest == SERVED_DIGEST {
+            let part = ServedPart::read_fields(&mut reader)
+                .map_err(|error| named(name, Refusal::Declaration(error)))?;
+            declaration.served = Some(part);
+        }
         if !reader.is_empty() {
             return Err(named(
                 name,
@@ -400,8 +446,10 @@ impl Declaration {
         if self.name.is_empty() || self.name.len() > MAX_COUNT {
             return Err(bad(Refusal::Name));
         }
-        if self.authority != ORIGIN {
-            return Err(bad(Refusal::Authority));
+        match (self.authority, &self.served) {
+            (ORIGIN, None) => {}
+            (SERVED, Some(_)) if self.sites.is_empty() => {}
+            _ => return Err(bad(Refusal::Authority)),
         }
         if self.order != [KEY_ASCENDING] {
             return Err(bad(Refusal::Order));
@@ -513,6 +561,29 @@ impl Declaration {
         }
         if self.entities.len() != plan.type_(self.shape).fields.len as usize {
             return Err(named(&self.name, Refusal::Shape));
+        }
+        let served = self.served.is_some();
+        let fields = plan.type_(self.shape).fields;
+        if (fields.iter()).any(|id| row_field(plan, plan.field(id).ty, served).is_none()) {
+            return Err(named(&self.name, Refusal::Shape));
+        }
+        if let Some(part) = &self.served {
+            // The source answers a list of the collection's rows, and nothing else, and its
+            // name names this one request: no other fetch row shares it.
+            let source = (plan.fetches.get(part.source.0 as usize))
+                .and_then(|fetch| plan.sources.get(fetch.source.0 as usize));
+            let answers = source.and_then(|source| plan.types.get(source.ty.0 as usize));
+            if !answers.is_some_and(|ty| ty.kind == TypeKind::List && ty.elem == Some(self.shape)) {
+                return Err(named(&self.name, Refusal::Source));
+            }
+            let name = source.map(|source| plan.str(source.name));
+            let named_alike = (plan.fetches.iter())
+                .filter_map(|fetch| plan.sources.get(fetch.source.0 as usize))
+                .filter(|other| Some(plan.str(other.name)) == name)
+                .count();
+            if named_alike != 1 {
+                return Err(named(&self.name, Refusal::Source));
+            }
         }
         Ok(())
     }
@@ -728,6 +799,24 @@ fn read_unit(reader: &mut Reader<'_>, visits: &mut u32) -> Option<(usize, bool)>
     }
 }
 
+/// A collection row field's scalar kind, and whether it is an option of it: a string, a
+/// number or a bool, or in a served collection's row an option of one; any other kind is
+/// none. The one rule the plan's check and the engine that opens the rows apply.
+pub fn row_field(plan: &Plan, ty: TypesId, served: bool) -> Option<(TypeKind, bool)> {
+    let scalar = |ty: TypesId| {
+        let kind = plan.types.get(ty.0 as usize)?.kind;
+        matches!(kind, TypeKind::String | TypeKind::Number | TypeKind::Bool).then_some(kind)
+    };
+    if let Some(kind) = scalar(ty) {
+        return Some((kind, false));
+    }
+    let row = plan.types.get(ty.0 as usize)?;
+    let inner = row
+        .elem
+        .filter(|_| served && row.kind == TypeKind::Option)?;
+    Some((scalar(inner)?, true))
+}
+
 fn is_bool_slot(plan: &Plan, id: SlotsId, initial: bool) -> bool {
     let slot = plan.slot(id);
     !slot.persist
@@ -865,7 +954,10 @@ impl<'a> Body<'a> {
             .checked_sub(first_field)
             .is_some_and(|i| i < field_count)
             || !self.row(TYPES, word(key, FIELDS_TY)).is_some_and(|ty| {
-                ty[TYPES_KIND] == TypeKind::String as u8 && word(ty, TYPES_FIELDS + 4) == 0
+                // A served key may also be a number, stored exactly as an integer.
+                let number = decl.served.is_some() && ty[TYPES_KIND] == TypeKind::Number as u8;
+                (ty[TYPES_KIND] == TypeKind::String as u8 || number)
+                    && word(ty, TYPES_FIELDS + 4) == 0
             })
         {
             return Err(bad(Refusal::Key));

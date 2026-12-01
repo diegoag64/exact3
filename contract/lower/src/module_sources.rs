@@ -17,6 +17,15 @@ impl Lowerer<'_> {
         // reads them (its status, the source a send answers from). An implementation
         // import also retains the interface's names, sharing its admission and instance.
         let mut sources = root_types.sources.clone();
+        // A served collection uses its source, called with no arguments for a list of its rows.
+        for decl in file.collections() {
+            if let Some(from) = decl.served.as_ref().filter(|f| f.arguments.is_empty()) {
+                let rows = Ty::List(Box::new(Ty::Record(decl.shape.clone())));
+                sources
+                    .entry(from.source.clone())
+                    .or_insert((Vec::new(), rows));
+            }
+        }
         // An event the root hears uses its module too (LLP 1133.004 D6), and so
         // does a name data code alone calls (LLP 1133.011 D12), which Contract
         // never reads: a package of such names alone (`@exact/clipboard`, LLP

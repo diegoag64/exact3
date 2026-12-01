@@ -6,7 +6,9 @@
 //!
 //! An app is an origin app when its ordinary compile refuses it only for want of the
 //! collection port (`lower-collection-port`) and the session's compile, which carries the
-//! port, returns a collection plan.
+//! port, returns a collection plan. A served collection's app runs the same way: its
+//! catalog names the source, the engine asks it when the app opens, and the writer
+//! commits each reply's rows; the request still out when the session ends is cancelled.
 //!
 //! Limits of this slice:
 //! - The end waits ten seconds. An edit taken and not saved by its end (unanswered,
@@ -31,7 +33,7 @@ use exact_collection_api::origin::StoreWhy;
 use exact_collection_api::Descriptor;
 use exact_collection_door::{
     CollectionOp, CollectionReply, CollectionWork, Collections, EditDelivery, EditReply,
-    OriginRefusal,
+    OriginRefusal, ReplaceRefusal,
 };
 use exact_engine_api::{
     Acknowledgement, Answered, CapabilityInfo, Question, Refusal, Revision, Ticket, Turn, Viewport,
@@ -407,6 +409,9 @@ impl<D: Door> Collected<D> {
         };
         let recover = OriginRefusal::RecoveryRequired;
         let reply = match work.op {
+            CollectionOp::Replace { .. } => {
+                CollectionReply::Replaced(Err(ReplaceRefusal::Port(recover)))
+            }
             CollectionOp::Read { .. } => {
                 CollectionReply::Read(Err(OriginRefusal::Store(StoreWhy::RetryWhenAvailable)))
             }
@@ -485,6 +490,8 @@ impl<D: Door> Collected<D> {
         if std::mem::replace(&mut self.ended, true) {
             return api::Ended::default();
         }
+        // A served request still out is cancelled: its reply would change nothing.
+        self.engine.close_served();
         let (began, refused) = (Instant::now(), self.refused);
         let owed = self.engine.rollbacks_owed();
         let (waits, mut timed_out) = (self.outstanding > 0, false);
@@ -532,7 +539,8 @@ impl<D: Door> Drop for Collected<D> {
 }
 
 impl<D: Door> Engine for Collected<D> {
-    type Capability = exact_engine_interim::Capability;
+    /// The inner engine's capabilities, and a served collection's request's.
+    type Capability = exact_engine_origin::Capability;
     fn info(capability: &Self::Capability) -> CapabilityInfo {
         <Collecting as Engine>::info(capability)
     }

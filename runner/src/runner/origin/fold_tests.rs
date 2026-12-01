@@ -475,6 +475,7 @@ fn admitted_over(s: Shape, base: Vec<Value>, edits: &[(Vec<Step>, Option<u64>)])
         failure: SlotsId(2),
         sites: vec![],
         entities: vec![],
+        served: None,
     };
     let replay = Draws::Replay(Default::default());
     let mut state = OriginState::new(

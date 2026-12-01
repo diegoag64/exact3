@@ -26,5 +26,9 @@
     { "name": "argument", "codec": "code" },
     { "name": "result", "codec": "opt:slots" },
     { "name": "pending", "codec": "opt:slots" }
+  ],
+  "served": 2,
+  "served_part": [
+    { "name": "source", "codec": "idx:fetches" }
   ]
 }

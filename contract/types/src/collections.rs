@@ -1,4 +1,4 @@
-//! Origin collections' row shapes and authored write status sites (LLP 1172.026.006).
+//! Collections' row shapes and authored write status sites (LLP 1172.026.006).
 
 use super::{err, infer, records, Scope, Shapes, StatusRef, Ty, TypeError};
 use contract_syntax::{
@@ -58,9 +58,14 @@ pub fn collection_count_error<'a>(
 ) -> Option<(TypeError, Span)> {
     let first = declarations.next()?;
     let second = declarations.next()?;
+    // A served collection is its app's one collection in this slice.
+    let id = match first.served.is_some() || second.served.is_some() {
+        true => "lower-collection-source",
+        false => "type-collection-count",
+    };
     Some((
         TypeError {
-            id: "type-collection-count",
+            id,
             message: format!(
                 "the first collection is `{}` at {}; keep it and remove `{}`",
                 first.name, first.span, second.name
@@ -84,6 +89,22 @@ pub(super) fn unheld_fields(file: &File, shapes: &Shapes) -> Vec<TypeError> {
             let Some((_, ty)) = shapes.field(&shape.name, &field.name) else {
                 continue;
             };
+            if decl.served.is_some() {
+                // A served row is flat: a string, number or bool, or an option of one.
+                let flat = |ty: &Ty| matches!(ty, Ty::String | Ty::Number | Ty::Bool);
+                if flat(ty) || matches!(ty, Ty::Option(inner) if flat(inner)) {
+                    continue;
+                }
+                refused.push(TypeError {
+                    id: "lower-collection-shape",
+                    message: format!(
+                        "field `{}` of shape `{}` is `{ty}`, which served collection `{}` (at {}) cannot hold: a served row holds a string, number or bool, or an option of one, in each field; an enum, an id, a nested record or a list is later work",
+                        field.name, shape.name, decl.name, decl.span
+                    ),
+                    span: field.span,
+                });
+                continue;
+            }
             if matches!(
                 ty,
                 Ty::String | Ty::Number | Ty::Bool | Ty::Enum(_) | Ty::Id(..)
@@ -139,7 +160,22 @@ pub(super) fn declare(file: &File, shapes: &Shapes) -> Result<Option<Box<Collect
                 decl.shape_span,
             );
         }
-        if !matches!(shapes.field(&decl.shape, &decl.key), Some((_, Ty::String))) {
+        if decl.served.is_some() {
+            // A served key is a string or a number, never optional.
+            if !matches!(
+                shapes.field(&decl.shape, &decl.key),
+                Some((_, Ty::String | Ty::Number))
+            ) {
+                return err(
+                    "lower-collection-key",
+                    format!(
+                        "give shape `{}` the key field `{}: string` or `{}: number`, not optional",
+                        decl.shape, decl.key, decl.key
+                    ),
+                    decl.key_span,
+                );
+            }
+        } else if !matches!(shapes.field(&decl.shape, &decl.key), Some((_, Ty::String))) {
             return err(
                 "type-collection-key",
                 format!(
@@ -419,6 +455,16 @@ pub(super) fn check_write(
             "type-write-target",
             format!("the {kind} `{name}` at {declared} hides the collection `{name}`; rename the {kind}"),
             write.target_span,
+        );
+    }
+    if let Some(served) = &decl.served {
+        return err(
+            "lower-collection-served-write",
+            format!(
+                "the rows of `{}` come from `{}`; write to an origin collection",
+                decl.name, served.source
+            ),
+            site,
         );
     }
     if let Some((name, at)) = &write.result {

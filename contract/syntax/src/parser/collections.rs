@@ -1,5 +1,5 @@
 use super::{
-    duplicate, CollectionDecl, CollectionOp, CollectionWrite, Expr, Parser, Span, Stmt,
+    duplicate, CollectionDecl, CollectionOp, CollectionWrite, Expr, Parser, ServedFrom, Span, Stmt,
     SyntaxError, TokenKind, R,
 };
 
@@ -159,16 +159,27 @@ impl Parser<'_> {
         let (shape, shape_span) = self.ident()?;
         self.expect_word("key")?;
         let (key, key_span) = self.ident()?;
-        if !self.at_ident("origin") {
-            return self.err(
-                "syntax-collection-authority",
-                "this collection requires `origin` authority",
-            );
-        }
-        let origin_span = self.expect_word("origin")?;
+        // The word after the key names who decides the rows.
+        let (origin_span, served) = match self.peek_kind() {
+            TokenKind::Ident(word) if word == "origin" => (self.expect_word("origin")?, None),
+            TokenKind::Ident(word) if word == "from" => self.served_from()?,
+            _ => {
+                return self.err(
+                    "syntax-collection-authority",
+                    "this collection requires `origin` authority, or `from <source>()` for a declared source's rows",
+                )
+            }
+        };
         self.newline()?;
         let rows = self.required_block(span, "collection", |p| {
+            p.later_collection_line()?;
             let row = p.expect_word("order")?;
+            if p.at_ident("served") {
+                return p.err(
+                    "syntax-collection-order-key",
+                    format!("order the collection by its key: `order ({key})`; the order the server served is later work"),
+                );
+            }
             p.expect_punct("(")?;
             let (field, at) = p.ident()?;
             p.expect_punct(")")?;
@@ -205,8 +216,43 @@ impl Parser<'_> {
             order_span,
             span,
             origin_span,
+            served,
             key_span,
         });
+        Ok(())
+    }
+
+    /// `from <source>(…)`, the authority of a served collection.
+    fn served_from(&mut self) -> R<(Span, Option<ServedFrom>)> {
+        let from = self.expect_word("from")?;
+        let (source, span) = self.ident()?;
+        self.expect_punct("(")?;
+        let arguments = self.call_args()?;
+        let served = ServedFrom {
+            source,
+            span,
+            arguments,
+        };
+        Ok((from, Some(served)))
+    }
+
+    /// A line of a collection's block that a later slice reads, refused at the line: a next
+    /// page, or a field read at a path within the row.
+    fn later_collection_line(&mut self) -> R<()> {
+        if self.at_ident("next") {
+            return self.err(
+                "lower-collection-next",
+                "serve the whole collection in one reply: a next page is later work",
+            );
+        }
+        if matches!(self.peek_kind(), TokenKind::Ident(w) if w != "order")
+            && matches!(self.peek2(), TokenKind::Ident(w) if w == "from" || w == "at")
+        {
+            return self.err(
+                "lower-collection-field-path",
+                "read the field at its name: a field read at a path within the row is later work",
+            );
+        }
         Ok(())
     }
 }

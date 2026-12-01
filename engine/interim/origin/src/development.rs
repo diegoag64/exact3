@@ -50,7 +50,15 @@ impl Collecting {
         reply: Reply,
         admitted: impl FnOnce(&Reply),
     ) -> Result<Verdict, Verdict> {
-        let delivered = self.engine.deliver_recorded(capability, reply, admitted);
+        let delivered = match capability {
+            Capability::Engine(capability) => {
+                self.engine.deliver_recorded(capability, reply, admitted)
+            }
+            Capability::Source(capability) => self.admit_served(capability).map(|()| {
+                admitted(&reply);
+                self.deliver_served(capability, reply)
+            }),
+        };
         delivered.map(|verdict| self.publish_due(verdict))
     }
 

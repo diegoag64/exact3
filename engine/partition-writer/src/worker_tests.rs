@@ -765,6 +765,7 @@ fn stepped(writer: &mut Writer<'_, Dir, u32>) -> Result<Option<(u32, CollectionR
         Step::Answered(Answer::Origin { capability, reply }) => Ok(Some((capability, reply))),
         Step::Ran => Ok(None),
         Step::Owed | Step::Idle => Err("the writer tended its store with work posted".into()),
+        Step::Waiting => Err("an origin's work waited for its store".into()),
     }
 }
 

@@ -241,6 +241,35 @@ pub struct Meter {
     pub owe: usize,
     /// The name of the thread each open and take of the next epoch ran on.
     pub threads: Vec<String>,
+    /// Faults by the index of the store call they answer, counted from [`Dir::schedule`]
+    /// over every open, read, commit and slice of every handle: each answers one call.
+    schedule: Vec<(usize, Injected)>,
+    /// Store calls since the schedule was set, and their letters (an open is `o`).
+    pub calls: usize,
+    pub trace: String,
+    /// Strict commits that wrote since the schedule was set.
+    pub landed: usize,
+}
+
+/// A fault the schedule injects at one store call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Injected {
+    /// Refused busy, doing nothing.
+    Busy,
+    /// A host failure, doing nothing.
+    Lost,
+    /// A commit's alone: written, then a host failure; the handle refuses every commit
+    /// after it.
+    Written,
+}
+
+impl Injected {
+    fn refusal(self) -> Refusal {
+        match self {
+            Self::Busy => Refusal::Busy,
+            Self::Lost | Self::Written => Refusal::HostFailure("injected by the schedule".into()),
+        }
+    }
 }
 
 /// A store call held until the test opens the gate; the caller is inside it meanwhile.
@@ -294,6 +323,15 @@ impl Drop for Held {
 }
 
 impl Meter {
+    /// The fault the schedule holds for this call, of letter `kind`, if it holds one.
+    fn injected(&mut self, kind: char) -> Option<Injected> {
+        let at = self.calls;
+        self.calls += 1;
+        self.trace.push(kind);
+        let i = self.schedule.iter().position(|(n, _)| *n == at)?;
+        Some(self.schedule.remove(i).1)
+    }
+
     /// Take the armed fault if it is one of `kinds`.
     fn take(&mut self, kinds: &[Fault]) -> Fault {
         match kinds.contains(&self.fault) {
@@ -406,6 +444,16 @@ impl<B> Dir<B> {
         self.meter.lock().unwrap().fault = fault;
     }
 
+    /// Answer the store calls from now by `faults`, each at the index of its call (the
+    /// first call from now is 0); the count of calls, their letters and the strict
+    /// commits that wrote start again.
+    pub fn schedule(&self, faults: &[(usize, Injected)]) {
+        let mut meter = self.meter.lock().unwrap();
+        meter.schedule = faults.to_vec();
+        (meter.calls, meter.landed) = (0, 0);
+        meter.trace.clear();
+    }
+
     pub fn mutate(&self, mutation: Mutation) {
         self.meter.lock().unwrap().mutation = mutation;
     }
@@ -494,6 +542,9 @@ impl<B: Backing> StoreDirectory for Dir<B> {
 
     fn open(&self, dir: &Path, epoch: Epoch) -> Result<Self::Handle, Refusal> {
         let mut meter = self.meter.lock().unwrap();
+        if let Some(fault) = meter.injected('o') {
+            return Err(fault.refusal());
+        }
         meter.counts.opens += 1;
         meter.threads.push(thread_name());
         // A fence belongs to the handle that failed; a reopened one starts clean.
@@ -574,6 +625,9 @@ impl<H: Store> Store for Handle<H> {
         if meter.take(&[Fault::GetFails]) == Fault::GetFails {
             return Err(Refusal::HostFailure("injected at a get".into()));
         }
+        if let Some(fault) = meter.injected('g') {
+            return Err(fault.refusal());
+        }
         drop(meter);
         self.inner().get(key)
     }
@@ -586,6 +640,9 @@ impl<H: Store> Store for Handle<H> {
         if meter.take(&[Fault::GatherFails]) == Fault::GatherFails {
             return Err(Refusal::HostFailure("injected at a gather".into()));
         }
+        if let Some(fault) = meter.injected('G') {
+            return Err(fault.refusal());
+        }
         drop(meter);
         self.inner().get_many(keys)
     }
@@ -596,7 +653,12 @@ impl<H: Store> Store for Handle<H> {
         visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
     ) -> Result<(), Refusal> {
         self.call('r');
-        self.meter.lock().unwrap().counts.ranges += 1;
+        let mut meter = self.meter.lock().unwrap();
+        meter.counts.ranges += 1;
+        if let Some(fault) = meter.injected('r') {
+            return Err(fault.refusal());
+        }
+        drop(meter);
         let entries = Cell::new(0);
         let result = self.inner().range(range, &mut |key, value| {
             entries.set(entries.get() + 1);
@@ -628,6 +690,17 @@ impl<H: Store> Store for Handle<H> {
         let failure = || Refusal::HostFailure("injected after the commit".into());
         if meter.fenced {
             return Err(failure());
+        }
+        match meter.injected('c') {
+            Some(Injected::Written) => {
+                let inner = self.inner.as_mut().expect("an open handle");
+                inner.commit(batch, durability)?;
+                meter.landed += usize::from(durability == Durability::Strict);
+                meter.fenced = true;
+                return Err(failure());
+            }
+            Some(fault) => return Err(fault.refusal()),
+            None => {}
         }
         let durability = if meter.relax {
             Durability::Relaxed
@@ -662,6 +735,7 @@ impl<H: Store> Store for Handle<H> {
         if result == Err(Refusal::Busy) {
             meter.log.push('b');
         }
+        meter.landed += usize::from(result.is_ok() && durability == Durability::Strict);
         drop(meter);
         if reads_all && result.is_ok() {
             self.range(ALL, &mut |_, _| true)?;
@@ -681,6 +755,9 @@ impl<H: Store> Store for Handle<H> {
             Fault::MaintainSuperseded,
             Fault::MaintainLost,
         ];
+        if let Some(fault) = meter.injected('m') {
+            return Err(fault.refusal());
+        }
         match meter.take(&slices) {
             Fault::MaintainBusy => return Err(Refusal::Busy),
             Fault::MaintainLost => return Err(Refusal::HostFailure("injected at a slice".into())),
@@ -724,7 +801,8 @@ pub enum Seed {
     NoRetry,
     /// A read of any length is posted.
     NoReadLimit,
-    /// The worker blocks for the next post with maintenance owed.
+    /// The worker blocks for the next post with maintenance owed, or with a served unit
+    /// waiting for its store.
     BlockOwed,
     /// Any number of reads pass a posted edit.
     ReadsPass,
@@ -737,6 +815,19 @@ pub enum Seed {
     SpendAll,
     /// The worker never rests between idle slices that report more owed.
     Restless,
+    /// A served replace whose head lookup failed holds sequence 0 as unknown: its
+    /// recovery answers the unchanged head as the replace's.
+    UnattemptedAck,
+    /// A served replace whose outcome is unknown, its recovery read refused, is answered
+    /// refused.
+    SettleUnknown,
+    /// A served read the store refused for now is answered with that refusal.
+    AnswerFailedRead,
+    /// A served partition's open flag survives a later failed open, and a replace is
+    /// admitted by the flag when it runs, not when it was posted.
+    OpenedSticks,
+    /// A served read that waited is run twice when it runs again.
+    DoubleAttempt,
 }
 
 impl Seed {
@@ -808,7 +899,7 @@ pub fn answer<D: StoreDirectory, C>(writer: &mut Writer<'_, D, C>) -> Option<Ans
     loop {
         match writer.step() {
             Step::Answered(answer) => return Some(answer),
-            Step::Ran | Step::Owed => continue,
+            Step::Ran | Step::Owed | Step::Waiting => continue,
             Step::Idle => return None,
         }
     }

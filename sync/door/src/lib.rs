@@ -18,7 +18,7 @@ mod refusals;
 use exact_collection_api::{Collection, Cut, Identity, Invalid, Located, Presented, Row, Value};
 use exact_collection_door::{
     collection_id, CollectionOp, CollectionReply, CollectionWork, Edit, EditDelivery, EditReply,
-    OperationId, OriginHead, OriginRefusal, OriginWindow, Write as TurnWrite,
+    OperationId, OriginHead, OriginRefusal, OriginWindow, ReplaceRefusal, Write as TurnWrite,
 };
 use exact_store_api::{Epoch, Refusal, StoreDirectory};
 use exact_sync_api::{
@@ -365,6 +365,11 @@ impl<'a, D: StoreDirectory, C> Door<'a, D, C> {
                 capability,
                 CollectionReply::Read(self.read(&from, limit)),
             )),
+            // A synced group's rows are its server's; no source replaces them.
+            CollectionOp::Replace { .. } => Some(collection_answer(
+                capability,
+                CollectionReply::Replaced(Err(ReplaceRefusal::NotServed)),
+            )),
         }
     }
 
@@ -476,6 +481,10 @@ impl<'a, D: StoreDirectory, C> Door<'a, D, C> {
                 }
                 CollectionOp::Read { .. } => {
                     collection_answer(capability, CollectionReply::Read(Err(why)))
+                }
+                CollectionOp::Replace { .. } => {
+                    let why = ReplaceRefusal::Port(why);
+                    collection_answer(capability, CollectionReply::Replaced(Err(why)))
                 }
             },
             Queued::Install(_) => Stepped::Installed(Installed::Unavailable(self.availability())),

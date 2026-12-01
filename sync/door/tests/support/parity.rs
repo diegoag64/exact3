@@ -57,7 +57,7 @@ fn origin_turn<D: StoreDirectory>(origin: &mut Origin<'_, D>, op: CollectionOp) 
     let answer = loop {
         match origin.step() {
             origin::Step::Answered(answer) => break answer,
-            origin::Step::Ran | origin::Step::Owed => {}
+            origin::Step::Ran | origin::Step::Owed | origin::Step::Waiting => {}
             origin::Step::Idle => panic!("the partition writer answers the posted operation"),
         }
     };

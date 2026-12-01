@@ -1,7 +1,7 @@
 check = "cargo test -p exact-partition-writer"
-measured_ms = 4396
-budget_ms = 8800
-readings_ms = [4235, 4396, 4321, 4342, 3959]
+measured_ms = 7889
+budget_ms = 15800
+readings_ms = [7393, 7889, 6951, 7401, 7674]
 gate = true
 package = "exact-partition-writer"
 paths = ["contract/corpus/origin-collection-set.contract"]

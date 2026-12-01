@@ -1,4 +1,5 @@
-//! The origin collection's receiver (LLP 1172.026.006 §4), compiled as its own crate.
+//! The collection's receiver (LLP 1172.026.006 §4), compiled as its own crate: an origin
+//! collection's open, edits and reads, and a served collection's replace.
 //!
 //! A host whose plan has an origin collection names [`Collections`]; one whose plan has
 //! none names nothing here and links none of it. Each item of work carries a capability
@@ -20,6 +21,7 @@ pub enum CollectionKind {
     Open,
     Edit,
     Read,
+    Replace,
 }
 
 /// One operation on the origin port.
@@ -34,6 +36,11 @@ pub enum CollectionOp {
         from: exact_collection_api::Cut,
         limit: usize,
     },
+    /// Replace every row of a served collection with `rows`, in one strict commit of its
+    /// source: the whole span, so a row the reply does not hold is removed.
+    Replace {
+        rows: Vec<exact_collection_api::Row>,
+    },
 }
 
 impl CollectionOp {
@@ -43,6 +50,37 @@ impl CollectionOp {
             Self::Open { .. } => CollectionKind::Open,
             Self::Edit(_) => CollectionKind::Edit,
             Self::Read { .. } => CollectionKind::Read,
+            Self::Replace { .. } => CollectionKind::Replace,
+        }
+    }
+}
+
+/// Why a served collection's replace was refused. Nothing was committed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReplaceRefusal {
+    /// The partition holds an origin collection, which a source does not write.
+    NotServed,
+    /// The collection has not opened: a replace before a successful open commits nothing.
+    NotOpened,
+    /// The port refused before the store was asked: not open, or the store's reason.
+    Port(OriginRefusal),
+    /// The store refused the source's batch, all of it.
+    Store(exact_collection_api::Refusal),
+}
+
+impl std::fmt::Display for ReplaceRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotServed => f.write_str("write an origin collection's rows through its edits"),
+            Self::NotOpened => f.write_str("open the collection before replacing its rows"),
+            Self::Port(why) => why.fmt(f),
+            // One reply is one commit: a reply too large for one is refused whole.
+            Self::Store(exact_collection_api::Refusal::OversizeBatch(size)) => write!(
+                f,
+                "a reply too large for one commit: its rows take {} bytes of the {} one commit holds; serve fewer or smaller rows",
+                size.actual, size.limit
+            ),
+            Self::Store(why) => f.write_str(why.remedy()),
         }
     }
 }
@@ -53,6 +91,8 @@ pub enum CollectionReply {
     Opened(Result<OriginHead, OriginRefusal>),
     Edited(EditDelivery),
     Read(Result<OriginWindow, OriginRefusal>),
+    /// The source's head after the replace commit; it names no operation.
+    Replaced(Result<OriginHead, ReplaceRefusal>),
 }
 
 impl CollectionReply {
@@ -62,6 +102,7 @@ impl CollectionReply {
             Self::Opened(_) => CollectionKind::Open,
             Self::Edited(_) => CollectionKind::Edit,
             Self::Read(_) => CollectionKind::Read,
+            Self::Replaced(_) => CollectionKind::Replace,
         }
     }
 }

@@ -1,0 +1,346 @@
+//! A served collection's partition, with the origin engine that asks its source (W1, W10).
+//!
+//! The law, per reply of n rows, counted at the store interface by the operation that
+//! caused it, and at the engine's window. The replace: one strict commit (none for a
+//! refused reply), reading at most 2n + 16 store entries (per row written, its prior
+//! record and its place, as the store's page law states; and a fixed few for the source's
+//! head and its page). The window that shows the rows presents k = min(n, limit) rows,
+//! the limit at most 256; the store's lease behind it reads a run of at most 256 rows
+//! (LLP 1172.026.006 §5), so at most 2 min(n, 256) + 16 entries (an order entry and a
+//! primary record per row, the head and the lease), whatever n is above 256. A second, identical reply is one strict commit too.
+//! Seeds: a door that posts a replace per row, and a store handle that reads the whole
+//! store back after each commit.
+
+use crate::tests::*;
+use crate::*;
+use exact_collection_door::{CollectionKind, Collections};
+use exact_engine_api::{Engine, Reply, Verdict, Work};
+use exact_engine_interim::Links;
+use exact_engine_origin::{descriptor, Capability, Collecting, CollectionCapability, Origin};
+use exact_plan::collection::{Admission, CollectionPlan};
+use exact_plan::Value as PlanValue;
+use exact_runner::runner::Draws;
+use std::path::Path;
+use std::time::Instant;
+
+const APP_ID: &str = "dev.exact.products";
+
+pub(super) const PRODUCTS: &str = r#"shape Product
+  id: number
+  title: string
+source products() as shape Product[]
+  url "https://products.example/items"
+collection items: Product key id from products()
+  order (id)
+component Products
+  view
+    column
+      list virtualized=true height=384 estimated-item-height=48 testId="items"
+        for item in items
+          row height=48 testId=`row-${item.id}`
+            text item.title
+"#;
+
+/// How the door between the engine and the writer behaves.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Door {
+    Posts,
+    /// The seed: each replace is posted as one replace per row.
+    ReplacePerRow,
+}
+
+pub(super) struct Served {
+    pub(super) engine: Collecting,
+    pub(super) writer: Writer<'static, Dir, CollectionCapability>,
+    door: Door,
+    dir: Dir,
+    /// Store entries read (range entries and gathered keys) by each kind of operation.
+    pub(super) read_by_reads: usize,
+    pub(super) read_by_replaces: usize,
+}
+
+pub(super) fn launch(dir: &Dir, path: &Path, door: Door) -> Served {
+    launch_source(dir, path, door, PRODUCTS)
+}
+
+/// [`launch`] of the app `source`.
+pub(super) fn launch_source(dir: &Dir, path: &Path, door: Door, source: &str) -> Served {
+    let mut served = launch_held(dir, path, door, source);
+    served.serve();
+    served
+}
+
+/// [`launch_source`] before its first work is served.
+pub(super) fn launch_held(dir: &Dir, path: &Path, door: Door, source: &str) -> Served {
+    let bytes = envelope(source);
+    let opened = CollectionPlan::decode(&bytes, Admission::Open).unwrap();
+    let schema = Box::leak(Box::new(descriptor(&opened, APP_ID).unwrap()));
+    let partition = Partition {
+        schema,
+        app_id: APP_ID,
+        name: "items",
+    };
+    let writer = Writer::launch(dir.clone(), path, partition).unwrap();
+    let origin = Origin {
+        app_id: APP_ID.into(),
+        epoch: writer.epoch(),
+        draws: Draws::Live(Box::new(|| [1; 16])),
+    };
+    let mut engine =
+        Collecting::new(&bytes, 7, Box::new(Fixed), VIEWPORT, Links::ALL, origin).unwrap();
+    engine.open("/").unwrap();
+    present(&mut engine);
+    Served {
+        engine,
+        writer,
+        door,
+        dir: dir.clone(),
+        read_by_reads: 0,
+        read_by_replaces: 0,
+    }
+}
+
+impl Served {
+    /// Post what the engine releases, step the writer and deliver each answer, until
+    /// nothing is released.
+    pub(super) fn serve(&mut self) {
+        loop {
+            let work = self.engine.take_collection_work();
+            if work.is_empty() {
+                return;
+            }
+            for item in work {
+                let items = match (self.door, item.op) {
+                    (Door::ReplacePerRow, CollectionOp::Replace { rows }) => (rows.into_iter())
+                        .map(|row| CollectionWork {
+                            capability: item.capability.clone(),
+                            op: CollectionOp::Replace { rows: vec![row] },
+                        })
+                        .collect(),
+                    (_, op) => vec![CollectionWork {
+                        capability: item.capability,
+                        op,
+                    }],
+                };
+                for item in items {
+                    let kind = item.op.kind();
+                    let before = self.dir.counts();
+                    assert!(self.writer.post(Posted::Origin(item)).unwrap().is_none());
+                    let answered = answer(&mut self.writer);
+                    let used = self.dir.counts() - before;
+                    let entries = used.entries + used.gathered;
+                    match kind {
+                        CollectionKind::Read => self.read_by_reads += entries,
+                        CollectionKind::Replace => self.read_by_replaces += entries,
+                        _ => {}
+                    }
+                    if let Some(Answer::Origin { capability, reply }) = answered {
+                        self.engine.deliver_collection(&capability, reply);
+                        present(&mut self.engine);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn request(&mut self) -> Work<Capability> {
+        let [work] = <[_; 1]>::try_from(self.engine.take_work()).expect("one request");
+        work
+    }
+
+    /// Answer the request with `body` and serve what it releases.
+    pub(super) fn answer(&mut self, body: &[u8]) -> Verdict {
+        let work = self.request();
+        let reply = Reply::Response {
+            status: 200,
+            headers: vec![],
+            body: body.to_vec(),
+        };
+        let verdict = self.engine.deliver(&work.capability, reply);
+        present(&mut self.engine);
+        self.serve();
+        verdict
+    }
+
+    /// The presented rows' titles, in order.
+    pub(super) fn shown(&self) -> Vec<String> {
+        let runner = self.engine.runner().expect("open");
+        let Some(PlanValue::List(rows)) = runner.slot("items") else {
+            panic!("the window is a list");
+        };
+        (rows.iter())
+            .map(|row| match row {
+                PlanValue::Record(fields) => fields[1].as_str().unwrap().to_owned(),
+                _ => panic!("a row"),
+            })
+            .collect()
+    }
+}
+
+/// `n` rows in descending key order.
+pub(super) fn reply(n: usize) -> Vec<u8> {
+    let rows: Vec<String> = (1..=n)
+        .rev()
+        .map(|i| format!(r#"{{"title":"Product {i:05}","id":{i}}}"#))
+        .collect();
+    format!("[{}]", rows.join(",")).into_bytes()
+}
+
+/// What one reply cost.
+#[derive(Debug)]
+struct Reading {
+    commits: usize,
+    window: usize,
+    replace_entries: usize,
+    window_entries: usize,
+}
+
+/// The check: one reply of `n` rows, committed once, its window read at the limit, the
+/// store's reads bounded by the window. A second, identical reply commits once more.
+fn law(n: usize, door: Door, mutation: Mutation) -> Result<Reading, String> {
+    let (dir, (_root, path)) = (Dir::default(), directory());
+    let mut served = launch(&dir, &path, door);
+    let limit = served.engine.window_limit().expect("open");
+    let k = n.min(limit);
+    dir.mutate(mutation);
+    let (before, rows_before) = (dir.counts(), served.engine.counts().read_rows);
+    let (reads_before, replaces_before) = (served.read_by_reads, served.read_by_replaces);
+    let started = Instant::now();
+    let verdict = served.answer(&reply(n));
+    let elapsed = started.elapsed();
+    let used = dir.counts() - before;
+    let reading = Reading {
+        commits: used.strict,
+        window: served.engine.counts().read_rows - rows_before,
+        replace_entries: served.read_by_replaces - replaces_before,
+        window_entries: served.read_by_reads - reads_before,
+    };
+    println!("n={n} limit={limit} {reading:?} {used:?} {elapsed:?}");
+    if reading.commits != 1 {
+        return Err(format!("{reading:?}: commits, not one"));
+    }
+    let shown = served.shown();
+    let first: Vec<_> = (1..=k).map(|i| format!("Product {i:05}")).collect();
+    if verdict != Verdict::Accepted || shown != first {
+        return Err(format!(
+            "{verdict:?}: shown {} rows, not 1..={k}",
+            shown.len()
+        ));
+    }
+    let run = n.min(256);
+    if reading.window > k || reading.window_entries > 2 * run + 16 {
+        return Err(format!(
+            "{reading:?}: window over {k} rows or {} entries",
+            2 * run + 16
+        ));
+    }
+    if reading.replace_entries > 2 * n + 16 {
+        return Err(format!("{reading:?}: replace over {} entries", 2 * n + 16));
+    }
+    // The same reply again: one more commit, the rows as they were. The request was asked
+    // once; a second launch asks again.
+    drop(served);
+    let mut again = launch(&dir, &path, door);
+    let before = dir.counts();
+    again.answer(&reply(n));
+    let used = dir.counts() - before;
+    if used.strict != 1 || again.shown() != first {
+        return Err(format!("a second reply: {} commits", used.strict));
+    }
+    Ok(reading)
+}
+
+#[test]
+fn a_served_reply_is_one_commit_and_its_window_reads_at_most_the_limit() {
+    for n in [32, 256, 2048] {
+        let reading = law(n, Door::Posts, Mutation::None).unwrap();
+        assert!(reading.window <= n.min(256), "{reading:?}");
+    }
+}
+
+#[test]
+fn seeded_replace_per_row_fails_the_law() {
+    // A strict commit per row on a real store: the smallest size shows the refusal.
+    let refused = law(32, Door::ReplacePerRow, Mutation::None).unwrap_err();
+    assert!(refused.contains("commits, not one"), "{refused}");
+}
+
+#[test]
+fn seeded_reading_the_whole_collection_back_fails_the_law() {
+    for n in [32, 256, 2048] {
+        let refused = law(n, Door::Posts, Mutation::ReadsAll).unwrap_err();
+        assert!(refused.contains("entries"), "{refused}");
+    }
+}
+
+/// A refused reply commits nothing and keeps what the window shows.
+#[test]
+fn a_refused_reply_commits_nothing() {
+    let (dir, (_root, path)) = (Dir::default(), directory());
+    let mut served = launch(&dir, &path, Door::Posts);
+    served.answer(&reply(3));
+    drop(served);
+    let mut again = launch(&dir, &path, Door::Posts);
+    let shown = again.shown();
+    let before = dir.counts();
+    again.answer(br#"[{"id":7,"title":"Product 7"},{"id":8}]"#);
+    let used = dir.counts() - before;
+    assert_eq!(used.strict, 0, "{used:?}");
+    assert_eq!(again.shown(), shown);
+    assert_eq!(shown.len(), 3);
+}
+
+impl Served {
+    /// The collection's failure, as `failure(items)` reads it.
+    pub(super) fn failure(&self) -> Option<String> {
+        let runner = self.engine.runner().expect("open");
+        match runner.slot("#collection:failure:items") {
+            Some(PlanValue::Option(Some(failure))) => Some(format!("{failure:?}")),
+            _ => None,
+        }
+    }
+}
+
+/// The largest reply of the fixture's rows one strict commit holds (4 MiB of submitted
+/// bytes, the store's batch limit), found by halving, and one row more refused whole by
+/// name, the rows shown before it kept.
+#[test]
+#[ignore = "replaces tens of thousands of rows at each halving: run by hand"]
+fn the_largest_reply_one_commit_holds() {
+    let attempt = |n: usize| {
+        let (dir, (_root, path)) = (Dir::default(), directory());
+        let mut first = launch(&dir, &path, Door::Posts);
+        first.answer(&reply(1));
+        drop(first);
+        let mut served = launch(&dir, &path, Door::Posts);
+        let commits = dir.counts().strict;
+        let body = reply(n);
+        served.answer(&body);
+        let committed = dir.counts().strict > commits;
+        (
+            committed,
+            body.len(),
+            served.failure(),
+            served.shown().len(),
+        )
+    };
+    let (mut fits, mut over) = (1, 200_000);
+    while over - fits > 1 {
+        let mid = (fits + over) / 2;
+        match attempt(mid).0 {
+            true => fits = mid,
+            false => over = mid,
+        }
+    }
+    let (committed, bytes, failure, _) = attempt(fits);
+    assert!(committed && failure.is_none(), "{failure:?}");
+    println!("largest reply: {fits} rows, {bytes} body bytes");
+    let (committed, bytes, failure, shown) = attempt(over);
+    println!("one row more: {over} rows, {bytes} body bytes: {failure:?}");
+    let failure = failure.expect("refused");
+    assert!(
+        !committed && failure.contains("a reply too large for one commit"),
+        "{failure}"
+    );
+    assert_eq!(shown, 1, "the rows shown before it stay");
+}

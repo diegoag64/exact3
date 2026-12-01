@@ -35,7 +35,7 @@ pub use errors::RunnerError;
 mod event;
 pub mod faults;
 mod fetches;
-pub use fetches::{declared_request, decode_source_reply};
+pub use fetches::{declared_request, decode_reply_of, decode_source_reply, request_of};
 mod field;
 mod fonts;
 pub mod foresee;

@@ -257,6 +257,11 @@ pub(crate) fn check(decl: &SourceDecl, params: &[Ty]) -> Result<Fetch, Vec<Lower
                 Some(p) if pointer_ok(&p) => fetch.pointer = p,
                 _ => bad("`pointer` takes a JSON Pointer in quotes (RFC 6901): `\"/data/items\"`, `\"\"` for the whole reply; `~` is written `~0` and `/` in a key `~1`".into()),
             },
+            "next" => errors.push(fail(
+                "lower-collection-next",
+                format!("`source {name}` serves its whole reply in one page: a next page is later work"),
+                at,
+            )),
             other => bad(format!(
                 "`{other}` is no line of a `source`: it takes `url`, `method`, `header`, `body json`, `graphql` and `pointer`"
             )),

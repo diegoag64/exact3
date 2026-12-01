@@ -42,7 +42,7 @@
 //! or an accepted turn writes a slot. A quiet frame publishes nothing.
 use super::*;
 use crate::vm::{Env, Outcome, Trap};
-use exact_plan::collection::Declaration;
+use exact_plan::collection::{Declaration, SERVED};
 use exact_plan::SlotsId;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -183,6 +183,12 @@ pub enum OriginAnswer {
         read: u64,
         rows: Result<(Head, Vec<Value>), PortRefusal>,
     },
+    /// A served collection's source answered and its rows are posted to be committed: the
+    /// reply's own turn, which writes nothing.
+    Sourced,
+    /// A served collection's source answered: its rows committed at the source's head, or
+    /// why its reply was refused (the request, its decoding, its rows or their commit).
+    Served(Result<Head, PortRefusal>),
 }
 
 /// Where the 16-byte draws for made keys come from (LLP 1172.026.006 §3).
@@ -349,6 +355,24 @@ struct Capture {
     refusal: Option<DrawRefusal>,
 }
 
+/// Where a served collection's request stands; an origin collection asks nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    /// Nothing is asked: `pending` clears with the first window.
+    None,
+    /// The source's request is out: `pending` stays set.
+    Out,
+    /// Its rows are committed at this sequence: the window at it clears `pending`.
+    Landed(u64),
+}
+
+/// A row's key as a window's order compares it: an origin's text, or a served number.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+pub(super) enum RowKey<'v> {
+    Text(&'v str),
+    Number(f64),
+}
+
 /// The collection's state, held by the selecting source.
 pub struct OriginState {
     declaration: Declaration,
@@ -390,6 +414,8 @@ pub struct OriginState {
     /// Edits the port refused whose rollback is still owed: no accepted turn has left
     /// nothing owed since, so the screen may still show each as made.
     rollbacks_owed: usize,
+    /// A served collection's request.
+    ask: Ask,
 }
 
 /// The most rows one window holds (LLP 1172.026.006 §5).
@@ -450,7 +476,11 @@ impl OriginState {
             reads: 0,
             refused_publication: false,
             rollbacks_owed: 0,
+            ask: Ask::None,
         };
+        if state.declaration.authority == SERVED {
+            state.ask = Ask::Out;
+        }
         state.set_viewport(viewport);
         state
     }
@@ -649,11 +679,14 @@ impl OriginState {
         (self.window, self.presented_value())
     }
 
-    /// A presented row's key.
+    /// A window row's key as the order compares it: text, or a served number.
     #[inline]
-    fn key_of<'v>(&self, row: &'v Value) -> Option<&'v str> {
+    fn row_key<'v>(&self, row: &'v Value) -> Option<RowKey<'v>> {
         match row {
-            Value::Record(fields) => fields.get(self.key_index).and_then(Value::as_str),
+            Value::Record(fields) => match fields.get(self.key_index)? {
+                Value::Number(n) => Some(RowKey::Number(*n)),
+                key => key.as_str().map(RowKey::Text),
+            },
             _ => None,
         }
     }

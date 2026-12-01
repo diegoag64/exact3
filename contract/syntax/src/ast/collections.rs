@@ -9,7 +9,19 @@ pub(crate) struct CollectionSyntax {
     pub(crate) reads: Vec<Span>,
 }
 
-/// One origin collection and its single order (LLP 1172.026.006).
+/// `from <source>(…)`: the declared source whose one reply holds a served collection's rows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServedFrom {
+    /// The source's name.
+    pub source: String,
+    /// The authored source name.
+    pub span: Span,
+    /// The call's arguments; a served collection's source takes none in this slice.
+    pub arguments: Vec<super::Expr>,
+}
+
+/// One collection and its single order (LLP 1172.026.006): its rows are the origin's, or a
+/// declared source's when it is served.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CollectionDecl {
     /// The collection's name.
@@ -18,7 +30,7 @@ pub struct CollectionDecl {
     pub shape: String,
     /// The authored shape name.
     pub shape_span: Span,
-    /// The field holding each row's string key.
+    /// The field holding each row's key: a string, or for a served collection a number.
     pub key: String,
     /// The field in the single order.
     pub order: String,
@@ -26,8 +38,10 @@ pub struct CollectionDecl {
     pub order_span: Span,
     /// The declaration keyword.
     pub span: Span,
-    /// The authored authority word, which is `origin`.
+    /// The authored authority word: `origin`, or `from` before a served collection's source.
     pub origin_span: Span,
+    /// A served collection's source; none for an origin collection.
+    pub served: Option<ServedFrom>,
     /// The authored key field.
     pub key_span: Span,
 }
@@ -77,7 +91,7 @@ impl NameSpans {
 }
 
 impl File {
-    /// The origin collections declared by the file, in source order.
+    /// The collections declared by the file, in source order.
     pub fn collections(&self) -> &[CollectionDecl] {
         self.names
             .collections

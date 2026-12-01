@@ -342,6 +342,10 @@ impl World {
                 }
                 CollectionReply::Read(window.unwrap())
             }
+            // The origin port holds no source's rows.
+            CollectionOp::Replace { .. } => {
+                CollectionReply::Replaced(Err(exact_collection_door::ReplaceRefusal::NotServed))
+            }
         }
     }
 

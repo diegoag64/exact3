@@ -1,14 +1,19 @@
-//! Lower an origin collection alongside the ordinary plan (LLP 1172.026.006).
+//! Lower a collection alongside the ordinary plan (LLP 1172.026.006): an origin's, or a
+//! served one whose rows come from a declared source.
 
 use crate::{err, expr, LowerError, Lowerer};
 use contract_syntax::{
-    Attr, CollectionDecl, CollectionOp, CollectionWrite, Expr, File, Node, Span, Stmt,
+    Attr, CollectionDecl, CollectionOp, CollectionWrite, Expr, File, Node, ServedFrom, Span, Stmt,
 };
 use contract_types::{Scope, StatusRef, Ty};
 use exact_plan::{
     asm::Asm,
-    collection::{CollectionPlan, Declaration, Operation, WriteSite, KEY_ASCENDING, ORIGIN},
-    ActionsId, Code, FieldsId, Opcode, Plan, RegionsId, SlotsId, TypesId, Value,
+    collection::{
+        CollectionPlan, Declaration, Operation, ServedPart, WriteSite, KEY_ASCENDING, ORIGIN,
+        SERVED,
+    },
+    ActionsId, Code, FetchesId, FieldsId, Opcode, Plan, RegionsId, SlotsId, TypeKind, TypesId,
+    Value,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -82,11 +87,18 @@ impl Origin {
         };
         let (shape, key, _) = self.types.expect("the collection shape is lowered first");
         let (pending, current, failure) = self.statuses.expect("status slots are allocated first");
+        let served = match &self.decl.served {
+            Some(from) => Some(served_part(&plan, shape, from)?),
+            None => None,
+        };
         let declaration = Declaration {
             name: self.decl.name.clone(),
             shape,
             key,
-            authority: ORIGIN,
+            authority: match served {
+                Some(_) => SERVED,
+                None => ORIGIN,
+            },
             order: vec![KEY_ASCENDING],
             region,
             pitch,
@@ -95,6 +107,7 @@ impl Origin {
             failure,
             sites: std::mem::take(&mut self.sites),
             entities: std::mem::take(&mut self.entities),
+            served,
         };
         #[cfg(test)]
         {
@@ -140,6 +153,65 @@ impl Origin {
             }
         }
     }
+}
+
+/// The `fetches` row a served collection's rows come from: its source, declared with no
+/// parameters as a list of the collection's shape, and called with no arguments.
+fn served_part(plan: &Plan, shape: TypesId, from: &ServedFrom) -> Result<ServedPart, LowerError> {
+    let name = &from.source;
+    let list = plan.str(plan.type_(shape).name);
+    if let Some(first) = from.arguments.first() {
+        return err(
+            "lower-collection-argument",
+            format!("`{name}` serves the whole collection: call it with no arguments, `{name}()`"),
+            first.span(),
+        );
+    }
+    let row = (plan.fetches.iter())
+        .position(|row| plan.str(plan.sources[row.source.0 as usize].name) == name);
+    let Some(row) = row else {
+        return err(
+            "lower-collection-source",
+            format!("declare `source {name}() as shape {list}[]` with its `url`"),
+            from.span,
+        );
+    };
+    let source = &plan.sources[plan.fetches[row].source.0 as usize];
+    if source.params.len != 0 {
+        return err(
+            "lower-collection-argument",
+            format!("declare `source {name}()` with no parameters: it serves the whole collection"),
+            from.span,
+        );
+    }
+    let ty = plan.type_(source.ty);
+    if ty.kind != TypeKind::List || ty.elem != Some(shape) {
+        return err(
+            "lower-collection-source",
+            format!(
+                "declare `source {name}() as shape {list}[]`: its reply is the collection's rows"
+            ),
+            from.span,
+        );
+    }
+    // The served road reads the reply's rows through object members only; a pointer token of
+    // digits could index an array, which the ordinary road would follow and it would not.
+    let pointer = plan.str(plan.fetches[row].pointer);
+    let digits = |token: &str| !token.is_empty() && token.bytes().all(|b| b.is_ascii_digit());
+    if pointer.split('/').skip(1).any(digits) {
+        return err(
+            "lower-collection-pointer",
+            format!(
+                "`{name}`'s pointer `{pointer}` can select through an array, which a served \
+                 collection's rows are not read through yet: point to its rows through object \
+                 members"
+            ),
+            from.span,
+        );
+    }
+    Ok(ServedPart {
+        source: FetchesId(row as u32),
+    })
 }
 
 impl Lowerer<'_> {

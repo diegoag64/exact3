@@ -8,7 +8,7 @@ use crate::failure::FailureCode;
 use crate::fetch_template::{self as template, Part};
 use crate::request::{Answer, Outcome, Response};
 use exact_js_value::Shape;
-use exact_plan::TypesId;
+use exact_plan::{FetchesRow, TypesId};
 use serde_json::Value as Json;
 
 fn failed(code: FailureCode, message: String) -> DataError {
@@ -58,7 +58,18 @@ pub fn decode_source_reply(
     source: &str,
     outcome: Outcome,
 ) -> Result<Value, DataError> {
-    let row = plan.fetch_named(source).expect("a declared source").clone();
+    let row = plan.fetch_named(source).expect("a declared source");
+    decode_reply_of(plan, row, ty, source, outcome)
+}
+
+/// [`decode_source_reply`] by the source's fetch row `row`, named `source`.
+pub fn decode_reply_of(
+    plan: &Plan,
+    row: &FetchesRow,
+    ty: TypesId,
+    source: &str,
+    outcome: Outcome,
+) -> Result<Value, DataError> {
     let body = match outcome {
         Outcome::Response(Response { status, body, .. }) if (200..300).contains(&status) => body,
         Outcome::Response(Response { status, .. }) => {
@@ -72,7 +83,7 @@ pub fn decode_source_reply(
         }
         _ => return Err(failed(FailureCode::Error, format!("{source}: no response"))),
     };
-    exact_js_value::declared::project(plan, &row, ty, &body).map_err(|why| match why {
+    exact_js_value::declared::project(plan, row, ty, &body).map_err(|why| match why {
         exact_js_value::declared::Error::Shape(message) => failed(FailureCode::Shape, message),
         exact_js_value::declared::Error::Data(message, reason) => {
             DataError::Failed(FailureCode::Error, message, reason)
@@ -88,7 +99,18 @@ pub fn declared_request(
     args: &[Value],
     read_secret: impl Fn(&str) -> Option<String>,
 ) -> Result<Request, DataError> {
-    let row = plan.fetch_named(source).expect("a declared source").clone();
+    let row = plan.fetch_named(source).expect("a declared source");
+    request_of(plan, row, source, args, read_secret)
+}
+
+/// [`declared_request`] by the source's fetch row `row`, named `source`.
+pub fn request_of(
+    plan: &Plan,
+    row: &FetchesRow,
+    source: &str,
+    args: &[Value],
+    read_secret: impl Fn(&str) -> Option<String>,
+) -> Result<Request, DataError> {
     let names: Vec<&str> = plan.fetch_parts(row.params).map(|(n, _)| n).collect();
     let url = template::expand(plan.str(row.url), |part| match part {
         Part::Param(name) => template::argument(&names, args, name).map(|t| template::encode(&t)),

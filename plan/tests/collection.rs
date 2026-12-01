@@ -3,16 +3,21 @@ use exact_plan::{
     builder::PlanBuilder,
     bytes::{Reader, Writer},
     collection::{
-        Admission, CollectionPlan, Declaration, Error, Operation, Refusal, WriteSite, DIGEST,
-        KEY_ASCENDING, MAGIC, ORIGIN, ROW_FIELDS,
+        Admission, CollectionPlan, Declaration, Error, Operation, Refusal, ServedPart, WriteSite,
+        DIGEST, KEY_ASCENDING, MAGIC, ORIGIN, ROW_FIELDS, SERVED, SERVED_DIGEST,
     },
-    ActionsId, ArmsId, BindingKind, BindingsRow, Code, FieldsId, FieldsRange, FieldsRow,
+    ActionsId, ArmsId, BindingKind, BindingsRow, Code, FetchesId, FieldsId, FieldsRange, FieldsRow,
     ListMaximaRow, Opcode, Plan, PlanError, RegionKind, RegionsId, SlotsId, StrId, TypeKind,
     TypesId, TypesRow, Value,
 };
 use std::num::NonZeroU32;
 
 fn notes(maxima: bool) -> (Plan, Declaration) {
+    notes_with(maxima, false)
+}
+
+/// The Notes plan; `served`, its rows from a declared source with no writes.
+fn notes_with(maxima: bool, served: bool) -> (Plan, Declaration) {
     let mut b = PlanBuilder::new(1, 1);
     let string = b.primitive(TypeKind::String);
     b.primitive(TypeKind::Number);
@@ -120,21 +125,34 @@ fn notes(maxima: bool) -> (Plan, Declaration) {
         result,
         pending: result.map(|_| saved_pending),
     });
+    if served {
+        let list = b.list(shape);
+        let source = b.source("notes", &[], list);
+        let (url, origin) = ("https://notes.test/all", "https://notes.test");
+        b.fetch(source, "GET", url, origin, &[], &[], "", "", "");
+        // A second source, of another type: no served declaration may name it.
+        let flag = b.source("flag", &[], bool_ty);
+        let (url, origin) = ("https://notes.test/flag", "https://notes.test");
+        b.fetch(flag, "GET", url, origin, &[], &[], "", "", "");
+    }
     (
         b.finish().unwrap(),
         Declaration {
             name: "notes".into(),
             shape,
             key,
-            authority: ORIGIN,
+            authority: if served { SERVED } else { ORIGIN },
             order: vec![KEY_ASCENDING],
             region,
             pitch: 48.0,
             pending,
             current,
             failure: collection_failure,
-            sites: sites.into(),
+            sites: if served { vec![] } else { sites.into() },
             entities: vec![String::new(); 2],
+            served: served.then_some(ServedPart {
+                source: FetchesId(0),
+            }),
         },
     )
 }
@@ -156,6 +174,7 @@ fn declaration_block(declarations: &[Declaration]) -> Vec<u8> {
             failure,
             sites,
             entities,
+            served,
         } = decl;
         w.string(name);
         w.u32(shape.0);
@@ -189,6 +208,9 @@ fn declaration_block(declarations: &[Declaration]) -> Vec<u8> {
         w.u32(entities.len().try_into().unwrap());
         for entity in entities {
             w.string(entity);
+        }
+        if let Some(ServedPart { source }) = served {
+            w.u32(source.0);
         }
     }
     w.into_vec()
@@ -1258,4 +1280,178 @@ fn a_set_argument_of_one_byte_instructions_reads_near_three_visits_a_byte() {
     println!("{visits} instruction visits, pool {pool} B");
     assert!(visits as usize > 2 * pool, "{visits} visits, pool {pool} B");
     assert!(within_instruction_bound(visits, &opened));
+}
+
+/// A served declaration's envelope: its source after the declaration's fields, under the
+/// served digest, read back equal; the origin envelope of the same plan keeps the origin
+/// digest.
+fn served_round_trips(bytes: &[u8], expected: &Declaration) -> Result<(), String> {
+    if bytes[4..12] != SERVED_DIGEST.to_le_bytes() {
+        return Err("not under the served digest".into());
+    }
+    let opened = CollectionPlan::decode(bytes, Admission::Open).map_err(|e| e.to_string())?;
+    (opened.declaration() == expected)
+        .then_some(())
+        .ok_or_else(|| format!("{:?}", opened.declaration()))
+}
+
+#[test]
+fn a_served_declaration_round_trips_under_its_own_digest() {
+    let (plan, decl) = notes_with(false, true);
+    let bytes = CollectionPlan::encode(&plan, std::slice::from_ref(&decl)).unwrap();
+    assert_eq!(served_round_trips(&bytes, &decl), Ok(()));
+    let (plan, origin) = notes(false);
+    let origin = CollectionPlan::encode(&plan, &[origin]).unwrap();
+    assert_eq!(origin[4..12], DIGEST.to_le_bytes());
+    // The other admissions refuse it as they refuse an origin envelope.
+    for (admission, reason) in [
+        (Admission::NoPort, Refusal::NoPort),
+        (Admission::InPlace, Refusal::ReplaceWhole),
+    ] {
+        assert_eq!(
+            CollectionPlan::decode(&bytes, admission),
+            Err(named(reason))
+        );
+    }
+}
+
+#[test]
+fn a_served_declaration_names_its_source_and_has_no_writes() {
+    let (plan, decl) = notes_with(false, true);
+    let encode = |decl: &Declaration| CollectionPlan::encode(&plan, std::slice::from_ref(decl));
+    let mut written = notes(false).1;
+    written.authority = SERVED;
+    written.served = decl.served;
+    assert_eq!(encode(&written), Err(named(Refusal::Authority)));
+    let mut sourceless = decl.clone();
+    sourceless.served = None;
+    assert_eq!(encode(&sourceless), Err(named(Refusal::Authority)));
+    let mut origin_with_source = decl.clone();
+    origin_with_source.authority = ORIGIN;
+    assert_eq!(encode(&origin_with_source), Err(named(Refusal::Authority)));
+    let mut missing = decl.clone();
+    missing.served = Some(ServedPart {
+        source: FetchesId(2),
+    });
+    assert_eq!(encode(&missing), Err(named(Refusal::Source)));
+}
+
+/// A served declaration's source answers a list of the collection's rows: one that
+/// answers anything else is refused, at encode and at decode.
+#[test]
+fn a_served_source_of_another_type_is_refused() {
+    let (plan, decl) = notes_with(false, true);
+    let mut other = decl.clone();
+    other.served = Some(ServedPart {
+        source: FetchesId(1),
+    });
+    let encode = |decl: &Declaration| CollectionPlan::encode(&plan, std::slice::from_ref(decl));
+    assert_eq!(encode(&other).map(|_| ()), Err(named(Refusal::Source)));
+    // The valid envelope's guarded body, beside a block naming the other source.
+    let valid = encode(&decl).unwrap();
+    let mut r = Reader::new(&valid);
+    r.bytes(12).unwrap();
+    let len = r.u32().unwrap() as usize;
+    r.bytes(len).unwrap();
+    let len = r.u32().unwrap() as usize;
+    let body = r.bytes(len).unwrap();
+    let block = declaration_block(std::slice::from_ref(&other));
+    let mut bytes = envelope(&block, body);
+    bytes[4..12].copy_from_slice(&SERVED_DIGEST.to_le_bytes());
+    let decoded = CollectionPlan::decode(&bytes, Admission::Open).map(|_| ());
+    assert_eq!(decoded, Err(named(Refusal::Source)));
+}
+
+/// A served key may be a number; an origin key may not.
+#[test]
+fn a_number_key_is_admitted_for_a_served_declaration_only() {
+    for served in [false, true] {
+        let (mut plan, decl) = notes_with(false, served);
+        let number = type_id(&plan, TypeKind::Number);
+        plan.fields[decl.key.0 as usize].ty = number;
+        let encoded = CollectionPlan::encode(&plan, std::slice::from_ref(&decl));
+        match served {
+            true => assert!(encoded.is_ok(), "{encoded:?}"),
+            false => assert_eq!(encoded, Err(named(Refusal::Key))),
+        }
+    }
+}
+
+/// Seeds: the served part written under the origin digest, and an origin block under the
+/// served digest. Each is refused, and the round trip's check refuses both.
+#[test]
+fn seeded_served_part_under_the_wrong_digest_fails_the_check() {
+    let (plan, decl) = notes_with(false, true);
+    let mut bytes = CollectionPlan::encode(&plan, std::slice::from_ref(&decl)).unwrap();
+    bytes[4..12].copy_from_slice(&DIGEST.to_le_bytes());
+    assert!(served_round_trips(&bytes, &decl).is_err());
+    assert!(CollectionPlan::decode(&bytes, Admission::Open).is_err());
+    let (plan, origin) = notes(false);
+    let mut bytes = CollectionPlan::encode(&plan, std::slice::from_ref(&origin)).unwrap();
+    bytes[4..12].copy_from_slice(&SERVED_DIGEST.to_le_bytes());
+    assert!(served_round_trips(&bytes, &origin).is_err());
+    assert!(CollectionPlan::decode(&bytes, Admission::Open).is_err());
+}
+
+/// A collection row's field is a string, number or bool, or in a served row an option of
+/// one, by the one rule the engine opens rows by (`collection::row_field`, which
+/// `Declaration::validate` applies at encode and at Open): a served row with a `string[]`
+/// field and an origin row with an option field are refused, and a served row with an
+/// option field is admitted.
+#[test]
+fn a_row_field_the_engine_cannot_hold_is_refused() {
+    let list_field = |plan: &mut Plan, decl: &Declaration| {
+        let string = type_id(plan, TypeKind::String);
+        plan.types.push(TypesRow {
+            kind: TypeKind::List,
+            elem: Some(string),
+            fields: Default::default(),
+            name: plan.types[string.0 as usize].name,
+        });
+        if !plan.list_maxima.is_empty() {
+            plan.list_maxima
+                .resize(plan.types.len(), exact_plan::ListMaximaRow { maximum: 0 });
+        }
+        let title = plan.types[decl.shape.0 as usize].fields.start + 1;
+        plan.fields[title as usize].ty = TypesId(plan.types.len() as u32 - 1);
+    };
+    let option_field = |plan: &mut Plan, decl: &Declaration| {
+        let string = type_id(plan, TypeKind::String);
+        plan.types.push(TypesRow {
+            kind: TypeKind::Option,
+            elem: Some(string),
+            fields: Default::default(),
+            name: plan.types[string.0 as usize].name,
+        });
+        if !plan.list_maxima.is_empty() {
+            plan.list_maxima
+                .resize(plan.types.len(), exact_plan::ListMaximaRow { maximum: 0 });
+        }
+        let title = plan.types[decl.shape.0 as usize].fields.start + 1;
+        plan.fields[title as usize].ty = TypesId(plan.types.len() as u32 - 1);
+    };
+    let (mut plan, decl) = notes_with(false, true);
+    list_field(&mut plan, &decl);
+    let encoded = CollectionPlan::encode(&plan, std::slice::from_ref(&decl));
+    assert_eq!(encoded.map(|_| ()), Err(named(Refusal::Shape)));
+    let (mut plan, decl) = notes_with(false, false);
+    option_field(&mut plan, &decl);
+    let encoded = CollectionPlan::encode(&plan, std::slice::from_ref(&decl));
+    assert_eq!(encoded.map(|_| ()), Err(named(Refusal::Shape)));
+    let (mut plan, decl) = notes_with(false, true);
+    option_field(&mut plan, &decl);
+    let encoded = CollectionPlan::encode(&plan, std::slice::from_ref(&decl));
+    assert!(encoded.is_ok(), "{encoded:?}");
+}
+
+/// A served source's name names one request: with a second fetch row of that name (another
+/// URL), the bound row and a lookup by name could differ, so the envelope is refused.
+#[test]
+fn a_served_source_named_by_two_requests_is_refused() {
+    let (mut plan, decl) = notes_with(false, true);
+    let at = decl.served.as_ref().unwrap().source.0 as usize;
+    let second = plan.fetches[at].clone();
+    plan.fetches.push(second);
+    let encoded = CollectionPlan::encode(&plan, std::slice::from_ref(&decl));
+    assert_eq!(encoded.map(|_| ()), Err(named(Refusal::Source)));
 }

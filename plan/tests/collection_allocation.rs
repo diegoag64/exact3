@@ -156,6 +156,7 @@ fn damaged_tail_allocates_no_full_body_copy() {
         failure,
         sites: vec![],
         entities: vec![String::new()],
+        served: None,
     };
     let mut plan = b.finish().unwrap();
     // Distinguish one body-sized allocation from the smaller decoder allocations.

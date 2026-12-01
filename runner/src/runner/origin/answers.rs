@@ -26,11 +26,11 @@ impl OriginState {
         };
         // One pass over the keys, allocating nothing.
         let ascending = |rows: &[Value]| {
-            let mut last: Option<&str> = None;
+            let mut last: Option<RowKey<'_>> = None;
             let mut visited = 0;
             let ascending = rows.iter().all(|row| {
                 visited += 1;
-                let key = self.key_of(row);
+                let key = self.row_key(row);
                 let fits = key.is_some() && (last.is_none() || last < key);
                 last = key;
                 fits
@@ -39,11 +39,26 @@ impl OriginState {
             ascending
         };
         let limit = self.reading.map_or(0, |(_, limit)| limit);
+        let served = self.declaration.authority == SERVED;
         match answer {
+            OriginAnswer::Served(_) | OriginAnswer::Sourced if self.ask != Ask::Out => {
+                Err("no source request is out")
+            }
+            OriginAnswer::Served(Ok(head)) if head.last_op.is_some() => {
+                Err("a source's head names no operation")
+            }
+            OriginAnswer::Served(Ok(head)) if self.head.is_none_or(|h| head.seq <= h.seq) => {
+                Err("a source's commit follows the head the collection opened at")
+            }
             OriginAnswer::Opened(_) if self.phase != Phase::Opening => {
                 Err("the collection is already open")
             }
-            OriginAnswer::Opened(Ok(head)) if (head.seq == 0) != head.last_op.is_none() => {
+            OriginAnswer::Opened(Ok(head)) if served && head.last_op.is_some() => {
+                Err("a source's head names no operation")
+            }
+            OriginAnswer::Opened(Ok(head))
+                if !served && (head.seq == 0) != head.last_op.is_none() =>
+            {
                 Err("an open head names an operation exactly when its sequence is past zero")
             }
             OriginAnswer::Committed { op, .. }
@@ -93,9 +108,13 @@ impl OriginState {
     pub(super) fn based(&self, head: Head, incoming: &[Value]) -> Run {
         // Each row the projection traverses is counted where it is visited.
         let visited = std::cell::Cell::new(0);
+        // A served number key is held by its bits: one collection's keys share a kind.
         let key_of = |row: &Value| {
             visited.set(visited.get() + 1);
-            self.key_of(row).map(str::to_owned)
+            self.row_key(row).map(|key| match key {
+                RowKey::Text(text) => text.to_owned(),
+                RowKey::Number(n) => n.to_bits().to_string(),
+            })
         };
         let copied = std::cell::Cell::new(self.base.rows.len());
         let mut old: BTreeMap<String, Value> = (self.base.rows.iter())
@@ -270,11 +289,30 @@ impl<D: DataSource> Runner<D> {
             }
             OriginAnswer::Window { rows: Err(why), .. } => {
                 state.reading = None;
-                writes.push((pending, Value::Bool(false)));
+                // A served collection's request still out keeps it pending.
+                if state.ask != Ask::Out {
+                    writes.push((pending, Value::Bool(false)));
+                    state.ask = Ask::None;
+                }
                 writes.push((current, Value::Bool(false)));
                 writes.push((failure, refusal_value(&why)));
                 state.phase = Phase::Failed;
                 "collection window refused"
+            }
+            OriginAnswer::Sourced => "collection source answered",
+            OriginAnswer::Served(Ok(head)) => {
+                // The source's rows are committed: the window at that head shows them.
+                state.head = Some(head);
+                state.ask = Ask::Landed(head.seq);
+                read = true;
+                "collection served"
+            }
+            OriginAnswer::Served(Err(why)) => {
+                // The rows stay as they are; the failure names why the reply was refused.
+                state.ask = Ask::None;
+                writes.push((pending, Value::Bool(false)));
+                writes.push((failure, refusal_value(&why)));
+                "collection source refused"
             }
             OriginAnswer::Window {
                 rows: Ok((head, _)),
@@ -292,8 +330,25 @@ impl<D: DataSource> Runner<D> {
                     .retain(|edit| !(edit.covered && edit.committed));
                 state.base = based.expect("a window");
                 writes.push(state.refold());
-                if state.first_window {
+                // An origin is no longer pending at its first window; a served collection
+                // at the window that holds its source's rows.
+                let settles = match state.ask {
+                    Ask::None => state.first_window,
+                    Ask::Out => false,
+                    Ask::Landed(seq) => head.seq >= seq,
+                };
+                if settles {
                     writes.push((pending, Value::Bool(false)));
+                    // A served collection's rows shown: the success is the settled outcome.
+                    if matches!(state.ask, Ask::Landed(_)) {
+                        writes.push((failure, Value::Option(None)));
+                        if !state.first_window {
+                            writes.push((current, Value::Bool(true)));
+                        }
+                    }
+                    state.ask = Ask::None;
+                }
+                if state.first_window {
                     writes.push((current, Value::Bool(true)));
                     state.owed_opens = true;
                 }

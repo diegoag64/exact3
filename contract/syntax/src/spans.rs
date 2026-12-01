@@ -111,7 +111,8 @@ macro_rules! structs {
 structs! {
     NameSpans { extents, names, sources, expressions, collections }
     CollectionSyntax { declarations, writes, reads }
-    CollectionDecl { name, shape, shape_span, key, order, order_span, span, origin_span, key_span }
+    CollectionDecl { name, shape, shape_span, key, order, order_span, span, origin_span, served, key_span }
+    ServedFrom { source, span, arguments }
     CollectionWrite { action, target, target_span, op, op_span, result }
     File { names, routes, uses, fonts, sounds, shapes, enums, styles, decorations, decoration_scopes, atoms, atom_scopes, keyframes, timelines, color_profiles, theme, design, package_designs, library, library_packages, fns, sources, modules, tests, properties, launch, components, members, deferred }
     KeyframesDecl { name, frames, span }

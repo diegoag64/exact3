@@ -14,15 +14,16 @@
 
 use exact_collection::Engine;
 use exact_collection_api::origin::{OriginInterim, StoreWhy};
-use exact_collection_api::Descriptor;
+use exact_collection_api::{Descriptor, DescriptorError};
 use exact_collection_door::{
     CollectionOp, CollectionReply, CollectionWork, Edit, EditDelivery, EditReply, OriginPort,
-    OriginRefusal,
+    OriginRefusal, ReplaceRefusal,
 };
 use exact_store_api::{Epoch, Refusal, Store, StoreDirectory};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+mod served;
 mod worker;
 pub use worker::{Report, Start, Worker};
 
@@ -60,9 +61,10 @@ pub enum Answer<C> {
     },
 }
 
-/// The partition's collections: its catalog and the origin's full names. A partition that
-/// holds no origin would name its sources here instead, and its writer would serve the
-/// plain partition port, with a kind of posted work and answer of its own.
+/// The partition's collections: its catalog and the collection's full names. A catalog that
+/// names a source serving the collection makes it a served partition: its writer opens the
+/// store's source port, answers an open and a read from the source's head, and commits a
+/// replace; it takes no edit.
 #[derive(Clone, Copy)]
 pub struct Partition<'a> {
     pub schema: &'a Descriptor<'a>,
@@ -130,6 +132,10 @@ pub enum Step<C> {
     Ran,
     /// With nothing posted, it ran one slice and the engine owes more. Step again.
     Owed,
+    /// A served collection's posted read or replace met a store that refused it for now
+    /// (busy, or a failed handle, which it dropped): the work stays posted and runs again
+    /// at the next step. A host steps again after a rest.
+    Waiting,
     /// Nothing is posted and the engine owes no slice, or refused one: wait for the next
     /// post.
     Idle,
@@ -165,9 +171,17 @@ pub struct Writer<'a, D: StoreDirectory, C> {
     open: Option<CollectionWork<C>>,
     read: Option<CollectionWork<C>>,
     edit: Option<Pending<C>>,
-    /// Whether a posted open of the origin succeeded. It can name only the partition's
+    /// A served collection's posted replace, until it is answered, and whether the
+    /// collection was open when it was posted.
+    replace: Option<(CollectionWork<C>, bool)>,
+    /// Whether the last posted open succeeded. An origin's can name only the partition's
     /// origin, so a reopen opens that one again.
     opened: bool,
+    /// The source serving the partition's collection, when it is served, not an origin.
+    served: Option<served::Part>,
+    /// Times the launch computed the collection's id to find a source serving it.
+    #[cfg(test)]
+    pub(crate) served_lookups: usize,
     #[cfg(test)]
     seed: tests::Seed,
 }
@@ -185,7 +199,17 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
             app_id,
             name,
         } = partition;
-        OriginInterim::admit(schema, app_id, name).map_err(Refused::Partition)?;
+        // The origin's admission computes the collection's id; only a collection it
+        // refuses because a source is assigned to it looks for that source.
+        let mut lookups = served::Lookups::default();
+        let served = match OriginInterim::admit(schema, app_id, name) {
+            Ok(_) => None,
+            Err(OriginRefusal::SourceAssigned) => {
+                let served = served::Served::of(schema, app_id, name, &mut lookups);
+                Some(served.ok_or(Refused::Partition(OriginRefusal::SourceAssigned))?)
+            }
+            Err(why) => return Err(Refused::Partition(why)),
+        };
         let refused = |e: std::io::Error| Refused::Store(Refusal::HostFailure(e.to_string()));
         let path = std::path::absolute(path).map_err(refused)?;
         let (handle, epoch) = directory.open_next(&path).map_err(Refused::Store)?;
@@ -198,7 +222,11 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
             open: None,
             read: None,
             edit: None,
+            replace: None,
             opened: false,
+            served: served.map(served::Part::new),
+            #[cfg(test)]
+            served_lookups: lookups.0,
             #[cfg(test)]
             seed: tests::Seed::None,
         };
@@ -223,7 +251,7 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
         self.engine = None;
         let handle = self.directory.open(&self.path, self.epoch);
         let mut engine = self.origin(handle.map_err(Refused::Store)?)?;
-        if self.opened {
+        if self.opened && self.served.is_none() {
             let Partition { app_id, name, .. } = self.partition;
             OriginPort::open(&mut engine, app_id, name).map_err(Refused::Origin)?;
         }
@@ -231,13 +259,25 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
         Ok(())
     }
 
+    /// The partition's engine on `handle`: the origin port, or a served collection's
+    /// source port.
     fn origin(&self, handle: D::Handle) -> Result<Engine<'a, D::Handle>, Refused> {
         let Partition {
             schema,
             app_id,
             name,
         } = self.partition;
-        Engine::new_origin(schema, handle, app_id, name).map_err(Refused::Partition)
+        match self.served {
+            // A store that refuses the open's reads for now is the store's refusal, not the
+            // catalog's.
+            Some(_) => Engine::new(schema, handle).map_err(|why| match why {
+                DescriptorError::OpenStore(_, why) if served::passing(&why) => {
+                    Refused::Origin(served::port(why))
+                }
+                _ => Refused::Partition(OriginRefusal::Descriptor),
+            }),
+            None => Engine::new_origin(schema, handle, app_id, name).map_err(Refused::Partition),
+        }
     }
 
     /// Take `work` into its kind's slot. An open or an edit while one of its kind is
@@ -257,6 +297,9 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
         match work.op {
             CollectionOp::Read { .. } => return Ok(self.read.replace(work).map(retired)),
             CollectionOp::Open { .. } if self.open.is_none() => self.open = Some(work),
+            CollectionOp::Replace { .. } if self.replace.is_none() => {
+                self.replace = Some((work, self.opened))
+            }
             CollectionOp::Edit(edit) if self.edit.is_none() => {
                 self.edit = Some(Pending {
                     capability: work.capability,
@@ -275,7 +318,8 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
     }
 
     /// Run one unit. A waiting open goes first, and a waiting read unless a read has
-    /// already passed the posted edit since that edit's last unit; then the edit's next
+    /// already passed the posted edit since that edit's last unit; then a waiting replace
+    /// (a served partition holds no edit); then the edit's next
     /// unit runs; with neither, one slice the engine owes. So a read waits for at most one
     /// unit, where an edit attempt (head get, staging gather, strict commit: one call of
     /// the collection engine) or a slice is a unit, and an edit for at most one read
@@ -303,13 +347,20 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
             }
             return self.run(work);
         }
+        if let Some((work, opened)) = self.replace.take() {
+            return self.run_served(work, opened);
+        }
         match self.edit.take() {
             Some(pending) => self.attempt(pending),
             None => self.maintain(),
         }
     }
 
-    fn run(&mut self, CollectionWork { capability, op }: CollectionWork<C>) -> Step<C> {
+    fn run(&mut self, work: CollectionWork<C>) -> Step<C> {
+        if self.served.is_some() {
+            return self.run_served(work, true);
+        }
+        let CollectionWork { capability, op } = work;
         let reply = match (self.engine.as_mut(), op) {
             (Some(port), CollectionOp::Open { app_id, name }) => {
                 let opened = OriginPort::open(port, &app_id, &name);
@@ -319,9 +370,143 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
             (Some(port), CollectionOp::Read { from, limit }) => {
                 CollectionReply::Read(OriginPort::read(port, &from, false, limit))
             }
+            (Some(_), CollectionOp::Replace { .. }) => {
+                CollectionReply::Replaced(Err(ReplaceRefusal::NotServed))
+            }
             (_, op) => fenced(op),
         };
         self.answer(capability, reply)
+    }
+
+    /// A served collection's open, read or replace (`opened`: whether the collection was
+    /// open when it was posted); it takes no edit. A read or a replace the store refused
+    /// for now goes back to its slot, unanswered.
+    fn run_served(&mut self, work: CollectionWork<C>, opened: bool) -> Step<C> {
+        let CollectionWork { capability, mut op } = work;
+        let unit = self.served_unit(&mut op, opened);
+        #[cfg(test)]
+        if let Some(part) = self.served.as_mut() {
+            part.waited = matches!(unit, served::Unit::Later { .. });
+        }
+        match unit {
+            served::Unit::Done(reply) => self.answer(capability, reply),
+            served::Unit::Tended => {
+                self.replace = Some((CollectionWork { capability, op }, opened));
+                Step::Ran
+            }
+            served::Unit::Later { dropped } => {
+                if dropped {
+                    self.engine = None;
+                }
+                let work = CollectionWork { capability, op };
+                match work.op {
+                    CollectionOp::Read { .. } => self.read = Some(work),
+                    _ => self.replace = Some((work, opened)),
+                }
+                Step::Waiting
+            }
+        }
+    }
+
+    fn served_unit(
+        &mut self,
+        op: &mut CollectionOp,
+        opened: bool,
+    ) -> served::Unit<CollectionReply> {
+        use served::Unit::{Done, Later};
+        let replace = matches!(op, CollectionOp::Replace { .. });
+        #[cfg(test)]
+        let opened = opened || self.seed == tests::Seed::OpenedSticks;
+        if replace && !(opened && self.opened) {
+            return Done(CollectionReply::Replaced(Err(ReplaceRefusal::NotOpened)));
+        }
+        if let CollectionOp::Edit(edit) = op {
+            let why = OriginRefusal::SourceAssigned;
+            let refused = EditReply::Refused { op: edit.op, why };
+            return Done(CollectionReply::Edited(EditDelivery::Answer(refused)));
+        }
+        // A handle a failure dropped is taken again first. While a replace's outcome is
+        // unknown it waits for the store whatever the reopen answers; otherwise a reopen
+        // the store refuses for now waits, and another refusal is the answer.
+        if self.engine.is_none() {
+            let unknown = self
+                .served
+                .as_ref()
+                .is_some_and(|part| part.unknown.is_some());
+            match self.reopen() {
+                Ok(()) => {}
+                #[cfg(test)]
+                Err(_)
+                    if unknown
+                        && self.served.as_ref().unwrap().seed == tests::Seed::SettleUnknown =>
+                {
+                    let why = OriginRefusal::Store(StoreWhy::ReopenStore);
+                    return Done(CollectionReply::Replaced(Err(ReplaceRefusal::Port(why))));
+                }
+                Err(why) if unknown || passes(&why) => return Later { dropped: true },
+                Err(_) => return Done(fenced(op.clone())),
+            }
+        }
+        let (Some(engine), Some(part)) = (self.engine.as_mut(), self.served.as_mut()) else {
+            return Done(fenced(op.clone()));
+        };
+        match op {
+            CollectionOp::Open { app_id, name } => {
+                let Partition {
+                    app_id: ours,
+                    name: our_name,
+                    ..
+                } = self.partition;
+                if (app_id.as_str(), name.as_str()) != (ours, our_name) {
+                    self.opened = false;
+                    return Done(CollectionReply::Opened(Err(OriginRefusal::Descriptor)));
+                }
+                let opened = part.served.head(engine).map_err(served::port);
+                #[cfg(test)]
+                let sticks = self.opened && self.seed == tests::Seed::OpenedSticks;
+                #[cfg(not(test))]
+                let sticks = false;
+                self.opened = opened.is_ok() || sticks;
+                Done(CollectionReply::Opened(opened))
+            }
+            // A served read starts at the low cut; the runner asks no other.
+            CollectionOp::Read { from, .. } if *from != exact_collection_api::Cut::Low => {
+                let why = OriginRefusal::InvalidWindow(exact_collection_api::Invalid::Span);
+                Done(CollectionReply::Read(Err(why)))
+            }
+            CollectionOp::Read { limit, .. } => {
+                #[cfg(test)]
+                if part.waited && part.seed == tests::Seed::DoubleAttempt {
+                    let _ = part.served.read(engine, *limit);
+                }
+                match part.served.read(engine, *limit) {
+                    Ok(window) => Done(CollectionReply::Read(Ok(window))),
+                    #[cfg(test)]
+                    Err(why) if part.seed == tests::Seed::AnswerFailedRead => {
+                        Done(CollectionReply::Read(Err(served::port(why))))
+                    }
+                    Err(why) if served::passing(&why) => served::later(&why),
+                    Err(why) => Done(CollectionReply::Read(Err(served::port(why)))),
+                }
+            }
+            // After a busy commit, the slices the engine owes run first, one a step.
+            CollectionOp::Replace { .. } if part.tending > 0 && engine.maintenance_owed() => {
+                part.tending -= 1;
+                match slice(engine) {
+                    Some(_) => served::Unit::Tended,
+                    None => Later { dropped: true },
+                }
+            }
+            CollectionOp::Replace { rows } => {
+                part.tending = 0;
+                match part.replace(engine, rows) {
+                    Done(replaced) => Done(CollectionReply::Replaced(replaced)),
+                    Later { dropped } => Later { dropped },
+                    served::Unit::Tended => served::Unit::Tended,
+                }
+            }
+            CollectionOp::Edit(_) => unreachable!("answered above"),
+        }
     }
 
     /// One unit of the posted edit: its first attempt, a slice while one is owed and
@@ -427,9 +612,26 @@ fn host_failed(reply: &CollectionReply) -> bool {
         CollectionReply::Edited(EditDelivery::Reconcile { .. }) => return true,
         CollectionReply::Edited(EditDelivery::Answer(EditReply::Refused { why, .. })) => why,
         CollectionReply::Opened(Err(why)) | CollectionReply::Read(Err(why)) => why,
+        CollectionReply::Replaced(Err(ReplaceRefusal::Port(why))) => why,
+        CollectionReply::Replaced(Err(ReplaceRefusal::Store(why))) => {
+            return matches!(why, exact_collection_api::Refusal::HostFailure)
+        }
         _ => return false,
     };
     *why == OriginRefusal::Store(StoreWhy::ReopenStore)
+}
+
+/// Whether a reopen refused with `why` can succeed later: the store was busy or failed.
+fn passes(why: &Refused) -> bool {
+    use OriginRefusal::{RecoveryRequired, Store};
+    match why {
+        Refused::Store(why) => matches!(why, Refusal::Busy | Refusal::HostFailure(_)),
+        Refused::Origin(why) => matches!(
+            why,
+            Store(StoreWhy::RetryWhenAvailable | StoreWhy::ReopenStore) | RecoveryRequired
+        ),
+        _ => false,
+    }
 }
 
 /// A fenced writer's answer: the port is not open until the writer reopens.
@@ -444,6 +646,7 @@ fn fenced(op: CollectionOp) -> CollectionReply {
             }))
         }
         CollectionOp::Read { .. } => CollectionReply::Read(Err(why)),
+        CollectionOp::Replace { .. } => CollectionReply::Replaced(Err(ReplaceRefusal::Port(why))),
     }
 }
 
@@ -467,3 +670,12 @@ mod worker_tests;
 
 #[cfg(test)]
 mod law_tests;
+
+#[cfg(test)]
+mod served_tests;
+
+#[cfg(test)]
+mod served_outcome_tests;
+
+#[cfg(test)]
+mod served_faults_tests;
