@@ -37,7 +37,7 @@ pub use command::{AudioCommand, AudioKind, Batch, Commands, Stream, VoiceKey, Vo
 pub use ledger::{Ledger, LEDGER};
 pub use mixer::{Late, Level, Mixer, Rendered, SoundKey, Span};
 pub use refusal::{Receipt, Refused, RECEIPT};
-pub use sound::{Audio, Envelope, Noise, Oscillator, Samples, Source, Wave};
+pub use sound::{Audio, Distance, Envelope, Filter, Noise, Oscillator, Samples, Source, Wave};
 pub use wire::{decode, decode_into, encode};
 
 #[cfg(debug_assertions)]
@@ -411,4 +411,37 @@ pub enum Fault {
     FadeTakesNewClock,
     /// A sound a history's end fades out holds its gain and pitch at their targets.
     FadeHoldsTarget,
+    /// A low-pass's coefficient is its angular step itself, not `w / (1 + w)`.
+    FilterLinear,
+    /// A filtered sound plays unfiltered.
+    FilterSkipped,
+    /// A filter's state is forgotten at each render: it starts from rest again.
+    FilterForgets,
+    /// Whether a sound has a filter is asked at every sample, as one loop renders
+    /// every sound.
+    FilterPerSample,
+    /// A rebuild puts a continuing voice's filter memory at rest, and keeps its phase.
+    RebuildRestsFilter,
+    /// A sound takes the filter memory of its key's sound fading out, and starts its
+    /// phase from zero.
+    FilterOutlivesHistory,
+    /// A sound takes the phase of its key's sound fading out.
+    PhaseOutlivesHistory,
+    /// A sound takes the noise word of its key's sound fading out.
+    NoiseOutlivesHistory,
+    /// A source of two channels is filtered as one: its right takes its left's.
+    FilterMonoStereo,
+    /// A placed sound is heard by the default distance model whatever its own.
+    DistanceDefault,
+    /// A linear model is not held at its max: past it, the gain falls below zero.
+    LinearUnclamped,
+    /// The default model is the inverse's formula, which rounds apart from
+    /// `1 / max(d, 1)` past 2^24.
+    DefaultByFormula,
+    /// An exponential model's ratio is taken in `f32`, where a far distance over a
+    /// small reference is an infinity.
+    RatioInSingle,
+    /// A registration decodes each sound's filter and model as the defaults, and keeps
+    /// the bytes they came in.
+    DecodeDropsHeard,
 }

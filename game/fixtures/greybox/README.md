@@ -35,6 +35,9 @@ Where it differs from the predecessor, and why:
   stream.
 - The chime sounds at the tick of the press; the predecessor delivers it a tick
   later, through an event queue this engine does not have.
-- The footstep and the wind are white noise: this engine's synthesizer has no
-  filter, and the predecessor's low-pass is not reproduced.
+- The footstep and the wind pass through a one-pole low-pass at the
+  predecessor's cutoffs, 650 Hz and 380 Hz. This engine's pole is the
+  resistor-capacitor circuit's, `w / (1 + w)`, where the predecessor's is
+  `1 − e^(−w)`: its corner falls at 624 Hz and 371 Hz, where the predecessor's
+  falls at the cutoff.
 - The listener is at the player: the camera belongs to the view, not the world.

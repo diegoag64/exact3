@@ -1,14 +1,17 @@
 #!/bin/sh
-# One render on three architectures: builds the digest of the fixed command stream
-# (tests/common/stream.rs) for this machine, for x86_64-apple-darwin and for
-# wasm32-unknown-unknown (run under Bun), and compares each with the digest pinned
-# in tests/audio.rs. A leg that cannot run here is reported as not run, by name, and
+# One render on three architectures: builds the digests of the fixed command stream
+# (tests/common/stream.rs), as its sounds are and through their filters and distance
+# models, for this machine, for x86_64-apple-darwin and for wasm32-unknown-unknown
+# (run under Bun), and compares each with the digests pinned in tests/audio.rs and
+# tests/heard.rs. A leg that cannot run here is reported as not run, by name, and
 # fails the script.
 set -u
 cd "$(dirname "$0")/.."
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
-pinned=$(sed -n 's/^const PINNED_DIGEST: u64 = \(0x[0-9a-f_]*\);$/\1/p' tests/audio.rs | tr -d _)
-[ -n "$pinned" ] || { echo "no pinned digest in tests/audio.rs"; exit 2; }
+plain=$(sed -n 's/^const PINNED_DIGEST: u64 = \(0x[0-9a-f_]*\);$/\1/p' tests/audio.rs | tr -d _)
+heard=$(sed -n 's/^const PINNED_HEARD_DIGEST: u64 = \(0x[0-9a-f_]*\);$/\1/p' tests/heard.rs | tr -d _)
+[ -n "$plain" ] && [ -n "$heard" ] || { echo "no pinned digest in tests/audio.rs or tests/heard.rs"; exit 2; }
+pinned="$plain $heard"
 work=$(mktemp -d "${TMPDIR:-/tmp}/exact-audio-architectures.XXXXXX")
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 echo "pinned                    $pinned"

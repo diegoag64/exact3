@@ -466,6 +466,7 @@ const POSE = "the admitted pose in the vertex stage and at the readers that desc
 const PICTURES = "a model's material draws five pictures from one text (LLP 1183.007 L6)";
 const DENSE_TURNS = "packed pose runs and exact near-unit quaternion normalization";
 const PACKS = "the rigid-body solver's whole-pack contact paths";
+const HEARD = "a sound heard through a filter or by a distance model";
 const ALLOWANCES = {
   'lantern-isle-stable': [44032, `${"Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern include stable sorting and panic code."}, and ${POSE}, and ${PACKS}`],
   'lantern-isle-nightly': [12288, `${"Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern exceed the whole-game tier."}, and ${POSE}, and ${PACKS}`],
@@ -473,18 +474,18 @@ const ALLOWANCES = {
   'lantern-field': [13312, `${LF}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${ADMITTED}, and ${CROP}, and ${POSE}, and ${DENSE_TURNS}`],
   'lantern-field-stable': [55296, `${STABLE}, over Lantern Field's own excess on nightly, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${ADMITTED}, and ${CROP}, and ${POSE}`],
   'sounding-stable': [29696, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${ADMITTED}, and ${CROP}, and ${POSE}`],
-  'belfry-stable': [23552, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${ADMITTED}, and ${CROP}, and ${POSE}`],
+  'belfry-stable': [24576, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${ADMITTED}, and ${CROP}, and ${POSE}, and ${HEARD}`],
   'drift-kept-stable': [22528, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}, and ${POSE}`],
-  'sounding-kept-stable': [30720, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}, and ${POSE}`],
+  'sounding-kept-stable': [31744, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}, and ${POSE}, and ${HEARD}`],
   'host-count-stable': [24576, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}, and ${POSE}`],
-  'plant-life-nightly': [5120, `${JOINED}, and ${ARRIVAL}, and ${ADMITTED}, and ${CROP}, and ${PICTURES}`],
-  'plant-life-stable': [59392, `${STABLE}, and the bloom and the garden's glow this game registers, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}`],
+  'plant-life-nightly': [6144, `${JOINED}, and ${ARRIVAL}, and ${ADMITTED}, and ${CROP}, and ${PICTURES}, and ${HEARD}`],
+  'plant-life-stable': [60416, `${STABLE}, and the bloom and the garden's glow this game registers, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}, and ${HEARD}`],
   'look-rows-stable': [5120, `${JOINED}, and ${ARRIVAL}, and ${ADMITTED}, and ${CROP}, and ${POSE}`],
   'look-rows-plain-stable': [5120, `${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}, and ${POSE}`],
   'cairn-stable': [31744, `${STABLE}, the spatial physics' free tumble and its sweep, and ${JOINED}, and ${ARRIVAL}, and ${SWEEP}, and ${POSE}, and ${DENSE_TURNS}, and ${PACKS}`],
   'host-count-nightly': [1024, `${ARRIVAL}, and ${ADMITTED}, and ${CROP}, and ${POSE}`],
   'starter-2d-stable': [9216, STABLE],
-  'greybox-stable': [12288, `${STABLE}, and ${POSE}`],
+  'greybox-stable': [14336, `${STABLE}, and ${POSE}, and ${HEARD}`],
 };
 const recordOf = row => row.total + row.grow.reduce((n, g) => n + g.bytes, 0);
 async function recordedPages() {

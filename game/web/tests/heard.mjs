@@ -7,7 +7,7 @@ import { DELAY } from '../sound.mjs';
 export const soundSeeds = ['sound-drop', 'sound-wait', 'sound-simulation', 'sound-fast', 'sound-hidden', 'sound-eager', 'sound-refusal', 'sound-reopen',
   'sound-swap', 'sound-offset', 'sound-suspend', 'sound-close', 'sound-hidden-open', 'sound-unhooked', 'sound-rollback', 'sound-gesture-early', 'sound-take-closed', 'sound-close-waits',
   'sound-close-import', 'sound-close-unguarded', 'sound-import-unheard', 'sound-console-unheard', 'sound-activation-unread', 'sound-gate-kept'];
-export const soundCfg = { 'sound-drop': 'drop-batch', 'sound-wait': 'wait', 'sound-fast': 'fast', 'sound-simulation': 'simulation', 'sound-unhooked': 'unhooked', 'sound-rollback': 'rollback' };
+export const soundCfg = { 'sound-drop': 'drop-batch', 'sound-wait': 'wait', 'sound-fast': 'fast', 'sound-simulation': 'simulation', 'sound-unhooked': 'unhooked', 'sound-rollback': 'rollback', 'bank-filter': 'bank-filter', 'bank-distance': 'bank-distance' };
 const TICK = 800, RATE = 48000;
 
 // In the page: the sound API, and its player's counts read on the audio thread.

@@ -120,7 +120,7 @@ impl Mixer {
 
     fn shot(&self, play: &Play) -> Result<(), Refused> {
         let (sound, _) = self.route(play.sound, play.bus)?;
-        let (_, _, source) = &self.sounds[sound];
+        let (_, _, source, _) = &self.sounds[sound];
         let (pitch, fixed) = (play.pitch.to_f32(), play.pitch.0);
         let stuck = matches!(source, Prepared::Samples { ratio, .. } if step(pitch, *ratio) == 0);
         if stuck && !self.fault(Fault::AcceptStuckShot) {

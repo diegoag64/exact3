@@ -1,9 +1,10 @@
 import { assertBunVersion } from '../web/bun-pin.mjs';
 assertBunVersion();
 // Holds the engine's `unsafe` to the store. The compiler enforces it: every target of a
-// shipping crate that Cargo lists (library, binary, build script, procedural macro)
-// carries `#![forbid(unsafe_code)]` at its root, or, in a crate listed under `deny`,
-// `#![deny(unsafe_code)]` with `#[allow(unsafe_code)]` on exactly the listed items.
+// shipping crate that Cargo lists (library, binary, build script, procedural macro),
+// and every example listed as a module a page loads, carries `#![forbid(unsafe_code)]`
+// at its root, or, in a crate listed under `deny`, `#![deny(unsafe_code)]` with
+// `#[allow(unsafe_code)]` on exactly the listed items.
 // The compiler does not lint what another crate's macro writes, so an exported macro's
 // definition and a procedural macro's source are read here: neither may hold `unsafe` or an
 // unsafe attribute unless listed.
@@ -41,9 +42,12 @@ export const rules = {
     ],
   },
   // Macros whose expansion may hold `unsafe` or an unsafe attribute: the web exports,
-  // which every game page expands, the sound's, which a page that sounds expands, and
-  // a hostless game's wasm drive.
-  macros: ['web/src/exports.rs: calls', 'web/src/exports.rs: export', 'web/sound/src/lib.rs: sound_calls', 'scenario/src/wasm.rs: drive_exports'],
+  // which every game page expands, the sound's, which a page that sounds expands, a
+  // hostless game's wasm drive, and the player's, which each mixer module expands.
+  // Examples a page loads as a module of its own, by crate: each is held as a library's
+  // root is. A crate listed here lists every `cdylib` example it has.
+  modules: { 'exact-game-audio-web': ['mixer', 'mixer_plain'] },
+  macros: ['web/src/exports.rs: calls', 'web/src/exports.rs: export', 'web/sound/src/lib.rs: sound_calls', 'scenario/src/wasm.rs: drive_exports', 'audio/web/src/exports.rs: exports'],
 };
 
 const SHIPPED = new Set(['lib', 'rlib', 'dylib', 'cdylib', 'staticlib', 'proc-macro', 'bin', 'custom-build']);
@@ -172,7 +176,7 @@ export function checkUnsafe(root, given = rules) {
   const meta = JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1', '--manifest-path', join(root, 'Cargo.toml')], { encoding: 'utf8', maxBuffer: 1 << 26 }));
   const rel = (file) => relative(root, file).split(sep).join('/');
   const names = new Set(meta.packages.map((p) => p.name));
-  for (const name of [...given.exempt, ...Object.keys(given.deny)]) {
+  for (const name of [...given.exempt, ...Object.keys(given.deny), ...Object.keys(given.modules ?? {})]) {
     if (!names.has(name)) errors.push(`${name}: listed in scripts/unsafe.mjs but not a workspace member; remove it from the list`);
   }
   const packageDirs = new Set(meta.packages.map((p) => dirname(p.manifest_path)));
@@ -183,9 +187,15 @@ export function checkUnsafe(root, given = rules) {
     if (given.exempt.includes(pkg.name)) continue;
     const deny = Object.hasOwn(given.deny, pkg.name);
     const want = deny ? '#![deny(unsafe_code)]' : '#![forbid(unsafe_code)]';
-    const roots = new Set();
+    const roots = new Set(), modules = given.modules?.[pkg.name];
+    const loaded = pkg.targets.filter((t) => t.kind.includes('example') && t.crate_types.includes('cdylib'));
+    for (const name of modules ?? []) {
+      if (!loaded.some((t) => t.name === name)) errors.push(`${pkg.name}: the listed module \`${name}\` is no cdylib example of it; remove it from the list`);
+    }
     for (const target of pkg.targets) {
-      if (!target.kind.some((k) => SHIPPED.has(k))) continue;
+      const module = modules && loaded.includes(target);
+      if (module && !modules.includes(target.name)) errors.push(`${rel(target.src_path)}: the cdylib example \`${target.name}\` of ${pkg.name} is not among its listed modules; list it in scripts/unsafe.mjs`);
+      if (!module && !target.kind.some((k) => SHIPPED.has(k))) continue;
       roots.add(target.src_path);
       if (!innerAttributes(strip(readFileSync(target.src_path, 'utf8'))).includes(want)) {
         errors.push(`${rel(target.src_path)}: the ${target.kind.join(', ')} target \`${target.name}\` of ${pkg.name} does not open with ${want}; add it to the root's attributes`);

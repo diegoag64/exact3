@@ -185,9 +185,26 @@ impl WebGame for Sounding {
         IDENTITY
     }
 }
+/// The sounds a game ships as bytes and decodes, from their hexadecimal text: the bank
+/// check's pages export one of `tests/bank-*.hex` (`game/web/tests/banks.mjs`).
+#[cfg(any(exact_sound_seed = "bank-filter", exact_sound_seed = "bank-distance"))]
+fn banked(hex: &str) -> Audio {
+    let digits: Vec<u8> = hex.bytes().filter(u8::is_ascii_hexdigit).collect();
+    let byte = |pair: &[u8]| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+    let bytes: Vec<u8> = digits.chunks(2).map(byte).collect();
+    Audio::decode(&bytes).expect("the bank decodes")
+}
 exact_game_web::export!(Sounding);
-#[cfg(not(exact_sound_seed = "unhooked"))]
+#[cfg(not(any(
+    exact_sound_seed = "unhooked",
+    exact_sound_seed = "bank-filter",
+    exact_sound_seed = "bank-distance"
+)))]
 exact_game_web_sound::export!(sounds());
+#[cfg(exact_sound_seed = "bank-filter")]
+exact_game_web_sound::export!(banked(include_str!("../tests/bank-filter.hex")));
+#[cfg(exact_sound_seed = "bank-distance")]
+exact_game_web_sound::export!(banked(include_str!("../tests/bank-distance.hex")));
 // The seed: a delivery that exports a test's rollback; the page build refuses it.
 #[cfg(exact_sound_seed = "rollback")]
 exact_game_web_sound::rollback!();

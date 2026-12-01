@@ -3,7 +3,7 @@
 //! sound bank.
 
 use exact_game_3d::{Material, MaterialId, Shape, ShapeId, Solids, Vertex};
-use exact_game_audio::{Audio, Envelope, Noise, Oscillator, SoundId, Source, Wave};
+use exact_game_audio::{Audio, Envelope, Filter, Noise, Oscillator, SoundId, Source, Wave};
 use exact_game_core::math::Vec3;
 use exact_game_core::{Identity, ViewId};
 use exact_game_render_core::Renderer;
@@ -27,9 +27,8 @@ pub const OVERTONE: SoundId = SoundId::named("greybox.overtone");
 /// Wind: noise held for as long as the field is shown.
 pub const WIND: SoundId = SoundId::named("greybox.wind");
 
-/// The sound bank. The predecessor passes its footstep and wind through a
-/// low-pass filter; this engine's synthesizer has none, so both are white noise
-/// at the same envelope and gain.
+/// The sound bank: the footstep and the wind are noise through a low-pass
+/// filter, at 650 Hz and 380 Hz.
 pub fn sounds() -> Audio {
     let envelope = |attack, decay, sustain, release| Envelope {
         attack,
@@ -54,6 +53,8 @@ pub fn sounds() -> Audio {
         .sound("greybox.chime", sine(880.0, 0.8, 0.7))
         .sound("greybox.overtone", sine(1320.0, 0.5, 0.45))
         .sound("greybox.wind", noise(2.0, envelope(0.0, 0.15, 1.0, 0.0)))
+        .filter("greybox.footstep", Filter::low_pass(650.0))
+        .filter("greybox.wind", Filter::low_pass(380.0))
 }
 
 /// The field's ground: forty metres a side, cells of a metre in the material's

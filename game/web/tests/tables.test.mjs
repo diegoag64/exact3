@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, test } from 'bun:test';
 import { assertNoDeliveryQueue, protocolOf, withoutSound } from '../build.mjs';
 import { sentences } from '../sound.mjs';
 import { assertMessagesCovered, assertMessagesRun, messageDrivers, RUN_BY_A_GAME } from './messages.mjs';
 import { assertSeedsExpected, expectations, refusedAsExpected } from './seeds.mjs';
 import { seeds } from './browser.mjs';
+import { ownCopy } from '../../scripts/optimizer.mjs';
 
 describe('the seed table', () => {
   test('every declared seed has its expected failure, and each expectation a declared seed', () => {
@@ -127,3 +130,22 @@ describe('a silent game links none of a reader', () => {
     assert.throws(() => withoutSound('const x = 1; while (SOUND) go();'), /an engine SOUND gate has no deletable form/);
   });
 });
+
+describe('the game module a page build reads', () => {
+  test('is one reading: a copy of its own, which a later build of the same target does not change', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'own-copy-')), shared = join(dir, 'game.wasm');
+    try {
+      await writeFile(shared, 'the dry game');
+      const own = await ownCopy(shared);
+      // Another build of the same target replaces Cargo's file while this build is between its readings.
+      await writeFile(shared, 'the filtered game');
+      assert.notEqual(own, shared);
+      assert.equal(await readFile(own, 'utf8'), 'the dry game');
+    } finally { await rm(dir, { recursive: true, force: true }); }
+    // The mixer is chosen from the bytes inspected and the page ships the bytes optimized: both must be that copy.
+    const build = await readFile(new URL('../build.mjs', import.meta.url), 'utf8');
+    assert.match(build, /const sourcePath = await ownCopy\(await wasmBuild\(game\.entry\)\);/);
+    assert.equal(build.match(/wasmBuild\(game\.entry\)/g).length, 1, 'the game module is built and read in one place');
+  });
+});
+

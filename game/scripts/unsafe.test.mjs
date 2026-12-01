@@ -12,7 +12,8 @@ const workspace = {
   'Cargo.toml': '[workspace]\nmembers = ["plain", "denied", "tool", "maker", "crates/*"]\nresolver = "2"\n',
   'plain/Cargo.toml': manifest('fixture-plain'),
   'plain/src/lib.rs': '//! Forbids unsafe code.\n\n#![forbid(unsafe_code)]\n\nmacro_rules! twice {\n    ($e:expr) => {\n        $e + $e\n    };\n}\npub fn four() -> u32 {\n    twice!(2)\n}\n',
-  'denied/Cargo.toml': manifest('fixture-denied'),
+  'denied/Cargo.toml': manifest('fixture-denied', '[[example]]\nname = "module"\ncrate-type = ["cdylib"]\n'),
+  'denied/examples/module.rs': '//! A module a page loads.\n#![deny(unsafe_code)]\npub fn two() -> u32 {\n    2\n}\n',
   'denied/src/lib.rs': '#![deny(unsafe_code)]\n\n/// # Safety\n/// Nothing to keep.\n#[doc(hidden)]\n#[cfg(debug_assertions)]\n// A development-only door.\n#[allow(unsafe_code)]\npub unsafe fn door() {}\n',
   'tool/Cargo.toml': manifest('fixture-tool'),
   'tool/src/main.rs': '#![forbid(unsafe_code)]\nfn main() {}\n',
@@ -26,6 +27,7 @@ const fixtureRules = {
   exempt: [],
   deny: { 'fixture-denied': ['denied/src/lib.rs: #[doc(hidden)] #[cfg(debug_assertions)] #[allow(unsafe_code)] pub unsafe fn door()'] },
   macros: [],
+  modules: { 'fixture-denied': ['module'] },
 };
 const read = 'pub fn read(x: &u8) -> u8 {\n    unsafe { core::ptr::read(x) }\n}\n';
 const plain = workspace['plain/src/lib.rs'];
@@ -88,6 +90,22 @@ const seeds = {
   "the cfg removed from a listed allowance": {
     files: { 'denied/src/lib.rs': denied.replace('#[cfg(debug_assertions)]\n', '') },
     step: ['is not a listed allowance of fixture-denied: denied/src/lib.rs: #[doc(hidden)] #[allow(unsafe_code)] pub unsafe fn door()', 'the listed allowance is gone'],
+  },
+  "a module's entry point without its attribute": {
+    files: { 'denied/examples/module.rs': 'pub fn two() -> u32 {\n    2\n}\n' },
+    step: ['denied/examples/module.rs: the example target `module` of fixture-denied does not open with #![deny(unsafe_code)]'],
+  },
+  "an extra #[allow(unsafe_code)] in a module's entry point": {
+    files: { 'denied/examples/module.rs': '#![deny(unsafe_code)]\n#[allow(unsafe_code)]\npub fn two() -> u32 {\n    2\n}\n' },
+    step: ['denied/examples/module.rs:2: #[allow(unsafe_code)] is not a listed allowance of fixture-denied'],
+  },
+  'a second module that is not listed': {
+    files: { 'denied/Cargo.toml': manifest('fixture-denied', '[[example]]\nname = "module"\ncrate-type = ["cdylib"]\n[[example]]\nname = "other"\ncrate-type = ["cdylib"]\n'), 'denied/examples/other.rs': 'pub fn three() -> u32 {\n    3\n}\n' },
+    step: ['denied/examples/other.rs: the cdylib example `other` of fixture-denied is not among its listed modules'],
+  },
+  'a listed module that is no cdylib example': {
+    files: { 'denied/Cargo.toml': manifest('fixture-denied') },
+    step: ['fixture-denied: the listed module `module` is no cdylib example of it'],
   },
   'a procedural macro that emits unsafe code': {
     files: { 'maker/src/lib.rs': workspace['maker/src/lib.rs'].replace('TokenStream::new()', '"unsafe fn hidden() {}".parse().unwrap()') },

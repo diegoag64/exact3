@@ -3,7 +3,7 @@
 //! call and through the player a block at a time, and the digest of the buffer the
 //! held check captures (`heard.txt`). And the session's delivery, read by each of
 //! its readers once.
-use exact_game_audio::{decode, AudioKind, Mixer, Rendered, PLAY};
+use exact_game_audio::{decode, AudioKind, Distance, Filter, Mixer, Rendered, PLAY};
 use exact_game_audio_player::{Count, Player};
 use exact_game_core::data::fnv1a;
 use exact_game_core::{data, CueKey, CueKind, Outbound, Tick};
@@ -120,6 +120,91 @@ fn the_script_renders_to_the_pinned_digest_both_ways() {
         .filter(|f| (f[0] - f[1]).abs() > 0.01)
         .count();
     assert!(apart > 10_000, "the channels differ in {apart} frames");
+}
+
+/// The script's ten seconds, as `batches`, through a mixer for `audio`.
+fn script(batches: &[Vec<u8>], audio: &exact_game_audio::Audio) -> Rendered {
+    let mut mixer = Mixer::new(RATE, audio);
+    for bytes in batches {
+        mixer.push(&decode(bytes).unwrap()).unwrap();
+    }
+    let mut out = Rendered::default();
+    mixer.render(Tick(0)..Tick(PERIOD), 60, &mut out).unwrap();
+    out
+}
+
+/// A bank decoded from its hexadecimal text, as a page that ships it does.
+fn banked(hex: &str) -> exact_game_audio::Audio {
+    let digits: Vec<u8> = hex.bytes().filter(u8::is_ascii_hexdigit).collect();
+    let byte = |pair: &[u8]| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+    let bytes: Vec<u8> = digits.chunks(2).map(byte).collect();
+    exact_game_audio::Audio::decode(&bytes).expect("the bank decodes")
+}
+
+/// The banks the bank check's pages decode (`game/web/tests/banks.mjs`) are the
+/// sounds as this registers them, the hum through a low-pass alone and the buzz heard
+/// by a linear model alone; each is heard so, and renders the script to its pin.
+#[test]
+fn the_pages_banks_are_the_sounds_with_a_filter_and_with_a_distance_model() {
+    let batches = batches(PERIOD).0;
+    let dry = script(&batches, &sounds()).samples;
+    let model = Distance::Linear {
+        reference: 1.0,
+        max: 8.0,
+        rolloff: 1.0,
+    };
+    let banks = [
+        (
+            "filter",
+            include_str!("bank-filter.hex"),
+            sounds().filter("hum", Filter::low_pass(220.0)),
+        ),
+        (
+            "distance",
+            include_str!("bank-distance.hex"),
+            sounds().distance("buzz", model),
+        ),
+    ];
+    let pins = include_str!("banks.txt");
+    let mut heard = Vec::new();
+    for (name, hex, registered) in banks {
+        let bytes = registered.encode();
+        let digits: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let lines: Vec<String> = digits.chunks(32).map(|line| line.concat()).collect();
+        assert_eq!(hex.trim(), lines.join("\n"), "bank-{name}.hex");
+        assert_eq!(banked(hex).encode(), bytes, "the {name} bank, decoded");
+        let out = script(&batches, &banked(hex));
+        let pin = format!("{name} {:016x}", out.digest());
+        assert!(pins.lines().any(|line| line == pin), "banks.txt: {pin}");
+        heard.push(out.samples);
+    }
+    // The hum starts at tick 60 and is gone by tick 480: only there does its filter
+    // change a sample.
+    let ticks = |samples: &[f32], from: usize, to: usize| samples[from * 1600..to * 1600].to_vec();
+    let apart = |a: &[f32], b: &[f32]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+    let filtered = &heard[0];
+    assert_eq!(
+        apart(&ticks(filtered, 0, 60), &ticks(&dry, 0, 60))
+            + apart(&ticks(filtered, 480, 600), &ticks(&dry, 480, 600)),
+        0,
+        "the filter is heard where no hum plays"
+    );
+    let changed = apart(&ticks(filtered, 60, 420), &ticks(&dry, 60, 420));
+    assert!(
+        changed > 400_000,
+        "the hum's filter changes {changed} samples"
+    );
+    // Ticks 3 to 29 hold the buzz alone, 4 units from the listener: the model gives
+    // 4/7 there, where the default gives 1/4.
+    let placed = ticks(&heard[1], 3, 29);
+    let by_default = ticks(&dry, 3, 29);
+    let peak = by_default.iter().fold(0f32, |m, x| m.max(x.abs()));
+    let off = placed.iter().zip(&by_default);
+    let off = off.fold(0f32, |m, (a, b)| m.max((a - b * (16.0 / 7.0)).abs()));
+    assert!(
+        peak > 0.01 && off < peak * 1e-4,
+        "the buzz, of peak {peak} by default, is {off} from 16/7 of it by its model"
+    );
 }
 
 type Check = Result<(), String>;

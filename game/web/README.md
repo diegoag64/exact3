@@ -213,4 +213,7 @@ on the live clock through shifts, a skip and a refusal of bytes, of a render and
 of a command: `sounding/tests/alloc.rs` counts it natively, with a counting
 allocator, since the mixer module holds no unsafe code. Each `sound-*` seed in
 `tests/heard.mjs` is a failure one of them, or the build, refuses; `tests/seeds.mjs`
-holds every declared seed with the failure it must produce.
+holds every declared seed with the failure it must produce. Which of the two mixer
+modules a page loads (`game/audio/web`) is `tests/banks.mjs`'s: it builds the
+sounding page with its sounds registered and decoded from bytes that set a filter
+or a distance model, and runs each with no browser to its pinned digest.

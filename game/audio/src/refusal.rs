@@ -306,6 +306,7 @@ refusals! {
     listener_on_instance() = "E0480": "a `Listener` is declared on an instance, which has no pose: declare it on the entity that hears";
     two_listeners(a: u32, b: u32, c: u32, d: u32) = "E0481": "two entities declare a `Listener` ({a}v{b} and {c}v{d}): a world has one listener, so declare it on one entity";
     no_rate() = "E0482": "a mixer renders above zero frames a second";
+    sound_heard_plain(sound: u64) = "E0486": "the sound {sound:#018x} sets a filter or a distance model, and this mixer plays neither: make it with `Mixer::new`, or build the page again";
 }
 
 /// The offset a refused decode names.

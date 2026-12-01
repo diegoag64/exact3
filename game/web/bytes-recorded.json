@@ -23,26 +23,31 @@
   "sounding-nightly": {
     "total": 206499,
     "grow": [
-      {"bytes": 182, "for": "packed pose runs and exact near-unit quaternion normalization"}
+      {"bytes": 182, "for": "packed pose runs and exact near-unit quaternion normalization"},
+      {"bytes": 575, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
     ]
   },
   "sounding-stable": {
     "total": 242036,
     "grow": [
-      {"bytes": 206, "for": "packed pose runs and exact near-unit quaternion normalization"}
+      {"bytes": 206, "for": "packed pose runs and exact near-unit quaternion normalization"},
+      {"bytes": 227, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
     ],
     "tierAllowance": {"bytes": 29696, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2)"}
   },
   "belfry-nightly": {
     "total": 286247,
-    "grow": []
+    "grow": [
+      {"bytes": 786, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
+    ]
   },
   "belfry-stable": {
     "total": 330244,
     "grow": [
-      {"bytes": 219, "for": "packed pose runs and exact near-unit quaternion normalization"}
+      {"bytes": 219, "for": "packed pose runs and exact near-unit quaternion normalization"},
+      {"bytes": 412, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
     ],
-    "tierAllowance": {"bytes": 23552, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2)"}
+    "tierAllowance": {"bytes": 24576, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model"}
   },
   "easel-nightly": {
     "total": 187931,
@@ -64,13 +69,16 @@
   "sounding-kept-nightly": {
     "total": 209954,
     "grow": [
-      {"bytes": 150, "for": "packed pose runs and exact near-unit quaternion normalization"}
+      {"bytes": 150, "for": "packed pose runs and exact near-unit quaternion normalization"},
+      {"bytes": 646, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
     ]
   },
   "sounding-kept-stable": {
     "total": 245592,
-    "grow": [],
-    "tierAllowance": {"bytes": 30720, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2)"}
+    "grow": [
+      {"bytes": 584, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
+    ],
+    "tierAllowance": {"bytes": 31744, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model"}
   },
   "host-count-nightly": {
     "total": 167559,
@@ -87,18 +95,20 @@
     "grow": [
       {"bytes": 696, "for": "a model's material draws five pictures from one text and one bind group layout"},
       {"bytes": 150, "for": "the glow's hooks in the lit producer, which a game that draws lit solids links"},
-      {"bytes": 273, "for": "packed pose runs and exact near-unit quaternion normalization"}
+      {"bytes": 273, "for": "packed pose runs and exact near-unit quaternion normalization"},
+      {"bytes": 524, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
     ],
-    "tierAllowance": {"bytes": 5120, "for": "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and a model's material draws five pictures from one text (LLP 1183.007 L6)"}
+    "tierAllowance": {"bytes": 6144, "for": "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and a model's material draws five pictures from one text (LLP 1183.007 L6), and a sound heard through a filter or by a distance model"}
   },
   "plant-life-stable": {
     "total": 367669,
     "grow": [
       {"bytes": 535, "for": "a model's material draws five pictures from one text and one bind group layout"},
       {"bytes": 176, "for": "the glow's hooks in the lit producer, which a game that draws lit solids links"},
-      {"bytes": 141, "for": "packed pose runs and exact near-unit quaternion normalization"}
+      {"bytes": 141, "for": "packed pose runs and exact near-unit quaternion normalization"},
+      {"bytes": 229, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
     ],
-    "tierAllowance": {"bytes": 59392, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the bloom and the garden's glow this game registers, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links"}
+    "tierAllowance": {"bytes": 60416, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the bloom and the garden's glow this game registers, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and a sound heard through a filter or by a distance model"}
   },
   "look-rows-nightly": {
     "total": 146490,
@@ -171,13 +181,16 @@
   },
   "greybox-nightly": {
     "total": 284387,
-    "grow": []
+    "grow": [
+      {"bytes": 2534, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
+    ]
   },
   "greybox-stable": {
     "total": 338951,
     "grow": [
-      {"bytes": 213, "for": "packed pose runs and exact near-unit quaternion normalization"}
+      {"bytes": 213, "for": "packed pose runs and exact near-unit quaternion normalization"},
+      {"bytes": 2726, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
     ],
-    "tierAllowance": {"bytes": 12288, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2)"}
+    "tierAllowance": {"bytes": 14336, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model"}
   }
 }

@@ -203,6 +203,15 @@ impl Player {
         }
     }
 
+    /// Makes the mixer for the sounds in `input`, which set no filter and no distance
+    /// model, linking the code of neither ([`Mixer::plain`]).
+    pub fn open_plain(&mut self) -> u32 {
+        match Audio::decode_plain(&self.input) {
+            Ok(audio) => (self.mixer = Some(Mixer::plain(self.rate, &audio)), 0).1,
+            Err(why) => self.refuse(why),
+        }
+    }
+
     /// Reserves, once opened, what bursts of up to `commands` commands held and
     /// blocks of up to `block` frames need, so that an audio thread that must not
     /// allocate plays within it: the decoder's, the mixer's and the clock's storage.

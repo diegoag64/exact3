@@ -11,7 +11,7 @@
 //! that long, so no boundary clicks.
 
 use crate::mixer::SoundKey;
-use crate::sound::{Envelope, Source, Wave, LONGEST};
+use crate::sound::{Distance, Envelope, Filter, Source, Wave, LONGEST};
 use crate::{Fault, VoiceKey, VoiceState};
 use exact_game_core::data::Hasher;
 use exact_game_core::math::{round, sin, sqrt, Quat, Vec3};
@@ -129,6 +129,137 @@ impl Prepared {
     }
 }
 
+/// A filter at the mixer's rate: each pole's coefficient ([`Filter`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Poles {
+    /// The low-pass's `w / (1 + w)`.
+    low: Option<f32>,
+    /// The high-pass's `1 / (1 + w)`.
+    high: Option<f32>,
+}
+
+impl Poles {
+    /// The poles of a filter at a rate; `None` for a filter that passes everything.
+    pub fn new(filter: &Filter, rate: u32, seed: Option<Fault>) -> Option<Poles> {
+        let seed = seed.filter(|_| cfg!(debug_assertions));
+        let w = |hz: f32| std::f32::consts::TAU * hz / rate as f32;
+        let (low, high) = (w(filter.low_pass), w(filter.high_pass));
+        let linear = seed == Some(Fault::FilterLinear);
+        let poles = Poles {
+            low: (low > 0.0).then(|| if linear { low } else { low / (1.0 + low) }),
+            high: (high > 0.0).then(|| 1.0 / (1.0 + high)),
+        };
+        let heard = poles.low.is_some() || poles.high.is_some();
+        (heard && seed != Some(Fault::FilterSkipped)).then_some(poles)
+    }
+
+    /// One frame through the filter: each channel of a source of two, or the left
+    /// alone, which the right then takes.
+    fn frame(&self, memory: &mut Memory, stereo: bool, left: f32, right: f32) -> (f32, f32) {
+        let left = self.step(&mut memory[0], left);
+        let right = match stereo {
+            true => self.step(&mut memory[1], right),
+            false => left,
+        };
+        (left, right)
+    }
+
+    /// One sample of one channel through the filter: its state is the low-pass's
+    /// output, the high-pass's, and the high-pass's input a sample before.
+    fn step(&self, state: &mut [f32; 3], x: f32) -> f32 {
+        let mut y = x;
+        if let Some(a) = self.low {
+            state[0] = state[0] + a * (x - state[0]);
+            y = state[0];
+        }
+        if let Some(b) = self.high {
+            state[1] = b * ((state[1] + y) - state[2]);
+            state[2] = y;
+            y = state[1];
+        }
+        y
+    }
+}
+
+/// A filter's memory for each channel of a playing sound ([`Poles::step`]), from
+/// rest at its onset. The mixer keeps it apart from the sound's slot, for the sounds
+/// of a bank that filters one.
+pub(crate) type Memory = [[f32; 3]; 2];
+
+pub(crate) use hearing::Hearing;
+mod hearing {
+    use super::{Distance, Poles};
+
+    /// How a sound is heard at the mixer's rate: its filter's poles, if it has a
+    /// filter, and its distance model.
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) struct Hearing {
+        poles: Option<Poles>,
+        pub distance: Distance,
+    }
+
+    impl Hearing {
+        /// A sound heard through what `poles` makes of its filter.
+        #[inline(always)]
+        pub fn new(poles: impl FnOnce() -> Option<Poles>, distance: Distance) -> Hearing {
+            let poles = poles();
+            Hearing { poles, distance }
+        }
+
+        /// The sound's filter, if it has one. Nothing else reads whether it has, and
+        /// a development build counts each asking in `reads`.
+        #[inline(always)]
+        pub fn poles(&self, reads: &mut u64) -> Option<&Poles> {
+            if cfg!(debug_assertions) {
+                *reads += 1;
+            }
+            self.poles.as_ref()
+        }
+    }
+}
+
+/// A playing sound's filter as a render is handed it: its sound's hearing, and the
+/// mixer's filter memory with the sound's place in it.
+pub(crate) struct Through<'a> {
+    pub hearing: &'a Hearing,
+    pub memory: &'a mut [Memory],
+    pub slot: usize,
+    /// Each asking whether the sound has a filter, and each frame filtered, in a
+    /// development build.
+    pub reads: &'a mut u64,
+}
+
+impl Through<'_> {
+    /// The sound's poles and its memory, if it has a filter: one asking.
+    #[inline(always)]
+    fn open(&mut self) -> Option<Pass<'_>> {
+        let poles = self.hearing.poles(self.reads)?;
+        Some(Pass {
+            poles,
+            memory: &mut self.memory[self.slot],
+            reads: self.reads,
+        })
+    }
+}
+
+/// A filter found, for the frames of one segment.
+struct Pass<'a> {
+    poles: &'a Poles,
+    memory: &'a mut Memory,
+    reads: &'a mut u64,
+}
+
+impl Pass<'_> {
+    /// One frame through the filter, counted in a development build.
+    #[inline(always)]
+    fn frame(&mut self, stereo: bool, left: f32, right: f32) -> (f32, f32) {
+        if cfg!(debug_assertions) {
+            *self.reads += 1;
+        }
+        self.poles.frame(self.memory, stereo, left, right)
+    }
+}
+
 /// How far a source of samples moves in a sample at a pitch: in its frames, with a
 /// 32-bit fraction. Zero never moves.
 pub(crate) fn step(pitch: f32, ratio: f64) -> u64 {
@@ -164,11 +295,12 @@ impl Ramp {
 }
 
 /// The gains of a sound at a place, heard from a listener: equal-power panning by
-/// its direction, and an attenuation of one over its distance from one unit out. A
+/// its direction, and its distance model's attenuation as `gain` gives it. A
 /// distance past `f32`'s range is too far to hear.
 pub(crate) fn spatial(
     place: Option<Vec3>,
     listener: (Vec3, Quat),
+    (model, gain): (&Distance, fn(&Distance, f32) -> f32),
     seed: Option<Fault>,
 ) -> [f32; 2] {
     let Some(place) = place else {
@@ -183,8 +315,10 @@ pub(crate) fn spatial(
         true => (local.x / distance).clamp(-1.0, 1.0),
         false => 0.0,
     };
-    let flat = seed == Some(Fault::NoDistance);
-    let level = if flat { 1.0 } else { 1.0 / distance.max(1.0) };
+    let level = match cfg!(debug_assertions) && seed == Some(Fault::NoDistance) {
+        true => 1.0,
+        false => gain(model, distance),
+    };
     // `1 + −pan` is `1 − pan`, bit for bit.
     let side = |pan: f32| level * sqrt((1.0 + pan) * 0.5);
     [side(-pan), side(pan)]
@@ -277,6 +411,8 @@ impl Slot {
     }
 
     /// Its envelope `n` samples after its onset, or `None` once it has ended.
+    /// Inlined, as [`Slot::frame`] is.
+    #[inline(always)]
     fn envelope(&self, n: u64, shape: &Shape) -> Option<f32> {
         if let Some((at, level, length)) = self.released {
             let m = n - at;
@@ -293,7 +429,9 @@ impl Slot {
     }
 
     /// The next frame of its source at a pitch, left and right, or `None` once a
-    /// one-shot's samples are spent.
+    /// one-shot's samples are spent. Inlined into each loop that renders: built for
+    /// size, it would be a call a sample.
+    #[inline(always)]
     fn frame(&mut self, sound: &Prepared, pitch: f32, rate: u32) -> Option<(f32, f32)> {
         match sound {
             Prepared::Samples {
@@ -317,17 +455,9 @@ impl Slot {
                     _ => None,
                 };
                 let channels = 1 + *stereo as u64;
-                let at = |frame: Option<u64>, channel: u64| {
-                    frame.map_or(0.0, |f| {
-                        data[(f * channels + channel) as usize] as f32 / 32_768.0
-                    })
-                };
                 let fraction = (self.position & 0xffff_ffff) as f32 / FRACTION as f32;
-                let mix = |channel| {
-                    let a = at(Some(index), channel);
-                    a + (at(next, channel) - a) * fraction
-                };
-                let (left, right) = (mix(0), mix(channels - 1));
+                let frames = (data.as_ref(), channels, index, next, fraction);
+                let (left, right) = (between(frames, 0), between(frames, channels - 1));
                 self.position = self.position.wrapping_add(step(pitch, *ratio));
                 Some((left, right))
             }
@@ -363,6 +493,22 @@ impl Slot {
     }
 }
 
+/// A channel of samples `fraction` of the way from the frame `index` to `next`, of
+/// `channels` interleaved: no `next`, past a one-shot's end, is silence. Inlined, as
+/// [`Slot::frame`] is.
+#[inline(always)]
+fn between(
+    (data, channels, index, next, fraction): (&[i16], u64, u64, Option<u64>, f32),
+    channel: u64,
+) -> f32 {
+    let a = data[(index * channels + channel) as usize] as f32 / 32_768.0;
+    let b = match next {
+        Some(f) => data[(f * channels + channel) as usize] as f32 / 32_768.0,
+        None => 0.0,
+    };
+    a + (b - a) * fraction
+}
+
 /// The residual of a band-limited step at phase zero, for a phase advancing `dt` a
 /// sample: what a square or a saw subtracts at each edge.
 fn blep(t: f32, dt: f32) -> f32 {
@@ -389,18 +535,67 @@ pub(crate) struct Segment {
     /// between gains the envelope shaped.
     pub gain_per_tick: bool,
     pub ramp_enveloped: bool,
+    /// The seeded failures: a source of two channels is filtered as one; whether a
+    /// sound has a filter is asked at every sample, as one loop renders every sound.
+    pub filter_as_one: bool,
+    pub filter_per_sample: bool,
 }
 
-/// Adds a slot's frames into a bus's interleaved buffer. Returns the frame it ended
-/// at, if it ended in the segment.
+/// Adds a slot's frames into a bus's interleaved buffer, through its filter if it
+/// has one. Returns the frame it ended at, if it ended in the segment. Whether it
+/// has a filter is asked once; a sound with none renders by a loop that neither asks
+/// nor reads filter memory.
+#[inline(always)]
 pub(crate) fn render(
+    slot: &mut Slot,
+    (sound, mut filter): (&Prepared, Through<'_>),
+    out: &mut [f32],
+    at: &Segment,
+) -> Option<usize> {
+    // Only a source of two channels is filtered twice.
+    let one = cfg!(debug_assertions) && at.filter_as_one;
+    let stereo = matches!(sound, Prepared::Samples { stereo: true, .. }) && !one;
+    if cfg!(debug_assertions) && at.filter_per_sample {
+        return frames(slot, sound, out, at, |left, right| match filter.open() {
+            Some(mut pass) => pass.frame(stereo, left, right),
+            None => (left, right),
+        });
+    }
+    match filter.open() {
+        None => frames(slot, sound, out, at, |left, right| (left, right)),
+        Some(mut pass) => frames(slot, sound, out, at, |left, right| {
+            pass.frame(stereo, left, right)
+        }),
+    }
+}
+
+/// [`render`] for a mixer that links no filter.
+#[inline(always)]
+pub(crate) fn dry(
     slot: &mut Slot,
     sound: &Prepared,
     out: &mut [f32],
     at: &Segment,
 ) -> Option<usize> {
+    frames(slot, sound, out, at, |left, right| (left, right))
+}
+
+/// The frames of [`render`], each source frame passed through `filter`.
+#[inline(always)]
+fn frames(
+    slot: &mut Slot,
+    sound: &Prepared,
+    out: &mut [f32],
+    at: &Segment,
+    mut filter: impl FnMut(f32, f32) -> (f32, f32),
+) -> Option<usize> {
     let tick = Tick(at.tick);
-    for (f, frame) in out.chunks_exact_mut(2).enumerate() {
+    // The seeded failures, constant in a release build.
+    let enveloped = cfg!(debug_assertions) && at.ramp_enveloped;
+    let per_tick = cfg!(debug_assertions) && at.gain_per_tick;
+    // By index: built for size, an iterator's `next` would be a call a sample.
+    for f in 0..out.len() / 2 {
+        let frame = &mut out[f * 2..f * 2 + 2];
         let s = at.first + f as u64;
         // A frame a shift held before its tick is at the tick's start.
         let phase = s.saturating_sub(at.tick_start) as f32 / at.tick_length as f32;
@@ -409,14 +604,15 @@ pub(crate) fn render(
         };
         // A ramp moves the gains alone, and the envelope shapes what it reaches, so a
         // fade falls to zero however far a change has still to go.
-        let held = if at.ramp_enveloped { envelope } else { 1.0 };
-        let shaped = if at.ramp_enveloped { 1.0 } else { envelope };
-        let gain_phase = if at.gain_per_tick { 0.0 } else { phase };
+        let held = if enveloped { envelope } else { 1.0 };
+        let shaped = if enveloped { 1.0 } else { envelope };
+        let gain_phase = if per_tick { 0.0 } else { phase };
         let gain = slot.gain.at_fraction(tick, gain_phase) * held;
         let Some((left, right)) = slot.frame(sound, slot.pitch.at_fraction(tick, phase), at.rate)
         else {
             return Some(f);
         };
+        let (left, right) = filter(left, right);
         let gains = slot.ramp.apply([gain * slot.pan[0], gain * slot.pan[1]]);
         slot.last = gains;
         frame[0] += left * gains[0] * shaped;

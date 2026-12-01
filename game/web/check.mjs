@@ -10,6 +10,7 @@ import { assertDeliveryReportComplete, assertMessagesRun, ownedCases, RUN_BY_A_G
 import { Steps, limits, deadlineSeeds } from './tests/steps.mjs';
 import { serve, servedFile } from './build.mjs';
 import { heardChecks } from './tests/heard.mjs';
+import { cases as banks } from './tests/banks.mjs';
 import { startChecks, startServed } from './tests/start.mjs';
 import { Owner } from '../scripts/check-owner.mjs';
 import { ownedDirectory, ownedServer, runCommand, reportCleanup } from '../scripts/check-resources.mjs';
@@ -64,6 +65,8 @@ const outcome = await owner.run(async () => {
   await run([process.execPath, 'game/2d/tests/layered.mjs']);
   await run([process.execPath, 'game/post/tests/lit.mjs']);
   await run([process.execPath, 'game/3d/tests/page.mjs']);
+  // The mixer the sounding page loads for each way its sounds reach it, and what its audio thread then plays: a case is a build.
+  for (const name of Object.keys(banks)) await run([process.execPath, 'game/web/tests/banks.mjs', name]);
   const checkStore = async (label, flags, result) => {
     await run([process.execPath, 'game/web/build.mjs', '--game', 'drift', ...flags, '--store'], join(directory, 'kept'));
     const storeBrowser = await steps.launch(selected.executable, `${label}.durable-store`);

@@ -47,6 +47,38 @@ pub fn sounds() -> Audio {
         .sound("stereo", Source::Samples(Samples::stereo(44_100, stereo)))
 }
 
+/// The same sounds, each through a filter or heard by a distance model, or both.
+pub fn heard_sounds() -> Audio {
+    let linear = Distance::Linear {
+        reference: 0.5,
+        max: 6.0,
+        rolloff: 0.9,
+    };
+    let steep = Distance::Exponential {
+        reference: 1.0,
+        rolloff: 1.7,
+    };
+    let near = Distance::Inverse {
+        reference: 2.0,
+        rolloff: 3.0,
+    };
+    let band = Filter {
+        low_pass: 3_000.0,
+        high_pass: 200.0,
+    };
+    sounds()
+        .filter("sine", Filter::high_pass(500.0))
+        .filter("square", Filter::low_pass(900.0))
+        .distance("square", linear)
+        .distance("saw", steep)
+        .filter("triangle", band)
+        .distance("triangle", near)
+        .filter("noise", Filter::low_pass(650.0))
+        .filter("mono", Filter::low_pass(2_500.0))
+        .filter("stereo", band)
+        .distance("stereo", linear)
+}
+
 fn track(value: f32, target: f32, start: u64, ticks: u32) -> Track<f32> {
     Track {
         value,
@@ -210,7 +242,16 @@ pub fn batch() -> Batch {
 
 /// The digest of the stream's two seconds, rendered in one call.
 pub fn digest() -> u64 {
-    let mut mixer = Mixer::new(RATE, &sounds());
+    digest_of(&sounds())
+}
+
+/// The digest of the stream's two seconds through its filters and distance models.
+pub fn heard_digest() -> u64 {
+    digest_of(&heard_sounds())
+}
+
+fn digest_of(sounds: &Audio) -> u64 {
+    let mut mixer = Mixer::new(RATE, sounds);
     mixer.push(&batch()).expect("the fixed stream is taken");
     let mut out = Rendered::default();
     let rendered = mixer.render(Tick(0)..Tick(TICKS), HZ, &mut out);

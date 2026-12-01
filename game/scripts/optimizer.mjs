@@ -2,7 +2,8 @@ import { assertBunVersion } from '../web/bun-pin.mjs';
 assertBunVersion();
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -103,6 +104,17 @@ async function runOptimizer(path) {
   const [bytes, error] = await Promise.all([new Response(child.stdout).arrayBuffer(), new Response(child.stderr).text()]);
   assert.equal(await child.exited, 0, `delivery optimization failed: ${error.trim()}; fix: use valid Wasm with the pinned optimizer`);
   return Buffer.from(bytes);
+}
+/**
+ * A build's own copy of a compiled module, removed when the process ends. Cargo's path for a target is shared by every
+ * build of it, and another build may replace the file between this build's readings: what a build inspects, optimizes
+ * and delivers is then one reading.
+ */
+export async function ownCopy(path) {
+  const own = `${path}.${process.pid}.own`;
+  await copyFile(path, own);
+  process.once('exit', () => rmSync(own, { force: true }));
+  return own;
 }
 /** Checks compiler bytes before optimization and refuses changed output exports. Development returns compiler bytes. */
 export async function optimizeWasm(path, development, { check = () => {}, run = runOptimizer } = {}) {

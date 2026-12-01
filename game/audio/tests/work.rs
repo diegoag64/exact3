@@ -208,6 +208,93 @@ fn seeded_a_mixer_that_visits_every_slot_is_refused() {
     );
 }
 
+/// The segments 4 ticks are mixed in: a tick's 800 frames, 256 at a time.
+#[cfg(debug_assertions)]
+const SEGMENTS: u64 = 4 * TICK.div_ceil(256);
+
+/// The law, stated before the run: the mixer that plays filters asks a sound whether
+/// it has one once a segment, never once a frame, so `n` unfiltered voices over 4
+/// ticks are asked `n` × 16 times, and a filtered voice beside them adds its 16
+/// askings and its 800 × 4 frames filtered; the mixer that plays none
+/// (`Mixer::plain`) asks nothing. At 8 and 64 voices. What is counted is the asking
+/// itself: nothing but `Hearing::poles` says whether a sound has a filter.
+#[cfg(debug_assertions)]
+fn dry_sound_reads_no_filter(seed: Option<AudioFault>) -> Check {
+    let hiss = Source::Noise(Noise {
+        seconds: 1.0,
+        envelope: Envelope::default(),
+    });
+    let audio = sounds()
+        .sound("hiss", hiss)
+        .filter("hiss", Filter::low_pass(500.0));
+    let starts = |n| {
+        let starts = busy(n).into_iter();
+        starts.filter(|c| matches!(c.kind, AudioKind::Start { .. }))
+    };
+    for n in [8, 64] {
+        let mut mixer = mixer_of(RATE, &audio, seed);
+        let mut stream = Stream::begin(1, Tick(0), RATE, HZ);
+        mixer.push(&stream.batch(starts(n))).map_err(text)?;
+        let before = mixer.filter_reads();
+        rendered(&mut mixer, 0..4)?;
+        let dry = mixer.filter_reads() - before;
+        let hiss = VoiceState {
+            sound: SoundId::named("hiss"),
+            bus: MUSIC,
+            gain: Track::constant(0.01),
+            pitch: Track::constant(1.0),
+            place: None,
+        };
+        let start = AudioKind::Start {
+            key: VoiceKey::Instance(1_000),
+            voice: hiss,
+        };
+        mixer
+            .push(&stream.batch([AudioCommand::at(Tick(4), start)]))
+            .map_err(text)?;
+        let before = mixer.filter_reads();
+        rendered(&mut mixer, 4..8)?;
+        let wet = mixer.filter_reads() - before;
+        let asked = n as u64 * SEGMENTS;
+        ensure!(
+            (dry, wet) == (asked, asked + SEGMENTS + TICK * 4),
+            "{n} unfiltered voices over 4 ticks read a filter {dry} times, and with one \
+             filtered voice {wet} times, not {asked} and {}",
+            asked + SEGMENTS + TICK * 4
+        );
+        // The mixer that links no filter, on the same voices.
+        let mut plain = Mixer::plain(RATE, &sounds());
+        let mut stream = Stream::begin(1, Tick(0), RATE, HZ);
+        plain.push(&stream.batch(starts(n))).map_err(text)?;
+        let before = (plain.filter_reads(), plain.frames_mixed());
+        rendered(&mut plain, 0..4)?;
+        let (read, mixed) = (
+            plain.filter_reads() - before.0,
+            plain.frames_mixed() - before.1,
+        );
+        ensure!(
+            (read, mixed) == (0, n as u64 * TICK * 4),
+            "the plain mixer read a filter {read} times over {mixed} frames of {n} voices"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_filter_is_asked_for_once_a_segment_at_8_and_64_voices() {
+    dry_sound_reads_no_filter(None).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_filter_asked_for_at_every_sample_is_refused() {
+    refused(
+        dry_sound_reads_no_filter(Some(AudioFault::FilterPerSample)),
+        "8 unfiltered voices over 4 ticks read a filter 25600 times",
+    );
+}
+
 /// The law, stated before the run: with `n` instance voices of which one changes at
 /// each present, the command builder inspects `n` rows at the first present and one
 /// at each after, and makes as many commands, at 8 and 64 voices.
