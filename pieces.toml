@@ -1346,8 +1346,8 @@ reason = "Changed in place against its oracle (copied/web.toml)."
 
 [[piece]]
 path = "js"
-exception = "copied"
-reason = "Contains copied pieces whose oracles are recorded in copied/."
+exception = "trial"
+reason = "The custom engine is a research track in a workspace of its own (js/Cargo.toml): the root holds no check, seed or ceiling for it. Each root package under js/ has its own row."
 
 [[piece]]
 path = "js/value"
@@ -2843,96 +2843,6 @@ grow = [
 ]
 
 [[piece]]
-path = "js/vm-api"
-check = "cargo test -p exact-js-vm-api"
-seeded = "cargo test -p exact-js-vm-api seeded_"
-interface = "js/vm-api/src/lib.rs"
-ceiling = 700
-grow = []
-
-[[piece]]
-path = "js/vm"
-check = "cargo test -p exact-js-vm"
-seeded = "cargo test -p exact-js-vm seeded_"
-interface = "js/vm-api/src/lib.rs"
-ceiling = 9500
-grow = []
-
-[[piece]]
-path = "js/syntax"
-check = "cargo test -p exact-js-syntax"
-seeded = "cargo test -p exact-js-syntax seeded_"
-interface = "js/syntax/src/lib.rs"
-ceiling = 2500
-grow = []
-
-[[piece]]
-path = "js/compile"
-check = "cargo test -p exact-js-compile"
-seeded = "cargo test -p exact-js-compile seeded_"
-interface = "js/syntax/src/lib.rs"
-ceiling = 6000
-grow = []
-
-[[piece]]
-path = "js/conformance"
-check = "cargo test -p exact-js-conformance"
-seeded = "cargo test -p exact-js-conformance seeded_"
-interface = "js/vm-api/src/lib.rs"
-ceiling = 1200
-grow = []
-
-[[piece]]
-path = "js/builtins/core"
-check = "cargo test -p exact-js-builtins-core"
-seeded = "cargo test -p exact-js-builtins-core seeded_"
-interface = "js/vm-api/src/lib.rs"
-ceiling = 5000
-grow = []
-
-[[piece]]
-path = "js/builtins/typed-arrays"
-check = "cargo test -p exact-js-typed-arrays"
-seeded = "cargo test -p exact-js-typed-arrays seeded_"
-interface = "js/vm/src/typed.rs"
-ceiling = 2000
-grow = []
-
-[[piece]]
-path = "js/bridge"
-check = "cargo test -p exact-js-bridge"
-seeded = "cargo test -p exact-js-bridge seeded_"
-interface = "js/vm-api/src/lib.rs"
-ceiling = 1200
-grow = []
-
-[[piece]]
-path = "js/bench"
-check = "cargo test -p exact-js-bench"
-seeded = "cargo test -p exact-js-bench seeded_"
-interface = "js/vm-api/src/lib.rs"
-ceiling = 800
-grow = []
-
-[[piece]]
-path = "js/test262"
-check = "cargo test -p exact-js-test262"
-seeded = "cargo test -p exact-js-test262 seeded_"
-interface = "js/test262/src/lib.rs"
-# The suite's rules, a runner generic over the engine, the Rust VM's adapter,
-# the checkout's verification, totals and the ledger, and the parallel driver.
-ceiling = 1444
-grow = []
-
-[[piece]]
-path = "js/vm-fixtures"
-check = "cargo test -p exact-js-vm --test overhead_bound"
-seeded = "cargo test -p exact-js-conformance --test containment seeded_byte_cap_sparse_pages"
-interface = "js/vm-api/src/bytecode.rs"
-ceiling = 50
-grow = []
-
-[[piece]]
 path = "engine/core-difftest"
 check = "cargo test -p exact-core-difftest"
 seeded = "cargo test -p exact-core-difftest seeded_observation"
@@ -3081,38 +2991,6 @@ ceiling = 120
 grow = []
 
 [[piece]]
-path = "js/builtins/regexp"
-check = "cargo test -p exact-js-regexp"
-seeded = "cargo test -p exact-js-regexp seeded_"
-interface = "js/vm/src/regexp.rs"
-ceiling = 2835
-grow = []
-
-[[piece]]
-path = "js/builtins/bigint"
-check = "cargo test -p exact-js-bigint"
-seeded = "cargo test -p exact-js-bigint seeded_limb_multiplication_law"
-interface = "js/vm/src/bigint_provider.rs"
-ceiling = 858
-grow = []
-
-[[piece]]
-path = "js/builtins/normalize"
-check = "cargo test -p exact-js-normalize"
-seeded = "cargo test -p exact-js-normalize seeded_"
-interface = "js/vm/src/normalize.rs"
-ceiling = 400
-grow = [[234, "Build the two-level trie and derive the quick-check answers, check a string before normalizing it, and price both by fuel schedule (LLP 1189 6.1)."]]
-
-[[piece]]
-path = "js/builtins/platform"
-check = "cargo test -p exact-js-conformance --test sdk_matrix platform_units"
-seeded = "cargo test -p exact-js-conformance --test sdk_matrix an_adapter_that_changes_what_it_forwards_is_refused"
-interface = "js/vm-api/src/platform.rs"
-ceiling = 896
-grow = []
-
-[[piece]]
 path = "gpu/census"
 check = "cargo test --manifest-path gpu/census/Cargo.toml --test census game_shader_ledger -- --ignored --exact"
 seeded = "cargo test --manifest-path gpu/census/Cargo.toml seeded_missing_or_extra_module_changes_the_ledger"
@@ -3130,14 +3008,6 @@ grow = [
     [1, "Invalidate a measured leaf when its resolved face changes."],
     [6, "Read the solver input and accepted child answers for a mounted row in the fresh-layout judge."],
 ]
-
-[[piece]]
-path = "js/builtins/intl"
-check = "cargo test -p exact-js-conformance --test intl"
-seeded = "cargo test -p exact-js-conformance --test intl seeded_intl_locale_rejects_invalid_subtags_and_receivers"
-interface = "js/vm/src/intl.rs"
-ceiling = 4492
-grow = []
 
 [[piece]]
 path = "layout/columns"
@@ -4218,14 +4088,6 @@ grow = [
   [61, "A sender that makes one exchange at a time on a thread of its own, gives a second request back, and ends its thread when dropped"],
   [57, "Header lines held to a token name before the colon, nonblocking writes of at most 64 KiB under one deadline, a request target held to origin form, and a Host without an IPv6 zone"],
 ]
-
-[[piece]]
-path = "js/builtins/structured-clone"
-check = "cargo test -p exact-js-conformance --test structured_clone --test clone_kinds --test clone_regexp_room --test clone_determinism"
-seeded = "cargo test -p exact-js-conformance --test structured_clone --test clone_kinds --test clone_regexp_room --test clone_determinism seeded_"
-interface = "js/vm/src/structured_clone.rs"
-ceiling = 300
-grow = []
 
 [[piece]]
 path = "game/fixtures/lantern-isle"
