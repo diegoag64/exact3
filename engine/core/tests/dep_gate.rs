@@ -119,8 +119,11 @@ fn core_builds_with_no_std_sysroot() {
         }
     }
 
+    // The core includes its build script's output. The test names that directory
+    // itself, since a test executable run outside Cargo inherits no OUT_DIR.
     let compile = |source: &Path| {
         rustc()
+            .env("OUT_DIR", env!("OUT_DIR"))
             .args([
                 "--crate-name",
                 "exact_core",

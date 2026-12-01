@@ -569,7 +569,7 @@ fn an_intrinsic_keyword_edited_in_place_updates_admission_and_undoing_restores_i
     let check = |job: &mut LayoutJob, expected: &LayoutRefusal| {
         assert_eq!(
             job.start(root, ConstraintSpace::default(), Solver::Block),
-            Err(expected.clone())
+            Err(*expected)
         );
     };
     check(&mut job, &read);

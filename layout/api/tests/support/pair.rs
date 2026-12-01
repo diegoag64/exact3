@@ -70,7 +70,7 @@ impl LayoutTree for Pair {
         self.leaf.is_some()
     }
     fn leaf_source(&self, n: NodeKey) -> Option<Option<&Rc<dyn MeasureLeaf>>> {
-        self.has_measured_leaf(n).then(|| self.leaf.as_ref())
+        self.has_measured_leaf(n).then_some(self.leaf.as_ref())
     }
     fn mutations(&mut self) -> Option<&mut dyn TreeMutations> {
         None

@@ -112,9 +112,12 @@ fn arithmetic_keeps_dimensions_operands_and_the_percentage_basis() {
     );
 }
 
+/// A property's name and the edit that makes it unrealisable.
+type Unrealisable = (&'static str, fn(&mut TextProperties));
+
 #[test]
 fn unrealisable_text_styles_refuse_their_property_even_below_contents() {
-    let inputs: &[(&str, fn(&mut TextProperties))] = &[
+    let inputs: &[Unrealisable] = &[
         ("text-transform", |p| p.transform.case = TextCase::Uppercase),
         ("text-transform", |p| p.transform.case = TextCase::Lowercase),
         ("text-transform", |p| {

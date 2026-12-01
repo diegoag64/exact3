@@ -180,14 +180,14 @@ impl SolverRegistry {
     ) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
         // A tree that never held a measured leaf has no table to consult. A leaf
         // answers block, flex and grid questions; any other goes to its solver.
-        if tree.has_leaf_storage() {
-            if matches!(question.solver, Solver::Block | Solver::Flex | Solver::Grid) {
-                if let Some(source) = tree.leaf_source(question.node) {
-                    let create = self
-                        .leaf
-                        .ok_or(LayoutRefusal::UnlinkedSolver("measured leaf"))?;
-                    return Ok((create.frame)(&question.kind, source.cloned()));
-                }
+        if tree.has_leaf_storage()
+            && matches!(question.solver, Solver::Block | Solver::Flex | Solver::Grid)
+        {
+            if let Some(source) = tree.leaf_source(question.node) {
+                let create = self
+                    .leaf
+                    .ok_or(LayoutRefusal::UnlinkedSolver("measured leaf"))?;
+                return Ok((create.frame)(&question.kind, source.cloned()));
             }
         }
         if let Some(result) = self

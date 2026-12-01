@@ -304,6 +304,9 @@ fn check(kind: Kind, readings: &[Reading]) -> Vec<String> {
         } = *reading;
         let pin_bound = match kind {
             Kind::Append(rows) => (rows + index as usize) * size_of::<exact_plan::Value>() + 16,
+            // A typed character writes the notes app's `Draft.Editing(noteId, text)`: one
+            // tagged record of its tag and two fields, shared with the state that holds it.
+            Kind::Character => 3 * size_of::<exact_plan::Value>() + 16,
             _ => 0,
         };
         if kept != 1
