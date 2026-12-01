@@ -6,10 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { compactScript, releaseScript, sizes } from '../build.mjs';
-import { RingDevice } from '../dist/ring.mjs';
 import { decodeReplies } from '../../web/shared/replies.mjs';
 import { sameRuntime, unchangedTree } from './blocks-run.mjs';
 const runtime = await sizes();
+// The shipped script is a build product: a static import would be resolved before the guard above could refuse an older Bun.
+const { RingDevice } = await import('../dist/ring.mjs');
 const sourcePath = new URL('../ring.mjs', import.meta.url);
 const source = await readFile(sourcePath, 'utf8');
 const compact = compactScript(source);
