@@ -2,7 +2,7 @@
 //! for a narrow column wraps, and its text has the height the same text has in an ordinary
 //! app of the same layout. The seed is a measure that ignores the offered width.
 
-use super::development_tests::{compiled_from, origin, port, present, serve, typed};
+use super::development_tests::{compiled_from, mapped, origin, port, present, serve, typed};
 use super::*;
 use exact_engine_interim::DEFAULT_VIEWPORT;
 
@@ -98,7 +98,7 @@ impl Platform for Unwrapped {
 #[test]
 fn a_long_note_in_a_narrow_column_has_the_ordinary_apps_height() {
     let ordinary = listed();
-    let origin = added(|app| Collecting::compiled(app, 7, origin()).unwrap());
+    let origin = added(mapped);
     assert!(ordinary > 40., "the ordinary app wraps it: {ordinary}");
     assert_eq!(origin, ordinary);
 }

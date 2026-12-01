@@ -13,7 +13,9 @@
 mod build_advice;
 mod collection;
 pub use build_advice::{compile_path_advised, resource_clock_warnings, surface_findings, Advised};
-pub use collection::{compile_path_collection_mapped, CompiledCollection};
+pub use collection::{
+    compile_path_collection_mapped, compile_path_ported, CompiledCollection, PortCompiled,
+};
 
 mod activities;
 mod excerpt;

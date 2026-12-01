@@ -7,7 +7,7 @@
 //! Beside it: a source with a kept secret is refused at admission by name, the request is
 //! journaled as the runner journals one, and it is cancelled at close.
 
-use super::development_tests::{compiled_from, present};
+use super::development_tests::{compiled_from, mapped_at, present};
 use super::served::Seed;
 use super::*;
 use std::time::Instant;
@@ -42,7 +42,7 @@ fn origin() -> Origin {
 /// An opened engine over `source`, its served piece seeded with `seed`.
 fn opened(source: &str, seed: Seed) -> Result<(tempfile::TempDir, Collecting), String> {
     let (dir, app) = compiled_from(source);
-    let mut engine = Collecting::compiled(&app, 7, origin())?;
+    let mut engine = mapped_at(&app, origin())?;
     engine.served.as_mut().expect("served").seed = seed;
     engine.open("/").map_err(|e| format!("{e:?}"))?;
     present(&mut engine);
@@ -253,9 +253,7 @@ fn a_source_with_a_kept_secret_is_refused_at_admission() {
     );
     assert_ne!(source, PRODUCTS, "the header is added");
     let (_dir, app) = compiled_from(&source);
-    let refused = Collecting::compiled(&app, 7, origin())
-        .err()
-        .expect("refused");
+    let refused = mapped_at(&app, origin()).err().expect("refused");
     assert!(
         refused.contains("\"items\"") && refused.contains("`products`"),
         "{refused}"

@@ -13,6 +13,7 @@ exact-collection-door = { path = "../api/collections" }
 exact-store-api = { path = "../../store/api" }
 
 [dev-dependencies]
+contract = { path = "../../contract/cli" }
 contract-analyze = { path = "../../contract/analyze" }
 contract-lower = { path = "../../contract/lower" }
 contract-syntax = { path = "../../contract/syntax" }

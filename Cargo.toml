@@ -190,6 +190,7 @@ members = [
     "store/collection-api",
     "engine/api/collections",
     "engine/interim/origin",
+    "engine/interim/origin/development",
     "engine/partition-writer",
     "store/collection-host",
     "store/collection-slice",

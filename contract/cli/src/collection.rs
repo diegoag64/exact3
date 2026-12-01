@@ -1,7 +1,8 @@
 //! The mapped compile for a target that carries the origin collection port (LLP 1172.026.006
-//! §9): the development session. It runs every check the ordinary mapped compile runs, on
-//! the same path (`lowered.rs`). Every other compile entry refuses a source that declares a
-//! collection with `lower-collection-port`, since no other target carries the port.
+//! §9): a device build and the development session. It runs every check the ordinary mapped
+//! compile runs, on the same path (`lowered.rs`), and an app with no collection compiles to
+//! the same plan. Every other compile entry refuses a source that declares a collection with
+//! `lower-collection-port`.
 
 use super::*;
 use exact_plan::collection::CollectionPlan;
@@ -20,16 +21,59 @@ pub struct CompiledCollection {
     pub directory: PathBuf,
 }
 
-/// Compile `path`, an app's `app.contract` that declares an origin collection, for a target
-/// that carries the collection port, with the development map of its plan. A source with no
-/// collection is refused by name: [`compile_path_mapped`] compiles it.
-pub fn compile_path_collection_mapped(path: &Path) -> Result<CompiledCollection, CompileError> {
+/// An app compiled for a target that carries the collection port: an app with no
+/// collection as [`compile_path_mapped`] compiles it, or one with an origin collection as
+/// the envelope its engine opens.
+pub enum PortCompiled {
+    /// An app with no collection: what [`compile_path_mapped`] returns for it.
+    Ordinary(Plan, SourceMap),
+    /// An app that declares an origin collection.
+    Collection(CompiledCollection),
+}
+
+/// Compile `path`, an app's `app.contract`, with its development map, for a target that
+/// carries the collection port: a device build, release or development, and the development
+/// session. Each passes what every device build passes [`compile_path_mapped`] today: the
+/// `Web` profile, sites captured with the style rows they omit, surface arguments checked.
+pub fn compile_path_ported(path: &Path) -> Result<PortCompiled, CompileError> {
+    PortCompiled::captured(path, CaptureSites::from(true))
+}
+
+impl PortCompiled {
+    /// [`compile_path_ported`] with sites captured as `capture`, for a census seed: every
+    /// caller that builds passes [`compile_path_ported`]'s capture.
+    #[doc(hidden)]
+    pub fn captured(path: &Path, capture: CaptureSites) -> Result<Self, CompileError> {
+        ported(path, capture)
+    }
+}
+
+fn ported(path: &Path, capture: CaptureSites) -> Result<PortCompiled, CompileError> {
     let src = read_source(path)?;
-    let (capture, profile, port) = (CaptureSites::from(true), contract_lower::Profile::Web, true);
+    let (profile, port) = (contract_lower::Profile::Web, true);
     let lowered = lowered::compile_path_lowered(path, &src, capture, true, profile, None, port);
     let (lowered, map) = lowered.map_err(first)?;
-    let contract_lower::LoweredPlan::Collection(plan, envelope) = lowered else {
-        return Err(CompileError {
+    let map = map.expect("a mapped compile has a map");
+    Ok(match lowered {
+        contract_lower::LoweredPlan::Ordinary(plan) => PortCompiled::Ordinary(plan, map),
+        contract_lower::LoweredPlan::Collection(plan, envelope) => {
+            PortCompiled::Collection(CompiledCollection {
+                envelope,
+                plan,
+                map,
+                directory: app_root(path).map_err(first)?,
+            })
+        }
+    })
+}
+
+/// Compile `path`, an app's `app.contract` that declares an origin collection, as
+/// [`compile_path_ported`] does. A source with no collection is refused by name:
+/// [`compile_path_mapped`] compiles it.
+pub fn compile_path_collection_mapped(path: &Path) -> Result<CompiledCollection, CompileError> {
+    match compile_path_ported(path)? {
+        PortCompiled::Collection(app) => Ok(app),
+        PortCompiled::Ordinary(..) => Err(CompileError {
             pass: "lower",
             id: "lower-no-collection".into(),
             message: "the app declares no origin collection; compile it with the ordinary entry"
@@ -37,12 +81,6 @@ pub fn compile_path_collection_mapped(path: &Path) -> Result<CompiledCollection,
             span: Span::default(),
             file: Some(path.into()),
             related: Box::new([]),
-        });
-    };
-    Ok(CompiledCollection {
-        envelope,
-        plan,
-        map: map.expect("a mapped compile has a map"),
-        directory: app_root(path).map_err(first)?,
-    })
+        }),
+    }
 }

@@ -30,6 +30,7 @@ exact-studio = { path = "../studio" }
 exact-collection-api = { path = "../store/collection-api" }
 exact-collection-door = { path = "../engine/api/collections" }
 exact-engine-origin = { path = "../engine/interim/origin" }
+exact-engine-origin-development = { path = "../engine/interim/origin/development" }
 exact-partition-writer = { path = "../engine/partition-writer" }
 exact-store-sqlite = { path = "../store/sqlite" }
 getrandom = "0.3"

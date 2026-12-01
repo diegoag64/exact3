@@ -1463,6 +1463,22 @@ dependencies = [
  "exact-js-value",
  "exact-plan",
  "exact-runner",
+ "exact-style-api",
+ "serde_json",
+ "tempfile",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "exact-engine-origin-development"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-engine-api",
+ "exact-engine-interim",
+ "exact-engine-origin",
+ "exact-plan",
+ "exact-runner",
  "exact-style",
  "exact-style-api",
  "tempfile",
@@ -2182,6 +2198,7 @@ dependencies = [
 name = "exact-partition-writer"
 version = "0.1.0"
 dependencies = [
+ "contract",
  "contract-analyze",
  "contract-lower",
  "contract-syntax",
@@ -2995,6 +3012,7 @@ dependencies = [
  "exact-engine-carrier",
  "exact-engine-interim",
  "exact-engine-origin",
+ "exact-engine-origin-development",
  "exact-engine-slice",
  "exact-forma",
  "exact-kernel",

@@ -5,7 +5,7 @@
 //! ticket; the running plan is the plan a recompile gives, so a bounded list beside the
 //! collection opens and a style trace of a shown row succeeds.
 
-use super::development_tests::{compiled_from, present};
+use super::development_tests::{compiled_from, mapped_at, present};
 use super::served::Seed;
 use super::served_tests::PRODUCTS;
 use super::*;
@@ -20,7 +20,7 @@ fn origin() -> Origin {
 
 fn opened(source: &str) -> (tempfile::TempDir, Collecting) {
     let (dir, app) = compiled_from(source);
-    let mut engine = Collecting::compiled(&app, 7, origin()).expect("the app opens");
+    let mut engine = mapped_at(&app, origin()).expect("the app opens");
     engine.served.as_mut().expect("served").seed = Seed::None;
     engine.open("/").expect("open");
     present(&mut engine);
@@ -278,23 +278,8 @@ fn a_bounded_list_beside_a_served_collection_opens() {
     );
     assert_eq!(source.matches("samples").count(), 2, "both anchors matched");
     let (_dir, app) = compiled_from(&source);
-    let engine = Collecting::compiled(&app, 7, origin());
+    let engine = mapped_at(&app, origin());
     assert!(engine.is_ok(), "{:?}", engine.err());
-}
-
-/// A style trace of a shown row of an unchanged app succeeds: the running plan's bytes
-/// are what a recompile gives.
-#[test]
-fn a_style_trace_of_a_shown_row_succeeds() {
-    let (_dir, mut engine) = opened(PRODUCTS);
-    let node = match engine.sync(Question::Find {
-        test_id: "items".into(),
-    }) {
-        Ok(Answered::Node(Some(node))) => node,
-        other => panic!("the list: {other:?}"),
-    };
-    let trace = engine.style_trace(node, "height");
-    assert!(trace.is_ok(), "{:?}", trace.err());
 }
 
 /// A row of many declared fields (W10, a limit outside this change): the shared JSON

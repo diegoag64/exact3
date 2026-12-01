@@ -1,7 +1,6 @@
-//! The development entries on [`Collecting`]: an engine opened from an app compiled with its
-//! source map reads its scene by plan site; a title typed through
+//! The development entries on [`Collecting`] that need no compiler: a title typed through
 //! [`Collecting::type_from_host`] and an add through the ordinary dispatch reach the door as
-//! one edit and the read its answer demands; and a publication left due is run before the
+//! one edit and the read its answer demands, and a publication left due is run before the
 //! entry returns. The seed is an entry that skips the publish.
 
 use super::*;
@@ -47,6 +46,26 @@ pub(super) fn compiled_from(source: &str) -> (tempfile::TempDir, contract::Compi
     std::fs::write(dir.path().join("app.contract"), source).unwrap();
     let app = contract::compile_path_collection_mapped(&dir.path().join("app.contract"));
     (dir, app.unwrap())
+}
+
+/// An engine opened from `app` with its map, as the development package's
+/// `Development::compiled` opens one.
+pub(super) fn mapped(app: &contract::CompiledCollection) -> Collecting {
+    mapped_at(app, origin()).unwrap()
+}
+
+/// [`mapped`] under `origin`, or why the envelope does not open.
+pub(super) fn mapped_at(
+    app: &contract::CompiledCollection,
+    origin: Origin,
+) -> Result<Collecting, String> {
+    let directory = app.directory.clone();
+    let inner = |plan, _: &CollectionPlan| {
+        let compiled = exact_engine_interim::Compiled::mapped(plan, &app.map, directory)?;
+        Calling::compiled(&compiled, 7)
+    };
+    let viewport = exact_engine_interim::DEFAULT_VIEWPORT;
+    Collecting::opened(&app.envelope, 7, viewport, origin, inner)
 }
 
 pub(super) fn origin() -> Origin {
@@ -133,7 +152,7 @@ fn node(engine: &mut Collecting, test_id: &str) -> Node {
 fn typed_then_added(typing: Typing) -> Result<(), String> {
     use CollectionKind::{Open, Read};
     let (_dir, app) = compiled();
-    let mut engine = Collecting::compiled(&app, 7, origin())?;
+    let mut engine = mapped(&app);
     let mut port = port(&app);
     engine.open("/").map_err(|e| format!("{e:?}"))?;
     present(&mut engine);
@@ -210,38 +229,4 @@ fn a_typed_title_and_an_add_reach_the_door_as_one_edit_and_its_read() {
 fn an_entry_that_skips_the_publish_is_refused() {
     let refused = typed_then_added(unpublished).expect_err("the seed is refused");
     assert!(refused.contains("before the entry returns"), "{refused}");
-}
-
-/// An engine opened from the compiled app carries its source map: its scene names each
-/// node's plan site; one opened from the envelope alone has none.
-#[test]
-fn a_compiled_engine_carries_its_source_map() {
-    let (_dir, app) = compiled();
-    let mut engine = Collecting::compiled(&app, 7, origin()).unwrap();
-    engine.open("/").unwrap();
-    let scene = engine.interim().scene();
-    let draft = scene.iter().find(|m| m.test_id.as_deref() == Some("draft"));
-    assert!(
-        draft.is_some(),
-        "the mapped scene names its nodes: {scene:?}"
-    );
-    let platform = Box::new(Fixed);
-    let links = exact_engine_interim::Links::ALL;
-    let viewport = exact_engine_interim::DEFAULT_VIEWPORT;
-    let mut bare = Collecting::new(&app.envelope, 7, platform, viewport, links, origin()).unwrap();
-    bare.open("/").unwrap();
-    assert!(bare.interim().scene().is_empty(), "no map, no mapped scene");
-}
-
-/// A measure for an engine opened from the envelope alone.
-struct Fixed;
-
-impl Platform for Fixed {
-    fn measure(&self, _: &str, size: f32, _: f32) -> Metrics {
-        Metrics {
-            width: 40.,
-            height: size,
-            baseline: size,
-        }
-    }
 }

@@ -1,7 +1,7 @@
-//! Only the development session's entry admits the origin collection port: every compile
-//! entry the web build and the Apple tool call refuses an app that declares a collection
-//! with `lower-collection-port`, since no other target carries the port. The seed admits the
-//! port on `compile_path_mapped`.
+//! Only the ported entries (`compile_path_ported`, and `compile_path_collection_mapped` over
+//! it) admit the origin collection port: every other compile entry the web build and the
+//! Apple tool call refuses an app that declares a collection with `lower-collection-port`.
+//! The seed admits the port on `compile_path_mapped`.
 
 use contract::{CompileError, CompiledCollection};
 use exact_plan::collection::{Admission, CollectionPlan};

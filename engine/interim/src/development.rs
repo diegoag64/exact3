@@ -13,4 +13,9 @@ impl<S: Answering> Interim<S> {
             &self.app,
         )
     }
+
+    /// The session number this engine was built with.
+    pub fn session(&self) -> u64 {
+        self.scene.session()
+    }
 }

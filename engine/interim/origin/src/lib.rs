@@ -250,8 +250,9 @@ impl Collecting {
     }
 
     /// [`Collecting::new`], the inner engine built by `inner` from the plan it runs and the
-    /// collection plan that holds it.
-    fn opened(
+    /// collection plan that holds it: a development host builds it with the app's map. An
+    /// inner engine built with another session number than `session` is refused by name.
+    pub fn opened(
         envelope: &[u8],
         session: u64,
         viewport: Viewport,
@@ -277,6 +278,12 @@ impl Collecting {
             _ => None,
         };
         let engine = inner(plan, &opened)?;
+        if engine.session() != session {
+            let built = engine.session();
+            return Err(format!(
+                "the inner engine runs session {built}, not {session}"
+            ));
+        }
         Ok(Self {
             engine,
             session,
