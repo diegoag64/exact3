@@ -2732,9 +2732,12 @@ grow = [
   [72, "Rebuild after refusal, tighten sleeping leaves, and guard swept responses and saved counts"],
   [142, "Refresh sealed shapes, validate live slot needs, meter gathers and preserve accepted solver settings"],
   [70, "Saved shape-table receipt, setter joint-seed discard, held inactive targets, D2 scalar row order and a kept step report"],
+  [-1, "Read the accepted support manifold at the boundary"],
+  [13, "Name exposed planar segment endpoints and exercise the source mutations"],
 ]
 
 # Spatial rigid bodies, sealed geometry and bilateral swept contacts.
+
 [[piece]]
 path = "game/physics/3d"
 # Spatial step and report. Callers link this tier to compile against its step contract.
@@ -2748,6 +2751,8 @@ grow = [
   [366, "Select mesh windows at registration and revisit redirected motion in canonical cluster order"],
   [8, "Merge redirected bounds by collider and skip path collection without indexed meshes"],
   [-1, "Walk the selected cold keys directly from their ordered slice"],
+  [13, "Select the receipt kind and preserve clipped vertex names at coarse grid coordinates"],
+  [3, "Exercise the source mutations in the spatial tier"],
 ]
 # Static terrain recipes and the index recovered from a sealed grid.
 
@@ -4143,4 +4148,12 @@ check = "cargo test --manifest-path game/fixtures/arena-shooter/Cargo.toml"
 seeded = "cargo test --manifest-path game/fixtures/arena-shooter/Cargo.toml seeded_"
 interface = "game/fixtures/arena-shooter/src/lib.rs"
 ceiling = 1423
+grow = []
+
+[[piece]]
+path = "game/physics/sources"
+check = "cargo test --manifest-path game/physics/3d/Cargo.toml --test source_ground"
+seeded = "cargo test --manifest-path game/physics/3d/Cargo.toml --lib --test source_ground seeded_"
+interface = "game/physics/sources/src/lib.rs"
+ceiling = 2200
 grow = []

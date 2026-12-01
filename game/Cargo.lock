@@ -940,6 +940,7 @@ dependencies = [
  "exact-game-data",
  "exact-game-math",
  "exact-game-physics-core",
+ "exact-game-physics-sources",
  "exact-game-replay",
  "exact-game-spatial",
 ]
@@ -953,6 +954,7 @@ dependencies = [
  "exact-game-data",
  "exact-game-math",
  "exact-game-physics-core",
+ "exact-game-physics-sources",
  "exact-game-replay",
  "exact-game-spatial",
 ]
@@ -998,6 +1000,18 @@ dependencies = [
  "exact-game-data",
  "exact-game-math",
  "exact-game-spatial",
+]
+
+[[package]]
+name = "exact-game-physics-sources"
+version = "0.1.0"
+dependencies = [
+ "exact-game-collide",
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-physics-core",
+ "exact-game-rigid-source",
+ "exact-game-tiles",
 ]
 
 [[package]]
