@@ -5,8 +5,8 @@
 #![forbid(unsafe_code)]
 use exact_core::layout_seam::Constraints;
 use exact_core_plan::{
-    Admission, Declaration, Direction, Links, Session, StyleUnit, StyleValue, CLIPS, KEYED_REGIONS,
-    ROUTES,
+    Admission, Declaration, Direction, Links, Session, StyleUnit, StyleValue, CLIPS, ROUTES,
+    TAB_REGIONS,
 };
 use exact_plan::{Plan, Value};
 use std::{collections::BTreeSet, fmt::Write};
@@ -36,12 +36,12 @@ pub const DYNAMIC: Links = Links {
         bind: Some(exact_core_plan::bind_painted_style),
     }),
     routes: Some(ROUTES),
-    regions: Some(KEYED_REGIONS),
+    regions: Some(TAB_REGIONS),
     clips: Some(CLIPS),
     data: Some(&exact_core_plan::SOURCES.with_members().with_viewport()),
     fetches: Some(exact_core_fetch::FAILURE_RECORDS),
     theme: Some(exact_core_plan::THEME),
-    columns: Some(&exact_core_plan::COLUMNS),
+    columns: Some(&exact_core_plan::TAB_COLUMNS),
 };
 
 /// Inspect table rows and referenced bodies, without issuing work or booting.
@@ -155,8 +155,12 @@ pub fn emit(p: &Plan) -> Result<String, String> {
         "None"
     };
     // Kept rows serve a keyed region; a plan whose regions are all conditional links none.
+    // A navigation tab's panel beside a carried property is made by the panel link.
+    let panels = exact_core_plan::needs_columns(p) && exact_core_plan::tab_panels(p) > 0;
     let regions = if p.regions.is_empty() {
         "None"
+    } else if panels {
+        "Some(exact_core_plan::TAB_REGIONS)"
     } else if p
         .regions
         .iter()
@@ -210,7 +214,9 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     } else {
         "Some(exact_core_plan::THEME)"
     };
-    let columns = if exact_core_plan::needs_columns(p) {
+    let columns = if panels {
+        "Some(&exact_core_plan::TAB_COLUMNS)"
+    } else if exact_core_plan::needs_columns(p) {
         "Some(&exact_core_plan::COLUMNS)"
     } else {
         "None"

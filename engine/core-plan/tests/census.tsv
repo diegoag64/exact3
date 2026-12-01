@@ -15,10 +15,10 @@ plan	caltrain	departure	10	29	header.snapshot_entry=1 layout.image-intrinsics=1 
 plan	caltrain	next-trains	6	13	header.snapshot_entry=1 header.snapshot_refresh=1 regions.style-binding.computed=1 style-binding.computed=4 style.line_clamp=3 value.prop.datetime=3
 plan	caltrain	service-alert	9	34	header.snapshot_entry=1 layout.image-intrinsics=3 layout.image-paint-order=3 node.Image=3 opcode.NativeProps=8 prop.imageSource=3 style.line_clamp=3 table.activity_slots=8 value.prop.datetime=2
 plan	caltrain	watch	12	13	command.haptic=1 completion.exactTime=1 completion.timers.interval_ms=1 layout.image-paint-order=1 node.Image=1 opcode.Command=1 prop.imageSource=1 regions.arm-shape=1 resource.exactTime=1 table.timers=1 timers.interval_ms=1 value.prop.datetime=2
-plan	duo-lab	app	63	502	command.blur=2 command.focus=2 command.showModal=4 handlers.event.blur=3 handlers.event.focus=2 handlers.event.heightrelease=1 layout.image-intrinsics=11 layout.image-paint-order=12 layout.positioned-paint-order=11 list.grouped-cells=2 list.percentage-box=3 list.row-image=1 list.window-template=1 navigation.tab-panel=1 node.Image=12 opcode.Command=8 opcode.NativeProps=5 prop.imageSource=12 prop.popover=6 regions.style-binding.computed=1 style-binding.computed=74 style.corner_shape=8 style.hyphens=13 style.overflow_wrap=19 style.position_area=4 style.touch_action=1 style.transition=1 style.white_space=1 table.hatches=4 table.icons=3 theme.contextual=1 value.prop.type=1 value.style.background_color=10 value.style.border_color_bottom=8 value.style.border_color_left=8 value.style.border_color_right=8 value.style.border_color_top=8 value.style.border_radius_bottom_left=8 value.style.border_radius_bottom_right=8 value.style.border_radius_top_left=8 value.style.border_radius_top_right=8 value.style.border_style_bottom=8 value.style.border_style_left=8 value.style.border_style_right=8 value.style.border_style_top=8 value.style.border_width_bottom=8 value.style.border_width_left=8 value.style.border_width_right=8 value.style.border_width_top=8 value.style.height=1 value.style.left=1 value.style.margin_bottom=8 value.style.margin_left=10 value.style.margin_right=10 value.style.margin_top=1 value.style.max_width=8 value.style.padding_bottom=25 value.style.padding_left=12 value.style.padding_right=12 value.style.padding_top=27 value.style.row_gap=8 value.style.top=1 value.style.width=10
+plan	duo-lab	app	62	501	command.blur=2 command.focus=2 command.showModal=4 handlers.event.blur=3 handlers.event.focus=2 handlers.event.heightrelease=1 layout.image-intrinsics=11 layout.image-paint-order=12 layout.positioned-paint-order=11 list.grouped-cells=2 list.percentage-box=3 list.row-image=1 list.window-template=1 node.Image=12 opcode.Command=8 opcode.NativeProps=5 prop.imageSource=12 prop.popover=6 regions.style-binding.computed=1 style-binding.computed=74 style.corner_shape=8 style.hyphens=13 style.overflow_wrap=19 style.position_area=4 style.touch_action=1 style.transition=1 style.white_space=1 table.hatches=4 table.icons=3 theme.contextual=1 value.prop.type=1 value.style.background_color=10 value.style.border_color_bottom=8 value.style.border_color_left=8 value.style.border_color_right=8 value.style.border_color_top=8 value.style.border_radius_bottom_left=8 value.style.border_radius_bottom_right=8 value.style.border_radius_top_left=8 value.style.border_radius_top_right=8 value.style.border_style_bottom=8 value.style.border_style_left=8 value.style.border_style_right=8 value.style.border_style_top=8 value.style.border_width_bottom=8 value.style.border_width_left=8 value.style.border_width_right=8 value.style.border_width_top=8 value.style.height=1 value.style.left=1 value.style.margin_bottom=8 value.style.margin_left=10 value.style.margin_right=10 value.style.margin_top=1 value.style.max_width=8 value.style.padding_bottom=25 value.style.padding_left=12 value.style.padding_right=12 value.style.padding_top=27 value.style.row_gap=8 value.style.top=1 value.style.width=10
 plan	forma-starter	app	4	4	layout.image-intrinsics=1 layout.image-paint-order=1 node.Image=1 prop.imageSource=1
 plan	hello	app	0	0
-plan	navigation-forms	app	8	12	command.showModal=3 handlers.event.submit=1 layout.image-paint-order=1 navigation.tab-panel=1 node.Image=1 opcode.Command=3 prop.imageSource=1 regions.arm-shape=1
+plan	navigation-forms	app	7	11	command.showModal=3 handlers.event.submit=1 layout.image-paint-order=1 node.Image=1 opcode.Command=3 prop.imageSource=1 regions.arm-shape=1
 plan	notes	app	0	0
 plan	product-tabs	app	1	2	layout.control-metrics=2
 plan	studio	app	10	10	completion.timers.interval_ms=1 regions.arm-bindings=1 style.grid_template_columns=1 table.timers=1 timers.gate=1 timers.gated=1 timers.interval_ms=1 timers.key=1 timers.keyed=1 timers.once=1
@@ -44,7 +44,7 @@ plan	web-fixture/form/items	app	0	0
 plan	web-fixture/layout-defaults	app	0	0
 plan	web-fixture/list-default	app	2	2	layout.positioned-paint-order=1 list.window-template=1
 plan	web-fixture/list-window	app	2	2	layout.positioned-paint-order=1 list.window-template=1
-plan	web-fixture/navigation-shell	app	1	1	navigation.tab-panel=1
+plan	web-fixture/navigation-shell	app	0	0
 plan	web-fixture/nodes	app	5	5	node.Image=1 node.Svg=1 node.SvgCircle=1 node.SvgPath=1 prop.imageSource=1
 plan	web-fixture/nodes	live.contract	5	5	layout.control-metrics=1 node.Svg=1 node.SvgCircle=1 node.SvgPath=1 regions.arm-shape=1
 plan	web-fixture/pages	app	0	0
@@ -588,7 +588,6 @@ missing	style.opacity	3	5
 missing	regions.arm-bindings	3	4
 missing	timers.once	3	4
 missing	handlers.event.submit	3	3
-missing	navigation.tab-panel	3	3
 missing	value.style.padding_top	2	31
 missing	value.style.padding_bottom	2	29
 missing	style.letter_spacing	2	23

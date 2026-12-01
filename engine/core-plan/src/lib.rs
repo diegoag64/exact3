@@ -1354,5 +1354,8 @@ fn admit(plan: &Plan) -> Result<Admission, String> {
 fn boot(plan: &Plan, session_id: u64, space: Constraints) -> Result<Session<'_>, String> {
     boot_selected(plan, session_id, space, "/", 0.0, DYNAMIC)
 }
+mod tabs;
 #[cfg(test)]
 mod tests;
+pub use columns::TAB_COLUMNS;
+pub use tabs::{tab_panels, TAB_REGIONS};

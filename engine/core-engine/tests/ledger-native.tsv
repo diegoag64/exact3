@@ -1,7 +1,7 @@
 script	equal	unit	differs	joint_refusal	key_refusal
 hello	0	1	0	0	0
 oracle	59	749	63	34	190
-plans	8	22	12	0	48
+plans	9	22	12	0	47
 hello	hello	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 plan	hello/app	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 plan	notes/app	equal	applied scenes agree
@@ -27,6 +27,7 @@ plan	web-fixture/form/app	differs	open	node 9 y: core 147.625, interim 147.59999
 plan	web-fixture/form/app	differs	open	node 11 y: core 181.625, interim 181.59999084472656, a unit a measured text
 plan	web-fixture/form/items/app	unit	open	node 1 height: core 70.8125, interim 70.80000305175781
 plan	web-fixture/layout-defaults/app	unit	open	node 1 height: core 46.40625, interim 46.400001525878906
+plan	web-fixture/navigation-shell/app	equal	applied scenes agree
 plan	web-fixture/pages/app	equal	applied scenes agree
 plan	web-fixture/reach/app	unit	open	node 1 height: core 219.203125, interim 219.1999969482422
 plan	web-fixture/requests/app	differs	open	node 1 height: core 168.421875, interim 168.39999389648438, a unit a measured text

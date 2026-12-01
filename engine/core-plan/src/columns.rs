@@ -178,3 +178,21 @@ fn admit(p: &Plan, a: &mut Admission) {
     };
     a.count("navigation.tab-panel".into(), panels, false);
 }
+
+/// The column link for a plan with a navigation tab's panel, which the panel link
+/// ([`crate::TAB_REGIONS`]) makes at its tab's first selection: the panel is admitted.
+pub const TAB_COLUMNS: ColumnLink = ColumnLink {
+    admit: admit_tabbed,
+    ..COLUMNS
+};
+
+/// As [`COLUMNS`] admits, with the panels admitted whose contents are the one arm the
+/// expansion makes of a literal role's; any other panel is refused, whatever the plan
+/// carries, since the panel link is what would run it.
+#[inline]
+fn admit_tabbed(p: &Plan, a: &mut Admission) {
+    (COLUMNS.admit)(p, a);
+    a.missing.remove("navigation.tab-panel");
+    let unwrapped = crate::tabs::unwrapped_panels(p);
+    a.count("navigation.tab-panel-role".into(), unwrapped, false);
+}

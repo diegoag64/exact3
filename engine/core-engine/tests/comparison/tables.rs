@@ -214,6 +214,7 @@ const READS: &[(&str, &str, &str)] = &[
         "the_recorded_reply_difference_pins_the_cores_verdicts",
     ),
     ("awaited.tsv", "words.rs", "intrinsic"),
+    ("awaited.tsv", "tabs.rs", "awaited_route"),
     (
         "calls.tsv",
         "calls.rs",

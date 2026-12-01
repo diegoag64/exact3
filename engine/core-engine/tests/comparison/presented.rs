@@ -8,7 +8,7 @@ use exact_scene::{state, Authored, Side};
 const SOURCE: &str = "component App\n  state busy = false\n  action flip\n    busy = not busy\n  action hold\n    busy = true\n  view\n    column\n      button \"Flip\" press=flip testId=\"flip\"\n      button \"Hold\" press=hold testId=\"hold\"\n      text \"label\" aria-busy=busy testId=\"row\"\n";
 
 /// The state bits the host's applied scene holds for a node.
-fn state_of<E>(host: &Host<E>, node: u32) -> u32 {
+fn state_of<E: Engine>(host: &Host<E>, node: u32) -> u32 {
     let sides = host.scene.tables().sides;
     let row = Authored::of(&sides).get(&u64::from(node));
     row.map_or(0, |(row, _)| row.state)

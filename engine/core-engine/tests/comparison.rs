@@ -89,7 +89,7 @@ impl<P: Platform> StyledPlatform for SizeOnly<P> {
     }
 }
 
-struct Host<E> {
+struct Host<E: Engine> {
     engine: E,
     scene: Snapshot,
     identities: scene::Identities,
@@ -100,6 +100,9 @@ struct Host<E> {
     received: Vec<u64>,
     generations: BTreeMap<u64, u64>,
     handlers: Option<BTreeMap<(u32, &'static str), String>>,
+    /// The work the checkpoints took, in order: each one's target and its capability, for
+    /// a later reply.
+    issued: Vec<(String, E::Capability)>,
 }
 
 impl<E: Engine + Deadlines> Host<E> {
@@ -113,6 +116,7 @@ impl<E: Engine + Deadlines> Host<E> {
             received: Vec::new(),
             generations: BTreeMap::new(),
             handlers: None,
+            issued: Vec::new(),
         }
     }
 
@@ -155,14 +159,18 @@ impl<E: Engine + Deadlines> Host<E> {
             .engine
             .take_work()
             .into_iter()
-            .map(|work| Work {
-                capability: self.capability_info(&work.capability),
-                target: work.target,
-                method: work.method,
-                url: work.url,
-                headers: work.headers,
-                body: work.body,
-                forced: work.forced,
+            .map(|work| {
+                let capability = self.capability_info(&work.capability);
+                self.issued.push((work.target.to_string(), work.capability));
+                Work {
+                    capability,
+                    target: work.target,
+                    method: work.method,
+                    url: work.url,
+                    headers: work.headers,
+                    body: work.body,
+                    forced: work.forced,
+                }
             })
             .collect();
         (work, self.engine.take_cancelled())
@@ -1057,6 +1065,8 @@ mod selection;
 mod styles;
 #[path = "comparison/tables.rs"]
 mod tables;
+#[path = "comparison/tabs.rs"]
+mod tabs;
 
 #[path = "comparison/lists.rs"]
 mod lists;

@@ -386,13 +386,18 @@ fn only_a_plan_with_a_carried_property_selects_the_columns() {
 
 /// A navigation tab's panel in a plan that sets no carried property is admitted as it was
 /// before the columns: the product is emitted with no column link, boots and mounts the
-/// panel. The same panel beside a carried property is refused by its key, at admission
-/// and at emission.
+/// panel. The same panel beside a carried property is emitted with the panel link, and no
+/// tablist naming it, is made at boot; a column link without the panels refuses it by its
+/// key.
 #[test]
 fn a_tab_panel_without_a_carried_property_is_emitted_and_mounts() {
     let panel = |carried: &str| {
         let source = format!("component App\n  view\n    view navigationKey=\"k\" navigationBack=\"back\"\n      view role=\"tabpanel\"{carried}\n        text \"panel\"\n");
         contract::compile(&source).unwrap()
+    };
+    let shown = |s: &exact_core_plan::Session<'_>| {
+        let reader = s.reader();
+        (0..reader.len()).any(|i| reader.node_at(i).is_some_and(|n| n.text == "panel"))
     };
     let plain = panel("");
     assert!(!exact_core_plan::needs_columns(&plain));
@@ -405,14 +410,30 @@ fn a_tab_panel_without_a_carried_property_is_emitted_and_mounts() {
         ..exact_core_link::DYNAMIC.in_column(exact_core_plan::StyleColumn::Web)
     };
     let s = exact_core_plan::boot_selected(&plain, 7, Default::default(), "/", 0., links).unwrap();
-    let reader = s.reader();
-    assert!((0..reader.len()).any(|i| reader.node_at(i).is_some_and(|n| n.text == "panel")));
+    assert!(shown(&s));
     let carried = panel(" aria-busy=true");
     assert!(exact_core_plan::needs_columns(&carried));
     let missing = exact_core_link::admit(&carried).unwrap().missing;
+    assert!(missing.is_empty(), "{missing:?}");
+    let emitted = exact_core_link::emit(&carried).unwrap();
+    assert!(
+        emitted.contains("columns: Some(&exact_core_plan::TAB_COLUMNS)"),
+        "{emitted}"
+    );
+    let links = exact_core_link::DYNAMIC.in_column(exact_core_plan::StyleColumn::Web);
+    let s =
+        exact_core_plan::boot_selected(&carried, 7, Default::default(), "/", 0., links).unwrap();
+    assert!(shown(&s));
+    let unlinked = exact_core_plan::Links {
+        columns: Some(&exact_core_plan::COLUMNS),
+        ..links
+    };
+    let missing = unlinked.admit(&carried).unwrap().missing;
     let keys: Vec<_> = missing.keys().map(String::as_str).collect();
     assert_eq!(keys, ["navigation.tab-panel"]);
-    assert!(exact_core_link::emit(&carried).is_err());
+    assert!(
+        exact_core_plan::boot_selected(&carried, 7, Default::default(), "/", 0., unlinked).is_err()
+    );
 }
 
 #[test]

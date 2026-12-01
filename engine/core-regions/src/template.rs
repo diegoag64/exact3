@@ -588,3 +588,7 @@ impl Forest {
         Ok(())
     }
 }
+
+/// The panel link's render through a gate; generic, so only a product with the link holds it.
+#[path = "gated.rs"]
+pub mod gated;

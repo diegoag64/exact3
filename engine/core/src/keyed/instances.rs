@@ -179,3 +179,23 @@ fn drop_under<T>(map: &mut BTreeMap<String, T>, prefix: &str) {
         map.remove(&k);
     }
 }
+
+impl<V: Clone> Instances<V> {
+    /// A tab panel whose contents were made at `address`, its node's site. It is held as a
+    /// frame without locals, so it lasts while a render keeps the panel and goes with it.
+    pub fn make(&mut self, address: String) {
+        let frame = Rc::new(Frame {
+            region: None,
+            outer: Context::default(),
+            address: address.clone(),
+            value: None,
+            index: None,
+            locals: BTreeMap::new(),
+        });
+        self.frames.insert(address, frame);
+    }
+    /// Whether the contents of the tab panel at `address` were made.
+    pub fn made(&self, address: &str) -> bool {
+        self.frames.contains_key(address)
+    }
+}
