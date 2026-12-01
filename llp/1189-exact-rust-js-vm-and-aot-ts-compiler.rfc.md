@@ -1,10 +1,10 @@
 # LLP 1189: Exact's own JavaScript engine: a Rust register VM first, typed lowering onto the same bytecode later
 
 **Type:** RFC
-**Status:** Draft, 2026-11-29
+**Status:** Draft, 2026-11-29. Its measured state as of 2026-12-01 is recorded in LLP 1189.000 to 1189.004, and work on it is stopped.
 **Systems:** a new engine under `js/` (`js/vm-api`, `js/syntax`, `js/compile`, `js/vm`, `js/builtins/`, `js/bridge`, `js/conformance`, `js/bench`); the value seam (`js/value`); the native engine today (`js/hermes-sys`, `js/hermes`; LLP 1198); data modules (`data/`); the carrier (`engine/carrier`); the toolchain's bundler and bake (`toolchain/`)
 **Governs:** `js/vm-api/`, `js/vm/`, `js/builtins/core/`, `js/builtins/typed-arrays/`, `js/builtins/regexp/`, `js/builtins/bigint/`, `js/syntax/`, `js/compile/`, `js/bridge/`, `js/conformance/`, `js/bench/`, `js/test262/`, `js/vm-fixtures/`, `js/builtins/intl/`
-**Related:** LLP 1172.005 (E7, E11, E12, E14, E17, E19, E20, step 9, §5.1); LLP 1172.006 (E8, E12, step 13); LLP 1172.009 E12; LLP 1172.014 E7; LLP 1172.000 E19; LLP 1172.004; LLP 1172.024; LLP 1172.025 (A1, A2, A3); LLP 1177.010 (W1 to W10); LLP 1177.023 (D1, D5, §5.1, §5.2, §5.8); LLP 1185.002 (D4, Q3); LLP 1027.000; LLP 1027.002 D2; LLP 1027.008; LLP 1029; LLP 1115; P9, P11, P12, P13, P14, P15, P18, P19
+**Related:** LLP 1172.005 (E7, E11, E12, E14, E17, E19, E20, step 9, §5.1); LLP 1172.006 (E8, E12, step 13); LLP 1172.009 E12; LLP 1172.014 E7; LLP 1172.000 E19; LLP 1172.004; LLP 1172.024; LLP 1172.025 (A1, A2, A3); LLP 1177.010 (W1 to W10); LLP 1177.023 (D1, D5, §5.1, §5.2, §5.8); LLP 1185.002 (D4, Q3); LLP 1027.000; LLP 1027.002 D2; LLP 1027.008; LLP 1029; LLP 1115; P9, P11, P12, P13, P14, P15, P18, P19; LLP 1189.000 to 1189.004
 
 ## Properties
 
