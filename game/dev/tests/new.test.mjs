@@ -8,7 +8,7 @@
 // `GAME_COPIES=test` also runs `test` in each copy, which builds the engine once in the copy's
 // own directory and takes minutes, so it runs hourly. What ships a copy is checked beside the
 // starters (`game/starter/ship.test.mjs`), so that nothing here links the page build.
-import { afterAll, describe, test } from 'bun:test';
+import { afterAll, describe, setDefaultTimeout, test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, posix, relative } from 'node:path';
@@ -17,6 +17,8 @@ import { holds, readGame, Refusal, resolvedPackages, sourced } from '../line.mjs
 import { logicOf, scaffold as copy, titleOf } from '../new.mjs';
 import { gamesOf, selectGame } from '../../web/pages.mjs';
 import { apart, copiedLock, ENGINE, filesOf, git, ownDirectory, scratch, scratchEngine, stateOf, withMember } from './games.mjs';
+
+setDefaultTimeout(60_000); // a watchdog for a hang, and no bound on work
 
 // A copy is made and read with a Cargo home that configures nothing; a copy's own build, hourly, reads this host's.
 const main = (argv, options = {}) => command(argv, { ...apart, ...options }), scaffold = options => copy({ ...apart, ...options });

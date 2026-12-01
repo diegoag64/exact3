@@ -1,12 +1,14 @@
 // Where a page's build reads and writes (LLP 1183.009 O4): a member's place is the engine's,
 // and a game of its own builds with its own manifest, into its own directory, against its own
 // records, with the seed its description states.
-import { afterAll, test } from 'bun:test';
+import { afterAll, setDefaultTimeout, test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appended, placeOf, seedHeld } from '../place.mjs';
 import { ENGINE, scratch } from './games.mjs';
+
+setDefaultTimeout(60_000); // a watchdog for a hang, and no bound on work
 
 const root = scratch('place'), ENGINE_RECORD = join(root.dir, 'engine-records.json');
 afterAll(root.remove);

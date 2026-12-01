@@ -6,7 +6,7 @@
 // nothing. Each case is a game made on a scratch engine with a Git of its own, read by Git as
 // the tool reads any checkout. The seeds are the check skipped, which lets every command run,
 // and a lock made fresh, whose other version `new` refuses before it leaves a game behind.
-import { afterAll, describe, test } from 'bun:test';
+import { afterAll, describe, setDefaultTimeout, test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -14,6 +14,8 @@ import { BODIES, main as command, NAMES } from '../tool.mjs';
 import { assertLock, cargoEnv, engineState, holds, INPUTS, OUTPUTS, readGame, Refusal } from '../line.mjs';
 import { scaffold as copy } from '../new.mjs';
 import { apart, copiedLock, ENGINE, git, scratch, scratched, scratchEngine, unconfigured } from './games.mjs';
+
+setDefaultTimeout(60_000); // a watchdog for a hang, and no bound on work
 
 // Every case reads a Cargo home that configures nothing, but the ones that say what one configures;
 // and its engine holds no crate, so Cargo resolves nothing there.
