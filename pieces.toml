@@ -2643,6 +2643,8 @@ grow = [
     [373, "Supply text binding inputs, compile observation out of release, and measure layout from owned text."],
     [16, "Share the layout depth limit, honor block flow and signed alignment, and check release sampler storage."],
     [401, "Group children by their inherited style reads, encode selected font faces, and carry each schema property a plan sets as a column behind a link (LLP 1190 C4)."],
+    [5, "Keep optional wire sections in the pooled record and select its layout readers."],
+    [3, "Read a pooled button style when projecting its paint order."],
 ]
 
 [[piece]]
@@ -2674,6 +2676,11 @@ grow = [
     [92, "Select the current-time scheduling entry points from decoded send instructions."],
     [73, "Preserve committed delivery receipts, visit eligible mutations and retain the trapping expression."],
     [552, "Keep parsed literals on mounts, bind closed box and paint declarations in the session column, and link the carried columns with kinds generated from the schema and the tab panel refused; the admission table loses its refused rows (LLP 1190 C4)."],
+    [267, "Select the evaluator state and its mount, the column and style writers, and supported node property values."],
+    [101, "Refuse missing selection bits at admission and lower fixed cell padding and description-list margins."],
+    [20, "Visit every string in a closed domain, including identical conditional arms, while preserving style diagnostics."],
+    [145, "Check the layout, styles, data and wire bodies selected by a product and the numeric readers of semantic tags."],
+    [3, "Read typed control and destination property identifiers once when selecting a button frame."],
 ]
 
 # Shared rigid-body schemas, deterministic arithmetic and saved manifold maps.
@@ -2909,6 +2916,8 @@ grow = [
     [18, "Select the mutation work book required by the compiled send operands."],
     [28, "Emit the selected send and scheduler roots and exercise the queued product."],
     [462, "Select typed alternatives, ordered paint and metric operands in generated products."],
+    [34, "Emit the style, column and property selections and exercise their product entries."],
+    [7, "Emit the solver and physical-edge selections beside the driver and style entries."],
 ]
 
 [[piece]]
@@ -2957,6 +2966,10 @@ grow = [
     [32, "Render the recorded action and trap on host request."],
     [544, "Drive live input deadlines and verify every admitted send through refusal, exhaustion and retry."],
     [1290, "Compare mounted style operands, host witnesses and fresh sessions through edits, and read a carried disabled and focusable as node flags through the columns' link (LLP 1190 C4)."],
+    [185, "Select the product projection and publish invalid words and native alert roles at the scene boundary."],
+    [45, "Select the native alert projection from the role domain, project button paint order and exercise generated entries."],
+    [-2, "Use the same closed word domain for a tab or alert role."],
+    [30, "Build the paired product entries for theme and implied metric declarations."],
 ]
 
 [[piece]]
@@ -3073,7 +3086,9 @@ check = "cargo test --release -p exact-core-cost -- --test-threads=1"
 seeded = "cargo test --release -p exact-core-cost --test classes the_comparison_refuses_each_seeded_difference"
 interface = "engine/api/src/lib.rs"
 ceiling = 950
-grow = []
+grow = [
+    [9, "Build the measured product with the entry selected by its plan."],
+]
 
 [[piece]]
 path = "game/fixtures/wharf"

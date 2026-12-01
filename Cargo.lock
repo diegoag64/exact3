@@ -1110,6 +1110,7 @@ dependencies = [
  "exact-apple-session",
  "exact-core",
  "exact-core-eval",
+ "exact-core-fetch",
  "exact-core-layout",
  "exact-core-link",
  "exact-core-plan",

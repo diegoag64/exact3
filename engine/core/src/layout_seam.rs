@@ -354,6 +354,11 @@ impl LayoutOutput {
         self.text != Default::default() || self.relative || self.appearance != 0
     }
 }
+/// A product with a border-style declaration retains its painted sides.
+pub type BorderReader = fn(&ComputedStyle) -> crate::style_ir::BorderPaint;
+pub fn read_border(style: &ComputedStyle) -> crate::style_ir::BorderPaint {
+    style.border_paint()
+}
 mod inheritance;
 use inheritance::Subscribers;
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -413,9 +418,9 @@ impl LayoutRow {
             display: self.style.display,
         }
     }
-    fn extended(&self) -> Option<Extended> {
+    fn extended(&self, borders: Option<BorderReader>) -> Option<Extended> {
         let e = Extended {
-            border: self.style.border_paint(),
+            border: borders.map_or_else(Default::default, |read| read(&self.style)),
             scroll: self.scroll,
         };
         (e.bits() != 0).then_some(e)
@@ -502,7 +507,14 @@ impl LayoutSeam {
         self.rows.get(id).map(LayoutRow::output)
     }
     pub fn extended(&self, id: SlotId) -> Option<Extended> {
-        self.rows.get(id).and_then(LayoutRow::extended)
+        self.extended_with(id, Some(read_border))
+    }
+    pub(super) fn extended_with(
+        &self,
+        id: SlotId,
+        borders: Option<BorderReader>,
+    ) -> Option<Extended> {
+        self.rows.get(id)?.extended(borders)
     }
     pub fn style(&self, id: SlotId) -> Option<&ComputedStyle> {
         self.rows.get(id).map(|r| &r.style)

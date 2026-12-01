@@ -22,6 +22,9 @@ impl Text {
     pub fn try_string(&self) -> Result<String, CoreFault> {
         self.0.read(|s| owned_text(s))
     }
+    pub fn with_str<R>(&self, read: impl FnOnce(&str) -> R) -> R {
+        self.0.read(|s| read(s))
+    }
     pub fn starts_with(&self, prefix: &str) -> bool {
         self.0.read(|s| s.starts_with(prefix))
     }
@@ -56,8 +59,8 @@ impl fmt::Debug for Text {
 pub mod columns;
 #[path = "scene_delta_properties.rs"]
 mod properties;
+pub(crate) use properties::{Choice, PropertyStorage, PropertyWrite};
 pub use properties::{DisplayFields, Field, Operand, Properties, StringProperty};
-pub(crate) use properties::{PropertyStorage, PropertyWrite};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextNode {

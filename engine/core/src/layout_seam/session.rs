@@ -27,7 +27,17 @@ impl core::ops::Deref for TextSource {
 #[derive(Default)]
 pub(crate) struct LayoutLinks {
     pub(super) text: TextSource,
+    pub(crate) borders: Option<BorderReader>,
     pub(crate) driver: Option<Box<dyn LayoutDriver>>,
+}
+
+impl LayoutLinks {
+    pub(crate) fn with_borders(borders: Option<BorderReader>) -> Self {
+        Self {
+            borders,
+            ..Default::default()
+        }
+    }
 }
 
 /// Inputs consumed when booting a fresh layout session.
@@ -60,7 +70,10 @@ impl SessionInputs {
         })
     }
     pub fn session(self) -> CoreSession {
-        let mut result = CoreSession::new(self.id);
+        self.with_borders(Some(read_border))
+    }
+    pub fn with_borders(self, borders: Option<BorderReader>) -> CoreSession {
+        let mut result = CoreSession::with_borders(self.id, borders);
         result.layout.column = self.column;
         result.layout.body = self.body;
         result.layout_links.text.0 = self
@@ -96,7 +109,7 @@ impl CoreSession {
     /// The layout driver reported scrollport bounds on flush. A scroll reads only the settled row.
     pub fn scroll_port(&self, id: SlotId) -> Option<ScrollPort> {
         let output = self.layout.output(id)?;
-        Some(output.scroll_port(self.layout.extended(id)))
+        Some(output.scroll_port(self.layout.extended_with(id, self.layout_links.borders)))
     }
     /// A node's settled layout record, as the next revision would publish it.
     pub fn layout_output(&self, id: SlotId) -> Option<LayoutOutput> {
@@ -105,7 +118,7 @@ impl CoreSession {
     /// The border paint and scroll bounds settled beside a node's layout record, where it
     /// has either.
     pub fn layout_extended(&self, id: SlotId) -> Option<crate::layout_seam::Extended> {
-        self.layout.extended(id)
+        self.layout.extended_with(id, self.layout_links.borders)
     }
     pub fn layout_counters(&self) -> LayoutCounters {
         self.layout.counters()
