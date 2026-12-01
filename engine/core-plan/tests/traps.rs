@@ -44,7 +44,18 @@ fn both(
 ) -> [Result<Value, String>; 2] {
     let mut asm = Asm::new();
     body(&mut asm);
-    let code = asm.finish();
+    on_both(p, params, frames, asm.finish(), None)
+}
+/// As `both`, for assembled code. A body the core's evaluator has no step for is refused
+/// by its admission key. `stand_in` runs each instruction of its first opcode on the
+/// step of its second, in the core alone.
+fn on_both(
+    p: &Plan,
+    params: &[Value],
+    frames: &[vm::Frame],
+    code: Vec<u8>,
+    stand_in: Option<(Opcode, Opcode)>,
+) -> [Result<Value, String>; 2] {
     let strings = vm::intern(p);
     let env = vm::Env {
         demand: None,
@@ -72,9 +83,20 @@ fn both(
     let expected = vm::eval(&code, &env, &[])
         .map(|o| o.value)
         .map_err(|e| format!("{e:?}"));
-    let steps = exact_core_eval::lower(&code).unwrap();
-    let actual = exact_core_eval::run(&steps, p, &mut Inputs { params, frames })
-        .map_err(|e| format!("{e:?}"));
+    let actual = exact_core_eval::lower(&code)
+        .map_err(|key| format!("refused: {key}"))
+        .and_then(|mut steps| {
+            if let Some((replaced, with)) = stand_in {
+                let mut r = exact_plan::bytes::Reader::new(&code);
+                for step in &mut steps {
+                    if exact_core_eval::instruction(&mut r).unwrap().0 == replaced {
+                        step.run = exact_core_eval::handler(with).unwrap();
+                    }
+                }
+            }
+            exact_core_eval::run(&steps, p, &mut Inputs { params, frames })
+                .map_err(|e| format!("{e:?}"))
+        });
     [actual, expected]
 }
 fn compare(
@@ -344,4 +366,288 @@ fn ordering_conditions_and_option_branches_match_the_runner_at_the_faulting_byte
         .unwrap_err(),
         "UnwrapNone { pc: 1 }"
     );
+}
+
+/// Subtraction, remainder and the ordered comparisons, which this family draws.
+const FIVE: [Opcode; 5] = [Opcode::Sub, Opcode::Rem, Opcode::Lt, Opcode::Le, Opcode::Ge];
+/// The binary operators the family nests them with.
+const SIX: [Opcode; 6] = [
+    Opcode::Add,
+    Opcode::Mul,
+    Opcode::Div,
+    Opcode::Gt,
+    Opcode::Eq,
+    Opcode::Ne,
+];
+/// The zeros, an integer past 2^53, the smallest and largest magnitudes, NaN and the
+/// infinities.
+const NUMBERS: [f64; 13] = [
+    0.,
+    -0.,
+    1.,
+    -1.,
+    2.5,
+    -7.25,
+    5e-324,
+    f64::MAX,
+    f64::MIN,
+    9007199254740992.,
+    f64::NAN,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+];
+/// Strings whose order by UTF-16 code units is not their order by code point.
+const STRINGS: [&str; 7] = ["", "a", "ab", "B", "😀", "\u{e000}", "～"];
+
+/// A result with a number's bits, so the sign of a zero and the bits of a NaN take part.
+fn shown(result: &Result<Value, String>) -> String {
+    match result {
+        Ok(Value::Number(n)) => format!("number {:016x}", n.to_bits()),
+        other => format!("{other:?}"),
+    }
+}
+
+/// How a reading on the core, as the core retains it, agrees with the current engine's.
+#[derive(Debug, PartialEq)]
+enum Agreement {
+    Bits,
+    /// The one difference from the current engine the comparison admits (LLP 1190 C10):
+    /// the core holds one NaN, and the current engine's NaN, whose sign is the
+    /// processor's and the compiler's, agrees with it whatever its bits.
+    OneNan,
+    Differs,
+}
+
+fn agreement(core: &Result<Value, String>, current: &Result<Value, String>) -> Agreement {
+    let nan = |reading: &Result<Value, String>| match reading {
+        Ok(Value::Number(n)) if n.is_nan() => Some(n.to_bits()),
+        _ => None,
+    };
+    match (nan(core), nan(current)) {
+        (Some(exact_core_eval::ONE_NAN), Some(exact_core_eval::ONE_NAN)) => Agreement::Bits,
+        (Some(exact_core_eval::ONE_NAN), Some(_)) => Agreement::OneNan,
+        // The core holds another NaN, or a NaN where the current engine has none.
+        (Some(_), _) => Agreement::Differs,
+        _ if shown(core) == shown(current) => Agreement::Bits,
+        _ => Agreement::Differs,
+    }
+}
+
+/// The operator family on both VMs: its cases counted as equal, refused by the core's
+/// lowering, and differing, with the first differences. A case is one wire body over
+/// parameters: each of the five on every ordered pair of operands of every kind (a
+/// number, a string, a boolean, unit, an absent and a present option, a list and a
+/// record); on too few operands; nested on either side of each of the other six
+/// operators over number triples; and feeding a conditional. With a stand-in, only the
+/// cases of the opcode it replaces run. `retain` is how the core retains a reading; the
+/// fourth and fifth counts are the readings that agree by the one-NaN rule, and those on
+/// which the core holds a NaN.
+fn operator_family(
+    stand_in: Option<(Opcode, Opcode)>,
+    retain: fn(Value) -> Value,
+) -> ([usize; 5], Vec<String>) {
+    let p = plan();
+    let mut operands: Vec<_> = NUMBERS.into_iter().map(Value::Number).collect();
+    operands.extend(STRINGS.into_iter().map(Value::str));
+    operands.extend([
+        Value::Bool(false),
+        Value::Bool(true),
+        Value::Unit,
+        Value::NONE,
+        Value::some(Value::Number(1.)),
+        Value::list(vec![Value::Number(1.)]),
+        Value::record(vec![Value::Number(1.)]),
+    ]);
+    let mut tally = [0; 5];
+    let mut first = Vec::new();
+    let mut case = |name: String, params: &[Value], body: &dyn Fn(&mut Asm)| {
+        let mut asm = Asm::new();
+        body(&mut asm);
+        let [core, runner] = on_both(&p, params, &[], asm.finish(), stand_in);
+        let core = core.map(retain);
+        let agreement = agreement(&core, &runner);
+        let class = match &core {
+            Err(refusal) if refusal.starts_with("refused: opcode.") => 1,
+            _ if agreement == Agreement::Differs => 2,
+            _ => 0,
+        };
+        tally[class] += 1;
+        tally[3] += usize::from(agreement == Agreement::OneNan);
+        tally[4] += usize::from(matches!(&core, Ok(Value::Number(n)) if n.is_nan()));
+        if class == 2 && first.len() < 8 {
+            first.push(format!(
+                "{name}: core {}, runner {}",
+                shown(&core),
+                shown(&runner)
+            ));
+        }
+    };
+    for op in FIVE {
+        if stand_in.is_some_and(|(replaced, _)| replaced != op) {
+            continue;
+        }
+        for left in &operands {
+            for right in &operands {
+                let params = [left.clone(), right.clone()];
+                case(format!("{left:?} {op:?} {right:?}"), &params, &|a| {
+                    a.load_param(0).load_param(1).simple(op);
+                });
+                case(format!("{left:?} {op:?} {right:?} ?"), &params, &|a| {
+                    let (otherwise, end) = (a.label(), a.label());
+                    a.load_param(0).load_param(1).simple(op);
+                    a.jump_if_false(otherwise).load_param(0).jump(end);
+                    a.place(otherwise).load_param(1).place(end);
+                });
+            }
+        }
+        for count in 0..2 {
+            case(format!("{op:?} of {count}"), &[], &|a| {
+                for _ in 0..count {
+                    a.number(1.);
+                }
+                a.simple(op);
+            });
+        }
+        let nested = [0, 1, 2, 5, 10, 11, 12].map(|at| NUMBERS[at]);
+        for outer in SIX {
+            for a in nested {
+                for b in nested {
+                    for c in nested {
+                        let params = [a, b, c].map(Value::Number);
+                        case(format!("({a} {op:?} {b}) {outer:?} {c}"), &params, &|asm| {
+                            asm.load_param(0).load_param(1).simple(op);
+                            asm.load_param(2).simple(outer);
+                        });
+                        case(format!("{c} {outer:?} ({a} {op:?} {b})"), &params, &|asm| {
+                            asm.load_param(2).load_param(0).load_param(1);
+                            asm.simple(op).simple(outer);
+                        });
+                    }
+                }
+            }
+        }
+    }
+    (tally, first)
+}
+
+/// The family's size: the cases on each side of the comparison.
+const OPERATOR_CASES: usize = 5 * (2 * 27 * 27 + 2 + 6 * 2 * 7 * 7 * 7);
+/// The cases whose reading is a NaN.
+const OPERATOR_NANS: usize = 2_759;
+
+/// Each of the five agrees with the runner's VM in every case of the family, value or
+/// trap, at the faulting byte.
+#[test]
+fn subtraction_remainder_and_ordering_match_the_runner_in_every_case() {
+    let (tally, first) = operator_family(None, exact_core_eval::one_nan);
+    let [equal, refused, differing, by_rule, nans] = tally;
+    println!("operator family: {equal} equal, {refused} refused and {differing} differing of {OPERATOR_CASES}; {nans} readings hold a NaN, {by_rule} of them agree by the one-NaN rule");
+    assert_eq!(
+        [equal, refused, differing],
+        [OPERATOR_CASES, 0, 0],
+        "{first:?}"
+    );
+    // How many readings use the rule is the build's: the current engine's NaN has the
+    // sign its processor and compiler give it. The readings that hold a NaN are fixed.
+    assert_eq!(nans, OPERATOR_NANS);
+    assert!(by_rule <= nans);
+    // The rule itself, so that the two VMs cannot move together: the sign of a zero
+    // difference and of a remainder, a remainder by zero and by an infinity, a NaN
+    // unordered, and UTF-16 order where code-point order is the reverse.
+    let p = plan();
+    let number = |op, a: f64, b: f64| {
+        let [core, runner] = both(&p, &[Value::Number(a), Value::Number(b)], &[], |asm| {
+            asm.load_param(0).load_param(1).simple(op);
+        });
+        let core = core.map(exact_core_eval::one_nan);
+        assert_ne!(agreement(&core, &runner), Agreement::Differs);
+        match core.unwrap() {
+            Value::Number(n) => format!("{n:?}"),
+            other => format!("{other:?}"),
+        }
+    };
+    for (op, a, b, want) in [
+        (Opcode::Sub, -0., 0., "-0.0"),
+        (Opcode::Sub, 0., 0., "0.0"),
+        (Opcode::Sub, f64::INFINITY, f64::INFINITY, "NaN"),
+        (Opcode::Sub, 0.1, 0.3, "-0.19999999999999998"),
+        (Opcode::Rem, -7.5, 2., "-1.5"),
+        (Opcode::Rem, 7.5, -2., "1.5"),
+        (Opcode::Rem, -4., 2., "-0.0"),
+        (Opcode::Rem, 5., 0., "NaN"),
+        (Opcode::Rem, f64::INFINITY, 2., "NaN"),
+        (Opcode::Rem, 5., f64::NEG_INFINITY, "5.0"),
+        (Opcode::Rem, 1e300, 7., "1.0"),
+        (Opcode::Lt, -0., 0., "Bool(false)"),
+        (Opcode::Le, -0., 0., "Bool(true)"),
+        (Opcode::Ge, 0., -0., "Bool(true)"),
+        (Opcode::Lt, f64::NAN, 1., "Bool(false)"),
+        (Opcode::Le, f64::NAN, f64::NAN, "Bool(false)"),
+        (Opcode::Ge, 1., f64::NAN, "Bool(false)"),
+        (Opcode::Lt, f64::NEG_INFINITY, f64::MIN, "Bool(true)"),
+        (Opcode::Ge, f64::INFINITY, f64::MAX, "Bool(true)"),
+    ] {
+        assert_eq!(number(op, a, b), want, "{a:?} {op:?} {b:?}");
+    }
+    for (op, a, b, want) in [
+        (Opcode::Lt, "😀", "\u{e000}", true),
+        (Opcode::Ge, "😀", "\u{e000}", false),
+        (Opcode::Le, "a", "ab", true),
+        (Opcode::Le, "ab", "ab", true),
+        (Opcode::Lt, "ab", "ab", false),
+        (Opcode::Ge, "", "", true),
+        (Opcode::Lt, "B", "a", true),
+    ] {
+        let v = compare(&p, &[Value::str(a), Value::str(b)], &[], |asm| {
+            asm.load_param(0).load_param(1).simple(op);
+        });
+        assert_eq!(v.unwrap(), Value::Bool(want), "{a:?} {op:?} {b:?}");
+    }
+    for (op, operands) in [(Opcode::Sub, 1), (Opcode::Rem, 2), (Opcode::Ge, 2)] {
+        let failure = compare(&p, &[], &[], |asm| {
+            for _ in 0..operands {
+                asm.simple(Opcode::Unit);
+            }
+            asm.simple(op);
+        });
+        let want = match operands {
+            1 => "StackUnderflow { pc: 1 }".to_string(),
+            _ => format!("TypeMismatch {{ pc: 2, op: {op:?} }}"),
+        };
+        assert_eq!(failure.unwrap_err(), want);
+    }
+}
+
+/// Seeds: each of the five on the step of each other binary operator. The family counts a
+/// difference for every one, so no step of the eleven passes for another of the five.
+#[test]
+fn an_operator_on_the_step_of_another_is_refused() {
+    let mut refused = 0;
+    for replaced in FIVE {
+        for with in FIVE.into_iter().chain(SIX) {
+            if with == replaced {
+                continue;
+            }
+            let (tally, _) = operator_family(Some((replaced, with)), exact_core_eval::one_nan);
+            assert_eq!(tally[1], 0, "{replaced:?} must lower");
+            assert!(tally[2] > 0, "{with:?}'s step passes for {replaced:?}'s");
+            refused += 1;
+        }
+    }
+    println!("operator seeds: {refused} refused");
+    assert_eq!(refused, 50);
+}
+
+/// Seed: a core that kept the sign a NaN was computed with. The comparison counts a
+/// difference for every reading that holds a NaN, so the rule admits the one NaN alone.
+#[test]
+fn a_core_that_keeps_another_nan_is_refused() {
+    let signed = |value| match value {
+        Value::Number(n) if n.is_nan() => {
+            Value::Number(f64::from_bits(exact_core_eval::ONE_NAN | 1 << 63))
+        }
+        value => value,
+    };
+    let (tally, _) = operator_family(None, signed);
+    assert_eq!((tally[2], tally[3]), (OPERATOR_NANS, 0));
 }

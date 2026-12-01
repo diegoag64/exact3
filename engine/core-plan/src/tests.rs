@@ -11,31 +11,33 @@ fn hello() -> Plan {
 fn seeded_opcode_claim_is_refused_by_translation() {
     let mut p = hello();
     let start = p.code.len();
+    // An opcode the evaluator has no step for, over no operands.
     p.code
         .to_mut()
-        .extend([Opcode::Sub as u8, Opcode::Return as u8]);
+        .extend([Opcode::NativeProps as u8, 0, 0, 0, 0, Opcode::Return as u8]);
     p.bindings.to_mut()[0].expr = Code {
         offset: start as u32,
-        len: 2,
+        len: 6,
     };
     let plan = Plan::decode(&p.encode()).unwrap();
     let report = admit(&plan).unwrap();
-    assert_eq!(report.missing, Counts::from([("opcode.Sub".into(), 1)]));
-    let claimed = |key: &str| {
-        if key == "opcode.Sub" {
-            Some(Lower::Literal)
-        } else {
-            support::lookup(key)
-        }
+    assert_eq!(
+        report.missing,
+        Counts::from([("opcode.NativeProps".into(), 1)])
+    );
+    // Links that claim the opcode: admission accepts an opcode by the links' names.
+    let claimed = Links {
+        opcodes: |name| name == "NativeProps" || exact_core_eval::supports(name),
+        ..DYNAMIC
     };
     assert!(inspect(
         &plan,
-        claimed,
+        support::lookup,
         &mut code::Scan::default(),
         Links {
             styles: None,
             regions: None,
-            ..DYNAMIC
+            ..claimed
         }
     )
     .unwrap()
@@ -44,12 +46,12 @@ fn seeded_opcode_claim_is_refused_by_translation() {
     let reason = translate::with_support(
         &plan,
         Constraints::new(640, 640),
-        claimed,
+        support::lookup,
         &mut code::Scan::default(),
-        DYNAMIC,
+        claimed,
     )
     .unwrap_err();
-    assert_eq!(reason, "translation lacks opcode.Sub");
+    assert_eq!(reason, "translation lacks opcode.NativeProps");
     println!("{reason}");
 }
 
@@ -125,7 +127,11 @@ fn schema_entries_have_one_disposition_and_no_stale_positive_rows() {
     }
     let mut classified = Admission::default();
     for k in &keys {
-        classified.count(k.clone(), 1, support::lookup(&k).is_some());
+        let supported = match k.strip_prefix("opcode.") {
+            Some(name) => (DYNAMIC.opcodes)(name),
+            None => support::lookup(k).is_some(),
+        };
+        classified.count(k.clone(), 1, supported);
     }
     let mut positive = BTreeSet::new();
     for &(key, _) in support::SUPPORT {

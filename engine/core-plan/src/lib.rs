@@ -122,6 +122,11 @@ pub struct Links {
     /// The plan sets a property whose words select layout, publication or secure input.
     pub property_mask: u16,
     pub body: BodyLink,
+    /// The opcode names admission accepts: the evaluator's own table where admission is
+    /// dynamic. A product passes every name and links no table: its bodies are selected
+    /// from its own plan's instructions, and an instruction of another plan is in a body
+    /// its links do not hold, which is refused whole.
+    pub opcodes: fn(&str) -> bool,
     /// The session's layout driver over the solvers of LLP 1186: present exactly when the
     /// plan has a node or a region, and built from the solvers the plan's boxes use.
     pub layout: Option<exact_core::layout_seam::LayoutDriverFactory>,
@@ -532,17 +537,14 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
     let mut a = Admission::default();
     let sources = DATA.then(|| Sources::new(p));
     let viewport = links.data.and_then(|data| data.viewport);
-    let mut mapped = |key: String, n| {
-        let supported = lookup(&key).is_some()
-            || (DATA && support::MUTATION_WORK.contains(&key.as_str()))
-            || (DATA
-                && viewport.is_some()
-                && matches!(
-                    key.as_str(),
-                    "resource.exactViewport" | "completion.exactViewport"
-                ));
-        a.count(key, n, supported);
+    let mut rows = Rows {
+        admission: &mut a,
+        lookup: &lookup,
+        opcodes: links.opcodes,
+        work: DATA,
+        viewport: DATA && viewport.is_some(),
     };
+    let mut mapped = |key: String, n| rows.count(key, n);
     if (!DATA || links.data.is_none()) && needs_data(p) {
         mapped("resources.unlinked".into(), 1);
     }
@@ -1209,7 +1211,9 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
     {
         a.count("fetches.failure-unlinked".into(), 1, false);
     }
-    if (SELECT & STATEFUL == 0 || links.product.is_some()) && needs_session(p, &a.used) {
+    if (SELECT & STATEFUL == 0 || links.product.is_some())
+        && needs_session(p, &a.used, links.opcodes)
+    {
         if SELECT & STATEFUL == 0 {
             a.count("evaluator.unlinked".into(), 1, false);
         } else if links.product.is_some() && a.missing.is_empty() {
@@ -1221,6 +1225,38 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
         }
     }
     Ok(a)
+}
+
+/// What admission counts a key against: the table's rows and the links' opcode names.
+struct Rows<'a, L> {
+    admission: &'a mut Admission,
+    lookup: &'a L,
+    opcodes: fn(&str) -> bool,
+    /// The mutation work book's keys have rows.
+    work: bool,
+    /// The viewport's resource and completion have rows.
+    viewport: bool,
+}
+
+impl<L: Fn(&str) -> Option<Lower>> Rows<'_, L> {
+    /// An instruction's opcode is admitted by the links' names, any other key by its
+    /// row. One call for each key, so that no call site holds a copy of the rule.
+    #[inline(never)]
+    fn count(&mut self, key: String, n: usize) {
+        let supported = match key.strip_prefix("opcode.") {
+            Some(name) => (self.opcodes)(name),
+            None => {
+                (self.lookup)(&key).is_some()
+                    || (self.work && support::MUTATION_WORK.contains(&key.as_str()))
+                    || (self.viewport
+                        && matches!(
+                            key.as_str(),
+                            "resource.exactViewport" | "completion.exactViewport"
+                        ))
+            }
+        };
+        self.admission.count(key, n, supported);
+    }
 }
 
 struct Sources<'a>(BTreeMap<&'a str, &'static str>);
@@ -1288,6 +1324,7 @@ mod dynamic_style;
 #[cfg(test)]
 const DYNAMIC: Links = Links {
     product: None,
+    opcodes: exact_core_eval::supports,
     property_mask: PROPERTY_WORDS | LISTS,
     style_column: Some(StyleColumn::Web),
     layout: Some(exact_core_layout::driver_all_without_inline),

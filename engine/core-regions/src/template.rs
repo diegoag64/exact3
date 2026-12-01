@@ -7,7 +7,7 @@ use exact_core::keyed::{
 };
 use exact_core::{layout_seam::LayoutKind, scene_delta::Field};
 use exact_core_eval::{run, ReadSite, Scope, Step, Trap};
-use exact_plan::{BindingsId, NodesId, Plan, RegionKind, SlotsId, Value};
+use exact_plan::{BindingsId, NodesId, Opcode, Plan, RegionKind, SlotsId, Value};
 
 type Body = Vec<Step>;
 pub struct Template {
@@ -238,7 +238,18 @@ impl Template {
             .regions
             .iter()
             .map(|r| {
+                // A settled slot or derive, read whole, holds no number that is not finite.
+                let held = match *p.code(r.subject) {
+                    [load, a, b, c, d, end] if end == Opcode::Return as u8 => {
+                        let id = u32::from_le_bytes([a, b, c, d]);
+                        load == Opcode::LoadSlot as u8
+                            || (load == Opcode::LoadDerive as u8
+                                && p.derives.get(id as usize).is_some_and(|d| !d.unsettled))
+                    }
+                    _ => false,
+                };
                 Ok(Region {
+                    computed: !held,
                     subject: lower(p.code(r.subject))?,
                     key: (r.kind == RegionKind::Each)
                         .then(|| lower(p.code(r.key)))
@@ -326,10 +337,11 @@ impl Forest {
                 || {
                     for (slot, body) in &self.initializers[next] {
                         let value = exact_core_eval::run(body, p, frame)?;
-                        if !value.conforms(p, p.slot(*slot).ty) {
-                            return Err(Trap::TypeMismatch {
-                                pc: 0,
-                                op: exact_plan::Opcode::Return,
+                        let ty = p.slot(*slot).ty;
+                        if !value.conforms(p, ty) {
+                            return Err(Trap::SlotValue {
+                                slot: slot.0 as usize,
+                                typed: value.typed(p, ty),
                             });
                         }
                         frame.initializing.insert(slot.0, value);
@@ -509,9 +521,11 @@ impl Forest {
                                 let value = if field.unsets_on_refusal() {
                                     super::text(body, p, scope, budget)
                                 } else {
+                                    // The row caches the field as it is published: its
+                                    // NaNs are the one NaN (LLP 1190 C10).
                                     run(body, p, scope).and_then(|v| {
                                         budget.charge(v.text_len(), body)?;
-                                        Ok(Some(v))
+                                        Ok(Some(exact_core_eval::one_nan(v)))
                                     })
                                 };
                                 value.map_err(|e| e.at(ReadSite::Binding(*id)))

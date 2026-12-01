@@ -1006,6 +1006,34 @@ fn eager_list_offsets_follow_the_contents_at_a_collapsed_cross_size_and_visible_
     }
 }
 
+/// A list whose key subtracts and whose rows read remainder and each ordered comparison
+/// publishes, scrolls and takes an appended row alike on both engines. Mounted whole, a
+/// row shows a child by each comparison; a windowed row holds no conditional region
+/// (`list.row-regions`), so its text and label are chosen by them.
+#[test]
+fn a_list_keyed_and_shown_by_subtraction_remainder_and_ordering_agrees() {
+    use ScrollMotion::{End, Start};
+    let inputs = [
+        Input::Scroll(End),
+        Input::Edit("more"),
+        Input::Scroll(End),
+        Input::Scroll(Start),
+    ];
+    let items: Vec<String> = (0..8).map(|n| format!("Item(n={n})")).collect();
+    let whole = format!("          view height={ROW} testId=`row-${{item.n}}`\n            if item.n >= 2\n              view height=6 width=6 testId=`from-two-${{item.n}}`\n            if item.n % 3 < 1\n              view height=6 width=6 testId=`third-${{item.n}}`\n            if item.n <= 4\n              view height=6 width=6 testId=`to-four-${{item.n}}`\n");
+    let windowed = format!("          text (item.n >= 2 ? \"shown\" : \"low\") height={ROW} testId=`row-${{item.n}}` aria-label=(item.n % 3 < 1 ? \"third\" : item.n <= 4 ? \"to four\" : \"past\")\n");
+    for (mode, rows) in [
+        ("", whole),
+        (" virtualized=true estimated-item-height=24", windowed),
+    ] {
+        let source = format!(
+            "shape Item\n  n: number\n\ncomponent App\n  state items = [{}]\n  action more\n    items = items.concat([Item(n=items.length)])\n  view\n    column\n      list appearance=\"none\"{mode} height={PORT} width=120 testId=\"list\"\n        for item, i in items key=(i - 1)\n{rows}      button aria-label=\"edit\" height=24 testId=\"more\" press=more\n",
+            items.join(", ")
+        );
+        compare(&source, &inputs).unwrap_or_else(|why| panic!("{mode:?}: {why}\n{source}"));
+    }
+}
+
 #[path = "lists/edges.rs"]
 mod edges;
 #[path = "lists/family.rs"]

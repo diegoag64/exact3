@@ -6,6 +6,9 @@ use exact_plan::{Plan, Value};
 struct Region {
     subject: Vec<Step>,
     key: Option<Vec<Step>>,
+    /// The subject is computed in place, where no slot or derive has refused a number
+    /// that is not finite: its NaNs are made the one NaN before its items are retained.
+    computed: bool,
 }
 pub use exact_core::keyed::text::{attach, find, role, views};
 pub type Row = exact_core::keyed::text::Row<Value>;
@@ -144,6 +147,15 @@ fn text(
     Ok(Some(value))
 }
 impl Region {
+    /// The subject as its items and payload are retained (LLP 1190 C10).
+    fn subject(&self, p: &Plan, scope: &mut dyn Scope) -> Result<Value, Trap> {
+        let subject = run(&self.subject, p, scope)?;
+        Ok(if self.computed {
+            exact_core_eval::one_nan(subject)
+        } else {
+            subject
+        })
+    }
     fn visit(
         &self,
         p: &Plan,
@@ -152,7 +164,7 @@ impl Region {
         budget: &mut Budget,
         mut emit: impl FnMut(usize, String, &mut Item<'_>, &mut Budget) -> Result<(), Trap>,
     ) -> Result<(), Trap> {
-        let subject = run(&self.subject, p, scope)?;
+        let subject = self.subject(p, scope)?;
         let mismatch = Trap::TypeMismatch {
             pc: self.subject.last().map_or(0, |s| s.pc),
             op: Opcode::Return,
@@ -182,7 +194,10 @@ impl Region {
         let Value::List(items) = subject else {
             return Err(mismatch);
         };
+        // Every key is validated before any row is initialized, as the kept rows and the
+        // current engine validate them: a later row's refused key is the turn's refusal.
         let mut repeats = BTreeMap::new();
+        let mut identities = Vec::with_capacity(items.len());
         for (index, value) in items.iter().enumerate() {
             let mut frame = Item {
                 region: Some(region),
@@ -192,7 +207,17 @@ impl Region {
                 context: Default::default(),
                 initializing: BTreeMap::new(),
             };
-            let (identity, _) = self.identity(key, p, &mut frame, &mut repeats, budget)?;
+            identities.push(self.identity(key, p, &mut frame, &mut repeats, budget)?.0);
+        }
+        for ((index, value), identity) in items.iter().enumerate().zip(identities) {
+            let mut frame = Item {
+                region: Some(region),
+                value: Some(value),
+                index: Some(index),
+                outer: scope,
+                context: Default::default(),
+                initializing: BTreeMap::new(),
+            };
             emit(0, identity, &mut frame, budget)?;
         }
         Ok(())
@@ -237,7 +262,7 @@ impl Region {
         kept: &dyn template::Kept,
         mut each: impl FnMut(usize, String, Value, &Value, usize, bool) -> Result<(), Trap>,
     ) -> Result<usize, Trap> {
-        let subject = run(&self.subject, p, scope)?;
+        let subject = self.subject(p, scope)?;
         let mismatch = Trap::TypeMismatch {
             pc: self.subject.last().map_or(0, |s| s.pc),
             op: Opcode::Return,

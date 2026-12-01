@@ -84,7 +84,7 @@ pub fn steps() -> Vec<(String, Step)> {
 /// that needs no session links no evaluator, and no step reads its literals: it uses none.
 pub fn used(plan: &Plan) -> BTreeSet<Step> {
     let admission = exact_core_link::admit(plan).unwrap();
-    if !exact_core_plan::needs_session(plan, &admission.used) {
+    if !exact_core_plan::needs_session(plan, &admission.used, exact_core_eval::supports) {
         return BTreeSet::new();
     }
     let selections = selections();

@@ -61,3 +61,17 @@ impl<A, E, T> ActionFault<A, E, T> {
         }
     }
 }
+
+/// The core's one NaN: quiet, with a clear sign and no payload, as the reference has one
+/// (LLP 1190 C10). The processor and the compiler choose the bits of a NaN a step
+/// computes; a number is made this where it is retained or encoded, not by the step.
+pub const ONE_NAN: u64 = 0x7ff8_0000_0000_0000;
+
+/// A number's bits as the core retains and encodes them.
+pub fn held_bits(n: f64) -> u64 {
+    if n.is_nan() {
+        ONE_NAN
+    } else {
+        n.to_bits()
+    }
+}

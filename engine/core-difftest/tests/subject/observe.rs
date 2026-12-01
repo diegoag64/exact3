@@ -52,6 +52,11 @@ fn refusal(
         ActionError::NonFiniteValue { .. } if records.is_empty() => {
             "# refused: an argument of the wrong type".into()
         }
+        // A row's initializer is refused by its region, where a write is a type fault.
+        ActionError::NonFiniteValue { name } if matches!(records, [record] if record.refusal == Some(exact_core::RefusalCause::Fault(exact_core::CoreFault::InvalidPlan))) =>
+        {
+            format!("# refused: slot `{name}` initialized with a number that is not finite")
+        }
         ActionError::Trap(Trap::Reader { cause, .. }) => {
             refusal(ActionError::Trap(*cause), records)
         }
@@ -134,8 +139,10 @@ pub fn observe(plan: &Plan, case: &Case, seed: Seed) -> Observation {
         Err(cause) => {
             out.lines.push("outcome refused".into());
             // A boot refusal the core states in the reference's terms.
-            let stated = cause.starts_with("derive `")
-                && cause.ends_with("holds a number that is not finite");
+            let stated = (cause.starts_with("derive `")
+                && cause.ends_with("holds a number that is not finite"))
+                || (cause.starts_with("slot `")
+                    && cause.ends_with("initialized with a number that is not finite"));
             let mark = if stated { "# refused:" } else { "#!" };
             out.lines.push(format!("{mark} {cause}"));
             return out;
@@ -193,6 +200,8 @@ pub fn observe(plan: &Plan, case: &Case, seed: Seed) -> Observation {
                         use exact_core_plan::ActionError;
                         use exact_core_regions::mounted::EventError;
                         let before = session.core().outcomes().len();
+                        // Read before the turn: a handler may remove the node it is on.
+                        let bound = session.handler(id, kind);
                         let result = session.dispatch_at(
                             id,
                             kind,
@@ -202,7 +211,7 @@ pub fn observe(plan: &Plan, case: &Case, seed: Seed) -> Observation {
                         argument_refusal =
                             matches!(result, Err(ActionError::Event(EventError::Argument(_))));
                         if argument_refusal || !matches!(result, Err(ActionError::Event(_))) {
-                            handler = session.handler(id, kind);
+                            handler = bound;
                         }
                         result.map(drop).map_err(|e| match e {
                             ActionError::Event(EventError::MissingHandler(missing)) => {

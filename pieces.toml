@@ -2673,7 +2673,9 @@ seeded = "cargo test -p exact-core --test slot_identity seeded_invalid_opcode"
 interface = "engine/api"
 # An adapter will implement this boundary. The probes compile against CoreSession today. Seeds are kept as tests.
 ceiling = 3000
-grow = []
+grow = [
+    [14, "Name the one NaN a retained or encoded number holds."],
+]
 
 [[piece]]
 path = "engine/core"
@@ -2750,6 +2752,9 @@ grow = [
     [80, "Journal keyed row changes and refuse row and port geometry that changes the measured scroll range."],
     [-14, "Share the enclosing-site walk when checking static and repeated row content."],
     [41, "Prove paint order for contained windows, name row image and indefinite flex percentage refusals, and share the fixed cross-size reading."],
+    [47, "Report a row slot's refused value as a root slot's write is, and admit an opcode by the links' names."],
+    [9, "Count each key by one rule that no call site copies."],
+    [12, "Say whether the mounted region's rows are kept, and read the fields a row caches."],
 ]
 
 # Shared rigid-body schemas, deterministic arithmetic and saved manifold maps.
@@ -2873,6 +2878,8 @@ grow = [
     [55, "Carry the plan expression and instruction offset through a reader refusal."],
     [14, "Carry a selected region’s named input constraint and repair through a reader trap."],
     [7, "Share numeric and string ordering for a page threshold and store input repairs in one message."],
+    [40, "Evaluate subtraction, remainder and the ordered comparisons."],
+    [42, "Name the slot a row's initializer leaves a refused value in, and hold one NaN in a retained value."],
 ]
 
 [[piece]]
@@ -2893,6 +2900,8 @@ grow = [
     [18, "Mount option arms and retain their lexical payloads across updates."],
     [-5, "Leave the independent mixed generation check to plan admission."],
     [10, "Retain the originating region or binding through nested evaluation."],
+    [24, "Split a row slot's refused value by its kind, and hold one NaN in a computed subject."],
+    [15, "Read a region's keys before its rows, and hold one NaN in the field a row caches."],
 ]
 
 [[piece]]
@@ -2911,6 +2920,8 @@ grow = [
     [8, "A seeded product links one function of the solvers' interface that the state plan does not use."],
     [3, "Generate the list mask and select the keyed window of a virtualized product."],
     [3, "Select window membership alongside the carried property mask."],
+    [17, "Emit the opcode names a product's own plan uses as its admission predicate."],
+    [-14, "A product names no opcode: its bodies are its admission of instructions."],
 ]
 
 [[piece]]

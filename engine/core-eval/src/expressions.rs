@@ -193,30 +193,7 @@ pub fn list(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
 }
 
 pub fn greater(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-    ordered(f, s, Opcode::Gt)
-}
-
-pub fn less(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-    ordered(f, s, Opcode::Lt)
-}
-
-fn ordered(f: &mut Frame<'_>, s: &Step, op: Opcode) -> Result<(), Trap> {
-    let right = f.pop(s.pc)?;
-    let left = f.pop(s.pc)?;
-    let order = match (&left, &right) {
-        (Value::Number(a), Value::Number(b)) => a.partial_cmp(b),
-        _ => Some(strings::order(
-            left.as_str().ok_or(s.mismatch(op))?,
-            right.as_str().ok_or(s.mismatch(op))?,
-        )),
-    };
-    let expected = if op == Opcode::Lt {
-        std::cmp::Ordering::Less
-    } else {
-        std::cmp::Ordering::Greater
-    };
-    f.stack.push(Value::Bool(order == Some(expected)));
-    Ok(())
+    ordered(f, s, Opcode::Gt, f64::gt, std::cmp::Ordering::is_gt)
 }
 pub fn not(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     let Value::Bool(value) = f.pop(s.pc)? else {
@@ -243,4 +220,44 @@ pub fn unwrap(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     };
     f.stack.push(value);
     Ok(())
+}
+/// IEEE subtraction, as the current engine and the reference subtract.
+pub fn sub(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+    arithmetic(f, s, Opcode::Sub, |a, b| a - b)
+}
+/// The remainder of C's `fmod`, exact and with the dividend's sign: a zero divisor or an
+/// infinite dividend gives NaN, which the state and argument boundaries refuse as
+/// non-finite.
+pub fn rem(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+    arithmetic(f, s, Opcode::Rem, |a, b| a % b)
+}
+/// Two numbers by IEEE order, where every test of a NaN is false, or two strings by
+/// UTF-16 code units, as `greater` orders them; any other pair is a type mismatch.
+fn ordered(
+    f: &mut Frame<'_>,
+    s: &Step,
+    op: Opcode,
+    numbers: fn(&f64, &f64) -> bool,
+    texts: fn(std::cmp::Ordering) -> bool,
+) -> Result<(), Trap> {
+    let right = f.pop(s.pc)?;
+    let left = f.pop(s.pc)?;
+    let holds = match (&left, &right) {
+        (Value::Number(a), Value::Number(b)) => numbers(a, b),
+        _ => texts(strings::order(
+            left.as_str().ok_or(s.mismatch(op))?,
+            right.as_str().ok_or(s.mismatch(op))?,
+        )),
+    };
+    f.stack.push(Value::Bool(holds));
+    Ok(())
+}
+pub fn less(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+    ordered(f, s, Opcode::Lt, f64::lt, std::cmp::Ordering::is_lt)
+}
+pub fn at_most(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+    ordered(f, s, Opcode::Le, f64::le, std::cmp::Ordering::is_le)
+}
+pub fn at_least(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+    ordered(f, s, Opcode::Ge, f64::ge, std::cmp::Ordering::is_ge)
 }

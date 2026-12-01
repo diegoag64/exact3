@@ -1310,6 +1310,12 @@ fn the_source_and_router_free_engine_product_links_neither_family() {
     };
     let hello = product_in("exact-core-engine", "adapter_hello", &[]);
     report("engine hello", &hello);
+    // A product names no opcode: the evaluator's table of names is not in it.
+    assert_eq!(
+        hello.family(&["exact_core_eval", "supports"]),
+        0,
+        "engine hello holds the evaluator's opcode names"
+    );
     assert_eq!(column_types(&hello), 0, "engine hello holds column types");
     assert_eq!(
         state_drop(&hello),

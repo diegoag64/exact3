@@ -32,6 +32,10 @@ component App
 
 #[path = "fixtures/corpus.rs"]
 mod corpus;
+#[path = "fixtures/operators.rs"]
+mod operators;
+#[path = "../../core-plan/tests/fixtures/row_slots.rs"]
+mod row_slots;
 
 #[allow(dead_code)]
 pub fn oracle_programs() -> (tempfile::TempDir, Vec<(String, Case)>) {
@@ -166,6 +170,16 @@ fn programs(root: &Path) -> Vec<(String, Scripted)> {
         .to_vec();
     programs.push(("regions".into(), scripted(owner)));
     programs.extend(action_programs().map(|c| ("generated/actions".into(), scripted(c))));
+    for (name, source, events) in operators::cases() {
+        let mut case = fixture(&name, &source);
+        case.events = events;
+        programs.push(("operators".into(), scripted(case)));
+    }
+    for (name, source, presses) in row_slots::cases() {
+        let mut case = fixture(&name, &source);
+        case.events = vec![diff::script::Event::Tap("more".into()); presses];
+        programs.push(("row-slots".into(), scripted(case)));
+    }
     programs.extend(roster().into_iter().map(|(f, c)| (f, scripted(c))));
     for seed in 0..32 {
         let mut rng = diff::rng::Rng::new(seed);

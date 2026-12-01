@@ -175,6 +175,18 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
             self.slot(self.plan.router?)?,
         ))
     }
+    /// Whether the mounted region's rows are kept one occurrence at a time, and not
+    /// rendered whole; `None` without a region.
+    #[doc(hidden)]
+    pub fn keeps_rows(&self) -> Option<bool> {
+        Some(self.state.as_ref()?.region.as_ref()?.rows.is_some())
+    }
+    /// The fields the mounted region caches for a row, as its last render evaluated them.
+    #[doc(hidden)]
+    pub fn row_fields(&self, id: SlotId) -> &[(Field, Option<Value>)] {
+        let region = self.state.as_ref().and_then(|s| s.region.as_ref());
+        region.map_or(&[], |r| r.live.fields(id))
+    }
     pub fn slot(&self, id: SlotsId) -> Option<&Value> {
         if self.plan.slots.get(id.0 as usize)?.owner.is_some() {
             return None;
@@ -778,7 +790,7 @@ impl<'p, const DATA: bool, const SELECT: u16> Admitted<'p, DATA, SELECT> {
         let core = &mut session.core;
         core.set_layout_factory(links.layout);
         let (order, marker) = translate::schedule(p, links.regions);
-        let stateful = needs_session(p, used);
+        let stateful = needs_session(p, used, links.opcodes);
         if SELECT & crate::MOUNTED_STYLE != 0 {
             session.styles = crate::baked::mount_operands(p, links, stateful);
         }

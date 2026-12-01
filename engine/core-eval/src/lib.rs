@@ -118,13 +118,19 @@ pub enum Trap {
     NoResult,
     /// A selected region's refusal key, followed by a sentence with the repair.
     Constraint(&'static str),
+    /// A row's initializer left its slot a value the slot does not hold: a number that
+    /// is not finite when the value is otherwise of the slot's type, else another kind.
+    SlotValue {
+        slot: usize,
+        typed: bool,
+    },
 }
 
 impl Trap {
     /// An enclosing region preserves the inner binding or region that raised the trap.
     pub fn at(self, site: ReadSite) -> Self {
         match self {
-            Self::Reader { .. } => self,
+            Self::Reader { .. } | Self::SlotValue { .. } => self,
             cause => Self::Reader {
                 site,
                 cause: Box::new(cause),
@@ -241,6 +247,15 @@ impl Trap {
             Self::PathParameter { pc } => {
                 format!("the path parameter is empty or a dot segment at byte {pc}")
             }
+            Self::SlotValue { slot, typed } => {
+                let name = plan.str(plan.slots[*slot].name);
+                let held = if *typed {
+                    "a number that is not finite"
+                } else {
+                    "a value of the wrong type"
+                };
+                format!("slot `{name}` initialized with {held}")
+            }
             e => format!("{e:?}"),
         }
     }
@@ -260,7 +275,7 @@ impl Trap {
     }
 }
 
-pub use exact_core::vm::action::ValueError;
+pub use exact_core::vm::action::{held_bits, ValueError, ONE_NAN};
 
 /// Values crossing a state or authored argument boundary must be finite.
 /// A compiler capture keeps the expression's ordinary type.
@@ -604,8 +619,8 @@ handlers! {
     LoadResource => load_resource, PendingResource => pending_resource, FailedResource => failed_resource, FailureResource => failure_resource,
     Refresh => refresh,
     Send => send, PendingMutation => pending_mutation, FailedMutation => failed_mutation, FailureMutation => failure_mutation,
-    Unit => unit, Bool => boolean, Add => add, Mul => mul, Div => div, Neg => neg, Field => field, Concat => concat, Eq => equal, Ne => equal,
-    Gt => greater, Lt => less, Not => not, JumpIfNone => if_none, Pop => pop, Unwrap => unwrap,
+    Unit => unit, Bool => boolean, Add => add, Sub => sub, Mul => mul, Div => div, Rem => rem, Neg => neg, Field => field, Concat => concat, Eq => equal, Ne => equal,
+    Lt => less, Le => at_most, Gt => greater, Ge => at_least, Not => not, JumpIfNone => if_none, Pop => pop, Unwrap => unwrap,
     Jump => jump, JumpIfFalse => conditional, LoadItem => item, LoadBound => bound, LoadIndex => index, LoadParam => param,
     BindLocal => bind, LoadLocal => local, DropLocal => drop_local, Map => map, Filter => filter,
     Record => record, List => list, Some => some, None => none,
@@ -703,4 +718,31 @@ pub fn linked_body(bytes: &[u8]) -> Result<String, String> {
 /// Substitution preserves the sign of zero, including within records and lists.
 pub fn equivalent(a: &Value, b: &Value) -> bool {
     expressions::compare(a, b, true) == Some(true)
+}
+
+/// A value as the core retains it: every NaN in it is the one NaN (LLP 1190 C10). A
+/// value that holds no other NaN is returned as it is, without a copy.
+pub fn one_nan(value: Value) -> Value {
+    fn other(value: &Value) -> bool {
+        match value {
+            Value::Number(n) => n.is_nan() && n.to_bits() != ONE_NAN,
+            Value::List(items) | Value::Record(items) => items.iter().any(other),
+            Value::Option(Some(inner)) => other(inner),
+            _ => false,
+        }
+    }
+    fn held(value: &Value) -> Value {
+        match value {
+            Value::Number(n) => Value::Number(f64::from_bits(held_bits(*n))),
+            Value::List(items) => Value::list(items.iter().map(held).collect()),
+            Value::Record(items) => Value::record(items.iter().map(held).collect()),
+            Value::Option(Some(inner)) => Value::some(held(inner)),
+            other => other.clone(),
+        }
+    }
+    if other(&value) {
+        held(&value)
+    } else {
+        value
+    }
 }

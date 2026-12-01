@@ -342,7 +342,7 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
                         )
                         .map_err(|e| match e {
                             rows::Failure::Trap(e) => {
-                                refuse(ActionError::Trap(e), CoreFault::InvalidPlan)
+                                refuse(region_refusal(self.plan, e), CoreFault::InvalidPlan)
                             }
                             rows::Failure::Fault(f) => f,
                         })?
@@ -367,7 +367,7 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
                                     &locals,
                                 )
                                 .map_err(|e| {
-                                    refuse(ActionError::Trap(e), CoreFault::InvalidPlan)
+                                    refuse(region_refusal(self.plan, e), CoreFault::InvalidPlan)
                                 })?;
                             let mut live = live;
                             turn.table_work().count(|c| {
@@ -485,5 +485,22 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
         let (prepared, written) = result.map_err(|v| refusal.unwrap_or(ActionError::Core(v)))?;
         install::<DATA>(state, &mut self.mounted, &mut self.journal, prepared);
         Ok(written)
+    }
+}
+
+/// A region's refusal as its turn reports it. A row slot's refused value is the refusal
+/// a root slot's write has, naming the slot: a number that is not finite, or a value of
+/// another kind (LLP 1190 C10).
+fn region_refusal(plan: &Plan, e: Trap) -> ActionError {
+    match e {
+        Trap::SlotValue { slot, typed } => {
+            let cause = if typed {
+                exact_core_eval::ValueError::NonFinite
+            } else {
+                exact_core_eval::ValueError::Type
+            };
+            ActionError::write(cause, plan.str(plan.slots[slot].name))
+        }
+        e => ActionError::Trap(e),
     }
 }

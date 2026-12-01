@@ -1,7 +1,7 @@
 script	equal	unit	differs	joint_refusal	key_refusal
 hello	0	1	0	0	0
-oracle	21	299	46	2	452
-plans	7	22	12	0	49
+oracle	59	749	63	34	190
+plans	8	22	12	0	48
 hello	hello	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 plan	hello/app	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 plan	notes/app	equal	applied scenes agree
@@ -13,6 +13,7 @@ plan	web-fixture/draft/app	differs	open	node 7 y: core 96.015625, interim 96.0, 
 plan	web-fixture/draft/app	differs	open	node 8 y: core 115.21875, interim 115.19999694824219, a unit a measured text
 plan	web-fixture/draft/app	differs	open	node 9 y: core 134.421875, interim 134.39999389648438, a unit a measured text
 plan	web-fixture/dynamic-controls/app	equal	applied scenes agree
+plan	web-fixture/expr/app	equal	applied scenes agree
 plan	web-fixture/feed/app	differs	open	node 1 height: core 221.625, interim 221.5999755859375, a unit a measured text
 plan	web-fixture/feed/app	differs	open	node 12 y: core 164.015625, interim 163.99998474121094, a unit a measured text
 plan	web-fixture/feed/app	differs	open	node 13 y: core 183.21875, interim 183.19998168945313, a unit a measured text
@@ -116,6 +117,9 @@ corpus/actions	corpus/actions/calls/sequence.contract: positions	unit	open	node 
 corpus/actions	corpus/actions/calls/shadow.contract: shadow	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
 corpus/actions	corpus/actions/calls/trap.contract: nothing lands	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
 corpus/actions	corpus/actions/else-if.contract: chain	unit	open	node 1 height: core 174.40625, interim 174.39999389648438
+corpus/actions	corpus/actions/if-else.contract: classify	unit	open	node 1 height: core 257.203125, interim 257.20001220703125
+corpus/actions	corpus/actions/if-else.contract: one-armed if	unit	open	node 1 height: core 257.203125, interim 257.20001220703125
+corpus/actions	corpus/actions/if-else.contract: statements after an if	unit	open	node 1 height: core 257.203125, interim 257.20001220703125
 corpus/actions	corpus/actions/input-change.contract: typing	unit	open	node 1 height: core 76.8125, interim 76.80000305175781
 corpus/actions	corpus/actions/input-change.contract: retype replaces	unit	open	node 1 height: core 76.8125, interim 76.80000305175781
 corpus/actions	corpus/actions/input-change.contract: tap an input does nothing	unit	open	node 1 height: core 76.8125, interim 76.80000305175781
@@ -139,6 +143,7 @@ corpus/actions	corpus/actions/swap.contract: swap	unit	open	node 1 height: core 
 corpus/actions	corpus/actions/swap.contract: derive read in action is pre-state	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
 corpus/components	corpus/components/child-derive-nonfinite.contract: child derive goes infinite	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
 corpus/components	corpus/components/deep-derive.contract: deep	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/components	corpus/components/fill-per-row.contract: each row's fill counts alone	unit	deliver a	node 8 width: core 28.8125, interim 28.80000114440918
 corpus/components	corpus/components/fn-binders.contract: binders preserve function calls and handlers still call the action	differs	open	node 1 height: core 168.421875, interim 168.39999389648438, a unit a measured text
 corpus/components	corpus/components/fn-binders.contract: binders preserve function calls and handlers still call the action	differs	open	node 10 y: core 130.015625, interim 130.0, a unit a measured text
 corpus/components	corpus/components/fn-binders.contract: binders preserve function calls and handlers still call the action	differs	tap "pick"	node 1 height: core 168.421875, interim 168.39999389648438, a unit a measured text
@@ -176,18 +181,75 @@ corpus/components	corpus/components/prop-event-time.contract: a bound prop follo
 corpus/components	corpus/components/prop-event-time.contract: a bound prop follows its argument; a handler reads at its event	differs	land	node 1 height: core 372.421875, interim 372.4000244140625, a unit a measured text
 corpus/components	corpus/components/prop-event-time.contract: a bound prop follows its argument; a handler reads at its event	differs	land	node 22 y: core 319.21875, interim 319.20001220703125, a unit a measured text
 corpus/components	corpus/components/prop-event-time.contract: a bound prop follows its argument; a handler reads at its event	differs	land	node 24 y: core 353.21875, interim 353.20001220703125, a unit a measured text
+corpus/components	corpus/components/prop-guarded.contract: an arm not shown evaluates nothing	differs	tap "grow"	node 1 height: core 130.015625, interim 130.0, a unit a measured text
+corpus/components	corpus/components/prop-guarded.contract: an arm not shown evaluates nothing	differs	tap "grow"	node 2 height: core 96.015625, interim 96.0, a unit a measured text
+corpus/components	corpus/components/prop-guarded.contract: an arm not shown evaluates nothing	differs	tap "grow"	node 6 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/components	corpus/components/prop-guarded.contract: an arm not shown evaluates nothing	differs	land	node 1 height: core 130.015625, interim 130.0, a unit a measured text
+corpus/components	corpus/components/prop-guarded.contract: an arm not shown evaluates nothing	differs	land	node 2 height: core 96.015625, interim 96.0, a unit a measured text
+corpus/components	corpus/components/prop-guarded.contract: an arm not shown evaluates nothing	differs	land	node 6 y: core 96.015625, interim 96.0, a unit a measured text
 corpus/components	corpus/components/prop-sharing-refused.contract: a shared prop refusal unsets only its display binding	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	open	node 1 height: core 279.234375, interim 279.20001220703125, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	open	node 2 height: core 168.421875, interim 168.39999389648438, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	open	node 8 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	open	node 9 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	open	node 10 y: core 134.421875, interim 134.39999389648438, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	open	node 12 y: core 168.421875, interim 168.39999389648438, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	open	node 16 y: core 226.03125, interim 226.0, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	open	node 18 y: core 260.03125, interim 260.0, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	tap "grow"	node 1 height: core 279.234375, interim 279.20001220703125, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	tap "grow"	node 2 height: core 168.421875, interim 168.39999389648438, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	tap "grow"	node 8 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	tap "grow"	node 9 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	tap "grow"	node 10 y: core 134.421875, interim 134.39999389648438, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	tap "grow"	node 12 y: core 168.421875, interim 168.39999389648438, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	tap "grow"	node 16 y: core 226.03125, interim 226.0, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	tap "grow"	node 18 y: core 260.03125, interim 260.0, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	land	node 1 height: core 279.234375, interim 279.20001220703125, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	land	node 2 height: core 168.421875, interim 168.39999389648438, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	land	node 8 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	land	node 9 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	land	node 10 y: core 134.421875, interim 134.39999389648438, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	land	node 12 y: core 168.421875, interim 168.39999389648438, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	land	node 16 y: core 226.03125, interim 226.0, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	land	node 18 y: core 260.03125, interim 260.0, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	clock +1000	node 1 height: core 279.234375, interim 279.20001220703125, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	clock +1000	node 2 height: core 168.421875, interim 168.39999389648438, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	clock +1000	node 8 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	clock +1000	node 9 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	clock +1000	node 10 y: core 134.421875, interim 134.39999389648438, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	clock +1000	node 12 y: core 168.421875, interim 168.39999389648438, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	clock +1000	node 16 y: core 226.03125, interim 226.0, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	clock +1000	node 18 y: core 260.03125, interim 260.0, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	tap "save"	node 1 height: core 279.234375, interim 279.20001220703125, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	tap "save"	node 2 height: core 168.421875, interim 168.39999389648438, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	tap "save"	node 8 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	tap "save"	node 9 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	tap "save"	node 10 y: core 134.421875, interim 134.39999389648438, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	tap "save"	node 12 y: core 168.421875, interim 168.39999389648438, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	tap "save"	node 16 y: core 226.03125, interim 226.0, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	tap "save"	node 18 y: core 260.03125, interim 260.0, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	land	node 1 height: core 279.234375, interim 279.20001220703125, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	land	node 2 height: core 168.421875, interim 168.39999389648438, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	land	node 8 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	land	node 9 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	land	node 10 y: core 134.421875, interim 134.39999389648438, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	land	node 12 y: core 168.421875, interim 168.39999389648438, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	land	node 16 y: core 226.03125, interim 226.0, a unit a measured text
+corpus/components	corpus/components/prop-sharing.contract: sharing preserves lazy expressions and event-time reads	differs	land	node 18 y: core 260.03125, interim 260.0, a unit a measured text
 corpus/components	corpus/components/props.contract: props follow	unit	open	node 1 height: core 91.609375, interim 91.60000610351563
 corpus/components	corpus/components/provide-inject.contract: provided values	unit	open	node 1 height: core 72.40625, interim 72.4000015258789
 corpus/components	corpus/components/provide-view-shadow.contract: a provided value keeps its defining scope under root view binders	unit	open	node 1 height: core 76.8125, interim 76.80000305175781
+corpus/components	corpus/components/slot-in-rows.contract: fills per row	unit	deliver a	node 1 height: core 87.203125, interim 87.19999694824219
 corpus/counter.contract	corpus/counter.contract: increments	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
 corpus/derives	corpus/derives/chain.contract: chain	unit	open	node 1 height: core 106.40625, interim 106.4000015258789
 corpus/derives	corpus/derives/chain.contract: propagates	unit	open	node 1 height: core 106.40625, interim 106.4000015258789
 corpus/derives	corpus/derives/reads-mutation.contract: mutation derives	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
 corpus/derives	corpus/derives/root-derive-nonfinite.contract: root derive refuses	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/derives	corpus/derives/types.contract: types	unit	open	node 1 height: core 72.40625, interim 72.4000015258789
 corpus/edge	corpus/edge/action-body-now.contract: body reads the clock	equal	applied scenes agree
 corpus/edge	corpus/edge/argument-nonfinite.contract: non-finite arguments are refused	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
 corpus/edge	corpus/edge/body-reads-clock-derive.contract: the body reads the pre-state	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/edge	corpus/edge/boot-refused-with-source.contract: boot refused	equal	applied scenes agree
 corpus/edge	corpus/edge/disabled-button.contract: disabled press is delivered by dispatch	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
 corpus/edge	corpus/edge/handler-arg-now.contract: argument reads the clock	equal	applied scenes agree
 corpus/edge	corpus/edge/input-attrs.contract: plain	unit	open	node 1 height: core 76.8125, interim 76.80000305175781
@@ -197,15 +259,81 @@ corpus/edge	corpus/edge/input-attrs.contract: number	unit	open	node 1 height: co
 corpus/edge	corpus/edge/input-handler-not-change.contract: events	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
 corpus/edge	corpus/edge/key-infinity.contract: infinite keys	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
 corpus/edge	corpus/edge/key-nan.contract: nan keys	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
+corpus/edge	corpus/edge/key-signed-zero.contract: signed zero keys	equal	applied scenes agree
 corpus/edge	corpus/edge/open-list-slot.contract: list slot	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
 corpus/edge	corpus/edge/resource-arg-signed-zero.contract: negate the argument	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
 corpus/edge	corpus/edge/resource-chain.contract: chain settles	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
+corpus/edge	corpus/edge/row-action-root-write.contract: row and root	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/edge	corpus/edge/row-init-nonfinite.contract: growing	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
+corpus/edge	corpus/edge/row-key-clock.contract: a retained key sees the clock of the current turn	unit	open	node 1 height: core 72.40625, interim 72.4000015258789
 corpus/edge	corpus/edge/row-key-signed-zero.contract: a retained position changing to negative zero rechecks its key	unit	open	node 1 height: core 72.40625, interim 72.4000015258789
+corpus/edge	corpus/edge/row-keys-before-init.contract: the last key can refuse before the first row initializer traps	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later list's invalid key preserves every earlier binding and row	differs	open	node 1 height: core 304.421875, interim 304.4000244140625, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later list's invalid key preserves every earlier binding and row	differs	open	node 17 y: core 266.015625, interim 266.0, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later list's invalid key preserves every earlier binding and row	differs	open	node 18 y: core 285.21875, interim 285.20001220703125, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later list's invalid key preserves every earlier binding and row	differs	tap "refuse"	node 1 height: core 304.421875, interim 304.4000244140625, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later list's invalid key preserves every earlier binding and row	differs	tap "refuse"	node 17 y: core 266.015625, interim 266.0, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later list's invalid key preserves every earlier binding and row	differs	tap "refuse"	node 18 y: core 285.21875, interim 285.20001220703125, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later list's invalid key preserves every earlier binding and row	differs	land	node 1 height: core 304.421875, interim 304.4000244140625, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later list's invalid key preserves every earlier binding and row	differs	land	node 17 y: core 266.015625, interim 266.0, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later list's invalid key preserves every earlier binding and row	differs	land	node 18 y: core 285.21875, interim 285.20001220703125, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later list's invalid key preserves every earlier binding and row	differs	tap "retry"	node 1 height: core 304.421875, interim 304.4000244140625, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later list's invalid key preserves every earlier binding and row	differs	tap "retry"	node 18 y: core 266.015625, interim 266.0, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later list's invalid key preserves every earlier binding and row	differs	tap "retry"	node 21 y: core 285.21875, interim 285.20001220703125, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later list's invalid key preserves every earlier binding and row	differs	land	node 1 height: core 304.421875, interim 304.4000244140625, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later list's invalid key preserves every earlier binding and row	differs	land	node 18 y: core 266.015625, interim 266.0, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later list's invalid key preserves every earlier binding and row	differs	land	node 21 y: core 285.21875, interim 285.20001220703125, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a retiring list does not validate the keys it would have had	differs	open	node 1 height: core 304.421875, interim 304.4000244140625, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a retiring list does not validate the keys it would have had	differs	open	node 17 y: core 266.015625, interim 266.0, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a retiring list does not validate the keys it would have had	differs	open	node 18 y: core 285.21875, interim 285.20001220703125, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a retiring list does not validate the keys it would have had	differs	tap "retire"	node 1 height: core 266.015625, interim 266.0, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a retiring list does not validate the keys it would have had	differs	land	node 1 height: core 266.015625, interim 266.0, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later initializer refusal discards every newly prepared row	differs	open	node 1 height: core 304.421875, interim 304.4000244140625, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later initializer refusal discards every newly prepared row	differs	open	node 17 y: core 266.015625, interim 266.0, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later initializer refusal discards every newly prepared row	differs	open	node 18 y: core 285.21875, interim 285.20001220703125, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later initializer refusal discards every newly prepared row	differs	tap "add-two"	node 1 height: core 304.421875, interim 304.4000244140625, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later initializer refusal discards every newly prepared row	differs	tap "add-two"	node 17 y: core 266.015625, interim 266.0, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later initializer refusal discards every newly prepared row	differs	tap "add-two"	node 18 y: core 285.21875, interim 285.20001220703125, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later initializer refusal discards every newly prepared row	differs	land	node 1 height: core 304.421875, interim 304.4000244140625, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later initializer refusal discards every newly prepared row	differs	land	node 17 y: core 266.015625, interim 266.0, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later initializer refusal discards every newly prepared row	differs	land	node 18 y: core 285.21875, interim 285.20001220703125, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later initializer refusal discards every newly prepared row	differs	tap "add-one"	node 1 height: core 323.625, interim 323.60003662109375, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later initializer refusal discards every newly prepared row	differs	tap "add-one"	node 17 y: core 266.015625, interim 266.0, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later initializer refusal discards every newly prepared row	differs	tap "add-one"	node 18 y: core 285.21875, interim 285.20001220703125, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later initializer refusal discards every newly prepared row	differs	tap "add-one"	node 19 y: core 304.421875, interim 304.4000244140625, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later initializer refusal discards every newly prepared row	differs	land	node 1 height: core 323.625, interim 323.60003662109375, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later initializer refusal discards every newly prepared row	differs	land	node 17 y: core 266.015625, interim 266.0, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later initializer refusal discards every newly prepared row	differs	land	node 18 y: core 285.21875, interim 285.20001220703125, a unit a measured text
+corpus/edge	corpus/edge/row-refusal-keeps-siblings.contract: a later initializer refusal discards every newly prepared row	differs	land	node 19 y: core 304.421875, interim 304.4000244140625, a unit a measured text
 corpus/edge	corpus/edge/tap-child-of-button.contract: tap the button	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
 corpus/edge	corpus/edge/tap-child-of-button.contract: tap a child text	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
 corpus/edge	corpus/edge/tostring-shortest-tie.contract: tie goes to even digit	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+corpus/fns	corpus/fns/basic.contract: fns	unit	open	node 1 height: core 140.40625, interim 140.39999389648438
+corpus/fns	corpus/fns/basic.contract: neg	unit	open	node 1 height: core 140.40625, interim 140.39999389648438
+corpus/fns	corpus/fns/basic.contract: big and zero	unit	open	node 1 height: core 140.40625, interim 140.39999389648438
 corpus/fns	corpus/fns/in-actions.contract: fn in action	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
 corpus/fns	corpus/fns/records-options.contract: fn records	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
+corpus/format	corpus/format/date-iso.contract: offsets	differs	open	node 1 height: core 164.015625, interim 164.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	open	node 6 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	open	node 8 y: core 130.015625, interim 130.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	tap "east"	node 1 height: core 164.015625, interim 164.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	tap "east"	node 6 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	tap "east"	node 8 y: core 130.015625, interim 130.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	land	node 1 height: core 164.015625, interim 164.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	land	node 6 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	land	node 8 y: core 130.015625, interim 130.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	tap "west"	node 1 height: core 164.015625, interim 164.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	tap "west"	node 6 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	tap "west"	node 8 y: core 130.015625, interim 130.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	land	node 1 height: core 164.015625, interim 164.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	land	node 6 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	land	node 8 y: core 130.015625, interim 130.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	tap "west"	node 1 height: core 164.015625, interim 164.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	tap "west"	node 6 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	tap "west"	node 8 y: core 130.015625, interim 130.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	land	node 1 height: core 164.015625, interim 164.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	land	node 6 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/format	corpus/format/date-iso.contract: offsets	differs	land	node 8 y: core 130.015625, interim 130.0, a unit a measured text
 corpus/format	corpus/format/date-key.contract: picked days keep their calendar date across offsets	differs	open	node 1 height: core 362.03125, interim 362.0, a unit a measured text
 corpus/format	corpus/format/date-key.contract: picked days keep their calendar date across offsets	differs	open	node 7 y: core 96.015625, interim 96.0, a unit a measured text
 corpus/format	corpus/format/date-key.contract: picked days keep their calendar date across offsets	differs	open	node 8 y: core 134.421875, interim 134.39999389648438, a unit a measured text
@@ -316,6 +444,14 @@ corpus/format	corpus/format/date-key.contract: picked days keep their calendar d
 corpus/format	corpus/format/date-key.contract: picked days keep their calendar date across offsets	differs	land	node 15 y: core 260.03125, interim 260.0, a unit a measured text
 corpus/format	corpus/format/date-key.contract: picked days keep their calendar date across offsets	differs	land	node 17 y: core 294.03125, interim 294.0, a unit a measured text
 corpus/format	corpus/format/date-key.contract: picked days keep their calendar date across offsets	differs	land	node 19 y: core 328.03125, interim 328.0, a unit a measured text
+corpus/format	corpus/format/format-day.contract: the year turns at midnight	differs	open	node 6 y: core 287.984375, interim 288.0, a unit a measured text
+corpus/format	corpus/format/format-day.contract: the year turns at midnight	differs	tap "tick"	node 6 y: core 287.984375, interim 288.0, a unit a measured text
+corpus/format	corpus/format/format-day.contract: the year turns at midnight	differs	land	node 6 y: core 287.984375, interim 288.0, a unit a measured text
+corpus/format	corpus/format/format-day.contract: an offset moves the days	differs	open	node 6 y: core 287.984375, interim 288.0, a unit a measured text
+corpus/format	corpus/format/format-day.contract: an offset moves the days	differs	tap "east"	node 6 y: core 287.984375, interim 288.0, a unit a measured text
+corpus/format	corpus/format/format-day.contract: an offset moves the days	differs	land	node 6 y: core 287.984375, interim 288.0, a unit a measured text
+corpus/format	corpus/format/format-day.contract: an offset moves the days	differs	tap "west"	node 6 y: core 287.984375, interim 288.0, a unit a measured text
+corpus/format	corpus/format/format-day.contract: an offset moves the days	differs	land	node 6 y: core 287.984375, interim 288.0, a unit a measured text
 corpus/format	corpus/format/format-decimal.contract: values	differs	open	node 1 height: core 183.21875, interim 183.1999969482422, a unit a measured text
 corpus/format	corpus/format/format-decimal.contract: values	differs	open	node 5 y: core 96.015625, interim 96.0, a unit a measured text
 corpus/format	corpus/format/format-decimal.contract: values	differs	open	node 6 y: core 115.21875, interim 115.19999694824219, a unit a measured text
@@ -356,6 +492,8 @@ corpus/format	corpus/format/number-compact.contract: compact	differs	land	node 6
 corpus/format	corpus/format/number-compact.contract: compact	differs	land	node 8 y: core 149.21875, interim 149.1999969482422, a unit a measured text
 corpus/format	corpus/format/number-compact.contract: compact	differs	land	node 10 y: core 183.21875, interim 183.1999969482422, a unit a measured text
 corpus/format	corpus/format/number-styled.contract: styled	unit	open	node 1 height: core 274.8125, interim 274.79998779296875
+corpus/format	corpus/format/time-date.contract: offsets	unit	open	node 1 height: core 443.203125, interim 443.20001220703125
+corpus/format	corpus/format/time-date.contract: clock	unit	open	node 1 height: core 443.203125, interim 443.20001220703125
 corpus/format	corpus/format/to-fixed.contract: values	differs	open	node 1 height: core 260.015625, interim 260.0, a unit a measured text
 corpus/format	corpus/format/to-fixed.contract: values	differs	open	node 6 y: core 96.015625, interim 96.0, a unit a measured text
 corpus/format	corpus/format/to-fixed.contract: values	differs	open	node 7 y: core 115.21875, interim 115.19999694824219, a unit a measured text
@@ -386,15 +524,19 @@ corpus/format	corpus/format/to-fixed.contract: changed	differs	land	node 6 y: co
 corpus/format	corpus/format/to-fixed.contract: changed	differs	land	node 7 y: core 115.21875, interim 115.19999694824219, a unit a measured text
 corpus/format	corpus/format/to-fixed.contract: changed	differs	land	node 8 y: core 192.015625, interim 192.0, a unit a measured text
 corpus/format	corpus/format/to-fixed.contract: changed	differs	land	node 10 y: core 226.015625, interim 226.0, a unit a measured text
+corpus/lists	corpus/lists/at-index.contract: indices	unit	open	node 1 height: core 189.203125, interim 189.1999969482422
 corpus/lists	corpus/lists/construct.contract: construct	unit	open	node 1 height: core 140.40625, interim 140.39999389648438
 corpus/lists	corpus/lists/equality.contract: list equality	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 corpus/lists	corpus/lists/flat.contract: one level, in order	unit	open	node 1 height: core 125.609375, interim 125.60000610351563
+corpus/lists	corpus/lists/fn-over-lists.contract: fns over lists	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/lists	corpus/lists/index-callbacks.contract: index callbacks	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
 corpus/lists	corpus/lists/join.contract: joins	unit	open	node 1 height: core 76.8125, interim 76.80000305175781
 corpus/lists	corpus/lists/literals.contract: literals	unit	open	node 1 height: core 106.40625, interim 106.4000015258789
 corpus/lists	corpus/lists/map-filter.contract: list properties	differs	open	node 1 height: core 115.21875, interim 115.19999694824219, a unit a measured text
 corpus/lists	corpus/lists/map-filter.contract: list properties	differs	open	node 7 y: core 96.015625, interim 96.0, a unit a measured text
 corpus/lists	corpus/lists/map-filter.contract: list properties	differs	deliver items	node 1 height: core 115.21875, interim 115.19999694824219, a unit a measured text
 corpus/lists	corpus/lists/map-filter.contract: list properties	differs	deliver items	node 7 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/lists	corpus/lists/nested.contract: nested	unit	open	node 1 height: core 91.609375, interim 91.60000610351563
 corpus/lists	corpus/lists/positions.contract: positions	unit	open	node 1 height: core 140.40625, interim 140.39999389648438
 corpus/lists	corpus/lists/range.contract: counts from zero	differs	open	node 1 height: core 266.015625, interim 266.0, a unit a measured text
 corpus/lists	corpus/lists/range.contract: counts from zero	differs	open	node 7 y: core 96.015625, interim 96.0, a unit a measured text
@@ -466,25 +608,148 @@ corpus/lists	corpus/lists/range.contract: past the bound	differs	land	node 9 y: 
 corpus/lists	corpus/lists/range.contract: past the bound	differs	land	node 11 y: core 164.015625, interim 164.0, a unit a measured text
 corpus/lists	corpus/lists/range.contract: past the bound	differs	land	node 13 y: core 198.015625, interim 198.0, a unit a measured text
 corpus/lists	corpus/lists/range.contract: past the bound	differs	land	node 15 y: core 232.015625, interim 232.0, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: stable by one key, both directions	differs	deliver songs	node 1 height: core 183.21875, interim 183.1999969482422, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: stable by one key, both directions	differs	deliver songs	node 4 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: stable by one key, both directions	differs	deliver songs	node 6 y: core 149.21875, interim 149.1999969482422, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: stable by one key, both directions	differs	deliver songs	node 11 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	deliver songs	node 1 height: core 183.21875, interim 183.1999969482422, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	deliver songs	node 4 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	deliver songs	node 6 y: core 149.21875, interim 149.1999969482422, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	deliver songs	node 11 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	tap "flip"	node 1 height: core 183.21875, interim 183.1999969482422, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	tap "flip"	node 4 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	tap "flip"	node 6 y: core 149.21875, interim 149.1999969482422, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	tap "flip"	node 11 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	land	node 1 height: core 183.21875, interim 183.1999969482422, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	land	node 4 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	land	node 6 y: core 149.21875, interim 149.1999969482422, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	land	node 11 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	tap "add"	node 1 height: core 183.21875, interim 183.1999969482422, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	tap "add"	node 4 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	tap "add"	node 6 y: core 149.21875, interim 149.1999969482422, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	tap "add"	node 11 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	land	node 1 height: core 183.21875, interim 183.1999969482422, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	land	node 4 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	land	node 6 y: core 149.21875, interim 149.1999969482422, a unit a measured text
+corpus/lists	corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write	differs	land	node 11 y: core 96.015625, interim 96.0, a unit a measured text
 corpus/logic	corpus/logic/bool-equality.contract: bool equality	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
 corpus/logic	corpus/logic/bool-ops.contract: ff	unit	open	node 1 height: core 106.40625, interim 106.4000015258789
 corpus/logic	corpus/logic/bool-ops.contract: tf	unit	open	node 1 height: core 106.40625, interim 106.4000015258789
 corpus/logic	corpus/logic/bool-ops.contract: ft	unit	open	node 1 height: core 106.40625, interim 106.4000015258789
 corpus/logic	corpus/logic/bool-ops.contract: tt	unit	open	node 1 height: core 106.40625, interim 106.4000015258789
+corpus/logic	corpus/logic/compare-numbers.contract: decimal	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/logic	corpus/logic/compare-numbers.contract: swap reads pre-state	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
 corpus/logic	corpus/logic/compare-strings.contract: equal	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
 corpus/logic	corpus/logic/compare-strings.contract: edits	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
 corpus/logic	corpus/logic/short-circuit.contract: zero	unit	open	node 1 height: core 155.203125, interim 155.1999969482422
 corpus/logic	corpus/logic/short-circuit.contract: nonzero	unit	open	node 1 height: core 155.203125, interim 155.1999969482422
 corpus/mutations	corpus/mutations/refresh.contract: poke and reload	unit	open	node 1 height: core 106.40625, interim 106.4000015258789
+corpus/mutations	corpus/mutations/refused-send.contract: refused send	equal	applied scenes agree
 corpus/mutations	corpus/mutations/send-in-branch.contract: branches	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
 corpus/mutations	corpus/mutations/send.contract: idle	unit	open	node 1 height: core 125.609375, interim 125.60000610351563
 corpus/mutations	corpus/mutations/send.contract: send answers	unit	open	node 1 height: core 125.609375, interim 125.60000610351563
 corpus/mutations	corpus/mutations/then-chain.contract: chain	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
 corpus/mutations	corpus/mutations/then.contract: an input lands its then	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
 corpus/mutations	corpus/mutations/then.contract: armed again by each answer	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/mutations	corpus/mutations/two-sends.contract: exclusive branches	unit	open	node 1 height: core 159.609375, interim 159.60000610351563
+corpus/mutations	corpus/mutations/two-sends.contract: two mutations	unit	open	node 1 height: core 159.609375, interim 159.60000610351563
+corpus/mutations	corpus/mutations/two-sends.contract: read sees pre-state	unit	open	node 1 height: core 159.609375, interim 159.60000610351563
+corpus/numbers	corpus/numbers/arith.contract: initial values	differs	open	node 1 height: core 217.21875, interim 217.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: initial values	differs	open	node 7 y: core 115.21875, interim 115.20000457763672, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: initial values	differs	open	node 9 y: core 149.21875, interim 149.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: initial values	differs	open	node 11 y: core 183.21875, interim 183.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	open	node 1 height: core 217.21875, interim 217.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	open	node 7 y: core 115.21875, interim 115.20000457763672, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	open	node 9 y: core 149.21875, interim 149.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	open	node 11 y: core 183.21875, interim 183.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	tap "b3"	node 1 height: core 217.21875, interim 217.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	tap "b3"	node 7 y: core 115.21875, interim 115.20000457763672, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	tap "b3"	node 9 y: core 149.21875, interim 149.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	tap "b3"	node 11 y: core 183.21875, interim 183.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	land	node 1 height: core 217.21875, interim 217.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	land	node 7 y: core 115.21875, interim 115.20000457763672, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	land	node 9 y: core 149.21875, interim 149.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	land	node 11 y: core 183.21875, interim 183.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	tap "bneg"	node 1 height: core 217.21875, interim 217.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	tap "bneg"	node 7 y: core 115.21875, interim 115.20000457763672, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	tap "bneg"	node 9 y: core 149.21875, interim 149.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	tap "bneg"	node 11 y: core 183.21875, interim 183.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	land	node 1 height: core 217.21875, interim 217.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	land	node 7 y: core 115.21875, interim 115.20000457763672, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	land	node 9 y: core 149.21875, interim 149.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	land	node 11 y: core 183.21875, interim 183.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	tap "bfrac"	node 1 height: core 217.21875, interim 217.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	tap "bfrac"	node 7 y: core 115.21875, interim 115.20000457763672, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	tap "bfrac"	node 9 y: core 149.21875, interim 149.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	tap "bfrac"	node 11 y: core 183.21875, interim 183.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	land	node 1 height: core 217.21875, interim 217.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	land	node 7 y: core 115.21875, interim 115.20000457763672, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	land	node 9 y: core 149.21875, interim 149.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/arith.contract: change divisor	differs	land	node 11 y: core 183.21875, interim 183.20001220703125, a unit a measured text
 corpus/numbers	corpus/numbers/ceil-round.contract: values	unit	open	node 1 height: core 178.796875, interim 178.8000030517578
 corpus/numbers	corpus/numbers/ceil-round.contract: negative, integer, fraction	unit	open	node 1 height: core 178.796875, interim 178.8000030517578
+corpus/numbers	corpus/numbers/compare-special.contract: special compares	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/numbers	corpus/numbers/floor-max-min.contract: values	unit	open	node 1 height: core 140.40625, interim 140.39999389648438
+corpus/numbers	corpus/numbers/floor-max-min.contract: negative and integer	unit	open	node 1 height: core 140.40625, interim 140.39999389648438
+corpus/numbers	corpus/numbers/floor-max-min.contract: a NaN through max is refused, not clamped	unit	open	node 1 height: core 140.40625, interim 140.39999389648438
+corpus/numbers	corpus/numbers/fmod-extreme.contract: fmod values	differs	open	node 1 height: core 345.65625, interim 345.60003662109375, a unit a measured text
+corpus/numbers	corpus/numbers/fmod-extreme.contract: fmod values	differs	open	node 7 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/numbers	corpus/numbers/fmod-extreme.contract: fmod values	differs	open	node 8 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/numbers	corpus/numbers/fmod-extreme.contract: fmod values	differs	open	node 9 y: core 134.421875, interim 134.39999389648438, a unit a measured text
+corpus/numbers	corpus/numbers/fmod-extreme.contract: fmod values	differs	open	node 10 y: core 153.625, interim 153.59999084472656, a unit a measured text
+corpus/numbers	corpus/numbers/fmod-extreme.contract: fmod values	differs	open	node 11 y: core 172.828125, interim 172.79998779296875, a unit a measured text
+corpus/numbers	corpus/numbers/fmod-extreme.contract: fmod values	differs	open	node 12 y: core 192.03125, interim 191.99998474121094, a unit a measured text
+corpus/numbers	corpus/numbers/fmod-extreme.contract: fmod values	differs	open	node 13 y: core 211.234375, interim 211.19998168945313, a unit a measured text
+corpus/numbers	corpus/numbers/fmod-extreme.contract: fmod values	differs	open	node 14 y: core 230.4375, interim 230.3999786376953, a unit a measured text
+corpus/numbers	corpus/numbers/fmod-extreme.contract: fmod values	differs	open	node 15 y: core 249.640625, interim 249.5999755859375, a unit a measured text
+corpus/numbers	corpus/numbers/fmod-extreme.contract: fmod values	differs	open	node 16 y: core 268.84375, interim 268.79998779296875, a unit a measured text
+corpus/numbers	corpus/numbers/fmod-extreme.contract: fmod values	differs	open	node 17 y: core 288.046875, interim 288.0, a unit a measured text
+corpus/numbers	corpus/numbers/fmod-extreme.contract: fmod values	differs	open	node 18 y: core 307.25, interim 307.20001220703125, a unit a measured text
+corpus/numbers	corpus/numbers/fmod-extreme.contract: fmod values	differs	open	node 19 y: core 326.453125, interim 326.4000244140625, a unit a measured text
 corpus/numbers	corpus/numbers/magnitudes.contract: magnitudes	differs	open	node 1 height: core 96.015625, interim 96.0, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: fmod signs	differs	open	node 1 height: core 217.21875, interim 217.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: fmod signs	differs	open	node 7 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: fmod signs	differs	open	node 8 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: fmod signs	differs	open	node 10 y: core 149.21875, interim 149.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: fmod signs	differs	open	node 12 y: core 183.21875, interim 183.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	open	node 1 height: core 217.21875, interim 217.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	open	node 7 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	open	node 8 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	open	node 10 y: core 149.21875, interim 149.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	open	node 12 y: core 183.21875, interim 183.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	tap "s12"	node 1 height: core 217.21875, interim 217.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	tap "s12"	node 7 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	tap "s12"	node 8 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	tap "s12"	node 10 y: core 149.21875, interim 149.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	tap "s12"	node 12 y: core 183.21875, interim 183.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	land	node 1 height: core 217.21875, interim 217.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	land	node 7 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	land	node 8 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	land	node 10 y: core 149.21875, interim 149.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	land	node 12 y: core 183.21875, interim 183.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	tap "sm12"	node 1 height: core 217.21875, interim 217.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	tap "sm12"	node 7 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	tap "sm12"	node 8 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	tap "sm12"	node 10 y: core 149.21875, interim 149.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	tap "sm12"	node 12 y: core 183.21875, interim 183.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	land	node 1 height: core 217.21875, interim 217.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	land	node 7 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	land	node 8 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	land	node 10 y: core 149.21875, interim 149.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	land	node 12 y: core 183.21875, interim 183.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	tap "sfrac"	node 1 height: core 217.21875, interim 217.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	tap "sfrac"	node 7 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	tap "sfrac"	node 8 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	tap "sfrac"	node 10 y: core 149.21875, interim 149.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	tap "sfrac"	node 12 y: core 183.21875, interim 183.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	land	node 1 height: core 217.21875, interim 217.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	land	node 7 y: core 96.015625, interim 96.0, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	land	node 8 y: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	land	node 10 y: core 149.21875, interim 149.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/modulo.contract: slot dividend	differs	land	node 12 y: core 183.21875, interim 183.1999969482422, a unit a measured text
+corpus/numbers	corpus/numbers/negzero.contract: negative zero	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/numbers	corpus/numbers/nonfinite.contract: non-finite inside expressions	differs	open	node 1 height: core 115.21875, interim 115.19999694824219, a unit a measured text
+corpus/numbers	corpus/numbers/nonfinite.contract: non-finite inside expressions	differs	open	node 7 y: core 96.015625, interim 96.0, a unit a measured text
 corpus/numbers	corpus/numbers/print-stress.contract: printed as JavaScript prints	differs	open	node 1 height: core 1440.234375, interim 1439.9993896484375, a unit a measured text
 corpus/numbers	corpus/numbers/print-stress.contract: printed as JavaScript prints	differs	open	node 7 y: core 96.015625, interim 96.0, a unit a measured text
 corpus/numbers	corpus/numbers/print-stress.contract: printed as JavaScript prints	differs	open	node 8 y: core 115.21875, interim 115.19999694824219, a unit a measured text
@@ -621,6 +886,8 @@ corpus/numbers	corpus/numbers/print.contract: shrink by ten	differs	land	node 10
 corpus/numbers	corpus/numbers/print.contract: shrink by ten	differs	land	node 11 y: core 230.4375, interim 230.3999786376953, a unit a measured text
 corpus/numbers	corpus/numbers/print.contract: shrink by ten	differs	land	node 12 y: core 249.640625, interim 249.5999755859375, a unit a measured text
 corpus/numbers	corpus/numbers/print.contract: shrink by ten	differs	land	node 14 y: core 283.640625, interim 283.5999755859375, a unit a measured text
+corpus/numbers	corpus/numbers/random-draws.contract: seed 0	unit	open	node 1 height: core 193.609375, interim 193.60000610351563
+corpus/numbers	corpus/numbers/random-draws.contract: other seeds	unit	open	node 1 height: core 193.609375, interim 193.60000610351563
 corpus/numbers	corpus/numbers/refuse-boot.contract: boot refused	refused	both hosts refused the document at boot
 corpus/numbers	corpus/numbers/refuse-derive.contract: zero would make inverse infinite	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
 corpus/numbers	corpus/numbers/refuse-derive.contract: two would make root NaN	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
@@ -667,6 +934,7 @@ corpus/options	corpus/options/match-view.contract: none arm	unit	open	node 1 hei
 corpus/options	corpus/options/match-view.contract: some arm	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
 corpus/properties	corpus/properties/false.contract: explored	equal	applied scenes agree
 corpus/properties	corpus/properties/holds.contract: add twice	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+corpus/properties	corpus/properties/never-then.contract: the continuation refuses	equal	applied scenes agree
 corpus/properties	corpus/properties/stays-false.contract: explored	equal	applied scenes agree
 corpus/properties	corpus/properties/stays.contract: load twice	equal	applied scenes agree
 corpus/properties	corpus/properties/suggest-frame.contract: the search has not reached the extra write	equal	applied scenes agree
@@ -3518,9 +3786,34 @@ corpus/routes	corpus/routes/verbs.contract: go stays, pops to an occurrence, or 
 corpus/routes	corpus/routes/verbs.contract: go stays, pops to an occurrence, or pushes	differs	land	node 23 y: core 368.015625, interim 368.0, a unit a measured text
 corpus/routes	corpus/routes/verbs.contract: go stays, pops to an occurrence, or pushes	differs	land	node 25 y: core 402.015625, interim 402.0, a unit a measured text
 corpus/routes	corpus/routes/verbs.contract: go stays, pops to an occurrence, or pushes	differs	land	node 27 y: core 436.015625, interim 436.0, a unit a measured text
+corpus/rows	corpus/rows/bool-keys.contract: bool keys	equal	applied scenes agree
+corpus/rows	corpus/rows/duplicate-keys.contract: same key	equal	applied scenes agree
+corpus/rows	corpus/rows/each-basic.contract: rows render	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+corpus/rows	corpus/rows/each-basic.contract: a tap on a row that is not there changes nothing	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+corpus/rows	corpus/rows/filter-toggle-keys.contract: toggle filter	equal	applied scenes agree
+corpus/rows	corpus/rows/input-in-rows.contract: row inputs	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/rows	corpus/rows/keyed-reorder.contract: pages	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
+corpus/rows	corpus/rows/mutation-rows-reset.contract: reloads	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
 corpus/rows	corpus/rows/nested-each.contract: nested taps	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/rows	corpus/rows/outer-slot-from-inner-row.contract: inner presses write the outer row	unit	deliver g1	node 1 height: core 208.40625, interim 208.39999389648438
+corpus/rows	corpus/rows/row-in-component-in-row.contract: levels	equal	applied scenes agree
+corpus/rows	corpus/rows/row-init-chain.contract: init chain	unit	deliver b	node 1 height: core 91.609375, interim 91.60000610351563
 corpus/rows	corpus/rows/row-slot-write-nonfinite.contract: an owned slot keeps its type	unit	open	node 1 height: core 87.203125, interim 87.19999694824219
+corpus/rows	corpus/rows/row-state.contract: rows keep their own state	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
+corpus/rows	corpus/rows/row-state.contract: hide and show resets	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
+corpus/rows	corpus/rows/row-state.contract: shrinking keeps the survivors	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
 corpus/rows	corpus/rows/string-keys-dup.contract: duplicate keys across pages	equal	applied scenes agree
+corpus/rows	corpus/rows/when-in-row.contract: toggle rows	differs	deliver a	node 1 height: core 217.21875, interim 217.20001220703125, a unit a measured text
+corpus/rows	corpus/rows/when-in-row.contract: toggle rows	differs	deliver b	node 1 height: core 217.21875, interim 217.20001220703125, a unit a measured text
+corpus/rows	corpus/rows/when-in-row.contract: toggle rows	differs	deliver c	node 1 height: core 217.21875, interim 217.20001220703125, a unit a measured text
+corpus/rows	corpus/rows/when-in-row.contract: toggle rows	differs	tap "t-0"	node 1 height: core 217.21875, interim 217.20001220703125, a unit a measured text
+corpus/rows	corpus/rows/when-in-row.contract: toggle rows	differs	land	node 1 height: core 217.21875, interim 217.20001220703125, a unit a measured text
+corpus/rows	corpus/rows/when-in-row.contract: toggle rows	differs	tap "t-1"	node 1 height: core 217.21875, interim 217.20001220703125, a unit a measured text
+corpus/rows	corpus/rows/when-in-row.contract: toggle rows	differs	land	node 1 height: core 217.21875, interim 217.20001220703125, a unit a measured text
+corpus/rows	corpus/rows/when-in-row.contract: toggle rows	differs	tap "t-0"	node 1 height: core 217.21875, interim 217.20001220703125, a unit a measured text
+corpus/rows	corpus/rows/when-in-row.contract: toggle rows	differs	land	node 1 height: core 217.21875, interim 217.20001220703125, a unit a measured text
+corpus/rows	corpus/rows/when-in-row.contract: toggle rows	differs	tap "t-2"	node 1 height: core 217.21875, interim 217.20001220703125, a unit a measured text
+corpus/rows	corpus/rows/when-in-row.contract: toggle rows	differs	land	node 1 height: core 217.21875, interim 217.20001220703125, a unit a measured text
 corpus/shell	corpus/shell/assigned-send.contract: an assignment supersedes the same action's send	equal	applied scenes agree
 corpus/shell	corpus/shell/boot-answer.contract: a synchronous source supplies the boot observation	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 corpus/shell	corpus/shell/queue.contract: queued sends wait for their own commit	equal	applied scenes agree
@@ -3535,6 +3828,8 @@ corpus/text	corpus/text/calendar-diff.contract: values	differs	land	node 1 heigh
 corpus/text	corpus/text/calendar-diff.contract: values	differs	land	node 7 y: core 96.015625, interim 96.0, a unit a measured text
 corpus/text	corpus/text/calendar-diff.contract: values	differs	land	node 8 y: core 115.21875, interim 115.19999694824219, a unit a measured text
 corpus/text	corpus/text/combining.contract: combining	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/text	corpus/text/compare.contract: initial	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+corpus/text	corpus/text/compare.contract: after an edit	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
 corpus/text	corpus/text/concat.contract: initial	differs	open	node 1 height: core 168.421875, interim 168.39999389648438, a unit a measured text
 corpus/text	corpus/text/concat.contract: initial	differs	open	node 7 y: core 96.015625, interim 96.0, a unit a measured text
 corpus/text	corpus/text/concat.contract: initial	differs	open	node 8 y: core 115.21875, interim 115.19999694824219, a unit a measured text
@@ -3572,6 +3867,7 @@ corpus/text	corpus/text/controls.contract: escapes	unit	open	node 1 height: core
 corpus/text	corpus/text/encode.contract: reserved characters	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
 corpus/text	corpus/text/encode.contract: non-ascii	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
 corpus/text	corpus/text/encode.contract: controls and quotes	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+corpus/text	corpus/text/join-single.contract: growing joins	unit	open	node 1 height: core 91.609375, interim 91.60000610351563
 corpus/text	corpus/text/length.contract: ascii	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
 corpus/text	corpus/text/length.contract: emoji counts two	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
 corpus/text	corpus/text/length.contract: bmp non-ascii counts one	unit	open	node 1 height: core 57.609375, interim 57.60000228881836
@@ -3638,6 +3934,199 @@ corpus/typescript	corpus/typescript/lowercase.contract: 'İ'.toLowerCase()	unit	
 corpus/typescript	corpus/typescript/lowercase.contract: 'ẞ'.toLowerCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 corpus/typescript	corpus/typescript/lowercase.contract: 'ΑΣ'.toLowerCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 corpus/typescript	corpus/typescript/lowercase.contract: 'Ǆ'.toLowerCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'abc'.slice(1 / 0)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'abc'.slice(-1 / 0)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: '😀x'.slice(1)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'x😀'.slice(0, 2)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: '😀'.length	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'é'.length	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'é'.length	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: ''.length	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: '  a b  '.trim()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: ' a '.trim()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: '﻿a	
+'.trim()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: '​a'.trim()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'abc'.includes('')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'abc'.includes('bc')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'abc'.includes('C')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'abc'.startsWith('')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'abc'.startsWith('ab')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'abc'.endsWith('c')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'abc'.endsWith('')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'abc'.indexOf('')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'abc'.indexOf('c')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'abca'.indexOf('a')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'abc'.indexOf('z')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: '😀a'.indexOf('a')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'a,b,,c'.split(',').join('|')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'abc'.split('').join('|')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: ''.split(',').length	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'a,b'.split(',').length	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'a, b'.split(', ').join('|')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: '😀'.split('').length	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'abc'.split('abc').length	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'aaa'.replaceAll('a', 'b')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'aaa'.replaceAll('', '-')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'a$b'.replaceAll('$', '$$')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'x'.replaceAll('x', '$&$&')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'abc'.replaceAll('b', '$'')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'abc'.replaceAll('b', '$`')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'aXbX'.replaceAll('X', '')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: 'aaaa'.replaceAll('aa', 'a')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: encodeURIComponent('a b&ü😀')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: encodeURIComponent('-_.!~*'()')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: encodeURIComponent('')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: encodeURIComponent('/?#[]@')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: [1, 2, 3].slice(-1).length	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: [1, 2, 3].slice(1).join(',')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: [1, 2, 3].indexOf(2)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: [1, 2].includes(2)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: [1, 2].includes(3)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: [-0].includes(0)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: [-0].indexOf(0)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: [0].includes(-0)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: ['a', 'b'].indexOf('b')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: [1, 2].concat([3]).length	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: [1, 2, 3].map((x, i) => x * i).length	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: [1, 2, 3].map((x, i) => `${x * i}`).join(',')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: [1, 2, 3, 4].filter((x, i) => i % 2 == 0).length	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: ['a', 'b'].join('')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: ['a'].join('-')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: ['a', 'b', 'c'].slice(-2).join('')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: [1, 2, 3].length	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: [].length	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: [1.5, -0].map(x => `${x}`).join(',')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: [3, 1, 2].filter(x => x > 1).map(x => x * 2).length	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: [1, 2, 3].slice(5).length	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: [1, 2, 3].slice(-1 / 0).length	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: ['b', 'a'].concat(['c']).join('')	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: match ['a', 'b'].at(-1) { case some(x) => x, case none => 'N	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: match ['a', 'b'].at(2) { case some(x) => x, case none => 'NO	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/methods.contract: match ['a', 'b'].at(0 / 0) { case some(x) => x, case none =>	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 7 % -3	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: -7 % 3	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: -7 % -3	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 5.5 % 2	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: -0 % 5	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 0 % -5	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: -4 % 2	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 7 % 0	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 0.1 + 0.2	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 1e308 * 10	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: -1e308 * 10	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: -0 + 0	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: -0 - 0	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 0 * -1	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 1 / -0	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 0 / 0	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 9007199254740993	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 9007199254740992 + 1	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 2 - 3 - 4	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 2 * 3 + 4 * 5	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: -(2 + 3)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: - -3	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 5e-324 / 2	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 0.1 * 3	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 1 - 0.9	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 'a' < 'b'	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 'B' < 'a'	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 'é' < 'z'	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: '😀' < '�'	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: '10' < '9'	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: '' < 'a'	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 0 == -0	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 0 / 0 == 0 / 0	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 0 / 0 != 0 / 0	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 0 / 0 < 1	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 0 / 0 >= 1	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: -0 < 0	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 1 / 0 > 1e308	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: [1, 2] == [1, 2]	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: [1, 2] != [2, 1]	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 'a' == 'a'	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: true == true	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 1 < 2 == true	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 3 > 2 && 2 > 1	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: true && false	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: true || false	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: !true	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: not true	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: !!false	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: true || 1 / 0 > 0	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: false && 1 / 0 > 0	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: true and false	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: false or true	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 1 < 2 ? 'y' : 'n'	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: true ? 1 : 0 / 0	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `${1e21}`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `${0.1 + 0.2}`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `${-0}`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `${1 / 3}`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `${123e-20}`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `${true}`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `${100}`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `${1.5e300 * 1e10}`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `${0.000001}`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `${1e-7}`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `${-1e-7}`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `${9007199254740993}`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `${123456789.12345678}`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `${5e-324}`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `${1.7976931348623157e308}`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `a${'b'}c`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `${0 / 0}`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (255).toString()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (-0).toString()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (1e21).toString()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (0.000001).toString()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (1e-7).toString()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (1 / 0).toString()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (0 / 0).toString()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: true.toString()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (0.1 + 0.2).toString()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (1.005).toFixed(2)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (2.5).toFixed(0)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (-2.5).toFixed(0)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (0.5).toFixed(0)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (1.45).toFixed(1)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (1e21).toFixed(2)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (-0).toFixed(2)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (-0.0001).toFixed(2)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (123.456).toFixed(10)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (1 / 0).toFixed(2)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (0 / 0).toFixed(2)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (1.23e-10).toFixed(2)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (5e-7).toFixed(6)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (999.995).toFixed(2)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: (12345678901234567890).toFixed(1)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: round(2.5)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: round(-2.5)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: round(-0.4)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: round(0.49999999999999994)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: round(-0)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: round(1e300)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: floor(-0)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: floor(-0.5)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: ceil(-0.5)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: ceil(0.0000001)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: floor(1 / 0) > 0	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: max(0, -0)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: min(0, -0)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: max(-0, 0)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: min(-0, 0)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `${max(1, 0 / 0)}`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `${min(0 / 0, 1)}`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: max(3, 7)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: min(3, 7)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: `${max(1 / 0, 5)}`	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 'abc'.slice(-2)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 'abc'.slice(1, -1)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 'abc'.slice(2, 1)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 'abc'.slice(-10)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 'abc'.slice(1.5)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 'abc'.slice(0, 1.9)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+corpus/typescript	corpus/typescript/operators.contract: 'abc'.slice(0 / 0)	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 corpus/typescript	corpus/typescript/uppercase.contract: 'abc'.toUpperCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 corpus/typescript	corpus/typescript/uppercase.contract: 'Straße'.toUpperCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 corpus/typescript	corpus/typescript/uppercase.contract: 'ﬃ'.toUpperCase()	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
@@ -3653,6 +4142,7 @@ corpus/views	corpus/views/nested-regions.contract: regions	unit	open	node 1 heig
 corpus/views	corpus/views/press-on-child.contract: direct dispatch to a label has no press handler	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
 corpus/views	corpus/views/testid-dynamic.contract: duplicate testId goes to the first	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
 corpus/views	corpus/views/testid-dynamic.contract: after flip	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
+corpus/views	corpus/views/when-else.contract: branches	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
 controls	hello	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 controls	string-slot	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 controls	number-slot	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
@@ -3694,6 +4184,281 @@ generated/actions	action-12	unit	open	node 1 height: core 121.203125, interim 12
 generated/actions	action-13	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
 generated/actions	action-14	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
 generated/actions	action-15	unit	open	node 1 height: core 121.203125, interim 121.19999694824219
+operators	a with a	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	a with b	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	a with zero	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	a with negative-zero	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	a with nan	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	a with infinity	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	a with negative-infinity	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	b with a	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	b with b	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	b with zero	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	b with negative-zero	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	b with nan	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	b with infinity	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	b with negative-infinity	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	zero with a	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	zero with b	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	zero with zero	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	zero with negative-zero	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	zero with nan	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	zero with infinity	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	zero with negative-infinity	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	negative-zero with a	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	negative-zero with b	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	negative-zero with zero	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	negative-zero with negative-zero	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	negative-zero with nan	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	negative-zero with infinity	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	negative-zero with negative-infinity	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	nan with a	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	nan with b	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	nan with zero	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	nan with negative-zero	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	nan with nan	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	nan with infinity	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	nan with negative-infinity	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	infinity with a	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	infinity with b	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	infinity with zero	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	infinity with negative-zero	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	infinity with nan	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	infinity with infinity	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	infinity with negative-infinity	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	negative-infinity with a	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	negative-infinity with b	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	negative-infinity with zero	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	negative-infinity with negative-zero	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	negative-infinity with nan	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	negative-infinity with infinity	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	negative-infinity with negative-infinity	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
+operators	a derive holding a difference past the largest number	refused	both hosts refused the document at boot
+operators	a derive holding a remainder by zero	refused	both hosts refused the document at boot
+row-slots	a number holding a finite number, the first row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a number holding a finite number, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a number holding a finite number, a later row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a number holding a finite number, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a number holding a finite number, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a number holding a finite number, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a number holding a finite number, a row the boot makes, rows alone	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a number holding a finite number, a row the boot makes, rows beside nodes	unit	open	node 1 height: core 91.609375, interim 91.60000610351563
+row-slots	a number holding infinity, the first row of its turn, rows alone	equal	applied scenes agree
+row-slots	a number holding infinity, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a number holding infinity, a later row of its turn, rows alone	equal	applied scenes agree
+row-slots	a number holding infinity, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a number holding infinity, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a number holding infinity, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a number holding infinity, a row the boot makes, rows alone	refused	both hosts refused the document at boot
+row-slots	a number holding infinity, a row the boot makes, rows beside nodes	refused	both hosts refused the document at boot
+row-slots	a number holding negative infinity, the first row of its turn, rows alone	equal	applied scenes agree
+row-slots	a number holding negative infinity, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a number holding negative infinity, a later row of its turn, rows alone	equal	applied scenes agree
+row-slots	a number holding negative infinity, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a number holding negative infinity, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a number holding negative infinity, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a number holding negative infinity, a row the boot makes, rows alone	refused	both hosts refused the document at boot
+row-slots	a number holding negative infinity, a row the boot makes, rows beside nodes	refused	both hosts refused the document at boot
+row-slots	a number holding a NaN, the first row of its turn, rows alone	equal	applied scenes agree
+row-slots	a number holding a NaN, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a number holding a NaN, a later row of its turn, rows alone	equal	applied scenes agree
+row-slots	a number holding a NaN, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a number holding a NaN, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a number holding a NaN, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a number holding a NaN, a row the boot makes, rows alone	refused	both hosts refused the document at boot
+row-slots	a number holding a NaN, a row the boot makes, rows beside nodes	refused	both hosts refused the document at boot
+row-slots	an option holding a finite number, the first row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	an option holding a finite number, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	an option holding a finite number, a later row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	an option holding a finite number, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	an option holding a finite number, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	an option holding a finite number, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	an option holding a finite number, a row the boot makes, rows alone	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	an option holding a finite number, a row the boot makes, rows beside nodes	unit	open	node 1 height: core 91.609375, interim 91.60000610351563
+row-slots	an option holding infinity, the first row of its turn, rows alone	equal	applied scenes agree
+row-slots	an option holding infinity, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	an option holding infinity, a later row of its turn, rows alone	equal	applied scenes agree
+row-slots	an option holding infinity, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	an option holding infinity, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	an option holding infinity, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	an option holding infinity, a row the boot makes, rows alone	refused	both hosts refused the document at boot
+row-slots	an option holding infinity, a row the boot makes, rows beside nodes	refused	both hosts refused the document at boot
+row-slots	an option holding negative infinity, the first row of its turn, rows alone	equal	applied scenes agree
+row-slots	an option holding negative infinity, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	an option holding negative infinity, a later row of its turn, rows alone	equal	applied scenes agree
+row-slots	an option holding negative infinity, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	an option holding negative infinity, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	an option holding negative infinity, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	an option holding negative infinity, a row the boot makes, rows alone	refused	both hosts refused the document at boot
+row-slots	an option holding negative infinity, a row the boot makes, rows beside nodes	refused	both hosts refused the document at boot
+row-slots	an option holding a NaN, the first row of its turn, rows alone	equal	applied scenes agree
+row-slots	an option holding a NaN, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	an option holding a NaN, a later row of its turn, rows alone	equal	applied scenes agree
+row-slots	an option holding a NaN, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	an option holding a NaN, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	an option holding a NaN, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	an option holding a NaN, a row the boot makes, rows alone	refused	both hosts refused the document at boot
+row-slots	an option holding a NaN, a row the boot makes, rows beside nodes	refused	both hosts refused the document at boot
+row-slots	a list holding a finite number, the first row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a list holding a finite number, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list holding a finite number, a later row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a list holding a finite number, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list holding a finite number, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a list holding a finite number, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list holding a finite number, a row the boot makes, rows alone	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a list holding a finite number, a row the boot makes, rows beside nodes	unit	open	node 1 height: core 91.609375, interim 91.60000610351563
+row-slots	a list holding infinity, the first row of its turn, rows alone	equal	applied scenes agree
+row-slots	a list holding infinity, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list holding infinity, a later row of its turn, rows alone	equal	applied scenes agree
+row-slots	a list holding infinity, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list holding infinity, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a list holding infinity, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list holding infinity, a row the boot makes, rows alone	refused	both hosts refused the document at boot
+row-slots	a list holding infinity, a row the boot makes, rows beside nodes	refused	both hosts refused the document at boot
+row-slots	a list holding negative infinity, the first row of its turn, rows alone	equal	applied scenes agree
+row-slots	a list holding negative infinity, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list holding negative infinity, a later row of its turn, rows alone	equal	applied scenes agree
+row-slots	a list holding negative infinity, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list holding negative infinity, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a list holding negative infinity, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list holding negative infinity, a row the boot makes, rows alone	refused	both hosts refused the document at boot
+row-slots	a list holding negative infinity, a row the boot makes, rows beside nodes	refused	both hosts refused the document at boot
+row-slots	a list holding a NaN, the first row of its turn, rows alone	equal	applied scenes agree
+row-slots	a list holding a NaN, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list holding a NaN, a later row of its turn, rows alone	equal	applied scenes agree
+row-slots	a list holding a NaN, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list holding a NaN, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a list holding a NaN, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list holding a NaN, a row the boot makes, rows alone	refused	both hosts refused the document at boot
+row-slots	a list holding a NaN, a row the boot makes, rows beside nodes	refused	both hosts refused the document at boot
+row-slots	a record holding a finite number, the first row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a record holding a finite number, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a record holding a finite number, a later row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a record holding a finite number, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a record holding a finite number, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a record holding a finite number, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a record holding a finite number, a row the boot makes, rows alone	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a record holding a finite number, a row the boot makes, rows beside nodes	unit	open	node 1 height: core 91.609375, interim 91.60000610351563
+row-slots	a record holding infinity, the first row of its turn, rows alone	equal	applied scenes agree
+row-slots	a record holding infinity, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a record holding infinity, a later row of its turn, rows alone	equal	applied scenes agree
+row-slots	a record holding infinity, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a record holding infinity, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a record holding infinity, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a record holding infinity, a row the boot makes, rows alone	refused	both hosts refused the document at boot
+row-slots	a record holding infinity, a row the boot makes, rows beside nodes	refused	both hosts refused the document at boot
+row-slots	a record holding negative infinity, the first row of its turn, rows alone	equal	applied scenes agree
+row-slots	a record holding negative infinity, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a record holding negative infinity, a later row of its turn, rows alone	equal	applied scenes agree
+row-slots	a record holding negative infinity, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a record holding negative infinity, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a record holding negative infinity, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a record holding negative infinity, a row the boot makes, rows alone	refused	both hosts refused the document at boot
+row-slots	a record holding negative infinity, a row the boot makes, rows beside nodes	refused	both hosts refused the document at boot
+row-slots	a record holding a NaN, the first row of its turn, rows alone	equal	applied scenes agree
+row-slots	a record holding a NaN, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a record holding a NaN, a later row of its turn, rows alone	equal	applied scenes agree
+row-slots	a record holding a NaN, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a record holding a NaN, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a record holding a NaN, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a record holding a NaN, a row the boot makes, rows alone	refused	both hosts refused the document at boot
+row-slots	a record holding a NaN, a row the boot makes, rows beside nodes	refused	both hosts refused the document at boot
+row-slots	a list of records holding a finite number, the first row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a list of records holding a finite number, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list of records holding a finite number, a later row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a list of records holding a finite number, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list of records holding a finite number, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a list of records holding a finite number, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list of records holding a finite number, a row the boot makes, rows alone	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a list of records holding a finite number, a row the boot makes, rows beside nodes	unit	open	node 1 height: core 91.609375, interim 91.60000610351563
+row-slots	a list of records holding infinity, the first row of its turn, rows alone	equal	applied scenes agree
+row-slots	a list of records holding infinity, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list of records holding infinity, a later row of its turn, rows alone	equal	applied scenes agree
+row-slots	a list of records holding infinity, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list of records holding infinity, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a list of records holding infinity, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list of records holding infinity, a row the boot makes, rows alone	refused	both hosts refused the document at boot
+row-slots	a list of records holding infinity, a row the boot makes, rows beside nodes	refused	both hosts refused the document at boot
+row-slots	a list of records holding negative infinity, the first row of its turn, rows alone	equal	applied scenes agree
+row-slots	a list of records holding negative infinity, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list of records holding negative infinity, a later row of its turn, rows alone	equal	applied scenes agree
+row-slots	a list of records holding negative infinity, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list of records holding negative infinity, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a list of records holding negative infinity, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list of records holding negative infinity, a row the boot makes, rows alone	refused	both hosts refused the document at boot
+row-slots	a list of records holding negative infinity, a row the boot makes, rows beside nodes	refused	both hosts refused the document at boot
+row-slots	a list of records holding a NaN, the first row of its turn, rows alone	equal	applied scenes agree
+row-slots	a list of records holding a NaN, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list of records holding a NaN, a later row of its turn, rows alone	equal	applied scenes agree
+row-slots	a list of records holding a NaN, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list of records holding a NaN, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a list of records holding a NaN, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a list of records holding a NaN, a row the boot makes, rows alone	refused	both hosts refused the document at boot
+row-slots	a list of records holding a NaN, a row the boot makes, rows beside nodes	refused	both hosts refused the document at boot
+row-slots	a string holding a finite number, the first row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a string holding a finite number, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a string holding a finite number, a later row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a string holding a finite number, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a string holding a finite number, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a string holding a finite number, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a string holding a finite number, a row the boot makes, rows alone	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a string holding a finite number, a row the boot makes, rows beside nodes	unit	open	node 1 height: core 91.609375, interim 91.60000610351563
+row-slots	a string holding infinity, the first row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a string holding infinity, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a string holding infinity, a later row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a string holding infinity, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a string holding infinity, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a string holding infinity, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a string holding infinity, a row the boot makes, rows alone	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a string holding infinity, a row the boot makes, rows beside nodes	unit	open	node 1 height: core 91.609375, interim 91.60000610351563
+row-slots	a string holding negative infinity, the first row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a string holding negative infinity, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a string holding negative infinity, a later row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a string holding negative infinity, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a string holding negative infinity, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a string holding negative infinity, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a string holding negative infinity, a row the boot makes, rows alone	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a string holding negative infinity, a row the boot makes, rows beside nodes	unit	open	node 1 height: core 91.609375, interim 91.60000610351563
+row-slots	a string holding a NaN, the first row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a string holding a NaN, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a string holding a NaN, a later row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a string holding a NaN, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a string holding a NaN, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a string holding a NaN, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a string holding a NaN, a row the boot makes, rows alone	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a string holding a NaN, a row the boot makes, rows beside nodes	unit	open	node 1 height: core 91.609375, interim 91.60000610351563
+row-slots	a boolean holding a finite number, the first row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a boolean holding a finite number, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a boolean holding a finite number, a later row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a boolean holding a finite number, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a boolean holding a finite number, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a boolean holding a finite number, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a boolean holding a finite number, a row the boot makes, rows alone	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a boolean holding a finite number, a row the boot makes, rows beside nodes	unit	open	node 1 height: core 91.609375, interim 91.60000610351563
+row-slots	a boolean holding infinity, the first row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a boolean holding infinity, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a boolean holding infinity, a later row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a boolean holding infinity, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a boolean holding infinity, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a boolean holding infinity, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a boolean holding infinity, a row the boot makes, rows alone	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a boolean holding infinity, a row the boot makes, rows beside nodes	unit	open	node 1 height: core 91.609375, interim 91.60000610351563
+row-slots	a boolean holding negative infinity, the first row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a boolean holding negative infinity, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a boolean holding negative infinity, a later row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a boolean holding negative infinity, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a boolean holding negative infinity, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a boolean holding negative infinity, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a boolean holding negative infinity, a row the boot makes, rows alone	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a boolean holding negative infinity, a row the boot makes, rows beside nodes	unit	open	node 1 height: core 91.609375, interim 91.60000610351563
+row-slots	a boolean holding a NaN, the first row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a boolean holding a NaN, the first row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a boolean holding a NaN, a later row of its turn, rows alone	unit	tap "more"	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a boolean holding a NaN, a later row of its turn, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a boolean holding a NaN, a row a growing turn prepares, rows alone	unit	tap "more"	node 1 height: core 19.203125, interim 19.200000762939453
+row-slots	a boolean holding a NaN, a row a growing turn prepares, rows beside nodes	unit	open	node 1 height: core 53.203125, interim 53.20000076293945
+row-slots	a boolean holding a NaN, a row the boot makes, rows alone	unit	open	node 1 height: core 38.40625, interim 38.400001525878906
+row-slots	a boolean holding a NaN, a row the boot makes, rows beside nodes	unit	open	node 1 height: core 91.609375, interim 91.60000610351563
 roster	toString	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 roster	length	unit	open	node 1 height: core 19.203125, interim 19.200000762939453
 roster	range	unit	open	node 1 height: core 19.203125, interim 19.200000762939453

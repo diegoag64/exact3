@@ -91,6 +91,12 @@ impl<V> Default for Instances<V> {
         }
     }
 }
+impl<V> Instances<V> {
+    /// The fields cached for a row, as its last render evaluated them.
+    pub fn fields(&self, id: crate::SlotId) -> &[(crate::scene_delta::Field, Option<V>)] {
+        self.fields.get(&id).map_or(&[], |fields| fields)
+    }
+}
 impl<V: Clone> Instances<V> {
     pub fn enter<E>(
         &mut self,

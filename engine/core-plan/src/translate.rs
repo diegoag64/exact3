@@ -172,7 +172,9 @@ pub(super) fn with_support(
     {
         return Err("host style rows require a Contract session; use boot".into());
     }
-    if crate::needs_session(p, &report.used) {
+    // Translation without a session is the dynamic reader's, and the evaluator's own
+    // names say whether a plan needs one, whatever a caller's links claim.
+    if crate::needs_session(p, &report.used, exact_core_eval::supports) {
         return Err("stateful format-6 plan requires a Contract session; use boot".into());
     }
     scene::<{ u16::MAX }>(

@@ -190,7 +190,7 @@ fn value(
         {
             Value::Int(n as i64)
         }
-        (Kind::Float, Operand::Number(n)) => Value::Float(n.to_bits()),
+        (Kind::Float, Operand::Number(n)) => Value::Float(crate::vm::action::held_bits(n)),
         _ => return Err(CoreFault::TypeMismatch),
     })
 }

@@ -74,6 +74,42 @@ fn a_product_without_sources_reads_an_unissued_mutation() {
     assert_eq!(linked.reader().node_at(0).unwrap().text, "false false");
 }
 
+/// A product names no opcode: its bodies are its admission of instructions. A plan with
+/// an instruction its plan lacks is refused by the body it is in, where the evaluator's
+/// own names admit it.
+#[test]
+fn a_product_admits_an_instruction_by_its_bodies_and_names_none() {
+    let links = include!("fixtures/body.expr");
+    // The evaluator has a step for subtraction; this product's plan has none.
+    assert!(exact_core_eval::supports("Sub") && !exact_core_eval::supports("NativeProps"));
+    assert!(exact_plan::Opcode::ALL
+        .into_iter()
+        .all(|op| (links.opcodes)(&format!("{op:?}"))));
+    let other = "component App\n  state n = 7\n  view\n    text (n - 1).toString()\n";
+    let other = contract::compile(other).unwrap();
+    assert!(exact_core_link::admit(&other).unwrap().missing.is_empty());
+    let missing = links
+        .in_column(exact_core_plan::StyleColumn::Web)
+        .admit_linked::<false, { u16::MAX }>(&other)
+        .unwrap()
+        .missing;
+    assert_eq!(
+        missing.keys().collect::<Vec<_>>(),
+        ["evaluator.body-unlinked"]
+    );
+    let refused = exact_core_plan::boot_selected(
+        &other,
+        7,
+        Default::default(),
+        "/",
+        0.,
+        links.in_column(exact_core_plan::StyleColumn::Web),
+    )
+    .err()
+    .unwrap();
+    assert!(refused.contains("evaluator.body-unlinked"), "{refused}");
+}
+
 /// A direct-slot alias and a literal text take paths that do not run the
 /// evaluator; each still refuses a body the product did not link.
 #[test]

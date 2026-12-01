@@ -21,6 +21,7 @@ pub use style::parse as parse_style;
 /// Every link, each answering at run time: the dynamic loader's.
 pub const DYNAMIC: Links = Links {
     product: None,
+    opcodes: exact_core_eval::supports,
     property_mask: exact_core_plan::PROPERTY_WORDS | exact_core_plan::LISTS,
     style_column: None,
     layout: Some(exact_core_layout::driver_all_without_inline),
@@ -113,7 +114,7 @@ fn driver(p: &Plan, flex: bool, grid: bool, buttons: bool) -> &'static str {
 pub fn emit(p: &Plan) -> Result<String, String> {
     let admission = admit(p)?;
     admission.require_supported()?;
-    let session = exact_core_plan::needs_session(p, &admission.used);
+    let session = exact_core_plan::needs_session(p, &admission.used, DYNAMIC.opcodes);
     let mut out = String::from("exact_core_plan::Links {\n    body: |wire| match wire {\n");
     if session {
         let mut bodies = BTreeSet::new();
@@ -133,6 +134,8 @@ pub fn emit(p: &Plan) -> Result<String, String> {
         }
     }
     out.push_str("        _ => Err(\"unlinked Contract body; regenerate the evaluator links\".into()),\n    },\n");
+    // A product's bodies are its admission of instructions: it names no opcode.
+    out.push_str("    opcodes: |_| true,\n");
     let (flex, grid) = exact_core_plan::solvers(p);
     let buttons = p.nodes.iter().any(|n| exact_core_plan::button_box(p, &n));
     let layout = driver(p, flex, grid, buttons);

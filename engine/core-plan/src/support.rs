@@ -62,14 +62,13 @@ pub(crate) fn named(field: Field) -> Option<&'static str> {
     SUPPORT.iter().find(own)?.0.strip_prefix("prop.")
 }
 
+/// The table's row of a key. An opcode has no row: admission asks the links' names for it
+/// where it counts the key.
 pub(crate) fn lookup(key: &str) -> Option<Lower> {
     if let Some(name) = key.strip_prefix("stdlib.") {
         return exact_plan::Stdlib::from_name(name)
             .filter(|f| exact_core_eval::calls::supports(*f))
             .map(|_| Literal);
-    }
-    if let Some(name) = key.strip_prefix("opcode.") {
-        return exact_core_eval::supports(name).then_some(Literal);
     }
     if key == "slots.init"
         || key
