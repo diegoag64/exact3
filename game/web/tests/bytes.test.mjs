@@ -463,6 +463,7 @@ const ADMITTED = "the simulation's readers computing from the admitted world pos
 const CROP = "the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links";
 const SWEEP = "the rigid tiers' continuous sweep and a held kinematic root's sleepers (LLP 1188 D4)";
 const POSE = "the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2)";
+const PICTURES = "a model's material draws five pictures from one text (LLP 1183.007 L6)";
 const ALLOWANCES = {
   'lantern-isle-stable': [43008, `${"Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern include stable sorting and panic code."}, and ${POSE}`],
   'lantern-isle-nightly': [10240, `${"Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern exceed the whole-game tier."}, and ${POSE}`],
@@ -474,7 +475,7 @@ const ALLOWANCES = {
   'drift-kept-stable': [22528, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}, and ${POSE}`],
   'sounding-kept-stable': [30720, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}, and ${POSE}`],
   'host-count-stable': [24576, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}, and ${POSE}`],
-  'plant-life-nightly': [4096, `${JOINED}, and ${ARRIVAL}, and ${ADMITTED}, and ${CROP}`],
+  'plant-life-nightly': [5120, `${JOINED}, and ${ARRIVAL}, and ${ADMITTED}, and ${CROP}, and ${PICTURES}`],
   'plant-life-stable': [59392, `${STABLE}, and the bloom and the garden's glow this game registers, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}`],
   'look-rows-stable': [5120, `${JOINED}, and ${ARRIVAL}, and ${ADMITTED}, and ${CROP}, and ${POSE}`],
   'look-rows-plain-stable': [5120, `${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}, and ${POSE}`],
