@@ -57,6 +57,8 @@ pub struct RunnerSelection<D: DataSource> {
     pub(super) reply: Option<ReplyDriver<D>>,
     pub(super) request_entry: Option<AppendRequest<D>>,
     pub(super) list_feedback: Option<ListEntries<D>>,
+    /// The host's check of each commit's tree, the boot's first included.
+    pub(super) tree_check: Option<super::TreeCheck>,
 }
 
 impl<D: DataSource> Copy for RunnerSelection<D> {}
@@ -132,6 +134,17 @@ impl<D: DataSource> RunnerSelection<D> {
             reply: protocol.and(reply),
             request_entry,
             list_feedback,
+            tree_check: None,
+        }
+    }
+
+    /// The selection with `check` asked of every commit's tree, from the boot's first, so a
+    /// session whose first tree the host refuses does not open.
+    #[inline(always)]
+    pub fn with_tree_check(self, check: Option<super::TreeCheck>) -> Self {
+        Self {
+            tree_check: check,
+            ..self
         }
     }
 

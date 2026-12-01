@@ -128,7 +128,7 @@ impl<D: DataSource> Runner<D> {
         self.copied_at_checkpoint = self.store.copied_bytes();
         let store = self.store.checkpoint();
         self.adopt_presence();
-        self.turn = Some(self.spare_turn.take().unwrap_or_default());
+        self.turn = Some(self.open_turn());
         Checkpoint {
             batch: self.batch,
             store,
@@ -952,11 +952,31 @@ impl<D: DataSource> Runner<D> {
         }
     }
 
+    /// A turn record, its buffer the last one's, opened at the runtime font lists interned now.
+    pub(super) fn open_turn(&mut self) -> crate::instance::Turn {
+        let fonts = self.fonts.borrow().names().len();
+        self.spare_turn.take().unwrap_or_default().opened(fonts)
+    }
+
     /// Keep what `turn` recorded if it `stood`, else undo it; its buffer
-    /// serves the next.
+    /// serves the next. A refused turn forgets the font lists it interned, and the kernel's
+    /// table of system stacks says only those kept, so the next new list takes the id it
+    /// would have.
     pub(super) fn end_turn(&mut self, mut turn: crate::instance::Turn, stood: bool) {
         if !stood {
             self.ids.undo(&mut turn);
+            #[cfg(test)]
+            let kept = super::font_turn_tests::KEPT.get();
+            #[cfg(not(test))]
+            let kept = false;
+            if !kept && self.fonts.borrow().names().len() > turn.fonts() {
+                self.fonts.borrow_mut().truncate(turn.fonts());
+                super::root_font::runtime_stacks(
+                    &mut self.kernel,
+                    &self.plan,
+                    &self.fonts.borrow(),
+                );
+            }
         }
         if let Some(tree) = self.tree.as_mut() {
             match stood {

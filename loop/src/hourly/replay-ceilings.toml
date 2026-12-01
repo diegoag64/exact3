@@ -220,6 +220,7 @@ grow = [
   [1, "The portable presentation sample builds its integration test in the shared directory."],
   [1, "The link-map check of the platform's line breaker builds its four products in the shared build directory."],
   [1, "the gpu scripts gain the pinned Vulkan environment installer and its check"],
+  [1, "The browser bar table builds the web host's library tests in the shared build directory for its rows."],
   [2, "The drawn generator's blocking sample and its hourly wide run each build their test in the shared build directory."],
   [1, "The two-taker runs of open_next build the store's conformance and native file host tests in the shared build directory."],
   [2, "The island's native tests and browser page each use the shared build directory."],
