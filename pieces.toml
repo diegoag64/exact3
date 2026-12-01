@@ -2112,6 +2112,18 @@ interface = "game/collide/src/lib.rs"
 ceiling = 2300
 grow = []
 
+# What a rigid step reads of an obstacle source: accepted geometry in binary32,
+# patches, motion over a tick and exact changes from a saved record.
+[[piece]]
+path = "game/collide/rigid"
+check = "cargo test --manifest-path game/collide/rigid/Cargo.toml"
+seeded = "cargo test --manifest-path game/collide/rigid/Cargo.toml seeded_"
+interface = "game/collide/rigid/src/lib.rs"
+ceiling = 1984
+grow = [
+  [350, "Exact predicates on the coordinates handed over for a facet's plane and fold; a height store that owns its samples and their record; the extent; the rule for a side beside a platform; names within a patch and the far edge's index; how far a change reaches and the charge in bytes. The height audit and the separate height edit list are deleted."],
+]
+
 # Saved trigger pairs and deterministic kinematic character movement.
 [[piece]]
 path = "game/kinematic"
