@@ -1182,4 +1182,5 @@
 {"command":"python3 -B store/file-host/powercut/run.py --daily --store sqlite","seconds":240.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"python3 -B store/file-host/powercut/run.py --daily --native","seconds":240.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo clippy --workspace --all-targets --keep-going","seconds":6.49,"build_seconds":0.0,"evidence":"measured"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-host","seconds":0.117,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-partition-writer -- --ignored every_store_failure_point_leaves_the_request_out_or_settled_with_what_the_store_holds seeded_defects_fail_the_walk","seconds":300.0,"build_seconds":0.0,"evidence":"apportioned"}
