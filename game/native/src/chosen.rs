@@ -228,16 +228,15 @@ pub(crate) fn run<G: Game<Args: Send>>(
     command: Command,
     started: Instant,
 ) -> Result<(), String> {
+    let system: Here = Default::default();
     match command {
-        Command { held: true, .. } if !command.window => {
-            held_on(&Here::default(), &options, &command)
-        }
+        Command { held: true, .. } if !command.window => held_on(&system, &options, &command),
         Command {
             offscreen: true, ..
         } => {
             // On the world's thread, before its session.
             let bundle = options.start.shared_bundle();
-            let make = move |pixels| offscreen_for(&Here::default(), bundle.as_deref(), pixels);
+            let make = move |pixels| offscreen_for(&system, bundle.as_deref(), pixels);
             crate::offscreen_by(options, command, started, make)
         }
         // The window first; then its screen, chosen once it is open.
