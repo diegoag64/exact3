@@ -122,7 +122,7 @@ impl<D: super::DataSource> super::Runner<D> {
                 // source is ready is not an answer to carry, nor one a
                 // write affects: the replacement runner asks it.
                 .filter(|(i, _)| {
-                    !self.resources[*i].pending && !self.resources[*i].stale && !self.written(*i)
+                    !self.resources[*i].pending && !self.resources[*i].stale && !self.uncarried(*i)
                 })
                 .filter(|(_, (_, s))| s.as_ref().is_none_or(|s| !s.placeholder))
                 .filter_map(|(_, (r, s))| {

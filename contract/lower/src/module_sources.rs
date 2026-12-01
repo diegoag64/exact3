@@ -99,6 +99,9 @@ impl Lowerer<'_> {
             let ty = self.ty_id(ty)?;
             let id = self.b.source(name, &ids, ty);
             if let Some(f) = fetches.get(name) {
+                if let Some(secret) = &f.secret {
+                    self.source_secrets.insert(name.clone(), secret.clone());
+                }
                 let params: Vec<&str> = f.params.iter().map(String::as_str).collect();
                 let headers: Vec<(&str, &str)> = (f.headers.iter())
                     .map(|(n, v)| (n.as_str(), v.as_str()))

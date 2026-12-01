@@ -381,18 +381,22 @@ fn requests_resource_features_are_refused_by_name() {
     ))
     .unwrap();
     let plan = crate::plan::Plan::new(&plan);
-    assert!(resource(&plan, &plan.resources[0]).is_ok());
+    let plain = resource(&plan, &plan.resources[0]);
+    assert!(plain.is_ok());
+    // A declared source's `keep` is a native host's kept image (LLP 1162.000 D2): the page
+    // lowers it as it lowers the resource without it.
+    let mut kept = plan.resources[0].clone();
+    kept.keep = true;
+    assert_eq!(resource(&plan, &kept), plain);
     for (feature, why) in [
         (1, "resource placeholder source"),
         (2, "resource reader"),
-        (3, "resource keep"),
         (4, "resource initial"),
     ] {
         let mut row = plan.resources[0].clone();
         match feature {
             1 => row.placeholder = Some(exact_plan::ResourcesId(0)),
             2 => row.reader = true,
-            3 => row.keep = true,
             4 => row.initial = exact_plan::Bytes { offset: 0, len: 1 },
             _ => unreachable!(),
         }

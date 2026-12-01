@@ -2180,3 +2180,25 @@ component A
   resource time = exactTime() for z in zones as shape T
   view
     text "a"
+---
+== lower-resource-keep-identity
+shape Note
+  title: string
+source oneNote(id: string) as shape Note
+  url "https://notes.example/notes/{id}"
+component A
+  state draft = "1"
+  resource note = oneNote(draft) as shape Note else empty() keep
+  view
+    text "a"
+---
+== lower-resource-keep-secret
+shape Note
+  title: string
+source mine() as shape Note[]
+  url "https://notes.example/mine"
+  header "Authorization" "Bearer {secret:token}"
+component A
+  resource notes = mine() as shape Note[] else empty() keep
+  view
+    text "a"

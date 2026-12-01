@@ -15,8 +15,12 @@ impl Lowerer<'_> {
     ) -> Result<(), LowerError> {
         for (i, r) in root.resources.iter().enumerate() {
             if r.keep {
-                if r.source != "exactSurface" || r.transient {
-                    return Err(LowerError { id: "lower-resource-keep", message: "`keep` is only for an exactSurface reader and cannot combine with `transient`".into(), span: r.span });
+                let declared = self.b.plan().fetch_named(&r.source).is_some();
+                if !(r.source == "exactSurface" || declared) || r.transient {
+                    return Err(LowerError { id: "lower-resource-keep", message: "`keep` is only for an exactSurface reader or a resource of a source declared in Contract, and cannot combine with `transient`".into(), span: r.span });
+                }
+                if declared {
+                    self.keep_identity(root, scope, r)?;
                 }
                 self.b.set_resource_keep(self.resources[i]);
             }
@@ -72,5 +76,165 @@ impl Lowerer<'_> {
             }
         }
         Ok(())
+    }
+
+    /// A declared source's `keep` (LLP 1162.000 D2). Its request names no secret, since an
+    /// answer fetched with one needs account keying; it is not over a list; and everything the
+    /// launch feeds the request (its arguments, each `with` parameter, its gate) is a literal,
+    /// the router, or a derive or pure function of those, so the next launch computes the same
+    /// request before any answer lands.
+    fn keep_identity(
+        &self,
+        root: &Component,
+        scope: &Scope,
+        r: &contract_syntax::ResourceDecl,
+    ) -> Result<(), LowerError> {
+        let refuse = |id, why: String| LowerError {
+            id,
+            message: format!("`{}` cannot say `keep`: {why}", r.name),
+            span: r.span,
+        };
+        if let Some(secret) = self.source_secrets.get(&r.source) {
+            return Err(refuse("lower-resource-keep-secret", format!("its request names the secret `{secret}`. This slice keeps only answers any launch of this app may see; an answer fetched with a secret needs account keying (LLP 1172.009 step 3). Remove `keep`")));
+        }
+        let identity = |why: String| {
+            refuse("lower-resource-keep-identity", format!("{why}. A kept answer is shown at the next launch only for the request that launch sends, which it computes before any answer lands"))
+        };
+        if r.each.is_some() {
+            return Err(identity("it asks once for each element of a list, which the launch knows only once the list answers".into()));
+        }
+        let mut walk = LaunchWalk {
+            root,
+            scope,
+            router: self.b.plan().router,
+            slots: &self.slots,
+            seen: vec![false; root.derives.len()],
+            bound: Vec::new(),
+        };
+        for expr in r.args.iter().chain(&r.gate) {
+            walk.expr(expr).map_err(identity)?;
+        }
+        Ok(())
+    }
+}
+
+/// The functions a kept request's inputs may call: each a pure function of its arguments, so
+/// what it gives at boot is what the settlement gives. The clock, geometry and structure reads,
+/// locale formats, shared files and the router's moves are not on it.
+const PURE: [&str; 42] = [
+    "length",
+    "isEmpty",
+    "toString",
+    "floor",
+    "max",
+    "min",
+    "stack",
+    "top",
+    "depth",
+    "params",
+    "searchParam",
+    "encodeURIComponent",
+    "encodeRouteSegment",
+    "includes",
+    "trim",
+    "first",
+    "map",
+    "filter",
+    "join",
+    "at",
+    "startsWith",
+    "endsWith",
+    "slice",
+    "replaceAll",
+    "toLowerCase",
+    "concat",
+    "indexOf",
+    "split",
+    "parseNumber",
+    "ceil",
+    "round",
+    "calendarDiff",
+    "toFixed",
+    "formatDecimal",
+    "sin",
+    "cos",
+    "sum",
+    "sortBy",
+    "toUpperCase",
+    "range",
+    "flat",
+    "fragment",
+];
+
+/// The allow list over what a kept request reads: anything not on it is refused by name.
+struct LaunchWalk<'a> {
+    root: &'a Component,
+    scope: &'a Scope,
+    router: Option<exact_plan::SlotsId>,
+    slots: &'a [exact_plan::SlotsId],
+    seen: Vec<bool>,
+    /// Names an arrow, a `let` or a `match` arm binds, innermost last.
+    bound: Vec<String>,
+}
+
+impl LaunchWalk<'_> {
+    fn within(&mut self, names: &[String], body: &Expr) -> Result<(), String> {
+        self.bound.extend(names.iter().cloned());
+        let walked = self.expr(body);
+        self.bound.truncate(self.bound.len() - names.len());
+        walked
+    }
+
+    fn expr(&mut self, expr: &Expr) -> Result<(), String> {
+        use contract_syntax::TemplatePart;
+        match expr {
+            Expr::Number(..) | Expr::Str(..) | Expr::Bool(..) | Expr::None(..) => Ok(()),
+            Expr::Template(parts, _) => parts.iter().try_for_each(|p| match p {
+                TemplatePart::Text(_) => Ok(()),
+                TemplatePart::Expr(e) => self.expr(e),
+            }),
+            Expr::List(items, _) | Expr::EnumVariant { args: items, .. } => {
+                items.iter().try_for_each(|e| self.expr(e))
+            }
+            Expr::Some(e, _)
+            | Expr::Member(e, ..)
+            | Expr::NamedArg(_, e, _)
+            | Expr::Unary(_, e, _)
+            | Expr::ParseId { expr: e, .. }
+            | Expr::Typed(e, ..) => self.expr(e),
+            Expr::Binary(_, a, b, _) => self.expr(a).and_then(|_| self.expr(b)),
+            Expr::Ternary(a, b, c, _) => [a, b, c].into_iter().try_for_each(|e| self.expr(e)),
+            Expr::Match { subject, var, some, none, .. } => {
+                self.expr(subject)?;
+                self.within(std::slice::from_ref(var), some)?;
+                self.expr(none)
+            }
+            Expr::EnumMatch { subject, arms, .. } => {
+                self.expr(subject)?;
+                arms.iter().try_for_each(|arm| self.within(&arm.bindings, &arm.body))
+            }
+            Expr::Arrow { params, body, .. } => self.within(params, body),
+            Expr::Let { name, value, body, .. } => {
+                self.expr(value)?;
+                self.within(std::slice::from_ref(name), body)
+            }
+            Expr::Call(name, args, _) => match PURE.contains(&name.as_str()) {
+                true => args.iter().try_for_each(|e| self.expr(e)),
+                false => Err(format!("its request reads `{name}()`, which is not a pure function of literals and the router")),
+            },
+            Expr::Ident(name, _) if self.bound.contains(name) => Ok(()),
+            Expr::Ident(name, _) => match self.scope.lookup(name.as_str()).map(|(at, _)| at) {
+                Some(Ref::Derive(d)) if self.seen[d as usize] => Ok(()),
+                Some(Ref::Derive(d)) => {
+                    self.seen[d as usize] = true;
+                    let root = self.root;
+                    self.expr(&root.derives[d as usize].expr)
+                }
+                Some(Ref::Slot(s)) if self.router == Some(self.slots[s as usize]) => Ok(()),
+                Some(Ref::Slot(_)) => Err(format!("its request reads the state `{name}`, which is not the router")),
+                Some(Ref::Resource(_) | Ref::Mutation(_)) => Err(format!("its request reads `{name}`, another answer")),
+                _ => Err(format!("its request reads `{name}`, which is not a literal, the router or a derive of them")),
+            },
+        }
     }
 }

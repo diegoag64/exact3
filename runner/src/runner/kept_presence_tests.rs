@@ -726,3 +726,93 @@ fn an_unlock_the_app_aborts_during_its_check_retires_the_ticket_and_frees_the_na
     );
     assert!(!matches!(first.lock().unwrap().take(), Some(o) if body(&o).contains("value")));
 }
+
+/// A launch the runner sees begin locked shows no declared source's kept answer and keeps none
+/// of its replies (LLP 1162.000 D2), though the request names no secret.
+#[test]
+fn a_launch_that_begins_locked_keeps_and_seeds_no_declared_answer() {
+    let source = "shape Note\n  title: string\n\nsource allNotes() as shape Note[]\n  url \"https://notes.example/notes\"\n\ncomponent App\n  resource list = allNotes() as shape Note[] else empty() keep\n  view\n    text \"a\"\n";
+    let vault = MemoryVault::default();
+    vault.clone().put_plain("token", Some(b"id001")).unwrap();
+    let presence = crate::grants::parse(GRANTS)
+        .unwrap()
+        .presence()
+        .next()
+        .map(|(_, p)| p);
+    let mut backend = Backend::new(Box::new(vault.clone()), vec![("token".into(), presence)]);
+    backend.enqueue("token", crate::presence::Op::Protect, Some(1));
+    backend.pump(&crate::presence::Env {
+        can_lock: true,
+        moves: true,
+        now_ms: 0.,
+        faults: crate::presence::Faults::NONE,
+    });
+    let kept = Value::list(vec![Value::record(vec![Value::str("Kept")])]);
+    for locked in [false, true] {
+        let (backend, mut snapshot) = reconciled(&vault);
+        if !locked {
+            snapshot.retain(|(name, _)| !name.starts_with(Store::PRESENCE));
+        }
+        let plan = contract::compile(source).unwrap();
+        let key = super::kept_declared::request_key(&plan, 0, &[]).unwrap();
+        let image = vec![(kept::kept_name("list"), kept::encode(&[key], &kept))];
+        let mut r = Runner::boot_fresh_with_delivery_linked(
+            crate::RunnerLinks::ALL,
+            plan,
+            KeptSource(image),
+            Kernel::with_monospace(),
+            snapshot,
+            Default::default(),
+            Default::default(),
+            "/",
+        )
+        .unwrap();
+        r.install_presence(backend, None);
+        assert_eq!(r.store.opened_locked(), locked);
+        let shown = r.resource("list").cloned();
+        assert_eq!(
+            shown,
+            Some(if locked {
+                Value::list(vec![])
+            } else {
+                kept.clone()
+            }),
+            "locked {locked}"
+        );
+        r.take_kept_writes();
+        r.take_requests();
+        let (_, ticket) = r
+            .in_flight()
+            .into_iter()
+            .find(|(n, _)| n == "list")
+            .unwrap();
+        let reply = Outcome::Response(crate::Response {
+            status: 200,
+            headers: vec![],
+            body: br#"[{"title":"Fresh"}]"#.to_vec(),
+        });
+        r.fulfill(ticket, reply).unwrap();
+        assert_eq!(r.take_kept_writes(), !locked, "locked {locked}");
+    }
+}
+
+/// A source that selects the declared kept path and holds the host's image until the boot takes
+/// it.
+struct KeptSource(Vec<(String, Vec<u8>)>);
+
+impl DataSource for KeptSource {
+    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
+        Err(DataError::UnknownSource(source.into()))
+    }
+
+    fn grants(&self) -> &str {
+        GRANTS
+    }
+
+    fn kept_entry() -> Option<crate::KeptEntry<Self>> {
+        Some(crate::KeptEntry::linked(
+            |s| std::mem::take(&mut s.0),
+            |_, _| false,
+        ))
+    }
+}

@@ -543,7 +543,7 @@ impl<D: DataSource> Runner<D> {
                 self.revalidated(i, shown.as_ref(), &value);
                 self.resources[i].stale = false;
                 self.resources[i].failed_args = None;
-                self.keep_answer(i, &p.args, &value);
+                self.keep_landed(i, &p.args, &value, p.ticket, message);
                 // An upload's end is the answer it stands on at its arguments;
                 // one that never reached the network is an ordinary answer (D10).
                 if p.upload && !message && !turn {

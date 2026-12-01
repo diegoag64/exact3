@@ -770,3 +770,17 @@ pub struct SessionRecord {
     pub input: SessionInput,
     pub verdict: Verdict,
 }
+
+/// An engine whose plan has a declared resource that says `keep` (LLP 1162.000 D2, LLP
+/// 1172.009 E1). The host stores one image and hands it back at the next launch; the image is
+/// opaque to it. A host whose plan keeps nothing names this trait nowhere and links no image.
+pub trait KeptAnswers: Engine {
+    /// Boot as [`Engine::open`] does, with the image `take_kept` last gave. An unreadable image
+    /// is an empty one, and an image whose boot is refused is left out; each is said in the
+    /// journal, and no image makes this refuse what `open` would open. On an open session:
+    /// `Refusal` (fix: call `open`).
+    fn open_kept(&mut self, url: &str, kept: &[u8]) -> Result<String, Refusal>;
+    /// The whole image to store in place of the last, once a committed turn since the last
+    /// take changed a kept answer; `None` otherwise. Never per frame.
+    fn take_kept(&mut self) -> Option<Vec<u8>>;
+}

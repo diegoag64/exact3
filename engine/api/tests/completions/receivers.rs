@@ -63,6 +63,11 @@ fn methods(source: &str, namespace: &str) -> BTreeSet<String> {
         ("Engine::refuse", "synchronous presentation refusal"),
         ("Engine::take_revision", "outbound scene revision"),
         ("Engine::open", "synchronous boot or URL navigation"),
+        (
+            "KeptAnswers::open_kept",
+            "synchronous boot with the host's kept image",
+        ),
+        ("KeptAnswers::take_kept", "outbound kept image"),
         ("Engine::url", "synchronous URL query"),
         ("Engine::turns", "synchronous development record query"),
         ("Engine::next_turn_index", "absolute journal cursor"),

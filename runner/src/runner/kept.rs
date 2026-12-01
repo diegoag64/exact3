@@ -526,7 +526,7 @@ impl<D: DataSource> Runner<D> {
     /// Forget other kept answers, the longest first, until `len` more bytes
     /// under `name` keep the entries within [`KEPT_TOTAL_BYTES`]: a kept
     /// answer is a cache, which its resource fills again when it answers.
-    fn make_room(&mut self, name: &str, len: usize) {
+    pub(super) fn make_room(&mut self, name: &str, len: usize) {
         let mut others: Vec<(String, usize)> = self
             .store
             .kept_lengths()

@@ -137,7 +137,7 @@ impl<D: DataSource> Runner<D> {
             if self.device_answers(source) {
                 continue;
             }
-            if resource.stale {
+            if resource.stale || self.unanswered_kept(i) {
                 if !pending.iter().any(|p| p == name) {
                     pending.push(name.to_string());
                 }

@@ -853,8 +853,10 @@ pub(crate) fn resource(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<S
             row.reader,
             "resource reader needs streaming delivery; use a one-shot source",
         ),
+        // A declared source's `keep` is a native host's kept image (LLP 1162.000 D2): a
+        // page's boot neither seeds nor forgets it, so the web lowers it as nothing.
         (
-            row.keep,
+            row.keep && plan.fetch_named(plan.str(row.source)).is_none(),
             "resource keep needs a session kept-answer store; remove keep",
         ),
         (

@@ -83,3 +83,4 @@ impl<S: Answering> Interim<S> {
         Verdict::UnknownCapability
     }
 }
+declared_history!(impl<T> TicketHistory for super::kept::KeptDeclared<T>);

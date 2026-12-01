@@ -397,6 +397,18 @@ macro_rules! data_source {
                 None
             }
 
+            /// The declared kept path (LLP 1162.000 D2), selected by the source a host boots
+            /// with a kept image. Every other source returns `None`, so the runner over it
+            /// compiles to what it was before it.
+            #[doc(hidden)]
+            #[inline(always)]
+            fn kept_entry() -> Option<crate::KeptEntry<Self>>
+            where
+                Self: Sized,
+            {
+                None
+            }
+
             $(
                 $(#[$new_doc])*
                 fn $new(&mut $new_self, $($new_arg: $new_type),*) -> $new_result $new_body

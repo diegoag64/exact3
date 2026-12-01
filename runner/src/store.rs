@@ -1128,3 +1128,32 @@ mod tests {
         assert_eq!(store.revision(), revision + 1);
     }
 }
+
+/// The declared kept path's own reads and writes (LLP 1162.000 D2): linked only by a host that
+/// boots with a kept image.
+impl Store {
+    /// Hold `bytes` under the kept name `name` as the host's image gave it: a value the boot
+    /// read, not a write to persist.
+    #[inline]
+    pub(crate) fn seed_kept(&mut self, name: &str, bytes: Vec<u8>) {
+        debug_assert!(Store::is_kept(name));
+        self.values.insert(name.to_string(), bytes);
+    }
+
+    /// Drain the kept answers' writes alone, leaving every other write (a
+    /// secret's, a state's) in order for [`Store::take_writes`]: whether any was there.
+    #[inline]
+    pub(crate) fn take_kept_writes(&mut self) -> bool {
+        let before = self.writes.len();
+        self.writes.retain(|w| !w.name.starts_with(Store::KEPT));
+        self.writes.len() != before
+    }
+
+    /// Every kept answer the store holds, by name, in name order.
+    #[inline]
+    pub(crate) fn kept_entries(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        (self.values.iter())
+            .filter(|(name, _)| name.starts_with(Store::KEPT))
+            .map(|(name, value)| (name.as_str(), value.as_slice()))
+    }
+}

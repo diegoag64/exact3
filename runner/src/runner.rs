@@ -1105,7 +1105,7 @@ impl<D: DataSource> Runner<D> {
         // `data_ready`.
         let ready = runner.data.ready();
         runner.keeping.on = !private && (!ready || carried.is_some_and(|c| c.keeps_answers));
-        runner.seed_at_boot(&seeded, ready, private);
+        runner.seed_at_launch(&seeded, ready, private, matches!(seed, Seed::Checkpoint(_)));
         runner.carry_waiting_in(carried.filter(|_| same_logic), private);
         // A seeded answer asked again, an open stream's or, on a device with
         // its own store, a store reader's, shows until it answers: asked now
@@ -1494,3 +1494,5 @@ pub use origin::{
     DrawRefusal, Draws, Field, Head, Op, OriginAnswer, OriginCounts, OriginHooks, OriginState,
     OriginWork, Point, PortRefusal, RecordedDraw, MAX_POINTS, MAX_WINDOW, WINDOW_LEAD,
 };
+
+pub(crate) mod kept_declared;

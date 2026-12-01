@@ -46,6 +46,9 @@ pub(crate) struct Fetch {
     pub body: &'static str,
     pub document: String,
     pub pointer: String,
+    /// The first kept secret a header names (`{secret:s}`), read by the template parser
+    /// that checked it.
+    pub secret: Option<String>,
 }
 
 fn fail(id: &'static str, message: String, span: Span) -> LowerError {
@@ -151,6 +154,7 @@ pub(crate) fn check(decl: &SourceDecl, params: &[Ty]) -> Result<Fetch, Vec<Lower
         body: "",
         document: String::new(),
         pointer: String::new(),
+        secret: None,
     };
     let param = |p: &str| decl.params.iter().position(|q| q.name == p);
     // A `{…}` in a URL or header names a parameter of a textual type; in a
@@ -302,6 +306,11 @@ pub(crate) fn check(decl: &SourceDecl, params: &[Ty]) -> Result<Fetch, Vec<Lower
         (Some(m), _) => m.clone(),
         (None, _) => "GET".into(),
     };
+    fetch.secret = (fetch.headers.iter())
+        .filter_map(|(_, value)| expressions(value).ok())
+        .flatten()
+        .find_map(|e| e.strip_prefix("secret:"))
+        .map(str::to_string);
     if errors.is_empty() {
         Ok(fetch)
     } else {

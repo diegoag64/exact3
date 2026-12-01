@@ -26,6 +26,8 @@ mod height_binding;
 mod incremental;
 mod keep_mounted;
 mod keep_sent;
+mod kept_declared;
+mod kept_declared_identity;
 mod launch_ask;
 mod launch_stand_in;
 mod list_layout;

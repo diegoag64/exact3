@@ -101,7 +101,9 @@ pub(crate) fn document(plan: &Plan, runner: &Runner<()>) -> Result<Launch, Strin
         let guard_inputs = inputs(plan, gate.into_iter().collect());
         let arg_inputs = inputs(plan, args.clone());
         let may_refuse = guard_inputs.fallible || arg_inputs.fallible;
-        let selected = arg_inputs.parameter && !row.keep && row.placeholder.is_none();
+        // A declared source's `keep` is a native host's (LLP 1162.000 D2): the page asks as
+        // it would without it.
+        let selected = arg_inputs.parameter && row.placeholder.is_none();
         let preparation = || -> Option<String> {
             if guard_inputs.state || arg_inputs.state {
                 return None;

@@ -1,3 +1,5 @@
+#[path = "linking/kept.rs"]
+mod kept;
 #[path = "linking/origin_set.rs"]
 mod origin_set;
 #[path = "linking/reply.rs"]
@@ -104,6 +106,7 @@ fn absent(symbols: &str) -> Result<(), Vec<&'static str>> {
         .chain(SCROLL_ADMISSION)
         .chain(BACK_GUARD)
         .chain(LIFECYCLE)
+        .chain(kept::KEPT)
         .copied()
         .filter(|s| symbols.lines().filter(code).any(|l| l.contains(s)))
         .collect();

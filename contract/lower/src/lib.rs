@@ -252,6 +252,9 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) action_names: std::collections::HashMap<&'a str, usize>,
     pub(crate) mutation_names: std::collections::HashMap<&'a str, usize>,
     pub(crate) source_params: BTreeMap<String, Vec<Ty>>,
+    /// Each declared source whose request names a kept secret, with the first it names: a
+    /// resource of one cannot say `keep` (LLP 1162.000 D2).
+    pub(crate) source_secrets: BTreeMap<String, String>,
     pub actions: Vec<exact_plan::ActionsId>,
     /// The file's `style` declarations, by name (LLP 1017 P6).
     pub styles: BTreeMap<String, Vec<Attr>>,
@@ -414,6 +417,7 @@ fn lower_with_sites(
         action_names: root_names::first(root.actions.iter().map(|a| a.name.as_str())),
         mutation_names: root_names::first(root.mutations.iter().map(|m| m.name.as_str())),
         source_params: BTreeMap::new(),
+        source_secrets: BTreeMap::new(),
         actions: Vec::new(),
         styles: BTreeMap::new(),
         omitted_styles: BTreeMap::new(),
