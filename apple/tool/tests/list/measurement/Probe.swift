@@ -95,6 +95,15 @@ final class MeasurementProbe {
       }
     }
     #if TEXT_STYLES
+      if CommandLine.arguments.contains("--text-measurement-right-to-left") {
+        let liveCompared = compared
+        var corpus = measurementCorpus(measureStyledText, rightToLeft: true)
+        corpus["rightToLeftInterface"] =
+          UIApplication.shared.userInterfaceLayoutDirection == .rightToLeft
+          && UILabel().traitCollection.layoutDirection == .rightToLeft
+        finish(nil, corpus: corpus, liveCompared: liveCompared)
+        return
+      }
       if CommandLine.arguments.contains("--text-measurement-corpus")
         || CommandLine.arguments.contains("--text-measurement-two")
       {
@@ -102,14 +111,15 @@ final class MeasurementProbe {
         let invoke: TextMeasurement = measureStyledText
         let dynamic = dynamicTypeReadings(invoke, { self.calls })
         let corpus = measurementCorpus(invoke)
-        let cache = cacheReadings(invoke, { self.calls }, { StyledTextMeasurer.shared.byteCount })
-        let capacity = capacityReadings(
-          invoke, { (StyledTextMeasurer.shared.byteCount, StyledTextMeasurer.shared.resultCount) })
+        let measurer = StyledTextMeasurer.shared
+        let held = { (measurer.byteCount, measurer.resultCount) }
+        let cache = cacheReadings(invoke, { self.calls }, held)
+        let capacity = capacityReadings(invoke, held, { measurer.styleCounts })
         #if !DEVELOPMENT
-          let held = StyledTextMeasurer.shared.byteCount
+          let bytesBefore = measurer.byteCount
           let before = calls
           if !offMainMeasurementsAgree() || calls - before != 2
-            || StyledTextMeasurer.shared.byteCount != held
+            || measurer.byteCount != bytesBefore
           {
             failures.append(
               "off-main callback did not size twice without changing the shared cache")

@@ -10,11 +10,80 @@ use std::{
     fs,
     os::unix::fs::{symlink, PermissionsExt},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 const REPORT: &str = "text-measurement.json";
 const FIXTURES: &str = "apple/tool/tests/list/measurement";
+
+fn run_probe_child(child: &mut Command) -> Result<()> {
+    let output = child
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|error| error.to_string())?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success()
+        || !stdout
+            .lines()
+            .any(|line| line.starts_with("test result: ok. 1 passed;"))
+    {
+        return Err(
+            format!("UIKit measurement probe expected one passing child test: {stdout}").into(),
+        );
+    }
+    print!("{stdout}");
+    Ok(())
+}
+
+#[test]
+fn measurement_child_refuses_an_empty_filter() {
+    let result = run_probe_child(Command::new(std::env::current_exe().unwrap()).args([
+        "--ignored",
+        "--exact",
+        "missing_measurement_probe",
+    ]));
+    let error = result.unwrap_err().to_string();
+    assert!(
+        error.contains("expected one passing child test") && error.contains("running 0 tests"),
+        "{error}"
+    );
+}
+
+#[test]
+fn measurement_shim_preserves_inherited_xcrun() -> Result<()> {
+    let directory =
+        build::product_directory("measurement-wrapper").join(std::process::id().to_string());
+    fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    let wrapper = directory.join("xcrun");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+if [ "$1" = simctl ]; then
+    echo "simulator reservation refused" >&2
+    exit 125
+fi
+exec /usr/bin/xcrun "$@"
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    let mut shim = Command::new("python3");
+    shim.arg(root().join(FIXTURES).join("xcrun.py"))
+        .env("EXACT_TEXT_MEASUREMENT_TOOL_PATH", &directory);
+    let refused = shim.args(["simctl", "list", "runtimes"]).output();
+    let compiler = Command::new("python3")
+        .arg(root().join(FIXTURES).join("xcrun.py"))
+        .args(["--find", "swiftc"])
+        .env("EXACT_TEXT_MEASUREMENT_TOOL_PATH", &directory)
+        .output();
+    fs::remove_dir_all(&directory).map_err(|e| e.to_string())?;
+    let refused = refused.map_err(|e| e.to_string())?;
+    assert_eq!(refused.status.code(), Some(125), "{refused:?}");
+    assert_eq!(refused.stderr, b"simulator reservation refused\n");
+    let compiler = compiler.map_err(|e| e.to_string())?;
+    assert!(compiler.status.success(), "{compiler:?}");
+    Ok(())
+}
 
 #[test]
 #[ignore = "compares UIKit's actual sizing in development and release simulator apps"]
@@ -26,9 +95,9 @@ fn styled_measurement_agrees_with_uikit_and_only_sizes_changed_text() -> Result<
         let shim = scratch.join("xcrun");
         fs::write(&shim, include_str!("measurement/xcrun.py")).map_err(|e| e.to_string())?;
         fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-        let path = std::env::var_os("PATH").ok_or("PATH must name Xcode's command tools")?;
+        let tool_path = std::env::var_os("PATH").ok_or("PATH must name Xcode's command tools")?;
         let path = std::env::join_paths(
-            std::iter::once(scratch.clone()).chain(std::env::split_paths(&path)),
+            std::iter::once(scratch.clone()).chain(std::env::split_paths(&tool_path)),
         )
         .map_err(|e| e.to_string())?;
         // Use a sibling of the hourly product directory so the child still
@@ -37,21 +106,23 @@ fn styled_measurement_agrees_with_uikit_and_only_sizes_changed_text() -> Result<
             .map(PathBuf::from)
             .map(|path| path.with_file_name(format!("measurement-{}", std::process::id())))
             .unwrap_or_else(|| scratch.join("products"));
-        let status = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
-            .args([
-                "--ignored",
-                "--exact",
-                "--nocapture",
-                "measurement::styled_measurement_agrees_with_uikit_and_only_sizes_changed_text",
-            ])
-            .env("PATH", path)
-            .env("EXACT_TEXT_MEASUREMENT_FIXTURES", root().join(FIXTURES))
-            .env("EXACT_HOURLY_PRODUCTS", products)
-            .env_remove("EXACT_HOURLY_SHARED_PRODUCTS")
-            .status()
-            .map_err(|e| e.to_string())?;
-        assert!(status.success(), "UIKit measurement probe refused");
-        fs::remove_dir_all(&scratch).map_err(|e| e.to_string())?;
+        let result = run_probe_child(
+            Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "--nocapture",
+                    "measurement::styled_measurement_agrees_with_uikit_and_only_sizes_changed_text",
+                ])
+                .env("PATH", path)
+                .env("EXACT_TEXT_MEASUREMENT_TOOL_PATH", tool_path)
+                .env("EXACT_TEXT_MEASUREMENT_FIXTURES", root().join(FIXTURES))
+                .env("EXACT_HOURLY_PRODUCTS", products)
+                .env_remove("EXACT_HOURLY_SHARED_PRODUCTS"),
+        );
+        let cleanup = fs::remove_dir_all(&scratch).map_err(|e| e.to_string());
+        result?;
+        cleanup?;
         return Ok(());
     }
 
@@ -95,6 +166,7 @@ fn exercise(device: &mut Simulator, scratch: &Path) -> Result<()> {
                 eprintln!("list corpus, development={development}: {corpus}");
                 compared += check(&corpus, &mut failures);
                 check_corpus("list", &corpus, &mut failures);
+                compared += check_right_to_left(device, &product, &mut failures)?;
             }
         }
 
@@ -134,6 +206,7 @@ fn exercise(device: &mut Simulator, scratch: &Path) -> Result<()> {
             }
             if app == "apple-text" {
                 check_corpus(app, &row, &mut failures);
+                compared += check_right_to_left(device, &product, &mut failures)?;
                 let two = read(device, &product, "--text-measurement-two")?;
                 eprintln!("two sessions, development={development}: {two}");
                 compared += check(&two, &mut failures);
@@ -150,10 +223,12 @@ fn exercise(device: &mut Simulator, scratch: &Path) -> Result<()> {
         "stale-category",
         "stale-language",
         "stale-alignment",
+        "appearance-eviction",
         "miss-memory-warning",
         "whole-arena",
         "unbounded-entries",
         "unbounded-bytes",
+        "unbounded-styles",
         "duplicate-sizing",
         "session-cache",
     ] {
@@ -163,7 +238,10 @@ fn exercise(device: &mut Simulator, scratch: &Path) -> Result<()> {
             reference: false,
             development: true,
         };
-        let product = if matches!(seed, "duplicate-sizing" | "session-cache") {
+        let product = if matches!(
+            seed,
+            "unbounded-styles" | "duplicate-sizing" | "session-cache"
+        ) {
             build::build_app(options, "apple-text")
         } else {
             build::build_app_from(options, "text-measurement-list-100", &cards(scratch, 100)?)
@@ -200,10 +278,12 @@ fn exercise(device: &mut Simulator, scratch: &Path) -> Result<()> {
             "stale-category" | "duplicate-sizing" => "Dynamic Type did not remeasure",
             "stale-language" => "typesetting language did not remeasure",
             "stale-alignment" => "natural alignment did not remeasure",
+            "appearance-eviction" => "appearance or content size invalidated incorrectly",
             "miss-memory-warning" => "memory warning",
             "whole-arena" => "paragraph fragments",
             "unbounded-entries" => "cache entries",
-            "unbounded-bytes" => "cache allocation",
+            "unbounded-bytes" => "metric table allocation",
+            "unbounded-styles" => "style cache entries",
             "session-cache" => "second session sized",
             _ => unreachable!(),
         };
@@ -268,8 +348,28 @@ fn check(row: &Value, failures: &mut Vec<String>) -> u64 {
     row["compared"].as_u64().expect("no UIKit comparison count")
 }
 
+fn check_right_to_left(
+    device: &mut Simulator,
+    product: &Product,
+    failures: &mut Vec<String>,
+) -> Result<u64> {
+    let row = read(device, product, "--text-measurement-right-to-left")?;
+    let compared = check(&row, failures);
+    let corpus = &row["corpus"];
+    eprintln!("right-to-left UIKit: {corpus}");
+    if corpus["rightToLeftInterface"] != true
+        || corpus["cases"] != 1008
+        || corpus["differences"]
+            .as_array()
+            .is_none_or(|xs| !xs.is_empty())
+    {
+        failures.push(format!("right-to-left corpus differs from UIKit: {corpus}"));
+    }
+    Ok(compared)
+}
+
 fn check_corpus(app: &str, row: &Value, failures: &mut Vec<String>) {
-    if row["corpus"]["cases"].as_u64().unwrap_or(0) < 400 {
+    if row["corpus"]["cases"] != 2526 {
         failures.push(format!("{app}: UIKit corpus did not run"));
     }
     if row["corpus"]["differences"]
@@ -311,20 +411,46 @@ fn check_corpus(app: &str, row: &Value, failures: &mut Vec<String>) {
             "{app}: paragraph fragments did not share four keys: {cache}"
         ));
     }
-    if cache["bytesAfterWarning"] != 0 || cache["callsAfterWarning"] != 1 {
+    let bytes = &cache["environmentBytes"];
+    if cache["environmentCalls"] != serde_json::json!([0, 1])
+        || cache["environmentEntries"] != serde_json::json!([2, 2, 1])
+        || !matches!(bytes[0].as_u64(), Some(1..))
+        || bytes[0] != bytes[1]
+        || !matches!(bytes[2].as_u64(), Some(after) if after > 0 && after < bytes[0].as_u64().unwrap_or(0))
+    {
+        failures.push(format!(
+            "{app}: appearance or content size invalidated incorrectly: {cache}"
+        ));
+    }
+    if !matches!(cache["bytesBeforeWarning"].as_u64(), Some(1..))
+        || cache["bytesAfterWarning"] != 0
+        || cache["callsAfterWarning"] != 1
+    {
         failures.push(format!(
             "{app}: memory warning did not drop the metric cache: {cache}"
         ));
     }
     let full = &row["capacity"];
-    if full["entries"][0] != 4096 {
+    if full["entryLimitedTable"][0] != 4096 {
         failures.push(format!("{app}: cache entries did not stop at 4096: {full}"));
     }
-    if !matches!(full["bytes"][1].as_u64(), Some(1_040_000..=1_048_576))
-        || !matches!(full["entries"][1].as_u64(), Some(1..=1_048_576))
+    if !matches!(
+        full["byteLimitedTable"][1].as_u64(),
+        Some(1_040_000..=1_048_576)
+    ) || !matches!(full["entryLimitedTable"][1].as_u64(), Some(1..=1_048_576))
     {
         failures.push(format!(
-            "{app}: cache allocation did not stay within 1 MiB: {full}"
+            "{app}: metric table allocation did not stay within 1 MiB: {full}"
+        ));
+    }
+    if full["styles"]
+        != serde_json::json!([
+            [64, full["expectedStyles"][0]],
+            [16, full["expectedStyles"][1]]
+        ])
+    {
+        failures.push(format!(
+            "{app}: style cache entries exceeded their bounds: {full}"
         ));
     }
 }
@@ -358,6 +484,14 @@ fn read(device: &mut Simulator, product: &Product, mode: &str) -> Result<Value> 
     let mut args = vec!["--text-measurement", mode];
     if mode == "--text-measurement-two" {
         args.push("--two");
+    }
+    if mode == "--text-measurement-right-to-left" {
+        args.extend([
+            "-AppleTextDirection",
+            "YES",
+            "-NSForceRightToLeftWritingDirection",
+            "YES",
+        ]);
     }
     let pid = device.start(product, &args)?;
     let reading = device.tree(product, REPORT, pid);

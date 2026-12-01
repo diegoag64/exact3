@@ -5,13 +5,21 @@ from pathlib import Path
 import sys
 
 args = sys.argv[1:]
+
+
+def run_xcrun():
+    os.execvpe("xcrun", ["xcrun", *args], {
+        **os.environ, "PATH": os.environ["EXACT_TEXT_MEASUREMENT_TOOL_PATH"],
+    })
+
+
 if args[2:3] != ["swiftc"] or "-o" not in args:
-    os.execv("/usr/bin/xcrun", ["/usr/bin/xcrun", *args])
+    run_xcrun()
 
 fixtures = Path(os.environ["EXACT_TEXT_MEASUREMENT_FIXTURES"])
 original = {Path(arg).name: Path(arg) for arg in args if arg.endswith(".swift")}
 if "Links.swift" not in original:
-    os.execv("/usr/bin/xcrun", ["/usr/bin/xcrun", *args])
+    run_xcrun()
 
 staged = Path(args[args.index("-o") + 1]).parent.parent / "measurement-probe"
 staged.mkdir(exist_ok=True)
@@ -53,7 +61,9 @@ if "TextMeasurement.swift" in original:
         ("func makeSizingLabel() -> UILabel { UILabel() }",
          "func makeSizingLabel() -> UILabel { MeasuredSizingLabel() }"),
         ("var byteCount: Int { cache?.byteCount ?? 0 }",
-         "var byteCount: Int { cache?.byteCount ?? 0 }\n  var resultCount: Int { cache?.count ?? 0 }"),
+         "var byteCount: Int { cache?.byteCount ?? 0 }\n"
+         "  var resultCount: Int { cache?.count ?? 0 }\n"
+         "  var styleCounts: (Int, Int) { (fonts.count, resources.styleCount) }"),
         ("private var count = 0", "private(set) var count = 0"),
         (
             anchor,
@@ -103,6 +113,11 @@ if "TextMeasurement.swift" in original:
             f"var current = UITraitCollection.current\n    if #available(iOS {availability}, *) {{\n"
             f"      current = current.modifyingTraits {{ $0.{field} = {value} }}\n    }}",
         ))
+    elif seed == "appearance-eviction":
+        edits.append((
+            "if generation != change || measurementTraitsChanged(current) { clearMeasurements() }",
+            "if generation != change || traits?.isEqual(current) != true { clearMeasurements() }",
+        ))
     elif seed == "miss-memory-warning":
         edits.append(("forName: UIApplication.didReceiveMemoryWarningNotification",
                       'forName: Notification.Name("omitted-memory-warning")'))
@@ -113,10 +128,31 @@ if "TextMeasurement.swift" in original:
         edits.append(("private static let capacity = 4_096", "private static let capacity = 8_192"))
     elif seed == "unbounded-bytes":
         edits.append(("private static let byteLimit = 1_024 * 1_024", "private static let byteLimit = 2_048 * 1_024"))
+    elif seed == "unbounded-styles":
+        edits.append(("if fonts.count == 64", "if fonts.count == 128"))
     edit("TextMeasurement.swift", edits)
-    if seed == "duplicate-sizing":
-        anchor = "var result = projection(label).sizeThatFits(size)"
-        edit("Typography.swift", [(anchor, anchor + "\n    _ = label.sizeThatFits(size)")])
+    typography = "TextMeasureTypography.swift"
+    if typography in original:
+        anchor = "private var configured: TypographyLabel?"
+        edits = [(anchor, "var styleCount: Int { attributes.count }\n  " + anchor)]
+        if seed == "unbounded-styles":
+            edits.append(("if attributes.count == 64", "if attributes.count == 128"))
+        if seed == "duplicate-sizing":
+            anchor = "measuring.attributedText = nil"
+            edits.append((
+                anchor,
+                "_ = label.sizeThatFits(CGSize(width: CGFloat(width), "
+                "height: .greatestFiniteMagnitude))\n    " + anchor,
+            ))
+        edit(typography, edits)
+        sizing = "sizeThatFits(size, projection: "
+        edit("Typography.swift", [
+            (sizing + "UILabel(frame: bounds)", sizing + "MeasuredSizingLabel(frame: bounds)"),
+        ])
+    else:
+        anchor = "private var paragraphs ="
+        edit("TextMeasureLabel.swift", [(anchor,
+             "var styleCount: Int { paragraphs.compactMap { $0 }.count }\n  " + anchor)])
 elif seed:
     sys.exit("measurement seed requires a styled app")
-os.execv("/usr/bin/xcrun", ["/usr/bin/xcrun", *args])
+run_xcrun()

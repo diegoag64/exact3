@@ -61,6 +61,8 @@ final class StyledTextMeasurer {
   // Only the main-thread callback and the main-queue memory warning touch these tables.
   static let shared = StyledTextMeasurer(observingEnvironment: true)
   private var cache: MeasurementCache?
+  // The metric table holds at most 1 MiB. The font and typography attribute caches
+  // hold at most 64 entries each. Plain labels use ten paragraph style slots.
   var byteCount: Int { cache?.byteCount ?? 0 }
   private var traits: UITraitCollection?
   private var generation: UInt64 = 0
@@ -99,11 +101,28 @@ final class StyledTextMeasurer {
     let current = UITraitCollection.current
     let change = environmentChanges.withLock { $0 }
     guard traits !== current || generation != change else { return }
-    // UIKit's immutable snapshot includes content size, display scale, legibility,
-    // typesetting language, and the natural-alignment policy when available.
-    if generation != change || traits?.isEqual(current) != true { clearMeasurements() }
+    if generation != change || measurementTraitsChanged(current) { clearMeasurements() }
     traits = current
     generation = change
+  }
+
+  private func measurementTraitsChanged(_ current: UITraitCollection) -> Bool {
+    guard let traits else { return false }
+    if traits.preferredContentSizeCategory != current.preferredContentSizeCategory
+      || traits.legibilityWeight != current.legibilityWeight
+      || traits.displayScale != current.displayScale
+      || traits.layoutDirection != current.layoutDirection
+    {
+      return true
+    }
+    if #available(iOS 17.0, *), traits.typesettingLanguage != current.typesettingLanguage {
+      return true
+    }
+    if #available(iOS 26.0, *) {
+      return traits.resolvesNaturalAlignmentWithBaseWritingDirection
+        != current.resolvesNaturalAlignmentWithBaseWritingDirection
+    }
+    return false
   }
 
   private func clearMeasurements() {

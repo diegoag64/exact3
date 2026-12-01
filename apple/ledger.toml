@@ -132,7 +132,7 @@ bundle_bytes = 4423680
 "rust:utf8_iter" = 1024
 "rust:zerovec" = 1024
 "rust:zmij" = 2048
-"swift" = 180224
+"swift" = 184320
 "system-imports" = 7168
 
 [list]
@@ -202,7 +202,7 @@ bundle_bytes = 4530176
 executable_bytes = 4325376
 bundle_bytes = 4325376
 "build-source-paths" = 1024
-"headers-alignment-and-linkedit" = 77824
+"headers-alignment-and-linkedit" = 81920
 "linker-synthesized" = 40960
 "resource:Info.plist" = 2048
 "resource:assets/sample.png" = 1024
@@ -392,7 +392,7 @@ bundle_bytes = 4206592
 "system-imports" = 6144
 
 [navigation]
-executable_bytes = 4669440
+executable_bytes = 4685824
 bundle_bytes = 4677632
 "build-source-paths" = 1024
 "headers-alignment-and-linkedit" = 98304

@@ -36,7 +36,7 @@ func equalMetrics(_ a: ExactSceneMetrics, _ b: ExactSceneMetrics) -> Bool {
     && a.baseline.bitPattern == b.baseline.bitPattern
 }
 
-func measurementCorpus(_ measure: TextMeasurement) -> [String: Any] {
+func measurementCorpus(_ measure: TextMeasurement, rightToLeft: Bool = false) -> [String: Any] {
   let texts = [
     ["Prices"], ["A longer text that wraps at several widths."], ["two\nlines"],
     ["مرحبا بالعالم"], ["رقم 123 is this way"], ["abc עברית 123"],
@@ -45,7 +45,8 @@ func measurementCorpus(_ measure: TextMeasurement) -> [String: Any] {
   ]
   var cases = 0
   var differences = [String]()
-  for alignment: UInt32 in 0...4 {
+  let alignments = rightToLeft ? [SceneKernelTextAlign.start.rawValue] : Array(UInt32(0)...4)
+  for alignment in alignments {
     for (index, parts) in texts.enumerated() {
       var strut = ExactSceneResolvedStyle()
       strut.size = 13
@@ -65,38 +66,43 @@ func measurementCorpus(_ measure: TextMeasurement) -> [String: Any] {
           style: style, text_offset: UInt32(start), text_count: UInt32(bytes.count - start))
       }
       if bytes.isEmpty { bytes.append(0) }
-      for clamp: UInt32 in 0...3 {
-        var p = ExactSceneMeasureParagraph()
-        p.strut = strut
-        p.alignment = alignment
-        p.direction = index % 3 == 0 ? SceneKernelDirection.rtl.rawValue : 0
-        p.clamp = clamp
-        p.overflow = index % 2 == 0 ? 1 : 0
-        p.whitespace = UInt32(index % 5)
-        if index % 3 == 1 {
-          p.strut.line_height_set = 1
-          p.strut.line_height = 17.25
-        }
-        var natural = ExactSceneMetrics()
-        referenceStyledText(runs, runs.count, &p, bytes, bytes.count, .infinity, &natural)
-        for width in [
-          .infinity, 0, 1, 20, 60, max(0, natural.width - 1), natural.width,
-          natural.width + 1, natural.width + 200,
-        ] {
-          var actual = ExactSceneMetrics()
-          var reference = ExactSceneMetrics()
-          measure(runs, runs.count, &p, bytes, bytes.count, width, &actual)
-          referenceStyledText(runs, runs.count, &p, bytes, bytes.count, width, &reference)
-          cases += 1
-          if !equalMetrics(actual, reference) {
-            differences.append(
-              "\(index) align \(alignment) clamp \(clamp) offer \(width), actual \(actual), reference \(reference)"
-            )
+      let rtl = SceneKernelDirection.rtl.rawValue
+      let directions = rightToLeft ? [0, rtl] : [index % 3 == 0 ? rtl : 0]
+      for direction in directions {
+        for clamp: UInt32 in 0...3 {
+          var p = ExactSceneMeasureParagraph()
+          p.strut = strut
+          p.alignment = alignment
+          p.direction = direction
+          p.clamp = clamp
+          p.overflow = index % 2 == 0 ? 1 : 0
+          p.whitespace = UInt32(index % 5)
+          if index % 3 == 1 {
+            p.strut.line_height_set = 1
+            p.strut.line_height = 17.25
+          }
+          var natural = ExactSceneMetrics()
+          referenceStyledText(runs, runs.count, &p, bytes, bytes.count, .infinity, &natural)
+          for width in [
+            .infinity, 0, 1, 20, 60, max(0, natural.width - 1), natural.width,
+            natural.width + 1, natural.width + 200,
+          ] {
+            var actual = ExactSceneMetrics()
+            var reference = ExactSceneMetrics()
+            measure(runs, runs.count, &p, bytes, bytes.count, width, &actual)
+            referenceStyledText(runs, runs.count, &p, bytes, bytes.count, width, &reference)
+            cases += 1
+            if !equalMetrics(actual, reference) {
+              differences.append(
+                "\(index) align \(alignment) direction \(direction) clamp \(clamp) offer \(width), actual \(actual), reference \(reference)"
+              )
+            }
           }
         }
       }
     }
   }
+  if rightToLeft { return ["cases": cases, "differences": differences] }
   // The widths are distinct and deliberately narrow so no result can bypass sizing.
   // Reverse the spacing transition and include slices of a single arena.
   let arena = Array("tracking tracking tracking".utf8)
@@ -123,19 +129,29 @@ func measurementCorpus(_ measure: TextMeasurement) -> [String: Any] {
   return ["cases": cases, "differences": differences]
 }
 
-func cacheReadings(_ measure: TextMeasurement, _ calls: () -> Int, _ held: () -> Int)
-  -> [String: Any]
-{
+func cacheReadings(
+  _ measure: TextMeasurement, _ calls: () -> Int, _ held: () -> (bytes: Int, entries: Int)
+) -> [String: Any] {
   var style = ExactSceneResolvedStyle()
   style.size = 14
   style.weight = 400
   var paragraph = ExactSceneMeasureParagraph()
   paragraph.strut = style
+  var differences = 0
+  let word = Array("Shared 漢字".utf8)
+  var run = ExactSceneMeasureRun(style: style, text_offset: 0, text_count: UInt32(word.count))
+  func compare() {
+    var actual = ExactSceneMetrics()
+    var expected = ExactSceneMetrics()
+    measure(&run, 1, &paragraph, word, word.count, .infinity, &actual)
+    referenceStyledText(&run, 1, &paragraph, word, word.count, .infinity, &expected)
+    if !equalMetrics(actual, expected) { differences += 1 }
+  }
+  compare()
   let text = String(repeating: "paragraph fragment ", count: 100)
   let arena = Array((text + String(repeating: "unused", count: 800)).utf8)
   let fragmentStart = calls()
-  let bytesBefore = held()
-  var differences = 0
+  let bytesBefore = held().bytes
   for word in 0..<200 {
     let first = word.isMultiple(of: 2)
     let offset = (word / 2) * 19 + (first ? 0 : 10)
@@ -149,16 +165,7 @@ func cacheReadings(_ measure: TextMeasurement, _ calls: () -> Int, _ held: () ->
     if !equalMetrics(actual, expected) { differences += 1 }
   }
   let fragments = calls() - fragmentStart
-  let fragmentBytes = held() - bytesBefore
-  let word = Array("Shared 漢字".utf8)
-  var run = ExactSceneMeasureRun(style: style, text_offset: 0, text_count: UInt32(word.count))
-  func compare() {
-    var actual = ExactSceneMetrics()
-    var expected = ExactSceneMetrics()
-    measure(&run, 1, &paragraph, word, word.count, .infinity, &actual)
-    referenceStyledText(&run, 1, &paragraph, word, word.count, .infinity, &expected)
-    if !equalMetrics(actual, expected) { differences += 1 }
-  }
+  let fragmentBytes = held().bytes - bytesBefore
   var language = [Int]()
   if #available(iOS 17.0, *) {
     for tag in ["ja", "zh-Hant"] {
@@ -184,15 +191,51 @@ func cacheReadings(_ measure: TextMeasurement, _ calls: () -> Int, _ held: () ->
         }
     }
   }
+  let light = UITraitCollection(traitsFrom: [
+    .current, UITraitCollection(userInterfaceStyle: .light),
+    UITraitCollection(preferredContentSizeCategory: .small),
+  ])
+  var environmentBytes = [Int]()
+  var environmentEntries = [Int]()
+  var environmentCalls = [Int]()
+  func recordTable() {
+    let (bytes, entries) = held()
+    environmentBytes.append(bytes)
+    environmentEntries.append(entries)
+  }
+  NotificationCenter.default.post(
+    name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+  light.performAsCurrent {
+    compare()
+    run.style.size += 1
+    compare()
+    run.style.size -= 1
+    recordTable()
+  }
+  let dark = UITraitCollection(traitsFrom: [light, UITraitCollection(userInterfaceStyle: .dark)])
+  let large = UITraitCollection(traitsFrom: [
+    dark, UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge),
+  ])
+  for traits in [dark, large] {
+    traits.performAsCurrent {
+      let start = calls()
+      compare()
+      environmentCalls.append(calls() - start)
+      recordTable()
+    }
+  }
   compare()
+  let bytesBeforeWarning = held().bytes
   let beforeWarning = calls()
   NotificationCenter.default.post(
     name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
-  let afterWarning = held()
+  let afterWarning = held().bytes
   compare()
   return [
     "fragmentCalls": fragments, "fragmentBytes": fragmentBytes, "language": language,
-    "alignment": alignment, "bytesAfterWarning": afterWarning,
+    "alignment": alignment, "environmentBytes": environmentBytes,
+    "environmentEntries": environmentEntries, "environmentCalls": environmentCalls,
+    "bytesBeforeWarning": bytesBeforeWarning, "bytesAfterWarning": afterWarning,
     "callsAfterWarning": calls() - beforeWarning, "differences": differences,
   ]
 }
@@ -233,9 +276,9 @@ func dynamicTypeReadings(_ measure: TextMeasurement, _ calls: () -> Int) -> [Str
   return ["metrics": sizes, "calls": measurements, "differences": differences]
 }
 
-func capacityReadings(_ measure: TextMeasurement, _ held: () -> (Int, Int))
-  -> [String: Any]
-{
+func capacityReadings(
+  _ measure: TextMeasurement, _ held: () -> (Int, Int), _ styleCounts: () -> (Int, Int)
+) -> [String: Any] {
   func fill(_ count: Int, _ featureBytes: Int) -> [Int] {
     NotificationCenter.default.post(
       name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
@@ -251,5 +294,35 @@ func capacityReadings(_ measure: TextMeasurement, _ held: () -> (Int, Int))
     let (bytes, entries) = held()
     return [entries, bytes]
   }
-  return ["entries": fill(4_200, 0), "bytes": fill(800, 2_000)]
+  let entryLimit = fill(4_200, 0)
+  let byteLimit = fill(800, 2_000)
+  NotificationCenter.default.post(
+    name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+  let text = Array("Capacity".utf8)
+  var counts = [[Int]]()
+  for index in 0..<80 {
+    var style = ExactSceneResolvedStyle()
+    style.size = 12 + Float(index) / 8
+    style.weight = 400
+    var run = ExactSceneMeasureRun(style: style, text_offset: 0, text_count: UInt32(text.count))
+    var paragraph = ExactSceneMeasureParagraph()
+    paragraph.strut = style
+    paragraph.alignment = UInt32(index % 5)
+    paragraph.direction = (index / 5).isMultiple(of: 2) ? 0 : SceneKernelDirection.rtl.rawValue
+    var actual = ExactSceneMetrics()
+    measure(&run, 1, &paragraph, text, text.count, .infinity, &actual)
+    if index == 63 || index == 79 {
+      let (fonts, styles) = styleCounts()
+      counts.append([fonts, styles])
+    }
+  }
+  #if TYPOGRAPHY
+    let expectedStyles = [64, 16]
+  #else
+    let expectedStyles = [10, 10]
+  #endif
+  return [
+    "entryLimitedTable": entryLimit, "byteLimitedTable": byteLimit,
+    "styles": counts, "expectedStyles": expectedStyles,
+  ]
 }
