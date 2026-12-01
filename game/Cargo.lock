@@ -666,8 +666,10 @@ dependencies = [
  "exact-gpu-device",
  "exact-gpu-manifest",
  "exact-gpu-metal",
+ "exact-gpu-vulkan",
  "exact-gpu-wgpu",
  "pollster",
+ "rustix 1.1.6",
 ]
 
 [[package]]
@@ -892,8 +894,10 @@ dependencies = [
  "exact-gpu-device",
  "exact-gpu-manifest",
  "exact-gpu-metal",
+ "exact-gpu-vulkan",
  "exact-gpu-wgpu",
  "winit",
+ "x11rb",
 ]
 
 [[package]]
@@ -911,6 +915,7 @@ dependencies = [
  "exact-gpu-bake",
  "exact-gpu-device",
  "exact-gpu-manifest",
+ "exact-gpu-vulkan",
 ]
 
 [[package]]
@@ -1300,6 +1305,7 @@ dependencies = [
  "exact-gpu-manifest",
  "naga",
  "naga-types",
+ "spirv",
 ]
 
 [[package]]
@@ -1331,6 +1337,17 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "raw-window-handle",
  "raw-window-metal",
+]
+
+[[package]]
+name = "exact-gpu-vulkan"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "exact-gpu-device",
+ "exact-gpu-manifest",
+ "gpu-allocator",
+ "raw-window-handle",
 ]
 
 [[package]]
