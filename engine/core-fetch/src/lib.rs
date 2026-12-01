@@ -139,6 +139,43 @@ pub fn decode(
     body: &[u8],
     held: Option<&Value>,
 ) -> (Option<Value>, select::Counts) {
+    let (value, counts) = selected::<select::Converted>(plan, row, ty, body, held);
+    (value.filter(|v| conforms(plan, ty, v, held)), counts)
+}
+
+/// The reply projected against the destination type for a reply bound to a collection,
+/// with the work it took: [`decode`] with each selected `number` handed over as a string
+/// holding its lexeme exactly as the body spells it (`1e3`, `-0`, `12.50`,
+/// `9007199254740993`), for the store's converter to apply the number rules. The lexeme
+/// has passed the JSON number grammar and nothing more, so one no `f64` holds (`1e400`)
+/// is handed over, not refused; a number the type does not select is validated as
+/// [`decode`] validates it, so a document `decode` refuses is refused here too. A bound
+/// reply is compared in the store, so nothing here reads a held value. Where a member is
+/// duplicated and its first list fails on a type error, that list's remaining elements
+/// are validated as ignored, so their order decides the reply: `[false,1e400]` is
+/// refused and `[1e400,false]` is not.
+pub fn decode_bound(
+    plan: &Plan,
+    row: &FetchesRow,
+    ty: TypesId,
+    body: &[u8],
+) -> (Option<Value>, select::Counts) {
+    let (value, counts) = selected::<select::Spelled>(plan, row, ty, body, None);
+    (
+        value.filter(|v| select::conforms_spelled(plan, ty, v)),
+        counts,
+    )
+}
+
+/// The reply at the row's pointer as the type selects it, each number as `P` reads it.
+#[inline(always)]
+fn selected<P: select::Numbers>(
+    plan: &Plan,
+    row: &FetchesRow,
+    ty: TypesId,
+    body: &[u8],
+    held: Option<&Value>,
+) -> (Option<Value>, select::Counts) {
     let refused = (None, select::Counts::default());
     let Ok(shape) = Shape::from_plan(plan, ty) else {
         return refused;
@@ -163,8 +200,7 @@ pub fn decode(
         #[cfg(test)]
         repeat: false,
     };
-    let (value, counts) = select::select(body, &selection);
-    (value.filter(|v| conforms(plan, ty, v, held)), counts)
+    select::select::<P>(body, &selection)
 }
 
 /// Whether `v` conforms to `ty`; what it shares with `held`, which conforms, is not read.

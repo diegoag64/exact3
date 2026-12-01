@@ -113,6 +113,9 @@ const PRODUCTS: [Product; 17] = [
 /// products whose plan uses it; every other product must hold none of it.
 struct Family {
     path: &'static [&'static str],
+    /// Where not empty, only the symbols that name an item called one of these: what a
+    /// path cannot name, such as the methods of one instance of a generic type.
+    named: &'static [&'static str],
     users: &'static [&'static str],
     /// The most bytes any user may hold, where the family is bounded. A product's own
     /// bound (`OWN`) replaces it for that product.
@@ -134,26 +137,31 @@ const SESSIONS: &[&str] = &[
 const FAMILIES: &[Family] = &[
     Family {
         path: &["exact_core_plan", "translate", "first_word"],
+        named: &[],
         users: &["link"],
         bound: None,
     },
     Family {
         path: &["exact_core_plan", "state", "mount"],
+        named: &[],
         users: SESSIONS,
         bound: None,
     },
     Family {
         path: &["exact_core", "layout_seam", "read_border"],
+        named: &[],
         users: &["colour"],
         bound: None,
     },
     Family {
         path: &["exact_core_plan", "computed", "control_ancestors"],
+        named: &[],
         users: &["colour"],
         bound: None,
     },
     Family {
         path: &["exact_core_plan", "baked", "mount_operands"],
+        named: &[],
         users: &["style", "colour"],
         bound: None,
     },
@@ -161,81 +169,97 @@ const FAMILIES: &[Family] = &[
     // column names: held only by a product whose plan sets a carried property.
     Family {
         path: &["exact_core", "scene_delta", "columns"],
+        named: &[],
         users: &["carried"],
         bound: Some(6_144),
     },
     Family {
         path: &["exact_core_plan", "paint", "tint_pair"],
+        named: &[],
         users: &["style"],
         bound: None,
     },
     Family {
         path: &["exact_core_plan", "computed", "bind_border"],
+        named: &[],
         users: &["colour"],
         bound: None,
     },
     Family {
         path: &["exact_core_plan", "paint", "corner_em"],
+        named: &[],
         users: &["style"],
         bound: None,
     },
     Family {
         path: &["exact_core_plan", "paint", "colour_role"],
+        named: &[],
         users: &["style"],
         bound: None,
     },
     Family {
         path: &["exact_core_plan", "paint", "shadows", "shadow_layers"],
+        named: &[],
         users: &["style"],
         bound: None,
     },
     Family {
         path: &["exact_core_plan", "paint", "object_fit"],
+        named: &[],
         users: &["style"],
         bound: None,
     },
     Family {
         path: &["exact_core_plan", "paint", "background"],
+        named: &[],
         users: &["style"],
         bound: None,
     },
     Family {
         path: &["exact_core_plan", "paint", "corner_percent"],
+        named: &[],
         users: &["style"],
         bound: None,
     },
     Family {
         path: &["exact_core_plan", "paint", "border"],
+        named: &[],
         users: &["colour"],
         bound: None,
     },
     Family {
         path: &["exact_core_plan", "paint", "corner_points"],
+        named: &[],
         users: &["colour"],
         bound: None,
     },
     Family {
         path: &["exact_core_data"],
+        named: &[],
         users: &["source", "fetch", "send", "queued"],
         bound: Some(112_000),
     },
     Family {
         path: &["exact_core_data", "lower"],
+        named: &[],
         users: &["source", "fetch", "send", "queued"],
         bound: Some(32_768),
     },
     Family {
         path: &["exact_core_plan", "state", "data"],
+        named: &[],
         users: &["source", "fetch", "send", "queued"],
         bound: Some(24_576),
     },
     Family {
         path: &["exact_core_data", "mutations", "host_call"],
+        named: &[],
         users: &["send"],
         bound: None,
     },
     Family {
         path: &["exact_core_plan", "state", "scheduled"],
+        named: &[],
         users: &["queued"],
         bound: None,
     },
@@ -244,11 +268,25 @@ const FAMILIES: &[Family] = &[
     // first differing element.
     Family {
         path: &["exact_core_fetch"],
+        named: &[],
         users: &["fetch", "queued"],
         bound: Some(61_304 + 1_384),
     },
+    // The bound entry and what only it instantiates: the reader that hands each selected
+    // number over as its lexeme, the reader of a GraphQL reply's errors pass after it,
+    // which converts no number, and the conformance of a value so read. No product's plan
+    // binds a source to a collection yet, so every product, `fetch` and `queued` among
+    // them, holds none of it; a product binding a source to a collection becomes its
+    // first user.
+    Family {
+        path: &["exact_core_fetch"],
+        named: &["decode_bound", "Spelled", "Checked", "conforms_spelled"],
+        users: &[],
+        bound: None,
+    },
     Family {
         path: &["exact_core_http"],
+        named: &[],
         users: &["fetch", "queued"],
         bound: Some(16_000),
     },
@@ -268,16 +306,19 @@ const FAMILIES: &[Family] = &[
     // as they mount, restyle and unmount.
     Family {
         path: &["exact_core_layout"],
+        named: &[],
         users: ALL,
         bound: Some(88_866),
     },
     Family {
         path: &["exact_layout"],
+        named: &[],
         users: ALL,
         bound: Some(222_188),
     },
     Family {
         path: &["exact_layout_block"],
+        named: &[],
         users: ALL,
         bound: Some(48_796),
     },
@@ -287,6 +328,7 @@ const FAMILIES: &[Family] = &[
     // offsets agree.
     Family {
         path: &["exact_layout_flex"],
+        named: &[],
         users: &["flex"],
         bound: Some(67_183),
     },
@@ -295,16 +337,19 @@ const FAMILIES: &[Family] = &[
     // grid holds the one function its tracks divide by.
     Family {
         path: &["exact_layout_unit"],
+        named: &[],
         users: &["grid"],
         bound: Some(580),
     },
     Family {
         path: &["exact_text"],
+        named: &[],
         users: &[],
         bound: None,
     },
     Family {
         path: &["exact_text_tables"],
+        named: &[],
         users: &[],
         bound: None,
     },
@@ -312,87 +357,104 @@ const FAMILIES: &[Family] = &[
     // frame: each is linked where a display form or a button box names it.
     Family {
         path: &["exact_layout_grid"],
+        named: &[],
         users: &["grid"],
         bound: Some(136_485),
     },
     Family {
         path: &["exact_layout_block", "button"],
+        named: &[],
         users: BUTTONS,
         bound: None,
     },
     Family {
         path: &["exact_runner"],
+        named: &[],
         users: &[],
         bound: None,
     },
     Family {
         path: &["exact_kernel", "style"],
+        named: &[],
         users: &[],
         bound: None,
     },
     Family {
         path: &["exact_kernel", "generated"],
+        named: &[],
         users: &["scroll"],
         bound: None,
     },
     Family {
         path: &["exact_color"],
+        named: &[],
         users: &[],
         bound: None,
     },
     Family {
         path: &["exact_core_plan", "sites", "clip_axes"],
+        named: &[],
         users: &["scroll"],
         bound: None,
     },
     Family {
         path: &["exact_core_plan", "computed", "parse"],
+        named: &[],
         users: &[],
         bound: None,
     },
     Family {
         path: &["exact_core_plan", "computed", "bind_style"],
+        named: &[],
         users: &["colour"],
         bound: None,
     },
     // Kept rows serve a keyed region; a plan whose only region is conditional links none.
     Family {
         path: &["exact_core_plan", "state", "rows"],
+        named: &[],
         users: &["keyed"],
         bound: None,
     },
     Family {
         path: &["exact_core_plan", "regions"],
+        named: &[],
         users: &["branch", "keyed"],
         bound: None,
     },
     Family {
         path: &["exact_core_regions", "template", "interval"],
+        named: &[],
         users: &["branch", "keyed"],
         bound: None,
     },
     Family {
         path: &["exact_core_route"],
+        named: &[],
         users: &[],
         bound: None,
     },
     Family {
         path: &["exact_core_eval", "run"],
+        named: &[],
         users: SESSIONS,
         bound: None,
     },
     Family {
         path: &["exact_core_eval"],
+        named: &[],
         users: ALL,
         bound: None,
     },
     Family {
         path: &["exact_core"],
+        named: &[],
         users: ALL,
         bound: None,
     },
     Family {
         path: &["exact_core_plan"],
+        named: &[],
         users: ALL,
         bound: None,
     },
@@ -437,6 +499,31 @@ const OWN: &[(&[&str], &str, u64)] = &[
     (&["exact_layout"], "carried", 204_118),
 ];
 
+impl Family {
+    /// Whether a kept section is the family's.
+    fn holds(&self, s: &Section) -> bool {
+        s.of(self.path) && (self.named.is_empty() || self.named.iter().any(|n| s.names_item(n)))
+    }
+
+    /// The family as a refusal names it.
+    fn label(&self) -> String {
+        let path = self.path.join("::");
+        if self.named.is_empty() {
+            path
+        } else {
+            format!("{path} naming {}", self.named.join(", "))
+        }
+    }
+
+    fn bytes(&self, map: &Map) -> u64 {
+        map.sections
+            .iter()
+            .filter(|s| self.holds(s))
+            .map(|s| s.size)
+            .sum()
+    }
+}
+
 /// The bound a product is held to on a family: its own, or else the family's.
 fn bound(name: &str, family: &Family) -> Option<u64> {
     let own = OWN
@@ -478,6 +565,18 @@ impl Section {
         let id = format!("{}{krate}", krate.len());
         let name = self.name.split(".llvm.").next().unwrap_or(&self.name);
         name.strip_suffix(&id).unwrap_or(name).contains(&id)
+    }
+}
+
+impl Section {
+    /// Whether the symbol names an item called `id`: a v0 name spells an identifier as
+    /// its length and its bytes, after a tag letter or an underscore, never a digit.
+    fn names_item(&self, id: &str) -> bool {
+        let spelled = format!("{}{id}", id.len());
+        let after_digit = |at: usize| at > 0 && self.name.as_bytes()[at - 1].is_ascii_digit();
+        self.name
+            .match_indices(&spelled)
+            .any(|(at, _)| !after_digit(at))
     }
 }
 
@@ -769,10 +868,10 @@ fn refusals(name: &str, map: &Map) -> Vec<String> {
         ));
     }
     for f in FAMILIES {
-        let bytes = map.family(f.path);
+        let bytes = f.bytes(map);
         let used = f.users.contains(&name);
         if bytes > 0 && !used {
-            let mut held: Vec<_> = map.held(f.path).collect();
+            let mut held: Vec<_> = map.sections.iter().filter(|s| f.holds(s)).collect();
             held.sort_by_key(|s| std::cmp::Reverse(s.size));
             let largest: Vec<_> = held
                 .iter()
@@ -781,14 +880,14 @@ fn refusals(name: &str, map: &Map) -> Vec<String> {
                 .collect();
             out.push(format!(
                 "{name} holds {} ({bytes} B): {largest:#?}",
-                f.path.join("::")
+                f.label()
             ));
         } else if bytes == 0 && used {
-            out.push(format!("{name} lacks {}", f.path.join("::")));
+            out.push(format!("{name} lacks {}", f.label()));
         } else if let Some(bound) = bound(name, f).filter(|&b| bytes > b) {
             out.push(format!(
                 "{name} holds {bytes} B of {}, over its bound {bound} B",
-                f.path.join("::")
+                f.label()
             ));
         }
     }
@@ -803,7 +902,7 @@ fn report(name: &str, map: &Map) {
     }
     println!("{line}");
     for f in FAMILIES {
-        println!("  {} {}", f.path.join("::"), map.family(f.path));
+        println!("  {} {}", f.label(), f.bytes(map));
     }
 }
 
@@ -1127,6 +1226,47 @@ fn a_family_over_its_bound_is_refused() {
                 .any(|r| r.contains(&format!("B of {path}, over its bound"))),
             "{refused:#?}"
         );
+    }
+}
+
+/// Seed: the bound path's family over symbols the fetch crate emits. A list holding one
+/// method of the reader that hands numbers over as lexemes, one of its errors pass's
+/// reader and the bound entry is refused in every product by all three; a list holding
+/// only the converting reader's methods, which `decode` links, is refused by it in none.
+#[test]
+fn the_bound_path_is_found_by_name_and_not_in_the_converting_reader() {
+    let family = FAMILIES.iter().find(|f| !f.named.is_empty()).unwrap();
+    let reader = "NvMNtCs7gHiJIBzqyS_16exact_core_fetch6selectINtB2_6ReaderNtNtB2_5bound";
+    let section = |name: String| Section {
+        path: symbol_path(&name).unwrap(),
+        object: "exact_core_fetch".into(),
+        name: format!(".text._R{name}"),
+        size: 1,
+    };
+    let spelled = [
+        format!("{reader}7SpelledE4skipB4_"),
+        format!("{reader}7CheckedE11errors_onlyB4_"),
+        "NvCs7gHiJIBzqyS_16exact_core_fetch12decode_bound".to_owned(),
+    ];
+    let converted = ["4skip", "4push", "6number"].map(|m| format!("{reader}9ConvertedE{m}B4_"));
+    let by_family = |name: &str, symbols: &[String]| {
+        let map = Map {
+            total: symbols.len() as u64,
+            sections: symbols.iter().cloned().map(section).collect(),
+        };
+        let held = format!("{name} holds {} ", family.label());
+        let refused = refusals(name, &map);
+        refused
+            .into_iter()
+            .filter(|r| r.starts_with(&held))
+            .collect::<Vec<_>>()
+    };
+    for name in ALL {
+        let refused = by_family(name, &spelled);
+        assert_eq!(refused.len(), 1, "{name}: {refused:#?}");
+        assert!(refused[0].contains("(3 B)"), "{name}: {refused:#?}");
+        let refused = by_family(name, &converted);
+        assert!(refused.is_empty(), "{name}: {refused:#?}");
     }
 }
 

@@ -3111,7 +3111,10 @@ check = "cargo test -p exact-core-fetch"
 seeded = "cargo test -p exact-core-fetch --lib a_reply_is_read_converted_and_projected_once"
 interface = "engine/core-data/src/lib.rs"
 ceiling = 161
-grow = []
+grow = [
+  [100, "A reply bound to a collection hands each selected number over as its lexeme: decode_bound, the number policy and its check of the type, counted on this tree against main's 725."],
+  [19, "A bound GraphQL reply's errors pass converts no number: the policy's errors policy, its ignored-number method and the grammar-only policy; 844 counted lines, 19 more than the 825 before."],
+]
 
 [[piece]]
 path = "engine/core-cost"
