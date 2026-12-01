@@ -14,6 +14,9 @@ pub enum Refusal {
     ShortRead,
     NoSpace,
     Host(String),
+    /// The system denied access to a numbered file.
+    #[cfg(not(target_arch = "wasm32"))]
+    AccessDenied(String),
 }
 
 pub trait FileLayer {

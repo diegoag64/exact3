@@ -1,6 +1,5 @@
-use exact_store_api::{validate_key, Refusal};
-
 pub(crate) use exact_store_api::ENTRY_HEADER_BYTES as ENTRY_HEADER;
+use exact_store_api::{validate_key, Refusal};
 use exact_store_files::Refusal as FileRefusal;
 
 pub(crate) const UNIT: u64 = 4096;
@@ -9,12 +8,13 @@ const MAGIC: &[u8] = b"ExBS\r\n\x1a\0";
 pub(crate) fn damage(reason: &str) -> Refusal {
     Refusal::CannotRecover(reason.into())
 }
-
 pub(crate) fn file_error(error: FileRefusal) -> Refusal {
     match error {
         FileRefusal::NotFound | FileRefusal::ShortRead => damage("required file bytes are missing"),
         FileRefusal::NoSpace => Refusal::Full,
         FileRefusal::Host(reason) => Refusal::HostFailure(reason),
+        #[cfg(not(target_arch = "wasm32"))]
+        FileRefusal::AccessDenied(reason) => Refusal::AccessDenied(reason),
     }
 }
 

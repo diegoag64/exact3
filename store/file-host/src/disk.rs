@@ -445,6 +445,7 @@ pub(super) fn file_error(error: io::Error) -> FileError {
         io::ErrorKind::NotFound => FileError::NotFound,
         io::ErrorKind::UnexpectedEof => FileError::ShortRead,
         io::ErrorKind::StorageFull => FileError::NoSpace,
+        io::ErrorKind::PermissionDenied => FileError::AccessDenied(error.to_string()),
         _ => FileError::Host(error.to_string()),
     }
 }
@@ -452,6 +453,7 @@ pub(super) fn file_error(error: io::Error) -> FileError {
 pub(crate) fn host_error(error: io::Error) -> Refusal {
     match error.kind() {
         io::ErrorKind::StorageFull => Refusal::Full,
+        io::ErrorKind::PermissionDenied => Refusal::AccessDenied(error.to_string()),
         _ => Refusal::HostFailure(error.to_string()),
     }
 }
@@ -654,7 +656,7 @@ impl exact_store_web::native::runs::RunFiles for Disk {
     fn reserve_runs(&mut self, ends: &[(FileNumber, u64)]) -> Result<(), FileError> {
         match self {
             Self::One(_) => Err(FileError::Host("format 1 lists no parts".into())),
-            Self::Two(v) => v.borrow_mut().reserve_runs(ends).map_err(file_error),
+            Self::Two(v) => v.borrow_mut().reserve_runs(ends),
         }
     }
     fn run_extent(&mut self, file: FileNumber) -> Result<(u64, u64), FileError> {

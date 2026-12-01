@@ -124,7 +124,7 @@ pub(super) type Trace = std::rc::Rc<std::cell::RefCell<Vec<NativeOp>>>;
 pub(super) struct Names {
     /// The stop record: the first failure at or after a call's first visible write, which
     /// every later call answers until reopen (LLP 1172.026.004.002.001 §4).
-    stopped: Option<String>,
+    stopped: Option<FileError>,
     /// Whether the call under way has made its first visible write.
     armed: bool,
     /// The call's first failed operation, which it answers even where the engine absorbed it.
@@ -251,12 +251,16 @@ impl Names {
     /// A failure stops the writer once the call has made its first visible write.
     pub fn fail(&mut self, e: &io::Error) {
         let first = e.to_string();
-        self.failed.get_or_insert_with(|| (e.kind(), first.clone()));
         if self.armed && self.stopped.is_none() {
-            self.stopped = Some(format!(
+            let text = format!(
                 "the native writer stopped after a failed file operation ({first}); reopen the store"
-            ));
+            );
+            self.stopped = Some(match e.kind() {
+                io::ErrorKind::PermissionDenied => FileError::AccessDenied(text),
+                _ => FileError::Host(text),
+            });
         }
+        self.failed.get_or_insert((e.kind(), first));
     }
     /// Marks the call's first visible write, before it is made.
     pub fn arm(&mut self) {
@@ -271,7 +275,7 @@ impl Names {
         Some(host_error(io::Error::new(kind, text)))
     }
     pub fn stop(&self) -> Option<Refusal> {
-        self.stopped.clone().map(Refusal::HostFailure)
+        self.check().err().map(host_error)
     }
     /// A call begins: it answers the stop record, and nothing of it is written yet.
     pub fn begin(&mut self) -> Result<(), Refusal> {
@@ -322,10 +326,18 @@ impl Names {
         Lease::claim(lease)
     }
     pub fn check(&self) -> io::Result<()> {
-        match &self.stopped {
-            Some(stop) => Err(io::Error::other(stop.clone())),
-            None => Ok(()),
-        }
+        let Some(stop) = &self.stopped else {
+            return Ok(());
+        };
+        Err(match stop {
+            FileError::AccessDenied(text) => {
+                io::Error::new(io::ErrorKind::PermissionDenied, text.clone())
+            }
+            FileError::Host(text) => io::Error::other(text.clone()),
+            FileError::NotFound => io::ErrorKind::NotFound.into(),
+            FileError::ShortRead => io::ErrorKind::UnexpectedEof.into(),
+            FileError::NoSpace => io::ErrorKind::StorageFull.into(),
+        })
     }
     pub fn fresh(&mut self, path: &Path) -> io::Result<File> {
         self.latch(|_n| {

@@ -535,6 +535,42 @@ fn a_gather_or_range_touches_fewer_run_files_than_the_cap() {
 }
 
 #[test]
+fn refused_run_read_leaves_the_handle_usable() {
+    let root = tempfile::tempdir().unwrap();
+    let host = NativeDirectory::new(
+        7,
+        Options {
+            freeze_bytes: 1,
+            ..Options::default()
+        },
+    );
+    let mut h = host.create(root.path(), 11, 1).unwrap();
+    let value = vec![11; 1024];
+    let batch = Batch::new([Operation::Put(vec![1], value.clone())]).unwrap();
+    h.commit(&batch, Durability::Strict).unwrap();
+    while h.maintain().unwrap() {}
+
+    for (kind, refusal) in [
+        (
+            io::ErrorKind::Other,
+            Refusal::HostFailure("uncertain native sync".into()),
+        ),
+        (
+            io::ErrorKind::PermissionDenied,
+            Refusal::AccessDenied("uncertain native sync".into()),
+        ),
+    ] {
+        volume(&h).borrow().names.inject(move |op| {
+            matches!(op, exact_store_faults::NativeOp::Read(p) if super::cuts_tests::run_file(p))
+                .then_some(kind)
+        });
+        assert_eq!(h.get(&[1]), Err(refusal));
+        assert_eq!(h.get(&[1]).unwrap().as_ref(), Some(&value));
+    }
+    host.close(h).unwrap();
+}
+
+#[test]
 fn advice_failure_leaves_range_and_gather_readable() {
     for failure in [None, Some(io::ErrorKind::InvalidInput)] {
         let root = tempfile::tempdir().unwrap();

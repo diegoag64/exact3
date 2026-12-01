@@ -96,15 +96,15 @@ fn unit(number: FileNumber) -> [u8; UNIT] {
     unit[16..20].copy_from_slice(&sum.to_le_bytes());
     unit
 }
-
 pub(crate) fn failed(error: FileRefusal) -> Refusal {
     match error {
         FileRefusal::NoSpace => Refusal::Full,
         FileRefusal::Host(reason) => Refusal::HostFailure(reason),
+        #[cfg(not(target_arch = "wasm32"))]
+        FileRefusal::AccessDenied(reason) => Refusal::HostFailure(reason),
         _ => Refusal::HostFailure("a pool file is missing or short".into()),
     }
 }
-
 impl<F: FileLayer> State<F> {
     fn seeded(&self, _seed: Seed) -> bool {
         #[cfg(test)]

@@ -906,6 +906,7 @@ fn io_refusal(error: io::Error) -> Refusal {
     match error.kind() {
         io::ErrorKind::QuotaExceeded | io::ErrorKind::StorageFull => Refusal::Full,
         io::ErrorKind::WouldBlock => Refusal::Busy,
+        io::ErrorKind::PermissionDenied => Refusal::AccessDenied(error.to_string()),
         _ => Refusal::HostFailure(error.to_string()),
     }
 }

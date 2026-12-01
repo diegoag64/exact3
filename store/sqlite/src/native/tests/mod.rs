@@ -1094,8 +1094,11 @@ fn seeded_destroy_syncs_the_directory_even_after_the_last_unlink() {
         first.unwrap();
         second.unwrap();
     } else {
-        assert!(matches!(first, Err(Refusal::HostFailure(_))), "{first:?}");
-        assert!(matches!(second, Err(Refusal::HostFailure(_))), "{second:?}");
+        assert!(matches!(first, Err(Refusal::AccessDenied(_))), "{first:?}");
+        assert!(
+            matches!(second, Err(Refusal::AccessDenied(_))),
+            "{second:?}"
+        );
     }
     assert!(!dir.join(WAL).exists());
     SqliteDirectory.destroy(dir).unwrap();
@@ -1413,7 +1416,7 @@ fn open_succeeds_under_traverse_only_ancestor_and_still_syncs_new_parents() {
     if File::open(&unreadable).is_err() {
         assert!(matches!(
             SqliteDirectory.open(&unreadable, 1),
-            Err(Refusal::HostFailure(_))
+            Err(Refusal::AccessDenied(_))
         ));
     }
 }

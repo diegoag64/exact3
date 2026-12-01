@@ -410,7 +410,74 @@ impl Names {
 }
 
 #[test]
+fn refused_slots_read_releases_the_open_lease() {
+    let root = tempfile::tempdir().unwrap();
+    let host = NativeDirectory::new(7, Default::default());
+    let mut h = host.create(root.path(), 11, 1).unwrap();
+    put(&mut h, 1, Durability::Strict);
+    host.close(h).unwrap();
+    let slots = host.active(root.path()).unwrap().join("0");
+    for kind in [io::ErrorKind::Other, io::ErrorKind::PermissionDenied] {
+        let slots = slots.clone();
+        host.names()
+            .inject(move |op| matches!(op, NativeOp::Read(path) if path == &slots).then_some(kind));
+        let text = "uncertain native sync".into();
+        let expected = if kind == io::ErrorKind::PermissionDenied {
+            Refusal::AccessDenied(text)
+        } else {
+            Refusal::HostFailure(text)
+        };
+        assert_eq!(host.open(root.path(), 1).err(), Some(expected));
+        let h = host.open(root.path(), 1).unwrap();
+        assert_eq!(h.get(&[1]).unwrap(), Some(vec![1; 50]));
+        host.close(h).unwrap();
+    }
+}
+
+#[test]
+fn mode_denied_store_open_preserves_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("partition");
+    let host = NativeDirectory::new(7, Default::default());
+    let mut h = host.create(&path, 11, 1).unwrap();
+    put(&mut h, 1, Durability::Strict);
+    host.close(h).unwrap();
+    let before = super::explore_tests::Tree::take(&path).image();
+    let permissions = fs::metadata(&path).unwrap().permissions();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+    let error = match fs::read_dir(&path) {
+        Err(error) => error,
+        Ok(_) => {
+            fs::set_permissions(&path, permissions).unwrap();
+            eprintln!("skipping mode_denied_store_open_preserves_directory: process can read mode-000 directory");
+            return;
+        }
+    };
+    let native = host.open(&path, 1).err();
+    let numbered = Directory::default().open(&path, 1).err();
+    let sqlite = exact_store_sqlite::SqliteDirectory.open(&path, 1).err();
+    let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    fs::set_permissions(&path, permissions).unwrap();
+
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    let expected = Some(Refusal::AccessDenied(error.to_string()));
+    assert_eq!(native, expected);
+    assert_eq!(numbered, expected);
+    assert_eq!(sqlite, expected);
+    assert_eq!(mode, 0);
+    assert_eq!(super::explore_tests::Tree::take(&path).image(), before);
+}
+
+#[test]
 fn failed_barrier_fences_writes_until_a_fresh_log_is_published() {
+    for kind in [io::ErrorKind::Other, io::ErrorKind::PermissionDenied] {
+        failed_barrier_fences_writes(kind);
+    }
+}
+
+fn failed_barrier_fences_writes(kind: io::ErrorKind) {
     let root = tempfile::tempdir().unwrap();
     let host = NativeDirectory::new(7, Default::default());
     let mut h = host.create(root.path(), 11, 1).unwrap();
@@ -420,13 +487,19 @@ fn failed_barrier_fences_writes_until_a_fresh_log_is_published() {
     };
     v.borrow_mut()
         .names
-        .inject(|op| matches!(op, NativeOp::Sync(_)).then_some(io::ErrorKind::Other));
+        .inject(move |op| matches!(op, NativeOp::Sync(_)).then_some(kind));
     let batch = Batch::new([Operation::Put(vec![2], vec![2; 50])]).unwrap();
     let err = h.commit(&batch, Durability::Strict).unwrap_err();
-    assert!(matches!(&err,Refusal::HostFailure(msg) if msg.contains("uncertain native sync")));
-    let again = h.commit(&batch, Durability::Strict);
-    assert!(matches!(again, Err(Refusal::HostFailure(_))), "{again:?}");
-    drop(h);
+    let text = "the native writer stopped after a failed file operation (uncertain native sync); reopen the store".into();
+    let expected = if kind == io::ErrorKind::PermissionDenied {
+        Refusal::AccessDenied(text)
+    } else {
+        Refusal::HostFailure(text)
+    };
+    assert_eq!(err, expected);
+    assert_eq!(h.commit(&batch, Durability::Strict), Err(err.clone()));
+    assert_eq!(h.get(&[1]), Err(err.clone()));
+    assert_eq!(host.close(h), Err(err));
     let active = host.active(root.path()).unwrap();
     let live = || {
         fs::read_dir(&active)

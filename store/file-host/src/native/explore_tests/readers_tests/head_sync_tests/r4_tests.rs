@@ -179,7 +179,11 @@ fn r4_refused_restatement_leaves_the_class_for_a_retry() {
             .open(root.path(), 1)
             .err()
             .expect("restatement must refuse");
-        assert!(matches!(refusal, Refusal::HostFailure(_)));
+        if error == io::ErrorKind::PermissionDenied {
+            assert!(matches!(refusal, Refusal::AccessDenied(_)));
+        } else {
+            assert!(matches!(refusal, Refusal::HostFailure(_)));
+        }
         assert!(refusal.to_string().contains("uncertain native sync"));
         let attempted = changes(&host);
         assert!(

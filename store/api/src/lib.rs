@@ -44,6 +44,9 @@ pub enum Refusal {
     Busy,
     Full,
     HostFailure(String),
+    /// The system denied access to a store file. The caller decides whether waiting helps.
+    #[cfg(not(target_arch = "wasm32"))]
+    AccessDenied(String),
     NotAByteStore,
     UnsupportedFormat {
         version: u32,
@@ -96,6 +99,8 @@ impl fmt::Display for Refusal {
             Self::Busy => f.write_str("store is busy; retry"),
             Self::Full => f.write_str("store is full; make space before retrying"),
             Self::HostFailure(reason) => write!(f, "store I/O failed: {reason}"),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::AccessDenied(reason) => write!(f, "store I/O failed: {reason}"),
             Self::NotAByteStore => f.write_str("file is not a byte store; use another directory"),
             Self::UnsupportedFormat { version } => {
                 write!(
@@ -211,9 +216,9 @@ pub trait Store {
         range: Range<'_>,
         visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
     ) -> Result<(), Refusal>;
-    /// A host failure may leave the whole batch committed or absent. After it,
-    /// this handle refuses every commit with the same failure until reopened.
-    /// Other refusals leave the batch absent and do not stop the handle.
+    /// A failure at or after the first visible write may leave the batch committed or absent.
+    /// The handle refuses later commits with the same failure until reopened.
+    /// A refusal before the first visible write leaves the batch absent and the handle usable.
     fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal>;
     /// Runs one bounded maintenance slice. True means more work is owed.
     fn maintain(&mut self) -> Result<bool, Refusal>;

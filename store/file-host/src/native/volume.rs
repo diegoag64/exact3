@@ -448,7 +448,12 @@ impl Volume {
             (result, _) => result,
         };
         if let (Err(e), true) = (&result, self.names.armed()) {
-            self.names.fail(&io::Error::other(e.to_string()));
+            let kind = if matches!(e, Refusal::AccessDenied(_)) {
+                io::ErrorKind::PermissionDenied
+            } else {
+                io::ErrorKind::Other
+            };
+            self.names.fail(&io::Error::new(kind, e.to_string()));
         }
         if let Some(stop) = self.names.stop() {
             return Err(stop);
@@ -792,18 +797,19 @@ impl Volume {
 
     /// Holds the bytes of this slice in every file it appends to. No run header,
     /// append or witness is written until the whole slice has its allocation.
-    pub(crate) fn reserve_runs(&mut self, ends: &[(u32, u64)]) -> io::Result<()> {
+    pub(crate) fn reserve_runs(&mut self, ends: &[(u32, u64)]) -> Result<(), FileError> {
         if self.seeded("UnreservedRunSlice") {
             return Ok(());
         }
         let mut ranges = Vec::with_capacity(ends.len());
         for &(number, end) in ends {
-            let written = self
-                .len(number)
-                .map_err(|e| io::Error::other(format!("{e:?}")))?;
-            let entry = self.files.get(&number).ok_or(io::ErrorKind::NotFound)?;
+            let written = self.len(number).map_err(|error| match error {
+                FileError::AccessDenied(_) => error,
+                _ => FileError::Host(format!("{error:?}")),
+            })?;
+            let entry = self.files.get(&number).ok_or(FileError::NotFound)?;
             if !matches!(entry.contents, Contents::Run(_)) {
-                return Err(io::ErrorKind::InvalidData.into());
+                return Err(file_error(io::ErrorKind::InvalidData.into()));
             }
             let from = written.next_multiple_of(UNIT as u64).max(entry.reserved);
             let end = end.next_multiple_of(UNIT as u64);
@@ -812,18 +818,20 @@ impl Volume {
             }
         }
         let needed: u64 = ranges.iter().map(|(_, from, end)| end - from).sum();
-        if needed != 0 && needed > self.available()? {
+        if needed != 0 && needed > self.available().map_err(file_error)? {
             #[cfg(test)]
             {
                 self.names.medium.borrow_mut().refused = true;
             }
-            return Err(io::ErrorKind::StorageFull.into());
+            return Err(FileError::NoSpace);
         }
         for (number, from, end) in ranges {
-            self.hold(number)?;
-            let entry = self.files.get_mut(&number).ok_or(io::ErrorKind::NotFound)?;
-            let file = opened(&entry.file, &entry.path)?;
-            self.names.reserve_run(file, from, end)?;
+            self.hold(number).map_err(file_error)?;
+            let entry = self.files.get_mut(&number).ok_or(FileError::NotFound)?;
+            let file = opened(&entry.file, &entry.path).map_err(file_error)?;
+            self.names
+                .reserve_run(file, from, end)
+                .map_err(file_error)?;
             entry.reserved = end;
         }
         Ok(())
@@ -1078,7 +1086,10 @@ impl FileLayer for Volume {
         }
         #[cfg(test)]
         if self.names.medium.borrow().defect == super::explore_tests::Defect::FloorFirst {
-            self.idle().map_err(|e| FileError::Host(e.to_string()))?;
+            self.idle().map_err(|error| match error.kind() {
+                io::ErrorKind::PermissionDenied => file_error(error),
+                _ => FileError::Host(error.to_string()),
+            })?;
         }
         self.maintaining(n, b).map_err(file_error)?;
         if self.segs.contains_key(&n) {
