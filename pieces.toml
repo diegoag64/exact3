@@ -3141,6 +3141,16 @@ interface = "game/fixtures/cairn/src/lib.rs"
 ceiling = 801
 grow = []
 
+# The 2D starter: the game `game new` copies, with its scenario, its drive and its page (LLP 1183.009 O1).
+
+[[piece]]
+path = "game/starter/2d"
+check = "cargo test --manifest-path game/starter/2d/Cargo.toml"
+seeded = "cargo test --manifest-path game/starter/2d/Cargo.toml seeded_"
+interface = "game/starter/2d/src/lib.rs"
+ceiling = 160
+grow = []
+
 [[piece]]
 path = "store/collection/probe"
 check = "cargo test --release -p exact-store-file-host --features profile-reads --test collection_probe"

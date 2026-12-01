@@ -228,6 +228,7 @@ grow = [
   [1, "The material pictures' fault sweep builds in the shared game directory."],
   [1, "The planar and spatial source ground judge builds in the shared game build directory."],
   [1, "The wide terrain draw builds its planar and spatial tests in the shared game build directory."],
+  [6, "The starter's tests in both profiles, the scaffold's laws in their two units and its two rows that build copies each build in a shared or temporary build directory."],
 ]
 
 [measured_seconds]
@@ -300,4 +301,5 @@ grow = [
   [6, "The physics lanes, piles, swept traces and earlier publication rows, the store's generator of query shapes, the hierarchy's wide runs and the core's turn law readings together bring the measured cold replay to 10891.899 seconds."],
   [217, "The drawn generator's hourly wide run, 200,000 swept scenes a tier, brings the measured cold replay to 11108.558 seconds."],
   [1, "The measured two-window presentation sample extends the cold replay."],
+  [110, "The row that ships a copy of the starter builds the engine for its tests, its proof and both deliveries."],
 ]

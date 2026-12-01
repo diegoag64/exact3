@@ -479,8 +479,9 @@ const ALLOWANCES = {
   'plant-life-stable': [59392, `${STABLE}, and the bloom and the garden's glow this game registers, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}`],
   'look-rows-stable': [5120, `${JOINED}, and ${ARRIVAL}, and ${ADMITTED}, and ${CROP}, and ${POSE}`],
   'look-rows-plain-stable': [5120, `${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}, and ${POSE}`],
-  'cairn-stable': [31744, `${STABLE}, the spatial physics' free tumble and its sweep, and ${JOINED}, and ${ARRIVAL}, and ${SWEEP}, and ${POSE}`],
+  'cairn-stable': [29696, `${STABLE}, the spatial physics' free tumble and its sweep, and ${JOINED}, and ${ARRIVAL}, and ${SWEEP}, and ${POSE}`],
   'host-count-nightly': [1024, `${ARRIVAL}, and ${ADMITTED}, and ${CROP}, and ${POSE}`],
+  'starter-2d-stable': [9216, STABLE],
 };
 const recordOf = row => row.total + row.grow.reduce((n, g) => n + g.bytes, 0);
 async function recordedPages() {
@@ -842,6 +843,7 @@ describe('delivery JavaScript bundling and minification', () => {
       'game/web/build.mjs', 'game/web/bun-pin.mjs', 'game/web/bundler-pin.mjs', 'game/web/store.mjs', 'game/web/plain.mjs',
       'game/web/build-ledger.mjs', 'game/web/development-scan.mjs',
       'game/web/pages.mjs',
+      'game/dev/place.mjs',
       'game/web/head.mjs',
       'game/post/tests/linked.mjs',
       'game/web/host.mjs',
@@ -1022,6 +1024,17 @@ test('a delivery holds no check-only export or message: a test\'s rollback is a 
   assert.throws(() => assertNoCheckOnly(['make'], `e.sound_confirm(t)`), /sound_confirm/);
   assert.throws(() => assertNoCheckOnly(['make', 'exact_scenario_drive'], ''), /exact_scenario_drive/);
   assert.throws(() => assertNoCheckOnly(['make', 'drift_hash'], ''), /drift_hash/);
+});
+
+test('a delivery holds no export of the proof, by whatever name the proof gives one', async () => {
+  // The hooks `export!` expands in the proof's build, read from the macro that writes them.
+  const hooks = [...(await readFile('game/scenario/src/wasm.rs', 'utf8')).matchAll(/pub extern "C" fn (\w+)\(/g)].map(match => match[1]);
+  assert(hooks.length >= 7 && hooks.includes('exact_scenario_drive_buffer') && hooks.every(name => name.startsWith('exact_scenario_')), hooks.join(', '));
+  for (const name of [...hooks, 'exact_scenario_drive_alloc', 'exact_scenario_a_hook_not_yet_written']) {
+    assert.throws(() => assertNoCheckOnly(['make', name], ''), new RegExp(`: a delivery holds what a check build alone may: ${name}; fix: export test and architecture hooks only in their check builds\n`), name);
+    assert.throws(() => assertNoCheckOnly(['make'], `e.${name}(b)`), /holds what a check build alone may: the proof's exact_scenario_ exports/, name);
+  }
+  assertNoCheckOnly(['make', 'scenario_new', 'exact_game_start'], 'e.scenario()');
 });
 
 test('a delivery holds none of the start\'s timing marks, which its check and development pages keep', async () => {
