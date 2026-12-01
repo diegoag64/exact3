@@ -310,6 +310,24 @@ impl Collecting {
         self.state().map(OriginState::counts).unwrap_or_default()
     }
 
+    /// The admitted edits that have no outcome: posted and unanswered, or waiting to be
+    /// posted behind one that is.
+    pub fn unsaved(&self) -> usize {
+        self.state().map_or(0, OriginState::waiting)
+    }
+
+    /// The admitted edits that were posted and answered without an outcome, which the
+    /// port may have applied: part of [`Collecting::unsaved`].
+    pub fn unconfirmed(&self) -> usize {
+        self.state().map_or(0, OriginState::unconfirmed)
+    }
+
+    /// The edits the port refused whose rollback no turn that stood has published: the
+    /// screen may still show them as made. Not part of [`Collecting::unsaved`].
+    pub fn rollbacks_owed(&self) -> usize {
+        self.state().map_or(0, OriginState::rollbacks_owed)
+    }
+
     /// The first window's row limit.
     pub fn window_limit(&self) -> Option<usize> {
         self.state().map(OriginState::limit)

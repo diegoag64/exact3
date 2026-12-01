@@ -234,6 +234,7 @@ impl<D: DataSource> Runner<D> {
                 // survives, so an earlier queued value shows again.
                 let at = state.posted_at().expect("fits");
                 let named = state.admitted.remove(at).named;
+                state.rollbacks_owed += 1;
                 writes.push(state.refold());
                 state.post_next();
                 if named.is_empty() {

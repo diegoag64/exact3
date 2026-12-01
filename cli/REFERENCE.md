@@ -2595,14 +2595,17 @@ Usage: exact close [host]
 
 With no host, closes every host, each releasing what it holds, and ends the
 session, removing its socket and directory. With a host, closes it alone; the
-next verb aimed at it launches it fresh.
+next verb aimed at it launches it fresh. An app with an origin collection waits
+up to 10 s for its writer to answer the edits it took. Each edit not saved as
+the session ends is a finding: refused by the writer, not confirmed by it, or
+unanswered, which the writer may still have saved as it stopped.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: none.
 Global flags: --json, --strict, --help.
 Side effects: writes-files, device.
 Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.not-running, and the parser's.
+Refusals: session.no-app, session.not-running, session.refused, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -2625,11 +2628,17 @@ Its result, when it passes:
         "closed",
         "running"
       ]
+    },
+    "unsaved": {
+      "description": "Edits the app took that its origin collection did not save as the session ended: refused, unconfirmed or unanswered; 0 for an app without one and for a host's close. Over 0 is a finding.",
+      "minimum": 0,
+      "type": "integer"
     }
   },
   "required": [
     "closed",
-    "session"
+    "session",
+    "unsaved"
   ],
   "type": "object"
 }

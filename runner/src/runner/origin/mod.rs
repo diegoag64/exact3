@@ -387,6 +387,9 @@ pub struct OriginState {
     /// A publication of what is owed was refused, and no turn since owed anything new or
     /// wrote a slot: the same refusal is certain, so none is attempted.
     refused_publication: bool,
+    /// Edits the port refused whose rollback is still owed: no accepted turn has left
+    /// nothing owed since, so the screen may still show each as made.
+    rollbacks_owed: usize,
 }
 
 /// The most rows one window holds (LLP 1172.026.006 §5).
@@ -446,6 +449,7 @@ impl OriginState {
             reading: None,
             reads: 0,
             refused_publication: false,
+            rollbacks_owed: 0,
         };
         state.set_viewport(viewport);
         state
@@ -579,8 +583,22 @@ impl OriginState {
 
     /// How many admitted edits have no outcome.
     #[inline]
-    fn waiting(&self) -> usize {
+    pub fn waiting(&self) -> usize {
         self.admitted.iter().filter(|e| !e.committed).count()
+    }
+
+    /// How many admitted edits were posted and answered without an outcome: the posted
+    /// edit, once the port could not say whether it applied.
+    #[inline]
+    pub fn unconfirmed(&self) -> usize {
+        usize::from(self.phase == Phase::Reconciling && self.posted_edit().is_some())
+    }
+
+    /// How many edits the port refused have a rollback still owed, which no turn that stood
+    /// has published.
+    #[inline]
+    pub fn rollbacks_owed(&self) -> usize {
+        self.rollbacks_owed
     }
 
     /// How many committed edits are still in the fold, waiting for a window to hold them.
@@ -849,6 +867,11 @@ impl<D: DataSource> Runner<D> {
             debug_assert!(state.fold_holds(), "an admission keeps fold(base, edits)");
         } else {
             line = kept.journal;
+        }
+        if state.owed.is_empty() {
+            // Nothing is owed after a turn that stood: it published each refused edit's
+            // rollback, as a publication of what was owed, or wrote over it.
+            state.rollbacks_owed = 0;
         }
         let due = !state.owed.is_empty() && !state.refused_publication;
         if let Some(line) = line {

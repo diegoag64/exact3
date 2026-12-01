@@ -9,7 +9,19 @@
 //! port, returns a collection plan.
 //!
 //! Limits of this slice:
-//! - The end waits ten seconds; an add shown and not committed by then is lost, and the close still answers `Closed`.
+//! - The end waits ten seconds. An edit taken and not saved by its end (unanswered,
+//!   unconfirmed, refused while it ran, or refused before it with its rollback still owed
+//!   when it began) is counted in the close's `Unsaved` answer.
+//! - The count can over-state: an edit the writer had taken and not answered by the end
+//!   may still be finished by the writer's join, and saved. So may one whose commit stood
+//!   when a store failure after it made the writer answer `Reconcile`, and one whose commit
+//!   report was queued after the end's last receive timed out and before it counted. An
+//!   edit refused before the end whose row a later add's turn took off the screen is
+//!   counted while its named status is still owed.
+//! - The end waits for a window read it posted, which is not an edit, as for an edit: a
+//!   read unanswered holds the close for the whole wait with nothing to count.
+//! - The writer's join has no timeout: a store call that never returns withholds the
+//!   close's reply past the end's wait.
 //! - A draw that fails ends the process (`panic = "abort"`): a `Draws::Live` that can refuse is the runner's.
 //! - The launch wait cannot end a store call that never returns.
 //! - Each start leaks its catalog (a few hundred bytes), because `Start`'s schema is `'static`.
@@ -38,7 +50,7 @@ pub(crate) const NO_REMAKE: &str =
 const LAUNCH: Duration = Duration::from_secs(120);
 
 /// How long the session's end waits for the writer to answer what was posted.
-const END: Duration = Duration::from_secs(10);
+pub(crate) const END: Duration = Duration::from_secs(10);
 
 /// The ordinary compile's refusal of an app that declares a collection.
 const PORT: &str = "lower-collection-port";
@@ -50,6 +62,15 @@ pub(crate) trait Door {
         work: Posted<CollectionCapability>,
     ) -> Result<(), Box<NotPosted<CollectionCapability>>>;
     fn pumped(&self);
+    /// The writer's answers, and the session's wake for them, for a check's door that
+    /// answers a post itself.
+    #[cfg(test)]
+    fn answers(&self, _: mpsc::Sender<Report<CollectionCapability>>, _: Box<dyn Fn() + Send>) {}
+    /// How long the session's end waits: [`END`], or a check's shorter wait.
+    #[cfg(test)]
+    fn wait(&self) -> Duration {
+        END
+    }
     /// The partition's catalog for `plan` under `app_id`: the engine's one builder. A
     /// test's door may build another as a seed.
     fn schema(plan: &CollectionPlan, app_id: &str) -> Result<Descriptor<'static>, String>
@@ -119,6 +140,12 @@ pub(crate) struct Collected<D: Door = Worker<CollectionCapability>> {
     reports: mpsc::Receiver<Report<CollectionCapability>>,
     /// Posted and not yet answered.
     pub(crate) outstanding: usize,
+    /// How long the end waits for the writer: [`END`]; a check's door may shorten it.
+    wait: Duration,
+    /// The end ran: nothing is left to wait for.
+    ended: bool,
+    /// Edits refused by the writer, or given back by it, so far.
+    pub(crate) refused: usize,
 }
 
 /// Start the writer and wait, on the session's inbox, for its launch. The session's loop
@@ -187,6 +214,8 @@ pub(crate) fn launch_compiled<D: Door>(
         name: name.clone(),
     };
     let (send, reports) = mpsc::channel();
+    #[cfg(test)]
+    let answers = (send.clone(), tell.clone());
     let reply = move |report| drop(send.send(report));
     let wake = move || drop(tell.send(Msg::Collected));
     let worker = Worker::start(start, reply, wake).map_err(refused)?;
@@ -262,7 +291,17 @@ pub(crate) fn launch_compiled<D: Door>(
         door: door(worker),
         reports,
         outstanding: 0,
+        wait: END,
+        ended: false,
+        refused: 0,
     };
+    #[cfg(test)]
+    {
+        engine.wait = engine.door.wait();
+        let (answers, tell) = answers;
+        let wake = Box::new(move || drop(tell.send(Msg::Collected)));
+        engine.door.answers(answers, wake);
+    }
     engine.post_released();
     Ok(engine)
 }
@@ -380,7 +419,30 @@ impl<D: Door> Collected<D> {
                 CollectionReply::Edited(EditDelivery::Answer(refused))
             }
         };
-        self.engine.deliver_collection(&work.capability, reply);
+        self.hand(&work.capability, reply);
+    }
+
+    /// Deliver `reply` to the engine. An edit's refusal is counted unless the engine
+    /// refused the answer before spending its capability (another session's or
+    /// construction's, unknown, spent, owned elsewhere, or a reply that does not fit),
+    /// whatever the verdict of the turn that shows the rollback.
+    pub(crate) fn hand(&mut self, capability: &CollectionCapability, reply: CollectionReply) {
+        let refusal = matches!(
+            reply,
+            CollectionReply::Edited(EditDelivery::Answer(EditReply::Refused { .. }))
+        );
+        let verdict = self.engine.deliver_collection(capability, reply);
+        let untaken = matches!(
+            verdict,
+            Verdict::WrongSession
+                | Verdict::StaleGeneration
+                | Verdict::UnknownCapability
+                | Verdict::OwnerGone
+                | Verdict::Consumed
+                | Verdict::Cancelled
+                | Verdict::ReplyRefused
+        );
+        self.refused += usize::from(refusal && !untaken);
     }
 
     /// The wake rule: the loop keeps no mark of its own beyond the message. Mark the
@@ -405,9 +467,53 @@ impl<D: Door> Collected<D> {
         match answer {
             Answer::Origin { capability, reply } => {
                 self.outstanding -= 1;
-                self.engine.deliver_collection(&capability, reply);
+                self.hand(&capability, reply);
             }
             _ => unreachable!("the writer answers only an origin's work"),
+        }
+    }
+
+    /// The session's end, once: wait, up to its `wait`, for the writer to answer what was
+    /// posted, delivering each answer and posting what it releases, so an edit the screen
+    /// showed is committed before the writer is dropped and its unanswered work
+    /// discarded. What it leaves of the edits taken when it began: those with no outcome
+    /// when it stops, those refused or given back while it ran, and those refused before
+    /// it whose rollback no turn that stood had published when it began. A publication
+    /// during the end shows nothing to the user who closed, so the last are read as it
+    /// begins, and a refusal while it runs is counted once, by [`Collected::hand`].
+    fn close(&mut self) -> api::Ended {
+        if std::mem::replace(&mut self.ended, true) {
+            return api::Ended::default();
+        }
+        let (began, refused) = (Instant::now(), self.refused);
+        let owed = self.engine.rollbacks_owed();
+        let (waits, mut timed_out) = (self.outstanding > 0, false);
+        while self.outstanding > 0 {
+            self.door.pumped();
+            let left = (began + self.wait).saturating_duration_since(Instant::now());
+            match self.reports.recv_timeout(left) {
+                Ok(Report::Answered(answer)) => self.deliver(answer),
+                Ok(Report::Launched(_)) => unreachable!("a second launch report"),
+                Err(_) => {
+                    timed_out = true;
+                    break;
+                }
+            }
+            self.post_released();
+        }
+        let waited = match (waits, timed_out) {
+            (false, _) => Duration::ZERO,
+            (true, true) => self.wait,
+            (true, false) => began.elapsed(),
+        };
+        let (open, refused) = (self.engine.unsaved(), self.refused - refused + owed);
+        // Of the open edits, those the writer answered without an outcome; the rest it never
+        // answered, or never saw.
+        api::Ended {
+            unsaved: open + refused,
+            refused,
+            unconfirmed: self.engine.unconfirmed(),
+            within_ms: waited.as_millis() as u64,
         }
     }
 
@@ -417,22 +523,11 @@ impl<D: Door> Collected<D> {
     }
 }
 
-/// The session's end waits, up to [`END`], for the writer to answer what was posted,
-/// delivering each answer and posting what it releases, so an edit the screen showed is
-/// committed before the writer is dropped and its unanswered work discarded.
+/// An engine the session's loop did not end (a check's own, or one dropped by unwinding)
+/// ends here; after [`Carries::end`] nothing is left to wait for.
 impl<D: Door> Drop for Collected<D> {
     fn drop(&mut self) {
-        let by = Instant::now() + END;
-        while self.outstanding > 0 {
-            self.door.pumped();
-            let left = by.saturating_duration_since(Instant::now());
-            match self.reports.recv_timeout(left) {
-                Ok(Report::Answered(answer)) => self.deliver(answer),
-                Ok(Report::Launched(_)) => unreachable!("a second launch report"),
-                Err(_) => return,
-            }
-            self.post_released();
-        }
+        self.close();
     }
 }
 
@@ -541,6 +636,14 @@ impl<D: Door> Carries for Collected<D> {
     }
     fn fixed(&self) -> Option<&'static str> {
         Some(NO_REMAKE)
+    }
+    fn end(&mut self) -> api::Ended {
+        // The seed: the reply is built before the end runs, which the engine's drop runs.
+        #[cfg(test)]
+        if std::env::var_os(super::origin_tests::closed::REPLY_FIRST).is_some() {
+            return api::Ended::default();
+        }
+        self.close()
     }
 }
 

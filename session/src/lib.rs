@@ -179,6 +179,12 @@ pub trait Carries: Engine {
     fn fixed(&self) -> Option<&'static str> {
         None
     }
+    /// End the engine's outside work before the session answers its close: what it left
+    /// of the edits the app took; nothing, at once, for an engine with no origin
+    /// collection.
+    fn end(&mut self) -> api::Ended {
+        api::Ended::default()
+    }
 }
 
 impl<S: Answering> Carries for Interim<S>
@@ -918,7 +924,10 @@ fn close_connection(seq: u64, mut out: UnixStream, stream: UnixStream, calls: &m
     };
     let reply = reply.unwrap_or_else(|| refused(seq, Code::Closed, CLOSED));
     #[cfg(test)]
-    if matches!(reply.result, Ok(api::Answer::Closed(_))) {
+    if matches!(
+        reply.result,
+        Ok(api::Answer::Closed(_) | api::Answer::Unsaved { .. })
+    ) {
         close_tests::before_write(&mut out);
     }
     if send(&mut out, &reply).is_ok() {
@@ -1054,7 +1063,7 @@ fn serve<E: Carries + Resolved + Provenance>(
             }
             Ok(Msg::Detach(id)) => drop(streams.remove(&id)),
             Ok(Msg::Close(close)) => {
-                closing = Some((close, state.checkpoint()));
+                closing = Some(close);
                 break;
             }
             Ok(Msg::Call(
@@ -1259,9 +1268,21 @@ fn serve<E: Carries + Resolved + Provenance>(
     for stream in streams.values() {
         let _ = stream.shutdown(std::net::Shutdown::Read);
     }
-    let result = Ok(api::Answer::Closed(ended));
-    closing.map(|(close, checkpoint)| {
-        let reply = reply(checkpoint, close.seq, result);
+    // A request arriving from here on is refused at once, and a client waiting on a
+    // handle is answered `Closed`, neither left to wait out the end.
+    drop(inbox);
+    drop(handles);
+    let result = match state.engine.end() {
+        left if left.unsaved > 0 => api::Answer::Unsaved {
+            hosts: ended,
+            ended: left,
+        },
+        _ => api::Answer::Closed(ended),
+    };
+    // The checkpoint after the end: the record's last turn, which the end's deliveries to
+    // the engine do not extend.
+    closing.map(|close| {
+        let reply = reply(state.checkpoint(), close.seq, Ok(result));
         (close, reply)
     })
 }
@@ -1338,11 +1359,39 @@ fn ask<E: Carries + Resolved + Provenance>(
     }
 }
 
-/// Ask a session to close, by its directory.
-pub fn close(dir: &Path) -> Result<(), Refused> {
+/// Ask a session to close, by its directory: what its end left unsaved of the edits the app
+/// took for its origin collection, nothing for a clean close.
+pub fn close(dir: &Path) -> Result<api::Ended, Refused> {
     let client =
         client::Client::connect(dir).map_err(|e| Refused::new(Code::Closed, e.to_string()));
-    client?.call(Op::Close).map(drop)
+    client?.call(Op::Close).map(|answer| match answer {
+        api::Answer::Unsaved { ended, .. } => ended,
+        _ => api::Ended::default(),
+    })
+}
+
+/// What a run on a session gives once [`close`] ended it: the run's own failure first, then
+/// the close's refusal, then one failure if the end left an edit unsaved, which gives the
+/// count and says each way as `exact close` says it.
+pub fn after_close<T>(
+    run: Result<T, String>,
+    closed: Result<api::Ended, String>,
+) -> Result<T, String> {
+    let value = run?;
+    let left = closed?;
+    if left.unsaved == 0 {
+        return Ok(value);
+    }
+    let ways: Vec<_> = cli::not_saved(&left)
+        .into_iter()
+        .map(|d| d.message)
+        .collect();
+    let edits = if left.unsaved == 1 { "edit" } else { "edits" };
+    let count = format!("{} {edits}", left.unsaved);
+    Err(format!(
+        "the session closed with {count} unsaved: {}",
+        ways.join("; ")
+    ))
 }
 
 /// The engine for an app directory, as the session kept under `dir` builds it, once and at

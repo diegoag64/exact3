@@ -458,8 +458,10 @@ fn exact_open_keeps_an_origin_apps_rows_beside_its_session() {
     opened(&copy);
     assert!(!listed(&copy).contains(&"first note".to_string()));
     added(&copy, "copied note");
-    assert_eq!(ran(&copy, &["close"])["session"], "closed");
-    assert_eq!(ran(&app, &["close"])["session"], "closed");
+    // Every edit was answered: the close counts none, beside what it always said.
+    let closed = serde_json::json!({ "closed": ["engine"], "session": "closed", "unsaved": 0 });
+    assert_eq!(ran(&copy, &["close"]), closed);
+    assert_eq!(ran(&app, &["close"]), closed);
     opened(&app);
     let shown = listed(&app);
     assert!(shown.contains(&"first note".to_string()), "{shown:?}");
@@ -469,7 +471,22 @@ fn exact_open_keeps_an_origin_apps_rows_beside_its_session() {
     let shown = listed(&copy);
     assert!(shown.contains(&"copied note".to_string()), "{shown:?}");
     assert!(!shown.contains(&"first note".to_string()), "{shown:?}");
-    ran(&copy, &["close"]);
+    // As a person reads it, the count is not printed.
+    let printed = std::process::Command::new(support::exact_binary())
+        .arg("close")
+        .current_dir(&copy)
+        .output()
+        .unwrap();
+    assert!(printed.status.success(), "{printed:?}");
+    let text = String::from_utf8_lossy(&printed.stdout);
+    let lines: Vec<_> = text.lines().take(3).collect();
+    assert_eq!(
+        lines[..2],
+        ["closed [\"engine\"]; the session is closed", ""],
+        "{text}"
+    );
+    assert!(lines[2].starts_with("pass (exit 0)"), "{text}");
+    assert!(!text.contains("unsaved"), "{text}");
 }
 
 /// Every edit a host would write to the app's sources is refused by name on an origin
