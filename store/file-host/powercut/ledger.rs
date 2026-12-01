@@ -145,13 +145,28 @@ impl Ledger {
         self.verify_matching(rows, epoch, None, PartialEq::eq)
     }
 
-    fn verify_matching(
+    /// The acknowledged strict commits a whole prefix matching `rows` lacks, if one matches.
+    pub(crate) fn lost_strict(&self, rows: &Rows, epoch: u64, last: Option<u64>) -> Option<usize> {
+        let prefix = self.matching(rows, epoch, last, &PartialEq::eq)?;
+        let from = prefix.max(self.destroyed);
+        Some(
+            self.actions
+                .get(from..self.strict.max(from))
+                .unwrap_or_default()
+                .iter()
+                .filter(|action| matches!(action, Action::Commit(Durability::Strict, _)))
+                .count(),
+        )
+    }
+
+    /// The first matching prefix that keeps every promise, else the last one that matches.
+    fn matching(
         &self,
         rows: &Rows,
         epoch: u64,
         last: Option<u64>,
-        equal: impl Fn(&Rows, &Rows) -> bool,
-    ) -> Vec<&'static str> {
+        equal: &impl Fn(&Rows, &Rows) -> bool,
+    ) -> Option<usize> {
         let mut expected = Rows::new();
         let mut current_epoch = 0;
         let mut commit = 0;
@@ -162,7 +177,7 @@ impl Ledger {
                 && equal(&expected, rows)
             {
                 if prefix >= self.promised {
-                    return Vec::new();
+                    return Some(prefix);
                 }
                 matched = Some(prefix);
             }
@@ -186,6 +201,20 @@ impl Ledger {
                 }
                 None => {}
             }
+        }
+        matched
+    }
+
+    fn verify_matching(
+        &self,
+        rows: &Rows,
+        epoch: u64,
+        last: Option<u64>,
+        equal: impl Fn(&Rows, &Rows) -> bool,
+    ) -> Vec<&'static str> {
+        let matched = self.matching(rows, epoch, last, &equal);
+        if matched.is_some_and(|prefix| prefix >= self.promised) {
+            return Vec::new();
         }
         let mut findings = Vec::new();
         if epoch < self.epoch {
@@ -284,6 +313,23 @@ mod tests {
             verify(&recreated, &Rows::new(), 0, 0),
             Err("epoch-regressed")
         );
+    }
+
+    #[test]
+    fn counts_the_acknowledged_strict_commits_a_prefix_lacks() {
+        let more = format!("{TRACE}A 3\nS 4 S 6:1:6\nA 4\nS 5 R 7:1:7\nA 5\nS 6 S 8:1:8\nA 6\n");
+        let ledger = Ledger::parse(&more).unwrap();
+        assert_eq!(
+            ledger.lost_strict(&rows(&[3, 4, 5, 6, 7, 8]), 1, None),
+            Some(0)
+        );
+        assert_eq!(
+            ledger.lost_strict(&rows(&[3, 4, 5, 6, 7]), 1, None),
+            Some(1)
+        );
+        assert_eq!(ledger.lost_strict(&rows(&[3, 4, 5]), 1, None), Some(2));
+        assert_eq!(ledger.lost_strict(&rows(&[2, 3]), 1, Some(1)), Some(3));
+        assert_eq!(ledger.lost_strict(&rows(&[4]), 1, None), None);
     }
 
     #[test]

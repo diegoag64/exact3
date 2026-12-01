@@ -1,5 +1,6 @@
 """Guest filesystems, private mapper devices, the writer, and recovery."""
 
+from codecs import escape_decode
 import contextlib
 import os
 import re
@@ -11,6 +12,8 @@ import time
 SIZE = 256 * 1024 * 1024
 ROOT = Path("/var/tmp/exact3-data-powercut")
 GUEST = ROOT / "exact-file-host-powercut"
+# The native root through its six 16-byte run-table references.
+SLOT_LAYOUT_PREFIX = 152 + 6 * 16
 OPTIONS = {
     "ext4": "discard,noatime,nosuid,nodev,noauto_da_alloc,data=ordered,user_xattr,barrier=1",
     "f2fs": "noatime,nosuid,nodev,discard,reserve_root=32768,resgid=1065,fsync_mode=nobarrier",
@@ -110,7 +113,8 @@ def data_disk():
 def write(path, seed, count, trace, marker=None, skip_sync=None, forward=False, *,
           relaxed_control=False):
     args = [
-        "strace", "-ttt", "-y", "-s", "16", "-o", "/dev/stderr" if forward else trace,
+        "strace", "-ttt", "-y", "-s", "16" if forward else str(SLOT_LAYOUT_PREFIX),
+        "-o", "/dev/stderr" if forward else trace,
         "-e", "trace=openat,pwrite64,fsync,fdatasync,unlink,unlinkat,ftruncate,rename,renameat",
     ]
     if skip_sync is not None:
@@ -200,8 +204,6 @@ def maintenance_trace(trace, ledger):
     numbered = {}
     retirement = {}
     publication = None
-    new_run = False
-    run_publication = None
     for line in trace.read_text().splitlines():
         stamp, _, call = line.partition(" ")
         if not stamp[:1].isdigit():
@@ -209,15 +211,6 @@ def maintenance_trace(trace, ledger):
         clock = trace_clock(stamp)
         if any(start <= clock <= end for start, end in destroying):
             continue
-        if re.search(r'rename(?:at)?\(.*"/[^"]*/store/[0-9a-f]{32}/r\d+"\) += 0', call):
-            new_run = True
-        if re.match(r"fdatasync\(\d+<[^>]+/store/[0-9a-f]{32}/0>\) += 0", call):
-            run_publication = clock if new_run else None
-            new_run = False
-        retired = re.match(r'unlink(?:at)?\([^"]*"[^"]+/store/[0-9a-f]{32}/([rl])(\d+)(?:-\d+)?"[^)]*\) += 0', call)
-        if run_publication and retired:
-            kind, number = retired.groups()
-            retirement.setdefault(run_publication, []).append((int(number), "log" if kind == "l" else "run"))
         header = re.match(r'pwrite64\(\d+<[^>]+/store/(\d+)>, "ExBS\\r\\n\\32\\0\\1\\0\\([23])', call)
         if header:
             number, kind = map(int, header.groups())
@@ -233,6 +226,54 @@ def maintenance_trace(trace, ledger):
     merges = sum(sum(kind == "run" for _, kind in group) >= 2
                  and all(kind != "log" for _, kind in group) for group in retirement.values())
     return flushes, merges, retirement
+
+
+def native_maintenance_trace(trace):
+    """Count completed flushes and run-list reductions in the writer's slots."""
+    slots = re.compile(r"(pwrite64|fdatasync)\(\d+<([^>]+/store/[0-9a-f]{32}/0)>(.*)")
+    write_slot = re.compile(r', "((?:\\.|[^"\\])*)"\.\.\., 4096, \d+\) += 4096$')
+    flushes = merges = 0
+    incarnation = None
+    written = synced = head = None
+    previous = None
+    for line in trace.read_text().splitlines():
+        match = slots.fullmatch(line.partition(" ")[2])
+        if not match:
+            continue
+        op, path, args = match.groups()
+        if path != incarnation:
+            incarnation = path
+            written = synced = head = None
+            previous = None
+        if op == "pwrite64":
+            write = write_slot.fullmatch(args)
+            if not write:
+                continue
+            data = escape_decode(write[1].encode("ascii"))[0]
+            if len(data) != SLOT_LAYOUT_PREFIX or data[:10] != b"ExBS\r\n\x1a\0\x04\0":
+                continue
+            if data[10:12] == b"\x05\0":
+                # The last flushed commit and the six logical run-table references.
+                written = (int.from_bytes(data[32:40], "little"),
+                           int.from_bytes(data[144:152], "little"),
+                           sum(any(data[i:i + 4]) for i in range(152, SLOT_LAYOUT_PREFIX, 16)))
+                synced = head = None
+            elif data[10:12] == b"\x06\0":
+                head = int.from_bytes(data[152:160], "little")
+        elif args == ") = 0":
+            if written is not None:
+                synced, written = written, None
+                if previous is None:
+                    # Creation can sync the root and leave its first head unsynced.
+                    previous = synced[1:]
+            elif synced is not None and head == synced[0]:
+                _, commit, runs = synced
+                last_commit, last_runs = previous
+                flushes += commit > last_commit
+                merges += commit == last_commit and runs < last_runs
+                previous = commit, runs
+                synced = None
+    return flushes, merges
 
 
 def raw_probe(write):

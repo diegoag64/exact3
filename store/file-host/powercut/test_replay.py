@@ -4,7 +4,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from guest_run import cut_points
+from guest_run import cut_points, native_logs, read_a, recovery_path
+from linux import native_maintenance_trace
 from run import classify
 from replay import DISCARD, FLUSH, FUA, HEADER, MAGIC, MARK, SUPER, entries, prefix
 
@@ -22,6 +23,82 @@ def recording(path, operations):
 
 
 class Replay(unittest.TestCase):
+    def test_native_maintenance_counts_published_layout_changes(self):
+        store = "/mnt/store/" + "a" * 32
+        calls = []
+
+        def slot(kind, generation, commit, runs, root=0):
+            data = bytearray(248)
+            data[:12] = b"ExBS\r\n\x1a\0" + bytes((4, 0, kind, 0))
+            data[32:40] = generation.to_bytes(8, "little")
+            data[144:152] = commit.to_bytes(8, "little")
+            if kind == 5:
+                for index in range(runs):
+                    data[152 + index * 16] = index + 1
+            else:
+                data[152:160] = root.to_bytes(8, "little")
+            encoded = "".join(f"\\{byte:03o}" for byte in data)
+            offset = 0 if kind == 5 else 12288
+            calls.append(f'pwrite64(3<{store}/0>, "{encoded}"..., 4096, {offset}) = 4096')
+
+        def sync(result=0):
+            calls.append(f"fdatasync(3<{store}/0>) = {result}")
+
+        def publish(generation, commit, runs):
+            slot(5, generation, commit, runs)
+            sync()
+            slot(6, generation + 10, commit, runs, generation)
+            sync()
+
+        publish(1, 10, 1)
+        publish(2, 18, 1)
+        publish(3, 38, 2)
+        calls.append(f'pwrite64(5<{store}/l2>, "floor"..., 4096, 24576) = 4096')
+        calls.append(f"fdatasync(5<{store}/l2>) = 0")
+        slot(6, 14, 38, 2, 3)
+        sync()
+        publish(4, 38, 2)
+        publish(5, 38, 1)
+        slot(5, 6, 58, 2)
+        sync()
+        slot(6, 16, 58, 2, 6)
+        sync("-1 EIO (Input/output error)")
+
+        with tempfile.TemporaryDirectory() as directory:
+            trace = Path(directory) / "writer.trace"
+            trace.write_text("".join(f"{i}.000000 {call}\n" for i, call in enumerate(calls, 1)))
+            self.assertEqual(native_maintenance_trace(trace), (2, 1))
+
+    def test_recovery_path_tells_a_fresh_log_from_the_same_log(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = Path(temporary)
+            incarnation = store / ("a" * 32)
+            incarnation.mkdir()
+            (incarnation / "0").write_bytes(b"slots")
+            (incarnation / "l7").write_bytes(b"chain")
+            (incarnation / "r8").write_bytes(b"run")
+            (incarnation / "lx").write_bytes(b"foreign")
+            found = native_logs(store)
+            self.assertEqual(list(found), ["a" * 32 + "/l7"])
+            (incarnation / "0").write_bytes(b"new root")
+            self.assertEqual(recovery_path(found, native_logs(store)), "recovery-logs-unchanged")
+            (incarnation / "l7").write_bytes(b"chain and floor")
+            self.assertEqual(recovery_path(found, native_logs(store)), "recovery-same-log")
+            (incarnation / "l7").unlink()
+            (incarnation / "l9").write_bytes(b"chain and floor")
+            self.assertEqual(recovery_path(found, native_logs(store)), "recovery-fresh-log")
+
+    def test_long_native_replay_refuses_a_trace_without_publication(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / "ledger").write_text("S 1 S 2:1:2\nA 1\n" * 2000)
+            (work / "writer.trace").write_text(
+                f"1.000000 fdatasync(3</mnt/store/{'a' * 32}/0>) = 0\n"
+            )
+            (work / "writer.marks").touch()
+            with self.assertRaisesRegex(RuntimeError, "at least three store flushes and merges: 0, 0"):
+                read_a("ext4", work, 1, store="native")
+
     def test_write_discard_boundary_and_minimal_prefix(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)

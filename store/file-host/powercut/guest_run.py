@@ -1,6 +1,7 @@
 """The Linux side of a recording and the isolated recovery mounts."""
 
 from collections import Counter
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,8 +12,8 @@ import tempfile
 
 from linux import (
     GUEST, ROOT, SIZE, OPTIONS, MountRefusal, advance, command, data_disk, first_strict_sync,
-    format_disk, inspect, loop, maintenance_trace, mark, mounted, output, raw_probe,
-    recorder, snapshot, sparse, trace_window, write,
+    format_disk, inspect, loop, maintenance_trace, mark, mounted, native_maintenance_trace,
+    output, raw_probe, recorder, snapshot, sparse, trace_window, write,
 )
 from replay import FUA, FLUSH, entries, prefix
 
@@ -48,14 +49,33 @@ def record_a(fs, work, seed, count, skip_sync=None, *, relaxed_control=False):
     scratch.unlink()
 
 
+def native_logs(store):
+    """Each native log file of the store, by incarnation and name, with its digest."""
+    return {
+        str(path.relative_to(store)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in store.glob("*/l*") if path.name[1:].isdigit()
+    }
+
+
+def recovery_path(before, after):
+    """Whether an open made a fresh log, wrote into a log it found, or left the logs alone."""
+    if set(after) - set(before):
+        return "recovery-fresh-log"
+    if any(before.get(name) != digest for name, digest in after.items()):
+        return "recovery-same-log"
+    return "recovery-logs-unchanged"
+
+
 def check_view(fs, device, mount, ledger, records, recovery_marker=None, mutate=None, exercise=True):
     result = []
     try:
         with mounted(fs, device, mount) as store:
             if mutate:
                 mutate(store)
+            logs = native_logs(store) if recovery_marker else None
             result = inspect(store, ledger, records)
             if recovery_marker:
+                result.append("RECOVERY " + recovery_path(logs, native_logs(store)))
                 mark(recovery_marker, "checked")
             if exercise and any(line.startswith("STATE ") for line in result) and not any(
                 line.split()[1] in ("damage", "reopen", "reader-disagreement", "host-epoch")
@@ -181,7 +201,10 @@ def read_a(fs, work, seed, skip_sync="0", store="file"):
             raise RuntimeError(f"skip-sync seed did not hit the first strict sync: {injected}")
         (work / "seed-sync").write_text(injected + "\n")
     if store != "sqlite":
-        flushes, merges, _ = maintenance_trace(work / "writer.trace", lines)
+        if store == "native":
+            flushes, merges = native_maintenance_trace(work / "writer.trace")
+        else:
+            flushes, merges, _ = maintenance_trace(work / "writer.trace", lines)
         totals["store_flushes"] = flushes
         totals["store_merges"] = merges
         if len(lines) >= 4000 and min(flushes, merges) < 3:
@@ -220,8 +243,7 @@ def read_a(fs, work, seed, skip_sync="0", store="file"):
                     with snapshot(disk, cow) as image, recorder(image, recovery_file) as recorded:
                         mark(recorded, "start")
                         result = check_view(fs, recorded, mount, ledger, records, recorded)
-                    if store == "sqlite":
-                        observe_a(work, entry, records, result)
+                    observe_a(work, entry, records, result)
                     save_a(work, entry, records, result)
                     totals.update(finding_key(line) for line in result if line.startswith("FINDING "))
                     totals["advanced"] += ("ADVANCED" in result)
@@ -229,11 +251,12 @@ def read_a(fs, work, seed, skip_sync="0", store="file"):
                     if recovery is None:
                         continue
                     totals["recovery_cuts"] += 1
+                    if store == "native":
+                        totals.update(line.split()[1] for line in result if line.startswith("RECOVERY "))
                     with snapshot(disk, cow) as image:
                         apply_until(recovery_file, image, recovery)
                         result = check_view(fs, image, mount, ledger, records)
-                    if store == "sqlite":
-                        observe_a(work, entry, records, result, recovery)
+                    observe_a(work, entry, records, result, recovery)
                     save_a(work, entry, records, result, recovery)
                     totals.update(finding_key(line) for line in result if line.startswith("FINDING "))
                     totals["advanced"] += ("ADVANCED" in result)

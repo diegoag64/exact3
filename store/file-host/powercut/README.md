@@ -6,8 +6,8 @@ recovery finding and 77 when its dedicated guest is unavailable. It leaves the
 guest stopped and writes the table, PIDs and recordings under `target/powercut/`.
 
 Add `--store sqlite` to run the same schedules through `SqliteDirectory`.
-The SQLite arm has no second reader. It compares the reopened store's rows and
-epoch through the store port with the external ledger. The rows must equal a
+The SQLite arm has no second reader. It reads every row of the reopened store
+through the store port and compares the rows and epoch with the external ledger. The rows must equal a
 whole submitted prefix that includes all acknowledged strict commits in the
 current lifetime. The table prints raw flags by kind for every store.
 
@@ -17,6 +17,10 @@ current lifetime. The table prints raw flags by kind for every store.
 | 200 VZ cuts per file system, each from the start of a seeded schedule | `--method b --commits 400 --cuts 200` |
 | VZ cache probe | `--method probe` |
 | F2FS with barriers enabled | `--method a --fs f2fs-barrier` |
+| Native format 2, short reading on both file systems and both methods | `--native` |
+| Native format 2, long block replay on one file system | `--native --method a --fs ext4 --commits 2000`, or `--fs f2fs` |
+| Native format 2, long block replay on F2FS with flushes kept | `--native --method a --fs f2fs-barrier --commits 2000` |
+| SQLite, long block replay on F2FS, without and with flushes | `--store sqlite --method a --fs f2fs --commits 2000`, or `--fs f2fs-barrier` |
 | Relaxed writes judged as strict | `--store sqlite --method a --fs ext4 --relaxed-control` |
 | The four negative controls, with ext4 as the block-replay control | `--method seeds --commits 80` |
 
@@ -122,7 +126,36 @@ log that a later manifest retires. They compare with unchanged replay views
 at the same cuts. The half-batch seed substitutes a subset comparison for
 the equality required by the ledger.
 
-Use `--native --fs ext4` for the short format 2 run. Before the controller observes
+Use `--native --fs ext4` for the short format 2 run on ext4 alone. A native
+Method A reading also counts its recovery cuts by what the recovery open did to the logs.
+It compares the incarnation's `l<n>` files before and after inspection.
+`recovery-fresh-log` means the open made a new log file.
+`recovery-same-log` means it wrote into a log it found, such as the closing floor
+after a stopped writer's synced copied group. `recovery-logs-unchanged` means it
+wrote no log.
+
+The native arm takes the host's verdict after it has opened the store and read
+every row, because the host checks a run file's length at its first use, not at
+open (LLP 1172.026.004.002.001 §1, item 5). An image both readers refuse, the host
+at open or at its full read, is `damage`. `reader-disagreement` means one side
+returned rows the other refused, or both returned rows that differ. Every
+inspection that reads a whole ledger prefix prints `LOST n`, the acknowledged strict
+commits that prefix lacks, and Method A writes each cut's lines to `cuts.jsonl` for
+every store.
+
+On F2FS, with or without flushes, a recovery cut can leave a file the root names
+shorter than its published end. F2FS keeps a regular file's `fdatasync` only in its
+roll-forward chain until the next checkpoint. The recovery mount's first write
+replaces those chain node blocks in place, without the fsync mark, before its own
+checkpoint. A recovery cut between the two loses the tails of files the writer
+synced and the root named. The independent reader refuses at once; the host opens
+and refuses the first read of the short file. Both refuse, so the image is `damage`.
+With flushes kept, F2FS can also lose one `fdatasync` at a single cut: the block log
+holds the data write and the flush but no node write, and the file reads its old
+contents. Both stores show this after a new file's first strict commits, so a
+`lost-strict` on `f2fs-barrier` needs that check before it is taken as the store's.
+
+Before the controller observes
 the first successful creation, a missing selector must refuse open. The checker
 reports this cut as an absent partition. Once creation is acknowledged, loss of
 the selector is a recovery finding.

@@ -266,6 +266,21 @@ fn damage(error: &Refusal) -> bool {
     )
 }
 
+/// The two readers' verdicts on one image, the host's taken after it has opened and read
+/// every row. Both refusing is damage; rows on one side only, or different rows, disagree.
+#[cfg(not(feature = "powercut-sqlite"))]
+fn compare(
+    reader: Option<&Rows>,
+    host: &std::result::Result<Rows, (&str, Refusal)>,
+) -> &'static str {
+    match (reader, host) {
+        (_, Err((_, error))) if !damage(error) => "reopen",
+        (None, Err(_)) => "damage",
+        (Some(expected), Ok(actual)) if expected == actual => "agree",
+        _ => "reader-disagreement",
+    }
+}
+
 #[cfg(not(feature = "powercut-sqlite"))]
 fn check_epoch(path: &Path, epoch: u64) {
     if epoch > 0 {
@@ -296,23 +311,33 @@ fn inspect(path: &Path, ledger: &Ledger) -> Result<()> {
             read.last_commit,
         ),
         refused => {
-            let open = match directory().open(path, 0) {
+            let host = match directory().open(path, 0) {
                 Err(Refusal::Superseded { recorded, .. }) => directory().open(path, recorded),
                 result => result,
             };
-            match open {
-                Err(error) if damage(&error) => {
-                    println!("FINDING damage reader={refused:?} host={error:?}");
+            let host = host
+                .map_err(|e| ("open", e))
+                .and_then(|store| rows(&store).map_err(|e| ("read", e)));
+            let verdict = compare(None, &host);
+            match host {
+                Err((stage, error)) => {
+                    println!("FINDING {verdict} reader={refused:?} host_{stage}={error:?}")
                 }
-                Err(error) => println!("FINDING reopen reader={refused:?} host={error:?}"),
-                Ok(_) => println!("FINDING reader-disagreement reader={refused:?} host=opened"),
+                Ok(actual) => println!(
+                    "FINDING {verdict} reader={refused:?} host_rows={}",
+                    actual.len()
+                ),
             }
             return Ok(());
         }
     };
 
-    match directory().open(path, epoch).and_then(|store| rows(&store)) {
-        Ok(actual) if actual == expected => {
+    let host = directory()
+        .open(path, epoch)
+        .map_err(|e| ("open", e))
+        .and_then(|store| rows(&store).map_err(|e| ("read", e)));
+    match (compare(Some(&expected), &host), host) {
+        ("agree", Ok(actual)) => {
             let agreed = match independent(path)? {
                 Outcome::Store(read) => {
                     read.epoch == epoch
@@ -329,15 +354,26 @@ fn inspect(path: &Path, ledger: &Ledger) -> Result<()> {
                 println!("FINDING reader-disagreement repair-changed-the-recovered-state");
             }
         }
-        Ok(_) => println!("FINDING reader-disagreement reader_rows={}", expected.len()),
-        Err(error) if damage(&error) => println!("FINDING damage host={error:?} reader=opened"),
-        Err(error) => println!("FINDING reopen host={error:?} reader=opened"),
+        (verdict, Ok(actual)) => println!(
+            "FINDING {verdict} reader_rows={} host_rows={}",
+            expected.len(),
+            actual.len()
+        ),
+        (verdict, Err((stage, error))) => {
+            println!(
+                "FINDING {verdict} reader_rows={} host_{stage}={error:?}",
+                expected.len()
+            )
+        }
     }
     for kind in ledger.verify(&expected, epoch, commit) {
         println!(
             "FINDING {kind} epoch={epoch} last_commit={commit} rows={}",
             expected.len()
         );
+    }
+    if let Some(lost) = ledger.lost_strict(&expected, epoch, Some(commit)) {
+        println!("LOST {lost}");
     }
     println!("STATE {epoch} {commit} {}", expected.len());
     Ok(())
@@ -380,6 +416,9 @@ fn inspect(path: &Path, ledger: &Ledger) -> Result<()> {
                     "FINDING {kind} epoch={epoch} recovered_seq={seq} rows={}",
                     actual.len()
                 );
+            }
+            if let Some(lost) = ledger.lost_strict(&actual, epoch, None) {
+                println!("LOST {lost}");
             }
             println!("STATE {epoch} {seq} {}", actual.len());
         }
@@ -474,5 +513,42 @@ fn main() -> Result<()> {
             Ok(())
         }
         _ => Err("use write or write-relaxed DIRECTORY SEED COMMITS, inspect DIRECTORY LEDGER RECORDS, advance DIRECTORY, or live-logs DIRECTORY".into()),
+    }
+}
+
+#[cfg(all(test, not(feature = "powercut-sqlite")))]
+mod tests {
+    use super::*;
+
+    fn short() -> Refusal {
+        Refusal::CannotRecover("a run file is shorter than its published end".into())
+    }
+
+    fn one_row() -> Rows {
+        [(vec![0], vec![1])].into_iter().collect()
+    }
+
+    #[test]
+    fn an_image_the_host_opens_and_then_refuses_to_read_is_damage_when_the_reader_refuses() {
+        assert_eq!(compare(None, &Err(("read", short()))), "damage");
+        assert_eq!(compare(None, &Err(("open", short()))), "damage");
+    }
+
+    #[test]
+    fn rows_on_one_side_only_disagree() {
+        assert_eq!(compare(None, &Ok(one_row())), "reader-disagreement");
+        assert_eq!(
+            compare(Some(&one_row()), &Err(("read", short()))),
+            "reader-disagreement"
+        );
+        assert_eq!(
+            compare(Some(&one_row()), &Err(("open", short()))),
+            "reader-disagreement"
+        );
+        assert_eq!(
+            compare(Some(&Rows::new()), &Ok(one_row())),
+            "reader-disagreement"
+        );
+        assert_eq!(compare(Some(&one_row()), &Ok(one_row())), "agree");
     }
 }
