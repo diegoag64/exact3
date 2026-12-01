@@ -1178,3 +1178,4 @@
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-3d --test suite -- --ignored --nocapture sockets:: socket_changes:: socket_fallbacks:: socket_blended:: socket_work:: socket_bounds:: socket_mirrors::","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-3d -- --skip turned_primitives_close_at_every_segment_count --skip glossy:: --skip lobe:: --skip cluster_reference:: --skip material_maps:: --skip cover:: --skip cluster_pixels::","seconds":7.814,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-compare-browser --test instructions","seconds":0.163,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"python3 -B store/file-host/powercut/run.py --daily --store sqlite","seconds":240.0,"build_seconds":0.0,"evidence":"apportioned"}
