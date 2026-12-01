@@ -330,6 +330,49 @@ fn requirements(p: &Plan) -> Required {
     }
 }
 
+// The origin path's reading of a plan: every code unit it runs, a collection plan's write
+// arguments too. An ordinary product calls `required`, `check` and `requirements` above,
+// unchanged; these are generic, so only a crate that calls them compiles them.
+impl RunnerLinks {
+    /// [`Self::required`] over every code unit `units` runs ([`crate::uses::Units`]).
+    pub fn required_units(units: &(impl crate::uses::Units + ?Sized)) -> Self {
+        requirements_units(units).links()
+    }
+
+    /// [`Self::check`] over every code unit `units` runs ([`crate::uses::Units`]), by the
+    /// same refusal.
+    pub fn check_units(self, units: &(impl crate::uses::Units + ?Sized)) -> Result<(), String> {
+        requirements_units(units).check(self)
+    }
+}
+
+/// [`requirements`] of the plan, and the calls and list commands of each unit it does not
+/// name. Seek is a list's alone, as there.
+fn requirements_units(units: &(impl crate::uses::Units + ?Sized)) -> Required {
+    let p = units.plan();
+    let mut required = requirements(p);
+    units.each_unit(&mut |c| {
+        for i in crate::vm::instructions(p.code(c)).flatten() {
+            if i.op == Opcode::Command
+                && IntoView::is_list_command(p.str(StrId(i.args[0] as u32)), i.args[1] as usize)
+            {
+                required.seek |= required.lists;
+            }
+            if i.op != Opcode::Call {
+                continue;
+            }
+            match Stdlib::from_wire(i.args[0] as u8)
+                .and_then(|f| crate::stdlib::required_capability(f, p))
+            {
+                Some("format") => required.format = true,
+                Some("geometry") => required.geometry = true,
+                _ => {}
+            }
+        }
+    });
+    required
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

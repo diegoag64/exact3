@@ -388,18 +388,18 @@ impl<D: DataSource> Runner<D> {
             .iter()
             .map(|w| self.plan.write(w).slot.0)
             .collect();
-        // Geometry (LLP 1051.000 D2): every `measure` in the body is
-        // answered now, with the kernel's engine tree to lay out; `frame`
-        // reads through the borrowed kernel while the body runs.
+        // Geometry (LLP 1051.000 D2): every `measure` in the code the action
+        // runs is answered now, with the kernel's engine tree to lay out;
+        // `frame` reads through the borrowed kernel while the body runs. The
+        // code an action runs is its body, then the argument of each write
+        // marker in it (`action_units`), which no table of the plan names.
+        // An ordinary source's action runs its body alone; the source's type
+        // selects which, as it selects capture, so an ordinary product
+        // compiles this call as before.
         let measured;
         let geometry = match self.links.geometry {
             Some(links) => {
-                measured = links.ahead(
-                    &self.plan,
-                    self.plan.code(row.body),
-                    &mut self.kernel,
-                    &self.scrolled,
-                );
+                measured = self.measure_ahead(links, action, row.body);
                 Some(crate::geometry::GeometryEnv::new(
                     &self.kernel,
                     &self.scrolled,
