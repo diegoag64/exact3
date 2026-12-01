@@ -1082,6 +1082,7 @@ version = "0.1.0"
 dependencies = [
  "exact-core",
  "exact-core-eval",
+ "exact-num",
  "exact-plan",
 ]
 
@@ -1117,6 +1118,7 @@ dependencies = [
  "exact-core-regions",
  "exact-engine-api",
  "exact-engine-calls",
+ "exact-engine-cost",
  "exact-engine-host",
  "exact-engine-interim",
  "exact-kernel",

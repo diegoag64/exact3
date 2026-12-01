@@ -1307,9 +1307,87 @@ fn the_source_and_router_free_engine_product_links_neither_family() {
         "static Hello holds evaluator state destruction"
     );
     assert!(held(&hello).is_empty(), "{:#?}", held(&hello));
+    for step in [
+        "resource",
+        "load_resource",
+        "pending_resource",
+        "failed_resource",
+        "failure_resource",
+        "refresh",
+        "mutation",
+        "send",
+        "pending_mutation",
+        "failed_mutation",
+        "failure_mutation",
+    ] {
+        assert_eq!(
+            hello.family(&["exact_core_eval", "op", step]),
+            0,
+            "hello holds {step}"
+        );
+    }
     let source = std::fs::read_to_string(workspace().join("apps/hello/app.contract")).unwrap();
     let steps = call_steps::refusals("engine hello", &plan(&source), |s| step_held(&hello, s));
     assert!(steps.is_empty(), "{steps:#?}");
+    let fetch = PRODUCTS.iter().find(|p| p.name == "fetch").unwrap();
+    let requesting = product("product_fetch", &plan(fetch.contract).encode());
+    assert!(requesting.family(&["exact_core_eval", "op", "load_resource"]) > 0);
+    let member_bytes = |map: &Map| -> u64 {
+        map.sections
+            .iter()
+            .filter(|section| {
+                section.of(&["exact_core_data", "members"])
+                    || section.name.contains("15exact_core_data7members")
+            })
+            .map(|section| section.size)
+            .sum()
+    };
+    let generation_bytes = |map: &Map| -> u64 {
+        map.sections
+            .iter()
+            .filter(|s| s.name.contains("12order_mounts"))
+            .map(|s| s.size)
+            .sum()
+    };
+    assert_eq!(generation_bytes(&hello), 0);
+    let members = member_bytes(&requesting);
+    println!("requesting product member code and destruction {members} B");
+    assert_eq!(
+        members, 0,
+        "a scalar product links member reconciliation or its destruction"
+    );
+    for family in [
+        &["exact_core_fetch", "failure"][..],
+        &["exact_core_data", "viewport"][..],
+    ] {
+        assert_eq!(
+            requesting.family(family),
+            0,
+            "scalar fetch selected {family:?}"
+        );
+    }
+    for family in &families[..4] {
+        let bytes = requesting.family(family);
+        println!("requesting product {} {bytes} B", family.join("::"));
+        assert!(bytes > 0, "fetch lacks {}", family.join("::"));
+    }
+    let source = PRODUCTS.iter().find(|p| p.name == "source").unwrap();
+    let forced = product("seed_source_fetch", &plan(source.contract).encode());
+    for (name, bytes) in [
+        ("member requests", member_bytes(&forced)),
+        ("subtree generations", generation_bytes(&forced)),
+        (
+            "viewport projection",
+            forced.family(&["exact_core_data", "viewport"]),
+        ),
+        (
+            "failure diagnostics",
+            forced.family(&["exact_core_fetch", "failure"]),
+        ),
+    ] {
+        println!("seeded {name} {bytes} B");
+        assert!(bytes > 0, "the seed lacks {name}");
+    }
     let seeded = product_in("exact-core-engine", "seed_adapter_hello_data", &[]);
     report("seeded engine hello", &seeded);
     let refused = held(&seeded);
