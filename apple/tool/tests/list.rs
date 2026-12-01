@@ -4,6 +4,9 @@
 //! search disarms it; an idle app arms no timer and wakes nothing for five seconds.
 #[path = "hourly/mod.rs"]
 mod hourly;
+#[cfg(target_os = "macos")]
+#[path = "list/measurement.rs"]
+mod measurement;
 #[allow(dead_code)]
 #[path = "carrier/server.rs"]
 mod server;

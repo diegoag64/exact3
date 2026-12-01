@@ -634,7 +634,16 @@ fn build_at(
             canvas || resident.is_some() || crate::selection::text_styles(&plan) || typography;
         typography |= canvas;
         if text_styles {
-            sources.push(root().join("apple/swift/TextStyle.swift"));
+            sources.extend(
+                ["TextStyle", "TextMeasurement"]
+                    .map(|name| root().join(format!("apple/swift/{name}.swift"))),
+            );
+            let sizing = if typography {
+                "TextMeasureTypography"
+            } else {
+                "TextMeasureLabel"
+            };
+            sources.push(root().join(format!("apple/swift/{sizing}.swift")));
         }
         if typography {
             sources.push(root().join("apple/swift/Typography.swift"));

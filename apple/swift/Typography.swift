@@ -29,8 +29,7 @@ func lineAttributes(
 final class TypographyLabel: UILabel {
   // UIKit retains private tracking after removing its public attribute. A projection
   // of the whole current string has no history and keeps the mounted view's identity.
-  private var projection: UILabel {
-    let label = UILabel(frame: bounds)
+  private func projection(_ label: UILabel) -> UILabel {
     label.attributedText = attributedText
     label.numberOfLines = numberOfLines
     label.textColor = textColor.resolvedColor(with: traitCollection)
@@ -48,7 +47,7 @@ final class TypographyLabel: UILabel {
         at = view.superview
       }
     #endif
-    projection.drawText(in: bounds)
+    projection(UILabel(frame: bounds)).drawText(in: bounds)
   }
   var lineHeight: CGFloat? {
     guard let text = attributedText, text.length > 0,
@@ -58,58 +57,17 @@ final class TypographyLabel: UILabel {
     return p.maximumLineHeight
   }
   override func sizeThatFits(_ size: CGSize) -> CGSize {
-    var result = projection.sizeThatFits(size)
+    sizeThatFits(size, projection: UILabel(frame: bounds))
+  }
+
+  func sizeThatFits(_ size: CGSize, projection label: UILabel) -> CGSize {
+    var result = projection(label).sizeThatFits(size)
     if let h = lineHeight, result.height > 0 {
       result.height = h * max(1, (result.height / h).rounded())
     }
     return result
   }
 
-}
-func measureTypography(
-  _ runs: UnsafePointer<ExactSceneMeasureRun>, _ count: Int,
-  _ paragraph: UnsafePointer<ExactSceneMeasureParagraph>, _ bytes: UnsafePointer<UInt8>,
-  _ byteCount: Int, _ width: Float, _ output: UnsafeMutablePointer<ExactSceneMetrics>
-) {
-  let content = NSMutableAttributedString(string: "")
-  var baseline: CGFloat = 0
-  let p = paragraph.pointee
-  var height: CGFloat? = p.strut.line_height_set == 0 ? nil : CGFloat(p.strut.line_height)
-  #if DEVELOPMENT
-    if ProcessInfo.processInfo.arguments.contains("line-height-drawn-not-measured") { height = nil }
-  #endif
-  let label = TypographyLabel()
-  let settings = paragraphSettings(p.clamp, p.overflow, p.whitespace)
-  label.numberOfLines = settings.0
-  label.lineBreakMode = settings.1
-  for run in UnsafeBufferPointer(start: runs, count: count) {
-    var font = UIFont.systemFont(
-      ofSize: CGFloat(run.style.size), weight: textWeight(run.style.weight))
-    #if DEVELOPMENT
-      if ProcessInfo.processInfo.arguments.contains("weighted-label-measured-regular") {
-        font = .systemFont(ofSize: CGFloat(run.style.size), weight: .regular)
-      }
-    #endif
-    font = typographyFont(font, run.style.slant, run.style.numeric)
-    let h = height
-    baseline = max(
-      baseline, font.ascender + (h.map { ($0 - font.ascender + font.descender) / 2 } ?? 0))
-    let text = String(
-      decoding: UnsafeBufferPointer(
-        rebasing: UnsafeBufferPointer(start: bytes, count: byteCount)[
-          Int(run.text_offset)..<Int(run.text_offset + run.text_count)]), as: UTF8.self)
-    content.append(
-      NSAttributedString(
-        string: text,
-        attributes: lineAttributes(
-          font, h, textAlignment(p.alignment), settings.1, CGFloat(run.style.spacing),
-          p.direction == SceneKernelDirection.rtl.rawValue ? .rightToLeft : .leftToRight)))
-    label.font = font
-  }
-  label.attributedText = paragraphText(content, p.whitespace)
-  let measured = label.sizeThatFits(CGSize(width: CGFloat(width), height: .greatestFiniteMagnitude))
-  output.pointee = ExactSceneMetrics(
-    width: Float(ceil(measured.width)), height: Float(measured.height), baseline: Float(baseline))
 }
 extension SessionView {
   func writingDirection(_ id: UInt32) -> NSWritingDirection {

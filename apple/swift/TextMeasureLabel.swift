@@ -1,0 +1,55 @@
+import UIKit
+
+func resolveMeasurementFont(_ base: UIFont, _ slant: UInt32, _: UInt32, _ points: CGFloat) -> UIFont
+{
+  if slant == SceneKernelFontStyle.italic.rawValue,
+    let descriptor = base.fontDescriptor.withSymbolicTraits(.traitItalic)
+  {
+    return UIFont(descriptor: descriptor, size: points)
+  }
+  return base
+}
+
+final class TextMeasurementResources {
+  private var label: UILabel?
+  private var paragraphs = [NSParagraphStyle?](repeating: nil, count: 10)
+
+  func measure(
+    _ runs: UnsafeBufferPointer<ExactSceneMeasureRun>, _ paragraph: ExactSceneMeasureParagraph,
+    _ bytes: UnsafeBufferPointer<UInt8>, _ width: Float,
+    _ resolveFont: (ExactSceneResolvedStyle) -> UIFont
+  ) -> ExactSceneMetrics {
+    let content = NSMutableAttributedString(string: "")
+    let alignment = textAlignment(paragraph.alignment)
+    let rtl = paragraph.direction == SceneKernelDirection.rtl.rawValue
+    let key = 2 * alignment.rawValue + (rtl ? 1 : 0)
+    let style: NSParagraphStyle
+    if let held = paragraphs[key] {
+      style = held
+    } else {
+      let made = NSMutableParagraphStyle()
+      made.alignment = alignment
+      made.baseWritingDirection = rtl ? .rightToLeft : .leftToRight
+      paragraphs[key] = made
+      style = made
+    }
+    var baseline: CGFloat = 0
+    for run in runs {
+      let font = resolveFont(run.style)
+      baseline = max(baseline, font.ascender)
+      content.append(
+        NSAttributedString(
+          string: measurementText(run, bytes), attributes: [.font: font, .paragraphStyle: style]))
+    }
+    let sizing = label ?? makeSizingLabel()
+    label = sizing
+    sizing.numberOfLines = Int(paragraph.clamp)
+    sizing.attributedText = content
+    let measured = sizing.sizeThatFits(
+      CGSize(width: CGFloat(width), height: .greatestFiniteMagnitude))
+    sizing.attributedText = nil
+    return ExactSceneMetrics(
+      width: Float(ceil(measured.width)), height: Float(ceil(measured.height)),
+      baseline: Float(baseline))
+  }
+}
