@@ -7,6 +7,7 @@ pub mod drive;
 pub mod notes;
 mod sources;
 pub use sources::keyed as keyed_source;
+pub use sources::list as list_source;
 pub use sources::parent as parent_source;
 pub use sources::scroll as scroll_source;
 
@@ -92,6 +93,8 @@ pub mod product {
     product!(press, "/press.plan", "/press.links.rs");
     product!(rows, "/rows.plan", "/rows.links.rs");
     product!(scroll, "/scroll.plan", "/scroll.links.rs");
+    product!(list, "/list.plan", "/list.links.rs");
+    product!(window, "/window.plan", "/window.links.rs");
     product!(notes, "/notes.plan", "/notes.links.rs");
 }
 

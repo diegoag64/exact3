@@ -700,73 +700,112 @@ pub fn boot_linked<'p, const DATA: bool, const SELECT: u16>(
     now_ms: f64,
     links: crate::Links,
 ) -> Result<Session<'p, DATA, SELECT>, String> {
+    launchable(now_ms, links)?;
+    Admitted::<DATA, SELECT>::new(p, links)?.boot(id, space, location, now_ms)
+}
+
+fn launchable(now_ms: f64, links: crate::Links) -> Result<(), String> {
     if !(0. ..=MAX_CLOCK).contains(&now_ms) {
         return Err("launch clock must fit the exact nonnegative millisecond range".into());
     }
-    let inputs = id.into();
-    let points = inputs
-        .viewport_points
-        .unwrap_or([space.width as f32 / 64., space.height as f32 / 64.]);
     if links.style_column.is_none() {
         return Err("supply the host metric column before boot".into());
     }
-    let mut session = Session {
-        plan: p,
-        now_ms,
-        journal: Vec::new(),
-        core: inputs.with_borders(if SELECT & crate::BORDERS != 0 {
-            links.styles.and_then(|s| s.borders)
-        } else {
-            None
-        }),
-        styles: None,
-        state: MountedState::default(),
-        mounted: Sites::default(),
-    };
-    let core = &mut session.core;
-    core.set_layout_factory(links.layout);
-    let admission = crate::inspect_selected::<DATA, SELECT>(
-        p,
-        links.lookup::<SELECT>(),
-        &mut Default::default(),
-        links,
-    )?;
-    crate::require_supported::<SELECT>(&admission)?;
-    let (order, marker) = translate::schedule(p, links.regions);
-    let stateful = needs_session(p, &admission.used);
-    if SELECT & crate::MOUNTED_STYLE != 0 {
-        session.styles = crate::baked::mount_operands(p, links, stateful);
+    Ok(())
+}
+
+/// A plan these links admitted under this selection, with the constructs admission
+/// counted. It boots that plan alone, under those links: admission is a function of the
+/// plan, the links and the selection, so a product that admitted its plan when it was
+/// built boots without inspecting it again, and no count is paired with another plan.
+pub struct Admitted<'p, const DATA: bool, const SELECT: u16> {
+    plan: &'p Plan,
+    links: crate::Links,
+    used: crate::Counts,
+}
+
+impl<'p, const DATA: bool, const SELECT: u16> Admitted<'p, DATA, SELECT> {
+    /// Admit `p` under `links`, refusing a construct the links do not support.
+    pub fn new(p: &'p Plan, links: crate::Links) -> Result<Self, String> {
+        let admission = crate::inspect_selected::<DATA, SELECT>(
+            p,
+            links.lookup::<SELECT>(),
+            &mut Default::default(),
+            links,
+        )?;
+        crate::require_supported::<SELECT>(&admission)?;
+        Ok(Self {
+            plan: p,
+            links,
+            used: admission.used,
+        })
     }
-    let layout = translate::scene::<SELECT>(
-        p,
-        space,
-        links.lookup::<SELECT>(),
-        &mut Default::default(),
-        links,
-        stateful,
-        &order,
-    )?;
-    if SELECT & crate::STATEFUL == 0 || !stateful {
-        session.mounted.names = core
-            .boot_named(&layout, |i| {
-                p.node(order[i])
-                    .bindings
-                    .iter()
-                    .any(|b| p.binding(b).kind == exact_plan::BindingKind::Prop)
-            })
-            .map_err(crate::boot_refused)?;
-        return Ok(session);
+    pub fn plan(&self) -> &'p Plan {
+        self.plan
     }
-    mount::stateful(
-        session,
-        &admission.used,
-        &order,
-        marker,
-        &layout,
-        location,
-        points,
-        links,
-    )
+    /// The constructs admission counted.
+    pub fn used(&self) -> &crate::Counts {
+        &self.used
+    }
+
+    /// Boot the admitted plan.
+    pub fn boot(
+        &self,
+        id: impl Into<exact_core::layout_seam::SessionInputs>,
+        space: Constraints,
+        location: &str,
+        now_ms: f64,
+    ) -> Result<Session<'p, DATA, SELECT>, String> {
+        let (p, links, used) = (self.plan, self.links, &self.used);
+        launchable(now_ms, links)?;
+        let inputs = id.into();
+        let points = inputs
+            .viewport_points
+            .unwrap_or([space.width as f32 / 64., space.height as f32 / 64.]);
+        let mut session = Session {
+            plan: p,
+            now_ms,
+            journal: Vec::new(),
+            core: inputs.with_borders(if SELECT & crate::BORDERS != 0 {
+                links.styles.and_then(|s| s.borders)
+            } else {
+                None
+            }),
+            styles: None,
+            state: MountedState::default(),
+            mounted: Sites::default(),
+        };
+        let core = &mut session.core;
+        core.set_layout_factory(links.layout);
+        let (order, marker) = translate::schedule(p, links.regions);
+        let stateful = needs_session(p, used);
+        if SELECT & crate::MOUNTED_STYLE != 0 {
+            session.styles = crate::baked::mount_operands(p, links, stateful);
+        }
+        let layout = translate::scene::<SELECT>(
+            p,
+            space,
+            links.lookup::<SELECT>(),
+            &mut Default::default(),
+            links,
+            stateful,
+            &order,
+        )?;
+        if SELECT & crate::STATEFUL == 0 || !stateful {
+            session.mounted.names = core
+                .boot_named(&layout, |i| {
+                    p.node(order[i])
+                        .bindings
+                        .iter()
+                        .any(|b| p.binding(b).kind == exact_plan::BindingKind::Prop)
+                })
+                .map_err(crate::boot_refused)?;
+            return Ok(session);
+        }
+        mount::stateful(
+            session, used, &order, marker, &layout, location, points, links,
+        )
+    }
 }
 
 /// Each distinct refusal is journaled once per commit.

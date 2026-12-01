@@ -208,6 +208,11 @@ const READS: &[(&str, &str, &str)] = &[
     ("census-images.tsv", "ledger.rs", "plan_census"),
     ("programs.tsv", "ledger.rs", "ledger"),
     ("awaited.tsv", "differences.rs", "check"),
+    (
+        "awaited.tsv",
+        "differences.rs",
+        "the_recorded_reply_difference_pins_the_cores_verdicts",
+    ),
     ("awaited.tsv", "words.rs", "intrinsic"),
     (
         "calls.tsv",

@@ -8,7 +8,9 @@
 use super::*;
 use exact_core::keyed::tree::{place, Node, Placed};
 use exact_core_eval::equivalent;
-use exact_core_regions::template::{Enclosing, Forest, Keyed, Rendered, Sole, SoleSite};
+use exact_core_regions::template::{
+    Enclosing, Forest, Fresh, Keyed, Occurrences, Rendered, Sole, SoleSite,
+};
 
 /// A keyed region kept inside an occurrence: the path of the node it fills, the frames
 /// that enclose it from the outermost, its rows and the node's slot once placed.
@@ -26,6 +28,8 @@ pub(crate) struct Kept {
     item: Value,
     reads: BTreeSet<usize>,
     key_bytes: usize,
+    /// The key read nothing but the item and its index.
+    own: bool,
     bytes: usize,
     slots: Vec<SlotId>,
     nested: Vec<Nested>,
@@ -348,7 +352,7 @@ impl Program<'_> {
     ) -> Result<(Vec<Node<Value>>, Rows), Trap> {
         let (region, path, context) = at;
         let (items, subject) = reading(scope, |scope| {
-            (self.links.occurrences)(self.program, p, region, scope, &|_, _| None)
+            (self.links.occurrences)(self.program, p, region, scope, &Fresh)
         })?;
         let mut rows = Rows {
             region,
@@ -356,7 +360,7 @@ impl Program<'_> {
             context: context.clone(),
             inner: BTreeMap::new(),
             width: None,
-            kept: Vec::with_capacity(items.len()),
+            kept: Vec::with_capacity(items.len),
             at: BTreeMap::new(),
             readers: BTreeMap::new(),
             subject,
@@ -370,7 +374,7 @@ impl Program<'_> {
         let mut nodes = Vec::new();
         // The node count every occurrence places, while they agree.
         let mut widths: Option<Option<usize>> = None;
-        for (index, keyed) in items.into_iter().enumerate() {
+        for (index, keyed) in items.keyed {
             let (r, nested) =
                 self.render(p, at, scope, previous, writes, live, &keyed, index, nest)?;
             rows.bytes = charge(rows.bytes, r.bytes)
@@ -390,6 +394,7 @@ impl Program<'_> {
                 item: keyed.item,
                 reads: r.reads,
                 key_bytes: keyed.bytes,
+                own: keyed.own,
                 bytes: r.bytes,
                 slots: Vec::with_capacity(width),
                 nested,
@@ -400,7 +405,76 @@ impl Program<'_> {
     }
 }
 
+/// The kept occurrences as a turn's keys read them, with the count of those read, which a
+/// development build keeps.
+struct Recurring<'r>(&'r Rows, std::cell::Cell<u64>);
+impl Recurring<'_> {
+    fn visit(&self) {
+        #[cfg(debug_assertions)]
+        self.1.set(self.1.get() + 1);
+    }
+}
+impl exact_core_regions::template::Kept for Recurring<'_> {
+    /// Reads the occurrence `stands` read at the same index, so it counts no visit.
+    fn identity(&self, index: usize, key: &Value) -> Option<String> {
+        let k = self.0.kept.get(index)?;
+        (equivalent(&k.key, key) && !k.identity.starts_with('d')).then(|| k.identity.clone())
+    }
+    fn stands(&self, index: usize, item: &Value) -> Option<usize> {
+        let k = self.0.kept.get(index)?;
+        self.visit();
+        (k.own && !k.identity.starts_with('d') && identical(&k.item, item)).then_some(k.key_bytes)
+    }
+    fn at(&self, index: usize) -> &str {
+        self.visit();
+        &self.0.kept[index].identity
+    }
+}
+
+/// One allocation for a list, record, option or heap text; equal bits for a number.
+pub(super) fn identical(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::List(a), Value::List(b)) | (Value::Record(a), Value::Record(b)) => {
+            exact_plan::Items::ptr_eq(a, b)
+        }
+        (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::Unit, Value::Unit) | (Value::Option(None), Value::Option(None)) => true,
+        (Value::Option(Some(a)), Value::Option(Some(b))) => std::rc::Rc::ptr_eq(a, b),
+        _ => Value::same_str(a, b),
+    }
+}
+
+impl Kept {
+    /// The occurrence as its key last ran.
+    fn keyed(&self) -> Keyed {
+        Keyed {
+            identity: self.identity.clone(),
+            key: self.key.clone(),
+            item: self.item.clone(),
+            bytes: self.key_bytes,
+            own: self.own,
+        }
+    }
+}
+
 impl Rows {
+    /// Every occurrence in order, each whose key stood taken from the one kept there.
+    fn every(&self, items: Occurrences) -> Vec<Keyed> {
+        let mut out = Vec::with_capacity(items.len);
+        for (index, keyed) in items.keyed {
+            if out.len() < index {
+                let from = out.len();
+                out.extend(self.kept[from..index].iter().map(Kept::keyed));
+            }
+            out.push(keyed);
+        }
+        if out.len() < items.len {
+            let from = out.len();
+            out.extend(self.kept[from..items.len].iter().map(Kept::keyed));
+        }
+        out
+    }
     fn readers_add(&mut self, identity: &str, reads: &BTreeSet<usize>) {
         for &cell in reads {
             self.readers
@@ -628,6 +702,7 @@ impl Rows {
                     key: kept.key.clone(),
                     item: item.unwrap_or(&kept.item).clone(),
                     bytes: kept.key_bytes,
+                    own: kept.own && item.is_none(),
                 };
                 if item.is_some() || dirty.contains(id) {
                     render.push((keyed, index));
@@ -636,24 +711,34 @@ impl Rows {
                 }
             }
         } else {
-            let kept = |i: usize, key: &Value| {
-                let k = self.kept.get(i)?;
-                (equivalent(&k.key, key) && !k.identity.starts_with('d'))
-                    .then(|| k.identity.clone())
-            };
+            let kept = Recurring(self, Default::default());
             let (items, subject) = reading(scope, |scope| {
                 (program.links.occurrences)(program.program, p, self.region, scope, &kept)
             })?;
             patch.subject = Some(subject);
-            turn.table_work()
-                .count(|c| c.keys_compared += items.len() as u64);
-            let same = items.len() == self.kept.len()
+            turn.table_work().count(|c| {
+                c.keys_compared += items.keyed.len() as u64;
+                c.rows_visited += kept.1.get();
+            });
+            let same = items.len == self.kept.len()
                 && items
+                    .keyed
                     .iter()
-                    .zip(&self.kept)
-                    .all(|(k, kept)| k.identity == kept.identity);
+                    .all(|(i, k)| k.identity == self.kept[*i].identity);
             if same {
-                for ((index, keyed), kept) in items.into_iter().enumerate().zip(&self.kept) {
+                // An occurrence whose key stands is its kept item; it renders when a change
+                // it read or a write under it reaches it.
+                let mut reached: BTreeMap<usize, Keyed> = BTreeMap::new();
+                for id in dirty.iter().chain(inner.keys()) {
+                    let index = self.at[*id];
+                    let kept = &self.kept[index];
+                    reached.entry(index).or_insert_with(|| kept.keyed());
+                }
+                for (index, keyed) in items.keyed {
+                    reached.insert(index, keyed);
+                }
+                for (index, keyed) in reached {
+                    let kept = &self.kept[index];
                     if dirty.contains(keyed.identity.as_str())
                         || !equivalent(&kept.item, &keyed.item)
                     {
@@ -665,6 +750,9 @@ impl Rows {
             } else if width != 1 || self.positions {
                 return Ok(None);
             } else {
+                let copied = items.len - items.keyed.len();
+                turn.table_work().count(|c| c.rows_visited += copied as u64);
+                let items = self.every(items);
                 (first, order_edits) = self.structure(turn, &items, &mut patch);
                 for (index, keyed) in items.into_iter().enumerate() {
                     let changed = match self.get(&keyed.identity) {
@@ -785,6 +873,7 @@ impl Rows {
                 item: keyed.item,
                 reads: r.reads,
                 key_bytes: keyed.bytes,
+                own: keyed.own,
                 bytes: r.bytes,
                 slots: Vec::new(),
                 nested,

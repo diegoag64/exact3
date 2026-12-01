@@ -376,3 +376,22 @@ fn each_schema_property_reaches_its_wire_disposition() {
         306 - usize::from(catalog::IMAGE_NODES)
     );
 }
+
+/// Boot takes admission only from the plan it admitted: counts are held with the plan and
+/// links that made them, so a plan whose kernel schema digest differs is refused at
+/// admission as at a direct boot, and the admitted plan is the one that boots.
+#[test]
+fn boot_takes_admission_only_from_the_plan_it_admitted() {
+    let p = hello();
+    let admitted = Admitted::<true, { u16::MAX }>::new(&p, DYNAMIC).unwrap();
+    let mut other = p.clone();
+    other.kernel_schema_digest ^= 1;
+    let space = Constraints::new(640, 640);
+    let refused = boot_linked::<true, { u16::MAX }>(&other, 1, space, "/", 0., DYNAMIC);
+    let why = refused.err().expect("the changed digest is refused");
+    assert!(why.contains("schema digest"), "{why}");
+    let refused = Admitted::<true, { u16::MAX }>::new(&other, DYNAMIC);
+    assert_eq!(refused.err().as_deref(), Some(why.as_str()));
+    assert!(std::ptr::eq(admitted.plan(), &p));
+    admitted.boot(1, space, "/", 0.).unwrap();
+}

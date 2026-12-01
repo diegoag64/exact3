@@ -508,3 +508,76 @@ fn keyed_membership_edits_and_a_width_change_bound_work_at_each_length() {
         }
     }
 }
+
+/// A replacement that keeps the keys and their order runs the changed item's key alone,
+/// reads each kept row once and changes the membership in place when the turn commits: a
+/// mounted row shows its new item, a row outside the window renders nothing, and a
+/// refused turn leaves the membership it had.
+#[test]
+fn a_replacement_in_the_kept_order_changes_its_rows_in_place() {
+    let source = r#"shape Row
+  id: number
+  title: string
+component App
+  state values: Row[] = []
+  action replace(rows: Row[])
+    values = rows
+  view
+    list appearance="none" virtualized=true estimated-item-height=24 height=96 width=120 testId="list"
+      for item in values key=item.id
+        text item.title height=24 testId=`row-${item.id}`
+"#;
+    let plan = contract::compile(source).unwrap();
+    let row =
+        |id: usize, title: &str| Value::record(vec![Value::Number(id as f64), Value::str(title)]);
+    let shown = |s: &Session<'_>, name: &str| {
+        let node = s.reader().get(s.target(name).unwrap()).unwrap();
+        node.text.try_string().unwrap()
+    };
+    let same = exact_core_eval::equivalent;
+    for n in [100usize, 10_000] {
+        let mut s = crate::boot(&plan, 1, Constraints::new(120 * 64, 96 * 64)).unwrap();
+        let id = s.target("list").unwrap();
+        let mut rows: Vec<Value> = (0..n).map(|i| row(i, "row")).collect();
+        s.action(ActionsId(0), &[Value::list(rows.clone())])
+            .unwrap();
+        settle(&mut s, id, 0.);
+        for (at, mounted) in [(1, true), (n - 1, false)] {
+            let held = Rc::as_ptr(&s.list(id).unwrap().items);
+            rows[at] = row(at, "changed");
+            let before = s.core().table_work().read();
+            s.action(ActionsId(0), &[Value::list(rows.clone())])
+                .unwrap();
+            let after = s.core().table_work().read();
+            let l = s.list(id).unwrap();
+            assert!(l.fresh.is_empty(), "the staged rows are folded in");
+            assert_eq!(Rc::as_ptr(&l.items), held, "{n}: the membership is copied");
+            assert!(same(&l.items[at].item, &rows[at]));
+            if cfg!(debug_assertions) {
+                let work = [
+                    after.rows_visited - before.rows_visited,
+                    after.rows_rendered - before.rows_rendered,
+                ];
+                assert_eq!(work, [n as u64, u64::from(mounted)], "{n} at {at}");
+                assert!(after.keys_compared - before.keys_compared <= 8);
+            }
+            assert_eq!(s.target(&format!("row-{at}")).is_some(), mounted);
+            if mounted {
+                assert_eq!(shown(&s, &format!("row-{at}")), "changed");
+            }
+        }
+        rows[2] = row(2, "refused");
+        s.limits().outcome_records = s.core().outcomes().len();
+        assert!(s
+            .action(ActionsId(0), &[Value::list(rows.clone())])
+            .is_err());
+        let l = s.list(id).unwrap();
+        assert!(l.fresh.is_empty() && !same(&l.items[2].item, &rows[2]));
+        assert_eq!(shown(&s, "row-2"), "row");
+        s.limits().outcome_records = usize::MAX;
+        s.action(ActionsId(0), &[Value::list(rows.clone())])
+            .unwrap();
+        assert!(same(&s.list(id).unwrap().items[2].item, &rows[2]));
+        assert_eq!(shown(&s, "row-2"), "refused");
+    }
+}

@@ -19,11 +19,12 @@ pub enum Bound {
 }
 
 /// The counters in the order the laws name them.
-pub const NAMES: [&str; 13] = [
+pub const NAMES: [&str; 14] = [
     "rows_rendered",
     "rows_reconciled",
     "bindings_run",
     "keys_compared",
+    "rows_visited",
     "sites_projected",
     "entries_compared",
     "commit_reclaims",
@@ -40,6 +41,7 @@ fn field(c: &TableCounters, name: &str) -> u64 {
         "rows_reconciled" => c.rows_reconciled,
         "bindings_run" => c.bindings_run,
         "keys_compared" => c.keys_compared,
+        "rows_visited" => c.rows_visited,
         "sites_projected" => c.sites_projected,
         "entries_compared" => c.entries_compared,
         "commit_reclaims" => c.commit_reclaims,
@@ -58,6 +60,7 @@ fn minus(a: TableCounters, b: TableCounters) -> TableCounters {
         rows_reconciled: a.rows_reconciled - b.rows_reconciled,
         bindings_run: a.bindings_run - b.bindings_run,
         keys_compared: a.keys_compared - b.keys_compared,
+        rows_visited: a.rows_visited - b.rows_visited,
         sites_projected: a.sites_projected - b.sites_projected,
         entries_compared: a.entries_compared - b.entries_compared,
         commit_reclaims: a.commit_reclaims - b.commit_reclaims,
@@ -98,12 +101,14 @@ pub fn laws(op: &str) -> Vec<(&'static str, Bound)> {
         "press-head" | "press-middle" | "press-tail" => {
             let mut v = selective(1, 1, 2);
             v.push(("keys_compared", AtMost(4)));
+            v.push(("rows_visited", AtMost(0)));
             v
         }
         // The open note's column renders again; the list's occurrence is not visited.
         "notes-type" => {
             let mut v = selective(1, 1, 2);
             v.push(("keys_compared", Flat));
+            v.push(("rows_visited", Flat));
             v
         }
         // The detail is pushed: its column is created beside the list's, and the stack's
@@ -111,18 +116,31 @@ pub fn laws(op: &str) -> Vec<(&'static str, Bound)> {
         "notes-press" | "notes-back" => {
             let mut v = selective(1, 1, 8);
             v.push(("keys_compared", Flat));
+            v.push(("rows_visited", Flat));
             v
         }
         "reply-equal" => {
             let mut v = selective(0, 0, 0);
             v.push(("keys_compared", ingest));
+            v.push(("rows_visited", AtMost(0)));
             v
         }
-        // One row's title changes; matching the reply with the rows reads each key. In
+        // One row's title changes; matching the reply with the rows runs the changed row's
+        // key alone, since every other item is the one kept at its index. The match still
+        // reads every kept occurrence after the body is decoded, where C9 allows no visit
+        // beyond the decoder's own comparisons: until the decoder names the changed
+        // positions, the visits are held to one a row (`cost.reply-matching` is awaited). In
         // Notes the list is kept inside the navigation stack's occurrence.
         "reply-one-head" | "reply-one-middle" | "reply-one-tail" | "notes-reply-one" => {
             let mut v = selective(1, 1, 2);
-            v.push(("keys_compared", ingest));
+            v.push(("keys_compared", AtMost(4)));
+            v.push((
+                "rows_visited",
+                PerRow {
+                    per_row: 1,
+                    fixed: 0,
+                },
+            ));
             v
         }
         // The rows' parent changes a property: its own record and label, nothing of its
@@ -130,6 +148,7 @@ pub fn laws(op: &str) -> Vec<(&'static str, Bound)> {
         "parent-property" => {
             let mut v = selective(0, 0, 2);
             v.push(("keys_compared", AtMost(4)));
+            v.push(("rows_visited", AtMost(0)));
             v
         }
         // A row is added, removed or moved: the region touches that row alone, and the
@@ -142,7 +161,24 @@ pub fn laws(op: &str) -> Vec<(&'static str, Bound)> {
         // parent keeps its length, so the turn composes its splices again to learn whether
         // its order changed: two edits and the moved row compared.
         "move-head-to-tail" => structural(0, 2, 3),
-        _ => match op.strip_prefix("keyed-") {
+        // The same reply into a windowed list: the changed row's key runs alone and each
+        // kept row is read once. Placing a mounted row compares its wrapper's key with the
+        // row's own; a changed row outside the window renders nothing.
+        "window-reply-one-head" | "window-reply-one-middle" | "window-reply-one-tail" => {
+            let mut v = selective(1, 1, 2);
+            v.push(("keys_compared", AtMost(8)));
+            v.push((
+                "rows_visited",
+                PerRow {
+                    per_row: 1,
+                    fixed: 0,
+                },
+            ));
+            v
+        }
+        // A keyed list mounted whole keeps its rows as the root's region does, and a routed
+        // plan's rows obey the laws of the plain plan's.
+        _ => match op.strip_prefix("keyed-").or(op.strip_prefix("list-")) {
             Some(op) => laws(op),
             None => vec![],
         },
@@ -241,7 +277,8 @@ fn sizes() -> Vec<usize> {
 }
 
 /// Each Rows operation, on the Rows plan and, for the structural ones, on its routed
-/// variant whose rows carry navigation keys, and Notes' press to the detail, typed character,
+/// variant whose rows carry navigation keys, a one-row reply into the rows as a keyed list,
+/// mounted whole and windowed, and Notes' press to the detail, typed character,
 /// Back and one-row reply, at 10, 1,000 and 10,000 rows, every counter printed and every law
 /// checked.
 #[test]
@@ -261,6 +298,17 @@ fn table_work_obeys_its_laws() {
             ops.push((format!("keyed-{name}"), &keyed, i));
         }
         ops.push((name, &rows, i));
+    }
+    // A one-row reply into the rows as a keyed list, mounted whole and windowed.
+    let list = contract::compile(&list_source(src, false))
+        .unwrap()
+        .encode();
+    let window = contract::compile(&list_source(src, true)).unwrap().encode();
+    for (i, op) in Op::matrix(10).iter().enumerate() {
+        if let Op::One(_) = op {
+            ops.push((format!("list-{}", op.name(10)), &list, i));
+            ops.push((format!("window-{}", op.name(10)), &window, i));
+        }
     }
     for (name, plan, i) in &ops {
         let readings: Vec<Reading> = (sizes.iter())
@@ -315,6 +363,7 @@ fn the_laws_refuse_each_seeded_excess() {
         rows_reconciled: 1,
         bindings_run: 6,
         keys_compared: 2,
+        rows_visited: 0,
         sites_projected: 1,
         entries_compared: 9,
         commit_reclaims: 0,
@@ -353,6 +402,13 @@ fn the_laws_refuse_each_seeded_excess() {
             "keys_compared",
             TableCounters {
                 keys_compared: 20_000,
+                ..small
+            },
+        ),
+        (
+            "rows_visited",
+            TableCounters {
+                rows_visited: 10_000,
                 ..small
             },
         ),
@@ -415,11 +471,44 @@ fn the_laws_refuse_each_seeded_excess() {
         keys_compared: keys,
         ..small
     };
-    assert!(refusals("reply-one-head", &readings(reply(20_016))).is_empty());
+    // A one-row reply runs the changed item's key; one that runs every item's key is refused.
+    assert!(refusals("reply-one-head", &readings(reply(4))).is_empty());
     assert_eq!(
-        refusals("reply-one-head", &readings(reply(30_000))).len(),
+        refusals("reply-one-head", &readings(reply(10_000))).len(),
         1
     );
+    // It reads each kept occurrence once; a second pass over them is refused.
+    let visits = |rows_visited| TableCounters {
+        keys_compared: 4,
+        rows_visited,
+        ..small
+    };
+    assert!(refusals("reply-one-head", &readings(visits(10_000))).is_empty());
+    let refused = refusals("reply-one-head", &readings(visits(20_000)));
+    assert!(
+        refused.len() == 1 && refused[0].contains("rows_visited"),
+        "{refused:?}"
+    );
+    // A list answers to the same two laws, mounted whole or windowed: a reply that runs
+    // every key, or reads the kept rows a second time, is refused.
+    for (op, keys) in [("list-reply-one-head", 4), ("window-reply-one-head", 8)] {
+        let read = |keys_compared, rows_visited| TableCounters {
+            keys_compared,
+            rows_visited,
+            ..small
+        };
+        assert!(refusals(op, &readings(read(keys, 10_000))).is_empty());
+        let refused = refusals(op, &readings(read(10_000, 10_000)));
+        assert!(
+            refused.len() == 1 && refused[0].contains("keys_compared"),
+            "{refused:?}"
+        );
+        let refused = refusals(op, &readings(read(keys, 20_000)));
+        assert!(
+            refused.len() == 1 && refused[0].contains("rows_visited"),
+            "{refused:?}"
+        );
+    }
     // A structural revision built from the whole projection: a tail insert at 10,000 rows
     // that changes six nodes and projects and compares every site.
     let edit = |c: TableCounters| {

@@ -22,7 +22,7 @@ mod submit;
 use exact_core::layout_seam::{Constraints, LayoutRefusalKey, SessionInputs};
 use exact_core::style_ir::BodyFont;
 use exact_core::{CoreFault, CoreVerdict, RefusalCause};
-use exact_core_plan::{boot_linked, Links, Session};
+use exact_core_plan::{Admitted, Links, Session};
 use exact_engine_api::*;
 use exact_location::Reason;
 use exact_plan::Plan;
@@ -88,6 +88,8 @@ pub struct CoreEngine<
     /// The host's body font, which the session's roots are styled at.
     body: BodyFont,
     links: Links,
+    /// The plan as construction admitted it under `links`, which open boots.
+    admitted: Admitted<'p, DATA, SELECT>,
     measure: exact_core::layout_seam::MeasurePoints,
     /// The kernel text-style table column the host selected.
     column: usize,
@@ -284,8 +286,8 @@ where
             None
         };
         let links = Links { routes, ..links };
-        let admission = links.admit_linked::<DATA, SELECT>(plan)?;
-        exact_core_plan::require_supported::<SELECT>(&admission)?;
+        let admitted = Admitted::<DATA, SELECT>::new(plan, links)?;
+        let used = admitted.used();
         // The location table refuses a routes table it cannot open, as the current engine's
         // constructor does; a product without a router links neither.
         if links.routes.is_some() && plan.router.is_some() {
@@ -299,9 +301,8 @@ where
             plan,
             #[cfg(exact_native)]
             receiver: submit::Receiver::new(epoch.clone()),
-            reply_epoch: (DATA && exact_core_plan::uses_data(plan, &admission.used))
-                .then_some(epoch),
-            viewport_points: (DATA && admission.used.contains_key("resource.exactViewport"))
+            reply_epoch: (DATA && exact_core_plan::uses_data(plan, used)).then_some(epoch),
+            viewport_points: (DATA && used.contains_key("resource.exactViewport"))
                 .then_some([host.viewport.width, host.viewport.height]),
             viewport: constraints(host.viewport)
                 .ok_or("use a representable viewport and body font")?,
@@ -319,13 +320,8 @@ where
             clock: None,
             scene: Scene::new(id, generation)?,
             generation,
-            sites: publication::Sites::new(
-                plan,
-                &admission.used,
-                links.clips,
-                links.regions,
-                links.columns,
-            )?,
+            sites: publication::Sites::new(plan, used, links.clips, links.regions, links.columns)?,
+            admitted,
             numbers: Default::default(),
             last: None,
             entries: Default::default(),
@@ -337,6 +333,13 @@ where
             #[cfg(test)]
             check: None,
         })
+    }
+
+    /// Boot under `styles`, admitted with them as a product built with them is.
+    #[cfg(test)]
+    fn restyle(&mut self, styles: &'static exact_core_plan::StyleUnit) {
+        self.links.styles = Some(styles);
+        self.admitted = Admitted::new(self.plan, self.links).expect("the plan is admitted");
     }
 
     /// The work counted at the loops that can grow with a table: zero in a release build
@@ -664,14 +667,7 @@ where
         inputs.measure = Some(self.measure.clone());
         inputs.body = self.body;
         inputs.viewport_points = self.viewport_points;
-        let opened = boot_linked::<DATA, SELECT>(
-            self.plan,
-            inputs,
-            self.viewport,
-            &canonical,
-            0.,
-            self.links,
-        );
+        let opened = self.admitted.boot(inputs, self.viewport, &canonical, 0.);
         let session = opened.map_err(|detail| {
             let cause = Cause::Open(canonical.clone());
             self.record(cause, Verdict::CommitRefused, Vec::new());

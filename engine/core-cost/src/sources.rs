@@ -10,6 +10,32 @@ pub fn scroll(rows: &str) -> String {
     rows.replace(loop_, scrolled)
 }
 
+/// The E18 Rows plan with its rows in a keyed list of 96 px, every row 24 px: mounted
+/// whole, or windowed over that port. Each anchor must occur exactly once.
+pub fn list(rows: &str, windowed: bool) -> String {
+    let window = if windowed {
+        " virtualized=true estimated-item-height=24"
+    } else {
+        ""
+    };
+    let edits = [
+        (
+            "      for item in list key=item.id\n        Counter(item=item)\n".to_string(),
+            format!("      list appearance=\"none\"{window} height=96 testId=\"window\"\n        for item in list key=item.id\n          Counter(item=item)\n"),
+        ),
+        (
+            "    button press=increment testId=`row-${item.id}`\n".to_string(),
+            "    button press=increment height=24 testId=`row-${item.id}`\n".to_string(),
+        ),
+    ];
+    let mut src = rows.to_string();
+    for (from, to) in edits {
+        assert_eq!(src.matches(&from).count(), 1, "{from:?} is the anchor");
+        src = src.replace(&from, &to);
+    }
+    src
+}
+
 /// Hello with its text the label of a button whose press counts presses, which the label
 /// does not show: each press is a turn that writes state and publishes nothing. Hello's
 /// view must be its one text.

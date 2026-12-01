@@ -37,14 +37,48 @@ struct Arm<'a> {
     path: &'a str,
     key: &'a str,
 }
-/// An occurrence of a keyed region: its identity among the region's keys, its item and
-/// the bytes its key charges to the render's budget.
+/// An occurrence of a keyed region: its identity among the region's keys, its item, the
+/// bytes its key charges to the render's budget, and whether its key read nothing but its
+/// item and index.
 #[derive(Clone)]
 pub struct Keyed {
     pub identity: String,
     pub key: Value,
     pub item: Value,
     pub bytes: usize,
+    pub own: bool,
+}
+
+/// What an earlier render kept of a keyed region's occurrences, by index.
+pub trait Kept {
+    /// The identity kept at `index`, when it was given the same `key`.
+    fn identity(&self, index: usize, key: &Value) -> Option<String>;
+    /// The bytes of the key kept at `index`, when `item` is the item kept there, one
+    /// allocation, under a key that read nothing but its item and index: that key and its
+    /// identity stand without running it.
+    fn stands(&self, index: usize, item: &Value) -> Option<usize>;
+    /// The identity kept at `index`, which an earlier answer named.
+    fn at(&self, index: usize) -> &str;
+}
+/// No earlier render: every key runs.
+pub struct Fresh;
+impl Kept for Fresh {
+    fn identity(&self, _: usize, _: &Value) -> Option<String> {
+        None
+    }
+    fn stands(&self, _: usize, _: &Value) -> Option<usize> {
+        None
+    }
+    fn at(&self, _: usize) -> &str {
+        unreachable!("a fresh render names no kept identity")
+    }
+}
+
+/// A keyed region's occurrences: `len` items, and each whose key ran, by index; every
+/// other index holds the occurrence kept there, whose key and identity stand.
+pub struct Occurrences {
+    pub len: usize,
+    pub keyed: Vec<(usize, Keyed)>,
 }
 /// The frame of an enclosing arm: its region, item, index and lexical context.
 #[derive(Clone)]
@@ -347,34 +381,38 @@ impl Forest {
     /// The occurrences of the root's keyed region `region` in the current state: each
     /// item with its identity and the bytes its key charges, in order. The cells the
     /// subject reads are the scope's reads. `kept` names the identity an earlier render
-    /// gave a key at an index, which spares typing and counting the keys while they recur.
+    /// gave a key at an index, which spares typing and counting the keys while they recur,
+    /// and the items whose keys stand.
     pub fn occurrences(
         &self,
         region: u32,
         p: &Plan,
         scope: &mut dyn Scope,
-        kept: &dyn Fn(usize, &Value) -> Option<String>,
-    ) -> Result<Vec<Keyed>, Trap> {
-        let mut out = Vec::new();
+        kept: &dyn Kept,
+    ) -> Result<Occurrences, Trap> {
+        let mut keyed = Vec::new();
         let region_row = &self.regions[region as usize];
-        region_row
+        let len = region_row
             .keys(
                 p,
                 scope,
                 Some(region),
                 kept,
-                |identity, key, value, bytes| {
-                    out.push(Keyed {
+                |index, identity, key, value, bytes, own| {
+                    let item = value.clone();
+                    let k = Keyed {
                         identity,
                         key,
-                        item: value.clone(),
+                        item,
                         bytes,
-                    });
+                        own,
+                    };
+                    keyed.push((index, k));
                     Ok(())
                 },
             )
             .map_err(|e| e.at(ReadSite::Region(region)))?;
-        Ok(out)
+        Ok(Occurrences { len, keyed })
     }
 
     /// One occurrence of the keyed region `region` at `index`, the region's site at `path`

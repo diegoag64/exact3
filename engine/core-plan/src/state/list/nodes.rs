@@ -26,7 +26,7 @@ pub(super) fn view(list: &List, child: Child, children: Vec<Node<Value>>) -> Nod
     match child {
         Child::Space(..) => column(PropId::AccessibilityElementsHidden, Value::Bool(true)),
         Child::Row(i) => {
-            column(PropId::ListItemKey, Value::str(&list.items[i].identity));
+            column(PropId::ListItemKey, Value::str(&list.row(i).identity));
             column(PropId::AccessibilityPosInSet, Value::Number((i + 1) as f64));
             column(
                 PropId::AccessibilitySetSize,

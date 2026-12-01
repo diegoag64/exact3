@@ -359,6 +359,7 @@ fn minus(a: TableCounters, b: TableCounters) -> TableCounters {
         rows_reconciled: a.rows_reconciled - b.rows_reconciled,
         bindings_run: a.bindings_run - b.bindings_run,
         keys_compared: a.keys_compared - b.keys_compared,
+        rows_visited: a.rows_visited - b.rows_visited,
         sites_projected: a.sites_projected - b.sites_projected,
         entries_compared: a.entries_compared - b.entries_compared,
         commit_reclaims: a.commit_reclaims - b.commit_reclaims,
@@ -528,7 +529,7 @@ impl<'p> Live<'p> {
         styles: &'static exact_core_plan::StyleUnit,
     ) -> Self {
         let mut host = calls::host(plan, config.defect);
-        host.engine.links.styles = Some(styles);
+        host.engine.restyle(styles);
         host.engine.open("/").expect("the plan opens");
         if config.oracles.contains("revision") {
             host.engine.check = Some((0, vec![]));

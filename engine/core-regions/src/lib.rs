@@ -215,7 +215,7 @@ impl Region {
         &self,
         key: &[Step],
         p: &Plan,
-        frame: &mut Item<'_>,
+        frame: &mut dyn Scope,
         budget: &mut Budget,
     ) -> Result<(Value, usize), Trap> {
         let raw = run(key, p, frame)?;
@@ -226,15 +226,17 @@ impl Region {
     /// Each item of a keyed region with its identity, its key and the key's bytes,
     /// charged to one budget as a whole render charges them. While `kept` names the
     /// identity an earlier render gave the same key at the same index, that identity is the
-    /// item's and no count of repeated keys is kept.
+    /// item's and no count of repeated keys is kept; while it holds the item at that index,
+    /// one allocation, under a key that read nothing else, the key is not run and `each`
+    /// does not see the item.
     fn keys(
         &self,
         p: &Plan,
         scope: &mut dyn Scope,
         region: Option<u32>,
-        kept: &dyn Fn(usize, &Value) -> Option<String>,
-        mut each: impl FnMut(String, Value, &Value, usize) -> Result<(), Trap>,
-    ) -> Result<(), Trap> {
+        kept: &dyn template::Kept,
+        mut each: impl FnMut(usize, String, Value, &Value, usize, bool) -> Result<(), Trap>,
+    ) -> Result<usize, Trap> {
         let subject = run(&self.subject, p, scope)?;
         let mismatch = Trap::TypeMismatch {
             pc: self.subject.last().map_or(0, |s| s.pc),
@@ -243,36 +245,146 @@ impl Region {
         let (Value::List(items), Some(key)) = (subject, &self.key) else {
             return Err(mismatch);
         };
-        // The typed keys of the items before the first that differs from the kept order.
+        // The typed keys of the items before the first that differs from the kept order,
+        // each the identity kept at its index.
         let mut repeats: Option<BTreeMap<String, usize>> = None;
-        let mut earlier = Vec::new();
         let mut budget = Budget(0);
         for (index, value) in items.iter().enumerate() {
-            let mut frame = Item {
-                region,
-                value: Some(value),
-                index: Some(index),
-                outer: scope,
-                context: Default::default(),
-                initializing: BTreeMap::new(),
+            if repeats.is_none() {
+                if let Some(bytes) = kept.stands(index, value) {
+                    budget.charge(bytes, key)?;
+                    continue;
+                }
+            }
+            let mut frame = Own {
+                frame: Item {
+                    region,
+                    value: Some(value),
+                    index: Some(index),
+                    outer: scope,
+                    context: Default::default(),
+                    initializing: BTreeMap::new(),
+                },
+                beyond: std::cell::Cell::new(false),
             };
             let (raw, bytes) = self.raw(key, p, &mut frame, &mut budget)?;
+            let own = !frame.beyond.get();
             let identity = match &mut repeats {
-                None => match kept(index, &raw) {
-                    Some(identity) => {
-                        earlier.push(identity.clone());
-                        identity
-                    }
+                None => match kept.identity(index, &raw) {
+                    Some(identity) => identity,
                     None => {
-                        let counts = std::mem::take(&mut earlier).into_iter().map(|t| (t, 1));
+                        let counts = (0..index).map(|i| (kept.at(i).to_owned(), 1));
                         numbered(typed(key, raw.clone())?, repeats.insert(counts.collect()))
                     }
                 },
                 Some(repeats) => numbered(typed(key, raw.clone())?, repeats),
             };
-            each(identity, raw, value, bytes)?;
+            each(index, identity, raw, value, bytes, own)?;
         }
-        Ok(())
+        Ok(items.len())
+    }
+}
+
+/// A key's evaluation in its item's frame, noting whether it read anything but its own
+/// item and index: a key that did not is a function of them alone.
+struct Own<'a> {
+    frame: Item<'a>,
+    beyond: std::cell::Cell<bool>,
+}
+impl Own<'_> {
+    fn outside(&self) {
+        self.beyond.set(true);
+    }
+}
+impl Scope for Own<'_> {
+    fn routes(&self) -> Option<&exact_core_eval::routes::Routes> {
+        self.outside();
+        self.frame.routes()
+    }
+    fn clock(&mut self) -> Option<f64> {
+        self.outside();
+        self.frame.clock()
+    }
+    fn slot(&mut self, id: SlotsId, pc: usize) -> Result<Value, Trap> {
+        self.outside();
+        self.frame.slot(id, pc)
+    }
+    fn derive(&mut self, id: u32, pc: usize) -> Result<Value, Trap> {
+        self.outside();
+        self.frame.derive(id, pc)
+    }
+    fn resource(
+        &mut self,
+        index: u32,
+        part: exact_core_eval::ResourcePart,
+        pc: usize,
+    ) -> Result<Value, Trap> {
+        self.outside();
+        self.frame.resource(index, part, pc)
+    }
+    fn executable(&self, id: u32) -> Option<std::rc::Rc<[Step]>> {
+        self.frame.executable(id)
+    }
+    fn cut(&self, region: Option<u32>) -> Option<u16> {
+        self.frame.cut(region)
+    }
+    fn param(&self, index: u16, pc: usize) -> Result<Value, Trap> {
+        self.outside();
+        self.frame.param(index, pc)
+    }
+    fn index(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
+        if depth != 0 {
+            self.outside();
+        }
+        self.frame.index(depth, pc)
+    }
+    fn bound(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
+        self.outside();
+        self.frame.bound(depth, pc)
+    }
+    fn item(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
+        if depth != 0 {
+            self.outside();
+        }
+        self.frame.item(depth, pc)
+    }
+    fn store(&mut self, slot: SlotsId, value: Value, pc: usize) -> Result<(), Trap> {
+        self.outside();
+        self.frame.store(slot, value, pc)
+    }
+    fn refresh(&mut self, resource: usize, pc: usize) -> Result<(), Trap> {
+        self.outside();
+        self.frame.refresh(resource, pc)
+    }
+    fn mutation(&mut self, index: usize, failed: bool, pc: usize) -> Result<Value, Trap> {
+        self.outside();
+        self.frame.mutation(index, failed, pc)
+    }
+    fn resource_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
+        self.outside();
+        self.frame.resource_failure(index, pc)
+    }
+    fn mutation_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
+        self.outside();
+        self.frame.mutation_failure(index, pc)
+    }
+    fn send(
+        &mut self,
+        index: usize,
+        source: exact_plan::StrId,
+        args: Vec<Value>,
+        pc: usize,
+    ) -> Result<(), Trap> {
+        self.outside();
+        self.frame.send(index, source, args, pc)
+    }
+    fn refuse(&mut self, intent: &str, message: &str) {
+        self.outside();
+        self.frame.refuse(intent, message)
+    }
+    fn reads(&mut self) -> Option<&mut std::collections::BTreeSet<usize>> {
+        self.outside();
+        self.frame.reads()
     }
 }
 

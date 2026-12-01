@@ -14,6 +14,10 @@ pub struct TableCounters {
     /// Keys read or compared to match a collection's rows with a render's, and the keyed
     /// nodes a structural revision's navigation entries inspect.
     pub keys_compared: u64,
+    /// Kept occurrences a reply's matching reads after its body is decoded: each its key
+    /// loop reaches, whether the key runs or stands, each read again to number a repeated
+    /// key, and each copied into a new order.
+    pub rows_visited: u64,
     /// Scene nodes a publication built from the session's rows.
     pub sites_projected: u64,
     /// Node items and side rows the revision builder compared.

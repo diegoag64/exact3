@@ -32,8 +32,8 @@ pub use exact_core::layout_seam::read_border;
 pub use exact_kernel::style::metrics::Column as StyleColumn;
 pub use sites::{button_box, needs_clips, Site};
 pub use state::{
-    boot_linked, boot_product, boot_selected, direct, needs_session, ActionError, Session,
-    WindowFeedback, MAX_CLOCK,
+    boot_linked, boot_product, boot_selected, direct, needs_session, ActionError, Admitted,
+    Session, WindowFeedback, MAX_CLOCK,
 };
 /// The source book and optional current-time scheduler named by a generated product.
 #[derive(Clone, Copy)]
@@ -261,8 +261,8 @@ pub type RegionOccurrences =
         &Plan,
         u32,
         &mut dyn exact_core_eval::Scope,
-        &dyn Fn(usize, &exact_plan::Value) -> Option<String>,
-    ) -> Result<Vec<exact_core_regions::template::Keyed>, exact_core_eval::Trap>;
+        &dyn exact_core_regions::template::Kept,
+    ) -> Result<exact_core_regions::template::Occurrences, exact_core_eval::Trap>;
 pub type RegionOccurrence =
     fn(
         &dyn std::any::Any,

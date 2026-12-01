@@ -46,6 +46,7 @@ fn the_core_meets_the_cost_laws() {
     );
     let rows = decode(product::rows::BYTES);
     let scroll = decode(product::scroll::BYTES);
+    let (list, window) = (decode(product::list::BYTES), decode(product::window::BYTES));
     let control = ratio(Op::Press(0), |n| {
         let plan = product::rows::BYTES;
         cheapest(|| rows_op_with(interim(plan), n, Op::Press(0), none, &Options::default()))
@@ -73,6 +74,26 @@ fn the_core_meets_the_cost_laws() {
         println!("LAW core {name} {r} bound {bound}");
         if let Err(why) = law(r, bound, None) {
             failures.push(format!("{name}: {why}"));
+        }
+    }
+    // The one-row reply into the rows as a keyed list, mounted whole and windowed.
+    let op = Op::One(0);
+    for name in ["list", "window"] {
+        let r = ratio(op, |n| {
+            cheapest(|| match name {
+                "list" => {
+                    let e = product::list::core(&list);
+                    rows_op_with(e, n, op, none, &Options::default())
+                }
+                _ => {
+                    let e = product::window::core(&window);
+                    rows_op_with(e, n, op, none, &Options::default())
+                }
+            })
+        });
+        println!("LAW core {name}-{} {r} bound {FLAT}", op.name(10));
+        if let Err(why) = law(r, FLAT, None) {
+            failures.push(format!("{name}-{}: {why}", op.name(10)));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

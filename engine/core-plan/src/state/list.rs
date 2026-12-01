@@ -29,6 +29,10 @@ struct List {
     region: u32,
     options: Options,
     items: Rc<Vec<Keyed>>,
+    /// The rows whose keys a turn ran while the order stood, by index: a staged list
+    /// reads them over `items`, and installing folds them in, so a turn that changes one
+    /// row's item copies no other row.
+    fresh: Vec<(usize, Keyed)>,
     index: Rc<RefCell<SizeIndex>>,
     subject: BTreeSet<usize>,
     body_reads: BTreeSet<usize>,
@@ -155,6 +159,7 @@ const FNS: rows::Fns = rows::Fns {
             region,
             options,
             items: Default::default(),
+            fresh: Vec::new(),
             index: Rc::new(RefCell::new(index)),
             subject: Default::default(),
             body_reads: Default::default(),
@@ -166,6 +171,7 @@ const FNS: rows::Fns = rows::Fns {
             mounts: Default::default(),
         };
         list.replace(program, p, scope, false)?;
+        list.fold();
         let mut nodes = Vec::new();
         for child in list.children()? {
             let (node, reads) = list.render(child, program, p, scope, previous, writes, live)?;
@@ -195,9 +201,11 @@ const FNS: rows::Fns = rows::Fns {
         let subject_changed = !old.subject.is_disjoint(changed);
         let index_turn = (subject_changed || body_changed).then(|| IndexTurn::arm(old));
         if subject_changed {
-            next.replace(program, p, scope, body_changed)?;
-            turn.table_work()
-                .count(|c| c.keys_compared += next.items.len() as u64);
+            let (keys, visits) = next.replace(program, p, scope, body_changed)?;
+            turn.table_work().count(|c| {
+                c.keys_compared += keys;
+                c.rows_visited += visits;
+            });
         } else if body_changed {
             next.invalidate(&mut old.index.borrow_mut())
                 .map_err(corrupt)?;
@@ -247,24 +255,76 @@ impl Patch {
         }
         live.patch(&self.removed, &self.dropped, self.live);
         *target = self.list;
+        target.fold();
     }
 }
+
+/// The membership as a turn's keys read it, with the count of rows read, which a
+/// development build keeps.
+struct Standing<'r>(&'r [Keyed], std::cell::Cell<u64>);
+impl Standing<'_> {
+    fn visit(&self) {
+        #[cfg(debug_assertions)]
+        self.1.set(self.1.get() + 1);
+    }
+}
+impl exact_core_regions::template::Kept for Standing<'_> {
+    /// Reads the row `stands` read at the same index, so it counts no visit.
+    fn identity(&self, index: usize, key: &Value) -> Option<String> {
+        let row = self.0.get(index)?;
+        (exact_core_eval::equivalent(&row.key, key) && !row.identity.starts_with('d'))
+            .then(|| row.identity.clone())
+    }
+    fn stands(&self, index: usize, item: &Value) -> Option<usize> {
+        let row = self.0.get(index)?;
+        self.visit();
+        (row.own && !row.identity.starts_with('d') && rows::identical(&row.item, item))
+            .then_some(row.bytes)
+    }
+    fn at(&self, index: usize) -> &str {
+        self.visit();
+        &self.0[index].identity
+    }
+}
+
 impl List {
+    /// The row at `index` as this list holds it: the one a turn's key ran, or the kept one.
+    fn row(&self, index: usize) -> &Keyed {
+        match self.fresh.binary_search_by_key(&index, |(i, _)| *i) {
+            Ok(at) => &self.fresh[at].1,
+            Err(_) => &self.items[index],
+        }
+    }
+    /// Whether this staged list's rows are other than `old`'s.
+    fn differs(&self, old: &List) -> bool {
+        !Rc::ptr_eq(&self.items, &old.items) || !self.fresh.is_empty()
+    }
+    /// Take the rows whose keys ran into the membership, in place once this list alone
+    /// holds it.
+    fn fold(&mut self) {
+        if self.fresh.is_empty() {
+            return;
+        }
+        let items = Rc::make_mut(&mut self.items);
+        for (index, row) in self.fresh.drain(..) {
+            items[index] = row;
+        }
+    }
+    /// Read the subject again and take its rows. Returns the keys the turn compared and
+    /// the kept rows it read: while the order stands these are the keys that ran and one
+    /// read a row; a changed order supplies the size index every key, each kept row read
+    /// once more as it is copied into the new membership.
     fn replace(
         &mut self,
         program: &rows::Program<'_>,
         p: &Plan,
         scope: &mut dyn Scope,
         body_changed: bool,
-    ) -> Result<(), Trap> {
+    ) -> Result<(u64, u64), Trap> {
         let earlier = scope.reads().map(std::mem::take);
-        let previous_key = |i: usize, key: &Value| {
-            let row = self.items.get(i)?;
-            (exact_core_eval::equivalent(&row.key, key) && !row.identity.starts_with('d'))
-                .then(|| row.identity.clone())
-        };
-        let items =
-            (program.links.occurrences)(program.program, p, self.region, scope, &previous_key)?;
+        let kept = Standing(&self.items, Default::default());
+        let found = (program.links.occurrences)(program.program, p, self.region, scope, &kept)?;
+        let mut visits = kept.1.get();
         if let Some(reads) = scope.reads() {
             self.subject = reads.clone();
             if let Some(earlier) = earlier {
@@ -278,6 +338,45 @@ impl List {
             .map(|(port, _)| index.capture_anchor(self.offset, port, false))
             .transpose()
             .map_err(corrupt)?;
+        // The keys and their order stand: the index holds them already, and only a row
+        // whose key ran can hold another item.
+        let stands = found.len == self.items.len()
+            && (found.keyed.iter()).all(|(i, row)| row.identity == self.items[*i].identity);
+        if stands {
+            if found.len == 0 {
+                self.edge_armed = true;
+            }
+            if body_changed {
+                self.invalidate(&mut index).map_err(corrupt)?;
+            } else {
+                for (i, row) in &found.keyed {
+                    if !exact_core_eval::equivalent(&self.items[*i].item, &row.item) {
+                        if self.zeroes.borrow().contains(&row.identity) {
+                            self.zeroes.borrow_mut().remove(&row.identity);
+                            self.revive(&mut index, &row.identity).map_err(corrupt)?;
+                        }
+                        index.invalidate_row(&row.identity).map_err(corrupt)?;
+                    }
+                }
+            }
+            if let (Some(anchor), Some((port, _))) = (anchor, self.port) {
+                self.offset = index.restore_anchor(&anchor, port).map_err(corrupt)?;
+            }
+            let ran = found.keyed.len() as u64;
+            self.fresh = found.keyed;
+            return Ok((ran, visits));
+        }
+        let mut items = Vec::with_capacity(found.len);
+        visits += (found.len - found.keyed.len()) as u64;
+        for (at, row) in found.keyed {
+            if items.len() < at {
+                items.extend_from_slice(&self.items[items.len()..at]);
+            }
+            items.push(row);
+        }
+        if items.len() < found.len {
+            items.extend_from_slice(&self.items[items.len()..found.len]);
+        }
         index
             .replace_keys(
                 items
@@ -295,29 +394,13 @@ impl List {
         {
             self.edge_armed = true;
         }
-        let order_changed = items.len() != self.items.len()
-            || items
-                .iter()
-                .zip(self.items.iter())
-                .any(|(new, old)| new.identity != old.identity);
-        if order_changed || body_changed {
-            self.invalidate(&mut index).map_err(corrupt)?;
-        } else {
-            for (row, old) in items.iter().zip(self.items.iter()) {
-                if !exact_core_eval::equivalent(&old.item, &row.item) {
-                    if self.zeroes.borrow().contains(&row.identity) {
-                        self.zeroes.borrow_mut().remove(&row.identity);
-                        self.revive(&mut index, &row.identity).map_err(corrupt)?;
-                    }
-                    index.invalidate_row(&row.identity).map_err(corrupt)?;
-                }
-            }
-        }
+        self.invalidate(&mut index).map_err(corrupt)?;
         if let (Some(anchor), Some((port, _))) = (anchor, self.port) {
             self.offset = index.restore_anchor(&anchor, port).map_err(corrupt)?;
         }
+        let keys = items.len() as u64;
         self.items = Rc::new(items);
-        Ok(())
+        Ok((keys, visits))
     }
     fn revive(&self, index: &mut SizeIndex, key: &str) -> Result<(), IndexError> {
         if let Some(i) = index.position(key) {
@@ -375,7 +458,7 @@ impl List {
     fn key(&self, child: Child) -> String {
         match child {
             Child::Space(i, _) => format!("gap/{i}"),
-            Child::Row(i) => format!("row/{}", self.items[i].identity),
+            Child::Row(i) => format!("row/{}", self.row(i).identity),
         }
     }
     fn render(
@@ -401,7 +484,7 @@ impl List {
                     previous,
                     writes,
                     live,
-                    &self.items[i],
+                    self.row(i),
                     i,
                     &mut None,
                 )?;
@@ -466,12 +549,9 @@ impl List {
             let held = kept.get(&key).copied();
             let update = match (held.map(|m| m.child), child) {
                 (Some(Child::Row(a)), Child::Row(b)) => {
-                    !Rc::ptr_eq(&self.items, &old.items)
+                    self.differs(old)
                         && (a != b && program.positions
-                            || !exact_core_eval::equivalent(
-                                &self.items[b].item,
-                                &old.items[a].item,
-                            ))
+                            || !exact_core_eval::equivalent(&self.row(b).item, &old.items[a].item))
                         || held.is_some_and(|m| !m.reads.is_disjoint(changed))
                         || !writes.is_empty()
                 }

@@ -438,8 +438,8 @@ const NOTES_BARS: [(usize, Bar); 7] = [
             name: "list-reply",
             twice: false,
             law: Law::Residual,
-            met: [true, false],
-            consecutive: [true, false],
+            met: [true, true],
+            consecutive: [true, true],
         },
     ),
     (
@@ -491,8 +491,8 @@ const NOTES_BARS: [(usize, Bar); 7] = [
             name: "save-and-refresh",
             twice: false,
             law: Law::Residual,
-            met: [true, false],
-            consecutive: [true, false],
+            met: [true, true],
+            consecutive: [true, true],
         },
     ),
 ];

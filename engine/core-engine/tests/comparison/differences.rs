@@ -1,9 +1,10 @@
-//! Admitted shapes the core lays out unlike the current engine, each recorded by its key in
-//! `engine/core-plan/tests/awaited.tsv` (LLP 1190 C10): a core product's geometry is judged
-//! against the pinned browser through the LLP 1186 solvers, and a difference from the
-//! current engine is recorded, not refused. Each case pins the core's present frame for the
-//! node at `path`, so that a change to it is seen; the current engine's frame is printed
-//! beside it and not asserted, since that engine is not this record's to hold still.
+//! Admitted shapes the core lays out unlike the current engine, and a reply it takes unlike
+//! it, each recorded by its key in `engine/core-plan/tests/awaited.tsv` (LLP 1190 C10): a
+//! core product's geometry is judged against the pinned browser through the LLP 1186
+//! solvers, and a difference from the current engine is recorded, not refused. Each case
+//! pins the core's present frame for the node at `path`, or its verdicts, so that a change
+//! to it is seen; the current engine's is printed beside it and not asserted, since that
+//! engine is not this record's to hold still.
 //!
 //! Each of the five is a text whose size is off the 1/64 grid: its width is raised to the
 //! unit, its height rounded to it, and a line within a unit of its offer fits. Four more
@@ -125,4 +126,83 @@ fn check(differences: Vec<Difference>) -> Vec<String> {
         }
     }
     failures
+}
+
+/// A reply the engines take differently, recorded by its key: one row, then 4,096 whose
+/// keys each join a literal to the row's short title. The core charges each occurrence its
+/// key's bytes and 24 more, and its paths, which carry the key, to one budget for the
+/// region, and refuses the reply as a region trap once the sum passes 64 MiB: with a 16 KiB
+/// literal the keys alone pass it, with 7 KiB the keys and paths do, and with 4 KiB the
+/// reply fits. The current engine bounds each key alone. The core's verdicts are pinned and
+/// the current engine's printed beside them.
+#[test]
+fn the_recorded_reply_difference_pins_the_cores_verdicts() {
+    const KEY: &str = "regions.difference.key-budget";
+    let awaited = include_str!("../../../core-plan/tests/awaited.tsv");
+    assert!(
+        awaited.lines().any(|l| l.split('\t').next() == Some(KEY)),
+        "{KEY}: not in the awaited record"
+    );
+    for (kib, refused) in [(16, true), (7, true), (4, false)] {
+        let literal = "k".repeat(kib * 1024);
+        let source = format!(
+            "shape Row\n  id: number\n  title: string\nsource rows() as shape Row[]\n  url \"https://parity.example/rows\"\ncomponent App\n  resource list = rows() as shape Row[] else empty()\n  action reload\n    refresh list\n  view\n    column\n      for item in list key=`{literal}${{item.title}}`\n        text item.title\n      button press=reload testId=\"reload\"\n        text \"Reload\"\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        let missing = exact_core_link::admit(&plan).unwrap().missing;
+        assert!(missing.is_empty(), "{KEY}: refused {missing:?}");
+        let body = |n: usize| {
+            let rows: Vec<_> = (0..n)
+                .map(|i| format!(r#"{{"id":{i},"title":"t{i}"}}"#))
+                .collect();
+            format!("[{}]", rows.join(",")).into_bytes()
+        };
+        let bodies = [body(1), body(4_096)];
+        let (mut core, mut interim) = hosts(&plan, false).unwrap();
+        let ours = deliveries(&mut core, &bodies);
+        let last = core.engine.turns(0).last().expect("a turn").index;
+        let why = core.engine.refusal(last);
+        let current = deliveries(&mut interim, &bodies);
+        println!("{KEY} {kib} KiB: core {ours:?} {why:?}, current {current:?}");
+        let pinned = match refused {
+            true => (Verdict::CommitRefused, Some("region.trap")),
+            false => (Verdict::Accepted, None),
+        };
+        assert_eq!(
+            (ours[0], (ours[1], why)),
+            (Verdict::Accepted, pinned),
+            "{KEY} {kib} KiB"
+        );
+    }
+}
+
+/// Each body delivered as the answer to the plan's one request, the first at open and each
+/// later one after a press of `reload`, with every revision taken and acknowledged.
+fn deliveries(host: &mut Host<impl Engine + Deadlines>, bodies: &[Vec<u8>]) -> Vec<Verdict> {
+    host.engine.open("/").unwrap();
+    while host.receive().unwrap().is_some() {}
+    let mut verdicts = vec![];
+    for (i, body) in bodies.iter().enumerate() {
+        if i > 0 {
+            let find = Question::Find {
+                test_id: "reload".into(),
+            };
+            let Ok(Answered::Node(Some(node))) = host.engine.sync(find) else {
+                panic!("no reload button");
+            };
+            host.send(Event::Press { node });
+        }
+        let work = host.engine.take_work();
+        let [work] = &work[..] else {
+            panic!("one request, not {}", work.len())
+        };
+        let reply = Reply::Response {
+            status: 200,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: body.clone(),
+        };
+        verdicts.push(host.engine.deliver(&work.capability, reply));
+        while host.receive().unwrap().is_some() {}
+    }
+    verdicts
 }

@@ -195,7 +195,9 @@ fn member_deliveries_wake_only_readers_of_changed_family_outputs() {
 }
 
 /// A member's changed value reaches just its positions in a directly indexed display.
-/// A computed copy of the complete list must examine its keys again.
+/// A computed copy of the complete list is matched item by item: an item that is the one
+/// kept at its index, under a key that reads nothing else, keeps its key, so only the
+/// changed item's key runs.
 #[test]
 fn one_member_reply_renders_only_its_indexed_row() {
     for size in [8, 10_000] {
@@ -238,11 +240,7 @@ fn one_member_reply_renders_only_its_indexed_row() {
                 let edits = after.rows_reconciled - before.rows_reconciled;
                 println!("{size} members, computed={seed}, changed={changed}: {rows} rendered, {edits} reconciled, {keys} keys");
                 assert_eq!((rows, edits), (u64::from(changed), u64::from(changed)));
-                if changed && seed {
-                    assert!(keys >= size as u64);
-                } else {
-                    assert_eq!(keys, 0);
-                }
+                assert_eq!(keys, u64::from(changed && seed));
                 let publication = session.take_revision();
                 assert_eq!(publication.is_some(), changed);
                 if let Some(frame) = publication {
