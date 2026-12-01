@@ -38,6 +38,8 @@ mod floor;
 mod generated;
 #[path = "suite/host.rs"]
 mod host;
+#[path = "suite/invocations.rs"]
+mod invocations;
 #[path = "suite/offset_extent.rs"]
 mod offset_extent;
 #[path = "suite/paint.rs"]
