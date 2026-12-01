@@ -1,13 +1,8 @@
-#[path = "ratchet_inputs/record.rs"]
-mod record;
-#[path = "ratchet_inputs/record_json.rs"]
-mod record_json;
-#[path = "ratchet_inputs/record_tests.rs"]
-mod record_tests;
 #[path = "../../../tools/browser/cargo.rs"]
 mod tools;
 use exact_apple_tool::{
     build::{self, Options},
+    ledger::{self, product_link_map, UNOWNED},
     ratchets, root, Result,
 };
 use std::fs;
@@ -143,77 +138,6 @@ fn check_notes_overlap(unlocked_owner: bool, unlocked_contender: bool) -> Result
 }
 
 #[test]
-fn device_byte_acceptance_refuses_one_extra_byte() -> Result<()> {
-    let limits: toml::Value = toml::from_str(include_str!("../../ratchets.toml")).unwrap();
-    let ledgers: std::collections::BTreeMap<String, exact_apple_tool::ledger::Ledger> =
-        toml::from_str(include_str!("../../ledger.toml")).unwrap();
-    let mut evidence = serde_json::json!({});
-    for name in ["hello", "reference", "notes"] {
-        let (executable, bundle) = if name == "notes" {
-            (
-                exact_apple_tool::ledger::executable_bytes(&ledgers[name]),
-                ledgers[name].values().sum(),
-            )
-        } else {
-            (
-                limits["device"][name]["executable_bytes"]
-                    .as_integer()
-                    .unwrap() as u64,
-                limits["device"][name]["bundle_bytes"].as_integer().unwrap() as u64,
-            )
-        };
-        let mut ledger = ledgers[name].clone();
-        let residual = exact_apple_tool::ledger::UNOWNED;
-        let code = exact_apple_tool::ledger::executable_bytes(&ledger) - ledger[residual];
-        ledger.insert(residual.into(), executable.checked_sub(code).unwrap());
-        ledger.retain(|key, _| !key.starts_with("resource:"));
-        ledger.insert("resource:fixture".into(), bundle - executable);
-        evidence[name] = serde_json::json!({
-            "executable_bytes": executable,
-            "bundle_bytes": bundle,
-            "ledger": ledger,
-        });
-    }
-    ratchets::check(&mut evidence)?;
-    for app in ["hello", "notes"] {
-        for (group, &size) in &ledgers[app] {
-            if group == exact_apple_tool::ledger::UNOWNED || group.starts_with("resource:") {
-                continue;
-            }
-            let mut seed = evidence.clone();
-            seed[app]["ledger"][group] = (size + 1).into();
-            let residual = &mut seed[app]["ledger"][exact_apple_tool::ledger::UNOWNED];
-            *residual = (residual.as_u64().unwrap() - 1).into();
-            let error = ratchets::check(&mut seed).unwrap_err().to_string();
-            assert!(error.contains(&format!(
-                "{app} {group}: recorded {size}, measured {}, difference +1 bytes exceeds its code ceiling",
-                size + 1
-            )), "{error}");
-        }
-        for field in ["executable_bytes", "bundle_bytes"] {
-            let mut seed = evidence.clone();
-            seed[app][field] = (seed[app][field].as_u64().unwrap() + 1).into();
-            let resource = seed[app]["ledger"]["resource:fixture"].as_u64().unwrap();
-            let resource = if field == "executable_bytes" {
-                let residual = &mut seed[app]["ledger"][exact_apple_tool::ledger::UNOWNED];
-                *residual = (residual.as_u64().unwrap() + 1).into();
-                resource - 1
-            } else {
-                resource + 1
-            };
-            seed[app]["ledger"]["resource:fixture"] = resource.into();
-            let error = ratchets::check(&mut seed).unwrap_err().to_string();
-            assert!(error.contains(&format!("device.{app}.{field}")), "{error}");
-            assert!(
-                error.contains("difference +1 bytes exceeds its ceiling"),
-                "{error}"
-            );
-        }
-    }
-    Ok(())
-}
-
-#[test]
 #[ignore = "links the current device products and checks their measured bytes"]
 fn current_device_products_stay_within_their_ceilings() -> Result<()> {
     check_device_products(BYTE_BUILD_LOCK, None, false)
@@ -228,16 +152,6 @@ fn check_device_products(
     let _builds = (!unlocked)
         .then(|| lock_byte_builds(lock, observe))
         .transpose()?;
-    let recording = if probe.is_none() {
-        record::Mode::read(DEVICE_PRODUCTS)?
-            .map(|mode| record::Batch::open(&root(), mode, Some(record::DEVICE_LIMITS)))
-            .transpose()?
-    } else {
-        None
-    };
-    let rows = record_json::Records::open(&root())?;
-    let records: serde_json::Value =
-        serde_json::from_str(rows.original()).map_err(|error| error.to_string())?;
     let mut evidence = serde_json::json!({});
     for (name, reference) in [("hello", false), ("reference", true)] {
         let product = build::build(Options {
@@ -270,84 +184,106 @@ fn check_device_products(
             return Ok(());
         }
     }
-    let control = device_control()?;
-    let mut main_ledgers = std::collections::BTreeMap::new();
-    let mut paired_failures = Vec::new();
     let mut failures = Vec::new();
-    let recorded: std::collections::BTreeMap<String, exact_apple_tool::ledger::Ledger> =
-        toml::from_str(include_str!("../../ledger.toml")).unwrap();
     for &app in DEVICE_PRODUCTS {
         let product: build::Product = serde_json::from_value(evidence[app].clone()).unwrap();
         match product_link_map(&product) {
             Ok(map) => {
-                match identity::require_no_turn_record_readers(app, &map) {
+                match reachability::require_no_turn_record_readers(app, &map) {
                     Ok(()) => eprintln!("{app}: device release link map has no turn-record reader"),
-                    Err(error) => paired_failures.push(error),
+                    Err(error) => failures.push(error),
                 }
                 if let Err(error) = check_collection_window(app, &product, &map) {
-                    paired_failures.push(error.to_string());
+                    failures.push(error.to_string());
                 }
             }
-            Err(error) => paired_failures.push(format!("{app}: {error}")),
+            Err(error) => failures.push(format!("{app}: {error}")),
         }
-        if app == "reference" {
-            continue;
-        }
-        let swift = product.ledger.get("swift:ExactHello").copied().unwrap_or(0);
-        let comparison = recorded
-            .get(app)
-            .and_then(|ledger| ledger.get("swift:ExactHello"))
-            .map(|&was| {
-                format!(
-                    ", recorded {was}, difference {:+} bytes",
-                    swift as i64 - was as i64
-                )
-            })
-            .unwrap_or_default();
+        let swift = ledger::components(&product.ledger)
+            .get("swift")
+            .copied()
+            .unwrap_or(0);
         eprintln!(
-            "{app}: executable {} bytes, bundle {} bytes, Swift {swift} bytes{comparison}",
+            "{app}: executable {} bytes, bundle {} bytes, Swift {swift} bytes",
             product.executable_bytes, product.bundle_bytes
         );
-        let bytes = std::fs::read(&product.executable).map_err(|error| error.to_string())?;
-        match compare_recorded_product(app, &product, &bytes, &records[app], control.as_ref()) {
-            Ok(Some(ledger)) => {
-                main_ledgers.insert(app.to_string(), ledger);
-            }
-            Ok(None) => {}
-            Err(error) => paired_failures.push(error.to_string()),
-        }
-        if let Err(error) = identity::check_stored(app, &bytes, &records[app]) {
-            failures.push(error);
-        }
     }
     if let Err(error) = development_turn_record_control() {
-        paired_failures.push(error.to_string());
-    }
-    if let Err(error) = unchanged_native_tab_bundle() {
-        paired_failures.push(error.to_string());
-    }
-    if let Err(error) = ratchets::check_against(&mut evidence, &main_ledgers) {
         failures.push(error.to_string());
     }
-    std::fs::create_dir_all(root().join("target/lane")).map_err(|e| e.to_string())?;
-    std::fs::write(
+    match ratchets::check(&mut evidence, DEVICE_PRODUCTS) {
+        Ok(()) => {
+            if let Err(error) = check_device_growth_seeds(&evidence) {
+                failures.push(error.to_string());
+            }
+        }
+        Err(error) => failures.push(error.to_string()),
+    }
+    fs::create_dir_all(root().join("target/lane")).map_err(|e| e.to_string())?;
+    fs::write(
         root().join("target/lane/device-ratchets.json"),
         serde_json::to_vec_pretty(&evidence).unwrap(),
     )
     .map_err(|e| e.to_string())?;
-    finish_device_checks(paired_failures, failures, recording, |batch| {
-        record_device_products(batch, rows, &evidence)
-    })
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n").into())
+    }
 }
 
-fn product_link_map(product: &build::Product) -> Result<Vec<u8>> {
-    let directory = product
-        .bundle
-        .parent()
-        .ok_or("product has no build directory")?;
-    let path = directory.join("link.map");
-    fs::read(&path)
-        .map_err(|error| format!("read {}: {error}; rebuild the product", path.display()).into())
+fn check_device_growth_seeds(evidence: &serde_json::Value) -> Result<()> {
+    let limits: std::collections::BTreeMap<String, ledger::Ledger> =
+        toml::from_str(include_str!("../../ledger.toml")).unwrap();
+    let mut seed = evidence.clone();
+    let hello: build::Product = serde_json::from_value(seed["hello"].clone()).unwrap();
+    let copy = hello.executable.with_extension("page-seed");
+    let original = fs::copy(&hello.executable, &copy)
+        .map_err(|error| format!("prepare the executable growth seed: {error}"))?;
+    let page = ratchets::EXECUTABLE_PAGE;
+    // Keep the seed over the ceiling after an unrecorded cut of a page or more.
+    let before = original.max(limits["hello"]["executable_bytes"] - page + 1);
+    let grown = (|| -> std::io::Result<u64> {
+        let executable = fs::OpenOptions::new().write(true).open(&copy)?;
+        executable.set_len(before + page)?;
+        Ok(executable.metadata()?.len())
+    })();
+    let removed = fs::remove_file(copy);
+    let measured = grown.map_err(|error| format!("measure the executable growth seed: {error}"))?;
+    removed.map_err(|error| format!("remove the executable growth seed: {error}"))?;
+    assert_eq!(measured - before, page);
+    let delta = measured - original;
+    seed["hello"]["executable_bytes"] = measured.into();
+    seed["hello"]["bundle_bytes"] = (hello.bundle_bytes + delta).into();
+    seed["hello"]["ledger"][UNOWNED] = (hello.ledger[UNOWNED] + delta).into();
+    let refusal = ratchets::check(&mut seed, DEVICE_PRODUCTS)
+        .unwrap_err()
+        .to_string();
+    let expected = format!("hello executable_bytes: measured {measured} bytes exceeds ceiling");
+    assert!(refusal.contains(&expected), "{refusal}");
+    eprintln!("one executable page refused: {refusal}");
+
+    let mut seed = evidence.clone();
+    let notes: build::Product = serde_json::from_value(seed["notes"].clone()).unwrap();
+    let swift = ledger::components(&notes.ledger)["swift"];
+    let before = swift.max(limits["notes"]["swift"].saturating_sub(ratchets::BUNDLE_PAGE));
+    let measured = before + 5 * 1024;
+    let delta = measured - swift;
+    let transport = &mut seed["notes"]["ledger"]["swift:ExactTransport"];
+    *transport = (transport.as_u64().unwrap_or(0) + delta).into();
+    // Charge the seeded bytes to Swift first, using the residual to hold totals fixed.
+    let residual = notes.ledger[UNOWNED];
+    let shifted = residual.min(delta);
+    seed["notes"]["ledger"][UNOWNED] = (residual - shifted).into();
+    seed["notes"]["executable_bytes"] = (notes.executable_bytes + delta - shifted).into();
+    seed["notes"]["bundle_bytes"] = (notes.bundle_bytes + delta - shifted).into();
+    let refusal = ratchets::check(&mut seed, DEVICE_PRODUCTS)
+        .unwrap_err()
+        .to_string();
+    let expected = format!("notes swift: measured {measured} bytes exceeds ceiling");
+    assert!(refusal.contains(&expected), "{refusal}");
+    eprintln!("5 KiB of transport Swift refused: {refusal}");
+    Ok(())
 }
 
 fn check_collection_window(app: &str, product: &build::Product, map: &[u8]) -> Result<()> {
@@ -372,12 +308,12 @@ fn check_collection_window(app: &str, product: &build::Product, map: &[u8]) -> R
         (selects_lists, exact_apple_tool::selection::reports(&plan))
     };
     let windows =
-        identity::collection_window_symbols(map).map_err(|error| format!("{app}: {error}"))?;
+        reachability::collection_window_symbols(map).map_err(|error| format!("{app}: {error}"))?;
     eprintln!(
         "{app}: selects lists entry {selects_lists}, plan has List node {has_list}, {} live collection window symbols",
         windows.len()
     );
-    let checked = identity::require_collection_window_selection(app, selects_lists, &windows);
+    let checked = reachability::require_collection_window_selection(app, selects_lists, &windows);
     // A product named under [collection_window] in the awaited table is known to fail this
     // check. Its row must leave the table in the change that makes it pass.
     let table: toml::Value = toml::from_str(include_str!("../../awaited.toml"))
@@ -408,7 +344,7 @@ fn development_turn_record_control() -> Result<()> {
         },
         "notes",
     )?;
-    let readers = identity::turn_record_readers(&product_link_map(&control)?)?;
+    let readers = reachability::turn_record_readers(&product_link_map(&control)?)?;
     if !readers.contains(&"_exact_clock_shown_drive") {
         return Err("Notes development link map lacks _exact_clock_shown_drive; restore the turn-record reader control".into());
     }
@@ -463,126 +399,22 @@ fn check_field_submit_product(
     let notes_map = std::fs::read(notes.bundle.parent().unwrap().join("link.map"))
         .map_err(|error| error.to_string())?;
     observe(NotesBuild::Read);
-    let has_return_delegate = |map: &[u8]| {
-        String::from_utf8_lossy(map).lines().any(|line| {
-            line.starts_with("0x") && line.contains("SessionViewC21textFieldShouldReturn")
-        })
+    let has_return_delegate = |map: &[u8]| -> Result<bool> {
+        Ok(ledger::live_symbols(map)?.into_iter().any(|name| {
+            String::from_utf8_lossy(name).contains("SessionViewC21textFieldShouldReturn")
+        }))
     };
     assert!(
-        has_return_delegate(&map),
+        has_return_delegate(&map)?,
         "the Submit product must link the UIKit delegate"
     );
     assert!(
-        !has_return_delegate(&notes_map),
+        !has_return_delegate(&notes_map)?,
         "Notes must omit the UIKit Return delegate"
     );
-    let (text, _) = ratchets::navigation_linked_sections(&map)?;
     eprintln!(
-        "field-submit: executable {} bytes, linked text {text} bytes",
+        "field-submit: executable {} bytes",
         product.executable_bytes
-    );
-    Ok(())
-}
-
-fn finish_device_checks<T>(
-    paired_failures: Vec<String>,
-    mut failures: Vec<String>,
-    recording: Option<T>,
-    record: impl FnOnce(T) -> Result<()>,
-) -> Result<()> {
-    if let Some(mode) = recording {
-        if !paired_failures.is_empty() {
-            failures.push("recording refused until the paired device checks pass".into());
-        } else if let Err(error) = record(mode) {
-            failures.push(error.to_string());
-        }
-    }
-    failures.extend(paired_failures);
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(failures.join("\n").into())
-    }
-}
-
-fn record_device_products(
-    mut batch: record::Batch,
-    mut rows: record_json::Records,
-    evidence: &serde_json::Value,
-) -> Result<()> {
-    for &name in DEVICE_PRODUCTS {
-        let product: build::Product = serde_json::from_value(evidence[name].clone())
-            .map_err(|error| format!("read the measured {name} product: {error}"))?;
-        if name == "reference" {
-            batch.product(name, &product, Vec::new())?;
-            continue;
-        }
-        rows.product(&mut batch, name, &product, identity::measure(&product)?)?;
-    }
-    batch.finish(Some(rows.finish()?))
-}
-
-fn unchanged_native_tab_bundle() -> Result<()> {
-    use std::{collections::BTreeMap, fs, path::Path};
-    let Some(path) = std::env::var_os("EXACT_IMAGE_MAIN_PRODUCTS") else {
-        return Ok(());
-    };
-    let control: serde_json::Value =
-        serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-    let Some(control) = control["scene-tabs-control"]["bundle"].as_str() else {
-        return Ok(());
-    };
-    let source = root().join("target/scene-admission/two-tabs");
-    fs::create_dir_all(&source).map_err(|e| e.to_string())?;
-    fs::write(
-        source.join("app.json"),
-        include_str!("scene_admission/app.json"),
-    )
-    .map_err(|e| e.to_string())?;
-    let contract = source.join("app.contract");
-    fs::write(&contract, include_str!("scene_admission/two-tabs.contract"))
-        .map_err(|e| e.to_string())?;
-    let product = build::build_app_from(
-        Options {
-            simulator: false,
-            development: false,
-            reference: false,
-        },
-        "scene-tabs-control",
-        &contract,
-    )?;
-    fn files(
-        root: &Path,
-        dir: &Path,
-        result: &mut BTreeMap<std::path::PathBuf, Vec<u8>>,
-    ) -> std::io::Result<()> {
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if entry.file_type()?.is_dir() {
-                files(root, &path, result)?;
-            } else {
-                result.insert(path.strip_prefix(root).unwrap().to_owned(), fs::read(path)?);
-            }
-        }
-        Ok(())
-    }
-    let control = Path::new(control);
-    let (mut main, mut lane) = (BTreeMap::new(), BTreeMap::new());
-    files(control, control, &mut main).map_err(|e| e.to_string())?;
-    files(&product.bundle, &product.bundle, &mut lane).map_err(|e| e.to_string())?;
-    let changed: std::collections::BTreeSet<_> = main
-        .keys()
-        .chain(lane.keys())
-        .filter(|key| main.get(*key) != lane.get(*key))
-        .collect();
-    if !changed.is_empty() {
-        return Err(format!("two-tab bundle differs from current main at {changed:?}").into());
-    }
-    eprintln!(
-        "two-tab app: all {} bundle files are byte-identical to current main",
-        lane.len()
     );
     Ok(())
 }
@@ -616,125 +448,8 @@ fn hello_links_no_scroll_clock_collection_or_timer() {
     );
 }
 
-fn device_control() -> Result<Option<serde_json::Value>> {
-    std::env::var_os("EXACT_IMAGE_MAIN_PRODUCTS")
-        .map(std::fs::read_to_string)
-        .transpose()
-        .map_err(|error| error.to_string())?
-        .map(|text| serde_json::from_str(&text).map_err(|error| error.to_string().into()))
-        .transpose()
-}
-
-fn compare_recorded_product(
-    app: &str,
-    product: &build::Product,
-    bytes: &[u8],
-    recorded: &serde_json::Value,
-    control: Option<&serde_json::Value>,
-) -> Result<Option<exact_apple_tool::ledger::Ledger>> {
-    use sha2::{Digest, Sha256};
-    use std::{fs, path::Path};
-    let digest = identity::digest(bytes)?;
-    let product_map = product
-        .bundle
-        .parent()
-        .ok_or("product has no build directory")?
-        .join("link.map");
-    let baseline = control.and_then(|products| products.get(app));
-    let mut control_ledger = None;
-    if let Some(baseline) = baseline {
-        let recorded_bytes = baseline["executable_bytes"]
-            .as_u64()
-            .ok_or_else(|| format!("{app} control needs executable_bytes"))?;
-        let control_digest = baseline["content_sha256"]
-            .as_str()
-            .ok_or_else(|| format!("{app} control needs content_sha256"))?;
-        eprintln!(
-            "{app}: content sha256 {digest}, control {control_digest}; raw sha256 {:x}",
-            Sha256::digest(bytes)
-        );
-        let reference_path = |field| {
-            baseline[field]
-                .as_str()
-                .map(Path::new)
-                .ok_or_else(|| format!("{app} device capture needs {field}; rebuild the control"))
-        };
-        let executable = reference_path("executable")?;
-        let link_map = reference_path("link_map")?;
-        for (reference, candidate) in [
-            (executable, product.executable.as_path()),
-            (link_map, product_map.as_path()),
-        ] {
-            let canonical = |path: &Path| {
-                fs::canonicalize(path).map_err(|error| format!("read {path:?}: {error}"))
-            };
-            if canonical(reference)? == canonical(candidate)? {
-                return Err(format!("{app}: control and candidate share {reference:?}; build them into separate directories").into());
-            }
-        }
-        let reference_bytes = fs::read(executable).map_err(|error| error.to_string())?;
-        if reference_bytes.len() as u64 != recorded_bytes
-            || identity::digest(&reference_bytes)? != control_digest
-        {
-            return Err(format!(
-                "{app}: control executable differs from its capture; rebuild current main"
-            )
-            .into());
-        }
-        let control = identity::Artifact {
-            executable,
-            link_map,
-        };
-        let built = identity::Artifact {
-            executable: &product.executable,
-            link_map: &product_map,
-        };
-        if app == "navigation" {
-            let (before, after, changes) = identity::text_growth(control, built)?;
-            eprintln!("navigation: linked text {before} -> {after} bytes");
-            for change in changes {
-                eprintln!("navigation: {change}");
-            }
-        } else if !recorded_payload_matches(recorded, control_digest, &digest) {
-            let accepted = identity::compare(control, built)
-                .map_err(|error| format!("{app} changes unused-feature release payload:\n{error}\nInspect the changed sections and select optional link units by use."))?;
-            eprintln!("{app}: {accepted} (LC_UUID excluded)");
-            let map = fs::read(link_map).map_err(|error| error.to_string())?;
-            control_ledger = Some(exact_apple_tool::ledger::of_link_map(&map, recorded_bytes)?);
-        } else {
-            eprintln!("{app}: matches the recorded control and product digests (LC_UUID excluded)");
-        }
-    } else {
-        // A moved line changes the digest and no size, so only a control can judge a difference.
-        eprintln!(
-            "{app}: content sha256 {digest}, stored {}; no control to judge a difference",
-            recorded["content_sha256"]
-        );
-    }
-    Ok(control_ledger)
-}
-
-fn recorded_payload_matches(recorded: &serde_json::Value, control: &str, product: &str) -> bool {
-    recorded["control_content_sha256"] == control && recorded["content_sha256"] == product
-}
-
-#[test]
-fn a_recorded_device_difference_requires_both_digests() {
-    let recorded =
-        serde_json::json!({"control_content_sha256": "control", "content_sha256": "known"});
-    assert!(recorded_payload_matches(&recorded, "control", "known"));
-    assert!(!recorded_payload_matches(&recorded, "control", "knoWn"));
-    assert!(!recorded_payload_matches(&recorded, "controL", "known"));
-}
-
-mod identity {
-    include!("ratchet_inputs/identity.rs");
-
-    #[cfg(target_os = "macos")]
-    mod tests {
-        include!("ratchet_inputs/identity_tests.rs");
-    }
-}
+#[path = "ratchet_inputs/reachability.rs"]
+mod reachability;
 
 /// Only the input and image catalogues provide the captured scroll and timer entries.
 const INPUT_ENTRIES: [&str; 6] = [

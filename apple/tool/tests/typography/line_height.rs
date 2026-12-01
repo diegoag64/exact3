@@ -178,28 +178,10 @@ fn line_height_presented() -> Result<()> {
     result
 }
 
-fn byte_failures(p: &build::Product, recorded: &exact_apple_tool::ledger::Ledger) -> Vec<String> {
-    use exact_apple_tool::ledger;
-    let mut failures = ledger::check(
-        "line-height",
-        &p.ledger,
-        recorded,
-        p.executable_bytes,
-        p.bundle_bytes,
-    );
-    if p.executable_bytes > ledger::executable_bytes(recorded) {
-        failures.push("executable bytes".into());
-    }
-    if p.bundle_bytes > recorded.values().sum() {
-        failures.push("bundle bytes".into());
-    }
-    failures
-}
 #[test]
 #[ignore = "links the admitted line-height fixture and records every device byte"]
 fn line_height_device_bytes() -> Result<()> {
     let name = "text-line-height";
-    let recording = crate::record::Mode::read(&[name])?;
     let dir = root().join("target/line-height-device");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     fs::write(dir.join("app.contract"), line_fixture()).map_err(|e| e.to_string())?;
@@ -219,74 +201,9 @@ fn line_height_device_bytes() -> Result<()> {
         serde_json::to_vec_pretty(&product).unwrap(),
     )
     .map_err(|e| e.to_string())?;
-    let ledgers: std::collections::BTreeMap<String, exact_apple_tool::ledger::Ledger> =
-        toml::from_str(include_str!("../../../ledger.toml")).unwrap();
-    let recorded = ledgers
-        .get(name)
-        .ok_or("record the measured text-line-height device groups in apple/ledger.toml")?;
-    if let Some(mode) = recording {
-        let root = root();
-        let mut batch = crate::record::Batch::open(&root, mode, None)?;
-        let mut rows = crate::record_json::Records::open(&root)?;
-        rows.product(
-            &mut batch,
-            name,
-            &product,
-            crate::identity::measure(&product)?,
-        )?;
-        return batch.finish(Some(rows.finish()?));
-    }
-    let failures = byte_failures(&product, recorded);
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-    let seed = byte_seed(&product, recorded);
-    assert!(
-        !byte_failures(&seed, recorded).is_empty(),
-        "one fixture byte over the ceiling escaped acceptance"
-    );
     eprintln!(
-        "line-height fixture: executable {} bytes; bundle {} bytes; one byte over the ceiling refused",
+        "line-height fixture: executable {} bytes; bundle {} bytes",
         product.executable_bytes, product.bundle_bytes
     );
-    Ok(())
-}
-
-#[test]
-fn fixture_byte_acceptance_allows_shrinkage_and_refuses_growth() {
-    use exact_apple_tool::ledger;
-    let recorded = [(ledger::UNOWNED.to_string(), 100)].into();
-    for (bytes, accepted) in [(99, true), (100, true), (101, false)] {
-        let product = build::Product {
-            bundle: Default::default(),
-            executable: Default::default(),
-            identifier: String::new(),
-            executable_bytes: bytes,
-            bundle_bytes: bytes,
-            ledger: [(ledger::UNOWNED.to_string(), bytes)].into(),
-        };
-        assert_eq!(
-            byte_failures(&product, &recorded).is_empty(),
-            accepted,
-            "{bytes}"
-        );
-        assert!(
-            !byte_failures(&byte_seed(&product, &recorded), &recorded).is_empty(),
-            "growth seed escaped after measuring {bytes} bytes"
-        );
-    }
-}
-
-fn byte_seed(
-    product: &build::Product,
-    recorded: &exact_apple_tool::ledger::Ledger,
-) -> build::Product {
-    let mut seed: build::Product =
-        serde_json::from_value(serde_json::to_value(product).unwrap()).unwrap();
-    seed.executable_bytes = exact_apple_tool::ledger::executable_bytes(recorded) + 1;
-    seed.bundle_bytes = recorded.values().sum::<u64>() + 1;
-    seed.ledger = recorded.clone();
-    *seed
-        .ledger
-        .get_mut(exact_apple_tool::ledger::UNOWNED)
-        .unwrap() += 1;
-    seed
+    exact_apple_tool::ratchets::check_product(name, &product)
 }

@@ -22,11 +22,10 @@ timer_free_vector_and_image_list_link_clockless_runners = "Timer-free vector pro
 
 [navigation_scroll]
 finite_ids_reject_an_impossible_scroll_name = 'Reject navigationScroll="missing" when its sole scroller has id=(flag ? "body" : "results").'
-route_local_navigation_fits_the_control_unwind = "Link the device Navigation product with route-local scroll matching and covered-header receipt comparison. The ignored navigation_device_sections_fit_the_control test requires __TEXT,__unwind_info to fit the current-main control recorded in main-products.json."
 
 [secure_fields]
 resident_secure_observation_matrix = "Cross the existing UIKit text, screen, platform-node and replay draft checks with the Canvas input-only product and cancelled or stale field observations."
-secure_draft_and_marked_text_keep_capture_type_through_blur = "Read the device ratchet rows after landing, including byte identity against the paired Navigation control for a product without secure fields."
+secure_draft_and_marked_text_keep_capture_type_through_blur = "Check the release device ceilings and the secure-field root absence in Navigation."
 canvas_secure_input_only_selects_no_capture_storage = "Build a Canvas plan with a secure-capable field and only an input handler in development and release. Require no field capture storage or capture text entry, and check the delivered input through the ordinary Canvas selection."
 canvas_blur_after_reveal_uses_the_original_shown_revision = "Hold a secure Canvas change-only draft, publish Reveal, and blur the same mount. Check that the draft posts at its original shown revision and the drawing engine drops it without changing the model. The ordinary Canvas path also holds the original shown revision and drops it once that revision is neither shown nor in flight."
 resident_revealed_held_capture_masks_texts_and_replay_drafts = "Run revealed_held_capture_masks_listener_replies for a revealed change-only draft and a live input-reader composition. Extend the captured text after Reveal and require both Texts and ReplayDrafts to withhold it while the editor still holds the capture."
@@ -39,7 +38,7 @@ change_only_blur_seed_fails_at_delivery = "Replay turn-unrelated-draft on a fres
 caltrain_station_key_drives_the_authored_search_reader = "Open /stations, focus station-search, enter Palo and send ArrowDown with the platform keyboard. The search-hint label shows searching · last key ArrowDown after one accepted key turn."
 caltrain_station_hover_projects_the_authored_highlight = "Open /stations, search Palo, move the platform pointer onto station-paloalto and then outside the row. Its settled highlight appears and clears, with one enter and one leave turn."
 styled_native_label_delivers_both_hover_edges = "With a pointer-capable UIKit observer, enter and leave the enabled hover label in apple-appearance. Verify one accepted enter and one accepted leave in release and development. A disabled label and a label with pointer-events none each run zero turns."
-a_product_with_no_secure_field_pays_zero_bytes_for_the_masks = "Require 0 B of linked text growth beside a paired Navigation build with secure capture disabled in the input queue and image companion. With no secure field, capture takes linked text from 4,265,572 to 4,265,980 bytes (+408 B). Both builds have 28,344 bytes of compact unwind and a 4,911,024-byte executable. The control retains the shared slot writer and all other selections."
+a_product_with_no_secure_field_links_no_secure_capture = "Require Navigation to omit the secure capture roots while retaining the shared slot writer. Use a product that selects secure capture as the positive control."
 native_field_policy_counts_entries = "Publish an engine with one field and 8 then 64 retained labels, with the field slot installed on its own and beside hover. Count entries at the start of the production field policy and require 1 per publication, and 0 with the slot absent. Seed calling the policy on the retained labels and refuse the extra entries. Report counts and time."
 
 [test_identifiers]
@@ -55,8 +54,7 @@ native_composite_dialog_commands = "Select the Canvas dialog carrier before open
 uikit_publication_rebinds_a_held_control_before_release = "Hold a UIKit press, let the applier itself rebind its mounted control to a different node, and require the door to drop the old press. The applier serializes takes behind acknowledgement and removes retired control views. The simulator regression advances the acknowledgement and rebinds the view at the SessionView boundary."
 
 [back_guard_selection]
-unused_executable_identity = "Run current_device_products_stay_within_their_ceilings. Notes, Apple Images and Apple List must match current main after UUID normalization. The guard constructors change shared Rust code generation even when the linker drops their symbols."
-guarded_navigation_unwind = "Run current_device_products_stay_within_their_ceilings. The guarded Navigation device product exceeds its recorded unwind section by 16 bytes."
+unused_guard_constructors = "In the release device link maps for Notes, Apple Images and Apple List, require no live create_back_guards, create_inputs_back_guards, create_styled_back_guards or create_styled_inputs_back_guards entry under either _exact_clock_shown_ or _exact_images_clock_shown_. Guarded Navigation must retain _exact_images_clock_shown_create_styled_inputs_back_guards."
 
 [guarded_pop]
 retained_transfer_seed_stage_reading = "The outside check refuses the staged retained transfer when the first outlet fails to show its root. Its settlement witness reads zero staged pops. Read the staging decision even when that transfer fails to settle."

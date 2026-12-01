@@ -372,7 +372,8 @@ fn suite() -> Result<Outcome> {
         "overheadExecutableBytes": release.executable_bytes as i64 - empty.executable_bytes as i64,
         "overheadBundleBytes": release.bundle_bytes as i64 - empty.bundle_bytes as i64,
         "launchProxy": launch_proxy});
-    let ratchet_result = ratchets::check(&mut evidence).map_err(String::from);
+    let ratchet_result =
+        ratchets::check(&mut evidence, &["hello", "reference"]).map_err(String::from);
     named(
         "size_ledger_and_applier_ratchets",
         ratchet_result,

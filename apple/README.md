@@ -182,47 +182,16 @@ Heading projection is selected for a role binding or the router's not-found page
 choose A. Its applier is retained in `swift/`; there is one production implementation.
 Hello omits its source; native paths and layers project backgrounds, borders,
 radii, clips and paint ranks without allocating full-size paint bitmaps.
-The device byte ceilings are in `apple/ratchets.toml`; the named code-group
-ceilings and full attribution are in `apple/ledger.toml`. The device size build
-strips the executable and leaves it unsigned. It keeps the linker's `LC_UUID`:
-dyld refuses to launch an executable without one, on a phone as in the simulator,
-so the measured product is the one a person installs. The UUID hashes the
-output, so two clean builds are byte-identical. Its 24-byte command falls inside
-the header's alignment and adds no file bytes. Hello measures 4,201,072 executable
-and 4,202,826 bundle bytes; notes measures 4,587,800 and 4,593,641. Notes' total
-ceilings are in `apple/tool/tests/resident.rs`, which also checks its ledger.
-These bytes retain atomic refusal: restoring the tree and kernel leaves the
-session usable after a refused turn. The turn record uses one entry enum. Shared insertion and consolidated
-invariant diagnostics each reduce linked symbols, but the page-saving trials
-do not establish unchanged accepted-turn instructions. They are not retained.
-The build selects scroll maintenance from the scene kind table, so hello omits it.
-Named code groups and both totals are ceilings with no growth tolerance. Resources
-and the headers/alignment/link-edit residual retain exact attribution under the
-totals; the residual has no independent growth ceiling. A retained one-byte seed
-passes consistent attribution through the production ratchet and requires both
-total ceilings to refuse it.
-
-The unused-feature device ratchet compares stripped executables with a
-current-main control built with the same Rust toolchain and iOS SDK. Keep the
-control in a separate output directory and set `EXACT_IMAGE_MAIN_PRODUCTS`
-to its capture. Each app's entry includes `executable`, `link_map`,
-`executable_bytes` and the `content_sha256` printed by the ratchet. The check
-requires equal executable and Mach-O section sizes and the same live symbol
-names and sizes. It ignores the `LC_UUID` payload. Moving a line is fine when
-the changed bytes are in the line or column fields of Rust source-location
-records. These are 24-byte anonymous linker atoms in `__DATA_CONST,__const`
-with a rebased pointer to a Rust filename.
-Without a control, the check asserts the recorded size of every ledger
-group, section and total to the byte and prints the executable's digest
-beside the stored one. A digest that differs does not fail it: a moved line
-changes the digest and no size. If a size refuses, inspect the reported
-sections and symbols. Rebuild a separate control if its capture is stale, and
-keep optional code in link units selected by the plan when it adds bytes or
-symbols.
+The release device build strips the executable, leaves it unsigned and retains the
+`LC_UUID` that dyld requires at launch. `apple/ledger.toml` sets independent ceilings
+for each executable (16 KiB), bundle (4 KiB) and component (4 KiB, or 1 KiB for
+components under 16 KiB). The Swift ceiling includes Swift from linked archives.
+A smaller executable or bundle prints a lower ceiling when it fits the previous
+boundary. Link maps check that release products omit unused roots and that
+products which select a feature keep its required symbols.
 
 ```sh
 cargo test -p exact-apple-tool --test ratchets current_device_products_stay_within_their_ceilings -- --ignored
-cargo test -p exact-apple-tool --test resident token_edits_link_no_device_release_bytes -- --ignored
 ```
 
 ## Boundary calls

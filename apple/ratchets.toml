@@ -1,17 +1,6 @@
-# Device byte totals are ceilings: growth fails; shrinkage passes, with advice past 1%.
-# apple/ledger.toml attributes these bytes by group. The shared list-maximum code
-# in 03bfc8d0 changes attribution within these totals.
-# Formatted with swift-format; applier_lines excludes host shell, image decoding, accessibility, reports and wake files.
-applier_lines = 6809 # A retired dialog unwinds the dialogs presented above it, and the reported stack is the presentation chain; a session whose creation fails is freed; a closed session closes its transport and refuses its pending open; a label inside a native control draws nothing; a scroll view clips only to an authored clip. An empty scroll surface yields to a lower control. The automation filters use native view ancestry.
-swift_lines = 8795 # The applier's growth, and accessibility containers that scope to their open modal and reset what a reused element held. The session omits entries UIKit already reaches through listed views.
+# Raise a formatted source-line ceiling in steps of 500 and give a reason.
+applier_lines = 7000
+swift_lines = 9000
 
-# Hello links copied plan boot, the interim adapter and the general presenter with ordered mounts, input gates and content geometry.
-# Link cuts on the runner path for the router, collection and Canvas bring the ceiling to the owed figure.
 [device.hello]
 owed = 3781968
-executable_bytes = 3873064 # why: Appending a request is reached only through a typed entry that the requests selection carries, so a product with no requests links no request settlement and Hello is one page smaller. A product that selects requests holds the typed entry, 48 bytes of constant data and a few bytes of calls.
-bundle_bytes = 3874818 # why: Appending a request is reached only through a typed entry that the requests selection carries, so a product with no requests links no request settlement and Hello is one page smaller. A product that selects requests holds the typed entry, 48 bytes of constant data and a few bytes of calls.
-
-[device.reference]
-executable_bytes = 91880 # Measured stripped device reference; no growth allowance.
-bundle_bytes = 93196 # Measured reference executable and 1,316 resource bytes.

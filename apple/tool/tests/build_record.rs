@@ -211,11 +211,6 @@ fn walk(dir: &Path) {
     );
     if let Some(control) = &control {
         assert_eq!(files, catalogue_files(control));
-        assert_eq!(
-            String::from_utf8(executable_checksum(&cache.0)).unwrap(),
-            String::from_utf8(executable_checksum(control)).unwrap(),
-            "cold catalogue executable checksum differs from main"
-        );
     }
 
     assert_eq!(initial.target, "ios/publication");

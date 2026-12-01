@@ -1,7 +1,6 @@
 //! Every byte of a bundle is attributed to a group (LLP 1172.006 E9): a Rust crate, the Swift
 //! module, a generated source location, the system imports, the linker's own, a resource, or
-//! the headers and link edit that no symbol owns. `apple/ledger.toml` records the device groups
-//! release bundles, and the ratchet test holds a build to them.
+//! the headers and link edit that no symbol owns. `apple/ledger.toml` caps each device group.
 use crate::Result;
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -143,6 +142,8 @@ fn group(name: &str, object: &str) -> String {
         && name.ends_with(".rs")
     {
         BUILD_PATHS.into()
+    } else if object.contains("libExactTransport.a(") {
+        "swift:ExactTransport".into()
     } else if object.contains("libExactVectors.a(") {
         "swift:ExactVectors".into()
     } else if object.contains(".a(") {
@@ -167,8 +168,21 @@ pub fn executable_bytes(ledger: &Ledger) -> u64 {
         .sum()
 }
 
-/// Named code and source-path groups are ceilings; headers remain under the total ceiling.
-/// Measured groups must still account for every measured byte.
+/// Sum the Swift modules into the Swift ceiling while retaining the raw link attribution.
+pub fn components(ledger: &Ledger) -> Ledger {
+    let mut groups = Ledger::new();
+    for (name, bytes) in ledger {
+        let group = if name.starts_with("swift:") {
+            "swift"
+        } else {
+            name
+        };
+        *groups.entry(group.to_string()).or_default() += bytes;
+    }
+    groups
+}
+
+/// Check coarse ceilings and require the measured groups to account for the whole product.
 pub fn check(
     app: &str,
     measured: &Ledger,
@@ -177,41 +191,70 @@ pub fn check(
     bundle: u64,
 ) -> Vec<String> {
     let mut failures = Vec::new();
-    for (name, &now) in measured {
-        if name == UNOWNED || name.starts_with(RESOURCE) {
-            continue;
-        }
-        match recorded.get(name) {
-            Some(&was) => {
-                let growth = now.saturating_sub(was);
-                if growth > 0 {
-                    failures.push(format!(
-                        "{app} {name}: recorded {was}, measured {now}, difference +{growth} bytes exceeds its code ceiling"
-                    ));
-                }
-            }
-            None => failures.push(format!(
-                "{app} {name}: unrecorded group, recorded nothing, measured {now}, difference +{now} bytes"
+    for (name, now) in components(measured) {
+        match recorded.get(&name) {
+            Some(&ceiling) if now > ceiling => failures.push(format!(
+                "{app} {name}: measured {now} bytes exceeds ceiling {ceiling} bytes. Remove bytes."
             )),
+            None => failures.push(format!(
+                "{app} {name}: unrecorded group of {now} bytes. Attribute it in apple/ledger.toml."
+            )),
+            _ => {}
         }
     }
-    if executable_bytes(measured) != executable || measured.values().sum::<u64>() != bundle {
+    let measured_executable = executable_bytes(measured);
+    let measured_bundle = measured.values().sum::<u64>();
+    if measured_executable != executable || measured_bundle != bundle {
         failures.push(format!(
-            "{app}'s measured groups sum to {} and {} bytes, not the executable's {executable} and the bundle's {bundle}; fix the attribution",
-            executable_bytes(measured),
-            measured.values().sum::<u64>()
+            "{app}'s measured groups sum to {measured_executable} and {measured_bundle} bytes, expected {executable} and {bundle}. Fix the attribution."
         ));
     }
     failures
 }
 
-/// The measured attribution table, ready to record after reviewing the change.
-pub fn table(app: &str, measured: &Ledger) -> String {
-    let rows: Vec<_> = measured
-        .iter()
-        .map(|(name, bytes)| format!("{name:?} = {bytes}"))
-        .collect();
-    format!("[{app}]\n{}", rows.join("\n"))
+/// Read the live names, including non-UTF-8 literals, before the dead-stripped section.
+pub fn live_symbols(map: &[u8]) -> Result<Vec<&[u8]>> {
+    let mut lines = map.split(|&byte| byte == b'\n');
+    if !lines.any(|line| line == b"# Symbols:") {
+        return Err("link map lacks live symbols. Rebuild the device product.".into());
+    }
+    let mut names = Vec::new();
+    for line in lines
+        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
+        .skip_while(|line| line.starts_with(b"# Address"))
+        .take_while(|line| !line.starts_with(b"# "))
+    {
+        let name = line
+            .splitn(3, |&byte| byte == b'\t')
+            .nth(2)
+            .filter(|field| field.starts_with(b"["))
+            .and_then(|field| {
+                let close = field.iter().position(|&byte| byte == b']')?;
+                field[close + 1..].strip_prefix(b" ")
+            })
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "invalid live symbol row: {:?}. Rebuild the device product.",
+                    String::from_utf8_lossy(line)
+                )
+            })?;
+        names.push(name);
+    }
+    if names.is_empty() {
+        return Err("link map has no live symbols. Rebuild the device product.".into());
+    }
+    Ok(names)
+}
+
+pub fn product_link_map(product: &crate::build::Product) -> Result<Vec<u8>> {
+    let directory = product
+        .bundle
+        .parent()
+        .ok_or("product has no build directory")?;
+    let path = directory.join("link.map");
+    fs::read(&path)
+        .map_err(|error| format!("read {}: {error}; rebuild the product", path.display()).into())
 }
 
 #[cfg(test)]

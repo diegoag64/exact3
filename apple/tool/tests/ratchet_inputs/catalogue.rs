@@ -25,6 +25,8 @@ fn scan(symbols: &str, entry: &str) -> Scan {
             compiler && symbol.contains("from_slice"),
             compiler && symbol.contains("PrimitiveVisitor"),
             symbol.contains("SelectionTable"),
+            // The style reader remains named when its decoder is inlined.
+            symbol.contains("11exact_style10read_trace"),
         ] {
             result.probes += 1;
             refused |= reached;
@@ -36,7 +38,7 @@ fn scan(symbols: &str, entry: &str) -> Scan {
     }
     result
 }
-/// N symbol rows cost two visits and five classifications each, with no retained state.
+/// N symbol rows cost two visits and six classifications each, with no retained state.
 /// At most N roots copy at most B input bytes. The symbol tool reads each catalogue
 /// once without sorting, and both real catalogues must supply exports.
 pub fn check() {
@@ -64,7 +66,7 @@ pub fn check() {
         );
         assert!(
             bounded(&found, found.input_rows),
-            "catalogue scan exceeds 2N visits, 5N classifications, N roots or B copied bytes"
+            "catalogue scan exceeds 2N visits, 6N classifications, N roots or B copied bytes"
         );
         assert_eq!(!found.roots.is_empty(), seed,
             "{name} compiles optional development decoders: {:?}; keep them in the style reader's link unit", found.roots);
@@ -82,7 +84,7 @@ pub fn check() {
 }
 fn bounded(scan: &Scan, rows: usize) -> bool {
     scan.rows <= 2 * rows
-        && scan.probes <= 5 * rows
+        && scan.probes <= 6 * rows
         && scan.roots.len() <= rows
         && scan.copied_bytes <= scan.input_bytes
 }
@@ -96,6 +98,7 @@ mod tests {
             "__RINvNtCs7WNf9r8rwiz_10serde_json2de10from_sliceNtNtB4_5value5ValueECs4Ze3Fk4zvXB_8contract",
             "__RNvXs_NtCs5lJP1A38sAb_10serde_core2deNtNvXsY_NtB4_5implshNtB4_11Deserialize11deserialize16PrimitiveVisitorNtB4_8Expected3fmtCs4Ze3Fk4zvXB_8contract",
             "__RNvNtCs0_11exact_style5table14SelectionTable4read",
+            "__RINvCs0_11exact_style10read_traceINtCs1_4core5ProbeEE",
         ] {
             let found = scan(symbol, "exact_session_create");
             assert_eq!(
@@ -112,24 +115,24 @@ mod tests {
         assert_eq!(core.rows, 4);
     }
     #[test]
-    fn catalogue_work_is_two_visits_and_five_classifications_per_symbol() {
-        for record in [
-            "_exact_session_create\n",
-            "__RNvNtCs0_11exact_style5table14SelectionTable4read\n",
+    fn catalogue_work_is_two_visits_and_six_classifications_per_symbol() {
+        for (record, refused) in [
+            ("_exact_session_create\n", false),
+            (
+                "__RNvNtCs0_11exact_style5table14SelectionTable4read\n",
+                true,
+            ),
+            (
+                "__RINvCs0_11exact_style10read_traceINtCs1_4core5ProbeEE\n",
+                true,
+            ),
         ] {
             for rows in [64, 512, 4096] {
                 let symbols = record.repeat(rows);
                 let start = std::time::Instant::now();
                 let mut got = scan(&symbols, "exact_session_create");
-                assert_eq!((got.rows, got.probes), (2 * rows, 5 * rows));
-                assert_eq!(
-                    got.roots.len(),
-                    if record.contains("SelectionTable") {
-                        rows
-                    } else {
-                        0
-                    }
-                );
+                assert_eq!((got.rows, got.probes), (2 * rows, 6 * rows));
+                assert_eq!(got.roots.len(), if refused { rows } else { 0 });
                 assert!(bounded(&got, rows));
                 eprintln!(
                     "catalogue: {rows} rows, {} visits, {} classifications, {} copied bytes, {} us",

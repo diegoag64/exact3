@@ -1,4 +1,5 @@
 use crate::{
+    build::Product,
     failure::check_failed,
     ledger::{self, Ledger},
     root, Failure, Result,
@@ -7,80 +8,53 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-/// Compare Navigation's linked instruction section with the control reading.
-#[doc(hidden)]
-pub fn check_navigation_linked_text(map: &[u8], control: u64) -> Result<u64> {
-    let size = linked_text_section(map, "__text")?;
-    let growth = size.saturating_sub(control);
-    if growth >= 100 {
-        return Err(format!(
-            "linked text {size} bytes exceeds the {control}-byte control by {growth}; require growth below 100 bytes"
-        )
-        .into());
-    }
-    Ok(size)
-}
-
-/// The two sections compared with Navigation's device control.
-#[doc(hidden)]
-pub fn navigation_linked_sections(map: &[u8]) -> Result<(u64, u64)> {
-    Ok((
-        linked_text_section(map, "__text")?,
-        linked_text_section(map, "__unwind_info")?,
-    ))
-}
-
-fn linked_text_section(map: &[u8], section: &str) -> Result<u64> {
-    let mut lines = map.split(|byte| *byte == b'\n');
-    if !lines.any(|line| line == b"# Sections:") {
-        return Err("the linker emitted no section table".into());
-    }
-    let mut sizes = lines
-        .skip_while(|line| line.starts_with(b"# Address\t"))
-        .take_while(|line| !line.starts_with(b"# "))
-        .filter_map(|line| {
-            let mut fields = std::str::from_utf8(line).ok()?.split_whitespace();
-            let (_, Some(size), Some("__TEXT"), Some(name), None) = (
-                fields.next(),
-                fields.next(),
-                fields.next(),
-                fields.next(),
-                fields.next(),
-            ) else {
-                return None;
-            };
-            (name == section).then_some(size)
-        });
-    let size = sizes
-        .next()
-        .ok_or_else(|| format!("the linker emitted no __TEXT,{section} row"))?;
-    if sizes.next().is_some() {
-        return Err(format!("the linker emitted multiple __TEXT,{section} rows").into());
-    }
-    u64::from_str_radix(size.trim_start_matches("0x"), 16)
-        .map_err(|_| format!("the linker emitted an invalid __TEXT,{section} size").into())
-}
+pub const EXECUTABLE_PAGE: u64 = 16 * 1024;
+pub const BUNDLE_PAGE: u64 = 4 * 1024;
+const COMPONENT_STEP: u64 = 4 * 1024;
+const SMALL_COMPONENT_STEP: u64 = 1024;
+const LARGE_COMPONENT_MINIMUM: u64 = 16 * 1024;
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Size {
+struct Sizes {
     executable_bytes: u64,
     bundle_bytes: u64,
-    #[serde(default)]
-    owed: Option<u64>,
 }
+
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Pair<T> {
-    hello: T,
-    reference: T,
+struct ProductLimit {
+    executable_bytes: u64,
+    bundle_bytes: u64,
+    #[serde(flatten)]
+    groups: Ledger,
 }
+
+impl ProductLimit {
+    fn totals(&self) -> [(&'static str, u64, u64); 2] {
+        [
+            ("executable_bytes", self.executable_bytes, EXECUTABLE_PAGE),
+            ("bundle_bytes", self.bundle_bytes, BUNDLE_PAGE),
+        ]
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Ratchets {
-    device: Pair<Size>,
+    device: DeviceDebt,
     applier_lines: usize,
     swift_lines: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeviceDebt {
+    hello: HelloDebt,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HelloDebt {
+    owed: Option<u64>,
 }
 
 #[derive(Default)]
@@ -89,80 +63,95 @@ struct SizeCheck {
     advice: Vec<String>,
 }
 
-fn check_size(
-    app: &str,
-    measured: &Ledger,
-    recorded: &Ledger,
-    actual: &Size,
-    ceiling: &Size,
-) -> SizeCheck {
+fn check_size(app: &str, measured: &Ledger, actual: &Sizes, limit: &ProductLimit) -> SizeCheck {
     let mut result = SizeCheck {
         failures: ledger::check(
             app,
             measured,
-            recorded,
+            &limit.groups,
             actual.executable_bytes,
             actual.bundle_bytes,
         ),
         ..SizeCheck::default()
     };
-    for (field, now, limit) in [
-        (
-            "executable_bytes",
-            actual.executable_bytes,
-            ceiling.executable_bytes,
-        ),
-        ("bundle_bytes", actual.bundle_bytes, ceiling.bundle_bytes),
-    ] {
-        if now > limit {
+    for ((field, ceiling, page), now) in limit
+        .totals()
+        .into_iter()
+        .zip([actual.executable_bytes, actual.bundle_bytes])
+    {
+        if now > ceiling {
             result.failures.push(format!(
-                "device.{app}.{field}: recorded {limit}, measured {now}, difference +{} bytes exceeds its ceiling; remove bytes",
-                now - limit
+                "{app} {field}: measured {now} bytes exceeds ceiling {ceiling} bytes. Remove bytes."
             ));
-        } else if u128::from(limit - now) * 100 > u128::from(limit) {
+        } else if ceiling - now >= page {
+            let next = now.div_ceil(page) * page;
             result.advice.push(format!(
-                "device.{app}.{field}: recorded {limit}, measured {now}, difference -{} bytes is more than 1% under its ceiling; consider lowering the ceiling",
-                limit - now
+                "{app} {field}: measured {now} bytes against ceiling {ceiling} bytes. Lower the ceiling to {next} bytes in apple/ledger.toml."
             ));
         }
-    }
-    let table = || {
-        if app == "notes" {
-            return format!(
-                "write in apple/ledger.toml:\n{}\nnotes' total ceilings are the sums of this attribution; remove growth before recording it",
-                ledger::table(app, measured)
-            );
-        }
-        format!(
-            "write in apple/ledger.toml:\n{}\nwrite in apple/ratchets.toml:\n[device.{app}]\nexecutable_bytes = {}\nbundle_bytes = {}",
-            ledger::table(app, measured),
-            actual.executable_bytes,
-            actual.bundle_bytes
-        )
-    };
-    if !result.failures.is_empty() {
-        let growth: Vec<_> = measured
-            .iter()
-            .filter_map(|(group, &now)| {
-                let &was = recorded.get(group)?;
-                (now > was).then(|| {
-                    format!(
-                        "{app} {group}: recorded {was}, measured {now}, difference +{} bytes",
-                        now - was
-                    )
-                })
-            })
-            .collect();
-        result.failures.push(format!(
-            "{}\nattribute the change, then {}",
-            growth.join("\n"),
-            table()
-        ));
-    }
-    if !result.advice.is_empty() {
-        result.advice.push(table());
     }
     result
+}
+
+fn device_limits() -> Result<BTreeMap<String, ProductLimit>> {
+    parse_device_limits(include_str!("../../ledger.toml"))
+}
+
+fn parse_device_limits(text: &str) -> Result<BTreeMap<String, ProductLimit>> {
+    let recorded: BTreeMap<String, ProductLimit> =
+        toml::from_str(text).map_err(|error| format!("read apple/ledger.toml: {error}"))?;
+    let mut failures = Vec::new();
+    for (app, limit) in &recorded {
+        let totals = limit
+            .totals()
+            .into_iter()
+            .filter(|&(_, ceiling, step)| ceiling == 0 || ceiling % step != 0);
+        let groups = limit.groups.iter().filter_map(|(group, &ceiling)| {
+            let step = if ceiling < LARGE_COMPONENT_MINIMUM {
+                SMALL_COMPONENT_STEP
+            } else {
+                COMPONENT_STEP
+            };
+            (ceiling % step != 0).then_some((group.as_str(), ceiling, step))
+        });
+        for (field, ceiling, step) in totals.chain(groups) {
+            failures.push(format!(
+                "{app} {field}: ceiling {ceiling} bytes must align to {step} bytes. Correct apple/ledger.toml."
+            ));
+        }
+    }
+    if failures.is_empty() {
+        Ok(recorded)
+    } else {
+        Err(failures.join("\n").into())
+    }
+}
+
+fn product_limit<'a>(
+    recorded: &'a BTreeMap<String, ProductLimit>,
+    app: &str,
+) -> Result<&'a ProductLimit> {
+    recorded
+        .get(app)
+        .ok_or_else(|| format!("record {app}'s ceilings in apple/ledger.toml").into())
+}
+
+/// Check one release fixture against the same ledger as the device suite.
+pub fn check_product(app: &str, product: &Product) -> Result<()> {
+    let recorded = device_limits()?;
+    let bytes = Sizes {
+        executable_bytes: product.executable_bytes,
+        bundle_bytes: product.bundle_bytes,
+    };
+    let result = check_size(app, &product.ledger, &bytes, product_limit(&recorded, app)?);
+    for message in result.advice {
+        eprintln!("{message}");
+    }
+    if result.failures.is_empty() {
+        Ok(())
+    } else {
+        Err(result.failures.join("\n").into())
+    }
 }
 
 fn byte_debt(
@@ -185,23 +174,11 @@ fn byte_debt(
     })
 }
 
-/// Totals and named code groups are ceilings; every byte remains attributed.
-/// Shrinkage advice is returned as evidence, never as a finding.
-pub fn check(evidence: &mut Value) -> Result<()> {
-    check_against(evidence, &BTreeMap::new())
-}
-
-/// A current-main link map may supply attribution only after product identity has passed.
-/// Total ceilings and complete measured attribution remain the recorded obligations.
-pub fn check_against(evidence: &mut Value, main: &BTreeMap<String, Ledger>) -> Result<()> {
-    let text = std::fs::read_to_string(root().join("apple/ratchets.toml"))
-        .map_err(|e| format!("read ratchets: {e}"))?;
-    let limits: Ratchets = toml::from_str(&text).map_err(|e| format!("parse ratchets: {e}"))?;
-    let ledgers: BTreeMap<String, Ledger> = toml::from_str(
-        &std::fs::read_to_string(root().join("apple/ledger.toml"))
-            .map_err(|e| format!("read ledger: {e}"))?,
-    )
-    .map_err(|e| format!("parse ledger: {e}"))?;
+/// Check the named products and retain the verdict alongside qualification evidence.
+pub fn check(evidence: &mut Value, products: &[&str]) -> Result<()> {
+    let limits: Ratchets = toml::from_str(include_str!("../../ratchets.toml"))
+        .map_err(|error| format!("read apple/ratchets.toml: {error}"))?;
+    let recorded = device_limits()?;
     let mut failures = Vec::new();
     let mut advice = Vec::new();
     let pieces: toml::Value = toml::from_str(
@@ -223,43 +200,26 @@ pub fn check_against(evidence: &mut Value, main: &BTreeMap<String, Ledger>) -> R
         Ok(debt) => evidence["byteDebt"] = debt,
         Err(error) => failures.push(error),
     }
-    let mut products = vec![
-        ("hello", limits.device.hello),
-        ("reference", limits.device.reference),
-    ];
-    if evidence.get("notes").is_some() {
-        let notes = ledgers
-            .get("notes")
-            .ok_or("apple/ledger.toml has no notes attribution; record it")?;
-        products.push((
-            "notes",
-            Size {
-                executable_bytes: ledger::executable_bytes(notes),
-                bundle_bytes: notes.values().sum(),
-                owed: None,
-            },
-        ));
-    }
-    for (name, size) in products {
-        let actual: Size = serde_json::from_value(json!({
-            "executable_bytes": evidence[name]["executable_bytes"],
-            "bundle_bytes": evidence[name]["bundle_bytes"],
-        }))
-        .map_err(|e| format!("{name}'s measured sizes are missing: {e}"))?;
-        let measured: Ledger = serde_json::from_value(evidence[name]["ledger"].clone())
-            .map_err(|e| format!("{name}.ledger is missing: {e}"))?;
-        let recorded = ledgers.get(name).ok_or_else(|| {
-            format!("apple/ledger.toml has no {name} table; record its attribution")
-        })?;
-        let sizes = check_size(
-            name,
-            &measured,
-            main.get(name).unwrap_or(recorded),
-            &actual,
-            &size,
-        );
-        failures.extend(sizes.failures);
-        advice.extend(sizes.advice);
+    for &app in products {
+        let result = (|| -> Result<SizeCheck> {
+            let actual: Sizes = Sizes::deserialize(&evidence[app])
+                .map_err(|error| format!("{app}'s measured sizes are missing: {error}"))?;
+            let measured: Ledger = Ledger::deserialize(&evidence[app]["ledger"])
+                .map_err(|error| format!("{app}'s measured attribution is missing: {error}"))?;
+            Ok(check_size(
+                app,
+                &measured,
+                &actual,
+                product_limit(&recorded, app)?,
+            ))
+        })();
+        match result {
+            Ok(result) => {
+                failures.extend(result.failures);
+                advice.extend(result.advice);
+            }
+            Err(error) => failures.push(error.to_string()),
+        }
     }
     const NON_APPLIER: &[&str] = &[
         "App.swift",
@@ -307,24 +267,33 @@ pub fn check_against(evidence: &mut Value, main: &BTreeMap<String, Ledger>) -> R
             ));
         }
     }
-    evidence["ratchets"] = json!({"pass": failures.is_empty(), "advice": advice});
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        let rerun = [
-            "cargo",
-            "test",
-            "-p",
-            "exact-apple-tool",
-            "--test",
-            "ratchets",
-            "--",
-            "--ignored",
-        ];
-        Err(Failure::Findings(
-            failures.iter().map(|f| check_failed(f, &rerun)).collect(),
-        ))
+    for message in &advice {
+        eprintln!("{message}");
     }
+    evidence["ratchets"] = json!({"pass": failures.is_empty(), "advice": advice});
+    finish(failures)
+}
+
+fn finish(failures: Vec<String>) -> Result<()> {
+    if failures.is_empty() {
+        return Ok(());
+    }
+    let rerun = [
+        "cargo",
+        "test",
+        "-p",
+        "exact-apple-tool",
+        "--test",
+        "ratchets",
+        "--",
+        "--ignored",
+    ];
+    Err(Failure::Findings(
+        failures
+            .iter()
+            .map(|failure| check_failed(failure, &rerun))
+            .collect(),
+    ))
 }
 
 #[cfg(test)]

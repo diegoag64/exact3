@@ -1,13 +1,4 @@
 //! Authored text styles through the resident session and independent UIKit labels.
-#[allow(dead_code)]
-#[path = "ratchet_inputs/identity.rs"]
-mod identity;
-#[allow(dead_code)]
-#[path = "ratchet_inputs/record.rs"]
-mod record;
-#[allow(dead_code)]
-#[path = "ratchet_inputs/record_json.rs"]
-mod record_json;
 use exact_apple_tool::{build, root, simulator::Simulator, Result};
 use exact_session_host::Record;
 use serde_json::{json, Value};

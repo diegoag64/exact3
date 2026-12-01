@@ -442,7 +442,7 @@ fn device_products_reuse_checkout_catalogue() -> Result<()> {
     let revision = exact_apple_tool::run("git", &["rev-parse".into(), "HEAD".into()])?;
     let temp = std::env::temp_dir();
     let first = Checkout::named(&root, &temp, "catalogue-source").unwrap();
-    populate(&first, &root, &revision, true);
+    populate(&first, &root, &revision);
     let store = first.path.join("target/catalogue-store");
     let original_hashes = first.path.join("target/original-archives.json");
     let original = capture_reuse(&first, &store, "original", &original_hashes);
@@ -466,7 +466,7 @@ fn device_products_reuse_checkout_catalogue() -> Result<()> {
     );
 
     let second = Checkout::named(&root, &temp, "catalogue-restore-with-a-longer-name").unwrap();
-    populate(&second, &root, &revision, true);
+    populate(&second, &root, &revision);
     edit_carrier(&second);
     let restored_hashes = second.path.join("target/restored-archives.json");
     check_capture(
@@ -524,27 +524,14 @@ fn edit_carrier(checkout: &Checkout) {
 
 fn compare_device_checkouts() -> Result<()> {
     let root = root();
-    let reference = std::env::var("EXACT_PATH_REFERENCE").ok();
-    let revision = exact_apple_tool::run(
-        "git",
-        &[
-            "rev-parse".into(),
-            "--verify".into(),
-            "--end-of-options".into(),
-            format!("{}^{{commit}}", reference.as_deref().unwrap_or("HEAD")),
-        ],
-    )?;
+    let revision = exact_apple_tool::run("git", &["rev-parse".into(), "HEAD".into()])?;
     let output_root = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
         .map_or_else(|| root.join("target"), PathBuf::from);
-    let out = output_root.join(if reference.is_some() {
-        "path-reference-products"
-    } else {
-        "path-products"
-    });
+    let out = output_root.join("path-products");
     fs::create_dir_all(&out).unwrap();
     let started = Instant::now();
     let checkout = Checkout::new(&root, &std::env::temp_dir()).unwrap();
-    populate(&checkout, &root, &revision, reference.is_none());
+    populate(&checkout, &root, &revision);
     let fixtures = out.join(format!("fixtures-{}", std::process::id()));
     fs::create_dir_all(&fixtures).unwrap();
     let _cleanup = TestBuild(fixtures.clone());
@@ -575,7 +562,7 @@ fn compare_device_checkouts() -> Result<()> {
     Ok(())
 }
 
-fn populate(checkout: &Checkout, root: &Path, revision: &str, working_tree: bool) {
+fn populate(checkout: &Checkout, root: &Path, revision: &str) {
     checked(
         checkout
             .command("git")
@@ -591,25 +578,18 @@ fn populate(checkout: &Checkout, root: &Path, revision: &str, working_tree: bool
             .args(["checkout", "--quiet", "--detach", revision]),
     );
     // Check the working tree, including an uncommitted change under review.
-    if working_tree {
-        let patch = Command::new("git")
-            .args(["diff", "--binary", revision])
-            .current_dir(root)
-            .output()
-            .unwrap();
-        assert!(patch.status.success());
-        if !patch.stdout.is_empty() {
-            let path = checkout.path.join(".git/device-path-working.patch");
-            fs::write(&path, patch.stdout).unwrap();
-            checked(checkout.command("git").arg("apply").arg(&path));
-            fs::remove_file(path).unwrap();
-        }
+    let patch = Command::new("git")
+        .args(["diff", "--binary", revision])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(patch.status.success());
+    if !patch.stdout.is_empty() {
+        let path = checkout.path.join(".git/device-path-working.patch");
+        fs::write(&path, patch.stdout).unwrap();
+        checked(checkout.command("git").arg("apply").arg(&path));
+        fs::remove_file(path).unwrap();
     }
-    fs::copy(
-        root.join("apple/tool/tests/product_paths.rs"),
-        checkout.path.join("apple/tool/tests/product_paths.rs"),
-    )
-    .unwrap();
 }
 
 struct TestBuild(PathBuf);

@@ -62,11 +62,15 @@ fn modules(map: &[u8]) -> BTreeMap<String, u64> {
 fn no_requests(bytes: &BTreeMap<String, u64>) -> std::result::Result<(), String> {
     let reached: Vec<_> = bytes
         .iter()
-        .filter(|(name, size)| {
-            **size > 0
-                && ["request", "transport"]
-                    .iter()
-                    .any(|m| name.as_str() == *m || name.starts_with(&format!("{m}::")))
+        .filter(|(name, _)| {
+            matches!(
+                name.as_str(),
+                "request"
+                    | "transport"
+                    | "fetch_template"
+                    | "_exact_links_requests"
+                    | "_exact_links_transport"
+            )
         })
         .collect();
     if reached.is_empty() {
@@ -108,18 +112,6 @@ fn hello_device_links_no_request_or_transport() -> Result<()> {
         eprintln!("hello {module}: {} named live bytes", count(module));
     }
 
-    for selected_only in [
-        "fetch_template",
-        "_exact_links_requests",
-        "_exact_links_transport",
-    ] {
-        assert_eq!(
-            count(selected_only),
-            0,
-            "hello links {selected_only} without selecting it"
-        );
-    }
-
     let out = root().join("target/request-ratchet/request-seed");
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     std::fs::copy(root().join("apps/hello/app.json"), out.join("app.json"))
@@ -146,7 +138,8 @@ fn hello_device_links_no_request_or_transport() -> Result<()> {
     }
     let refusal = no_requests(&request_symbols)
         .expect_err("declaring a request must retain the request part");
-    eprintln!("declared-request seed refused: {refusal}; {request_symbols:?}");
+    assert!(refusal.contains("_exact_links_requests"), "{refusal}");
+    eprintln!("declared-request root linked into Hello and refused: {refusal}");
 
     std::fs::write(
         &source,
@@ -183,6 +176,9 @@ fn request_and_transport_statics_are_refused_by_name_and_size() {
         let error = no_requests(&modules(map.as_bytes())).unwrap_err();
         assert!(error.contains(&format!("{:?}, 1", &module[1..])), "{error}");
     }
+    let root = b"# Symbols:\n0x0\t0x0\t[0] _exact_links_requests\n";
+    let error = no_requests(&modules(root)).unwrap_err();
+    assert!(error.contains("_exact_links_requests"), "{error}");
 }
 
 #[test]

@@ -719,12 +719,7 @@ fn recording_rows_do_not_change_the_image_source_stamp() {
         hash.finalize()
     };
     let original = stamp(None);
-    for row in [
-        "apple/ledger.toml",
-        "apple/ratchets.toml",
-        "apple/tool/tests/images/main-products.json",
-        "apple/tool/tests/images/ratchets.toml",
-    ] {
+    for row in ["apple/ledger.toml", "apple/ratchets.toml"] {
         let path = workspace.join(row);
         assert!(path.is_file(), "missing recording destination {row}");
         assert_eq!(stamp(Some(&path)), original, "{row} changes the stamp");

@@ -1,64 +1,59 @@
 use super::*;
-use exact_apple_tool::ledger::{self, Ledger};
-use serde::Deserialize;
+use exact_apple_tool::{ledger, ratchets};
 
-#[allow(dead_code)]
-#[path = "../ratchet_inputs/record.rs"]
-mod record;
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Limit {
-    executable_bytes: u64,
-    bundle_bytes: u64,
-}
-fn failures(name: &str, product: &build::Product, limit: &Limit, recorded: &Ledger) -> Vec<String> {
-    let mut failures = ledger::check(
-        name,
-        &product.ledger,
-        recorded,
-        product.executable_bytes,
-        product.bundle_bytes,
-    );
-    for (field, actual, ceiling) in [
+const SCENE_IMAGE_VIEW: &[u8] = b"_$s10ExactHello14SceneImageViewC";
+
+fn check_image_symbols(name: &str, map: &[u8], selected: bool) -> Result<()> {
+    let symbols = ledger::live_symbols(map)?;
+    let mut failures = Vec::new();
+    for (root, swift, objc) in [
         (
-            "executable_bytes",
-            product.executable_bytes,
-            limit.executable_bytes,
+            "SceneImageView",
+            SCENE_IMAGE_VIEW,
+            b"_TtC10ExactHello14SceneImageView".as_slice(),
         ),
-        ("bundle_bytes", product.bundle_bytes, limit.bundle_bytes),
+        (
+            "ImageLoader",
+            b"_$s10ExactHello11ImageLoaderC",
+            b"_TtC10ExactHello11ImageLoader",
+        ),
     ] {
-        if actual > ceiling {
-            failures.push(format!("{name}.{field}: {actual} exceeds {ceiling} by {}; record only measured feature growth",actual-ceiling));
+        let present = symbols.iter().any(|symbol| {
+            symbol.starts_with(swift)
+                || symbol
+                    .strip_prefix(b"l")
+                    .is_some_and(|local| local.starts_with(swift))
+                || [
+                    b"_OBJC_CLASS_$_".as_slice(),
+                    b"_OBJC_METACLASS_$_",
+                    b"__METACLASS_DATA_",
+                    b"__IVARS_",
+                    b"__DATA_",
+                ]
+                .iter()
+                .any(|prefix| symbol.strip_prefix(*prefix) == Some(objc))
+        });
+        if present != selected {
+            failures.push(format!("{name}: {root} expected live={selected}"));
         }
     }
-    failures
+    if symbols.iter().any(|symbol| {
+        symbol
+            .strip_prefix(SCENE_IMAGE_VIEW)
+            .is_some_and(|member| member.starts_with(b"5point6inside4with"))
+    }) {
+        failures.push(format!("{name}: linked the image-in-control hit override"));
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n").into())
+    }
 }
-#[test]
-fn seeded_feature_byte_growth_is_refused() {
-    let recorded: Ledger = [(ledger::UNOWNED.into(), 16), ("resource:fixture".into(), 8)].into();
-    let mut product = build::Product {
-        bundle: Default::default(),
-        executable: Default::default(),
-        identifier: String::new(),
-        executable_bytes: 16,
-        bundle_bytes: 24,
-        ledger: recorded.clone(),
-    };
-    let limit = Limit {
-        executable_bytes: 16,
-        bundle_bytes: 24,
-    };
-    assert!(failures("images", &product, &limit, &recorded).is_empty());
-    product.bundle_bytes += 1;
-    *product.ledger.get_mut("resource:fixture").unwrap() += 1;
-    assert!(failures("images", &product, &limit, &recorded)
-        .iter()
-        .any(|f| f.contains("bundle_bytes")));
-}
+
 #[test]
 #[ignore = "links the image product and its data-only control and reads every ledger group"]
 fn feature_bytes_follow_the_image_plan() -> Result<()> {
-    let recording = record::Mode::read(&["images-control", "images"])?;
     build::prebuild(false)?;
     let source = root().join("target/image-size-source");
     fs::create_dir_all(&source).unwrap();
@@ -91,14 +86,7 @@ fn feature_bytes_follow_the_image_plan() -> Result<()> {
         + "\n";
     assert!(replaced >= 5, "the control must remove every image kind");
     fs::write(source.join("app.contract"), control).unwrap();
-    let limits: std::collections::BTreeMap<String, Limit> =
-        toml::from_str(include_str!("ratchets.toml")).unwrap();
-    let recorded: std::collections::BTreeMap<String, Ledger> =
-        toml::from_str(include_str!("../../../ledger.toml")).unwrap();
     let mut errors = vec![];
-    let mut batch = recording
-        .map(|mode| record::Batch::open(&root(), mode, Some(record::IMAGE_LIMITS)))
-        .transpose()?;
     let mut products = std::collections::BTreeMap::new();
     for (name, path) in [
         ("images-control", source.join("app.contract")),
@@ -114,19 +102,13 @@ fn feature_bytes_follow_the_image_plan() -> Result<()> {
             &path,
         ) {
             Ok(product) => {
-                let symbols = product.bundle.with_file_name("symbols.txt");
-                let symbols = fs::read_to_string(symbols).map_err(|e| e.to_string())?;
-                if symbols.contains("SceneImageViewC5point6inside4with") {
-                    errors.push(format!("{name}: linked the image-in-control hit override"));
-                } else if let Some(batch) = &mut batch {
-                    batch.product(name, &product, Vec::new())?;
+                let result = ledger::product_link_map(&product)
+                    .and_then(|map| check_image_symbols(name, &map, name == "images"));
+                for result in [result, ratchets::check_product(name, &product)] {
+                    if let Err(error) = result {
+                        errors.push(error.to_string());
+                    }
                 }
-                errors.extend(failures(
-                    name,
-                    &product,
-                    &limits[name],
-                    recorded.get(name).unwrap_or(&Ledger::new()),
-                ));
                 products.insert(name, product);
             }
             Err(e) => errors.push(format!("{name}: {e}")),
@@ -166,11 +148,43 @@ fn feature_bytes_follow_the_image_plan() -> Result<()> {
             product.executable_bytes
         );
     }
-    if let Some(batch) = batch {
-        if let Err(error) = batch.finish(None) {
-            errors.push(error.to_string());
-        }
-    }
     assert!(errors.is_empty(), "{}", errors.join("\n"));
     Ok(())
+}
+
+#[test]
+fn image_literals_cannot_supply_or_link_a_class() {
+    let map = b"# Symbols:\n0x0\t0x4\t[ 1] _main\n0x4\t0x20\t[ 1] literal string: SceneImageView and ImageLoader\n0x24\t0x40\t[ 1] literal string: _$s10ExactHello14SceneImageViewC5point6inside4with\n";
+    let control = check_image_symbols("images-control", map, false);
+    let selected = check_image_symbols("images", map, true);
+    assert!(control.is_ok(), "data-only image control: {control:?}");
+    let error = selected.unwrap_err().to_string();
+    for root in ["SceneImageView", "ImageLoader"] {
+        assert!(
+            error.contains(&format!("{root} expected live=true")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn unused_image_symbols_are_refused_in_the_live_map() {
+    let map = "# Symbols:\n0x0\t0x4\t[ 1] _main\n";
+    let roots = "0x4\t0x4\t[ 1] _OBJC_CLASS_$__TtC10ExactHello14SceneImageView\n0x8\t0x4\t[ 1] _$s10ExactHello11ImageLoaderCMa\n";
+    check_image_symbols(
+        "images-control",
+        format!("{map}# Dead Stripped Symbols:\n{roots}").as_bytes(),
+        false,
+    )
+    .unwrap();
+    let selected = format!("{map}{roots}");
+    check_image_symbols("images", selected.as_bytes(), true).unwrap();
+    let error = check_image_symbols("images-control", selected.as_bytes(), false)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("SceneImageView expected live=false"),
+        "{error}"
+    );
+    assert!(error.contains("ImageLoader expected live=false"), "{error}");
 }

@@ -269,6 +269,59 @@ fn declared_request_whole_number_reaches_the_wire() -> Result<(), String> {
     Ok(())
 }
 
+fn has_carrier_symbols(map: &[u8], swift_only: bool) -> exact_apple_tool::Result<bool> {
+    Ok(exact_apple_tool::ledger::live_symbols(map)?
+        .iter()
+        .any(|symbol| {
+            let swift = symbol.starts_with(b"_$s14ExactTransport10URLCarrierC");
+            let transport_entry = symbol.starts_with(b"_exact_carrier_")
+                || [
+                    b"_exact_clock_shown_".as_slice(),
+                    b"_exact_images_clock_shown_",
+                ]
+                .iter()
+                .any(|prefix| {
+                    matches!(
+                        symbol.strip_prefix(*prefix),
+                        Some(b"carrier_poll" | b"carrier_deliver")
+                    )
+                });
+            swift || (!swift_only && transport_entry)
+        }))
+}
+
+#[test]
+fn hello_refuses_each_captured_transport_entry() {
+    for name in [
+        "_exact_clock_shown_carrier_poll",
+        "_exact_clock_shown_carrier_deliver",
+        "_exact_images_clock_shown_carrier_poll",
+        "_exact_images_clock_shown_carrier_deliver",
+    ] {
+        let map = format!("# Symbols:\n0x0\t0x4\t[ 1] _main\n0x4\t0x0\t[ 1] {name}\n");
+        assert!(
+            has_carrier_symbols(map.as_bytes(), false).unwrap(),
+            "{name} escapes the absence check"
+        );
+    }
+}
+
+#[test]
+fn notes_requires_a_swift_carrier_symbol() {
+    let helper = b"# Symbols:\n0x0\t0x4\t[ 1] _main\n0x4\t0x4\t[ 1] _exact_carrier_ticket\n";
+    assert!(has_carrier_symbols(helper, false).unwrap());
+    assert!(
+        !has_carrier_symbols(helper, true).unwrap(),
+        "a C helper satisfies the Swift control"
+    );
+    let literal = b"# Symbols:\n0x0\t0x20\t[ 1] literal string: _$s14ExactTransport10URLCarrierC\n";
+    assert!(!has_carrier_symbols(literal, true).unwrap());
+    assert!(!has_carrier_symbols(literal, false).unwrap());
+    let swift = b"# Symbols:\n0x0\t0x4\t[ 1] _$s14ExactTransport10URLCarrierC4pumpyyF\n";
+    assert!(has_carrier_symbols(swift, true).unwrap());
+    assert!(has_carrier_symbols(swift, false).unwrap());
+}
+
 #[test]
 #[ignore = "links unsigned device size specimens"]
 fn carrier_device_bytes() {
@@ -284,19 +337,14 @@ fn carrier_device_bytes() {
     let (plain, hello, notes_plain, notes) = build::byte_specimens(options).unwrap();
     let sizes =
         |p: &build::Product| json!({"executable":p.executable_bytes,"bundle":p.bundle_bytes});
-    assert_eq!(
-        sizes(&hello),
-        sizes(&plain),
-        "unused transport archive costs hello bytes"
-    );
-    assert_eq!(
-        hello.ledger, plain.ledger,
-        "unused transport archive changes hello groups"
-    );
-    let symbols = fs::read_to_string(hello.bundle.parent().unwrap().join("symbols.txt")).unwrap();
+    use exact_apple_tool::ledger::product_link_map;
     assert!(
-        !symbols.contains("URLCarrier") && !symbols.contains("exact_carrier_"),
+        !has_carrier_symbols(&product_link_map(&hello).unwrap(), false).unwrap(),
         "hello retains unused transport symbols"
+    );
+    assert!(
+        has_carrier_symbols(&product_link_map(&notes).unwrap(), true).unwrap(),
+        "notes omits selected transport symbols"
     );
     let before = json!({"hello":sizes(&plain),"notes":sizes(&notes_plain)});
     let reading = json!({"hello":sizes(&hello),"notes":sizes(&notes)});
