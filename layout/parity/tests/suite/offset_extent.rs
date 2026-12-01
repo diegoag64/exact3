@@ -2,21 +2,28 @@
 //! An absolute leaf can move by its start margin (CSS 2 §§10.3.7, 10.6.4).
 //! The scroll getter of each page reads the union in CSS Overflow 3 §2.2.
 use super::attribution::{self, Attribution, Browser, Drawn, Measured, Reading};
+use super::scroll_size;
 use super::{departures, extent_edge::property, Case, Node};
 use std::collections::{HashMap, HashSet};
 
 type Boxes = HashMap<u32, Measured>;
 
-fn endpoint(initial: f64, series: &[f64]) -> Option<f64> {
+pub(super) fn endpoint(initial: f64, series: &[f64]) -> Option<f64> {
     if series.len() != 129 || series[0] != initial - 1. || series[64] != initial {
         return None;
     }
     let step = series[65..].iter().position(|&s| s == initial + 1.)? + 1;
     let end = initial + 0.5 - step as f64 / 64.;
+    let units = scroll_size::units(end)?;
     series
         .iter()
         .zip(-64..=64)
-        .all(|(&s, u)| s == (end + f64::from(u) / 64.).round())
+        .all(|(&s, u)| {
+            let read = scroll_size::Recorded::Getter(s as i64);
+            s.fract() == 0.
+                && scroll_size::judge(scroll_size::Site::OffsetEnd, read, units + u, None).scroll
+                    == scroll_size::Scroll::Agrees
+        })
         .then_some(end)
 }
 

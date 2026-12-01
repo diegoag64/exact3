@@ -1,4 +1,5 @@
 //! A positive scroll end fixed by a measured child border (CSS Overflow 3 §2.2).
+use super::scroll_size::{judge, units, Recorded, Scroll, Site};
 use super::{attribution::Measured, departures::Reading, Case};
 use std::collections::HashMap;
 
@@ -99,14 +100,15 @@ pub(super) fn measured(
     }
     let extent = lower - origin;
     let getter = b.scroll[axis];
-    if lower <= port_end
-        || extent.round() > getter
-        || !(0. ..=f64::from(u32::MAX)).contains(&getter)
-        || getter.fract() != 0.
-    {
+    if lower <= port_end || !(0. ..=f64::from(u32::MAX)).contains(&getter) || getter.fract() != 0. {
         return None;
     }
-    let reading = if lower == upper && extent.round() == getter {
+    let read = Recorded::Getter(getter as i64);
+    let verdict = judge(Site::ExtentEdge, read, units(extent)?, None).scroll;
+    if verdict == Scroll::Differs(std::cmp::Ordering::Greater) {
+        return None;
+    }
+    let reading = if lower == upper && verdict == Scroll::Agrees {
         Reading::Exact
     } else {
         Reading::BorderMinimum(getter as u32)

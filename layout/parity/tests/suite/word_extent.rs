@@ -3,13 +3,15 @@
 //! must survive inserting the inline.
 use super::attribution::{self, Attribution, Browser, Drawn, Measured, Reading};
 use super::extent_edge::property;
+use super::scroll_size::{judge, units, Recorded, Scroll, Site};
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
-struct Word {
-    owner: u32,
-    text: u32,
-    inline: u32,
-    page: String,
+pub(super) struct Word {
+    pub(super) owner: u32,
+    pub(super) text: u32,
+    pub(super) inline: u32,
+    pub(super) page: String,
 }
 
 fn controls(d: &Drawn, original: &HashMap<u32, Measured>, result: &Attribution) -> Vec<Word> {
@@ -78,7 +80,7 @@ fn controls(d: &Drawn, original: &HashMap<u32, Measured>, result: &Attribution) 
 }
 
 impl Word {
-    fn end(
+    pub(super) fn end(
         &self,
         before: &HashMap<u32, Measured>,
         after: &HashMap<u32, Measured>,
@@ -96,8 +98,13 @@ impl Word {
             && r[3] > 0.
             && r[1] + r[3] > b[1]
             && extent > b[2] - owner.border[3] - owner.border[1]
-            && extent.round() <= owner.scroll[0])
-            .then_some((extent, r[2]))
+            && owner.scroll[0].fract() == 0.
+            && units(extent).is_some_and(|extent| {
+                let read = Recorded::Getter(owner.scroll[0] as i64);
+                judge(Site::WordEnd, read, extent, None).scroll
+                    != Scroll::Differs(Ordering::Greater)
+            }))
+        .then_some((extent, r[2]))
     }
 }
 

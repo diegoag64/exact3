@@ -1,4 +1,5 @@
 //! Supplementary browser fields for an incomplete source assertion.
+use super::scroll_size::{self, Recorded, Site};
 use super::{
     agreements::{self, Field, Fields, Judge},
     corpus::{self, RecordedCase},
@@ -17,14 +18,14 @@ const SCRIPT: &str = concat!(
     include_str!("../../fixture-geometry.mjs"),
     include_str!("../../browser-page.mjs")
 );
-type Port = ([f64; 4], [f64; 2]);
+pub(super) type Port = ([f64; 4], [f64; 2]);
 
 #[derive(Serialize, Deserialize)]
-pub struct BoxReading(u32, [f64; 4], Option<Port>);
+pub struct BoxReading(pub(super) u32, pub(super) [f64; 4], pub(super) Option<Port>);
 
 pub struct Capture {
-    binding: u64,
-    boxes: Vec<BoxReading>,
+    pub(super) binding: u64,
+    pub(super) boxes: Vec<BoxReading>,
 }
 
 fn path() -> PathBuf {
@@ -92,7 +93,7 @@ impl Capture {
         self
     }
 
-    fn check_source(&self, fixture: &str, case: &RecordedCase) -> (usize, usize) {
+    pub(super) fn check_source(&self, fixture: &str, case: &RecordedCase) -> (usize, usize) {
         let boxes: BTreeMap<_, _> = self.boxes.iter().map(|b| (b.0, b)).collect();
         let (mut rectangles, mut extents) = (0, 0);
         for (id, edges) in &case.expected {
@@ -119,10 +120,23 @@ impl Capture {
                 let (_, getters) = scroll.as_ref().unwrap_or_else(|| {
                     panic!("{fixture} #{id} has a recorded extent but no captured scrollport")
                 });
-                assert_eq!(
-                    getters[axis],
-                    want.round(),
-                    "{fixture} #{id} {}",
+                // The captured getter is the browser's reading of the
+                // recording's own document: the recording agrees with it
+                // when one of the layout units it stands for reads so.
+                let read = getters[axis];
+                let reads = read.fract() == 0. && {
+                    let read = read as i64;
+                    let verdicts = scroll_size::judge(
+                        Site::FixtureSource,
+                        Recorded::Extent(*want),
+                        read * scroll_size::UNIT,
+                        Some(read),
+                    );
+                    verdicts.scroll == scroll_size::Scroll::Agrees
+                };
+                assert!(
+                    reads,
+                    "{fixture} #{id} {}: recorded {want}, browser getter {read}",
                     agreements::EDGES[4 + axis]
                 );
                 extents += 1;
@@ -173,14 +187,30 @@ impl Capture {
                     );
                 }
                 for (i, &want) in extents.iter().enumerate() {
-                    judge.compare(
-                        ComparisonRule::Exact,
-                        *id,
-                        0,
-                        [Field::ScrollWidth, Field::ScrollHeight][i],
-                        want,
-                        frame.scroll.map(|(_, e)| e[i].round()),
+                    let field = [Field::ScrollWidth, Field::ScrollHeight][i];
+                    let Some((_, got)) = frame.scroll else {
+                        judge.compare(ComparisonRule::Exact, *id, 0, field, want, None);
+                        continue;
+                    };
+                    // A captured getter is an integer, compared as one.
+                    assert_eq!(
+                        want.fract(),
+                        0.,
+                        "#{id} {field}: a getter reads whole pixels"
                     );
+                    let extent =
+                        scroll_size::units(got[i]).expect("an engine extent is on the grid");
+                    let verdicts = scroll_size::judge(
+                        Site::FixtureGetter,
+                        Recorded::Getter(want as i64),
+                        extent,
+                        None,
+                    );
+                    let difference = || {
+                        let got = scroll_size::getter(extent);
+                        format!("#{id} {field} expected {want} got {got}")
+                    };
+                    assert!(judge.scroll((*id, 0, field), verdicts, difference));
                 }
             }
         }
@@ -299,6 +329,94 @@ fn the_completed_boxes_keep_the_source_fields() {
         "{} captures compared directly with {} rectangle fields and {} scroll extents",
         counts.0, counts.1, counts.2
     );
+}
+
+/// A captured `scrollWidth` is a getter integer. The supplementary-fixture
+/// judge used to narrow both getters to binary32, where 16,777,216 and
+/// 16,777,217 are one value and the field was kept; it now compares the
+/// integers and refuses. A getter reading has no finer extent, so no
+/// off-grid midpoint can be recorded here.
+#[test]
+fn the_fixture_judge_compares_getter_integers() {
+    use super::Node;
+    let case = super::Case {
+        nodes: vec![
+            Node::view(
+                1,
+                None,
+                "display:flex;width:220px;height:110px;overflow:auto".into(),
+            ),
+            Node::view(
+                2,
+                Some(1),
+                "width:16777216px;height:10px;flex-shrink:0".into(),
+            ),
+            Node::view(3, Some(1), "width:1px;height:10px;flex-shrink:0".into()),
+        ],
+        ..Default::default()
+    };
+    let frames = super::engine::frames(&case).unwrap();
+    let frame = frames.fixture_box(1);
+    let (port, extents) = frame.scroll.unwrap();
+    assert_eq!(extents[0], 16_777_217.);
+    let capture = |width| Capture {
+        binding: 0,
+        boxes: vec![BoxReading(
+            1,
+            frame.rect.unwrap(),
+            Some((port, [width, extents[1]])),
+        )],
+    };
+    let mut earlier = Fields::default();
+    let mut judge = Judge::new(&mut earlier);
+    let field = Field::ScrollWidth;
+    judge.compare(
+        ComparisonRule::Exact,
+        1,
+        0,
+        field,
+        16_777_216.,
+        Some(16_777_217.),
+    );
+    assert_eq!(judge.finish(), Outcome::Matched);
+    assert!(earlier.contains(1, 0, "scroll width"));
+    let mut fields = Fields::default();
+    assert_eq!(
+        capture(16_777_217.).compare(&frames, &mut fields),
+        Outcome::Matched
+    );
+    assert!(fields.contains(1, 0, "scroll width"));
+    let mut fields = Fields::default();
+    assert_eq!(
+        capture(16_777_216.).compare(&frames, &mut fields),
+        Outcome::Differs("#1 scroll width expected 16777216 got 16777217".into())
+    );
+    assert!(!fields.contains(1, 0, "scroll width"));
+}
+
+/// The source check reads a recorded extent through the one comparison,
+/// with the captured getter as the browser's reading of the recording's own
+/// document. A recorded 68.4843978881836 px lies between 68.484375 and
+/// 68.5 px, which read 68 and 69: the pinned browser reads 69, and either is
+/// the recording's. Rounding the recording itself refused 69; 67 and 70 are
+/// neither.
+#[test]
+fn the_source_check_reads_a_recorded_extent_by_the_comparison() {
+    let mut case = RecordedCase::default();
+    case.nodes.push(super::Node::view(1, None, String::new()));
+    let mut edges = [None; 6];
+    edges[4] = Some(68.484_397_888_183_6);
+    case.expected.push((1, edges));
+    for (getter, reads) in [(67., false), (68., true), (69., true), (70., false)] {
+        let capture = Capture {
+            binding: 0,
+            boxes: vec![BoxReading(1, [0.; 4], Some(([0.; 4], [getter, 0.])))],
+        };
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            capture.check_source("source", &case)
+        }));
+        assert_eq!(checked.ok(), reads.then_some((0, 1)), "{getter}");
+    }
 }
 
 #[test]

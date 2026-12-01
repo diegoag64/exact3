@@ -69,19 +69,19 @@ The 701 named rows of `fixture-geometry.tsv` enumerate the incomplete fixture gr
 | Context | Source bar | Copied kernel | Matched | Differs | Unsupported | Partial | Derived | Unit | Departs | Recording |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Block | 209 | 209 | 209 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| Replaced | 889 | 889 | 615 | 36 | 2 | 0 | 0 | 0 | 229 | 7 |
+| Replaced | 889 | 889 | 615 | 33 | 2 | 0 | 0 | 0 | 233 | 6 |
 | Inline text | 12 | 12 | 5 | 0 | 0 | 7 | 0 | 0 | 0 | 0 |
-| Absolute or fixed | 842 | 842 | 300 | 21 | 0 | 488 | 0 | 0 | 33 | 0 |
+| Absolute or fixed | 840 | 840 | 300 | 6 | 0 | 488 | 0 | 0 | 46 | 0 |
 | Sticky | 18 | 18 | 11 | 0 | 0 | 7 | 0 | 0 | 0 | 0 |
-| Columns | 1397 | 1397 | 98 | 492 | 23 | 23 | 0 | 0 | 753 | 8 |
-| Control | 2831 | 2827 | 4 | 336 | 267 | 165 | 1208 | 0 | 839 | 12 |
+| Columns | 1399 | 1399 | 98 | 270 | 23 | 23 | 0 | 0 | 975 | 10 |
+| Control | 2829 | 2825 | 4 | 126 | 267 | 165 | 1208 | 0 | 1049 | 10 |
 | Paint | 23 | 23 | 0 | 0 | 0 | 23 | 0 | 0 | 0 | 0 |
-| Flex | 1092 | 1092 | 744 | 8 | 0 | 318 | 0 | 0 | 22 | 0 |
+| Flex | 1094 | 1094 | 744 | 2 | 0 | 318 | 0 | 0 | 30 | 0 |
 | Grid | 390 | 390 | 172 | 0 | 0 | 217 | 0 | 0 | 1 | 0 |
 
 The pinned browser supplies the missing geometry for 86 block and 611 replaced fixtures. Each text-free document has its own viewport. The reading includes every single-fragment border rectangle (CSSOM View §6) and each scroll container's padding box and integer scroll extents (CSS Overflow 3 §2.2). Native elements keep their tag, natural dimensions and SVG view box. A source popover opens in the top layer. The page checks image decoding, fragment count and client sizes. `fixture-geometry.tsv` binds each reading to its input and the measuring scripts. The original source assertions and the measured fields must both agree. All 209 block documents meet the bar by name. All 615 replaced source fixtures match. The embedded viewport uses its local zoom for pixel lengths, including the pixel terms of calculations and the CSS Images 3 §5.2 default object size. Percentage lengths retain the containing block as their basis. A 400 px width at 1.5 measures 600 px; 100% in the same offer measures 400 px. At 2, the default frame measures 600 × 300 px and a 100 px content width with 10 px start padding measures 220 px. The 229 named browser departures and 45 outstanding names are generated worlds. Of the latter, 36 differ, two refuse and seven compare only to the recording. The per-world controls are in `attribution.tsv`, `departures.tsv` and `clamp-verdicts.tsv`.
 
-For ten generated turns, the far border of a direct child gives an exact positive scroll end. The measured border and the padding box form the lower bound. Clipped content stops at its border. The original integer getter bounds each visible child's propagated content to within half a pixel. An end beyond the port at which the lower and upper bounds coincide distinguishes the recording and solver under CSS Overflow 3 §2.2. The table gives the child that reaches each end. All ten original pinned-face measurements already agreed with the solver on every comparable field. The checked-in square-face control independently reproduces their complete original comparisons. The text advance control compares the original DOM getter at both advances.
+For ten generated turns, the far border of a direct child gives an exact positive scroll end. The measured border and the padding box form the lower bound. Clipped content stops at its border. The original integer getter bounds each visible child's propagated content to within half a pixel. An end beyond the port at which the lower and upper bounds coincide distinguishes the recording and solver under CSS Overflow 3 §2.2. The table gives the child that reaches each end. All ten original pinned-face measurements already agreed with the solver on every comparable field. The checked-in square-face control independently reproduces their complete original comparisons. The text advance control compares the original DOM getter at both advances. Under the scroll-size rule the recording and the solver read the same whole pixel at each of the 40 departing rows whose first field was a measured scroll end; all 40 still depart, at a later field.
 
 | World and mode | Turn | Child | Getter | Scroll end (px) |
 |---|---:|---:|---:|---:|
@@ -125,19 +125,19 @@ All 274 generated replaced modes include a recorded binary32 field that differs 
 
 ### Named replaced departures
 
-All 229 replaced departures have world names of the form `layout_equality/size_cache.rs/{family}/{seed}/{mode}`. Pad the hexadecimal seed to eight digits. Each name identifies its first differing turn and field, browser value, reading and page digest in `departures.tsv`. The same name in `attribution.tsv` gives the whole-page comparison and the independent text-advance control.
+All 233 replaced departures have world names of the form `layout_equality/size_cache.rs/{family}/{seed}/{mode}`. Pad the hexadecimal seed to eight digits. Each name identifies its first differing turn and field, browser value, reading and page digest in `departures.tsv`. The same name in `attribution.tsv` gives the whole-page comparison and the independent text-advance control.
 
 | Family | Mode | Names | Hexadecimal seeds |
 |---|---|---:|---|
-| multicol | baseline and geometry | 124 | 007, 013, 017, 02c, 044, 046, 05d, 05e, 069, 06f, 070, 079, 09d, 09f, 0b0, 0b2, 0b5, 0b9, 0c6, 0c8, 0d3, 0db, 0e1, 0e2, 0e4, 0eb, 0f5, 105, 111, 112, 116, 11f, 120, 122, 126, 134, 14b, 154, 155, 156, 157, 15a, 166, 16b, 174, 176, 17e, 18c, 18d, 199, 19a, 19d, 1a2, 1ab, 1ac, 1af, 1c8, 1c9, 1cc, 1d4, 1f7, 1fa |
+| multicol | baseline and geometry | 126 | 004, 007, 013, 017, 02c, 044, 046, 05d, 05e, 069, 06f, 070, 079, 09d, 09f, 0b0, 0b2, 0b5, 0b9, 0c6, 0c8, 0d3, 0db, 0e1, 0e2, 0e4, 0eb, 0f5, 105, 111, 112, 116, 11f, 120, 122, 126, 134, 14b, 154, 155, 156, 157, 15a, 166, 16b, 174, 176, 17e, 18c, 18d, 199, 19a, 19d, 1a2, 1ab, 1ac, 1af, 1c8, 1c9, 1cc, 1d4, 1f7, 1fa |
 | multicol | baseline | 1 | 04f |
 | multicol | geometry | 2 | 090, 14f |
-| random | baseline and geometry | 100 | 005, 006, 013, 017, 020, 026, 02c, 03e, 041, 044, 053, 05e, 062, 069, 06e, 06f, 091, 094, 09f, 0a2, 0a7, 0b9, 0c8, 0db, 0eb, 0ff, 111, 120, 125, 126, 137, 13b, 151, 154, 157, 15a, 166, 16b, 176, 17d, 189, 19a, 19f, 1a0, 1a2, 1b3, 1bf, 1d9, 1eb, 1fd |
+| random | baseline and geometry | 102 | 005, 006, 013, 014, 017, 020, 026, 02c, 03e, 041, 044, 053, 05e, 062, 069, 06e, 06f, 091, 094, 09f, 0a2, 0a7, 0b9, 0c8, 0db, 0eb, 0ff, 111, 120, 125, 126, 137, 13b, 151, 154, 157, 15a, 166, 16b, 176, 17d, 189, 19a, 19f, 1a0, 1a2, 1b3, 1bf, 1d9, 1eb, 1fd |
 | random | geometry | 2 | 012, 1d4 |
 
 ### Replaced modes below the source bar
 
-Of 889 names, 615 match and 229 have a browser departure at the first differing field. The other 45 comprise the following 36 differences, two refusals and seven recording-only modes.
+Of 889 names, 615 match and 233 have a browser departure at the first differing field. The other 41 are 33 differences, two refusals and six recording-only modes. The scroll-size rule moved the first dispute of seven of them. Both modes of multicol/115 still differ, now at turn 15, box 4 content width (125.203125 against 117.2 px). Both modes of multicol/004 first disputed the root content width at turn 0 (80.8125 against 80.8 px, one whole pixel for both) and now depart at box 5 width (6.40625 against 6.42 px). Both modes of random/014 were recording-only at a content width of 54.015625 against 54 px and now depart at turn 13, box 6 scrollport width (21.09375 against 21.08563232421875 px). random/174 G first disputed the content width of box 10 (76.8125 against 76.8 px) and is now recording-only at box 31 content height on the same turn. The tables below give the first disputes as they were measured before the rule.
 
 For each of the 36 differences, the original pinned-face page disagrees with both candidates. Removing one paragraph limit in the solver is an independent control. The table gives the world, mode, first disputed turn and paragraph of the control. Every original browser comparison in these controls was reproduced with the square-face advance. The field count compares the source assertions on that same turn with and without the limit. The copied comparison requires the integer limit.
 
@@ -191,35 +191,83 @@ question about one node.
 | Context | Source bar | Matched | Differs | Unsupported | Partial | Derived | Unit | Departs | Recording |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Flex at census | 1,092 | 743 | 8 | 1 | 318 | 0 | 0 | 22 | 0 |
-| Flex now | 1,092 | 744 | 8 | 0 | 318 | 0 | 0 | 22 | 0 |
+| Flex now | 1,094 | 744 | 2 | 0 | 318 | 0 | 0 | 30 | 0 |
 | Grid at census | 390 | 172 | 2 | 0 | 216 | 0 | 0 | 0 | 0 |
 | Grid now | 390 | 172 | 0 | 0 | 217 | 0 | 0 | 1 | 0 |
 
-The copied kernel supplies the 30 generated flex reference answers by
+The copied kernel supplies the 32 generated flex reference answers by
 construction. Its browser assertions cover the other 1,062 flex cases and
-all 390 grid cases under the source comparison rules (LLP 1186 E11).
+all 390 grid cases under the source comparison rules (LLP 1186 E11). A
+generated world counts in the context of its first differing turn: both
+modes of `random/00000156` count as flex now and counted as positioned at
+the census.
 All 318 flex and 217 grid partials agree exactly on every recorded edge.
 The source counts these observations even when an enclosing frame or a
 scroll extent was never recorded. The by-name floor requires more evidence
 to count a complete match.
 
-Of the eight flex differences, six first dispute a fractional scroll
-extent. Both candidates give the measured integer in four height cases
-(`8f` geometry, both modes of `9a`, `116` geometry) and two width cases
-(both modes of `152`). Both modes of `1e6` first dispute root content
-width. The browser agrees with the solver there. The integer paragraph
-limit on child 35 keeps one line where the browser lays out two, changing
-its height, its centred position and root content height. In the 50 px
-ratio-item row, the adapter parses the later `max-height:none` as an
-unbounded maximum, clearing the earlier 60 px cap.
-The pinned browser gives the item a width of 120 px for twelve 10 px
-advances and a height of 80 px. Removing the reset gives 60 px in both
-the browser and the solver.
+Of the 318 flex partials, 294 lack every edge of at least one box (368
+boxes), 60 lack a scrollport (61 containers), 52 of those 60 also lack both
+scroll extents, 23 lack single edges of a box whose other edges are
+recorded, and six lack an anonymous item's rectangle. In 225 the root's
+rectangle is all that is missing, and the root's width and height are
+authored in 139 of them. Captured fixtures supply 219 of the partials and
+source assertions 99. Neither recording holds what is missing: a captured
+row stores a border rectangle for each box it lists and nothing else, and
+an assertion stores the numbers it asserts. A re-recording would write
+the root's rectangle beside the others, every edge of each box, each
+scroll container's client rectangle and scroll sizes, and the anonymous
+item's rectangle.
 
-The 22 flex departures agree with the browser throughout the comparable
-fields of the disputed turn. Their first fields are five widths, five
-vertical positions, four content widths, two content heights, two heights,
-two scrollport heights and two horizontal overflow origins. Four of the
+Twenty-four of the 318 lack only scroll fields: one scroll container's
+port and both of its extents, with every box edge recorded. Over all
+contexts 54 partials do (24 flex, 17 positioned, 10 grid, 3 block). The
+scroll-size rule completes none of them. It reads a recorded scroll size,
+and these captured rows hold a border rectangle for each box and neither
+a scroll size nor a client rectangle.
+
+A scroll size is compared as the pinned browser reports it (LLP 1186 E11;
+`The scroll-size rule` below). Six flex documents first disputed a
+fractional scroll extent that the browser reports as one whole pixel for
+the recording and the solver alike. Each now first disputes a frame edge,
+where the browser's reading of the page agrees with the solver on every
+comparable field and not with the recording, so each is a departure:
+`8f` geometry at `#28` y (48.515625 px against the recorded 48.53), both
+modes of `9a` at `#34` height (14.546875 against 14.56), `116` geometry
+at `#35` y (361.671875 against 361.68) and both modes of `152` at `#38` y
+(86.4375 against 86.45). Both modes of `random/00000156` join them from
+the positioned context: their first difference moved from the root's
+scroll width at turn 23 to its scrollport height at turn 31 (364.1875
+against 364.2).
+
+The two flex differences left are both modes of `1e6`, at turn 30. They
+first dispute the root's content width, and there the browser agrees with
+the solver: it reads 81 px for 80.8125 px, and the recording's 78.8 px
+omits the child's translated 2 px border. They are not departures because
+the browser and the solver disagree elsewhere on the page. Child 35 holds
+“platform 2” under an integer line limit of one. The recording and the
+solver keep one line; the browser draws two, which changes the child's
+height, its centred position and the root's content height. That is the
+paragraph contract's difference and not flex's:
+
+| Row for the text engine | Shortest paragraph | Recording and solver | Pinned browser |
+|---|---|---|---|
+| Integer paragraph limit: `random/000001e6`, both modes, turn 30, child 35 | A 20 px-wide block holding “a b” at 16 px with `line-clamp: 1` | One line: 19.2 px recorded, 19.203125 px solved | Two lines, 38.40625 px, with the limit and without it |
+
+`an_integer_line_limit_keeps_one_line_of_two_words` holds the paragraph
+and the first two readings.
+
+A maximum reset to `none` clears the earlier maximum on its axis. In
+`browser_position.tsv/Chrome 151 ratio inline probe text uncapped` a 50 px
+flex row holds a ratio item with `max-height:60px;max-height:none`. The
+pinned browser gives the item a width of 120 px for twelve 10 px advances
+and a height of 80 px. Removing the reset gives 60 px in both the browser
+and the solver. The row matches.
+
+The 30 flex departures agree with the browser throughout the comparable
+fields of the disputed turn. Their first fields are five widths, nine
+vertical positions, four content widths, two content heights, four heights,
+four scrollport heights and two horizontal overflow origins. Four of the
 positions are percentage root margins (both modes of `c7` and `139`).
 Both overflow origins belong to the reversed row in `1e2`. The individual
 fields, rounding windows and text advance controls are in `attribution.tsv`.
@@ -229,10 +277,26 @@ The grid resize assertion compares one track with the binary32 value of
 216.65625, 216.671875 and 216.671875 px. The solver agrees on all four
 border rectangles, so the resize is a recording departure.
 
-Reversing flex share order changes none of the 1,062 source fixtures.
-It changes the turn digest of `random/0000008f/geometry` only among
-the 30 generated flex worlds. Its first disputed scroll height stays
-59.515625 px. The reversed rule fails 85 of 313 flex share controls.
+Free space that does not divide among flexible items goes out in reverse
+CSS order: each share is the space left times the ratio of its weight to
+the weights left, to the nearest unit, so the first item takes what the
+others' rounding leaves (CSS Flexbox 1 §9.7). Reversing that order changes
+none of the 1,062 source fixtures. It changes the turn digest of
+`random/0000008f/geometry` only among the 30 generated flex worlds. Its
+first disputed scroll height stays 59.515625 px. Flex containers inside
+generated worlds of other contexts feel the order too: it changes 290 of
+their rows (208 in columns, 63 in controls, 13 replaced, 6 positioned),
+and no fixture. Shares rounded toward zero change 811 generated rows, four
+of them flex, and no fixture. The reversed rule fails
+85 of 313 flex share controls. The pinned browser forms the ratio first,
+in binary64. A share of exactly half a unit then falls on the side the
+ratio's last bit puts it. Of 361 drawn two-item halves, ten go below. Of
+the 4,096 drawn flex containers (`layout/corpus/README.md`), 982 hold such
+a share: 514 of the 613 built for it and 468 of the 3,483 drawn. The
+recorded replay's rows and turn digests were the same under the exact
+quotient as under the browser's ratio, and are the same again with each
+operand formed in binary64 as the browser forms it; the shares of exactly
+half a unit in the recorded documents were not counted.
 Three equal items sharing 65 layout units measure 21, 22 and 22 in
 source order, including in a right-to-left row. Three equal grid tracks
 at that width measure 21, 22 and 21. The grid solver carries a binary32 residue. The carry can leave a unit unused.
@@ -288,9 +352,10 @@ reductions contain no text.
 | `116` geometry | Block / flex row with top padding 6 px and left padding 4 px / 10 px “platform 2” with top padding 4 px and top margin 48% | 174 | 53 | 173.671875 |
 | `152` both | Block capped at 34 px, left padding 4 px / relative flex box shifted left 4 px with left padding 5 px and “Caltrain” | 82 | 44 | 81.8125 |
 
-The solver gives all four ends. The six complete turns retain their
-integer-getter verdict. The existing fractional-offset browser check
-also sweeps their original pages with the pinned face.
+The solver gives all four ends. Under the scroll-size rule the getter's
+one reading no longer disputes the six turns, and each departs at the
+frame edge named above. The fractional-offset browser check also sweeps
+their original pages with the pinned face.
 
 In both modes of `1e6`, a 14.5 px-wide column with left padding 2 px
 contains “platform 2” with a 2 px left border and an unprefixed line
@@ -301,6 +366,173 @@ Removing the left border then gives 79 px. In the original centred column
 the recording omits the translated border from its 78.799995 px endpoint
 and applies the integer line limit. The width stays disputed after the
 lines return, so it does not qualify for the recording-only class.
+
+## The scroll-size rule
+
+`scrollWidth` and `scrollHeight` report a whole pixel. The pinned browser
+rounds the scroll extent, which it holds in layout units, to the nearest
+pixel with a half going up, and takes no account of where the box is.
+`scroll-getter-controls.tsv` holds the measurement: 184 rows of 129 boxes
+whose extent runs from 59 px to 61 px a sixty-fourth at a time, 23,736
+readings. The rows cover both axes; a box laid out forward and reversed
+(right to left, and a reversed flex column); an extent that is a child's
+overflow of a 20 px port and one that is the port's own size; a scroll
+container without a gutter, one with 15 px classic scrollbars and a box
+with visible overflow; and eight fractional positions of the box. Each
+drawn extent is checked by its client rectangle. Every row reads 59 below
+59.5 px, 60 from 59.5 px and 61 from 60.5 px. A box that is not a scroll
+container has no scrollable overflow above its start edge, so the
+reversed column with visible overflow draws no extent and has no row.
+`stored_scroll_getters_round_a_half_up` replays the rows and refuses five
+other roundings: a half going down (368 readings), a half going to the
+even pixel (184), truncation (11,776), a ceiling (11,408) and the far
+edge snapped at the box's position (5,888). The hourly
+`scroll_extents_at_fractional_offsets` redraws them.
+
+One function compares a scroll size, `scroll_size::judge` in the suite,
+and it gives two separate verdicts, stated in integers. An extent is a
+count *c* of layout units of 1/64 px, and the browser's getter of it is
+⌊(*c* + 32) / 64⌋. A getter reading is an integer. A recording that carries
+a finer extent *w* stands for the layout units around it: on the grid it is
+the count 64*w* and its recorded getter is that count's; off the grid the
+browser, whatever it makes of *w*, holds ⌊64*w*⌋ or ⌊64*w*⌋ + 1 units, and
+when both read the same pixel that pixel is the recorded getter.
+
+1. The scroll verdict holds when the engine's getter equals the recorded
+   getter, compared as integers. Otherwise it differs, below or above.
+   A recording that is its own whole extent holds only when the engine's
+   count of layout units is 64 times the recorded integer.
+2. The field verdict is the protected-field agreement main's check needs,
+   in the recording's own unit: equal integers for a getter reading;
+   binary32 equality for an extent, or for an extent off the grid the
+   layout unit nearest it (`Recording units` below). It alone keeps a
+   field, and it never makes a scroll size agree.
+
+Where ⌊64*w*⌋ + 1 = 64*n* + 32, the two units read *n* and *n* + 1, and
+only the browser's own getter for the recording's document decides. An
+engine reading neither differs. An engine reading one of them leaves the
+field unrecorded (`browser getter unread`) until that getter is stored
+beside the case; a stored getter other than *n* or *n* + 1 decides
+nothing. Neither the recording rounded itself nor its nearest layout unit
+will do: the pinned browser reads 69 for a recorded 68.4843978881836 px,
+whose nearest unit reads 68. The full replay meets 2,765 such fields. Each
+lies behind the first differing field of a turn already differing, so none
+decides a ledger class and none needs a capture. The 115 on first
+differing turns are on pages the attribution measures in the pinned
+browser, which reads every box's getter. The 17 scroll-padding fixtures
+record nothing finer than their scroll sizes and are drawn in whole
+pixels, so a recorded integer is also the extent: the engine's count of
+layout units must equal it times 64, and the binary32 field verdict still
+keeps the field for the ledger. A generated world's scroll sizes and a captured `scrollWidth` or
+`scrollHeight` are scroll sizes. A raw content assertion is not a getter
+reading and compares as any field.
+
+An integer-only reference gives the same two verdicts as the function on
+10,593 pairs, each with five browser readings
+(`the_function_and_the_integer_reference_agree_at_every_boundary`). The
+pairs are every recorded value on the 1/128 px grid, four getter readings
+and four whole recordings, against every engine extent within six layout
+units of the boundary *n* + 0.5 and the four whole pixels around it that
+a layout unit holds (a getter judged as an extent, as the source check
+and a departure's getter reading judge it). They take 19 values of *n*: −3 to 4, 250, 65,535,
+65,536, 131,071, 131,072, 262,143, 262,144, 16,777,215, 16,777,216,
+16,777,217 and 33,554,431, the largest boundary a layout unit holds. A
+scroll extent is never negative, since the browser and the engine floor it
+at the padding box; the negative boundaries hold the arithmetic below zero.
+The enumeration refuses five earlier rules: a whole recording agreeing
+by its getter and binary32, a recording-unit bit standing in for the
+getter, getter integers compared in binary32, an off-grid recording
+rounded as if the browser held it and a half going to the even pixel
+(`the_enumeration_refuses_each_earlier_rule`).
+`the_named_edges_take_both_verdicts_apart` names the five holes earlier
+rules left:
+
+- an exact half, which goes up;
+- 250.25 px against a whole-pixel fixture's 250, one getter and no field;
+- 262,144.5 against 262,144.484375 px, one binary32 value and two getters;
+- the off-grid midpoint 250.4921875 px, whose neighbours 250.484375 and
+  250.5 px both earn the recording unit and read 250 and 251;
+- the getter readings 16,777,216 and 16,777,217, one binary32 value.
+
+Ten places outside the function class or compare a scroll extent, and
+each asks it: the engine judge (a recorded extent, or a whole-pixel
+fixture's own extent), the column judge (fragment extents summed in
+layout units in an `i64`; a sum beyond a layout unit's range is a stated
+difference), the supplementary fixture's judge and its source check (a
+recorded extent against the captured getter, as the browser's reading of
+the recording's document), the departures' getter reading and exact
+scroll end (the field verdict and the scroll verdict both), the
+attribution's scroll-end controls (a child's border end, signed offsets
+and a word's end) and the clamp evidence's earlier difference. No judge
+converts a getter integer to floating point. `judge` requires its caller's
+`Site`, and `every_place_that_compares_a_scroll_extent_is_named` holds a
+table of the ten to the sources: each site is passed exactly once, in the
+file and function its row names, every site passed is a row, and each
+place's own path refuses its seed pair. It reads the sources for
+`Site::`, so a comparison written without calling `scroll_size` is beyond
+it.
+Against the ledger before it, the first rule cost no match and no
+protected field. The integer rule moves no class, no first difference and
+no protected field. It changes the outcome of 56 turns after a first
+difference in 23 rows: 42 differ at a later field, 10 unit turns and 4
+partial ones name an unread getter. Those rows' turn digests and 13
+clamp-verdict digests change, with the same cause turns. Fourteen
+`attribution.tsv` rows lose a whole-pixel disagreement with the recording
+that the browser's getter, one of the recording's two readings, cannot
+make.
+
+| Context | Matched | Differs | Unsupported | Partial | Derived | Unit | Departs | Recording |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Columns before | 98 | 492 | 23 | 23 | 0 | 0 | 753 | 8 |
+| Columns after | 98 | 270 | 23 | 23 | 0 | 0 | 975 | 10 |
+| Controls before | 4 | 336 | 267 | 165 | 1,208 | 0 | 839 | 12 |
+| Controls after | 4 | 126 | 267 | 165 | 1,208 | 0 | 1,049 | 10 |
+| Flex before | 744 | 8 | 0 | 318 | 0 | 0 | 22 | 0 |
+| Flex after | 744 | 2 | 0 | 318 | 0 | 0 | 30 | 0 |
+| Positioned before | 300 | 21 | 0 | 488 | 0 | 0 | 33 | 0 |
+| Positioned after | 300 | 6 | 0 | 488 | 0 | 0 | 46 | 0 |
+| Replaced before | 615 | 36 | 2 | 0 | 0 | 0 | 229 | 7 |
+| Replaced after | 615 | 33 | 2 | 0 | 0 | 0 | 233 | 6 |
+| Block, both | 209 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Grid, both | 172 | 0 | 0 | 217 | 0 | 0 | 1 | 0 |
+| Inline, both | 5 | 0 | 0 | 7 | 0 | 0 | 0 | 0 |
+| Sticky, both | 11 | 0 | 0 | 7 | 0 | 0 | 0 | 0 |
+| Other, both | 0 | 0 | 0 | 23 | 0 | 0 | 0 | 0 |
+| All before | 2,158 | 893 | 292 | 1,248 | 1,208 | 0 | 1,877 | 27 |
+| All after | 2,158 | 437 | 292 | 1,248 | 1,208 | 0 | 2,334 | 26 |
+
+The rule moved the first difference of 600 generated rows. Each was
+measured again by the pinned browser at its new first turn, and
+`attribution.tsv` holds the field it now disputes and the browser's
+reading of that field. 455 differences and two recording-only comparisons
+now depart: the browser agrees with the solver on every comparable field
+and reads the solver's value at the new first field. The 40 departures
+whose first field was a measured scroll end depart at a later field. 94
+differences and two recording-only comparisons now differ at a later
+field, three differences are recording-only comparisons and four
+recording-only comparisons stay so at a later field.
+
+Of the 96 new differences, both modes of multicol/115 first differ at
+turn 15, box 4 content width (125.203125 against 117.2 px). The other 94
+were measured as `neither` at their old first field, or are the two
+recording-only comparisons. Their new first fields are 19 widths, 17
+content widths, 13 vertical positions, 10 scrollport widths, 9 heights, 8
+horizontal positions, 8 scrollport heights, 7 horizontal overflow origins
+and 3 content heights. In 89 the box where the browser and the solver
+first disagree holds a paragraph under an integer line limit; in four it
+sits in or holds columns, and in one it holds flex text.
+
+Removing every integer line limit from the document reconciles the solver
+with the browser's reading on every comparable field in 81 of those 94, so
+the text engine's row above is their cause. In the other 13 a disagreement
+remains: a flex child's content height in six, a divided box's fragment
+count in two, a positioned box's overflow origin in two, and a positioned
+box's content height, a flex child's vertical position and a block child's
+content height in one each. `limit_removal_against_the_browser` prints the
+control for every differing generated case. Of 433, the removal reconciles
+301, leaves fewer disagreements in 22 and as many in 80, and in six the
+solver refuses the document without its limits; 22 hold no limit, and in
+two the browser agrees with the solver as the document stands.
 
 ## Reference dispute
 
@@ -341,22 +573,21 @@ A departure attributes the first difference. On the first differing turn the pin
 
 | First differing turn | Rows |
 |---|---:|
-| `departs` | 1876 |
-| `neither` | 432 |
-| `unattributable` | 457 |
+| `departs` | 2333 |
+| `neither` | 431 |
+| `unattributable` | 2 |
 
-Of 2765 generated rows, 2743 contain a measured disagreement with the recording.
+Of 2766 generated rows, 2764 contain a measured disagreement with the recording.
 
 | Why the first field is unattributable | Rows |
 |---|---:|
 | a box with no client rectangle, whose position the page does not read | 2 |
-| both values of the differing scroll size fall in the browser's whole-pixel window | 455 |
 
-Each world contributes one row per generator mode that departs. The 958 departing worlds include 322 with a first difference of at least 1 px.
+Each world contributes one row per generator mode that departs. The 1175 departing worlds include 363 with a first difference of at least 1 px.
 
-The first difference is at most 1/64 px in 1166 departure rows, over 1/64 and under 1 px in 107, 1 to under 4 px in 146, 4 to under 16 px in 118, and at least 16 px in 325. In 14 departure rows the first difference is a rectangle count. In 483 rows every measured disagreement is at most 1/64 px. In 397 a first difference that small accompanies another measured disagreement of at least 16 px. In 182 unattributable rows the solver agrees throughout and another measured field differs from the recording by at least 16 px.
+The first difference is at most 1/64 px in 1517 departure rows, over 1/64 and under 1 px in 142, 1 to under 4 px in 166, 4 to under 16 px in 129, and at least 16 px in 365. In 14 departure rows the first difference is a rectangle count. In 624 rows every measured disagreement is at most 1/64 px. In 513 a first difference that small accompanies another measured disagreement of at least 16 px. In 0 unattributable rows the solver agrees throughout and another measured field differs from the recording by at least 16 px.
 
-Of the departure rows, 1632 use modelled advances for visible text and 1549 change class when the advance changes from 0.6em to 1em. The recording engine makes columns only for views and text and lays out text as a leaf regardless of its flex properties. The first differing node is text in 309 departure rows (277 with flex properties, including 191 with `display:flex`), a block scroll view declaring columns in 30, and another block excluded from columns in 0.
+Of the departure rows, 2053 use modelled advances for visible text and 1954 change class when the advance changes from 0.6em to 1em. The recording engine makes columns only for views and text and lays out text as a leaf regardless of its flex properties. The first differing node is text in 474 departure rows (419 with flex properties, including 291 with `display:flex`), a block scroll view declaring columns in 31, and another block excluded from columns in 4.
 
 The pinned browser’s element scroll getters round the extent itself to a whole pixel. A difference in the rounded extents distinguishes the candidates at any box offset.
 
@@ -574,13 +805,13 @@ A sticky box publishes its in-flow fragment. Its host can request the accepted l
   The integer product property is compared against the recording's paragraph
   measurements. A measured browser departure keeps its verdict. To judge a
   difference by the recording alone, removing one limit must restore a line
-  on that turn. The disputed field on the named node must change when those lines return. All 27 recording-only cases differ on that field. Intrinsic width uses the kept lines in shrink-to-fit,
+  on that turn. The disputed field on the named node must change when those lines return. All 26 recording-only cases differ on that field. Intrinsic width uses the kept lines in shrink-to-fit,
   floating, positioned and flex-row controls. The browser fairness sample
   excludes turns on which the paragraph actually loses a line.
 - The browser admission check covers 40,518 formerly refused turns across 2,344 stored cases and checks an additional observation for selected worlds. The solvers publish 2,071 turns. Of these, 476 agree on all fields, 1,237 have an unmeasured field, 146 publish known geometry defects and 212 provide partial paragraph evidence. The other 38,447 refuse before publication. The 314 whole-world cases bring the complete agreement count to 480. Of 1,036 observations with divided boxes, 210 disagree on a rectangle count or coordinate.
 - A supplied-font button lays out nested block, flex and grid labels at automatic and definite sizes. The 360 controls include inline-block and shrink-to-fit outer boxes. The solver refuses compound labels whose percentage or scrolling context needs an independent offer.
 - Supplied-font reset buttons lay out auto-sized compound labels in block, flex and grid contexts. A definite in-flow, non-scrolling button in block flow can also lay out a label with definite dimensions. Percentage-height nested buttons inside a flex or grid button in fragmented flow, and column buttons in fragmented or item contexts retain named refusals. Hidden controls contribute no client rectangles. The replay compares the visible boxes in those documents. A reset button takes its content font from the host. Generated documents supply the inherited 0.6em advance and a 1.2em line height. Two recorded text controls supply their own measurer’s advance. Their observed edges agree and other edges remain unrecorded. Block buttons centre content that fits, flex and grid buttons keep their formatting contexts, and a column button fits its outer track widths. A native button with an unknown control font still refuses text and inline struts by `button-text-font`.
-- Clearing the limit in the recording engine and in the solver changes the originally disputed width in four of the 44 width cases. Both changes differ by at most one layout unit. In the other 40 neither width changes. Of five own-height cases two have zero change and three have unequal changes. Of 39 other-geometry cases 20 have zero change in both, seven equal nonzero changes, ten unequal changes and two a solver-only change. Of the 27 recording-only cases, six have unequal width changes. The other 21 concern changes to other geometry. Seven changes agree and 14 differ.
+- Clearing the limit in the recording engine and in the solver changes the originally disputed width in four of the 44 width cases. Both changes differ by at most one layout unit. In the other 40 neither width changes. Of five own-height cases two have zero change and three have unequal changes. Of 39 other-geometry cases 20 have zero change in both, seven equal nonzero changes, ten unequal changes and two a solver-only change. Of the 26 recording-only cases, four have unequal width changes and four unequal changes of the paragraph's own height. The other 18 concern changes to other geometry. Seven changes agree and 11 differ.
 - **Departures** are written by the browser's attribution (below).
 - Grid line names, area names and their implicit lines lower to numeric
   placement. The 195 recorded `justify-items-from-style` cases are laid out

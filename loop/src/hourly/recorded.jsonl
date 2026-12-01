@@ -1160,6 +1160,8 @@
 {"command":"cargo test -p exact-partition-writer -- --ignored the_writers_work_is_bounded_and_equal_at_1000_and_8000_rows the_writers_work_on_the_native_store_is_bounded_and_equal the_workers_work_is_bounded_and_equal_at_1000_and_8000_rows untended_store a_bulk_edit_refused_busy seeded_a_bulk_edit_answered_busy","seconds":60.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --release --manifest-path game/Cargo.toml -p exact-game-starter-2d","seconds":5.555,"build_seconds":0.0,"evidence":"measured"}
 {"command":"cargo test -p exact-sync-transport","seconds":0.200,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --locked -p exact-layout-flex --test share_edges -- --include-ignored --nocapture","seconds":0.775,"build_seconds":0.236,"evidence":"measured"}
+{"command":"cargo test --locked -p exact-layout-corpus --test flex_draw_removals -- --ignored --nocapture","seconds":203.729,"build_seconds":0.233,"evidence":"measured"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-rigid-source","seconds":1.07,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-3d --test material_maps each_material_fault_is_refused_by_the_processor -- --ignored --exact","seconds":1.66,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --release --manifest-path game/Cargo.toml -p exact-game-physics-2d -p exact-game-physics-3d --test source_ground","seconds":1.995,"build_seconds":0.0,"evidence":"apportioned"}

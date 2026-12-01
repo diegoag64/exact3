@@ -622,6 +622,36 @@ fn generated_scroll_extent_uses_the_padding_edge_origin() {
     );
 }
 
+/// A recorded scroll size agrees with every extent the browser's getter
+/// reports as the same whole pixel, a half going up. Seeds: the extents one
+/// unit outside each end of that pixel differ, and so does a frame edge one
+/// unit away.
+#[test]
+fn a_scroll_size_compares_as_the_browser_reports_it() {
+    let k = sized_kernel(20., Dimension::Points(20.), Some((50., 30.)));
+    let mut case = kernel_case(&k);
+    case.expected = kernel_frames(&k, &case.nodes);
+    for (recorded, agrees) in [
+        (49.484375, false),
+        (49.5, true),
+        (50.484375, true),
+        (50.5, false),
+    ] {
+        case.expected[0].1[4] = Some(recorded);
+        assert_eq!(evaluate(&case) == Outcome::Matched, agrees, "{recorded}");
+    }
+    assert_eq!(
+        evaluate(&case),
+        Outcome::Differs("#1 content-width expected 50.5 got 50".into())
+    );
+    case.expected[0].1[4] = Some(50.484375);
+    case.expected[0].1[2] = Some(23.015625);
+    assert_eq!(
+        evaluate(&case),
+        Outcome::Differs("#1 width expected 23.015625 got 23".into())
+    );
+}
+
 #[test]
 fn generated_reference_keeps_its_raw_empty_extent_and_authored_percent() {
     let mut k = sized_kernel(20., Dimension::Points(20.), None);
@@ -896,6 +926,55 @@ fn print_world_turn() {
     );
     let page = super::departures::page(&case);
     println!("page {:016x} {page}", super::departures::digest(&page));
+}
+
+/// The shortest paragraph that shows the integer line limit: two words in a
+/// box that holds one a line. The recording and the solver keep the first
+/// line. The pinned browser draws both, 38.40625 px, with the limit and
+/// without it; which of the two a paragraph follows is the paragraph
+/// contract's to say (`AWAITED.md`, `random/000001e6`).
+#[test]
+fn an_integer_line_limit_keeps_one_line_of_two_words() {
+    let mut style = StyleProps::default();
+    style.display = Display::Block;
+    style.width = Dimension::Points(20.);
+    style.line_clamp = 1;
+    for id in [StyleId::Display, StyleId::Width, StyleId::LineClamp] {
+        style.mask.set(id);
+    }
+    let mut k = Kernel::with_monospace();
+    k.apply(
+        0,
+        0,
+        &[
+            Op::CreateView {
+                id: 1,
+                node_type: NodeType::Text,
+            },
+            Op::SetStyle {
+                id: 1,
+                patch: Box::new(style),
+            },
+            Op::SetProp {
+                id: 1,
+                prop: PropId::Text,
+                value: "a b".into(),
+            },
+            Op::AttachRoot { id: 1 },
+        ],
+    )
+    .unwrap();
+    let mut case = kernel_case(&k);
+    case.expected = kernel_frames(&k, &case.nodes);
+    assert_eq!(
+        evaluate(&case),
+        Outcome::Unit("#1 height expected 19.200000762939453 got 19.203125".into())
+    );
+    case.nodes[0].css = case.nodes[0].css.replace(";line-clamp:1", "");
+    assert_eq!(
+        evaluate(&case),
+        Outcome::Differs("#1 height expected 19.200000762939453 got 38.40625".into())
+    );
 }
 
 #[test]

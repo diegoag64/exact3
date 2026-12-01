@@ -357,6 +357,7 @@ fn publish_hidden_rows(
 use super::agreements::{
     Field, Fields, Judge, EDGES as GEOMETRY_FIELDS, ITEM as ITEM_EDGES, PORT as SCROLL_FIELDS,
 };
+use super::scroll_size::{self, Recorded, Site};
 
 fn geometry(arena: &FragmentArena, f: &Fragment, x: f64, y: f64, read_line: bool) -> Geometry {
     let first_line_y = f.lines.filter(|_| read_line).and_then(|id| {
@@ -1238,6 +1239,7 @@ pub(super) fn compare_fields(
     fields: &mut Fields,
 ) -> Outcome {
     let mut judge = Judge::new(fields);
+    let mut unread = Vec::new();
     if let Some(id) = frames.absent_scroll {
         judge.difference = Some(format!(
             "#{id} scroll container published no scroll geometry"
@@ -1272,6 +1274,10 @@ pub(super) fn compare_fields(
                 judge.compare(case.rule, *id, 0, edge, want, Some(got));
             }
         }
+        // A recorded scroll size is one the browser's getter reports; a raw
+        // content assertion is not.
+        let scroll_size =
+            (case.scroll_sizes || case.kernel_publication) && !case.raw_content.contains(id);
         for (i, edge) in GEOMETRY_FIELDS.into_iter().enumerate() {
             let Some(want) = expected[i] else { continue };
             let mut origin = 0.;
@@ -1291,6 +1297,25 @@ pub(super) fn compare_fields(
                 .nodes
                 .get(id)
                 .map(|r| r.edges[i] - origin + if i == 0 { shift } else { 0. });
+            if let Some(extent) = got.filter(|_| i >= 4 && scroll_size) {
+                // One comparison gives both verdicts (`scroll_size`). A
+                // fixture that records nothing finer than its scroll sizes
+                // is drawn in whole pixels: its recorded integer is its
+                // extent, in layout units exactly.
+                let count = scroll_size::units(extent).expect("an engine extent is on the grid");
+                let recorded = if case.scroll_sizes {
+                    assert_eq!(want.fract(), 0., "#{id} {edge}: a whole-pixel extent");
+                    Recorded::Whole(want as i64)
+                } else {
+                    Recorded::Extent(want)
+                };
+                let verdicts = scroll_size::judge(Site::EngineExtent, recorded, count, None);
+                let difference = || format!("#{id} {edge} expected {want} got {extent}");
+                if !judge.scroll((*id, 0, edge), verdicts, difference) {
+                    unread.push((*id, format!("#{id} {edge} (browser getter unread)")));
+                }
+                continue;
+            }
             judge.compare(case.rule, *id, 0, edge, want, got);
         }
     }
@@ -1315,8 +1340,15 @@ pub(super) fn compare_fields(
     }
     let unit = judge.unit;
     let recorded: HashMap<_, _> = expected.iter().map(|(id, edges)| (*id, edges)).collect();
-    let mut missing = Vec::new();
-    let mut missing_count = 0;
+    // A scroll size whose recording does not fix its getter is unrecorded
+    // until the browser's reading of it is stored.
+    // A scroll container's extents are already among the fields possible.
+    let unread_beside = unread
+        .iter()
+        .filter(|(id, _)| !frames.nodes.get(id).is_some_and(|g| g.scroll.is_some()))
+        .count();
+    let mut missing_count = unread.len();
+    let mut missing: Vec<_> = unread.into_iter().map(|(_, field)| field).collect();
     let mut scroll_possible = 0;
     let mut raw_fields = 0;
     for node in &case.nodes {
@@ -1373,8 +1405,10 @@ pub(super) fn compare_fields(
     } else if missing.is_empty() {
         Outcome::Matched
     } else {
-        let possible =
-            4 * (case.nodes.len() + frames.anonymous.len()) + scroll_possible + raw_fields;
+        let possible = 4 * (case.nodes.len() + frames.anonymous.len())
+            + scroll_possible
+            + raw_fields
+            + unread_beside;
         // A recording unit beside unrecorded edges stays partial.
         let unit = unit.map_or(String::new(), |detail| format!("; recording unit {detail}"));
         Outcome::Partial(format!(

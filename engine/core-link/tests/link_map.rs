@@ -1081,7 +1081,8 @@ fn the_conditional_product_with_kept_rows_is_refused() {
 
 /// The state product with one function of the solvers' interface its plan does not
 /// use, the hash of a block's lines. No family names it: the product's own bound on
-/// the interface refuses it, and nothing else does.
+/// the interface refuses it, and nothing else does. The seed's bytes lie under the
+/// interface's shared bound, so that bound alone would pass it.
 #[test]
 #[ignore = "builds a release product; the hourly row runs it"]
 fn the_state_product_with_an_unused_layout_function_is_refused() {
@@ -1094,6 +1095,9 @@ fn the_state_product_with_an_unused_layout_function_is_refused() {
         refused[0],
         format!("state holds {bytes} B of exact_layout, over its bound 204118 B")
     );
+    let interface = FAMILIES.iter().find(|f| f.path == ["exact_layout"]);
+    let shared = interface.and_then(|f| f.bound).unwrap();
+    assert!(bytes <= shared, "{bytes} B over the shared {shared} B");
 }
 
 /// The state product with the scroll view's clip lowering linked in: the same

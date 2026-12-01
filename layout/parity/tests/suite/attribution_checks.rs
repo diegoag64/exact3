@@ -6,6 +6,8 @@ use super::{departures, document, ledger_path, Case, Outcome};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
+#[path = "scroll_getters.rs"]
+mod getters;
 #[path = "attribution_summary.rs"]
 mod summary;
 
@@ -296,6 +298,7 @@ fn scroll_extents_at_fractional_offsets() {
         assert_eq!(snapped_size(f, size), snapped, "{size}");
     }
     flex_overflow_endpoints(&mut browser);
+    getters::sweep(&mut browser);
 }
 
 /// These boxes overflow on the positive side, beyond their own ports.
@@ -465,6 +468,65 @@ fn flex_item_preferred_size_in_the_recorded_document() {
     let solved = super::engine::solved(&d.case).unwrap();
     assert_eq!(measured[0][&1].scroll[0], 364.);
     assert_eq!(solved.nodes[&1].0[4].round(), measured[0][&1].scroll[0]);
+}
+
+/// An instrument. For each differing generated case, the solver's
+/// disagreements with the pinned browser's reading of the first differing
+/// turn, as the document stands and with every integer line limit removed
+/// from it; then the count of each outcome. A case the removal reconciles
+/// differs because the solver keeps the recording's limit and the browser
+/// draws every line (`AWAITED.md`, the text engine's row).
+#[test]
+#[ignore = "an instrument: requires the pinned browser and font"]
+fn limit_removal_against_the_browser() {
+    let drawn = attribution::differing_turns(&["differs"]);
+    let mut browser = attribution::Browser::start().unwrap();
+    let mut outcomes: BTreeMap<&str, usize> = BTreeMap::new();
+    for chunk in drawn.chunks(64) {
+        let pages: Vec<String> = chunk.iter().map(|d| d.page.clone()).collect();
+        for (d, page) in chunk.iter().zip(browser.measure(&pages).unwrap()) {
+            let order: Vec<u32> = d.case.nodes.iter().map(|n| n.id).collect();
+            let read = |case: &Case| {
+                let solved = super::engine::solved(case).ok()?;
+                let values = attribution::solver_values(&solved);
+                let scrollers = &solved.scrollers;
+                Some(
+                    attribution::compare(&order, &page, &values, scrollers, Side::Solver, "solver")
+                        .disagreements,
+                )
+            };
+            let with = read(&d.case);
+            let mut free = attribution::clone_case(&d.case);
+            let mut limits = 0;
+            for n in &mut free.nodes {
+                let kept: Vec<&str> = n
+                    .css
+                    .split(';')
+                    .filter(|d| !d.starts_with("line-clamp:") || *d == "line-clamp:0")
+                    .collect();
+                limits += n.css.split(';').count() - kept.len();
+                n.css = kept.join(";");
+            }
+            let without = read(&free);
+            let count = |read: &Option<Vec<String>>| read.as_ref().map(Vec::len);
+            let outcome = match (count(&with), count(&without)) {
+                (Some(0), _) => "the browser agrees with the solver as the document stands",
+                _ if limits == 0 => "no limit in the document",
+                (_, Some(0)) => "reconciled by removing the limits",
+                (_, None) => "refused without the limits",
+                (Some(a), Some(b)) if b < a => "fewer disagreements without the limits",
+                _ => "as many disagreements without the limits",
+            };
+            *outcomes.entry(outcome).or_default() += 1;
+            let first = without.as_ref().and_then(|list| list.first());
+            println!(
+                "{}\t{limits} limits\t{outcome}\t{}",
+                d.id,
+                first.map_or("-".into(), |f| attribution::cluster(&free, f))
+            );
+        }
+    }
+    println!("limit removal over {} cases: {outcomes:?}", drawn.len());
 }
 
 /// The stored attribution, departures and ledger agree both ways and the
@@ -766,7 +828,9 @@ fn attribution_compares_each_side_as_the_browser_reads_it() {
         .disagreements
     };
     let empty: Vec<String> = Vec::new();
-    assert_eq!(check(7.953125, 8.49, 0., Side::Solver), empty);
+    // A solver extent is a count of layout units; the getter reads 8 below
+    // 8.5 px.
+    assert_eq!(check(7.953125, 8.484375, 0., Side::Solver), empty);
     assert_eq!(check(7.953125, 7.5, 0., Side::Solver), empty);
     assert_eq!(check(7.96, 8., 0., Side::Recording), empty);
     assert_eq!(

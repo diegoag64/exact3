@@ -2549,6 +2549,7 @@ grow = [
     [3, "Share ordered glyph validation with a resumable line reshape."],
     [131, "Line records carry glyphless intervals and selection extents, and an interned value is keyed by the hash it was offered under, its lines hashed a glyph and a line at a time."],
     [63, "The job's bookmarks are a table made where a solver keeps a finished layout, so a product whose solvers keep none links none of it."],
+    [-4, "The overlay is the sole lookup of a job's bookmark table. 9,841 to 9,837 counted lines."],
 ]
 
 # Seeded refusals are kept as tests.
@@ -2569,9 +2570,15 @@ grow = [
 [[piece]]
 path = "layout/flex"
 check = "cargo test -p exact-layout-flex"
-seeded = "cargo test -p exact-layout-flex --tests -- --exact equality_refuses_dropped_maximum_and_indefinite_stretch intrinsic_ratio_seed_refuses_the_missing_transfer intrinsic_ratio_seed_refuses_a_lost_content_floor ratio_width_seed_refuses_stretch_to_the_whole_offer definite_width_ratio_seed_refuses_losing_the_content_floor static_position_seed_refuses_centering_only_the_border_box relative_inset_seed_refuses_the_unshifted_geometry questions::zero_basis_seed_refuses_the_content_minimum_of_a_nonempty_item questions::column_text_seed_refuses_the_offered_width_in_place_of_fit_content questions::column_text_work_seed_refuses_a_repeated_intrinsic_question"
+seeded = "cargo test -p exact-layout-flex --tests -- --exact equality_refuses_dropped_maximum_and_indefinite_stretch intrinsic_ratio_seed_refuses_the_missing_transfer intrinsic_ratio_seed_refuses_a_lost_content_floor ratio_width_seed_refuses_stretch_to_the_whole_offer definite_width_ratio_seed_refuses_losing_the_content_floor static_position_seed_refuses_centering_only_the_border_box relative_inset_seed_refuses_the_unshifted_geometry questions::zero_basis_seed_refuses_the_content_minimum_of_a_nonempty_item questions::column_text_seed_refuses_the_offered_width_in_place_of_fit_content questions::column_text_work_seed_refuses_a_repeated_intrinsic_question an_edge_size_moved_one_unit_is_refused distribution::tests::non_finite_factors_are_held_alike_in_both_writings"
 interface = "layout/flex/src/lib.rs"
 ceiling = 2500
+grow = [
+    [-15, "A share is the binary64 product the pinned browser forms, and the exact quotient's wide division is deleted. 2,691 to 2,676 counted lines."],
+    [14, "Each operand of a share is the binary64 value the pinned browser forms: an unbounded factor, a product for a shrink weight, and the weights left added in CSS order through each item. 2,676 to 2,690 counted lines."],
+    [79, "The share_edges example reads the edge table through both paths on each target it is built for. 2,690 to 2,769 counted lines."],
+    [36, "The batch reference holds a factor by its own reading and bounds its rounds, with a seed that widens an infinite factor. 3,075 to 3,111 counted lines."],
+]
 # Awaited: content-height probes and definiteness for aspect-ratio items shared with block and grid.
 # Awaited: a standalone flex root needs to consume its absolute descendants when no ancestor solver receives their containing block.
 # Awaited: preserve cyclic percentage and min-content bases in wrapping flex items and intrinsic wrapped columns.
@@ -2579,6 +2586,7 @@ ceiling = 2500
 # Awaited: compare scroll extents, host blocks, replaced and control metrics, sticky, fragmentation and paint order when admitted by the ledger.
 
 # Seeded refusals are kept as tests.
+
 [[piece]]
 path = "layout/grid"
 check = "cargo test -p exact-layout-grid"
@@ -2645,10 +2653,11 @@ ceiling = 300
 [[piece]]
 path = "layout/parity"
 check = "cargo test --release -p exact-layout-parity --test parity recorded_geometry_full"
-seeded = "cargo test --release -p exact-layout-parity --test parity -- --exact comparison_refuses_an_offset engine::tests::cross_axis_seed_exposes_missing_capture engine::measured_checkbox_uses_the_reported_content_size engine::two_sizes_of_one_face_reach_the_shaping_host_separately engine::a_native_fields_baseline_follows_the_height_it_is_given engine::a_measured_block_after_a_float_is_laid_out"
+seeded = "cargo test --release -p exact-layout-parity --test parity -- --exact comparison_refuses_an_offset engine::tests::cross_axis_seed_exposes_missing_capture engine::measured_checkbox_uses_the_reported_content_size engine::two_sizes_of_one_face_reach_the_shaping_host_separately engine::a_native_fields_baseline_follows_the_height_it_is_given engine::a_measured_block_after_a_float_is_laid_out corpus::a_scroll_only_fixture_compares_the_extent_itself engine::cases::two_getter_readings_differ_whatever_single_precision_makes_of_them"
 interface = "layout/api/src/style.rs"
 ceiling = 75
 grow = []
+
 [[piece]]
 path = "engine/core/src/vm"
 # The slot identity target runs in core-hourly.
@@ -2986,6 +2995,9 @@ interface = "layout/corpus/README.md"
 ceiling = 4641
 grow = [
     [1624, "The drawn paragraphs replay from their captures, and the paragraph edge controls compare discretionary ink and line records."],
+    [501, "The drawn flex containers replay from their captures, through the product's flex factory and the general path. 27,170 to 27,671 counted lines."],
+    [352, "The flex draw captures containers at the edges of the browser's arithmetic, reads each corner past single precision, requires a whole capture and writes the edge table. 27,671 to 28,023 counted lines."],
+    [54, "The reader reports each flex path's lines from the counter a build with debug assertions has, the draw reads the stack set through it, and the half count applies the limit below one. 28,923 to 28,977 counted Rust and script lines."],
 ]
 
 [[piece]]

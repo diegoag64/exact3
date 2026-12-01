@@ -1,5 +1,6 @@
 //! Exact and recording-unit agreements in source fields. Each turn keeps one mask per box and
 //! record index. Repeated turns share the preceding observation.
+use super::scroll_size::{self, Scroll, Verdicts};
 use super::{ComparisonRule, Outcome};
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -330,6 +331,34 @@ impl<'a> Judge<'a> {
                 });
             }
         }
+    }
+
+    /// A scroll size, by its two verdicts: the scroll verdict alone decides
+    /// agreement and the field verdict alone keeps the field. Returns false
+    /// when the scroll verdict waits on a browser reading.
+    pub fn scroll(
+        &mut self,
+        (id, index, field): (u32, usize, Field),
+        verdicts: Verdicts,
+        difference: impl FnOnce() -> String,
+    ) -> bool {
+        match verdicts.field {
+            scroll_size::Field::Exact => self.fields.keep(id, index, field),
+            scroll_size::Field::Unit => self.fields.keep_unit(id, index, field),
+            scroll_size::Field::None => (),
+        }
+        match verdicts.scroll {
+            Scroll::Agrees => {
+                if verdicts.field == scroll_size::Field::Unit && self.difference.is_none() {
+                    self.unit.get_or_insert_with(difference);
+                }
+            }
+            Scroll::Unread => return false,
+            _ => {
+                self.difference.get_or_insert_with(difference);
+            }
+        }
+        true
     }
 
     pub fn finish(self) -> Outcome {

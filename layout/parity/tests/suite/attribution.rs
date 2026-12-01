@@ -6,7 +6,8 @@
 //! the solver and not the recording, `solver` when it agrees with the
 //! recording and not the solver, `neither` when it agrees with neither, and
 //! `unattributable` when the page cannot tell them apart. The browser's
-//! scroll getters round the extent. A box with no client rectangle (`display: none`) agrees with
+//! scroll getters round the extent to a whole pixel, a half going up, and the
+//! ledger compares a scroll size the same way. A box with no client rectangle (`display: none`) agrees with
 //! a zero size anywhere. `attribution.tsv` stores a row a case with the
 //! page's digest; the replay refuses a row whose page or difference changed.
 pub use super::departures::{reads, Reading, Side};
@@ -950,8 +951,8 @@ pub(super) fn distinguish_extent(
     reason: String,
 ) -> bool {
     let (recorded, solver) = values(d.difference.as_deref().unwrap()).expect("a compared extent");
-    if reads(extent, solver, reading, Side::Solver)
-        && !reads(extent, recorded, reading, Side::Recording)
+    if departures::reads_extent(extent, solver, reading, Side::Solver)
+        && !departures::reads_extent(extent, recorded, reading, Side::Recording)
     {
         result.reason = reason;
         result.field = Some((extent, reading));

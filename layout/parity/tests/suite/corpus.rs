@@ -612,6 +612,30 @@ fn captured_scroll_padding_compares_both_axes() {
     assert_eq!(count, 17);
 }
 
+/// A fixture that records nothing finer than its scroll sizes has
+/// whole-pixel geometry, so its extent is the recorded integer itself, not
+/// any extent the getter reports as that pixel. Seed: the grandchild a
+/// quarter pixel further past the padding edge gives an extent of 250.25 px,
+/// which the getter reports as the recorded 250.
+#[test]
+fn a_scroll_only_fixture_compares_the_extent_itself() {
+    let line = include_str!("../../cases/browser_scroll_padding.cases")
+        .lines()
+        .find(|line| line.contains("a grandchild 30 past the padding edge"))
+        .unwrap();
+    let mut case = rust_case(line);
+    assert!(matches!(engine::evaluate(&case, 0.), Outcome::Partial(_)));
+    case.case.nodes[3].css = case.nodes[3]
+        .css
+        .replace("margin-right:-40px", "margin-right:-40.25px");
+    let getter = |px| super::scroll_size::getter(super::scroll_size::units(px).unwrap());
+    assert_eq!(getter(250.25), getter(250.));
+    assert_eq!(
+        engine::evaluate(&case, 0.),
+        Outcome::Differs("#2 content-width expected 250 got 250.25".into())
+    );
+}
+
 #[test]
 fn none_clears_the_previous_maximum_on_a_ratio_item() {
     let line = include_str!("../../../../kernel/tests/it/fixtures/browser_position.tsv")

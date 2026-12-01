@@ -1,3 +1,4 @@
+use super::scroll_size::{self, Recorded, Site};
 use super::{
     agreements::{Field, Fields, Judge},
     ComparisonRule, Outcome,
@@ -88,32 +89,25 @@ impl Capture {
             );
         }
         for (id, expected) in &self.scroll {
-            let got = lookup(id).and_then(|pieces| {
-                let first = pieces.values().next()?;
-                let getter = |s: [f64; 2]| {
-                    if self.raw_scroll {
-                        s
-                    } else {
-                        s.map(f64::round)
-                    }
-                };
-                if pieces.len() == 1 {
-                    return Some(getter(first.scroll));
-                }
-                Some(getter(
-                    pieces.values().fold([0_f64; 2], |[width, height], piece| {
-                        [width.max(piece.scroll[0]), height + piece.scroll[1]]
-                    }),
-                ))
+            // A fragmented box is as wide as its widest fragment and as tall
+            // as its fragments together, summed in layout units in a wide
+            // integer.
+            let extents = lookup(id).and_then(|pieces| {
+                pieces.values().next()?;
+                Some(pieces.values().fold([0_i64; 2], |[width, height], piece| {
+                    let [w, h] = piece
+                        .scroll
+                        .map(|px| scroll_size::units(px).expect("an engine extent is on the grid"));
+                    [width.max(w), height + h]
+                }))
             });
-            compare(
-                *id,
-                expected,
-                got.into_iter(),
-                [Field::ContentWidth, Field::ContentHeight],
-                rule,
-                &mut judge,
-            );
+            let fields = [Field::ContentWidth, Field::ContentHeight];
+            if self.raw_scroll {
+                let extents = extents.map(|counts| counts.map(|c| c as f64 / 64.));
+                compare(*id, expected, extents.into_iter(), fields, rule, &mut judge);
+            } else {
+                getters(*id, expected, extents, &mut judge);
+            }
         }
         for (id, expected) in &self.lines {
             let lines = lookup(id)
@@ -165,6 +159,60 @@ fn compare<const N: usize>(
             _ => unreachable!(),
         };
         judge.fields.keep(id, 0, count);
+    }
+}
+
+/// Captured scroll sizes are getter readings: each goes through the one
+/// scroll-size comparison as an integer. `actual` counts layout units; a
+/// sum of fragments beyond a layout unit's range is a difference that
+/// says so.
+pub(super) fn getters(
+    id: u32,
+    expected: &[[f64; 2]],
+    mut actual: Option<[i64; 2]>,
+    judge: &mut Judge<'_>,
+) {
+    let names = [Field::ContentWidth, Field::ContentHeight];
+    for (index, want) in expected.iter().enumerate() {
+        let Some(got) = actual.take() else {
+            judge
+                .difference
+                .get_or_insert_with(|| format!("#{id} {} record {index} is absent", names[0]));
+            return;
+        };
+        for (field, (&want, extent)) in names.into_iter().zip(want.iter().zip(got)) {
+            assert_eq!(
+                want.fract(),
+                0.,
+                "#{id} {field}: a getter reads whole pixels"
+            );
+            if i32::try_from(extent).is_err() {
+                judge.difference.get_or_insert_with(|| {
+                    format!(
+                        "#{id} {field} expected {want} got {extent} layout units, beyond a layout unit's range"
+                    )
+                });
+                continue;
+            }
+            let verdicts = scroll_size::judge(
+                Site::ColumnGetter,
+                Recorded::Getter(want as i64),
+                extent,
+                None,
+            );
+            let difference = || {
+                let got = scroll_size::getter(extent);
+                format!("#{id} {field} expected {want} got {got}")
+            };
+            assert!(judge.scroll((id, index, field), verdicts, difference));
+        }
+    }
+    if actual.is_some() {
+        judge
+            .difference
+            .get_or_insert_with(|| format!("#{id} unexpected {} record", names[0]));
+    } else {
+        judge.fields.keep(id, 0, Field::ScrollCount);
     }
 }
 
@@ -329,6 +377,84 @@ fn recorded_column_comparison_refuses_an_extra_piece() {
     assert_eq!(
         capture.compare(&actual, ComparisonRule::Exact),
         Outcome::Differs("#2 unexpected x record".into())
+    );
+}
+
+/// A captured scroll size is a getter integer. The column judge used to
+/// narrow it to binary32, where 16,777,216 and 16,777,217 are one value and
+/// the field was kept; it now compares the integers and refuses. A getter
+/// reading has no finer extent, so no off-grid midpoint can be recorded here.
+#[test]
+fn the_column_judge_compares_getter_integers() {
+    let mut earlier = Fields::default();
+    let mut judge = Judge::new(&mut earlier);
+    let field = Field::ContentWidth;
+    judge.compare(
+        ComparisonRule::Exact,
+        2,
+        0,
+        field,
+        16_777_216.,
+        Some(16_777_217.),
+    );
+    assert_eq!(judge.finish(), Outcome::Matched);
+    assert!(earlier.contains(2, 0, "content-width"));
+    let capture = Capture::parse(&["-", "2=16777216,30", "-"]);
+    let mut actual = Observations::default();
+    let piece = |width| Piece {
+        rect: [0., 0., 10., 30.],
+        scroll: [width, 30.],
+        lines: vec![],
+    };
+    actual
+        .nodes
+        .insert(2, BTreeMap::from([(0, piece(16_777_216.))]));
+    assert_eq!(
+        capture.compare(&actual, ComparisonRule::Exact),
+        Outcome::Matched
+    );
+    actual
+        .nodes
+        .insert(2, BTreeMap::from([(0, piece(16_777_217.))]));
+    let mut fields = Fields::default();
+    assert_eq!(
+        capture.compare_fields(&actual, ComparisonRule::Exact, &mut fields),
+        Outcome::Differs("#2 content-width expected 16777216 got 16777217".into())
+    );
+    assert!(!fields.contains(2, 0, "content-width"));
+}
+
+/// A fragmented box's height is the sum of its fragments' layout units, held
+/// in a wide integer. Two fragments of 16,777,216 px sum past a layout
+/// unit's range: a stated difference, where the sum in pixels used to
+/// panic before either verdict.
+#[test]
+fn a_fragment_sum_past_the_layout_unit_range_is_a_verdict() {
+    let observed = |height| {
+        let piece = || Piece {
+            rect: [0., 0., 10., 30.],
+            scroll: [10., height],
+            lines: vec![],
+        };
+        let mut actual = Observations::default();
+        actual
+            .nodes
+            .insert(2, BTreeMap::from([(0, piece()), (1, piece())]));
+        actual
+    };
+    let within = Capture::parse(&["-", "2=10,33554431", "-"]);
+    assert_eq!(
+        within.compare(&observed(16_777_215.5), ComparisonRule::Exact),
+        Outcome::Matched
+    );
+    let beyond = Capture::parse(&["-", "2=10,33554432", "-"]);
+    let outcome =
+        std::panic::catch_unwind(|| beyond.compare(&observed(16_777_216.), ComparisonRule::Exact));
+    assert_eq!(
+        outcome.ok(),
+        Some(Outcome::Differs(
+            "#2 content-height expected 33554432 got 2147483648 layout units, beyond a layout unit's range".into()
+        ))
     );
 }
 

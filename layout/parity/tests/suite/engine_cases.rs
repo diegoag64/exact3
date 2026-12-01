@@ -609,6 +609,143 @@ fn a_nested_positioned_child_contributes_to_its_flex_containing_block() {
     );
 }
 
+/// The getter decides a scroll size in both directions. A recorded
+/// 262,144.5 px and a solver extent of 262,144.484375 px are one binary32
+/// value and two getter readings, 262,145 and 262,144: they differ. An extent
+/// the getter reads as the recorded pixel agrees.
+#[test]
+fn two_getter_readings_differ_whatever_single_precision_makes_of_them() {
+    let case = super::super::Case {
+        nodes: vec![super::super::Node::view(
+            1,
+            None,
+            "width:220px;height:110px".into(),
+        )],
+        expected: vec![(1, [0., 0., 220., 110., 220., 110.].map(Some))],
+        kernel_publication: true,
+        ..Default::default()
+    };
+    let mut frames = frames(&case).unwrap();
+    let (recorded, solved) = (262_144.5, 262_144.484_375);
+    assert_eq!(recorded as f32, solved as f32);
+    let getter =
+        |px| super::super::scroll_size::getter(super::super::scroll_size::units(px).unwrap());
+    assert_ne!(getter(recorded), getter(solved));
+    let mut expected = case.expected.clone();
+    expected[0].1[4] = Some(recorded);
+    frames.nodes.get_mut(&1).unwrap().edges[4] = solved;
+    assert_eq!(
+        compare(&case, &expected, &frames, 0.),
+        Outcome::Differs(format!("#1 content-width expected {recorded} got {solved}"))
+    );
+    frames.nodes.get_mut(&1).unwrap().edges[4] = 262_144.531_25;
+    assert_eq!(compare(&case, &expected, &frames, 0.), Outcome::Matched);
+}
+
+/// A fixture drawn in whole pixels records its extent: the engine's count of
+/// layout units must be the recorded integer times 64. A recorded 262,144 px
+/// against 262,144.015625 px reads one getter and one binary32 value a
+/// layout unit apart: it differs, and the field verdict still keeps the
+/// field for the ledger.
+#[test]
+fn a_whole_pixel_fixture_compares_layout_units_exactly() {
+    let case = super::super::Case {
+        nodes: vec![super::super::Node::view(
+            1,
+            None,
+            "width:220px;height:110px".into(),
+        )],
+        expected: vec![(1, [0., 0., 220., 110., 220., 110.].map(Some))],
+        scroll_sizes: true,
+        ..Default::default()
+    };
+    let mut frames = frames(&case).unwrap();
+    let (recorded, solved) = (262_144., 262_144.015_625);
+    assert_eq!(recorded as f32, solved as f32);
+    let mut expected = case.expected.clone();
+    expected[0].1[4] = Some(recorded);
+    frames.nodes.get_mut(&1).unwrap().edges[4] = solved;
+    let mut fields = Fields::default();
+    assert_eq!(
+        compare_fields(&case, &expected, &frames, 0., &mut fields),
+        Outcome::Differs(format!("#1 content-width expected {recorded} got {solved}"))
+    );
+    assert!(fields.contains(1, 0, "content-width"));
+    frames.nodes.get_mut(&1).unwrap().edges[4] = recorded;
+    assert_eq!(compare(&case, &expected, &frames, 0.), Outcome::Matched);
+}
+
+/// Seeds the engine judge used to accept. The earlier rule let a
+/// recording-unit bit stand in for the getter, so a recorded 250.4921875 px
+/// agreed with both 250.484375 and 250.5 px, read 250 and 251. Both now
+/// leave the field unrecorded until the browser's getter is stored, and the
+/// field verdict alone keeps the recording unit. A recorded 16,777,216 px
+/// against 16,777,217 px is one binary32 value and two getters: it differs,
+/// and only the field verdict keeps the exact bit.
+#[test]
+fn the_engine_judge_refuses_a_midpoint_and_a_single_precision_pair() {
+    let earlier = |got: f64, want: f64| {
+        let pixel = |v: f64| (v + 0.5).floor();
+        pixel(got) == pixel(want) || ComparisonRule::recording_unit(got, want)
+    };
+    let case = super::super::Case {
+        nodes: vec![super::super::Node::view(
+            1,
+            None,
+            "width:220px;height:110px".into(),
+        )],
+        expected: vec![(1, [0., 0., 220., 110., 220., 110.].map(Some))],
+        kernel_publication: true,
+        ..Default::default()
+    };
+    let mut frames = frames(&case).unwrap();
+    let mut expected = case.expected.clone();
+    expected[0].1[4] = Some(250.492_187_5);
+    for solved in [250.484_375, 250.5] {
+        assert!(earlier(solved, 250.492_187_5));
+        frames.nodes.get_mut(&1).unwrap().edges[4] = solved;
+        let mut fields = Fields::default();
+        assert_eq!(
+            compare_fields(&case, &expected, &frames, 0., &mut fields),
+            Outcome::Partial(
+                "4/5 frame edges compared; unrecorded #1 content-width (browser getter unread)"
+                    .into()
+            )
+        );
+        let mut unit = Fields::default();
+        Judge::new(&mut unit).compare(
+            ComparisonRule::Exact,
+            1,
+            0,
+            Field::ContentWidth,
+            250.492_187_5,
+            Some(solved),
+        );
+        // The field verdict keeps the recording unit by itself: main's loss
+        // check finds it kept, and lost from an empty turn.
+        let encode = |fields: Fields| {
+            let mut turns = super::super::agreements::Turns::default();
+            turns.push(0, fields);
+            turns.encode()
+        };
+        let (kept, unit) = (encode(fields), encode(unit));
+        let losses = super::super::agreements::Turns::losses;
+        assert_eq!(losses("w", &unit, &kept), Vec::<String>::new());
+        assert_eq!(
+            losses("w", &unit, &encode(Fields::default())),
+            ["w turn 0 #1 content-width (recording unit)"]
+        );
+    }
+    expected[0].1[4] = Some(16_777_216.);
+    frames.nodes.get_mut(&1).unwrap().edges[4] = 16_777_217.;
+    let mut fields = Fields::default();
+    assert_eq!(
+        compare_fields(&case, &expected, &frames, 0., &mut fields),
+        Outcome::Differs("#1 content-width expected 16777216 got 16777217".into())
+    );
+    assert!(fields.contains(1, 0, "content-width"));
+}
+
 /// The unit class, through the real comparison: a recorded value off the
 /// 1/64 px grid whose nearer grid neighbour is the solver's value. Seeds:
 /// two units off; both on the grid one unit apart (inside the source's
@@ -769,6 +906,13 @@ fn raw_grid_text_content_can_end_inside_the_port() {
     assert_eq!(
         evaluate(&case, 0.),
         Outcome::Differs("#1 content-width expected 100 got 95".into())
+    );
+    // A raw content field is no getter's reading: an end in the same whole
+    // pixel still differs.
+    case.nodes[1].css.push_str(";width:99.75px");
+    assert_eq!(
+        evaluate(&case, 0.),
+        Outcome::Differs("#1 content-width expected 100 got 99.75".into())
     );
 }
 

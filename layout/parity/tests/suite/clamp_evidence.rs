@@ -147,7 +147,7 @@ fn recorded_delta(
 
 /// The earlier difference must still name a source field with the same
 /// value. A field that was equal or within its recording unit proves no repair.
-fn prior_source_edge<'a>(
+pub(super) fn prior_source_edge<'a>(
     difference: &'a str,
     expected: &super::Expected,
 ) -> Option<(u32, &'a str, f64, f64)> {
@@ -163,10 +163,22 @@ fn prior_source_edge<'a>(
     let (wanted, previous) = values.split_once(" got ")?;
     let (wanted, previous): (f64, f64) = (wanted.parse().ok()?, previous.parse().ok()?);
     let current = expected.iter().find(|(node, _)| *node == id)?.1[axis]?;
-    (current == wanted
-        && previous as f32 != wanted as f32
-        && !super::ComparisonRule::recording_unit(previous, wanted))
-    .then_some((id, field, wanted, previous))
+    // A content extent's field verdict is the scroll-size comparison's.
+    let differed = if axis >= 4 {
+        let extent = super::scroll_size::units(previous)?;
+        let recorded = super::scroll_size::Recorded::Extent(wanted);
+        super::scroll_size::judge(
+            super::scroll_size::Site::PriorExtent,
+            recorded,
+            extent,
+            None,
+        )
+        .field
+            == super::scroll_size::Field::None
+    } else {
+        previous as f32 != wanted as f32 && !super::ComparisonRule::recording_unit(previous, wanted)
+    };
+    (current == wanted && differed).then_some((id, field, wanted, previous))
 }
 
 fn repaired_partial(case: &corpus::RecordedCase, difference: &str) -> bool {

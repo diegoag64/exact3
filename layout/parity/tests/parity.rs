@@ -42,6 +42,8 @@ mod host;
 mod offset_extent;
 #[path = "suite/paint.rs"]
 mod paint;
+#[path = "suite/scroll_size.rs"]
+mod scroll_size;
 #[path = "suite/sticky.rs"]
 mod sticky;
 #[path = "suite/style.rs"]
