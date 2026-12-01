@@ -131,6 +131,8 @@ const BAND: f32 = 0.005 + 1e-3;
 /// The scene of the finding: a 30 degree tilt, the corner 0.10 beyond the
 /// edge and 1.00 above the top, the clipped face 1.058 above it, moving 0.20
 /// inward and 1.03 down in one substep with a small yaw.
+// Thirty degrees, written as the recorded results were taken with it.
+#[allow(clippy::approx_constant)]
 pub(crate) const SCENE: Fall = Fall {
     tilt: 0.523_598_8,
     yaw: 0.5,

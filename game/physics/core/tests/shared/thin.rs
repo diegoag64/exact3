@@ -95,7 +95,7 @@ fn slide(swept: bool, half: f32, floor_half: f32, speed: f32, fault: SlideFault)
         expected,
         sleep,
         impacts,
-        clamps: clamps.into(),
+        clamps,
     }
 }
 
@@ -290,6 +290,8 @@ enum RollFault {
     Slip,
 }
 
+// The negated comparison counts a NaN error as a failure.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
 fn check_roll(swept: bool, fault: RollFault) -> Vec<&'static str> {
     let mut failures = Vec::new();
     let mut sim = scene();

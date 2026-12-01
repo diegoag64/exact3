@@ -242,6 +242,8 @@ fn turning_advance(
     Ok(0.)
 }
 
+// A test build adds its fault and its counters to the six.
+#[cfg_attr(test, allow(clippy::too_many_arguments))]
 #[inline(never)]
 fn search(
     (b, flight): (&[Body], &[Flight]),

@@ -264,8 +264,7 @@ fn simulate_observed(
             motion(w, e, o.velocity, o.spin);
             e
         };
-        let ids = [make(0), make(1)];
-        ids
+        [make(0), make(1)]
     });
     sim.edit(|w| rec(w, idx, divisions, &ids, &case.parts, case.surface, vec![]));
     for tick in 1..=case.ticks * divisions {

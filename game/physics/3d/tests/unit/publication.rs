@@ -1,9 +1,12 @@
 //! The swept traces pin the order and contents of every response when the
 //! publication seed includes supporting contacts alongside strikes (LLP 1188 D7).
+// This program calls the armed forms only.
+#[allow(dead_code)]
 #[path = "../architecture/added_shapes.rs"]
 mod added_shapes;
 #[path = "../common/mod.rs"]
 mod common;
+#[allow(dead_code)]
 #[path = "../architecture/swept.rs"]
 mod swept;
 #[path = "../../../core/tests/shared/trace_query.rs"]

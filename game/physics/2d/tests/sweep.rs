@@ -344,6 +344,8 @@ fn a_far_compound_at_rest_beside_a_box_stays_at_rest() {
         let mut def = BodyDef::new(Motion::Static, at);
         def.material.friction = 0.;
         spawn_body(w, def, &[BodyShape::new(Shape::Box { half })]).unwrap();
+        // Forty-five degrees, written as the recorded results were taken with it.
+        #[allow(clippy::approx_constant)]
         let at = Pose {
             translation: Vec3::new(far + 0.3, 0.7, 0.),
             rotation: exact_game_math::Quat::from_axis_angle(Vec3::Z, 0.7853982),

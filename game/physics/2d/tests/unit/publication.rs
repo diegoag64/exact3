@@ -2,6 +2,8 @@
 //! publication seed includes supporting contacts alongside strikes (LLP 1188 D7).
 #[path = "../common/mod.rs"]
 mod common;
+// This program calls the armed form only.
+#[allow(dead_code)]
 #[path = "../architecture/swept.rs"]
 mod swept;
 use exact_game_core::World;

@@ -34,6 +34,8 @@ const BAND: f32 = 0.005 + 1e-3;
 fn edge(prepare: fn(&mut World)) -> f32 {
     let mut sim = Sim::new::<Scene>((), 0, Identity::default()).unwrap();
     let h = sim.world().resource::<PhysicsConfig>().dt;
+    // Thirty degrees, written as the recorded results were taken with it.
+    #[allow(clippy::approx_constant)]
     let turn = Quat::from_axis_angle(Vec3::Z, -0.523_598_8);
     let corner = turn.rotate(Vec3::new(0.5, -0.5, 0.));
     let centre = Vec3::new(0.1 - corner.x, 1. - corner.y, 0.);

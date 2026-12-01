@@ -112,6 +112,7 @@ impl Prescribed {
             required.extend(m.parts[0].ends.each_ref().map(|p| p.body.id.index));
         }
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn native(
         &mut self,
         src: &Proxy,

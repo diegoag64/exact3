@@ -280,7 +280,7 @@ fn boxes_at_the_sleep_speeds_save_the_same_quiet_state_wide_and_scalar() {
     let c = PhysicsConfig::default();
     let step = |x: f32, ulps: i32| f32::from_bits((x.to_bits() as i32 + ulps) as u32);
     let ulps = [-1, 0, 1, -1];
-    let mut wide = same_saves(
+    let wide = same_saves(
         |w| {
             no_gravity(w);
             let mut k = 0;

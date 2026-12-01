@@ -204,6 +204,7 @@ fn seeded_rewriting_resting_poses_breaks_the_law() {
 }
 
 /// Moves every dynamic body by a thousandth along X.
+#[cfg(debug_assertions)]
 fn nudge_resting(w: &mut exact_game_core::World) {
     let mut moved = Vec::new();
     w.query::<(&physics::RigidBody2D, &exact_game_core::Transform)>()

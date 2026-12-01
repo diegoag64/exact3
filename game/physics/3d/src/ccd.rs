@@ -25,6 +25,8 @@ fn narrow_vector(p: wide::Point) -> V {
 
 /// A positive whole-part gap certifies a flight. Charge rounding over
 /// the proposed interval, including the elapsed time on this drift arc.
+// The negated comparison sends a NaN room to the refusal.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
 fn plane_time(gap: f32, closing: f32, elapsed: f32, left: f32, error: impl Fn(f32) -> f32) -> f32 {
     let speed = closing.max(0.);
     let fixed = error(elapsed);

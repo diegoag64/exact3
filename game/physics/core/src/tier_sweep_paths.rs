@@ -552,6 +552,7 @@ fn nearest(origin: &[wide::Point], planes: &[Plane], inv: &[f64]) -> Option<Vec<
 
 /// Measure the attachment plane from authored material before rounding
 /// either world placement. A rounded face normal can miss a long box tip.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn attach(
     owner: &Body,
     mobile: &Body,
@@ -912,6 +913,7 @@ fn an_inner_advance_cannot_round_past_its_last_safe_clock() {
 /// solid's inscribed radius less a slide's reserve: a cell's normal may be
 /// the reverse of the start's, and a start gap on it is admitted by no more
 /// than the pair may rest at (LLP 1188 D4).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn turning_cells(
     parts: [(&Proxy, usize); 2],
     initial: [Body; 2],
@@ -1002,6 +1004,7 @@ pub(super) fn turning_cells(
 
 /// A translating carrier places its load on a corner of the grid around
 /// the owner's root plus the fixed world offset. Either corner is enclosed.
+#[allow(clippy::type_complexity)]
 pub(super) fn straight_roots<'a>(
     b: &'a [Body],
     flight: &'a [Flight],
@@ -1280,6 +1283,8 @@ impl Drift {
 
 #[cfg(test)]
 #[test]
+// 524288.375 is exact in binary32: the lint counts its decimal digits.
+#[allow(clippy::excessive_precision)]
 fn coincident_grid_jumps_and_a_terminal_snap_have_separate_clocks() {
     let bodies = [524288., 524288.375].map(|x| {
         let mut b = Body {

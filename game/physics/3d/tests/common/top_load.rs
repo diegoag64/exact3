@@ -39,13 +39,12 @@ pub(crate) fn swept_top_load(arm: impl FnOnce(&mut World)) -> Result<(), &'stati
                 below(v.linear, config.linear_sleep_speed)
                     && below(v.angular, config.angular_sleep_speed)
             });
-            if quiet {
-                if boxes
+            if quiet
+                && boxes
                     .iter()
                     .any(|&e| sim.world().require::<Velocity3D>(e).quiet_ticks == 0)
-                {
-                    return Err("supported clamp reset quiet time");
-                }
+            {
+                return Err("supported clamp reset quiet time");
             }
         }
         clamps = now;

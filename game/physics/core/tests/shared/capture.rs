@@ -19,9 +19,8 @@ pub fn seven(p: Pose) -> [f32; 7] {
     [t.x, t.y, t.z, q.w, q.x, q.y, q.z]
 }
 pub fn selected(i: usize) -> bool {
-    std::env::var("SWEEP_CASES").map_or(false, |s| {
-        s.split(',').any(|a| a.parse::<usize>().ok() == Some(i))
-    })
+    std::env::var("SWEEP_CASES")
+        .is_ok_and(|s| s.split(',').any(|a| a.parse::<usize>().ok() == Some(i)))
 }
 impl Capture {
     pub fn open(i: usize, div: usize, solids: Vec<Solid>, tris: Vec<[Vec3; 3]>) -> Option<Self> {

@@ -163,6 +163,8 @@ pub(super) fn turning_advance(
 
 /// A changing closest feature can exhaust its current plane before the parts
 /// meet. Prove the entire proposed interval on a plane from its far end.
+// A test build adds its work counter to the seven.
+#[cfg_attr(test, allow(clippy::too_many_arguments))]
 pub(super) fn next_plane(
     (b, flight): (&[Body], &[Flight]),
     (d, ground): (&Derived, &impl ground::Ground),

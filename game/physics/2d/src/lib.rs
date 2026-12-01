@@ -1,5 +1,7 @@
 //! Planar rigid-body simulation under LLP 1188.
 #![forbid(unsafe_code)]
+// The unit tests include shared fixture files by path, some in more than one module.
+#![cfg_attr(test, allow(clippy::duplicate_mod))]
 #[cfg(test)]
 extern crate self as exact_game_physics_2d;
 use exact_game_core::{

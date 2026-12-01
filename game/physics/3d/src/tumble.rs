@@ -237,11 +237,13 @@ fn seeded_constant_spin_fails_the_torque_free_family() {
 #[test]
 fn clamp_law_a_nearly_free_normal_has_no_locked_spin() {
     for inverse in [[1., 2., 0., 0., 0., 0.], [1., 0., 0., 0., 0., 0.], [0.; 6]] {
-        let mut b = Body::default();
-        b.rot = Quat::IDENTITY;
+        let mut b = Body {
+            rot: Quat::IDENTITY,
+            axes: Axes::of(inverse),
+            spin: V::X,
+            ..Body::default()
+        };
         b.mass.inv_inertia = inverse;
-        b.axes = Axes::of(inverse);
-        b.spin = V::X;
         let spin = normal_spin(&b, V::new(1., 0., 4e-7));
         assert_eq!(spin.z, 0.);
         assert_eq!(spin.x, f32::from(inverse[0] != 0.));

@@ -165,10 +165,10 @@ fn flat_surface(cases: &[Case], failures: &mut Failures, field: bool) -> usize {
 }
 
 /// The curved comparison against the binary64 reference of the faceted valley.
-#[allow(clippy::needless_range_loop)]
 fn curved(cases: &[Case], failures: &mut Failures) -> usize {
     curved_surface(cases, failures, false)
 }
+#[allow(clippy::needless_range_loop)]
 fn curved_surface(cases: &[Case], failures: &mut Failures, field: bool) -> usize {
     for (index, case) in cases.iter().enumerate() {
         let valley = Valley::new(case.seed);

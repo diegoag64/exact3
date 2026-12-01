@@ -39,6 +39,8 @@ pub(super) fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
                 continue;
             }
             let k = a[j][i];
+            // Two rows of one matrix are read by the same index.
+            #[allow(clippy::needless_range_loop)]
             for c in i..b.len() {
                 a[j][c] -= k * a[i][c];
             }
@@ -147,9 +149,7 @@ fn dual(v: Row, inv: Row, active: &[&(Row, f64)]) -> Option<(Row, Vec<f64>)> {
         .iter()
         .map(|(n, _)| columns.iter().map(|c| dot(*c, *n)).collect())
         .collect();
-    let Some(lambda) = solve(gram, active.iter().map(|(n, b)| dot(v, *n) - b).collect()) else {
-        return None;
-    };
+    let lambda = solve(gram, active.iter().map(|(n, b)| dot(v, *n) - b).collect())?;
 
     let candidate = std::array::from_fn(|k| {
         v[k] - columns

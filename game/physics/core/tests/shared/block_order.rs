@@ -155,7 +155,7 @@ impl Face {
                 Vec3::Z * (8. * random.next())
             },
             inverse_mass: 0.1 + random.next().abs(),
-            inertia: if (group + lane) % 7 == 0 {
+            inertia: if (group + lane).is_multiple_of(7) {
                 [0.; 6]
             } else {
                 // Strict diagonal dominance makes the spatial tensor positive definite.
@@ -164,8 +164,8 @@ impl Face {
             },
         });
         let mut separation = [random.next(), random.next()];
-        let swept = (group + lane) % 3 == 0;
-        if swept && group % 2 == 0 {
+        let swept = (group + lane).is_multiple_of(3);
+        if swept && group.is_multiple_of(2) {
             separation[lane % 2] = DEPTH * 0.5;
         }
         Self {

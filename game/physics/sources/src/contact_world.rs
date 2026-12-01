@@ -395,7 +395,6 @@ impl<R: SourceKind> ground::Ground for Terrain<'_, R> {
             };
             previous.extend(
                 d.incident(other.index)
-                    .into_iter()
                     .filter(|&&k| k.low_subshape < u32::MAX - 1 && v.holds(k))
                     .copied(),
             );

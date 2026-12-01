@@ -139,6 +139,8 @@ fn at(translation: Vec3, rotation: Quat) -> Pose {
 /// 0.20 inward and 1.03 down: the deepest corner below the top inside the
 /// platform's footprint. `depth` is the platform's half extent along z.
 pub(crate) fn edge(depth: f32, prepare: fn(&mut World)) -> f32 {
+    // Thirty degrees, written as the recorded results were taken with it.
+    #[allow(clippy::approx_constant)]
     let turn = Quat::from_axis_angle(Vec3::Z, -0.523_598_8);
     let corner = turn.rotate(Vec3::new(0.5, -0.5, 0.));
     let centre = Vec3::new(0.1 - corner.x, 1. - corner.y, 0.);

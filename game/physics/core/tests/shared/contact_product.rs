@@ -63,6 +63,8 @@ fn needs_incident(d: Draw) -> bool {
         || d.partner == 2 && d.solid == 5 && d.contacts == 1
 }
 
+// The thin extent is two to the minus twenty, exact in binary32: the lint counts its decimal digits.
+#[allow(clippy::excessive_precision)]
 fn run_product(seed: usize, draw: Draw, edge: Option<f32>, touching: bool, incident: bool) {
     let Draw {
         kind,

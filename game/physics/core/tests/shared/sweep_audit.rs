@@ -99,6 +99,7 @@ impl Audit {
         }
         Ok(())
     }
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn motion(
         &mut self,
         d: &Derived,
@@ -254,6 +255,7 @@ impl Drop for Audit {
 #[derive(Default)]
 pub struct Cost {
     path: Option<Option<std::ffi::OsString>>,
+    #[allow(clippy::type_complexity)]
     rows: Vec<(u64, u32, [f32; 7], [f32; 7], f32, f32, f32, f32)>,
 }
 impl Cost {
