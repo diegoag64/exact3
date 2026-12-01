@@ -72,10 +72,14 @@ pub enum Report<C> {
 /// even though one is running. A host that keeps its mark set until the turn ends strands
 /// an answer: the wake for it came while the mark was set, and no other comes.
 ///
-/// Dropping the worker ends the thread after the unit it is running and joins it: the
-/// store's handle is released before `drop` returns. Accepted work not yet answered is
-/// discarded. That relies on one rule: a worker is dropped only together with the engine
-/// whose capabilities it holds, so no one waits for those answers. A worker whose handle
+/// [`Worker::close`] is the orderly end: the thread ends after the unit it is running and
+/// closes the store's handle before it drops it, so the next launch finds the store clean.
+/// Dropping the worker without it is a stop without a close: the thread ends after the
+/// unit it is running and drops the handle, and the next launch recovers what a stopped
+/// process leaves. Either way the store's handle is released before the call returns,
+/// and accepted work not yet answered is discarded. That relies on one rule: a worker is
+/// closed or dropped only together with the engine whose capabilities it holds, so no one
+/// waits for those answers. A worker whose handle
 /// a host failure fenced answers every item recovery required; the process launches a
 /// new worker to recover.
 pub struct Worker<C> {
@@ -111,6 +115,12 @@ struct State<C> {
     /// Whether posts are taken: from a successful launch until the thread ends.
     admitting: bool,
     stop: bool,
+    /// The stop is an orderly close: the thread closes the store's handle.
+    close: bool,
+    /// The close's answer, once the thread has given it.
+    closed: Option<Result<usize, Refused>>,
+    /// The thread has ended, however it ended, and released the store's handle.
+    ended: bool,
     #[cfg(test)]
     seed: crate::tests::Seed,
     /// The answers reported before each time the thread waited for a post.
@@ -163,6 +173,9 @@ impl<C: Send + 'static> Worker<C> {
                 read: None,
                 admitting: false,
                 stop: false,
+                close: false,
+                closed: None,
+                ended: false,
                 #[cfg(test)]
                 seed: Default::default(),
                 #[cfg(test)]
@@ -228,21 +241,57 @@ impl<C: Send + 'static> Worker<C> {
     pub fn pumped(&self) {
         self.inbox.unpumped.store(false, Ordering::Release);
     }
+
+    /// The orderly close: the thread ends after the unit it is running, which is answered,
+    /// then closes the store's handle on its own thread and releases it, whatever the close
+    /// answers. The answer is the close's: on success, the accepted items it discarded
+    /// unanswered, zero when every one was answered first (a discarded edit never
+    /// committed); the store's refusal as [`Refused::Store`], a fenced writer's
+    /// [`Refused::Origin`], or [`Refused::Ended`] when the thread had already ended
+    /// without closing (its launch refused, a panic, or a close before). It waits for the
+    /// thread as a drop does, so a store call that never returns holds it.
+    pub fn close(&self) -> Result<usize, Refused> {
+        let mut state = self.inbox.lock();
+        state.close = !state.ended;
+        let slots = state.stop();
+        let posted = |slot: &Slot<C>| usize::from(matches!(slot, Slot::Posted(_)));
+        let waiting = posted(&slots.0) + posted(&slots.1) + usize::from(slots.2.is_some());
+        #[cfg(test)]
+        let waiting = waiting * usize::from(state.seed != crate::tests::Seed::Uncounted);
+        drop(state);
+        // Their capabilities' drops run outside the lock.
+        drop(slots);
+        self.inbox.changed.notify_all();
+        let state = self.inbox.lock();
+        let mut state = (self.inbox.changed)
+            .wait_while(state, |s| !s.ended)
+            .unwrap_or_else(PoisonError::into_inner);
+        let closed = state.closed.take().unwrap_or(Err(Refused::Ended));
+        closed.map(|held| held + waiting)
+    }
+}
+
+impl<C> State<C> {
+    /// Stop admission and the thread, and give back what was posted and not yet taken.
+    #[allow(clippy::type_complexity)]
+    fn stop(&mut self) -> (Slot<C>, Slot<C>, Option<Posted<C>>) {
+        self.stop = true;
+        self.admitting = false;
+        let open = std::mem::replace(&mut self.open, Slot::Free);
+        let edit = std::mem::replace(&mut self.edit, Slot::Free);
+        (open, edit, self.read.take())
+    }
 }
 
 impl<C> Drop for Worker<C> {
     fn drop(&mut self) {
         let mut state = self.inbox.lock();
-        state.stop = true;
-        state.admitting = false;
-        let open = std::mem::replace(&mut state.open, Slot::Free);
-        let edit = std::mem::replace(&mut state.edit, Slot::Free);
-        let read = state.read.take();
+        let slots = state.stop();
         #[cfg(test)]
         let detach = state.seed == crate::tests::Seed::Detach;
         drop(state);
         // Their capabilities' drops run outside the lock.
-        drop((open, edit, read));
+        drop(slots);
         self.inbox.changed.notify_all();
         #[cfg(test)]
         if detach {
@@ -260,6 +309,8 @@ struct Closing<'a, C>(&'a Inbox<C>);
 impl<C> Drop for Closing<'_, C> {
     fn drop(&mut self) {
         let mut state = self.0.lock();
+        state.ended = true;
+        self.0.changed.notify_all();
         #[cfg(test)]
         if state.seed == crate::tests::Seed::Unguarded {
             return;
@@ -310,7 +361,8 @@ impl<C> Inbox<C> {
             Ok(writer) => writer,
             Err(why) => return self.report(&mut state, Report::Launched(Err(why))),
         };
-        state.admitting = true;
+        // A close asked during the launch keeps admission closed.
+        state.admitting = !state.stop;
         self.report(&mut state, Report::Launched(Ok(writer.epoch())));
         drop(state);
         let (mut wait, mut owed) = (Wait::No, 0);
@@ -341,6 +393,19 @@ impl<C> Inbox<C> {
                 Step::Owed => Wait::No,
                 Step::Idle => Wait::Post,
             };
+        }
+        // After the last unit: an orderly close closes the handle here, on its owner's
+        // thread; a drop without a close leaves the handle to drop with the writer.
+        if self.lock().close {
+            let held = writer.unanswered();
+            #[cfg(test)]
+            if self.lock().seed == crate::tests::Seed::NoClose {
+                drop(writer);
+                self.lock().closed = Some(Ok(held));
+                return;
+            }
+            let closed = writer.close().map(|()| held);
+            self.lock().closed = Some(closed);
         }
     }
 

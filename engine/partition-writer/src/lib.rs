@@ -89,7 +89,8 @@ pub enum Refused {
     Store(Refusal),
     /// The catalog does not select the origin by its names.
     Partition(OriginRefusal),
-    /// The reopened handle refused the origin's open, which had succeeded before.
+    /// The reopened handle refused the origin's open, which had succeeded before; or a
+    /// fenced writer was closed, with no handle to close.
     Origin(OriginRefusal),
     /// A read asks for more rows than a presented run holds.
     ReadLimit(usize),
@@ -257,6 +258,27 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
         }
         self.engine = Some(engine);
         Ok(())
+    }
+
+    /// The orderly end of this writer: the store's close on its handle, which leaves the
+    /// store clean for the next launch. The handle is released whatever the close
+    /// answers; a refusal is the store's. A fenced writer holds no handle to close: the
+    /// handle a host failure dropped was not closed, so it answers as every fenced unit
+    /// does, [`OriginRefusal::RecoveryRequired`].
+    pub fn close(mut self) -> Result<(), Refused> {
+        let Some(engine) = self.engine.take() else {
+            return Err(Refused::Origin(OriginRefusal::RecoveryRequired));
+        };
+        let directory = &self.directory;
+        directory.close(engine.into_store()).map_err(Refused::Store)
+    }
+
+    /// Posted work not yet answered.
+    pub(crate) fn unanswered(&self) -> usize {
+        let (open, read) = (self.open.is_some(), self.read.is_some());
+        let (edit, replace) = (self.edit.is_some(), self.replace.is_some());
+        let held = [open, read, edit, replace];
+        held.into_iter().filter(|h| *h).count()
     }
 
     /// The partition's engine on `handle`: the origin port, or a served collection's
@@ -679,3 +701,6 @@ mod served_outcome_tests;
 
 #[cfg(test)]
 mod served_faults_tests;
+
+#[cfg(test)]
+mod close_tests;

@@ -192,6 +192,8 @@ pub enum Fault {
     MaintainLost,
     /// The next commit reports a host failure and writes nothing.
     LostCommit,
+    /// The next close reports a host failure and drops the handle without closing it.
+    CloseFails,
 }
 
 /// A mutation of the directory or its handles, for a seed. It holds until cleared.
@@ -249,6 +251,8 @@ pub struct Meter {
     pub trace: String,
     /// Strict commits that wrote since the schedule was set.
     pub landed: usize,
+    /// Closes of a handle, refused ones included.
+    pub closes: usize,
 }
 
 /// A fault the schedule injects at one store call.
@@ -601,7 +605,17 @@ impl<B: Backing> StoreDirectory for Dir<B> {
 
     fn close(&self, mut store: Self::Handle) -> Result<(), Refusal> {
         let inner = store.inner.take().expect("an open handle");
-        let closed = self.backing.directory().close(inner);
+        let mut meter = self.meter.lock().unwrap();
+        meter.closes += 1;
+        let fails = meter.take(&[Fault::CloseFails]) == Fault::CloseFails;
+        drop(meter);
+        let closed = match fails {
+            true => {
+                drop(inner);
+                Err(Refusal::HostFailure("injected at a close".into()))
+            }
+            false => self.backing.directory().close(inner),
+        };
         drop(store);
         self.between();
         closed
@@ -828,6 +842,10 @@ pub enum Seed {
     OpenedSticks,
     /// A served read that waited is run twice when it runs again.
     DoubleAttempt,
+    /// The worker's orderly close drops the store's handle without closing it.
+    NoClose,
+    /// The worker's close does not count the work it discarded before the thread took it.
+    Uncounted,
 }
 
 impl Seed {
