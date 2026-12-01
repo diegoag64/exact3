@@ -4617,6 +4617,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "layout-protocol-grid-engine"
+version = "0.14.0"
+dependencies = [
+ "arrayvec",
+ "cssparser 0.37.0",
+ "serde",
+ "slotmap",
+ "smallvec",
+]
+
+[[package]]
 name = "leb128fmt"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5924,6 +5935,7 @@ version = "0.14.0"
 dependencies = [
  "arrayvec",
  "cssparser 0.37.0",
+ "layout-protocol-grid-engine",
  "serde",
  "slotmap",
  "smallvec",
