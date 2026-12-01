@@ -1,10 +1,10 @@
-check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-render-core"
-measured_ms = 12662
-budget_ms = 25400
-readings_ms = [12662, 12403, 12410, 12330, 12375]
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-render-core --tests -- --skip model_limit::the_last_model_draws_and_the_next_is_refused_before_mutation --skip model_limit::seeded_missing_model_limit_is_refused"
+measured_ms = 10267
+budget_ms = 20600
+readings_ms = [9803, 9948, 10095, 10200, 10267]
 
 gate = true
 
 paths = ["game/render-core"]
 
-reason = "The render extraction and synchronization laws block changes to render core."
+reason = "The render extraction and synchronization laws block changes to render core. The two tests that fill the renderer to its last model run hourly in engine-game-render-core-model-limit."

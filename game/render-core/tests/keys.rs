@@ -3,7 +3,8 @@
 //! clear's too, is created by the key the table gives its selection, and a
 //! registration the table lacks, or text no selection was recorded for, is refused
 //! by name before any frame. Each `seeded_` test is a failure a check refuses.
-mod common;
+#![cfg(not(target_arch = "wasm32"))]
+use crate::common;
 
 use common::*;
 use exact_game_2d::PixelArt;

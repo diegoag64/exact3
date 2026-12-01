@@ -1,5 +1,5 @@
 //! Producer reads include cached owners with no current record.
-mod common;
+use crate::common;
 use common::*;
 use exact_game_core::math::Pose;
 use exact_game_core::*;

@@ -4,6 +4,26 @@ description = "Pose slots, draw records, the pass schedule and the interface a c
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+autotests = false
+
+[[test]]
+name = "suite"
+path = "tests/suite.rs"
+
+# This program installs its own global allocator to count sparse-motion allocations.
+[[test]]
+name = "steady_alloc"
+path = "tests/steady_alloc.rs"
+
+# This program installs its own global allocator to count all-moving allocations.
+[[test]]
+name = "steady_alloc_all"
+path = "tests/steady_alloc_all.rs"
+
+# Renderer timing comparisons build and run this target alone before and after a change.
+[[test]]
+name = "measure"
+path = "tests/measure.rs"
 
 [dependencies]
 exact-game-core.workspace = true

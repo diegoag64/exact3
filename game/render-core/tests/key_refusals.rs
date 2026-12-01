@@ -3,7 +3,8 @@
 //! lacks, text with no selection, a stale row, a row keyed for another text, keys
 //! installed after a frame), the renderer is as it was, the refusal is a value
 //! that names what it refuses, and a corrected retry succeeds.
-mod common;
+#![cfg(not(target_arch = "wasm32"))]
+use crate::common;
 
 use common::*;
 use exact_game_render_core::*;

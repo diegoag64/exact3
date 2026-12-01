@@ -1,6 +1,6 @@
 //! Refused frames preserve pending work and named attachments.
 #![cfg(not(target_arch = "wasm32"))]
-mod common;
+use crate::common;
 use common::device::*;
 use common::*;
 use exact_game_2d::{Atlas, Sprites};

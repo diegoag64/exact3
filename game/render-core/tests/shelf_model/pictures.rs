@@ -446,8 +446,8 @@ fn arrival_law_refuses_a_record_recreated_with_identity_pose_or_stale_order() {
     }
 }
 
-#[path = "../common/mod.rs"]
-mod host;
+use crate::common as host;
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn late_sprite_pixels_keep_the_middle_order_and_nonidentity_pose() {
     let mut run = Run::new(false);

@@ -1,0 +1,9 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-3d --doc"
+measured_ms = 607
+budget_ms = 1300
+readings_ms = [573, 595, 579, 556, 607]
+gate = true
+
+paths = ["game/3d", "game/render-core", "game/post", "game/2d"]
+
+reason = "The lit crate's documentation examples, with the compile-fail laws on its shapes and its registration, are compiled when they run. They are measured apart from the prepared test programs and block the same changes."

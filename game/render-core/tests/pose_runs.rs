@@ -2,7 +2,7 @@
 //! producer notifications while keeping membership lookups per page and mirror
 //! writes per run (LLP 1177.010 W1, W10).
 
-mod common;
+use crate::common;
 
 use common::*;
 use exact_game_core::*;

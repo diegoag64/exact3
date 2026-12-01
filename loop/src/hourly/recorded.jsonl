@@ -1183,7 +1183,16 @@
 {"command":"cargo test -p exact-engine-origin --test device_graph","seconds":0.848,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-engine-origin-development","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"python3 -B store/file-host/powercut/run.py --daily --store sqlite","seconds":240.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-3d --doc","seconds":0.607,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-3d --tests -- --skip turned_primitives_close_at_every_segment_count --skip glossy:: --skip lobe:: --skip cluster_reference:: --skip material_maps:: --skip cover:: --skip cluster_pixels::","seconds":7.824,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-render-core --doc","seconds":1.097,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-render-core --tests -- --skip the_last_model_draws_and_the_next_is_refused_before_mutation --skip seeded_missing_model_limit_is_refused","seconds":8.967,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"python3 -B store/file-host/powercut/run.py --daily --native","seconds":240.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo clippy --workspace --all-targets --keep-going","seconds":6.49,"build_seconds":0.0,"evidence":"measured"}
+{"command":"cargo test --release --manifest-path game/Cargo.toml -p exact-game-render-core --test suite shelf_ready::model::every_shelf_word_through_six_events_has_the_same_arrived_frame -- --exact --ignored --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-render-core --tests -- --skip model_limit::the_last_model_draws_and_the_next_is_refused_before_mutation --skip model_limit::seeded_missing_model_limit_is_refused","seconds":10.267,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --release --manifest-path game/Cargo.toml -p exact-game-render-core --test suite shelf_ready::pictures::sprite_and_tile_arrival_law_through_four_events -- --exact --ignored --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-host","seconds":0.117,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-partition-writer -- --ignored every_store_failure_point_leaves_the_request_out_or_settled_with_what_the_store_holds seeded_defects_fail_the_walk","seconds":300.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-3d --test suite -- glossy:: lobe:: cluster_reference:: material_maps:: cover:: cluster_pixels:: turned_primitives_close_at_every_segment_count","seconds":28.188,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-render-core --test suite model_limit::","seconds":6.582,"build_seconds":0.0,"evidence":"apportioned"}

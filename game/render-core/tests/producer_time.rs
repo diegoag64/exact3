@@ -1,5 +1,5 @@
 //! Presented ticks, displayed time, and a producer's own frame deadline.
-mod common;
+use crate::common;
 use common::*;
 use exact_game_core::*;
 use exact_game_render_core::*;

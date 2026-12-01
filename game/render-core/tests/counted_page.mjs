@@ -10,18 +10,16 @@ assert(fixture, 'set COUNTED_FIXTURE to the recorded fixture directory');
 const root = resolve('.');
 const server = Bun.serve({ port: 0, fetch: async request => {
   const path = new URL(request.url).pathname;
-  if (path === '/') return new Response('<canvas width="64" height="64"></canvas>', { headers: { 'content-type': 'text/html' } });
-  if (path === '/target.frame' || path === '/counted.frame') return new Response(await readFile(`${fixture}${path}`));
+  if (path === '/' || path === '/seeded/') return new Response('<canvas width="64" height="64"></canvas>', { headers: { 'content-type': 'text/html' } });
+  if (/^\/(seeded\/)?(target|counted)\.frame$/.test(path)) return new Response(await readFile(`${fixture}${path}`));
   if (path === '/favicon.ico') return new Response(null, { status: 404 });
   assert(path.startsWith('/gpu/ring/') && !path.includes('..'));
   if (path.startsWith('/gpu/ring/shared/')) return new Response(await readFile(`${root}/gpu/web/shared/${path.slice('/gpu/ring/shared/'.length)}`), { headers: { 'content-type': 'text/javascript' } });
   return new Response(await readFile(`${root}${path}`), { headers: { 'content-type': 'text/javascript' } });
 } });
-let browser;
-try {
-  browser = await chromium.launch({ executablePath: choose().executable, headless: true, args: ['--enable-unsafe-webgpu'] });
+async function readRecording(browser, directory) {
   const page = await browser.newPage();
-  await page.goto(`http://localhost:${server.port}`);
+  await page.goto(`http://localhost:${server.port}/${directory}`);
   const result = await page.evaluate(async () => {
     const { RingDevice } = await import('/gpu/ring/ring.mjs');
     const { decodeReplies } = await import('/gpu/ring/shared/replies.mjs');
@@ -32,7 +30,7 @@ try {
     await device.attach(0, document.querySelector('canvas'));
     let pixels;
     for (const [i, name] of ['target', 'counted'].entries()) {
-      device.submit_bytes(BigInt(i + 1), new Uint8Array(await (await fetch(`/${name}.frame`)).arrayBuffer()));
+      device.submit_bytes(BigInt(i + 1), new Uint8Array(await (await fetch(`./${name}.frame`)).arrayBuffer()));
       const watchdog = performance.now() + 60_000;
       do {
         await device.settled();
@@ -48,8 +46,22 @@ try {
     raw.destroy();
     return { colours, fallback: adapter.info.isFallbackAdapter };
   });
+  await page.close();
+  return result;
+}
+
+function fourCountedQuads(result) {
   assert.deepEqual(result.colours, Array.from({ length: 4 }, () => [255, 0, 255, 255]));
-  console.log(JSON.stringify({ counted: 'pass', ...result }));
+}
+
+let browser;
+try {
+  browser = await chromium.launch({ executablePath: choose().executable, headless: true, args: ['--enable-unsafe-webgpu'] });
+  const ordinary = await readRecording(browser, '');
+  fourCountedQuads(ordinary);
+  const seeded = await readRecording(browser, 'seeded/');
+  assert.throws(() => fourCountedQuads(seeded), { name: 'AssertionError', operator: 'deepStrictEqual' });
+  console.log(JSON.stringify({ counted: 'pass', ...ordinary, refused: seeded.colours }));
 } finally {
   await browser?.close();
   server.stop(true);

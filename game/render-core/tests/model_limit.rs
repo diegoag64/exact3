@@ -1,6 +1,6 @@
 //! Registration refuses before a model can lose bits in a draw record.
 #![cfg(not(target_arch = "wasm32"))]
-mod common;
+use crate::common;
 use common::{device::*, *};
 use exact_game_core::{
     data::refusal::{Argument, Refusal},

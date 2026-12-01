@@ -1,6 +1,6 @@
 //! Named targets, pass participation and three depth inputs, checked by pixels.
 #![cfg(not(target_arch = "wasm32"))]
-mod common;
+use crate::common;
 use common::device::*;
 use common::*;
 use exact_game_2d::Sprite;

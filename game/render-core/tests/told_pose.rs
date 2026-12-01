@@ -1,6 +1,6 @@
 //! Only record owners that ask receive pose notifications.
 #![cfg(debug_assertions)]
-mod common;
+use crate::common;
 use common::*;
 use exact_game_core::*;
 use exact_game_render_core::*;

@@ -1,5 +1,5 @@
 //! A view without post effects retains its encoded first and steady frames.
-mod common;
+use crate::common;
 use common::*;
 use exact_game_render_core::{PassTarget, ScheduledPass};
 

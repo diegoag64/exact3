@@ -1,5 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
-mod common;
+use crate::common;
 use common::{device::*, *};
 use exact_game_core::{
     math::{Pose, Vec3},

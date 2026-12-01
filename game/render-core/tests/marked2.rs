@@ -1,7 +1,7 @@
 //! Renderer row visits are exactly the changed or removed poses, at two world sizes.
 #![cfg(debug_assertions)]
 
-mod common;
+use crate::common;
 use common::*;
 use exact_game_core::*;
 use exact_game_render_core::RenderFault;

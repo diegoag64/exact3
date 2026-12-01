@@ -4,7 +4,7 @@
 //! GPU; where it has no adapter, the test reports itself not run.
 #![cfg(not(target_arch = "wasm32"))]
 
-mod common;
+use crate::common;
 
 use common::device::*;
 use common::*;

@@ -5,7 +5,7 @@
 //! machine's GPU draws for a root whose rotation has no length.
 #![cfg(not(target_arch = "wasm32"))]
 
-mod common;
+use crate::common;
 
 use common::device::{attach, draw, open};
 use common::{actor, renderer, stage, target, view, GREY};

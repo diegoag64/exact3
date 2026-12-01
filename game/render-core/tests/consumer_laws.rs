@@ -1,7 +1,7 @@
 //! Real-consumer cost laws for sparse pose sets and free-run predecessors.
 #![cfg(debug_assertions)]
 
-mod common;
+use crate::common;
 
 use common::*;
 use exact_game_core::*;

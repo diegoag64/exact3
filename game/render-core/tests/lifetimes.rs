@@ -1,5 +1,5 @@
 //! Allocation refusals through a producer's real sync, with state checked after refusal.
-mod common;
+use crate::common;
 use common::*;
 use exact_game_2d::Sprite;
 use exact_game_core::*;

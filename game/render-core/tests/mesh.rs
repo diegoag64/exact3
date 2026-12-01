@@ -5,7 +5,7 @@
 //! test reports itself not run, by name.
 #![cfg(not(target_arch = "wasm32"))]
 
-mod common;
+use crate::common;
 
 use common::device::*;
 use common::*;

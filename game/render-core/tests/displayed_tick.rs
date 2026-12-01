@@ -1,5 +1,5 @@
 //! The optional displayed-time uniform preserves ordinary frames.
-mod common;
+use crate::common;
 use common::*;
 use exact_game_render_core::*;
 use exact_gpu_device::Command;

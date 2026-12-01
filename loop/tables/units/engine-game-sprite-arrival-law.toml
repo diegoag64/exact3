@@ -1,4 +1,4 @@
-check = "cargo test --release --manifest-path game/Cargo.toml -p exact-game-render-core --test shelf_ready sprite_and_tile_arrival_law_through_four -- --ignored --nocapture"
+check = "cargo test --release --manifest-path game/Cargo.toml -p exact-game-render-core --test suite shelf_ready::pictures::sprite_and_tile_arrival_law_through_four_events -- --exact --ignored --nocapture"
 
 gate = false
 

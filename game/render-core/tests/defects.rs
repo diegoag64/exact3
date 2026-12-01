@@ -3,7 +3,7 @@
 //! the cost of one change to an order or an overlay. Each `seeded_` test is a
 //! failure a check must refuse.
 
-mod common;
+use crate::common;
 
 use common::*;
 use exact_game_core::math::Vec3;

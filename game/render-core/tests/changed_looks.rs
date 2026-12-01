@@ -2,7 +2,7 @@
 //! read where the look store holds it, its record is found from its entity index,
 //! and nothing is removed, re-sorted or counted again (LLP 1183 §8).
 #![cfg(debug_assertions)]
-mod common;
+use crate::common;
 use common::*;
 use exact_game_core::math::{Pose, Vec3};
 use exact_game_core::*;

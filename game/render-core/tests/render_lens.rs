@@ -1,6 +1,6 @@
 //! Breaks and rebuilt buffers are checked through submitted pixels.
 #![cfg(not(target_arch = "wasm32"))]
-mod common;
+use crate::common;
 use common::{device::*, *};
 use exact_game_core::{math::Vec3, *};
 use exact_game_render_core::RenderFault;

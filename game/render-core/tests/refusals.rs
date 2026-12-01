@@ -1,6 +1,6 @@
 //! What the renderer refuses, and that each refusal names its fix.
 
-mod common;
+use crate::common;
 
 use common::*;
 use exact_game_2d::Sprite;

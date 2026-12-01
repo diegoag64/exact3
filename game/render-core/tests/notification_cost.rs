@@ -1,6 +1,6 @@
 //! Notification work follows subscribed movers, not retained records.
 #![cfg(debug_assertions)]
-mod common;
+use crate::common;
 use common::*;
 use exact_game_2d::{Atlas, Fault2d, Sprites};
 use exact_game_core::Settings;

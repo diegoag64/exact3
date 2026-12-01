@@ -1,6 +1,6 @@
 //! Regression checks for view pose resets across simulation lifetimes and
 //! unwind safety of moved-out renderer state on refusal panics.
-mod common;
+use crate::common;
 use common::*;
 use exact_game_2d::{Atlas, Order, Sprite, Sprites};
 use exact_game_core::math::{Pose, Vec2, Vec3};

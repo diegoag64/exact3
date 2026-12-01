@@ -1,6 +1,6 @@
 //! Boundary parts and shared materials, checked in both views' framebuffers.
 #![cfg(not(target_arch = "wasm32"))]
-mod common;
+use crate::common;
 use common::device::*;
 use common::*;
 use exact_game_core::math::{Pose, Vec3};

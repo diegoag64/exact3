@@ -2,7 +2,7 @@
 //! follows change, the two generations of a pose, look instances, two views, and
 //! every shader validated. Each `seeded_` test is a failure a check must refuse.
 
-mod common;
+use crate::common;
 
 use common::*;
 use exact_game_core::math::Vec3;

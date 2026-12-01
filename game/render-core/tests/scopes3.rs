@@ -1,5 +1,5 @@
 //! Allocation references determine which settled views wake.
-mod common;
+use crate::common;
 use common::*;
 use exact_game_2d::{Atlas, Sprite, Sprites};
 use exact_game_core::math::{Pose, Vec2};

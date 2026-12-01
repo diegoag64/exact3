@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 use common::*;
 use exact_game_core::math::{Pose, Vec2, Vec3};
 use exact_game_core::*;

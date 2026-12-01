@@ -1,5 +1,5 @@
 //! Synthetic records hold the counted-draw seam without a particle kind.
-mod common;
+use crate::common;
 use common::*;
 use exact_game_render_core::*;
 use exact_gpu_device::{Capabilities, Command, Frame, Span};
@@ -213,6 +213,7 @@ fn counted_pipeline_selects_its_linear_variant() {
         .any(|c| matches!(c, Command::Draw(v, _) if v.end == 24)));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 #[ignore = "native device readback"]
 fn slow_counted_device() {
@@ -230,29 +231,37 @@ fn slow_counted_device() {
     common::device::draw(&mut d, linear, 0).unwrap();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 #[ignore = "records the browser readback fixture"]
 fn record_counted_page() {
     record_page(false);
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
 #[test]
 #[ignore = "records a seeded browser readback fixture"]
 fn record_seeded_counted_page() {
     record_page(true);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn record_page(seed: bool) {
     let dir =
         std::env::var("COUNTED_FIXTURE").expect("set COUNTED_FIXTURE to a temporary directory");
+    let mut dir = std::path::PathBuf::from(dir);
+    if seed {
+        // Both ignored exporters can run together with the same fixture directory.
+        dir.push("seeded");
+        std::fs::create_dir_all(&dir).unwrap();
+    }
     let (first, _) = frames(4, seed, 0);
     for (name, frame) in [
         ("target", make_target(0, 1, [64, 64])),
         ("counted", common::device::reading(first, 0, 1)),
     ] {
         std::fs::write(
-            format!("{dir}/{name}.frame"),
+            dir.join(format!("{name}.frame")),
             exact_gpu_device::encode(&frame),
         )
         .unwrap();

@@ -5,7 +5,7 @@
 //! a rebuild. The first two rounds may grow it, and so may the round after a
 //! rebuild, whose first frame makes every resource again.
 
-mod common;
+use crate::common;
 
 use common::*;
 use exact_game_core::*;

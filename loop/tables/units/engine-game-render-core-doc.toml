@@ -1,0 +1,10 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-render-core --doc"
+measured_ms = 1097
+budget_ms = 2200
+readings_ms = [1097, 1089, 1034, 1034, 1062]
+
+gate = true
+
+paths = ["game/render-core"]
+
+reason = "The render core's documentation examples, most of them compile-fail laws on what a producer may construct, are compiled when they run. They are measured apart from the prepared test programs, so those do not wait on a compiler inside their own time."

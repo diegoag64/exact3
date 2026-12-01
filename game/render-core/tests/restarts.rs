@@ -1,5 +1,5 @@
 //! Restore provenance survives catch-up and several restores before presentation.
-mod common;
+use crate::common;
 use common::*;
 use exact_game_core::*;
 use exact_game_render_core::*;
